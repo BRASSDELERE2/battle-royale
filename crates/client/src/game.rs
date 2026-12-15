@@ -3,8 +3,10 @@
 //!
 //! Tracers share one additive material and a fixed 32-slot pool; per-shot
 //! variety comes from [`tracer_tint`] (colour, recoloured in place on weapon
-//! switch) and [`tracer_width_scale`] (thickness multiplier stored with each
-//! queued tracer so remote shots use the shooter's weapon width too).
+//! switch), [`tracer_width_scale`] (thickness multiplier stored with each
+//! queued tracer so remote shots use the shooter's weapon width too) and
+//! [`tracer_life_scale`] (lifetime multiplier stored alongside it so heavy
+//! guns linger slightly longer while smg streaks snap out quicker).
 //!
 //! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
 //! between a warm base orange and a brighter gold glow via
@@ -361,10 +363,12 @@ pub struct LocalPlayer {
     pub match_seed: u32,
     pub need_snap: bool,
     pub last_ack_pos: Vec3,
-    /// Shots queued for the next `update_tracers` tick: `(from, to, width_scale)`
-    /// where `width_scale` is [`tracer_width_scale`] for the shooter's weapon
-    /// (so remote tracers keep their own thickness, not the local gun's).
-    pub pending_tracers: Vec<(Vec3, Vec3, f32)>,
+    /// Shots queued for the next `update_tracers` tick:
+    /// `(from, to, width_scale, life_scale)` where `width_scale` is
+    /// [`tracer_width_scale`] and `life_scale` is [`tracer_life_scale`] for the
+    /// shooter's weapon (so remote tracers keep their own thickness and
+    /// lifetime, not the local gun's).
+    pub pending_tracers: Vec<(Vec3, Vec3, f32, f32)>,
     /// Accumulated walk-bob phase (radians): advanced in `fixed_tick` by
     /// horizontal speed * dt * 1.6. The viewmodel uses `(bob_phase * 2.0).sin()`
     /// for its vertical bob, and [`camera_bob_offset`] uses the same phase so
@@ -725,6 +729,9 @@ pub struct Tracer {
     /// Per-weapon thickness multiplier captured when the shot was queued
     /// (sanitised to `0.5..=2.0`, 1.0 for non-finite input).
     pub width_scale: f32,
+    /// Per-weapon lifetime multiplier captured when the shot was queued
+    /// (sanitised to `0.5..=1.5`, 1.0 legacy default / non-finite input).
+    pub life_scale: f32,
 }
 
 #[derive(Resource, Default)]
@@ -882,6 +889,38 @@ pub fn tracer_width_scale(weapon_id: &str) -> f32 {
         "smg" => 0.75,
         _ => 1.0,
     }
+}
+
+/// Sanitise a queued tracer lifetime multiplier: non-finite input falls back
+/// to the legacy 1.0, finite input is clamped to `0.5..=1.5`. Pure.
+pub fn sanitize_tracer_life_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(0.5, 1.5)
+    } else {
+        1.0
+    }
+}
+
+/// Per-weapon tracer lifetime multiplier: sniper 1.4 (longest lingering
+/// bolt streak), lmg 1.15, shotgun 0.9, smg 0.8 (snappiest), rifle 1.0
+/// baseline and fallback for unknown/empty ids. Always finite and in
+/// [0.5, 1.5]. Pure.
+pub fn tracer_life_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.4,
+        "lmg" => 1.15,
+        "shotgun" => 0.9,
+        "smg" => 0.8,
+        _ => 1.0,
+    }
+}
+
+/// Tracer lifetime in seconds for `weapon_id`: `TRACER_LIFE_S *
+/// tracer_life_scale(weapon_id)` (rifle baseline = 0.12 s). Always finite
+/// and positive. Pure.
+#[allow(dead_code)]
+pub fn tracer_life_s(weapon_id: &str) -> f32 {
+    TRACER_LIFE_S * tracer_life_scale(weapon_id)
 }
 
 /// Muzzle PointLight colour for a weapon: the tracer tint's base colour,
@@ -1401,6 +1440,7 @@ fn setup_visuals(
             age: 0.0,
             active: false,
             width_scale: 1.0,
+            life_scale: 1.0,
         });
     }
 
@@ -2200,9 +2240,10 @@ fn fixed_tick(
             local.hitmarker_timer = HITMARKER_S;
         }
         let width_scale = tracer_width_scale(&local.weapon.id);
+        let life_scale = tracer_life_scale(&local.weapon.id);
         local
             .pending_tracers
-            .push((origin + dir * 0.6, end, width_scale));
+            .push((origin + dir * 0.6, end, width_scale, life_scale));
         // Impact burst: chip size/speed follows the shooter's weapon via
         // `impact_burst_scale` (heavier guns throw bigger, faster debris, the
         // SMG a smaller, softer burst); counts stay density-scaled and the dust
@@ -2530,9 +2571,13 @@ fn net_recv(
                             .map(|h| origin + dir * h.dist)
                             .unwrap_or(origin + dir * range);
                         let width_scale = tracer_width_scale(&weapon_id);
-                        local
-                            .pending_tracers
-                            .push((origin + dir * 0.6, end, width_scale));
+                        let life_scale = tracer_life_scale(&weapon_id);
+                        local.pending_tracers.push((
+                            origin + dir * 0.6,
+                            end,
+                            width_scale,
+                            life_scale,
+                        ));
                         let dist_to_me = origin.distance(local.state.pos);
                         audio_q.push(AudioCue::at(
                             SfxEvent::WeaponFire {
@@ -4530,8 +4575,8 @@ fn update_tracers(
 ) {
     let dt = time.delta_secs();
     // Activate queued shots round-robin from the pool.
-    let queued: Vec<(Vec3, Vec3, f32)> = std::mem::take(&mut local.pending_tracers);
-    for (from, to, width_scale) in queued {
+    let queued: Vec<(Vec3, Vec3, f32, f32)> = std::mem::take(&mut local.pending_tracers);
+    for (from, to, width_scale, life_scale) in queued {
         if pool.items.is_empty() {
             break;
         }
@@ -4546,6 +4591,7 @@ fn update_tracers(
         } else {
             1.0
         };
+        pool.items[idx].life_scale = sanitize_tracer_life_scale(life_scale);
     }
     for tr in pool.items.iter_mut() {
         if !tr.active {
@@ -4553,7 +4599,10 @@ fn update_tracers(
         }
         tr.age += dt;
         let e = tr.entity;
-        if tr.age >= TRACER_LIFE_S {
+        // Per-weapon lifetime: the `.max(0.5)` double-guards legacy/zero
+        // values in case a pool entry was never queued through the sanitiser.
+        let life = (TRACER_LIFE_S * tr.life_scale.max(0.5)).max(1e-3);
+        if tr.age >= life {
             tr.active = false;
             if let Ok(mut v) = visibility.get_mut(e) {
                 *v = Visibility::Hidden;
@@ -4564,7 +4613,7 @@ fn update_tracers(
         // weapon's width scale down to ~0.12x, and the tail end recedes
         // toward the target (shared additive material, so scale is the fade
         // proxy). Reads faster than the old 0.03/0.06s streak.
-        let t01 = (tr.age / TRACER_LIFE_S).clamp(0.0, 1.0);
+        let t01 = (tr.age / life).clamp(0.0, 1.0);
         let from = tr.from.lerp(tr.to, t01 * 0.45);
         let dir = tr.to - from;
         let len = dir.length().max(0.001);
@@ -7602,6 +7651,93 @@ mod tests {
                 assert!(t.is_finite() && t > 0.0, "{} t01={t01} thickness {t}", w.id);
             }
         }
+    }
+
+    #[test]
+    fn tracer_life_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown and empty ids fall back to it.
+        assert_eq!(tracer_life_scale("rifle"), 1.0);
+        assert_eq!(tracer_life_scale("plasma-launcher"), 1.0);
+        assert_eq!(tracer_life_scale(""), 1.0);
+        // Exact per-weapon lifetime multipliers.
+        let smg = tracer_life_scale("smg");
+        let shotgun = tracer_life_scale("shotgun");
+        let rifle = tracer_life_scale("rifle");
+        let lmg = tracer_life_scale("lmg");
+        let sniper = tracer_life_scale("sniper");
+        assert!((sniper - 1.4).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.8).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavy guns linger longer than rapid fire.
+        assert!(smg < shotgun, "smg {smg} shotgun {shotgun}");
+        assert!(shotgun < rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle < lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = tracer_life_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(tracer_life_scale(id), tracer_life_scale(id));
+        }
+    }
+
+    #[test]
+    fn tracer_life_s_scales_base_and_stays_positive() {
+        assert!((tracer_life_s("rifle") - TRACER_LIFE_S).abs() < 1e-6);
+        assert!((tracer_life_s("sniper") - TRACER_LIFE_S * 1.4).abs() < 1e-6);
+        assert!((tracer_life_s("smg") - TRACER_LIFE_S * 0.8).abs() < 1e-6);
+        assert!((tracer_life_s("lmg") - TRACER_LIFE_S * 1.15).abs() < 1e-6);
+        assert!((tracer_life_s("shotgun") - TRACER_LIFE_S * 0.9).abs() < 1e-6);
+        assert!(tracer_life_s("sniper") > tracer_life_s("rifle"));
+        assert!(tracer_life_s("rifle") > tracer_life_s("smg"));
+        for w in weapon_catalog() {
+            let life = tracer_life_s(&w.id);
+            assert!(life.is_finite() && life > 0.0, "{} life {life}", w.id);
+            assert!(
+                life <= TRACER_LIFE_S * 1.5 + 1e-6,
+                "{} life {life} above bound",
+                w.id
+            );
+            assert!(
+                life >= TRACER_LIFE_S * 0.5 - 1e-6,
+                "{} life {life} below bound",
+                w.id
+            );
+        }
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(tracer_life_s(id), tracer_life_s(id));
+        }
+    }
+
+    #[test]
+    fn tracer_pool_entries_carry_life_scale() {
+        // Pool entries store the sanitised per-weapon lifetime multiplier:
+        // non-finite input falls back to the legacy 1.0, finite input clamps
+        // to the 0.5..=1.5 window.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sanitize_tracer_life_scale(bad), 1.0);
+        }
+        assert_eq!(sanitize_tracer_life_scale(0.0), 0.5);
+        assert_eq!(sanitize_tracer_life_scale(-4.0), 0.5);
+        assert_eq!(sanitize_tracer_life_scale(99.0), 1.5);
+        assert_eq!(sanitize_tracer_life_scale(1.2), 1.2);
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            let raw = tracer_life_scale(id);
+            assert_eq!(sanitize_tracer_life_scale(raw), raw, "{id}");
+        }
+        // The active-loop lifetime formula keeps expiry and t01 driven by the
+        // stored scale (and defaults legacy/zero entries to the 0.5 floor).
+        let life = |scale: f32| (TRACER_LIFE_S * scale.max(0.5)).max(1e-3);
+        assert!((life(1.0) - TRACER_LIFE_S).abs() < 1e-6);
+        assert!((life(tracer_life_scale("sniper")) - TRACER_LIFE_S * 1.4).abs() < 1e-6);
+        assert!((life(tracer_life_scale("smg")) - TRACER_LIFE_S * 0.8).abs() < 1e-6);
+        assert!((life(0.0) - TRACER_LIFE_S * 0.5).abs() < 1e-6);
+        assert!(life(f32::NAN) > 0.0 && life(f32::NAN).is_finite());
     }
 
     #[test]
