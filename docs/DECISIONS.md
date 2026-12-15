@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#484)
+## Client feature/graphics pass (2026-12-15, PRs #394-#487)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -245,6 +245,30 @@
   smoothstep between 1 m and 7 m so a mote is transparent before its
   axis wraps; hidden unless `lobby_state == 2` and a camera exists; no
   shadows, `NoFrustumCulling`, `fog_enabled: false`, one draw call.
+  Twinkle (#487): `MOTE_TWINKLE_RATE = 1.7` rad/s, `MOTE_TWINKLE_MIN =
+  0.65`; `mote_twinkle(index, t)` = `MOTE_TWINKLE_MIN + (1 -
+  MOTE_TWINKLE_MIN) * (0.5 + 0.5 * sin(t * RATE + phase))` with `phase =
+  hash_unit(index, 0x54_00) * TAU`, and non-finite `t` returns 1.0;
+  `update_motes` multiplies the fade alpha by `mote_twinkle(index, t)`
+  (`build_motes_mesh` is unchanged). Tests
+  `mote_twinkle_is_bounded_periodic_and_safe` and
+  `mote_twinkle_differs_across_indices`.
+- **Strafe camera bank (#486)**: `STRAFE_ROLL_RAD = 0.02` rad (~1.15 deg),
+  `STRAFE_REF_SPEED_MPS = 5.0`, `STRAFE_LEAN_RESPONSE_PER_S = 9.0`;
+  `strafe_lateral_speed(vel, yaw)` = `vel.x * yaw.cos() - vel.z *
+  yaw.sin()` (positive = moving right relative to the view; non-finite
+  velocity or yaw -> 0.0); `strafe_lean_target(lateral_speed)` =
+  `(lateral / 5.0).clamp(-1.0, 1.0) * 0.02` (non-finite -> 0.0);
+  `strafe_lean_step(current, target, dt)` mirrors `slide_tilt_step`
+  (factor `(dt * 9.0).clamp(0.0, 1.0)`, clamped to -0.02..=0.02, bad
+  `current` snaps to the clamped `target`, bad `target`/`dt` or
+  `dt <= 0` leaves `current` clamped and unchanged). `LocalPlayer`
+  gained `strafe_lean: f32` (initialized 0.0); `update_camera` computes
+  lateral speed from `local.state.vel` and `cam.yaw`, targets 0 when not
+  alive, steps `strafe_lean`, and adds it to the shared world/viewmodel
+  camera roll next to `slide_camera_roll` (exact old rotation at rest).
+  Tests `strafe_lateral_speed_uses_yaw_right_vector`,
+  `strafe_lean_target_clamps_and_scales`, `strafe_lean_step_eases_and_guards`.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
