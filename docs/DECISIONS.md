@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#710)
+## Client feature/graphics pass (2026-12-15, PRs #394-#712)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2938,6 +2938,42 @@
   `grapple_aim_appear_pop_multiplies_marker_scale` and
   `grapple_aim_appear_pop_is_snappier_than_anchor_attach_pop` added (623
   tests passed at merge).
+- **Per-weapon loot highlight breath (#712)**: `loot_visual.rs` adds
+  bounded constants after `LOOT_HIGHLIGHT_LIFT_M`:
+  `LOOT_HIGHLIGHT_RATE_SCALE_MIN = 0.6`,
+  `LOOT_HIGHLIGHT_RATE_SCALE_MAX = 1.4`,
+  `LOOT_HIGHLIGHT_AMP_SCALE_MIN = 0.7`,
+  `LOOT_HIGHLIGHT_AMP_SCALE_MAX = 1.3` (all `#[allow(dead_code)]` bounds
+  asserted by tests). Pure helpers after `loot_beam_scale_for`:
+  `loot_highlight_rate_scale(weapon_id)` (sniper 0.7, lmg 0.85, shotgun
+  0.9, smg 1.3, rifle/unknown/empty 1.0) and
+  `loot_highlight_amp_scale(weapon_id)` (sniper 1.25, shotgun 1.15, lmg
+  1.1, smg 0.8, rifle/unknown/empty 1.0), so heavy weapons breathe slower
+  and deeper and the SMG quicker and shallower;
+  `loot_highlight_pulse_for(weapon_id, t)` returns 0.0 for non-finite `t`,
+  else `(t * LOOT_HIGHLIGHT_PULSE_RATE * rate_scale).sin() *
+  LOOT_HIGHLIGHT_PULSE_AMP * amp_scale`, reproducing
+  `loot_highlight_pulse` exactly for rifle/unknown/empty ids;
+  `loot_highlight_lift_for(weapon_id, highlighted, t)` is 0.0 when not
+  highlighted and `LOOT_HIGHLIGHT_LIFT_M * (1.0 + pulse_for /
+  (LOOT_HIGHLIGHT_PULSE_AMP * amp_scale))` when highlighted (non-finite
+  `t` -> static `LOOT_HIGHLIGHT_LIFT_M`); `loot_highlight_scale_for` is
+  1.0 when not highlighted and `LOOT_HIGHLIGHT_SCALE * (1.0 + pulse_for)`
+  when highlighted; `loot_highlight_beam_scale_for` is `Vec3::ONE` when
+  not highlighted and `LOOT_HIGHLIGHT_BEAM_SCALE * (1.0 + pulse_for)` when
+  highlighted. `loot_beam_scale_for(weapon_id, highlighted, t)` now equals
+  `loot_highlight_beam_scale_for(...) * loot_beam_weapon_scale(weapon_id)`.
+  `update_loot_visuals` wires crate lift, crate scale and beam scale to
+  `item.weapon_id`; the old non-weapon helpers `loot_highlight_pulse`,
+  `loot_highlight_lift`, `loot_highlight_scale_at` and
+  `loot_highlight_beam_scale_at` keep their bodies/semantics (annotated
+  `#[allow(dead_code)]` like `loot_spin_y`). Module docs updated; tests
+  `loot_highlight_weapon_scales_bias_heavy_and_smg`,
+  `loot_highlight_pulse_for_respects_weapon_tempo_and_amp` and
+  `loot_highlight_for_helpers_scale_beam_and_lift_per_weapon` added, and
+  existing `loot_beam_scale_for_combines_weapon_and_highlight` updated for
+  the per-weapon pulse (rifle equality with the old helper kept, sniper
+  vs rifle also sampled at crest times) (626 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

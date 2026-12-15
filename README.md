@@ -645,7 +645,26 @@ Working, in the current build:
   beam also rise together by a subtle breathing hover lift (0.04 m
   half-amplitude, 0..0.08 m, same sine phase as the scale pulse, peaking
   at the top of the breath) while non-highlighted crates and beams keep
-  zero lift and the beam still ignores the crate's walk bob; hovering crates
+  zero lift and the beam still ignores the crate's walk bob; the highlighted
+  crate and its marker beam now breathe per weapon via
+  `loot_highlight_pulse_for`, which scales the pulse rate by
+  `loot_highlight_rate_scale` (sniper 0.7, lmg 0.85, shotgun 0.9, smg 1.3,
+  rifle/unknown/empty 1.0) and the amplitude by `loot_highlight_amp_scale`
+  (sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.8, rifle/unknown/empty 1.0),
+  bounded by `LOOT_HIGHLIGHT_RATE_SCALE_MIN/MAX` (0.6/1.4) and
+  `LOOT_HIGHLIGHT_AMP_SCALE_MIN/MAX` (0.7/1.3), so heavy weapons breathe
+  slower and deeper while the SMG breathes quicker and shallower;
+  weapon-aware crate scale `loot_highlight_scale_for`, hover lift
+  `loot_highlight_lift_for` and beam scale `loot_highlight_beam_scale_for`
+  (combined with `loot_beam_weapon_scale` in `loot_beam_scale_for`) are
+  wired to `item.weapon_id` in `update_loot_visuals`, while
+  rifle/unknown/empty ids reproduce the original non-weapon helpers
+  (`loot_highlight_pulse`, `loot_highlight_lift`, `loot_highlight_scale_at`,
+  `loot_highlight_beam_scale_at`) exactly, non-highlighted slots stay at
+  scale 1.0 with zero lift and unit highlight beam, non-finite time yields
+  the static bases (`LOOT_HIGHLIGHT_LIFT_M`, `LOOT_HIGHLIGHT_SCALE`,
+  `LOOT_HIGHLIGHT_BEAM_SCALE`) and the old non-weapon helpers keep their
+  semantics; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
