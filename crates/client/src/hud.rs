@@ -126,7 +126,10 @@
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
 //!   last [`FIGHT_BANNER_FADE_S`] seconds while gently breathing its alpha
-//!   over that fade envelope ([`fight_banner_pulse_alpha`]).
+//!   over that fade envelope ([`fight_banner_pulse_alpha`]), and pops its
+//!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
+//!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying linearly back to
+//!   84 px over [`FIGHT_BANNER_POP_S`] ([`fight_banner_font_size`]).
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -279,6 +282,15 @@ pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78;
 /// Angular rate (radians per second) of the fight-banner breathing pulse;
 /// the short 0.9 s banner breathes a little over one cycle at this rate.
 pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0;
+/// Resting font size (px) of the match-start "FIGHT!" banner; the spawn
+/// size and the floor the start-size pop decays back to.
+pub const FIGHT_BANNER_BASE_FONT_PX: f32 = 84.0;
+/// Fractional start-size pop applied to [`FIGHT_BANNER_BASE_FONT_PX`] right
+/// at match start: peak = 84 px * 1.25 = 105 px, decaying linearly to 84 px.
+pub const FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25;
+/// Length of the fight banner's start font-size pop (seconds of banner age):
+/// the size decays linearly from its peak to the base over this window.
+pub const FIGHT_BANNER_POP_S: f32 = 0.3;
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -978,6 +990,24 @@ pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * FIGHT_BANNER_PULSE_RAD_PER_S).sin();
     base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * s)
+}
+
+/// Font size (px) for the match-start "FIGHT!" banner at remaining
+/// `timer` seconds out of `duration`: non-finite or non-positive inputs
+/// return [`FIGHT_BANNER_BASE_FONT_PX`] (84 px). Otherwise the banner age
+/// is `elapsed = (duration - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)`, returning
+/// `FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * t)` -
+/// peak 105 px right at match start (timer == duration), decaying linearly
+/// to 84 px over [`FIGHT_BANNER_POP_S`] and resting there afterwards.
+/// Bounded `84.0..=105.0`, finite and deterministic. Pure.
+pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return FIGHT_BANNER_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
+    FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * t)
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -2913,7 +2943,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         "FIGHT!",
         abs(Val::Percent(39.0), Val::Percent(32.0), Val::Auto, Val::Auto),
-        84.0,
+        FIGHT_BANNER_BASE_FONT_PX,
         Color::srgba(1.0, 0.85, 0.30, 1.0),
     );
     commands.entity(e).insert((
@@ -3141,8 +3171,11 @@ fn update_hud(
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<ZoneBannerText>>,
             // Pooled weapon equip toast: text + fading colour + visibility.
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<EquipToastText>>,
-            // Pooled match-start "FIGHT!" banner: text + fading colour + visibility.
-            Query<(&mut Text, &mut TextColor, &mut Visibility), With<FightBannerText>>,
+            // Pooled match-start "FIGHT!" banner: text + fading colour + visibility + font size.
+            Query<
+                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                With<FightBannerText>,
+            >,
         ),
     >,
     mut fills: Query<
@@ -3403,8 +3436,9 @@ fn update_hud(
     // preset to "FIGHT!" at spawn, and the gold tint fades over the last
     // FIGHT_BANNER_FADE_S seconds while breathing between
     // FIGHT_BANNER_PULSE_MIN and 100% of that fade envelope at
-    // FIGHT_BANNER_PULSE_RAD_PER_S.
-    for (_text, mut color, mut vis) in &mut panels_texts.p7() {
+    // FIGHT_BANNER_PULSE_RAD_PER_S. Its font size also pops at match start
+    // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age.
+    for (_text, mut color, mut vis, mut font) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -3414,6 +3448,15 @@ fn update_hud(
                 0.30,
                 fight_banner_pulse_alpha(hud.fight_banner_timer, FIGHT_BANNER_S, t),
             );
+            // Start-punch size pop: peaks at match start and decays linearly
+            // back to the base size over the pop window.
+            let next = FontSize::Px(fight_banner_font_size(
+                hud.fight_banner_timer,
+                FIGHT_BANNER_S,
+            ));
+            if font.font_size != next {
+                font.font_size = next;
+            }
             *vis = Visibility::Inherited;
         }
     }
@@ -7069,6 +7112,101 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fight_banner_font_size_pops_and_decays() {
+        let base = FIGHT_BANNER_BASE_FONT_PX;
+        let amp = FIGHT_BANNER_POP_SCALE_AMP;
+        let pop_s = FIGHT_BANNER_POP_S;
+        let duration = FIGHT_BANNER_S;
+
+        // Constants are sane: finite, positive, within their windows.
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!(pop_s.is_finite() && pop_s > 0.0 && pop_s < duration);
+        let fade_s = FIGHT_BANNER_FADE_S;
+        assert!(fade_s.is_finite() && fade_s > 0.0);
+
+        // Invalid timer inputs return the base size exactly.
+        for timer in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                fight_banner_font_size(timer, duration),
+                base,
+                "timer={timer}"
+            );
+        }
+        // Invalid duration inputs return the base size exactly.
+        for bad in [0.0f32, -0.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(fight_banner_font_size(0.5, bad), base, "duration={bad}");
+        }
+        assert_eq!(fight_banner_font_size(f32::NAN, f32::NAN), base);
+
+        // Match start: peak 84 * 1.25 = 105 px.
+        let peak = fight_banner_font_size(duration, duration);
+        assert!((peak - 105.0).abs() < 1e-4, "match start peak={peak}");
+        assert!((peak - base * 1.25).abs() < 1e-4);
+
+        // Halfway through the pop window (elapsed 0.15): factor 1.125 -> 94.5.
+        let half = fight_banner_font_size(duration - 0.15, duration);
+        assert!((half - 94.5).abs() < 1e-4, "half={half}");
+        assert!((half - base * 1.125).abs() < 1e-4);
+
+        // End of the pop window (elapsed 0.3) and later (elapsed 0.6): base.
+        let done = fight_banner_font_size(duration - 0.3, duration);
+        assert!((done - base).abs() < 1e-4, "done={done}");
+        let later = fight_banner_font_size(duration - 0.6, duration);
+        assert!((later - base).abs() < 1e-4, "later={later}");
+
+        // timer > duration clamps elapsed to 0 -> peak.
+        let over = fight_banner_font_size(1.5, duration);
+        assert!((over - 105.0).abs() < 1e-4, "over={over}");
+
+        // Sweep: finite, bounded, non-increasing with elapsed, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=90 {
+            let elapsed = i as f32 * 0.01;
+            let timer = duration - elapsed;
+            let a = fight_banner_font_size(timer, duration);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (base - 1e-5..=base * (1.0 + amp) + 1e-5).contains(&a),
+                "i={i} a={a}"
+            );
+            assert!(a <= prev + 1e-6, "i={i} prev={prev} a={a}");
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                fight_banner_font_size(timer, duration).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn fight_banner_font_size_matches_spawn_base() {
+        let base = FIGHT_BANNER_BASE_FONT_PX;
+        let amp = FIGHT_BANNER_POP_SCALE_AMP;
+        let pop_s = FIGHT_BANNER_POP_S;
+        let duration = FIGHT_BANNER_S;
+
+        assert_eq!(base, 84.0);
+        assert_eq!(pop_s, 0.3);
+        assert_eq!(fight_banner_font_size(0.0, duration), base);
+        assert_eq!(fight_banner_font_size(f32::NAN, duration), base);
+
+        let at_start = fight_banner_font_size(duration, duration);
+        let mid = fight_banner_font_size(duration - 0.15, duration);
+        let end = fight_banner_font_size(duration - 0.3, duration);
+        assert!(
+            at_start > mid && mid > end,
+            "at_start={at_start} mid={mid} end={end}"
+        );
+        assert!((at_start - 105.0).abs() < 1e-4, "peak={at_start}");
+        assert!(
+            (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
+            "peak={at_start}"
+        );
     }
 
     /// Channel-wise sRGB comparison within `tol` (all four channels).
