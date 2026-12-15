@@ -1,7 +1,10 @@
 //! Combat VFX juice: pooled voxel-chip particles, muzzle-flash quads on the
 //! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, landing
 //! dust, remote footstep dust, grapple attach sparks, ejected brass shell
-//! casings on local fire, warm rising muzzle smoke on local fire (its own
+//! casings on local fire (ejection velocity scaled per weapon via
+//! [`casing_eject_for`] / [`casing_eject_scale`] so heavy guns throw brass
+//! harder and the SMG kicks it out gentler, with the spawn offset unchanged),
+//! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust), and pooled scorch decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
@@ -301,7 +304,8 @@ pub enum VfxEvent {
         pos: Vec3,
     },
     /// One brass shell casing with an explicit initial velocity (already
-    /// world-space; see [`casing_eject`]). Not density-scaled.
+    /// world-space; see [`casing_eject_for`] for the per-weapon scaled eject
+    /// built on [`casing_eject`]). Not density-scaled.
     Casing {
         pos: Vec3,
         vel: Vec3,
@@ -657,6 +661,30 @@ pub fn casing_eject(aim_dir: Vec3) -> (Vec3, Vec3) {
     let offset = right * 0.22 - up * 0.16 + aim * 0.45;
     let vel = right * 3.2 + up * 1.9 - aim * 0.5;
     (offset, vel)
+}
+
+/// Per-weapon casing ejection energy multiplier, keyed by weapon id:
+/// sniper 1.35 (heavy bolt-action throws brass hardest), shotgun 1.25,
+/// lmg 1.1, rifle 1.0 baseline (also fallback for unknown/empty/future ids),
+/// smg 0.8 so rapid fire coughs casings out gentler. Only the ejection
+/// velocity is scaled; the spawn offset is unchanged. Always finite and in
+/// [0.5, 1.5].
+pub fn casing_eject_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.25,
+        "lmg" => 1.1,
+        "smg" => 0.8,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon casing ejection: the exact `casing_eject` spawn offset plus
+/// the ejection velocity scaled by `casing_eject_scale(weapon_id)` (heavier
+/// guns throw casings harder, SMG gentler). Pure and deterministic.
+pub fn casing_eject_for(weapon_id: &str, aim_dir: Vec3) -> (Vec3, Vec3) {
+    let (offset, velocity) = casing_eject(aim_dir);
+    (offset, velocity * casing_eject_scale(weapon_id))
 }
 
 fn setup_vfx_pool(
@@ -1716,6 +1744,92 @@ mod tests {
     fn casing_eject_is_deterministic() {
         for aim in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.3, 0.8, -0.52)] {
             assert_eq!(casing_eject(aim), casing_eject(aim));
+        }
+    }
+
+    #[test]
+    fn casing_eject_scale_per_weapon_and_catalog() {
+        // Rifle baseline and unknown/empty fallbacks.
+        assert_eq!(casing_eject_scale("rifle"), 1.0);
+        assert_eq!(casing_eject_scale(""), 1.0);
+        assert_eq!(casing_eject_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers (velocity only).
+        assert!((casing_eject_scale("sniper") - 1.35).abs() < 1e-6);
+        assert!((casing_eject_scale("shotgun") - 1.25).abs() < 1e-6);
+        assert!((casing_eject_scale("lmg") - 1.1).abs() < 1e-6);
+        assert!((casing_eject_scale("smg") - 0.8).abs() < 1e-6);
+        // Heavy guns throw brass harder, SMG gentler.
+        assert!(
+            casing_eject_scale("smg") < casing_eject_scale("rifle")
+                && casing_eject_scale("rifle") < casing_eject_scale("lmg")
+                && casing_eject_scale("lmg") < casing_eject_scale("shotgun")
+                && casing_eject_scale("shotgun") < casing_eject_scale("sniper")
+        );
+        // Every catalog weapon maps to a finite, positive in-range multiplier.
+        for w in crate::game::weapon_catalog() {
+            let s = casing_eject_scale(&w.id);
+            assert!(s.is_finite(), "non-finite scale for {}", w.id);
+            assert!(s > 0.0, "non-positive scale for {}", w.id);
+            assert!(
+                (0.5..=1.5).contains(&s),
+                "scale {} out of range for {}",
+                s,
+                w.id
+            );
+        }
+        // Deterministic.
+        for id in ["smg", "rifle", "lmg", "shotgun", "sniper", "", "unknown"] {
+            assert_eq!(casing_eject_scale(id), casing_eject_scale(id));
+        }
+    }
+
+    #[test]
+    fn casing_eject_for_scales_velocity_only() {
+        let aim = Vec3::NEG_Z;
+        let (base_off, base_vel) = casing_eject(aim);
+        let base_off_len = base_off.length();
+        let ordered = ["smg", "rifle", "lmg", "shotgun", "sniper"];
+        let mut prev_len = 0.0f32;
+        for id in ordered {
+            let (off, vel) = casing_eject_for(id, aim);
+            let scale = casing_eject_scale(id);
+            // Spawn offset is byte-for-byte the unscaled helper's offset.
+            assert_eq!(off, base_off, "offset drifted for {id}");
+            assert_eq!(off.length(), base_off_len, "offset length drifted for {id}");
+            // Velocity is the base velocity uniformly scaled.
+            assert!(
+                (vel - base_vel * scale).length() < 1e-5,
+                "velocity scale mismatch for {id}: {vel:?} vs {:?}",
+                base_vel * scale
+            );
+            // Velocity lengths strictly increase from SMG to sniper.
+            let len = vel.length();
+            assert!(
+                len > prev_len,
+                "expected ejection speed to increase at {id}: {len} <= {prev_len}"
+            );
+            prev_len = len;
+            assert!(off.is_finite() && vel.is_finite(), "non-finite for {id}");
+            // Deterministic: two calls are exactly equal.
+            assert_eq!((off, vel), casing_eject_for(id, aim));
+        }
+        // Every catalog weapon produces finite offsets and velocities.
+        for w in crate::game::weapon_catalog() {
+            let (off, vel) = casing_eject_for(&w.id, aim);
+            assert!(off.is_finite(), "non-finite offset for {}", w.id);
+            assert!(vel.is_finite(), "non-finite velocity for {}", w.id);
+            assert_eq!(off, base_off, "offset drifted for {}", w.id);
+        }
+        // Degenerate aims fall back to the same basis as casing_eject and
+        // still scale only the velocity.
+        for degenerate in [Vec3::ZERO, Vec3::NAN] {
+            let (fb_off, fb_vel) = casing_eject(Vec3::NEG_Z);
+            let (off, vel) = casing_eject_for("sniper", degenerate);
+            assert_eq!(off, fb_off);
+            assert!((vel - fb_vel * casing_eject_scale("sniper")).length() < 1e-5);
+            let (off_smg, vel_smg) = casing_eject_for("smg", degenerate);
+            assert_eq!(off_smg, fb_off);
+            assert!((vel_smg - fb_vel * casing_eject_scale("smg")).length() < 1e-5);
         }
     }
 
