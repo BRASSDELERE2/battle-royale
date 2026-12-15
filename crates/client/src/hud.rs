@@ -153,7 +153,11 @@
 //!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
 //!   actively reloading, so it heats in sync from warm amber toward bright
 //!   pale gold; when not reloading (or during an invalid reload duration)
-//!   it falls back to the magazine fraction in low-ammo red or idle grey-blue.
+//!   it falls back to the magazine fraction, where low ammo while alive
+//!   pulses in sync with the big ammo counter (same
+//!   [`AMMO_PULSE_RAD_PER_S`] phase/rate, [`AMMO_BAR_LOW_COLOR`] to
+//!   [`AMMO_BAR_LOW_PULSE_COLOR`] via [`ammo_bar_low_color`]) and otherwise
+//!   sits at the idle grey-blue.
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -376,10 +380,14 @@ pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
 pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 /// Dark translucent track behind the reload progress bar fill.
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
-/// Low-ammo fill colour for the bottom-right ammo-panel bar: red when the
-/// magazine is at or below a quarter while the local player is alive and
-/// not reloading ([`ammo_bar_color`]).
+/// Low-ammo fill colour for the bottom-right ammo-panel bar: deep red at the
+/// dark (resting) end of the pulse when the magazine is at or below a quarter
+/// while the local player is alive and not reloading ([`ammo_bar_color`] /
+/// [`ammo_bar_low_color`]).
 pub const AMMO_BAR_LOW_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
+/// Bright red-orange crest of the ammo-panel bar's low-ammo pulse,
+/// matching [`AMMO_LOW_PULSE_COLOR`] on the big ammo counter.
+pub const AMMO_BAR_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// Idle fill colour for the bottom-right ammo-panel bar: muted grey-blue
 /// when not reloading and not in the low-ammo red state ([`ammo_bar_color`]).
 pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
@@ -1383,24 +1391,44 @@ pub fn ammo_bar_progress(reloading: f32, reload_s: f32, ammo: u32, mag_size: u32
     }
 }
 
+/// Low-ammo pulse colour for the ammo-panel bar at time `t` seconds:
+/// per-channel lerp from [`AMMO_BAR_LOW_COLOR`] to
+/// [`AMMO_BAR_LOW_PULSE_COLOR`] with `s = 0.5 + 0.5 * sin(t *
+/// AMMO_PULSE_RAD_PER_S)` (non-finite `t` treated as 0.0 -> midpoint).
+/// Same phase/rate as [`ammo_color`]. Always opaque, finite and
+/// deterministic. Pure.
+pub fn ammo_bar_low_color(t: f32) -> Color {
+    let t = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+    let lo = AMMO_BAR_LOW_COLOR.to_srgba();
+    let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
 /// Fill colour for the bottom-right ammo-panel bar: while actively
 /// reloading with valid finite positive durations, [`reload_bar_fill_color`]
 /// for `progress` (warm amber heating to bright pale gold in sync with the
-/// crosshair bar); otherwise low-ammo red ([`AMMO_BAR_LOW_COLOR`]) when
-/// `low_ammo && alive`, else the idle grey-blue ([`AMMO_BAR_IDLE_COLOR`]).
-/// Non-finite/invalid reload durations take the low/idle branch. Always
-/// finite. Pure.
+/// crosshair bar); otherwise when `low_ammo && alive` the synced counter
+/// pulse [`ammo_bar_low_color`]`(t)` (deep red to bright red-orange at
+/// [`AMMO_PULSE_RAD_PER_S`]); else the idle grey-blue
+/// ([`AMMO_BAR_IDLE_COLOR`]). Non-finite/invalid reload durations take the
+/// low/idle branch. Always finite. Pure.
 pub fn ammo_bar_color(
     reloading: f32,
     reload_s: f32,
     low_ammo: bool,
     alive: bool,
     progress: f32,
+    t: f32,
 ) -> Color {
     if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
         reload_bar_fill_color(progress)
     } else if low_ammo && alive {
-        AMMO_BAR_LOW_COLOR
+        ammo_bar_low_color(t)
     } else {
         AMMO_BAR_IDLE_COLOR
     }
@@ -3259,6 +3287,7 @@ fn update_hud(
         low_ammo,
         local.state.alive,
         reload_frac,
+        t,
     );
     for (mut node, mut bg, hp, ghost, sh, sh_ghost, rl, vig_piece) in fills.iter_mut() {
         if hp.is_some() {
@@ -8621,6 +8650,188 @@ mod tests {
         }
     }
 
+    /// Channel midpoint between the ammo-panel bar's low base and pulse crest.
+    fn ammo_bar_low_midpoint() -> Color {
+        let lo = AMMO_BAR_LOW_COLOR.to_srgba();
+        let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            (lo.red + hi.red) * 0.5,
+            (lo.green + hi.green) * 0.5,
+            (lo.blue + hi.blue) * 0.5,
+        )
+    }
+
+    #[test]
+    fn ammo_bar_low_color_pulses_in_sync_with_ammo_counter() {
+        let pi = std::f32::consts::PI;
+        let mid = ammo_bar_low_midpoint();
+        // t = 0 -> s = 0.5 -> channel midpoint.
+        assert!(
+            ammo_srgba_close(ammo_bar_low_color(0.0), mid, 1e-5),
+            "t=0 got {:?} want {mid:?}",
+            ammo_bar_low_color(0.0)
+        );
+        // Crest: sin = 1 -> bright red-orange pulse colour.
+        let crest_t = 0.5 * pi / AMMO_PULSE_RAD_PER_S;
+        assert!(
+            ammo_srgba_close(ammo_bar_low_color(crest_t), AMMO_BAR_LOW_PULSE_COLOR, 1e-5),
+            "crest got {:?}",
+            ammo_bar_low_color(crest_t)
+        );
+        // Trough: sin = -1 -> deep red base colour.
+        let trough_t = 1.5 * pi / AMMO_PULSE_RAD_PER_S;
+        assert!(
+            ammo_srgba_close(ammo_bar_low_color(trough_t), AMMO_BAR_LOW_COLOR, 1e-5),
+            "trough got {:?}",
+            ammo_bar_low_color(trough_t)
+        );
+        // Non-finite t rests at the midpoint (same as t = 0).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                ammo_srgba_close(ammo_bar_low_color(bad), mid, 1e-5),
+                "t={bad} got {:?}",
+                ammo_bar_low_color(bad)
+            );
+            assert!(ammo_srgba_close(
+                ammo_bar_low_color(bad),
+                ammo_bar_low_color(0.0),
+                1e-5
+            ));
+        }
+        // Same pulse shape as the big ammo counter: per-channel equality.
+        for t in [0.0f32, 0.1, 0.4, 0.9, 1.7] {
+            let bar = ammo_bar_low_color(t);
+            let counter = ammo_color(false, true, true, t);
+            assert!(
+                ammo_srgba_close(bar, counter, 1e-5),
+                "t={t} bar={bar:?} counter={counter:?}"
+            );
+        }
+        // Periodic with TAU / AMMO_PULSE_RAD_PER_S.
+        let period = std::f32::consts::TAU / AMMO_PULSE_RAD_PER_S;
+        for t in [0.0f32, 0.1, 0.4, 0.9, 1.7, crest_t, trough_t] {
+            assert!(
+                ammo_srgba_close(ammo_bar_low_color(t), ammo_bar_low_color(t + period), 1e-5),
+                "period t={t}"
+            );
+        }
+        // Sweep: finite, opaque, bounded between base and pulse, deterministic.
+        let lo = AMMO_BAR_LOW_COLOR.to_srgba();
+        let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
+        for i in 0..200u32 {
+            let t = i as f32 * 0.031;
+            let c = ammo_bar_low_color(t);
+            let s = c.to_srgba();
+            assert!(
+                s.red.is_finite() && s.green.is_finite() && s.blue.is_finite(),
+                "t={t}"
+            );
+            assert!((s.alpha - 1.0).abs() <= 1e-6, "t={t} alpha={}", s.alpha);
+            for (v, a, b) in [
+                (s.red, lo.red, hi.red),
+                (s.green, lo.green, hi.green),
+                (s.blue, lo.blue, hi.blue),
+            ] {
+                assert!(v >= a - 1e-5 && v <= b + 1e-5, "t={t} v={v}");
+            }
+            let again = ammo_bar_low_color(t).to_srgba();
+            assert_eq!(
+                (s.red, s.green, s.blue, s.alpha),
+                (again.red, again.green, again.blue, again.alpha),
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn ammo_bar_color_low_ammo_uses_pulse() {
+        let pi = std::f32::consts::PI;
+        let crest = 0.5 * pi / AMMO_PULSE_RAD_PER_S;
+        let idle = AMMO_BAR_IDLE_COLOR;
+        let finite = |c: Color| {
+            let s = c.to_srgba();
+            s.red.is_finite() && s.green.is_finite() && s.blue.is_finite() && s.alpha.is_finite()
+        };
+        // Low ammo while alive uses the pulse at the given time.
+        assert!(ammo_srgba_close(
+            ammo_bar_color(0.0, 2.0, true, true, 0.0, 0.0),
+            ammo_bar_low_color(0.0),
+            1e-5
+        ));
+        assert!(ammo_srgba_close(
+            ammo_bar_color(0.0, 2.0, true, true, 0.0, crest),
+            ammo_bar_low_color(crest),
+            1e-5
+        ));
+        assert!(ammo_srgba_close(
+            ammo_bar_color(0.0, 2.0, true, true, 0.0, crest),
+            AMMO_BAR_LOW_PULSE_COLOR,
+            1e-5
+        ));
+        // Not low ammo (alive or dead) and dead low-ammo stay idle grey-blue.
+        for &(low, alive) in &[(false, true), (false, false), (true, false)] {
+            for t in [0.0f32, crest, f32::NAN, f32::INFINITY] {
+                let c = ammo_bar_color(0.0, 2.0, low, alive, 0.0, t);
+                assert!(
+                    ammo_srgba_close(c, idle, 1e-5),
+                    "low={low} alive={alive} t={t} got {c:?}"
+                );
+            }
+        }
+        // Dead low-ammo does not pulse: crest equals midpoint equals base-idle.
+        let dead_a = ammo_bar_color(0.0, 2.0, true, false, 0.0, 0.0);
+        let dead_b = ammo_bar_color(0.0, 2.0, true, false, 0.0, crest);
+        assert!(ammo_srgba_close(dead_a, dead_b, 1e-5));
+        // Valid reload wins over the low-ammo pulse for any t.
+        for &(progress, r) in &[(0.0f32, 2.0f32), (0.5, 1.0), (1.0, 0.0001)] {
+            for t in [
+                0.0f32,
+                crest,
+                1.5 * pi / AMMO_PULSE_RAD_PER_S,
+                -3.0,
+                f32::NAN,
+            ] {
+                let got = ammo_bar_color(r, 2.0, true, true, progress, t);
+                assert!(
+                    ammo_srgba_close(got, reload_bar_fill_color(progress), 1e-5),
+                    "progress={progress} t={t}"
+                );
+            }
+        }
+        // Invalid reload durations fall back to low pulse / idle.
+        for (r, rs) in [
+            (1.0f32, 0.0f32),
+            (1.0, f32::NAN),
+            (f32::NAN, 2.0),
+            (1.0, -1.0),
+            (1.0, f32::INFINITY),
+        ] {
+            for t in [0.0f32, crest, 0.7, f32::NAN] {
+                let c = ammo_bar_color(r, rs, true, true, 0.5, t);
+                assert!(
+                    ammo_srgba_close(c, ammo_bar_low_color(t), 1e-5),
+                    "r={r} rs={rs} t={t}"
+                );
+                let d = ammo_bar_color(r, rs, true, false, 0.5, t);
+                assert!(ammo_srgba_close(d, idle, 1e-5), "dead r={r} rs={rs} t={t}");
+                let n = ammo_bar_color(r, rs, false, true, 0.5, t);
+                assert!(
+                    ammo_srgba_close(n, idle, 1e-5),
+                    "not low r={r} rs={rs} t={t}"
+                );
+            }
+        }
+        // All outputs finite and deterministic across a sweep.
+        for i in 0..=100u32 {
+            let p = i as f32 / 100.0;
+            let t = i as f32 * 0.037;
+            let c = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p, t);
+            assert!(finite(c), "p={p} t={t}");
+            let d = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p, t);
+            assert_eq!(c, d);
+        }
+    }
+
     #[test]
     fn ammo_bar_color_heats_during_reload_and_keeps_low_idle() {
         let approx = |a: f32, b: f32, eps: f32| (a - b).abs() <= eps;
@@ -8630,9 +8841,12 @@ mod tests {
             let s = c.to_srgba();
             s.red.is_finite() && s.green.is_finite() && s.blue.is_finite() && s.alpha.is_finite()
         };
+        let pi = std::f32::consts::PI;
+        let crest_t = 0.5 * pi / AMMO_PULSE_RAD_PER_S;
+        let mid = ammo_bar_low_midpoint();
         // Valid reload: matches reload_bar_fill_color at start, mid, and done.
         for (progress, r) in [(0.0f32, 2.0f32), (0.5, 1.0), (1.0, 0.0001)] {
-            let got = ammo_bar_color(r, 2.0, false, true, progress).to_srgba();
+            let got = ammo_bar_color(r, 2.0, false, true, progress, 0.0).to_srgba();
             let want = reload_bar_fill_color(progress).to_srgba();
             assert!(approx(got.red, want.red, 1e-5), "progress={progress}");
             assert!(approx(got.green, want.green, 1e-5), "progress={progress}");
@@ -8640,13 +8854,13 @@ mod tests {
             assert!(approx(got.alpha, want.alpha, 1e-5), "progress={progress}");
         }
         // Reload colour wins over low-ammo/dead branches.
-        let dead_reload = ammo_bar_color(1.0, 2.0, true, false, 0.0).to_srgba();
+        let dead_reload = ammo_bar_color(1.0, 2.0, true, false, 0.0, crest_t).to_srgba();
         let start = reload_bar_fill_color(0.0).to_srgba();
         assert!(approx(dead_reload.red, start.red, 1e-5));
         assert!(approx(dead_reload.green, start.green, 1e-5));
         assert!(approx(dead_reload.blue, start.blue, 1e-5));
         assert!(approx(dead_reload.alpha, start.alpha, 1e-5));
-        // Invalid reload durations take the low/idle branch.
+        // Invalid reload durations take the low pulse / idle branch.
         for (r, rs) in [
             (1.0f32, 0.0f32),
             (1.0, f32::NAN),
@@ -8654,17 +8868,16 @@ mod tests {
             (1.0, -1.0),
             (1.0, f32::INFINITY),
         ] {
-            let c = ammo_bar_color(r, rs, true, true, 0.5).to_srgba();
-            assert!(approx(c.red, low.red, 1e-5), "r={r} rs={rs}");
-            assert!(approx(c.green, low.green, 1e-5), "r={r} rs={rs}");
-            assert!(approx(c.blue, low.blue, 1e-5), "r={r} rs={rs}");
-            // Low ammo while dead -> idle.
-            let d = ammo_bar_color(r, rs, true, false, 0.5).to_srgba();
+            // Non-finite t -> midpoint of the low-ammo pulse.
+            let c = ammo_bar_color(r, rs, true, true, 0.5, f32::NAN);
+            assert!(ammo_srgba_close(c, mid, 1e-5), "r={r} rs={rs} got {c:?}");
+            // Low ammo while dead -> idle even at the pulse crest.
+            let d = ammo_bar_color(r, rs, true, false, 0.5, crest_t).to_srgba();
             assert!(approx(d.red, idle.red, 1e-5), "r={r} rs={rs}");
             assert!(approx(d.green, idle.green, 1e-5), "r={r} rs={rs}");
             assert!(approx(d.blue, idle.blue, 1e-5), "r={r} rs={rs}");
         }
-        // Low-ammo colour is the documented red.
+        // Low-ammo base colour is the documented red.
         assert!(approx(low.red, 0.92, 1e-5));
         assert!(approx(low.green, 0.28, 1e-5));
         assert!(approx(low.blue, 0.20, 1e-5));
@@ -8674,32 +8887,40 @@ mod tests {
         assert!(approx(idle.blue, 0.72, 1e-5));
         // Not low ammo -> idle regardless of alive.
         for alive in [false, true] {
-            let c = ammo_bar_color(0.0, 2.0, false, alive, 0.5).to_srgba();
+            let c = ammo_bar_color(0.0, 2.0, false, alive, 0.5, crest_t).to_srgba();
             assert!(approx(c.red, idle.red, 1e-5));
             assert!(approx(c.green, idle.green, 1e-5));
             assert!(approx(c.blue, idle.blue, 1e-5));
         }
-        // Low ammo while alive -> red; while dead -> idle.
-        let red = ammo_bar_color(0.0, 2.0, true, true, 0.5).to_srgba();
-        assert!(approx(red.red, low.red, 1e-5));
-        assert!(approx(red.green, low.green, 1e-5));
-        assert!(approx(red.blue, low.blue, 1e-5));
-        let dead = ammo_bar_color(0.0, 2.0, true, false, 0.5).to_srgba();
+        // Low ammo while alive pulses: non-finite t -> midpoint, crest ->
+        // bright pulse; while dead -> idle.
+        let mid_got = ammo_bar_color(0.0, 2.0, true, true, 0.5, f32::INFINITY);
+        assert!(
+            ammo_srgba_close(mid_got, mid, 1e-5),
+            "non-finite t got {mid_got:?}"
+        );
+        let bright = ammo_bar_color(0.0, 2.0, true, true, 0.5, crest_t);
+        assert!(
+            ammo_srgba_close(bright, AMMO_BAR_LOW_PULSE_COLOR, 1e-5),
+            "crest got {bright:?}"
+        );
+        let dead = ammo_bar_color(0.0, 2.0, true, false, 0.5, crest_t).to_srgba();
         assert!(approx(dead.red, idle.red, 1e-5));
         assert!(approx(dead.green, idle.green, 1e-5));
         assert!(approx(dead.blue, idle.blue, 1e-5));
         // Not reloading uses idle for the progress argument pan.
-        let not_reloading = ammo_bar_color(0.0, 2.0, false, true, 0.5).to_srgba();
+        let not_reloading = ammo_bar_color(0.0, 2.0, false, true, 0.5, crest_t).to_srgba();
         assert!(approx(not_reloading.red, idle.red, 1e-5));
         assert!(approx(not_reloading.green, idle.green, 1e-5));
         assert!(approx(not_reloading.blue, idle.blue, 1e-5));
         // All outputs finite and deterministic across a sweep.
         for i in 0..=100u32 {
             let p = i as f32 / 100.0;
-            let c = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p);
-            assert!(finite(c), "p={p}");
+            let t = i as f32 * 0.037;
+            let c = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p, t);
+            assert!(finite(c), "p={p} t={t}");
             let a = c.to_srgba();
-            let b = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p).to_srgba();
+            let b = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p, t).to_srgba();
             assert_eq!(
                 (a.red, a.green, a.blue, a.alpha),
                 (b.red, b.green, b.blue, b.alpha)
