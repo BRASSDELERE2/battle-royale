@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#727)
+## Client feature/graphics pass (2026-12-15, PRs #394-#730)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3148,6 +3148,24 @@
   `wall_tint_rgb_flash_brightens_tint_and_guards` and
   `wall_base_color_flash_matches_blend_at_zero_and_keeps_alpha` added
   (existing zone_fx tests untouched; 644 tests at merge).
+- **Per-weapon VFX burst counts (#730)**: `vfx.rs` adds pure
+  `pub fn hit_pop_spark_count_for(killed: bool, size_scale: f32) -> u32`
+  and `pub fn impact_chip_count_for(on_player: bool, size_scale: f32) ->
+  u32` near `hit_pop_spark_base`: each multiplies its base
+  (`hit_pop_spark_base(killed)` 12 kill / 5 hit; 12 chips for player hits /
+  8 for world hits) by `sanitize_impact_scale(size_scale)` (non-finite ->
+  1.0, clamped 0.5..1.5), rounds to nearest and floors at 1. Scale 1.0
+  (rifle/unknown/empty) returns the base exactly; results are bounded
+  1..=18. `update_vfx` uses `scaled_count(impact_chip_count_for(on_player,
+  scale), density)` for `ImpactBurst` chips (dust puff unchanged) and
+  `scaled_count(hit_pop_spark_count_for(killed, scale), density)` for
+  `HitPop` sparks, while emit speed/size args (`2.6 * scale`, `scale`;
+  `hit_pop_spark_speed(killed) * scale`, `scale`) and density behaviour
+  stay unchanged; heavy weapons throw more chips/sparks and the SMG fewer.
+  Module, `VfxEvent` and `VfxQueue` docs updated; tests
+  `hit_pop_spark_count_for_scales_base_and_guards` and
+  `impact_chip_count_for_scales_base_and_guards` added (existing tests
+  unchanged; 648 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

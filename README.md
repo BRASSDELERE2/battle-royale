@@ -772,8 +772,18 @@ Working, in the current build:
   SMG hit (1.5, 2.5)), carried by the new `HitPop.spin_scale` /
   `VfxEvent::HitPop.spin_scale` field from `hit_pop_for` and sanitized to
   0.5..1.5 (non-finite fallback 1.0), with legacy `hit_pop` staying neutral
-  at 1.0 while the kill/hit base spin rates, pop scale curve, spark counts
-  and pooling stay unchanged, local and remote
+  at 1.0 while the kill/hit base spin rates, pop scale curve and pooling
+  stay unchanged, and the particle counts now also scale per weapon via
+  `hit_pop_spark_count_for` (12 kill / 5 hit base sparks) and
+  `impact_chip_count_for` (12 player / 8 world base chips): both multiply
+  the base by `sanitize_impact_scale` of the per-weapon size scale
+  (non-finite falls back to 1.0, clamped 0.5..1.5), round to nearest and
+  floor at 1, so heavy weapons throw more chips and sparks while the SMG
+  throws fewer, rifle/unknown/empty keep the historical counts exactly,
+  and results are bounded 1..=18; `update_vfx` applies them before density
+  scaling (chips for `ImpactBurst`, sparks for `HitPop`) while the
+  size/speed scaling, `hit_pop_spark_base`, `hit_pop_spark_speed` and
+  density behaviour stay unchanged, local and remote
   landing/footstep dust (local player strides emit the same ground dust
   puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
   above the stride position, driven from the existing `FootstepScheduler`
