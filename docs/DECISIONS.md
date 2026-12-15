@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#626)
+## Client feature/graphics pass (2026-12-15, PRs #394-#628)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1977,6 +1977,23 @@
   hit/kill colours and all other HUD logic are unchanged. Module docs
   hitmarker bullet updated; tests `hit_sub_color_splits_kill_and_hit` and
   `hit_sub_constants_are_distinct_and_finite`.
+- **HUD FIGHT banner alpha pulse (#628)**: `hud.rs` gains
+  `pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78` and
+  `pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0` next to
+  `FIGHT_BANNER_S` / `FIGHT_BANNER_FADE_S`, plus pure
+  `pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32`:
+  it takes `base = fight_banner_alpha(timer, duration)`, returns 0.0 when
+  `base <= 0.0` (hidden/expired/invalid), treats non-finite `t` as 0.0,
+  computes `s = 0.5 + 0.5 * sin(tt * FIGHT_BANNER_PULSE_RAD_PER_S)` and
+  returns `base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN)
+  * s)`, i.e. a 0.78..=1.0 breathing multiplier that never exceeds the fade
+  envelope. `update_hud`'s p7 `FightBannerText` loop now passes
+  `fight_banner_pulse_alpha(hud.fight_banner_timer, FIGHT_BANNER_S, t)` as
+  the banner alpha instead of `fight_banner_alpha(...)`; visibility, fade
+  rules, text, colour RGB and pooling are unchanged. Module docs and loop
+  comment updated; tests
+  `fight_banner_pulse_alpha_breathes_within_fade_envelope` and
+  `fight_banner_pulse_alpha_keeps_fade_envelope_bounds`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
