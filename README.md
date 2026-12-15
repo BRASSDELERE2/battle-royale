@@ -339,7 +339,10 @@ Working, in the current build:
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead), a sprint pose (while
   sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
-  about the view axis, returning when not sprinting), an airborne vertical
+  about the view axis, returning when not sprinting; the carry pose scales
+  per equipped weapon — sniper 1.2x deepest, LMG 1.15x, shotgun 1.1x, SMG
+  0.85x shallowest, rifle/unknown 1.0x — with pose weight exactly 0.0 at
+  rest so the resting pose and rotation stay unchanged), an airborne vertical
   inertia lag (while airborne the weapon trails up to 10 mm opposite
   vertical velocity - jumping lags it down, falling lags it up - eased at
   9/s and exactly zero when grounded or dead), and dry firing on
