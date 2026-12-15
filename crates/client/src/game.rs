@@ -735,6 +735,11 @@ pub struct Viewmodel {
     /// view-axis cant ([`SPRINT_POSE_ROLL_RAD`]). Exactly 0.0 at rest and
     /// for every non-sprint move state, leaving the resting pose bit-identical.
     pub sprint_pose: f32,
+    /// Current camera-up-axis airborne lag offset (metres, camera frame),
+    /// eased toward `viewmodel_air_lag_target(local.state.vel.y,
+    /// local.state.grounded)` in `update_viewmodel`. Exactly 0.0 when
+    /// grounded, dead, or at rest, leaving the resting pose bit-identical.
+    pub air_lag: f32,
 }
 
 /// Viewmodel color scheme for one weapon: sRGB base colors for the
@@ -3475,6 +3480,74 @@ pub fn sprint_pose_step(current: f32, target: f32, dt: f32) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Viewmodel air inertia lag: the gun trails slightly behind vertical motion
+// ---------------------------------------------------------------------------
+
+/// Peak vertical lag (metres, camera up axis, 10 mm) of the viewmodel while
+/// airborne at [`VIEWMODEL_AIR_LAG_REF_SPEED_MPS`] of vertical speed. Jumping
+/// upward yields a negative up offset (the gun lags downward); falling yields
+/// a positive up offset (the gun lags upward). When grounded the lag is
+/// exactly 0.0 so the resting weapon pose is bit-identical.
+pub const VIEWMODEL_AIR_LAG_MAX_M: f32 = 0.010;
+/// Vertical speed (metres per second) that produces the full
+/// [`VIEWMODEL_AIR_LAG_MAX_M`] lag; faster vertical motion saturates.
+pub const VIEWMODEL_AIR_LAG_REF_SPEED_MPS: f32 = 8.0;
+/// Exponential smoothing rate (weight per second) of [`Viewmodel::air_lag`]:
+/// at 9.0 /s the lag reaches ~95% of its target in ~0.33 s and eases back to
+/// rest at the same pace when the player lands or dies.
+pub const VIEWMODEL_AIR_LAG_RESPONSE_PER_S: f32 = 9.0;
+
+/// Target camera-up-axis airborne lag offset (metres) for a signed vertical
+/// speed: scale by `1.0 / VIEWMODEL_AIR_LAG_REF_SPEED_MPS`, clamp to
+/// `-1.0..=1.0`, negate, and multiply by [`VIEWMODEL_AIR_LAG_MAX_M`]. Positive
+/// vertical speed (jumping upward) yields a negative up offset, so the weapon
+/// lags downward; negative vertical speed (falling) yields a positive up
+/// offset. Grounded yields `0.0` regardless of speed, and non-finite speeds
+/// yield `0.0`; the result is always finite and within
+/// `-VIEWMODEL_AIR_LAG_MAX_M..=VIEWMODEL_AIR_LAG_MAX_M`.
+pub fn viewmodel_air_lag_target(vertical_speed: f32, grounded: bool) -> f32 {
+    if grounded || !vertical_speed.is_finite() {
+        return 0.0;
+    }
+    -(vertical_speed / VIEWMODEL_AIR_LAG_REF_SPEED_MPS).clamp(-1.0, 1.0) * VIEWMODEL_AIR_LAG_MAX_M
+}
+
+/// Advance the viewmodel air lag one frame toward `target` over `dt` seconds:
+/// frame-rate-independent exponential smoothing at
+/// [`VIEWMODEL_AIR_LAG_RESPONSE_PER_S`], clamped to
+/// `-VIEWMODEL_AIR_LAG_MAX_M..=VIEWMODEL_AIR_LAG_MAX_M`.
+///
+/// A non-finite `current` snaps to `target` clamped to the lag range when
+/// `target` is finite (and to `0.0` otherwise) so a bad value cannot stick.
+/// A non-finite `target` or `dt`, or `dt <= 0.0`, leaves `current` unchanged
+/// (clamped to the lag range). Otherwise the step factor is
+/// `(dt * VIEWMODEL_AIR_LAG_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large `dt`
+/// lands exactly on `target` without overshooting. When easing back to a
+/// `0.0` target, once the result is within `1e-6 * VIEWMODEL_AIR_LAG_MAX_M`
+/// (10 nanometres) it snaps to exactly `0.0`, so the resting pose settles
+/// bit-identically instead of stalling on subnormal floats.
+pub fn viewmodel_air_lag_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return if target.is_finite() {
+            target.clamp(-VIEWMODEL_AIR_LAG_MAX_M, VIEWMODEL_AIR_LAG_MAX_M)
+        } else {
+            0.0
+        };
+    }
+    if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return current.clamp(-VIEWMODEL_AIR_LAG_MAX_M, VIEWMODEL_AIR_LAG_MAX_M);
+    }
+    let k = (dt * VIEWMODEL_AIR_LAG_RESPONSE_PER_S).clamp(0.0, 1.0);
+    let next =
+        (current + (target - current) * k).clamp(-VIEWMODEL_AIR_LAG_MAX_M, VIEWMODEL_AIR_LAG_MAX_M);
+    if target == 0.0 && next.abs() <= VIEWMODEL_AIR_LAG_MAX_M * 1e-6 {
+        0.0
+    } else {
+        next
+    }
+}
+
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
 /// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
 /// the sparkle/dust pops where the crate visually floats.
@@ -4049,6 +4122,15 @@ fn update_viewmodel(
         dt,
     );
 
+    // Airborne inertia: lag the weapon vertically opposite vertical velocity,
+    // easing back to exactly 0.0 when grounded or dead.
+    let air_target = if local.state.alive {
+        viewmodel_air_lag_target(local.state.vel.y, local.state.grounded)
+    } else {
+        0.0
+    };
+    viewmodel.air_lag = viewmodel_air_lag_step(viewmodel.air_lag, air_target, dt);
+
     // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
     // across the +/-PI seam) into a clamped camera-frame lag target and
     // ease the current offset toward it. The first frame after startup
@@ -4136,6 +4218,10 @@ fn update_viewmodel(
         // Strafe inertia: trail the gun slightly opposite lateral motion;
         // exactly 0.0 at rest, leaving the resting pose bit-identical.
         + right * viewmodel.strafe_lag
+        // Airborne inertia: trail the gun vertically opposite vertical
+        // motion; exactly 0.0 when grounded, dead, or at rest, leaving the
+        // resting pose bit-identical.
+        + up * viewmodel.air_lag
         // Idle breathing sway: vanishes at full movement (`idle_r` and
         // `idle_u` are exactly 0.0 then), leaving sprint poses intact.
         + right * idle_r
@@ -7330,5 +7416,293 @@ mod tests {
         assert!((SPRINT_POSE_DOWN_M - 2.0 * half_down).abs() < 1e-6);
         assert!((SPRINT_POSE_BACK_M - 2.0 * half_back).abs() < 1e-6);
         assert!((SPRINT_POSE_ROLL_RAD - 2.0 * half_roll).abs() < 1e-6);
+    }
+
+    #[test]
+    fn viewmodel_air_lag_target_signs_and_guards() {
+        let max = VIEWMODEL_AIR_LAG_MAX_M;
+        let ref_speed = VIEWMODEL_AIR_LAG_REF_SPEED_MPS;
+        let response = VIEWMODEL_AIR_LAG_RESPONSE_PER_S;
+        for c in [max, ref_speed, response] {
+            assert!(c.is_finite() && c > 0.0, "constant {c}");
+        }
+        // Grounded gives exactly zero lag at any vertical speed.
+        for speed in [0.0_f32, 8.0, -8.0, 100.0, -100.0] {
+            assert_eq!(
+                viewmodel_air_lag_target(speed, true),
+                0.0,
+                "grounded speed {speed}"
+            );
+        }
+        // Airborne at rest gives exactly zero lag.
+        assert_eq!(viewmodel_air_lag_target(0.0, false), 0.0);
+        // Jumping upward (positive vertical speed) lags the gun down
+        // (negative up-axis offset), falling lags it up, symmetric.
+        assert_eq!(viewmodel_air_lag_target(8.0, false), -max);
+        assert_eq!(viewmodel_air_lag_target(-8.0, false), max);
+        let half_up = viewmodel_air_lag_target(4.0, false);
+        assert!(half_up.is_finite());
+        assert!((half_up + 0.5 * max).abs() < 1e-6, "half up {half_up}");
+        let half_down = viewmodel_air_lag_target(-4.0, false);
+        assert!(half_down.is_finite());
+        assert!(
+            (half_down - 0.5 * max).abs() < 1e-6,
+            "half down {half_down}"
+        );
+        // Saturation beyond the reference vertical speed.
+        assert_eq!(viewmodel_air_lag_target(80.0, false), -max);
+        assert_eq!(viewmodel_air_lag_target(-80.0, false), max);
+        // Non-finite speeds yield exactly zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(viewmodel_air_lag_target(bad, false), 0.0, "speed {bad}");
+            assert_eq!(viewmodel_air_lag_target(bad, true), 0.0, "speed {bad}");
+        }
+        // Sweep: always finite and within +/-MAX.
+        for speed in [
+            -1e30_f32, -80.0, -8.0, -4.0, -0.1, 0.0, 0.1, 4.0, 8.0, 80.0, 1e30,
+        ] {
+            for grounded in [false, true] {
+                let r = viewmodel_air_lag_target(speed, grounded);
+                assert!(r.is_finite(), "speed {speed} grounded {grounded} gave {r}");
+                assert!(
+                    (-max..=max).contains(&r),
+                    "speed {speed} grounded {grounded} gave {r}"
+                );
+            }
+        }
+        // Deterministic: repeated calls give identical bits.
+        for speed in [-8.0_f32, -4.0, 0.0, 4.0, 8.0] {
+            for grounded in [false, true] {
+                assert_eq!(
+                    viewmodel_air_lag_target(speed, grounded).to_bits(),
+                    viewmodel_air_lag_target(speed, grounded).to_bits(),
+                    "speed {speed} grounded {grounded}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_air_lag_step_eases_and_guards() {
+        let max = VIEWMODEL_AIR_LAG_MAX_M;
+        // dt 0, negative dt and -0.0 hold the clamped current lag.
+        assert_eq!(viewmodel_air_lag_step(0.008, max, 0.0), 0.008);
+        assert_eq!(viewmodel_air_lag_step(0.008, -max, -1.0), 0.008);
+        assert_eq!(viewmodel_air_lag_step(0.008, 0.0, -0.0), 0.008);
+        // Zero dt with out-of-range current clamps to +/-MAX.
+        assert_eq!(viewmodel_air_lag_step(max * 2.0, 0.0, 0.0), max);
+        assert_eq!(viewmodel_air_lag_step(-max * 2.0, 0.0, 0.0), -max);
+        // NaN / infinite dt holds the clamped current lag.
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_air_lag_step(0.008, max, bad_dt),
+                0.008,
+                "dt {bad_dt}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(max * 2.0, 0.0, bad_dt),
+                max,
+                "dt {bad_dt}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(-max * 2.0, 0.0, bad_dt),
+                -max,
+                "dt {bad_dt}"
+            );
+        }
+        // Non-finite current snaps to the clamped finite target, or 0.0 when
+        // the target is also non-finite.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_air_lag_step(bad, 0.5 * max, 1.0 / 60.0),
+                0.5 * max,
+                "current {bad}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(bad, max * 3.0, 1.0 / 60.0),
+                max,
+                "current {bad}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(bad, -max * 3.0, 1.0 / 60.0),
+                -max,
+                "current {bad}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(bad, f32::NAN, 1.0 / 60.0),
+                0.0,
+                "current {bad}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(bad, f32::INFINITY, 1.0 / 60.0),
+                0.0,
+                "current {bad}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step(bad, f32::NEG_INFINITY, 1.0 / 60.0),
+                0.0,
+                "current {bad}"
+            );
+        }
+        // Non-finite target returns the clamped current lag.
+        assert_eq!(viewmodel_air_lag_step(0.008, f32::NAN, 1.0 / 60.0), 0.008);
+        assert_eq!(
+            viewmodel_air_lag_step(0.008, f32::INFINITY, 1.0 / 60.0),
+            0.008
+        );
+        assert_eq!(
+            viewmodel_air_lag_step(0.008, f32::NEG_INFINITY, 1.0 / 60.0),
+            0.008
+        );
+        assert_eq!(viewmodel_air_lag_step(max * 2.0, f32::NAN, 1.0 / 60.0), max);
+        assert_eq!(
+            viewmodel_air_lag_step(-max * 2.0, f32::NAN, 1.0 / 60.0),
+            -max
+        );
+        // dt = 1 / response gives k = 1.0 and lands fully on the target.
+        let full_dt = 1.0 / VIEWMODEL_AIR_LAG_RESPONSE_PER_S;
+        for &(cur, tgt) in &[
+            (0.0_f32, max),
+            (0.0, -max),
+            (max, 0.0),
+            (-max, 0.0),
+            (0.25 * max, -max),
+        ] {
+            let got = viewmodel_air_lag_step(cur, tgt, full_dt);
+            assert!((got - tgt).abs() < 1e-6, "full dt {cur}->{tgt} gave {got}");
+        }
+        // Half a response time moves halfway toward the target.
+        let half_dt = 0.5 / VIEWMODEL_AIR_LAG_RESPONSE_PER_S;
+        let half = viewmodel_air_lag_step(0.0, max, half_dt);
+        assert!(half.is_finite());
+        assert!((half - 0.5 * max).abs() < 1e-6, "half {half}");
+        let half_back = viewmodel_air_lag_step(max, -max, half_dt);
+        assert!(half_back.is_finite());
+        assert!(half_back.abs() < 1e-6, "half back {half_back}");
+        // Repeated steps converge toward the target without overshoot.
+        let dt = 1.0 / 60.0;
+        let target = -max;
+        let mut lag = 0.0_f32;
+        let mut prev = lag;
+        for i in 0..120 {
+            lag = viewmodel_air_lag_step(lag, target, dt);
+            assert!(lag.is_finite(), "frame {i} gave {lag}");
+            assert!(lag <= prev, "frame {i} rose: {lag} > {prev}");
+            assert!((target..=0.0).contains(&lag), "frame {i} overshot: {lag}");
+            assert!((-max..=max).contains(&lag), "frame {i} left bounds: {lag}");
+            prev = lag;
+        }
+        assert!((lag - target).abs() < 1e-4, "lag after 2 s was {lag}");
+        // Zero target relaxes the lag toward zero, monotonically, and
+        // eventually reaches exactly 0.0.
+        let mut prev = lag;
+        let mut reached_zero = false;
+        for i in 0..5000 {
+            lag = viewmodel_air_lag_step(lag, 0.0, dt);
+            assert!(lag.is_finite(), "frame {i} gave {lag}");
+            assert!(lag >= prev, "frame {i} fell: {lag} < {prev}");
+            assert!((-max..=0.0).contains(&lag), "frame {i} overshot: {lag}");
+            assert!((-max..=max).contains(&lag), "frame {i} left bounds: {lag}");
+            prev = lag;
+            if lag == 0.0 {
+                reached_zero = true;
+                break;
+            }
+        }
+        assert!(reached_zero, "target 0 never reached exact 0.0; at {lag}");
+        assert_eq!(lag, 0.0);
+        // Out-of-range finite current/target always clamp / stay in bounds.
+        for &(cur, tgt) in &[
+            (-1.0_f32, 1.0_f32),
+            (1.0, -1.0),
+            (-1.0, -1.0),
+            (1.0, 1.0),
+            (max * 4.0, -max * 4.0),
+        ] {
+            // Even with dt = 0 the out-of-range current clamps immediately.
+            let held = viewmodel_air_lag_step(cur, tgt, 0.0);
+            assert!(held.is_finite() && (-max..=max).contains(&held));
+            let mut v = cur;
+            for _ in 0..120 {
+                v = viewmodel_air_lag_step(v, tgt, dt);
+                assert!(
+                    v.is_finite() && (-max..=max).contains(&v),
+                    "{cur}->{tgt} gave {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_air_lag_simulation_60hz() {
+        let max = VIEWMODEL_AIR_LAG_MAX_M;
+        let dt = 1.0_f32 / 60.0;
+        // Falling at the reference speed gives full positive (upward) lag.
+        let target = viewmodel_air_lag_target(-8.0, false);
+        assert_eq!(target, max);
+        // Frame one moves exactly by k = RESPONSE * dt.
+        let k = (VIEWMODEL_AIR_LAG_RESPONSE_PER_S * dt).clamp(0.0, 1.0);
+        let mut lag = 0.0_f32;
+        lag = viewmodel_air_lag_step(lag, target, dt);
+        let expected_first = target * k;
+        assert!(
+            (lag - expected_first).abs() < 1e-5,
+            "first frame {lag} vs {expected_first}"
+        );
+        assert!(lag > 0.0 && lag <= target, "first frame {lag}");
+        // Over one second the lag approaches the full target monotonically,
+        // stays within 1% and never exceeds +/-MAX.
+        let mut prev = lag;
+        for frame in 2..=60 {
+            lag = viewmodel_air_lag_step(lag, target, dt);
+            assert!(lag.is_finite(), "frame {frame} gave {lag}");
+            assert!(lag >= prev, "frame {frame} fell: {lag} < {prev}");
+            assert!(lag <= target, "frame {frame} overshot: {lag}");
+            assert!(
+                (-max..=max).contains(&lag),
+                "frame {frame} left bounds: {lag}"
+            );
+            prev = lag;
+        }
+        assert!(
+            lag > 0.99 * target && lag <= target,
+            "after 60 frames lag was {lag}, target {target}"
+        );
+        // Landing (target 0) decays monotonically to exactly 0.0 within the
+        // snap window: 0.85^n drops below the 1e-6 snap band at ~frame 86.
+        let mut prev = lag;
+        let mut reached_zero_at = None;
+        for frame in 1..=128 {
+            lag = viewmodel_air_lag_step(lag, 0.0, dt);
+            assert!(lag.is_finite(), "decay frame {frame} gave {lag}");
+            assert!(lag <= prev, "decay frame {frame} rose: {lag} > {prev}");
+            assert!(lag >= 0.0, "decay frame {frame} crossed zero: {lag}");
+            assert!(
+                (-max..=max).contains(&lag),
+                "decay frame {frame} left bounds: {lag}"
+            );
+            prev = lag;
+            if lag == 0.0 && reached_zero_at.is_none() {
+                reached_zero_at = Some(frame);
+            }
+        }
+        let reached = reached_zero_at.expect("target 0 never reached exact 0.0");
+        assert!(reached <= 128, "settled at frame {reached}");
+        assert_eq!(lag, 0.0);
+        // Full jump/fall reversal sweep never exceeds +/-MAX.
+        let mut lag = 0.0_f32;
+        for frame in 0..600 {
+            let tgt = if (frame / 30) % 2 == 0 {
+                viewmodel_air_lag_target(8.0, false)
+            } else {
+                viewmodel_air_lag_target(-8.0, false)
+            };
+            lag = viewmodel_air_lag_step(lag, tgt, dt);
+            assert!(lag.is_finite(), "sweep frame {frame} gave {lag}");
+            assert!(
+                (-max..=max).contains(&lag),
+                "sweep frame {frame} left bounds: {lag}"
+            );
+        }
     }
 }
