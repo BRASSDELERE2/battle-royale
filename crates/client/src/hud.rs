@@ -9,7 +9,8 @@
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
 //! fixed pool of [`NAMEPLATE_SLOTS`] HUD labels re-placed per frame from
 //! the world camera projection (text rewritten only when id/health
-//! change).
+//! change) and are line-of-sight gated: a voxel DDA ray from the camera to
+//! the anchor hides labels behind world cover.
 //!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
@@ -50,12 +51,15 @@
 //!   `net.server_now_estimate()` / `INTERP_DELAY_S` as `update_remotes`,
 //!   anchored 2.2 m above the interpolated feet and projected through the
 //!   `WorldCamera` (in Bevy 0.20 `Camera::world_to_viewport` already
-//!   returns logical viewport pixels, matching UI `Node` units).
+//!   returns logical viewport pixels, matching UI `Node` units); hidden
+//!   when a world voxel blocks the camera-to-anchor ray
+//!   ([`nameplate_line_blocked`]).
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 use shared::movement::GrapplePhase;
+use shared::world::WorldQuery;
 use std::collections::{HashMap, VecDeque};
 
 use crate::game::{
@@ -174,6 +178,10 @@ pub const NAMEPLATE_SLOTS: usize = 8;
 pub const NAMEPLATE_HEIGHT_M: f32 = 2.2;
 /// Beyond this camera-to-anchor distance (m) a nameplate is hidden.
 pub const NAMEPLATE_MAX_DIST_M: f32 = 80.0;
+/// Line-of-sight slack (m): a raycast hit within this distance of the
+/// nameplate anchor still counts as visible, so the target's own head
+/// voxels right at the ray end cannot hide the plate.
+pub const NAMEPLATE_LOS_MARGIN_M: f32 = 0.05;
 /// Health fraction strictly above this is the green "high" band; strictly
 /// above [`NAMEPLATE_LOW_HP`] (and at/below the high threshold) is amber;
 /// everything at/below [`NAMEPLATE_LOW_HP`] is red-orange.
@@ -755,6 +763,22 @@ pub fn nameplate_visible(
         && screen_x < w + NAMEPLATE_MARGIN_PX
         && screen_y > -NAMEPLATE_MARGIN_PX
         && screen_y < h + NAMEPLATE_MARGIN_PX
+}
+
+/// Whether a world-voxel raycast hit blocks the camera-to-anchor line of
+/// sight for a nameplate. `hit_dist` is the nearest solid-voxel hit along
+/// the ray (`None` for a clear line) and `target_dist` the camera-to-anchor
+/// distance in metres. Non-finite/degenerate targets are never treated as
+/// blocked, and a hit within [`NAMEPLATE_LOS_MARGIN_M`] of the anchor still
+/// counts as visible (the head sits at/inside the ray end). Pure.
+pub fn nameplate_line_blocked(hit_dist: Option<f32>, target_dist: f32) -> bool {
+    if !target_dist.is_finite() || target_dist <= NAMEPLATE_LOS_MARGIN_M {
+        return false;
+    }
+    match hit_dist {
+        Some(d) if d.is_finite() => d < target_dist - NAMEPLATE_LOS_MARGIN_M,
+        _ => false,
+    }
 }
 
 /// Nameplate text colour from a health fraction.
@@ -2363,8 +2387,10 @@ fn update_hud(
 /// `health > 0`, a snapshot buffer and an interpolated feet position, anchor
 /// [`NAMEPLATE_HEIGHT_M`] above the feet, project through the `WorldCamera`
 /// (logical viewport px in Bevy 0.20), reject out-of-bounds/dead/far/behind-
-/// camera anchors via [`nameplate_visible`], and assign the first
-/// [`NAMEPLATE_SLOTS`] survivors to slots in id order. Then one pass over the
+/// camera anchors via [`nameplate_visible`], reject anchors whose camera ray
+/// hits world cover via `world.grid.raycast` + [`nameplate_line_blocked`],
+/// and assign the first [`NAMEPLATE_SLOTS`] survivors to slots in id order.
+/// Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
 /// `cfg.max_health`), visibility, and rebuilds the `#id  hp` string only when
 /// the slot's id/health changed. The whole pass hides the pool while a menu
@@ -2445,6 +2471,14 @@ fn update_nameplates(
                 continue;
             };
             if !nameplate_visible(screen.x, screen.y, w, h, true, dist) {
+                continue;
+            }
+            // Voxel DDA from the camera to the nameplate anchor: hidden behind
+            // cover. The margin keeps the target's own head voxels from
+            // hiding the plate.
+            let dir = (anchor - cam_pos) / dist;
+            let blocked = world.grid.raycast(cam_pos, dir, dist).map(|h| h.dist);
+            if nameplate_line_blocked(blocked, dist) {
                 continue;
             }
             let (left, top) = nameplate_top_left(screen.x, screen.y);
@@ -3098,6 +3132,39 @@ mod tests {
         assert!((t1 - 360.0 + NAMEPLATE_LIFT_PX).abs() < 1e-6);
         assert!(l1 != l2 && t1 != t2);
         assert!((l1 - l2 - 320.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nameplate_line_blocked_cases() {
+        // A hit well before the anchor is cover: blocked.
+        assert!(nameplate_line_blocked(Some(5.0), 10.0));
+        // Within the 5 cm margin: 9.95 equality is not blocked, 9.94 is.
+        assert!(!nameplate_line_blocked(Some(9.95), 10.0));
+        assert!(nameplate_line_blocked(Some(9.94), 10.0));
+        // Hit at/after the anchor is the target itself (or beyond): clear.
+        assert!(!nameplate_line_blocked(Some(10.0), 10.0));
+        assert!(!nameplate_line_blocked(Some(12.0), 10.0));
+        // No hit is a clear line.
+        assert!(!nameplate_line_blocked(None, 10.0));
+        // Non-finite hit distances never count as blocking cover.
+        assert!(!nameplate_line_blocked(Some(f32::NAN), 10.0));
+        assert!(!nameplate_line_blocked(Some(f32::INFINITY), 10.0));
+        assert!(!nameplate_line_blocked(Some(f32::NEG_INFINITY), 10.0));
+        // Degenerate targets are never blocked.
+        assert!(!nameplate_line_blocked(Some(0.0), f32::NAN));
+        assert!(!nameplate_line_blocked(Some(0.0), f32::INFINITY));
+        assert!(!nameplate_line_blocked(Some(0.0), f32::NEG_INFINITY));
+        assert!(!nameplate_line_blocked(Some(0.0), 0.0));
+        assert!(!nameplate_line_blocked(Some(0.0), -1.0));
+        assert!(!nameplate_line_blocked(Some(0.0), 0.04));
+        assert!(!nameplate_line_blocked(Some(0.0), 0.05));
+        assert!(!nameplate_line_blocked(Some(0.01), NAMEPLATE_LOS_MARGIN_M));
+        // Deterministic.
+        for _ in 0..3 {
+            assert!(nameplate_line_blocked(Some(5.0), 10.0));
+            assert!(!nameplate_line_blocked(Some(9.95), 10.0));
+            assert!(!nameplate_line_blocked(None, 10.0));
+        }
     }
 
     #[test]
