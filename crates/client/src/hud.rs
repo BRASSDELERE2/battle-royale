@@ -7,7 +7,10 @@
 //! vignette, weapon equip toast, death screen, F1 debug, H help (the overlay
 //! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
-//! screenshot), projected remote-player
+//! screenshot; the F1 debug block also reports live graphics state via
+//! [`debug_gfx_line`] and live audio state via [`debug_audio_line`] — `audio
+//! mute <on|off> gizmos <on|off>` for F7 master mute / F8 audio debug gizmos),
+//! projected remote-player
 //! nameplates, Tab-held scoreboard overlay (roster with per-player health,
 //! shield, alive count and zone radius; shown only while Tab is held in a
 //! live match).
@@ -1336,6 +1339,30 @@ pub fn debug_gfx_line(
     format!("gfx {preset} aa {aa} cas {cas} scale {scale:.2} fog {fog}")
 }
 
+/// Compact audio state line for the F1-F3 debug overlay:
+/// `audio mute {on|off} gizmos {on|off}`. `mute on` means the F7 master
+/// mute is active (all buses silent); `gizmos on` means F8 audio debug
+/// rings are being drawn. Single-line and deterministic.
+pub fn debug_audio_line(muted: bool, debug_gizmos: bool) -> String {
+    let mute = if muted { "on" } else { "off" };
+    let gizmos = if debug_gizmos { "on" } else { "off" };
+    format!("audio mute {mute} gizmos {gizmos}")
+}
+
+/// Optional audio state line for the debug overlay: returns `None` when
+/// neither resource is present (bare test Apps without the audio plugin),
+/// otherwise `Some(debug_audio_line(..))` with missing flags defaulting
+/// to false (unmuted / gizmos off). Pure.
+pub fn debug_audio_status(muted: Option<bool>, debug_gizmos: Option<bool>) -> Option<String> {
+    if muted.is_none() && debug_gizmos.is_none() {
+        return None;
+    }
+    Some(debug_audio_line(
+        muted.unwrap_or(false),
+        debug_gizmos.unwrap_or(false),
+    ))
+}
+
 /// What a kill-feed entry represents, used to colour-code its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedKind {
@@ -2313,6 +2340,8 @@ fn update_hud(
     mut hud: ResMut<HudState>,
     menu: Option<Res<crate::menu::MenuState>>,
     quality: Option<Res<crate::render::QualitySettings>>,
+    audio: Option<Res<crate::audio::AudioSettings>>,
+    audio_stats: Option<Res<crate::audio::AudioStats>>,
     // Panels + text rows both fetch Visibility mutably -> ParamSet.
     // The crosshair ticks join in for the same reason (Node/BackgroundColor
     // are also touched by `fills`, so they need disjoint access).
@@ -2810,6 +2839,13 @@ fn update_hud(
                 q.render_scale,
                 q.fog_density_idx,
             ));
+        }
+        if let Some(line) = debug_audio_status(
+            audio.as_deref().map(|a| a.muted),
+            audio_stats.as_deref().map(|s| s.debug_gizmos),
+        ) {
+            s.push('\n');
+            s.push_str(&line);
         }
         s
     });
@@ -4626,6 +4662,72 @@ mod tests {
         let b = debug_gfx_line("Medium", "Fsr1", true, 0.85, 1);
         assert_eq!(a, b);
         assert_eq!(a, "gfx Medium aa Fsr1 cas on scale 0.85 fog clear");
+    }
+
+    #[test]
+    fn debug_audio_line_formats_all_fields() {
+        let cases = [
+            ((false, false), "audio mute off gizmos off"),
+            ((true, false), "audio mute on gizmos off"),
+            ((false, true), "audio mute off gizmos on"),
+            ((true, true), "audio mute on gizmos on"),
+        ];
+        for ((muted, gizmos), expected) in cases {
+            let line = debug_audio_line(muted, gizmos);
+            assert_eq!(line, expected);
+            assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+            assert!(line.is_ascii(), "{line}");
+            assert!(line.starts_with("audio "), "{line}");
+            assert_eq!(line, debug_audio_line(muted, gizmos), "deterministic");
+        }
+    }
+
+    #[test]
+    fn debug_audio_status_handles_missing_resources() {
+        assert_eq!(debug_audio_status(None, None), None);
+        assert_eq!(
+            debug_audio_status(Some(true), None),
+            Some("audio mute on gizmos off".to_string())
+        );
+        assert_eq!(
+            debug_audio_status(None, Some(true)),
+            Some("audio mute off gizmos on".to_string())
+        );
+        assert_eq!(
+            debug_audio_status(Some(false), Some(false)),
+            Some("audio mute off gizmos off".to_string())
+        );
+        assert_eq!(
+            debug_audio_status(Some(true), Some(true)),
+            Some("audio mute on gizmos on".to_string())
+        );
+        for (muted, gizmos) in [
+            (None, None),
+            (Some(true), None),
+            (None, Some(true)),
+            (Some(false), Some(false)),
+            (Some(true), Some(true)),
+        ] {
+            assert_eq!(
+                debug_audio_status(muted, gizmos),
+                debug_audio_status(muted, gizmos),
+                "deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_overlay_lines_are_single_line_and_non_empty() {
+        for line in [
+            debug_audio_line(false, false),
+            debug_audio_line(true, true),
+            debug_gfx_line("High", "Taa", true, 1.0, 0),
+            debug_gfx_line("Low", "Off", false, 0.5, 2),
+        ] {
+            assert!(!line.is_empty(), "{line:?}");
+            assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+            assert!(line.is_ascii(), "{line}");
+        }
     }
 
     #[test]
