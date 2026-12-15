@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#746)
+## Client feature/graphics pass (2026-12-15, PRs #394-#748)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -378,6 +378,24 @@
   shotgun 17, sniper 20); tests `viewmodel_kick_recovery_scale_per_weapon_and_catalog`
   and `viewmodel_kick_decay_scales_rate_and_guards` added. 664 tests at
   merge.
+- **Per-weapon camera punch recovery (#748)**: pure `cam_punch_recovery_scale(weapon_id:
+  &str) -> f32` — sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (bounded [0.8, 1.3], finite and positive; mirrors
+  `viewmodel_kick_recovery_scale`). Pure `cam_punch_decay(punch, dt,
+  weapon_id) -> f32` scales positive finite `dt` by
+  `cam_punch_recovery_scale(weapon_id)` and delegates to the unchanged
+  `punch_decay`, preserving all its guards (non-finite `punch` -> 0.0,
+  clamped `0.0..=1.0`, non-finite or non-positive `dt` returns the clamped
+  punch unchanged) so decay runs at `CAM_PUNCH_DECAY_PER_S = 7.5` per second
+  scaled by the weapon factor, floored at 0.0. `update_viewmodel` now sets
+  `local.cam_punch = cam_punch_decay(local.cam_punch, dt, &local.weapon.id)`
+  (was `punch_decay(local.cam_punch, dt)`); module docs and the
+  `LocalPlayer::cam_punch` field doc describe the per-weapon recovery while
+  `punch_decay`, the initial punch weight `cam_punch_scale` and the
+  pitch/roll amplitudes (`CAM_PUNCH_PITCH_RAD = 0.014`,
+  `CAM_PUNCH_ROLL_RAD = 0.006`) stay unchanged. Tests
+  `cam_punch_recovery_scale_per_weapon_and_catalog` and
+  `cam_punch_decay_scales_rate_and_guards` added. 669 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
