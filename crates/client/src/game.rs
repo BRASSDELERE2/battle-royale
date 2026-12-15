@@ -2918,6 +2918,23 @@ fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> 
     base_fov + SPRINT_FOV_KICK_RAD * s
 }
 
+/// Speed fed into [`speed_fov`]: while the grapple is attached
+/// (`attached == true`) and both inputs are finite, returns the total 3D
+/// speed `sqrt(hspeed^2 + vertical_speed^2)` (falling back to `hspeed` if
+/// the squared sum overflows to a non-finite value); otherwise returns
+/// `hspeed` unchanged, so normal walk/sprint/jump FOV behaviour and
+/// non-finite-input guards in `speed_fov` are preserved. Pure.
+pub fn fov_speed_with_grapple(hspeed: f32, vertical_speed: f32, attached: bool) -> f32 {
+    if !attached {
+        return hspeed;
+    }
+    if !hspeed.is_finite() || !vertical_speed.is_finite() {
+        return hspeed;
+    }
+    let speed = (hspeed * hspeed + vertical_speed * vertical_speed).sqrt();
+    if speed.is_finite() { speed } else { hspeed }
+}
+
 /// User-configured base world FOV in radians: non-finite falls back to
 /// [`WORLD_FOV_RAD`] (75°), finite values clamp to 60..=110°. The
 /// sprint kick in [`speed_fov`] is added on top of this base.
@@ -3721,6 +3738,13 @@ fn update_camera(
     }
     // Horizontal speed drives both the walk bob below and the sprint FOV kick.
     let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
+    // Attached grapple pulls count vertical speed toward the FOV kick too,
+    // so a straight-up yank still widens the view even with little hspeed.
+    let fov_speed = fov_speed_with_grapple(
+        hspeed,
+        local.state.vel.y,
+        local.state.grapple.phase == GrapplePhase::Attached,
+    );
     // Landing camera dip + subtle walk bob: lower the eye by the decaying dip
     // offset, then add the speed-scaled vertical walk bob (up to
     // CAMERA_BOB_AMP_M at full sprint) on top. Both cameras receive this eye
@@ -3779,8 +3803,9 @@ fn update_camera(
         }
     }
     // Sprint FOV kick: widen the world camera a touch at speed for
-    // game feel. The viewmodel camera keeps its fixed FOV so the
-    // weapon itself does not visibly distort.
+    // game feel; while the grapple is attached, pulls also count vertical
+    // speed toward the kick. The viewmodel camera keeps its fixed FOV so
+    // the weapon itself does not visibly distort.
     let base_fov = user_base_fov(
         user_settings
             .as_deref()
@@ -3789,7 +3814,7 @@ fn update_camera(
     );
     let target = speed_fov(
         base_fov,
-        hspeed,
+        fov_speed,
         world.cfg.walk_speed,
         world.cfg.sprint_speed,
     );
@@ -4710,6 +4735,97 @@ mod tests {
         assert!((full - 96.0_f32.to_radians()).abs() < 1e-5);
         // Walk speed stays exactly at the user's base FOV.
         assert_eq!(speed_fov(base, 4.5, 4.5, 7.0), base);
+    }
+
+    #[test]
+    fn fov_speed_with_grapple_includes_vertical_only_when_attached() {
+        // Not attached: hspeed passes through untouched, including negatives
+        // and non-finite values (whose NaN/inf character is preserved).
+        for h in [0.0_f32, 3.0, 7.5, -2.0] {
+            assert_eq!(fov_speed_with_grapple(h, 9.0, false), h);
+            assert_eq!(fov_speed_with_grapple(h, -9.0, false), h);
+        }
+        assert!(fov_speed_with_grapple(f32::NAN, 4.0, false).is_nan());
+        assert!(fov_speed_with_grapple(f32::INFINITY, 4.0, false).is_infinite());
+        assert!(fov_speed_with_grapple(f32::INFINITY, 4.0, false).is_sign_positive());
+
+        // Attached with no vertical speed: identical to hspeed.
+        for h in [0.0_f32, 3.0, 8.0] {
+            assert_eq!(fov_speed_with_grapple(h, 0.0, true), h);
+        }
+
+        // Attached: total 3D speed, sign-insensitive on the vertical axis.
+        assert!((fov_speed_with_grapple(3.0, 4.0, true) - 5.0).abs() < 1e-6);
+        assert!((fov_speed_with_grapple(0.0, 6.0, true) - 6.0).abs() < 1e-6);
+        assert!((fov_speed_with_grapple(6.0, -8.0, true) - 10.0).abs() < 1e-6);
+        assert!((fov_speed_with_grapple(-3.0, 4.0, true) - 5.0).abs() < 1e-6);
+
+        // Attached non-finite hspeed falls back to hspeed unchanged.
+        assert!(fov_speed_with_grapple(f32::NAN, 4.0, true).is_nan());
+        let inf_speed = fov_speed_with_grapple(f32::INFINITY, 4.0, true);
+        assert!(inf_speed.is_infinite() && inf_speed.is_sign_positive());
+        assert!(fov_speed_with_grapple(f32::NEG_INFINITY, 4.0, true).is_infinite());
+
+        // Attached finite hspeed with a non-finite vertical component falls
+        // back to hspeed instead of poisoning the FOV target.
+        for bad_v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fov_speed_with_grapple(3.0, bad_v, true), 3.0);
+        }
+
+        // Squared-sum overflow falls back to the finite hspeed.
+        let overflow = fov_speed_with_grapple(3e38, 3e38, true);
+        assert!(overflow.is_finite());
+        assert_eq!(overflow, 3e38);
+
+        // Deterministic and non-negative, at least the horizontal magnitude.
+        for (h, v) in [
+            (0.0_f32, 0.0_f32),
+            (3.0, 4.0),
+            (6.0, -8.0),
+            (-3.0, 4.0),
+            (2.5, 9.0),
+        ] {
+            let a = fov_speed_with_grapple(h, v, true);
+            let b = fov_speed_with_grapple(h, v, true);
+            assert_eq!(a, b);
+            assert!(a >= 0.0);
+            assert!(a >= h.abs() - 1e-6);
+        }
+    }
+
+    #[test]
+    fn fov_speed_with_grapple_feeds_speed_fov() {
+        let base = 75.0_f32.to_radians();
+        let walk = 5.0_f32;
+        let sprint = 9.0_f32;
+
+        // Horizontal-only, not attached: below walk speed, so no kick at all.
+        let horizontal_only =
+            speed_fov(base, fov_speed_with_grapple(3.0, 8.0, false), walk, sprint);
+        assert_eq!(horizontal_only, speed_fov(base, 3.0, walk, sprint));
+        assert_eq!(horizontal_only, base);
+
+        // Attached: vertical speed joins the 3D speed and drives a kick even
+        // though horizontal speed alone is below walk speed.
+        let attached = speed_fov(base, fov_speed_with_grapple(3.0, 8.0, true), walk, sprint);
+        assert!(attached.is_finite());
+        assert!(attached > horizontal_only);
+        assert!(attached <= base + SPRINT_FOV_KICK_RAD + 1e-5);
+
+        // Straight-up pull at sprint speed gets the full kick.
+        let vertical_only = speed_fov(base, fov_speed_with_grapple(0.0, 9.0, true), walk, sprint);
+        assert!((vertical_only - (base + SPRINT_FOV_KICK_RAD)).abs() < 1e-4);
+
+        // Degenerate config (walk == sprint) still yields the base FOV.
+        assert_eq!(
+            speed_fov(base, fov_speed_with_grapple(3.0, 8.0, true), 9.0, 9.0),
+            base
+        );
+
+        // The attached target carried through the smoothing step stays finite.
+        let stepped = fov_step(base, attached, 1.0 / 60.0);
+        assert!(stepped.is_finite());
+        assert!(stepped > base && stepped <= attached);
     }
 
     #[test]
