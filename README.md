@@ -612,7 +612,18 @@ Working, in the current build:
   0.5..1.5 with a non-finite fallback of 1.0, still one decal per world
   hit and never density-scaled (remote-fire decals keep the neutral 1.0x
   scale); scorch decals hold full size for 10 s, then shrink out
-  linearly over 2 s (12 s lifetime) and hide. While the grapple is ready,
+  linearly over 2 s (12 s lifetime) and hide, and scorch-mark lifetime
+  also scales per weapon via `decal_life_scale` (sniper 1.25x, LMG 1.15x,
+  shotgun 1.1x, SMG 0.85x, rifle/unknown 1.0x): both hold and fade windows
+  scale, so the 10 s hold + 2 s fade base becomes 12.5 s + 2.5 s = 15 s
+  total for the sniper and 8.5 s + 1.7 s = 10.2 s total for the SMG;
+  the scale is carried in the new `VfxEvent::ImpactDecal.life_scale`
+  field from `impact_decal_for` and sanitized to 0.5..1.5 at placement
+  (non-finite falls back to 1.0), with `decal_fade_scale_scaled` matching
+  the base `decal_fade_scale` exactly at scale 1.0, while legacy
+  `impact_decal` stays neutral 1.0 and decal size scale,
+  jitter/spin/placement, the one-decal-per-hit rule and pooling stay
+  unchanged. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
