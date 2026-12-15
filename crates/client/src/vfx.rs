@@ -19,8 +19,11 @@
 //! [`muzzle_smoke_life_scale`] so heavy guns leave a bigger puff that lingers
 //! longer and the SMG a smaller, quicker-clearing one; the plume's upward
 //! rise and lateral drift also scale per weapon with the same smoke size
-//! multiplier via [`muzzle_smoke_plume_velocity`], while spin stays identical
-//! across weapons), and pooled scorch
+//! multiplier via [`muzzle_smoke_plume_velocity`], and the sampled tumble
+//! spin also scales with the same sanitised size scale via
+//! [`muzzle_smoke_spin_scaled`] so heavy guns roll a little more while the
+//! SMG's tighter wisp rolls less and rifle/unknown ids stay unchanged), and
+//! pooled scorch
 //! decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
@@ -490,8 +493,9 @@ pub enum VfxEvent {
     /// initial size multiplier (see [`muzzle_smoke_scale`]); it is clamped
     /// to `[0.5, 1.5]` at emit and non-finite values fall back to 1.0. It
     /// also scales the plume's sampled rise and lateral drift velocity via
-    /// [`muzzle_smoke_plume_velocity`] (sanitised the same way), while the
-    /// wisp's tumble spin stays identical across weapons.
+    /// [`muzzle_smoke_plume_velocity`] (sanitised the same way), and the
+    /// wisp's sampled tumble spin scales per weapon through
+    /// [`muzzle_smoke_spin_scaled`] with the same sanitised size scale too.
     /// `life_scale` is the per-weapon lifetime multiplier (see
     /// [`muzzle_smoke_life_scale`]) that multiplies [`MUZZLE_SMOKE_LIFE_S`];
     /// it is sanitized the same way at emit (non-finite falls back to 1.0,
@@ -671,8 +675,9 @@ impl VfxQueue {
     /// carrying its [`muzzle_smoke_scale`] and [`muzzle_smoke_life_scale`] in
     /// the event (one per local shot, independent of `vfx_density`) so heavy
     /// guns leave a bigger puff that lingers longer and billows higher and
-    /// wider (via [`muzzle_smoke_plume_velocity`]) while the SMG's smaller
-    /// wisp clears quicker and rises more gently.
+    /// wider (via [`muzzle_smoke_plume_velocity`]) and roll a little more
+    /// (via [`muzzle_smoke_spin_scaled`]) while the SMG's smaller wisp
+    /// clears quicker, rises more gently and rolls less.
     pub fn muzzle_smoke_for(&mut self, pos: Vec3, weapon_id: &str) {
         self.events.push(VfxEvent::MuzzleSmoke {
             pos,
@@ -1205,6 +1210,20 @@ pub fn muzzle_smoke_plume_velocity(vel: Vec3, size_scale: f32) -> Vec3 {
         return Vec3::ZERO;
     }
     vel * sanitize_impact_scale(size_scale)
+}
+
+/// Scale a sampled muzzle-smoke tumble spin vector by the per-weapon
+/// `size_scale`: sanitised via [`sanitize_impact_scale`] (non-finite ->
+/// 1.0, finite clamped `[0.5, 1.5]`), multiplying all three euler
+/// components so heavy guns' bigger puffs roll a little more while the
+/// SMG's tighter wisp rolls less; scale 1.0 (rifle/unknown ids) returns
+/// `spin` exactly. Any non-finite spin component yields `Vec3::ZERO` so
+/// the result is always finite. Pure and deterministic.
+pub fn muzzle_smoke_spin_scaled(spin: Vec3, size_scale: f32) -> Vec3 {
+    if !spin.is_finite() {
+        return Vec3::ZERO;
+    }
+    spin * sanitize_impact_scale(size_scale)
 }
 
 /// Initial upward speed (m/s) of a muzzle-smoke wisp, plus the magnitude of
@@ -2251,7 +2270,10 @@ fn emit_casing(
 /// through [`muzzle_smoke_plume_velocity`], to the sampled rise and lateral
 /// drift velocity; `life_scale` is the per-weapon lifetime multiplier
 /// (sanitized the same way through [`sanitize_impact_scale`]) applied only
-/// to [`MUZZLE_SMOKE_LIFE_S`]. Spin stays identical across weapons.
+/// to [`MUZZLE_SMOKE_LIFE_S`]. The sampled tumble spin also scales per
+/// weapon through [`muzzle_smoke_spin_scaled`] with the same sanitised
+/// size scale (heavy guns roll a little more, SMG less, rifle/unknown
+/// unchanged).
 fn emit_muzzle_smoke(
     pool: &mut VfxPool,
     state: &mut VfxState,
@@ -2278,6 +2300,7 @@ fn emit_muzzle_smoke(
         state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
         state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
     );
+    let spin = muzzle_smoke_spin_scaled(spin, size_scale);
     emit_particle(
         pool,
         mesh_mats,
@@ -4364,6 +4387,119 @@ mod tests {
             sniper.z.abs(),
             rifle.z.abs(),
             smg.z.abs()
+        );
+    }
+
+    #[test]
+    fn muzzle_smoke_spin_scaled_follows_size_scale_and_guards() {
+        let spins = [
+            Vec3::new(2.5, -2.5, 1.25),
+            Vec3::new(0.0, 2.5, 0.0),
+            Vec3::new(-1.0, 0.5, 2.0),
+        ];
+        let scales = [0.5_f32, 0.8, 1.0, 1.15, 1.35, 1.5];
+        for spin in spins {
+            for s in scales {
+                let got = muzzle_smoke_spin_scaled(spin, s);
+                let expected = spin * s;
+                for axis in 0..3 {
+                    assert!(
+                        (got[axis] - expected[axis]).abs() < 1e-6,
+                        "spin={spin:?} scale={s} axis={axis} got={got:?} expected={expected:?}"
+                    );
+                }
+            }
+            // Scale 1.0 returns the sample bit-for-bit.
+            assert_eq!(muzzle_smoke_spin_scaled(spin, 1.0), spin);
+            // Non-finite scales sanitise to 1.0 and return the sample exactly.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(muzzle_smoke_spin_scaled(spin, bad), spin);
+            }
+            // Low scales clamp to 0.5.
+            for low in [0.0_f32, -3.0] {
+                let got = muzzle_smoke_spin_scaled(spin, low);
+                let expected = spin * 0.5;
+                for axis in 0..3 {
+                    assert!(
+                        (got[axis] - expected[axis]).abs() < 1e-6,
+                        "spin={spin:?} low scale={low} axis={axis} got={got:?}"
+                    );
+                }
+            }
+            // High scales clamp to 1.5.
+            let high = muzzle_smoke_spin_scaled(spin, 9.0);
+            let expected_high = spin * 1.5;
+            for axis in 0..3 {
+                assert!(
+                    (high[axis] - expected_high[axis]).abs() < 1e-6,
+                    "spin={spin:?} high scale axis={axis} got={high:?}"
+                );
+            }
+            assert_eq!(
+                muzzle_smoke_spin_scaled(spin, 1.35),
+                muzzle_smoke_spin_scaled(spin, 1.35),
+                "deterministic"
+            );
+        }
+        // Any non-finite spin component yields Vec3::ZERO exactly.
+        for bad_spin in [
+            Vec3::new(f32::NAN, 2.5, 0.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, 2.5, f32::NEG_INFINITY),
+            Vec3::new(f32::NAN, f32::NAN, f32::NAN),
+        ] {
+            for s in [0.5_f32, 1.0, 1.35] {
+                assert_eq!(muzzle_smoke_spin_scaled(bad_spin, s), Vec3::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_spin_scaled_biases_heavy_and_smg() {
+        let base = Vec3::new(2.5, -2.5, 1.25);
+        let max_spin = MUZZLE_SMOKE_SPIN;
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"] {
+            let s = muzzle_smoke_scale(id);
+            let got = muzzle_smoke_spin_scaled(base, s);
+            let expected = base * s;
+            for axis in 0..3 {
+                assert!(
+                    (got[axis] - expected[axis]).abs() < 1e-6,
+                    "id={id} axis={axis} got={got:?} expected={expected:?}"
+                );
+            }
+            assert!(got.is_finite(), "id={id} produced non-finite {got:?}");
+            for axis in 0..3 {
+                assert!(
+                    got[axis].abs() <= max_spin * 1.5 + 1e-5,
+                    "id={id} axis={axis} spin {} out of bounds",
+                    got[axis]
+                );
+            }
+            assert_eq!(
+                got,
+                muzzle_smoke_spin_scaled(base, s),
+                "id={id} deterministic"
+            );
+        }
+        for id in ["rifle", "", "railgun"] {
+            let got = muzzle_smoke_spin_scaled(base, muzzle_smoke_scale(id));
+            for axis in 0..3 {
+                assert!(
+                    (got[axis] - base[axis]).abs() < 1e-6,
+                    "id={id} axis={axis} must equal base, got {got:?}"
+                );
+            }
+        }
+        let sniper = muzzle_smoke_spin_scaled(base, muzzle_smoke_scale("sniper"));
+        let rifle = muzzle_smoke_spin_scaled(base, muzzle_smoke_scale("rifle"));
+        let smg = muzzle_smoke_spin_scaled(base, muzzle_smoke_scale("smg"));
+        let sniper_max = sniper.x.abs().max(sniper.y.abs()).max(sniper.z.abs());
+        let rifle_max = rifle.x.abs().max(rifle.y.abs()).max(rifle.z.abs());
+        let smg_max = smg.x.abs().max(smg.y.abs()).max(smg.z.abs());
+        assert!(
+            sniper_max > rifle_max && rifle_max > smg_max,
+            "expected sniper max {sniper_max} > rifle max {rifle_max} > smg max {smg_max}"
         );
     }
 
