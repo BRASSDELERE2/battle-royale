@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#472)
+## Client feature/graphics pass (2026-12-15, PRs #394-#475)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -314,6 +314,17 @@
   longer label fits on one line; tests
   `nameplate_distance_bucket_rounds_to_five_and_caps` and
   `nameplate_label_formats_distance`);
+  distance fade (#475): `nameplate_far_alpha(dist)` returns 1.0 at or
+  inside `NAMEPLATE_FADE_NEAR_M = 40.0` m (and for non-finite distances),
+  falls linearly from 1.0 down to `NAMEPLATE_FAR_MIN_ALPHA = 0.55` between
+  40 m and `NAMEPLATE_MAX_DIST_M` (80 m), and stays capped at 0.55 beyond;
+  `nameplate_with_alpha(color, alpha)` keeps the sRGB RGB of `color`,
+  clamps finite alpha to 0..=1 and maps non-finite alpha to 1.0;
+  `update_nameplates` builds the placement colour as
+  `nameplate_with_alpha(nameplate_color(hp_frac), nameplate_far_alpha(dist))`
+  and writes it to the slot every frame (`color.0 = p.color`); tests
+  `nameplate_far_alpha_fades_from_40_to_80` and
+  `nameplate_with_alpha_keeps_rgb_and_clamps_alpha`;
   Tab-held scoreboard (#413) built only while visible on the
   0.1 s refresh tick, rows sorted by ascending player id; colour-coded
   kill feed (#422, #462) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
@@ -543,7 +554,14 @@
   (`GRAPPLE_AIM_MARKER_SIZE_M = 0.11`, `GRAPPLE_AIM_PULSE_RATE = 6.0`,
   `GRAPPLE_AIM_PULSE_AMP = 0.18`) with a slow Y spin in
   `update_grapple_aim`. No extra gameplay authority: a purely predictive
-  visual of the server's own rule.
+  visual of the server's own rule. Live-match gating (#474):
+  `grapple_aim_visible(lobby_state, alive, marker)` is true only when
+  `lobby_state == 2`, the local player is `alive`, and `marker` is
+  `Some` with a finite anchor; `update_grapple_aim` filters its target
+  through it, so the marker stays hidden in the lobby (0), countdown (1)
+  and ended (3) states, while dead, and for a non-finite anchor even
+  when `LocalPlayer.grapple_aim` is populated; test
+  `grapple_aim_visible_only_live_with_finite_anchor`.
 - **Stale scaffolding comment cleanup (#463)**: removed the unreachable
   reliable-event wildcard arm in `game::net_recv` so the match on
   `ReliableServerEvent` is exhaustive again, and replaced pre-merge integrator
