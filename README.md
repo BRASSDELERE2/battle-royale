@@ -633,7 +633,18 @@ Working, in the current build:
   viewmodel cameras), taking health damage briefly flinches both cameras
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
   rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
-  damage does not flinch), a subtle first-person camera walk bob (up to
+  damage does not flinch), and the flinch kick weight now scales with the
+  size of the authoritative health drop via
+  `hit_flinch_kick(prev_hp, now_hp, max_hp)`: `0.0` for no drop/healing,
+  non-finite inputs or non-positive max health; otherwise the fractional
+  loss ramps linearly from `HIT_FLINCH_MIN_KICK = 0.35` at zero lost to
+  full `1.0` at `HIT_FLINCH_FULL_FRAC = 0.25` (25% of max health lost in
+  one hit), clamping at 1.0 for bigger hits/death, wired into the ack
+  health-drop trigger (`local.hit_flinch = hit_flinch_kick(prev_hp,
+  local.state.health, world.cfg.max_health)`), while `hit_flinch_pitch` /
+  `hit_flinch_roll`, `HIT_FLINCH_PITCH_RAD = 0.012`,
+  `HIT_FLINCH_ROLL_RAD = 0.008`, `HIT_FLINCH_DECAY_PER_S = 6.0` decay and
+  shield-only no-flinch behaviour stay unchanged, a subtle first-person camera walk bob (up to
   8 mm vertical eye offset at full sprint, scaled by horizontal speed and
   using the matching viewmodel bob phase; zero at rest or when dead, shared
   by the world and viewmodel cameras), and both cameras get a
@@ -785,7 +796,17 @@ Working, in the current build:
   deterministic colour temperature interpolated from pale cool blue-white
   `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
   per-index hash `mote_color`, still combined with fade + twinkle and
-  live-match-only visibility). Combat VFX are pooled with a
+  live-match-only visibility; on live frames that tint also breathes gently
+  in step with the twinkle via `mote_tint_at(index, t)` with
+  `MOTE_TINT_COOL_PULL = 0.30` / `MOTE_TINT_WARM_PULL = 0.25`: non-finite
+  time returns the fixed `mote_color(index)` base tint, otherwise the twinkle
+  factor (from the `MOTE_TWINKLE_MIN` trough to 1.0 crest) drives a convex
+  blend pulling each channel toward `MOTE_COOL_RGB` at the trough and
+  `MOTE_WARM_RGB` at the crest while preserving the per-index base variation,
+  `update_motes` uses it for the per-frame vertex colours while
+  `build_motes_mesh` keeps the fixed base colours, channels stay in 0..=1,
+  and sway/wrap/fade/size twinkle/pooling stay unchanged). Combat VFX are
+  pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
   0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs

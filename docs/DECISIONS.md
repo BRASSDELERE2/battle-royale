@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#737)
+## Client feature/graphics pass (2026-12-15, PRs #394-#740)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3250,6 +3250,49 @@
   `compass_color_warns_red_orange_outside_live_only` and
   `compass_color_constants_match_compass_spawn` added (no existing tests
   modified; 654 tests at merge).
+- **Ambient mote tint breath (#739)**: `ambient_fx.rs` adds constants after
+  `MOTE_SIZE_TWINKLE_MIN`: `MOTE_TINT_COOL_PULL = 0.30` and
+  `MOTE_TINT_WARM_PULL = 0.25`; pure
+  `pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3]` right after
+  `mote_size_scale` starts from `base = mote_color(index)` and returns it
+  exactly for non-finite `t` (or non-positive twinkle span), else computes
+  `s = ((mote_twinkle(index, t) - MOTE_TWINKLE_MIN) / (1.0 -
+  MOTE_TWINKLE_MIN)).clamp(0.0, 1.0)` (0 at twinkle trough, 1 at crest),
+  `cool_k = MOTE_TINT_COOL_PULL * (1.0 - s)` and
+  `warm_k = MOTE_TINT_WARM_PULL * s`, and blends each channel as
+  `base + (MOTE_COOL_RGB - base) * cool_k + (MOTE_WARM_RGB - base) * warm_k`
+  (a convex combination with base weight >= 0.70), so dimmer motes drift
+  slightly toward pale blue-white and brighter motes slightly toward sunlit
+  gold while keeping per-index base variation; always finite, every channel
+  in 0.0..=1.0, deterministic. `update_motes` computes the per-frame tints
+  via `std::array::from_fn(|index| mote_tint_at(index, t))` (was
+  `from_fn(mote_color)`), while `build_motes_mesh` keeps the fixed
+  `mote_color` base colours; wrap, fade, sway, size twinkle and pooling stay
+  unchanged. Module docs updated; tests
+  `mote_tint_at_breathes_warm_cool_and_guards` and
+  `mote_tint_at_is_bounded_periodic_and_keeps_base_variation` added (existing
+  tests unchanged; 658 tests at merge).
+- **Hit flinch damage-severity scaling (#740)**: `game.rs` adds constants
+  after `HIT_FLINCH_DECAY_PER_S`: `HIT_FLINCH_MIN_KICK = 0.35` and
+  `HIT_FLINCH_FULL_FRAC = 0.25`; pure
+  `pub fn hit_flinch_kick(prev_hp: f32, now_hp: f32, max_hp: f32) -> f32`
+  right after `hit_flinch_decay` returns `0.0` when there is no drop
+  (`now_hp >= prev_hp`), any input is non-finite, or `max_hp <= 0.0`;
+  otherwise `frac = ((prev_hp - now_hp) / max_hp).max(0.0)`,
+  `t = (frac / HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0)` and returns
+  `HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * t`, so chip damage
+  gives the 0.35 minimum kick, ramping linearly to full 1.0 at 25% of max
+  health lost in one hit and clamping for bigger hits/death (always finite,
+  bounded 0.0..=1.0, deterministic). The authoritative ack health-drop
+  trigger in `net_recv` now sets `local.hit_flinch =
+  hit_flinch_kick(prev_hp, local.state.health, world.cfg.max_health)` (was
+  flat `1.0`). Module/field docs (`LocalPlayer::hit_flinch`) updated;
+  `hit_flinch_pitch` / `hit_flinch_roll` / `hit_flinch_decay`
+  (`HIT_FLINCH_PITCH_RAD = 0.012`, `HIT_FLINCH_ROLL_RAD = 0.008`,
+  `HIT_FLINCH_DECAY_PER_S = 6.0`) and shield-only no-flinch behaviour stay
+  unchanged. Tests `hit_flinch_kick_scales_with_health_drop_and_guards` and
+  `hit_flinch_kick_feeds_pitch_and_roll_scaling` added (existing tests
+  unchanged; 658 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
