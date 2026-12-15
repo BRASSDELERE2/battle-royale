@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#450)
+## Client feature/graphics pass (2026-12-15, PRs #394-#456)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -295,7 +295,13 @@
   nodes stacked top-right at 18 px steps (no single joined text node),
   entries carry `FeedKind` (`OwnKill` gold srgb(1.0, 0.84, 0.35),
   `Elimination` muted red srgb(0.90, 0.62, 0.58)) and are driven from
-  the ParamSet's fifth arm so the queries stay disjoint; the help
+  the ParamSet's fifth arm so the queries stay disjoint; the pooled row
+  loop writes the colour every frame via `feed_row_color(kind, age)` so
+  rows fade out over their last second before the 6 s TTL pops them
+  (#454): `FEED_FADE_S = 1.0`, `feed_fade_alpha(age, ttl)` is opaque
+  through `max(ttl - 1, 0)` then falls linearly to 0 at `ttl`
+  (non-finite age/ttl or `ttl <= 0` -> 0), and `feed_row_color` keeps
+  `feed_color`'s RGB and applies that fade as alpha; the help
   overlay text mentions "hold Tab: scoreboard" (#420). Zone shrink
   banner (#427): `zone_radius_dropped(prev, cur)` (finite and
   `cur < prev - 0.5`) during live matches restarts a 2.5 s timer;
@@ -376,7 +382,12 @@
   frame so entities on hidden screens are dropped) and the pure helper
   `hover_sound_edge(was_hovered, now_hovered, active_screen)` =
   `!was_hovered && now_hovered && active_screen`; pointer hover only,
-  keyboard selection navigation stays silent.
+  keyboard selection navigation stays silent. Loot sounds (#455):
+  `LootDespawn` plays spatial `AudioCue::at(SfxEvent::LootDrop, pos)` at
+  `loot_vanish_pos` (local and remote pickups), and `LootPickupResult
+  { ok: true }` plays `SfxEvent::Pickup { rarity: Rarity::Common }` for
+  the picker (loot items are weapons with no protocol rarity, so Common
+  is the neutral pluck).
 - **Loot pickup highlight (#445)**: `LOOT_HIGHLIGHT_SCALE = 1.18`;
   `nearest_in_range(iterator, range)` picks the smallest finite distance
   at or below `LOOT_PICKUP_RANGE_M` (first wins ties, non-finite
@@ -384,7 +395,12 @@
   `update_loot_visuals` finds the highlighted slot allocation-free from
   `local.state.pos.distance(loot_world_pos(...))` (the same rule and
   distance as the pickup prompt) and scales only that crate; marker
-  beams are untouched.
+  beams are untouched. Scoreboard zone countdown (#456): `scoreboard_rows`
+  gained `zone_next_s: f32` and its header is now
+  `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}`;
+  non-finite or negative input -> `0:00`, and seconds are truncated like
+  `format_status` (75 -> 1:15, 59.9 -> 0:59). `update_hud` passes
+  `zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s)`.
 - **Persisted settings backward compatibility (#399, #404, #419)**:
   `PersistedSettings` uses struct-level serde defaults, so files
   written before the FOV and effects density rows parse with the new
@@ -417,6 +433,17 @@
   screenshot", and `screenshots/` is git-ignored. The F10 HUD toggle
   (#448) pairs with it for clean captures: the help overlay lists
   "F10: HUD" and the Controls line covers it as well.
+- **Cross-module consistency pins (#452)**: five constant pairs shared
+  across modules are pinned by tests so independent modules cannot drift:
+  `hud::CROSS_HIT_POP_S` == `game::HITMARKER_S` (both `pub`, 0.1 s;
+  `cross_hit_pop_window_matches_hitmarker_duration`), `game::LOW_HEALTH_FRAC`
+  == `hud::LOW_HP_FRAC` (0.30, `LOW_HP_FRAC` made `pub`;
+  `low_health_threshold_matches_hud`), `game::LAND_DIP_MIN_VY` ==
+  `vfx::LANDING_DUST_MIN_VY` (-4.0; `landing_thresholds_match_dust`),
+  `game::LOOT_VANISH_LIFT_Y` == `loot_visual::LOOT_HOVER_Y` (0.30;
+  `loot_vanish_lift_matches_crate_hover`), and
+  `menu::WORLD_FOV_DEFAULT_DEG` (75) converting to `game::WORLD_FOV_RAD`
+  within 1e-6 (`default_fov_matches_menu_setting`).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
