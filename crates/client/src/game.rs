@@ -304,6 +304,13 @@ pub struct LocalPlayer {
     pub prev_grounded: bool,
     pub prev_vy: f32,
     pub prev_move_state: shared::movement::MoveState,
+    /// Last fixed tick's grapple phase, used by [`grapple_released`] and
+    /// [`grapple_ready`] to play `GrappleRelease` and
+    /// `GrappleCooldownReady` once per transition.
+    pub prev_grapple_phase: GrapplePhase,
+    /// Whether the grapple input was held on the last fixed tick, used by
+    /// [`grapple_fire_edge`] to play `GrappleFire` once per press.
+    pub was_grapple_held: bool,
     /// Equipped weapon def (drives the fire path + HUD). Updated
     /// optimistically on switch keys and corrected by the server's
     /// `WeaponState`, which is authoritative.
@@ -987,6 +994,8 @@ pub fn install(app: &mut App) {
             prev_grounded: false,
             prev_vy: 0.0,
             prev_move_state: shared::movement::MoveState::Walk,
+            prev_grapple_phase: GrapplePhase::Ready,
+            was_grapple_held: false,
             owned_weapons: vec![weapon.clone()],
             previous_weapon_id: String::new(),
             ammo_by_weapon,
@@ -1392,6 +1401,32 @@ pub fn weapon_equip_changed(prev_id: &str, new_id: &str) -> bool {
     prev_id != new_id
 }
 
+/// True on the transition into `wanted` from any other movement state, used
+/// by `fixed_tick` to play `SfxEvent::Mantle` once per mantle. Staying in
+/// `wanted` or moving between two other states is silent.
+pub fn entered_move_state(prev: MoveState, cur: MoveState, wanted: MoveState) -> bool {
+    cur == wanted && prev != wanted
+}
+
+/// True on the rising edge of the local grapple input while the grapple is
+/// `Ready` (pressing and holding while ready fires once; holding through
+/// attach/cooldown or pressing while not ready is silent).
+pub fn grapple_fire_edge(prev_held: bool, held: bool, phase: GrapplePhase) -> bool {
+    !prev_held && held && phase == GrapplePhase::Ready
+}
+
+/// True when an attached grapple just let go (detach, cancel, mantle or
+/// death), used to play `SfxEvent::GrappleRelease`.
+pub fn grapple_released(prev: GrapplePhase, now: GrapplePhase) -> bool {
+    prev == GrapplePhase::Attached && now != GrapplePhase::Attached
+}
+
+/// True on the cooldown-to-ready edge, used to play
+/// `SfxEvent::GrappleCooldownReady` once per recharge.
+pub fn grapple_ready(prev: GrapplePhase, now: GrapplePhase) -> bool {
+    prev == GrapplePhase::Cooldown && now == GrapplePhase::Ready
+}
+
 /// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
 /// as one wheel notch. Bevy reports line-based mice in
 /// `MouseScrollUnit::Line` (one notch is +/-1.0) and touchpads / some
@@ -1661,6 +1696,14 @@ fn fixed_tick(
         grapple_held = false;
         pad_fire_edge = false;
     }
+    if grapple_fire_edge(
+        local.was_grapple_held,
+        grapple_held,
+        local.state.grapple.phase,
+    ) {
+        audio_q.push_event(SfxEvent::GrappleFire);
+    }
+    local.was_grapple_held = grapple_held;
 
     let seq = local.seq;
     local.seq = local.seq.wrapping_add(1);
@@ -1721,6 +1764,25 @@ fn fixed_tick(
         {
             audio_q.push_event(SfxEvent::SlideStart);
         }
+        if entered_move_state(
+            local.prev_move_state,
+            predicted.move_state,
+            MoveState::Mantling,
+        ) {
+            audio_q.push_event(SfxEvent::Mantle);
+        }
+        if local.prev_move_state == MoveState::Sliding && predicted.move_state != MoveState::Sliding
+        {
+            audio_q.push_event(SfxEvent::SlideEnd);
+        }
+        let phase = local.state.grapple.phase;
+        if grapple_released(local.prev_grapple_phase, phase) {
+            audio_q.push_event(SfxEvent::GrappleRelease);
+        }
+        if grapple_ready(local.prev_grapple_phase, phase) {
+            audio_q.push_event(SfxEvent::GrappleCooldownReady);
+        }
+        local.prev_grapple_phase = phase;
         if predicted.grapple.phase == GrapplePhase::Attached
             && local.state.grapple.phase == GrapplePhase::Attached
         {
@@ -5235,5 +5297,84 @@ mod tests {
         assert!(weapon_equip_changed("", "rifle"));
         assert!(weapon_equip_changed("rifle", ""));
         assert!(!weapon_equip_changed("", ""));
+    }
+
+    #[test]
+    fn entered_move_state_edges() {
+        for prev in [
+            MoveState::Walk,
+            MoveState::Sprint,
+            MoveState::Airborne,
+            MoveState::Sliding,
+        ] {
+            assert!(entered_move_state(
+                prev,
+                MoveState::Mantling,
+                MoveState::Mantling
+            ));
+        }
+        assert!(!entered_move_state(
+            MoveState::Walk,
+            MoveState::Walk,
+            MoveState::Walk
+        ));
+        assert!(!entered_move_state(
+            MoveState::Mantling,
+            MoveState::Mantling,
+            MoveState::Mantling
+        ));
+        assert!(!entered_move_state(
+            MoveState::Walk,
+            MoveState::Sprint,
+            MoveState::Mantling
+        ));
+    }
+
+    #[test]
+    fn grapple_fire_edge_cases() {
+        assert!(grapple_fire_edge(false, true, GrapplePhase::Ready));
+        assert!(!grapple_fire_edge(true, true, GrapplePhase::Ready));
+        assert!(!grapple_fire_edge(false, false, GrapplePhase::Ready));
+        assert!(!grapple_fire_edge(false, true, GrapplePhase::Cooldown));
+        assert!(!grapple_fire_edge(false, true, GrapplePhase::Attached));
+    }
+
+    #[test]
+    fn grapple_released_cases() {
+        assert!(grapple_released(
+            GrapplePhase::Attached,
+            GrapplePhase::Cooldown
+        ));
+        assert!(grapple_released(
+            GrapplePhase::Attached,
+            GrapplePhase::Ready
+        ));
+        assert!(!grapple_released(
+            GrapplePhase::Attached,
+            GrapplePhase::Attached
+        ));
+        assert!(!grapple_released(
+            GrapplePhase::Ready,
+            GrapplePhase::Attached
+        ));
+        assert!(!grapple_released(
+            GrapplePhase::Cooldown,
+            GrapplePhase::Ready
+        ));
+    }
+
+    #[test]
+    fn grapple_ready_cases() {
+        assert!(grapple_ready(GrapplePhase::Cooldown, GrapplePhase::Ready));
+        assert!(!grapple_ready(
+            GrapplePhase::Cooldown,
+            GrapplePhase::Cooldown
+        ));
+        assert!(!grapple_ready(
+            GrapplePhase::Cooldown,
+            GrapplePhase::Attached
+        ));
+        assert!(!grapple_ready(GrapplePhase::Attached, GrapplePhase::Ready));
+        assert!(!grapple_ready(GrapplePhase::Ready, GrapplePhase::Ready));
     }
 }
