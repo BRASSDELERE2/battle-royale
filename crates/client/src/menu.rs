@@ -28,7 +28,11 @@
 //! settings row) moves the selection, Enter/Space activates, Esc goes
 //! back. The selected row is gold-highlighted by `style_menu_buttons`;
 //! mouse and keyboard both funnel into [`MenuAction`] so there is one
-//! apply+save path ([`handle_menu_action`]).
+//! apply+save path ([`handle_menu_action`]). Pointer hover plays the soft
+//! `SfxEvent::UiHover` tick, and ArrowUp/ArrowDown selection changes in
+//! [`menu_keyboard`] play the same tick when the selected row actually
+//! changes (wraps included; silent on single-row screens, screen-change
+//! resets and non-navigation keys).
 //!
 //! Settings persistence: [`PersistedSettings`] (RON, via the workspace
 //! `ron`/`serde` deps - no new crates) is loaded in [`install`] *before*
@@ -52,8 +56,8 @@
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, UiClick sound, soft
-//! UiHover tick on pointer entry), corner footer (version bottom-left, hints
-//! bottom-right).
+//! UiHover tick on pointer entry and on keyboard row moves), corner footer
+//! (version bottom-left, hints bottom-right).
 //!
 //! Screenshot aid: `BR_MENU_SCREEN=settings|credits|controls` starts on
 //! that screen (combined with `BR_SCREENSHOT` in main.rs to capture it).
@@ -776,6 +780,7 @@ fn menu_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<MenuState>,
     mut pending: ResMut<PendingAction>,
+    mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>,
 ) {
     if menu.screen == MenuScreen::Hidden {
         return;
@@ -788,11 +793,21 @@ fn menu_keyboard(
     if count == 0 {
         return;
     }
+    // Recorded after the screen-change reset so the reset itself is
+    // silent; ArrowUp/ArrowDown play the soft UiHover tick only when they
+    // actually move the selection (e.g. not on single-row screens, and
+    // not when both arrows net out).
+    let before = menu.selected;
     if keys.just_pressed(KeyCode::ArrowUp) {
         menu.selected = (menu.selected + count - 1) % count;
     }
     if keys.just_pressed(KeyCode::ArrowDown) {
         menu.selected = (menu.selected + 1) % count;
+    }
+    if menu_nav_tick_needed(before, menu.selected)
+        && let Some(q) = audio_q.as_mut()
+    {
+        q.push_event(crate::audio::SfxEvent::UiHover);
     }
     if keys.just_pressed(KeyCode::Escape) && menu.screen != MenuScreen::Main {
         pending.0 = Some(MenuAction::Back);
@@ -1304,6 +1319,15 @@ pub fn menu_button_scale(active: bool, selected: bool, hovered: bool, pressed: b
     } else {
         1.0
     }
+}
+
+/// Whether keyboard row navigation moved the selection and should play the
+/// soft `UiHover` tick (same cue as pointer hover). Pure: true only when
+/// the selected index before and after the ArrowUp/ArrowDown handling
+/// differ (wraps included), so single-row screens, opposite arrows that
+/// net out and screen-change resets stay silent.
+pub fn menu_nav_tick_needed(before: usize, after: usize) -> bool {
+    before != after
 }
 
 pub fn install(app: &mut App) {
@@ -2302,11 +2326,13 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 /// bevy_ui_widgets-0.20.1 button.rs), giving the inset look.
 ///
 /// Also emits one `SfxEvent::UiHover` tick when the pointer enters a
-/// button on the active screen. Pointer hover only: keyboard selection
-/// changes `menu.selected`, not `Hovered`, so keyboard navigation stays
-/// silent. [`HoverTracker`] is rebuilt each frame from the currently
-/// hovered active-screen buttons, so entities on hidden screens are
-/// dropped and cannot leave stale state behind when switching screens.
+/// button on the active screen. This system ticks pointer hover only
+/// (keyboard selection changes `menu.selected`, not `Hovered`); the
+/// matching tick for ArrowUp/ArrowDown row moves in `menu_keyboard` is
+/// emitted there via [`menu_nav_tick_needed`]. [`HoverTracker`] is rebuilt
+/// each frame from the currently hovered active-screen buttons, so
+/// entities on hidden screens are dropped and cannot leave stale state
+/// behind when switching screens.
 #[allow(clippy::type_complexity)] // Bevy system Query tuple
 fn style_menu_buttons(
     menu: Res<MenuState>,
@@ -3680,6 +3706,141 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Bare App with just the resources `menu_keyboard` reads, including an
+    /// `AudioEventQueue` so the `UiHover` tick can be observed.
+    fn keyboard_tick_app(
+        screen: MenuScreen,
+        seen_screen: MenuScreen,
+        selected: usize,
+        keys: &[KeyCode],
+    ) -> App {
+        let mut input = ButtonInput::<KeyCode>::default();
+        for &k in keys {
+            input.press(k);
+        }
+        let mut app = App::new();
+        app.insert_resource(input);
+        app.insert_resource(MenuState {
+            screen,
+            seen_screen,
+            selected,
+            ..Default::default()
+        });
+        app.insert_resource(PendingAction(None));
+        app.init_resource::<crate::audio::AudioEventQueue>();
+        app.add_systems(Update, menu_keyboard);
+        app
+    }
+
+    #[test]
+    fn menu_keyboard_nav_ticks_on_selection_change() {
+        use crate::audio::{AudioEventQueue, SfxEvent};
+        let selected = |app: &App| app.world().resource::<MenuState>().selected;
+        let pending = |app: &App| app.world().resource::<PendingAction>().0;
+        let queue_len = |app: &App| app.world().resource::<AudioEventQueue>().len();
+        let all_ticks_are_hover = |app: &mut App, want: usize| {
+            let cues = app.world_mut().resource_mut::<AudioEventQueue>().take_all();
+            assert_eq!(cues.len(), want);
+            assert!(cues.iter().all(|c| c.event == SfxEvent::UiHover));
+        };
+
+        // ArrowDown on Main (5 rows): 0 -> 1, one hover tick, no action.
+        let mut app =
+            keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::ArrowDown]);
+        app.update();
+        assert_eq!(selected(&app), 1);
+        assert_eq!(pending(&app), None);
+        assert_eq!(queue_len(&app), 1);
+        all_ticks_are_hover(&mut app, 1);
+
+        // ArrowUp from the first row wraps to the last: 0 -> 4, one tick.
+        let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::ArrowUp]);
+        app.update();
+        assert_eq!(selected(&app), 4);
+        assert_eq!(pending(&app), None);
+        assert_eq!(queue_len(&app), 1);
+        all_ticks_are_hover(&mut app, 1);
+
+        // Both arrows in the same frame net out: selection unchanged, silent.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Main,
+            MenuScreen::Main,
+            2,
+            &[KeyCode::ArrowUp, KeyCode::ArrowDown],
+        );
+        app.update();
+        assert_eq!(selected(&app), 2);
+        assert_eq!(queue_len(&app), 0);
+
+        // Single-row Credits screen: ArrowDown keeps 0 -> 0, silent.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowDown],
+        );
+        app.update();
+        assert_eq!(selected(&app), 0);
+        assert_eq!(queue_len(&app), 0);
+
+        // Hidden screen: navigation ignored and silent.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Hidden,
+            MenuScreen::Hidden,
+            0,
+            &[KeyCode::ArrowDown],
+        );
+        app.update();
+        assert_eq!(selected(&app), 0);
+        assert_eq!(queue_len(&app), 0);
+
+        // Screen-change reset (Controls opened from Main with stale selection
+        // 5): selection resets to 0 silently, even with no nav keys.
+        let mut app = keyboard_tick_app(MenuScreen::Controls, MenuScreen::Main, 5, &[]);
+        app.update();
+        assert_eq!(selected(&app), 0);
+        assert_eq!(
+            app.world().resource::<MenuState>().seen_screen,
+            MenuScreen::Controls
+        );
+        assert_eq!(queue_len(&app), 0);
+
+        // Enter on Main row 0 activates Play, no hover tick.
+        let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::Enter]);
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Play));
+        assert_eq!(queue_len(&app), 0);
+
+        // Escape on Controls goes Back, no hover tick.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Controls,
+            MenuScreen::Controls,
+            0,
+            &[KeyCode::Escape],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_eq!(queue_len(&app), 0);
+    }
+
+    #[test]
+    fn menu_nav_tick_needed_only_when_selection_changes() {
+        assert!(!menu_nav_tick_needed(0, 0));
+        assert!(menu_nav_tick_needed(0, 1));
+        assert!(menu_nav_tick_needed(4, 0));
+        assert!(!menu_nav_tick_needed(1, 1));
+        assert!(menu_nav_tick_needed(0, usize::MAX));
+        assert!(!menu_nav_tick_needed(usize::MAX, usize::MAX));
+        // Deterministic: repeated calls agree.
+        for (before, after) in [(0usize, 0usize), (0, 1), (4, 0), (1, 1), (0, usize::MAX)] {
+            assert_eq!(
+                menu_nav_tick_needed(before, after),
+                menu_nav_tick_needed(before, after)
+            );
+            assert_eq!(menu_nav_tick_needed(before, after), before != after);
         }
     }
 }
