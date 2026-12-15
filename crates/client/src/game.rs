@@ -19,7 +19,7 @@ use crate::audio::{
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, PerspectiveProjection};
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
-use bevy::input::mouse::MouseMotion;
+use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::light::{NotShadowCaster, PointLight};
 use bevy::math::EulerRot;
 use bevy::prelude::*;
@@ -464,6 +464,16 @@ impl Default for CameraState {
             locked: false,
         }
     }
+}
+
+/// Pending mouse-wheel notches accumulated by `camera_input` (Update)
+/// and consumed once per fixed tick by `fixed_tick`, where a non-zero
+/// value steps the owned-weapon cycle by one slot. Positive = scroll up
+/// (next weapon), negative = scroll down (previous weapon). Clamped to
+/// +/-8 while accumulating so a runaway scroll burst cannot overflow.
+#[derive(Resource, Default)]
+pub struct WeaponScroll {
+    pub pending: i32,
 }
 
 #[derive(Resource)]
@@ -999,6 +1009,7 @@ pub fn install(app: &mut App) {
         .insert_resource(RemoteAssets::default())
         .insert_resource(TracerPool::default())
         .insert_resource(Viewmodel::default())
+        .init_resource::<WeaponScroll>()
         .add_systems(Startup, (setup_visuals, start_ambience_loops))
         .add_systems(FixedUpdate, fixed_tick)
         .add_systems(
@@ -1303,6 +1314,60 @@ pub fn should_auto_reload(ammo: u32, reloading: f32, alive: bool) -> bool {
     alive && ammo == 0 && reloading <= 0.0
 }
 
+/// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
+/// as one wheel notch. Bevy reports line-based mice in
+/// `MouseScrollUnit::Line` (one notch is +/-1.0) and touchpads / some
+/// platforms in `MouseScrollUnit::Pixel`; 40 px is treated as one notch.
+pub const WHEEL_PIXELS_PER_NOTCH: f32 = 40.0;
+
+/// Convert a raw `MouseWheel::y` delta into whole wheel notches.
+/// Positive = scroll up. Non-finite input yields 0. Line-unit deltas are
+/// rounded to the nearest notch; pixel-unit deltas are divided by
+/// [`WHEEL_PIXELS_PER_NOTCH`] and truncated toward zero so small
+/// trackpad jitter does not cycle weapons.
+pub fn wheel_notches(delta_y: f32, line_unit: bool) -> i32 {
+    if !delta_y.is_finite() {
+        return 0;
+    }
+    if line_unit {
+        delta_y.round() as i32
+    } else {
+        (delta_y / WHEEL_PIXELS_PER_NOTCH).trunc() as i32
+    }
+}
+
+/// Step `cur` through `len` owned weapon slots by one slot in the
+/// direction of `dir` (positive = next, wrapping past the end to 0;
+/// negative = previous, wrapping 0 back to `len - 1`). Returns `None`
+/// when there is nothing to cycle (`len <= 1`), `cur` is out of range,
+/// `dir` is zero, or the step would land back on `cur`. The magnitude
+/// of `dir` is ignored: exactly one slot step per call regardless of
+/// how many notches accumulated.
+pub fn cycle_weapon_index(len: usize, cur: usize, dir: i32) -> Option<usize> {
+    if len <= 1 || cur >= len || dir == 0 {
+        return None;
+    }
+    let next = (cur as i32 + dir.signum()).rem_euclid(len as i32) as usize;
+    (next != cur).then_some(next)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Optimistic local equip shared by the 1/2/3 slot keys, Q (previous)
+/// and the mouse-wheel cycle: remember the outgoing weapon as
+/// `previous_weapon_id`, switch to `target`, restore that weapon's cached
+/// magazine ammo (or a full magazine) and cancel any local reload
+/// prediction. The caller sends the matching server request (which
+/// remains authoritative and may correct this prediction).
+fn equip_weapon_locally(local: &mut LocalPlayer, target: &WeaponDef) {
+    local.previous_weapon_id = local.weapon.id.clone();
+    local.weapon = target.clone();
+    local.ammo = *local
+        .ammo_by_weapon
+        .get(&target.id)
+        .unwrap_or(&target.mag_size);
+    local.reloading = 0.0;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fixed_tick(
     keys: Res<ButtonInput<KeyCode>>,
@@ -1317,6 +1382,7 @@ fn fixed_tick(
     mut audio_q: ResMut<AudioEventQueue>,
     mut vfx_q: ResMut<crate::vfx::VfxQueue>,
     menu: Res<MenuState>,
+    mut scroll: ResMut<WeaponScroll>,
 ) {
     let dt = world.cfg.tick_dt();
     // While a menu screen is up, gameplay input is inert (cursor is
@@ -1402,13 +1468,7 @@ fn fixed_tick(
                     && let Some(target) = local.owned_weapons.get(i).cloned()
                     && target.id != local.weapon.id
                 {
-                    local.previous_weapon_id = local.weapon.id.clone();
-                    local.weapon = target.clone();
-                    local.ammo = *local
-                        .ammo_by_weapon
-                        .get(&target.id)
-                        .unwrap_or(&target.mag_size);
-                    local.reloading = 0.0;
+                    equip_weapon_locally(&mut local, &target);
                     net.send(&ClientMsg::Reliable(ReliableClientEvent::SwitchWeapon {
                         weapon_id: target.id,
                     }));
@@ -1422,13 +1482,7 @@ fn fixed_tick(
                     .cloned()
                 && target.id != local.weapon.id
             {
-                local.previous_weapon_id = local.weapon.id.clone();
-                local.weapon = target.clone();
-                local.ammo = *local
-                    .ammo_by_weapon
-                    .get(&target.id)
-                    .unwrap_or(&target.mag_size);
-                local.reloading = 0.0;
+                equip_weapon_locally(&mut local, &target);
                 net.send(&ClientMsg::Reliable(
                     ReliableClientEvent::SwitchWeaponPrevious,
                 ));
@@ -1441,6 +1495,37 @@ fn fixed_tick(
                     loot_id,
                 }));
             }
+            // Mouse wheel: scroll up = next owned weapon, scroll down =
+            // previous, wrapping around `owned_weapons` order. The pending
+            // count is always taken (even while dead or in a menu) so a
+            // stale scroll can never fire later. Only one slot step runs
+            // per fixed tick no matter how many notches accumulated
+            // (`cycle_weapon_index` uses `dir.signum()`): the server
+            // validates switch rate, and clearing `pending` means a fast
+            // flick cycles one weapon per 60 Hz tick instead of queueing
+            // several SwitchWeapon requests. Same guard as the slot keys
+            // (`can_interact`) and the same optimistic equip + request.
+            let steps = std::mem::take(&mut scroll.pending);
+            if can_interact
+                && steps != 0
+                && let Some(idx) = local
+                    .owned_weapons
+                    .iter()
+                    .position(|w| w.id == local.weapon.id)
+                && let Some(next) = cycle_weapon_index(local.owned_weapons.len(), idx, steps)
+            {
+                let target = local.owned_weapons[next].clone();
+                if target.id != local.weapon.id {
+                    equip_weapon_locally(&mut local, &target);
+                    net.send(&ClientMsg::Reliable(ReliableClientEvent::SwitchWeapon {
+                        weapon_id: target.id,
+                    }));
+                }
+            }
+        } else {
+            // Not interactable (menu open or dead): drop any accumulated
+            // wheel input so it cannot replay on respawn / menu close.
+            scroll.pending = 0;
         }
     }
 
@@ -2615,6 +2700,8 @@ fn camera_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut motions: MessageReader<MouseMotion>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut scroll: ResMut<WeaponScroll>,
     mut windows: Query<(&mut CursorOptions, &Window), With<PrimaryWindow>>,
     gamepads: Query<&Gamepad>,
     mut cam: ResMut<CameraState>,
@@ -2656,6 +2743,16 @@ fn camera_input(
             .unwrap_or(1.0);
         cam.yaw -= delta.x * MOUSE_SENS * sens_mult;
         cam.pitch = (cam.pitch - delta.y * MOUSE_SENS * sens_mult).clamp(-1.45, 1.45);
+    }
+    // Mouse wheel: only while pointer-locked in gameplay (menu hidden),
+    // mirroring the look-input gate above. Notches accumulate in
+    // `WeaponScroll.pending` for `fixed_tick` to consume; the clamp keeps
+    // a scroll burst bounded without changing the cycle direction.
+    for ev in wheel.read() {
+        if cam.locked && menu.screen == MenuScreen::Hidden {
+            let steps = wheel_notches(ev.y, matches!(ev.unit, MouseScrollUnit::Line));
+            scroll.pending = (scroll.pending + steps).clamp(-8, 8);
+        }
     }
     if let Some(pad) = gamepads.iter().next() {
         let rx = deadzone(pad.get(GamepadAxis::RightStickX).unwrap_or(0.0));
@@ -4562,5 +4659,60 @@ mod tests {
         assert!(!should_auto_reload(30, 0.0, true));
         assert!(!should_auto_reload(0, f32::NAN, true));
         assert!(!should_auto_reload(0, f32::INFINITY, true));
+    }
+
+    #[test]
+    fn wheel_notches_line_and_pixel_units() {
+        // Line-unit mice: one notch is +/-1.0; rounded to nearest notch.
+        assert_eq!(wheel_notches(1.0, true), 1);
+        assert_eq!(wheel_notches(-1.0, true), -1);
+        assert_eq!(wheel_notches(2.6, true), 3);
+        assert_eq!(wheel_notches(-2.4, true), -2);
+        assert_eq!(wheel_notches(0.0, true), 0);
+        // Non-finite input is ignored.
+        assert_eq!(wheel_notches(f32::NAN, true), 0);
+        assert_eq!(wheel_notches(f32::INFINITY, true), 0);
+        assert_eq!(wheel_notches(f32::NEG_INFINITY, true), 0);
+        // Pixel-unit scroll (touchpad / precision wheel): 40 px per notch,
+        // truncated toward zero so small trackpad jitter does not cycle.
+        assert_eq!(wheel_notches(40.0, false), 1);
+        assert_eq!(wheel_notches(-80.0, false), -2);
+        assert_eq!(wheel_notches(10.0, false), 0);
+        assert_eq!(wheel_notches(-39.0, false), 0);
+        assert_eq!(wheel_notches(f32::NAN, false), 0);
+        assert_eq!(wheel_notches(f32::INFINITY, false), 0);
+        // The documented pixels-per-notch threshold is consistent with
+        // the pixel cases above.
+        assert_eq!(WHEEL_PIXELS_PER_NOTCH, 40.0);
+    }
+
+    #[test]
+    fn cycle_weapon_index_steps_and_wraps() {
+        // Forward (+1): 0 -> 1 -> 2 -> wraps to 0.
+        assert_eq!(cycle_weapon_index(3, 0, 1), Some(1));
+        assert_eq!(cycle_weapon_index(3, 1, 1), Some(2));
+        assert_eq!(cycle_weapon_index(3, 2, 1), Some(0));
+        // Backward (-1): 1 -> 0, 0 wraps to 2.
+        assert_eq!(cycle_weapon_index(3, 0, -1), Some(2));
+        assert_eq!(cycle_weapon_index(3, 1, -1), Some(0));
+        assert_eq!(cycle_weapon_index(3, 2, -1), Some(1));
+        // Magnitude is ignored: every non-zero dir is exactly one slot.
+        assert_eq!(cycle_weapon_index(3, 0, 5), Some(1));
+        assert_eq!(cycle_weapon_index(3, 0, -7), Some(2));
+        assert_eq!(cycle_weapon_index(3, 1, 8), Some(2));
+        assert_eq!(cycle_weapon_index(3, 1, -8), Some(0));
+        // Two slots wrap both ways.
+        assert_eq!(cycle_weapon_index(2, 0, 1), Some(1));
+        assert_eq!(cycle_weapon_index(2, 1, 1), Some(0));
+        assert_eq!(cycle_weapon_index(2, 0, -1), Some(1));
+        // Nothing to cycle: single slot, empty list, out-of-range cur, dir 0.
+        assert_eq!(cycle_weapon_index(1, 0, 1), None);
+        assert_eq!(cycle_weapon_index(1, 0, -1), None);
+        assert_eq!(cycle_weapon_index(0, 0, 1), None);
+        assert_eq!(cycle_weapon_index(0, 0, -1), None);
+        assert_eq!(cycle_weapon_index(3, 3, 1), None);
+        assert_eq!(cycle_weapon_index(3, 3, -1), None);
+        assert_eq!(cycle_weapon_index(3, 1, 0), None);
+        assert_eq!(cycle_weapon_index(3, 0, 0), None);
     }
 }
