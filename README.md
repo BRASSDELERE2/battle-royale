@@ -334,7 +334,11 @@ Working, in the current build:
   whose dip, pull-back and roll amplitude also scale per equipped weapon
   (sniper 1.2x deepest swing, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
   rifle/unknown 1.0x baseline, with the switch weight exactly 0.0 at rest so
-  the resting pose and rotation stay unchanged),
+  the resting pose and rotation stay unchanged) and whose raise duration also
+  scales per equipped weapon (sniper 1.15x slowest / 0.253 s, LMG 1.1x,
+  shotgun 1.05x, SMG 0.85x snappiest / 0.187 s, rifle/unknown 1.0x / 0.22 s
+  baseline), while the switch amplitude scale, dip/roll constants and curve
+  stay unchanged,
   a camera look sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead), a sprint pose (while
