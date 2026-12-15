@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#514)
+## Client feature/graphics pass (2026-12-15, PRs #394-#518)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -246,6 +246,17 @@
   palette (#437): `muzzle_light_color(weapon_id)` is `tracer_tint.base`,
   seeded for the rifle in `setup_visuals` and recolored in place in the
   `update_viewmodel` finish-change branch alongside the materials.
+  Muzzle flash size (#517): `MUZZLE_FLASH_BASE_SCALE = 0.13`,
+  `MUZZLE_FLASH_GROW_SCALE = 0.09`; pure `muzzle_flash_scale(weapon_id)`
+  = sniper 1.45, shotgun 1.3, lmg 1.15, smg 0.75, rifle 1.0 (also the
+  fallback for unknown or empty ids); pure `muzzle_flash_size(t01,
+  weapon_id)` returns 0.0 for non-finite `t01`, else `(BASE + GROW *
+  t01.clamp(0, 1)) * muzzle_flash_scale(weapon_id)` (finite and positive,
+  bounded 0.0975..=0.319). `update_muzzle` uses `muzzle_flash_size(t,
+  &local.weapon.id) * if lit { 1.0 } else { 0.0 }` for the flash quad
+  scale; all other muzzle/tip/spin logic is unchanged. Tests
+  `muzzle_flash_scale_per_weapon_and_catalog`,
+  `muzzle_flash_size_scales_with_life_and_weapon`.
 - **Fixed pools, no runtime spawn/despawn**: every client world-visual
   entity is spawned once at Startup and mutated per frame — VFX
   particles/muzzle/hit-pop/tracer pools in `vfx.rs` plus the 48-slot
@@ -458,7 +469,17 @@
   (#454): `FEED_FADE_S = 1.0`, `feed_fade_alpha(age, ttl)` is opaque
   through `max(ttl - 1, 0)` then falls linearly to 0 at `ttl`
   (non-finite age/ttl or `ttl <= 0` -> 0), and `feed_row_color` keeps
-  `feed_color`'s RGB and applies that fade as alpha.
+  `feed_color`'s RGB and applies that fade as alpha. Brief intro fade-in
+  (#516): `FEED_FADE_IN_S = 0.15`; pure `feed_fade_in_alpha(age)` returns
+  0.0 for non-finite or non-positive age, else `(age / FEED_FADE_IN_S)
+  .clamp(0.0, 1.0)`; `feed_row_color(kind, age)` alpha is now
+  `feed_fade_alpha(age, FEED_TTL_S) * feed_fade_in_alpha(age)` with the
+  kind hue RGB untouched (`feed_fade_alpha`, `feed_color`, `feed_push`,
+  `FEED_TTL_S` and aging unchanged). Tests
+  `feed_fade_in_alpha_ramps_linearly_and_guards` and updated
+  `feed_row_color_applies_fade_and_keeps_kind_hue` (age 0.0 alpha 0,
+  0.15 alpha 1, 0.075 and 5.5 alpha 0.5, 6.0 alpha 0, hue constant, kinds
+  distinct).
   Local pickup feed lines (#462): on `LootPickupResult { ok: true }`
   game.rs looks the picked item up in `local.loot_items` by loot_id,
   resolves its display name via `pickup_display_name(catalog, weapon_id)`
@@ -682,6 +703,24 @@
   `sprint_pose_target_only_sprint_is_one`,
   `sprint_pose_step_eases_clamps_and_snaps`,
   `sprint_pose_offset_terms_scale_with_weight`.
+- **Viewmodel air inertia lag (#518)**: `VIEWMODEL_AIR_LAG_MAX_M = 0.010`,
+  `VIEWMODEL_AIR_LAG_REF_SPEED_MPS = 8.0`,
+  `VIEWMODEL_AIR_LAG_RESPONSE_PER_S = 9.0`. Pure
+  `viewmodel_air_lag_target(vertical_speed, grounded)` returns 0.0 when
+  grounded or for non-finite vertical speed, else `-(vertical_speed /
+  8.0).clamp(-1.0, 1.0) * 0.010` (jumping up -> gun lags down, falling ->
+  lags up). `viewmodel_air_lag_step(current, target, dt)` mirrors
+  `viewmodel_strafe_lag_step` guards (bad `current` snaps to the clamped
+  finite target, else 0.0; bad `target`/`dt` or `dt <= 0` leaves clamped
+  `current`), eases with `k = (dt * 9.0).clamp(0.0, 1.0)`, clamps to
+  +-MAX, and snaps to exact 0.0 within `1e-6 * MAX` when easing to zero so
+  the resting pose stays bit-identical. `Viewmodel.air_lag: f32` (derived
+  Default 0.0); `update_viewmodel` computes the target after the sprint
+  pose (0.0 when dead), steps `air_lag`, and adds `+ up * viewmodel.air_lag`
+  to the weapon base pose. Tests
+  `viewmodel_air_lag_target_signs_and_guards`,
+  `viewmodel_air_lag_step_eases_and_guards`,
+  `viewmodel_air_lag_simulation_60hz`.
 - **Per-weapon tracer width (#507)**: `TRACER_BASE_WIDTH_M = 0.05` (the
   old constant width before the taper curve and weapon factor); pure
   `tracer_width_scale(weapon_id)` = sniper 1.5, lmg 1.2, shotgun 0.85,
