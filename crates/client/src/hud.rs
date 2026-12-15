@@ -95,6 +95,20 @@ const CROSS_CAP_PX: f32 =
     CROSS_BASE_PX + CROSS_MOVE_PX + CROSS_RECOIL_PX + CROSS_MUZZLE_PX + CROSS_AIR_PX;
 const CROSS_COLOR: Color = Color::srgba(0.95, 0.97, 1.0, 0.90);
 const CROSS_RELOAD_COLOR: Color = Color::srgba(0.80, 0.70, 0.45, 0.55);
+/// Crosshair hit pop: extra outward tick gap added at full hitmarker
+/// strength (linearly decaying to 0 over the hitmarker window). The final
+/// driven gap is clamped to `CROSS_CAP_PX + CROSS_HIT_POP_PX`.
+pub const CROSS_HIT_POP_PX: f32 = 5.0;
+/// Hit-confirm pop window (seconds). Matches `HITMARKER_S` in `game.rs`
+/// (0.1 s, private const there) so the pop ends exactly as the hitmarker
+/// clears; keep the two in sync if the hitmarker duration changes.
+pub const CROSS_HIT_POP_S: f32 = 0.1;
+/// Brighter tick colours while the hitmarker is active: white flash on a
+/// body hit, red-orange flash when the hit confirmed a kill. Both have
+/// full alpha and take precedence over `CROSS_COLOR` (but not over the
+/// reloading dim, which stays on top).
+const CROSS_HIT_COLOR: Color = Color::srgba(1.0, 1.0, 1.0, 1.0);
+const CROSS_KILL_COLOR: Color = Color::srgba(1.0, 0.55, 0.45, 1.0);
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
 // despawn): every slot is spawned once in `spawn_hud` with
@@ -479,6 +493,21 @@ pub fn crosshair_gap(
         + air
         + reload;
     gap.clamp(CROSS_BASE_PX, CROSS_CAP_PX)
+}
+
+/// Extra crosshair tick gap (HUD px) contributed by a confirmed hit.
+///
+/// Pure and allocation-free: 0 when `hitmarker_timer` is non-positive or
+/// non-finite, otherwise `(hitmarker_timer / CROSS_HIT_POP_S).clamp(0, 1)
+/// * CROSS_HIT_POP_PX` — full [`CROSS_HIT_POP_PX`] right at hit confirm,
+/// decaying linearly to 0 when the hitmarker expires. Bounded
+/// `[0, CROSS_HIT_POP_PX]` and non-decreasing in `hitmarker_timer`.
+pub fn crosshair_hit_pop(hitmarker_timer: f32) -> f32 {
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        0.0
+    } else {
+        (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0) * CROSS_HIT_POP_PX
+    }
 }
 
 /// Top-left pixel offset `(left, top)` of one crosshair tick relative to
@@ -1391,17 +1420,27 @@ fn update_hud(
     } else {
         0.0
     };
-    let gap = crosshair_gap(
+    let hit_pop = crosshair_hit_pop(local.hitmarker_timer);
+    let gap = (crosshair_gap(
         hs,
         cfg.sprint_speed,
         local.recoil,
         local.muzzle_timer,
         !local.state.grounded,
         local.reloading > 0.0,
-    );
+    ) + hit_pop)
+        .min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
     let cross_show = !menu_open && local.state.alive;
+    // Reload dim wins; otherwise an active hitmarker flashes the ticks
+    // white (red-orange on a confirmed kill) over the normal colour.
     let cross_color = if local.reloading > 0.0 {
         CROSS_RELOAD_COLOR
+    } else if show_hit {
+        if local.last_hit_killed {
+            CROSS_KILL_COLOR
+        } else {
+            CROSS_HIT_COLOR
+        }
     } else {
         CROSS_COLOR
     };
@@ -2416,6 +2455,75 @@ mod tests {
         assert_eq!(rows[3], "#1  OUT");
         assert_eq!(rows[4], "#2  255/100");
         assert_eq!(rows[5], "#3  99/100");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_zero_when_inactive_or_non_finite() {
+        for t in [
+            0.0f32,
+            -0.0,
+            -0.05,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN,
+        ] {
+            let p = crosshair_hit_pop(t);
+            assert_eq!(p, 0.0, "timer={t} pop={p}");
+        }
+    }
+
+    #[test]
+    fn crosshair_hit_pop_full_half_and_clamped() {
+        // Full pop at and beyond the hitmarker window (clamped to 1.0).
+        for t in [CROSS_HIT_POP_S, CROSS_HIT_POP_S * 1.5, 0.2, 5.0, f32::MAX] {
+            let p = crosshair_hit_pop(t);
+            assert!((p - CROSS_HIT_POP_PX).abs() < 1e-6, "timer={t} pop={p}");
+        }
+        // Half pop halfway through the window.
+        let half = crosshair_hit_pop(CROSS_HIT_POP_S * 0.5);
+        assert!((half - CROSS_HIT_POP_PX * 0.5).abs() < 1e-6, "half={half}");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_monotonic_and_bounded() {
+        let steps = 64;
+        let mut prev = crosshair_hit_pop(0.0);
+        assert_eq!(prev, 0.0);
+        for i in 1..=steps {
+            let t = CROSS_HIT_POP_S * i as f32 / steps as f32;
+            let p = crosshair_hit_pop(t);
+            assert!(p >= prev, "timer {t}: {p} below {prev}");
+            assert!(
+                (0.0..=CROSS_HIT_POP_PX).contains(&p),
+                "pop {p} outside 0..={CROSS_HIT_POP_PX}"
+            );
+            prev = p;
+        }
+        assert!((prev - CROSS_HIT_POP_PX).abs() < 1e-6, "end={prev}");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_combines_with_gap_within_extended_cap() {
+        let base = crosshair_gap(0.0, 7.0, 0.0, 0.0, false, false);
+        assert!((base - CROSS_BASE_PX).abs() < 1e-6, "base={base}");
+        let popped =
+            (base + crosshair_hit_pop(CROSS_HIT_POP_S)).min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
+        assert!(
+            (popped - (base + CROSS_HIT_POP_PX)).abs() < 1e-6,
+            "popped={popped} base={base}"
+        );
+        // Worst-case inputs + full pop stay within the extended cap.
+        let worst = (crosshair_gap(f32::MAX, 7.0, 9.0, CROSS_MUZZLE_HOT_S, true, true)
+            + crosshair_hit_pop(0.2))
+        .min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
+        assert!(
+            (worst - (CROSS_CAP_PX + CROSS_HIT_POP_PX)).abs() < 1e-6,
+            "worst={worst}"
+        );
+        // No hit => gap is untouched.
+        assert_eq!(crosshair_hit_pop(0.0), 0.0);
     }
 
     #[test]
