@@ -143,6 +143,9 @@ pub struct MenuState {
     pub selected: usize,
     /// Screen the selection was last reset for (change detection).
     pub seen_screen: MenuScreen,
+    /// Set by the Quit action; consumed by [`quit_on_request`], which
+    /// writes `AppExit::Success`.
+    pub quit_requested: bool,
 }
 
 impl Default for MenuState {
@@ -156,6 +159,7 @@ impl Default for MenuState {
             lobby_state: 0,
             selected: 0,
             seen_screen: MenuScreen::Main,
+            quit_requested: false,
         }
     }
 }
@@ -682,6 +686,7 @@ enum MenuAction {
     OpenSettings,
     OpenCredits,
     OpenControls,
+    Quit,
     Back,
     Quality(i32),
     Aa(i32),
@@ -700,8 +705,8 @@ struct PendingAction(Option<MenuAction>);
 
 fn row_count(screen: MenuScreen) -> usize {
     match screen {
-        // Play, Settings, Credits, Controls
-        MenuScreen::Main => 4,
+        // Play, Settings, Credits, Controls, Quit
+        MenuScreen::Main => 5,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
         // Sfx, Sensitivity, Field of view, Effects density,
         // Reset to defaults, Back
@@ -721,6 +726,7 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             1 => Some(MenuAction::OpenSettings),
             2 => Some(MenuAction::OpenCredits),
             3 => Some(MenuAction::OpenControls),
+            4 => Some(MenuAction::Quit),
             _ => None,
         },
         MenuScreen::Settings => match idx {
@@ -842,6 +848,11 @@ fn handle_menu_action(
         MenuAction::OpenSettings => menu.screen = MenuScreen::Settings,
         MenuAction::OpenCredits => menu.screen = MenuScreen::Credits,
         MenuAction::OpenControls => menu.screen = MenuScreen::Controls,
+        MenuAction::Quit => {
+            // Consumed by `quit_on_request` later in the same chain,
+            // which writes `AppExit::Success`.
+            menu.quit_requested = true;
+        }
         MenuAction::Back => {
             // Apply-exit: flush settings even if the last change came
             // from a path that reshaped `persisted` without saving.
@@ -975,6 +986,16 @@ fn handle_menu_action(
     if changed {
         user.persisted.sanitize();
         user.save();
+    }
+}
+
+/// Writes `AppExit::Success` once after the Quit action set
+/// `MenuState::quit_requested`. Runs after `handle_menu_action` (chain
+/// order in [`install`]).
+fn quit_on_request(mut menu: ResMut<MenuState>, mut exit: MessageWriter<AppExit>) {
+    if menu.quit_requested {
+        menu.quit_requested = false;
+        exit.write(AppExit::Success);
     }
 }
 
@@ -1284,6 +1305,7 @@ pub fn install(app: &mut App) {
             (
                 menu_keyboard,
                 handle_menu_action,
+                quit_on_request,
                 sync_quality_with_user,
                 sync_menu_visibility,
                 sync_menu_cursor,
@@ -1843,6 +1865,8 @@ fn spawn_menu(
     observe_action(&mut commands, credits_btn, MenuAction::OpenCredits);
     let controls_btn = menu_button(&mut commands, main, "Controls", MenuScreen::Main, 3, false);
     observe_action(&mut commands, controls_btn, MenuAction::OpenControls);
+    let quit_btn = menu_button(&mut commands, main, "Quit", MenuScreen::Main, 4, false);
+    observe_action(&mut commands, quit_btn, MenuAction::Quit);
 
     // --- Settings panel ---------------------------------------------------
     // QualitySettings is a pub resource in render.rs, so these rows
@@ -3014,7 +3038,7 @@ mod tests {
 
     #[test]
     fn action_map_covers_every_row() {
-        assert_eq!(row_count(MenuScreen::Main), 4);
+        assert_eq!(row_count(MenuScreen::Main), 5);
         assert_eq!(row_count(MenuScreen::Settings), 13);
         assert_eq!(row_count(MenuScreen::Credits), 1);
         assert_eq!(row_count(MenuScreen::Controls), 1);
@@ -3035,7 +3059,10 @@ mod tests {
             action_for(MenuScreen::Main, 3, -1),
             Some(MenuAction::OpenControls)
         );
-        assert_eq!(action_for(MenuScreen::Main, 4, 1), None);
+        assert_eq!(action_for(MenuScreen::Main, 4, 1), Some(MenuAction::Quit));
+        assert_eq!(action_for(MenuScreen::Main, 4, -1), Some(MenuAction::Quit));
+        assert_eq!(action_for(MenuScreen::Main, 5, 1), None);
+        assert_eq!(action_for(MenuScreen::Main, 5, -1), None);
         assert_eq!(
             action_for(MenuScreen::Controls, 0, 1),
             Some(MenuAction::Back)
@@ -3255,6 +3282,45 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<MenuState>().screen, MenuScreen::Main);
         assert!(dir.join("settings.ron").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quit_action_requests_exit_and_system_sends_app_exit() {
+        let dir = std::env::temp_dir().join(format!("br-menu-test-{}-quit", std::process::id()));
+        let mut app = App::new();
+        app.add_message::<AppExit>();
+        app.insert_resource(MenuState::default());
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings::default(),
+            path: dir.join("settings.ron"),
+        });
+        app.insert_resource(RuntimeSync::default());
+        app.insert_resource(PendingAction(None));
+        app.add_systems(Update, (handle_menu_action, quit_on_request).chain());
+        assert_eq!(app.world().resource::<MenuState>().screen, MenuScreen::Main);
+        assert!(!app.world().resource::<MenuState>().quit_requested);
+        // Main row 4 (Quit) -> request flag, then quit_on_request writes AppExit.
+        app.insert_resource(PendingAction(action_for(MenuScreen::Main, 4, 1)));
+        app.update();
+        let menu = app.world().resource::<MenuState>();
+        assert_eq!(
+            menu.screen,
+            MenuScreen::Main,
+            "Quit must not switch screens"
+        );
+        assert!(
+            !menu.quit_requested,
+            "quit_on_request must clear the flag after handling it"
+        );
+        assert_eq!(app.world().resource::<PendingAction>().0, None);
+        let exits = app.world().resource::<Messages<AppExit>>();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(
+            exits.iter_current_update_messages().next(),
+            Some(&AppExit::Success)
+        );
+        assert_eq!(exits.iter_current_update_messages().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
