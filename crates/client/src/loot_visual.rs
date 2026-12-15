@@ -3,10 +3,12 @@
 //! fed by `LootSpawn` / `LootDespawn`). Before this module the loot was only
 //! reachable through the proximity prompt — nothing was drawn in the world.
 //! Each hovering crate spins around Y ([`LOOT_SPIN_RATE`] rad/s), bobs
-//! vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s) and wobbles
-//! gently on two phase-shifted local axes (up to ~4 degrees per axis,
-//! [`LOOT_WOBBLE_AMP_RAD`] at [`LOOT_WOBBLE_RATE`] rad/s) so it feels
-//! buoyant instead of rigidly spinning.
+//! vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s, amplitude scaled
+//! per weapon by [`loot_bob_weapon_scale`] via [`loot_bob_for`] so heavy
+//! weapons bob a little higher and the SMG lower) and wobbles gently on two
+//! phase-shifted local axes (up to ~4 degrees per axis, [`LOOT_WOBBLE_AMP_RAD`]
+//! at [`LOOT_WOBBLE_RATE`] rad/s) so it feels buoyant instead of rigidly
+//! spinning.
 //!
 //! Pooling contract (same as vfx.rs): every crate entity is spawned once at
 //! Startup into a fixed [`LOOT_VISUAL_SLOTS`] pool and recycled by slot
@@ -151,11 +153,21 @@ pub fn loot_world_pos(pos_cm: [i32; 3]) -> Vec3 {
 /// Hover offset above the loot anchor: a gentle sine bob in
 /// `[-LOOT_BOB_AMP_M, LOOT_BOB_AMP_M]`, phase-shifted per slot so crates do
 /// not bob in lockstep. Non-finite inputs return 0.0 (crate rests at anchor).
+/// This is the weapon-agnostic base bob; the crate visuals use
+/// [`loot_bob_for`], which scales this by the weapon's amplitude scale.
 pub fn loot_bob(t: f32, phase: f32) -> f32 {
     if !t.is_finite() || !phase.is_finite() {
         return 0.0;
     }
     (t * LOOT_BOB_RATE + phase).sin() * LOOT_BOB_AMP_M
+}
+
+/// Weapon-scaled hover bob for a loot crate at time `t` and slot `phase`:
+/// [`loot_bob`]`(t, phase) * loot_bob_weapon_scale(weapon_id)`. Non-finite
+/// `t` or `phase` returns 0.0 (crate rests at anchor), matching [`loot_bob`].
+/// Finite and deterministic. Pure.
+pub fn loot_bob_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
+    loot_bob(t, phase) * loot_bob_weapon_scale(weapon_id)
 }
 
 /// Y rotation (radians) for a slot at time `t`, phase-shifted per slot.
@@ -194,6 +206,23 @@ pub fn loot_beam_weapon_scale(weapon_id: &str) -> Vec3 {
         "shotgun" => Vec3::new(1.15, 1.1, 1.15),
         "smg" => Vec3::new(0.9, 0.85, 0.9),
         _ => Vec3::ONE,
+    }
+}
+
+/// Per-weapon hover-bob amplitude scale for loot crates: sniper 1.25,
+/// lmg 1.15, shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0.
+/// Heavy weapons bob a little higher and the SMG lower, matching the
+/// per-weapon beacon feel series (`loot_beam_weapon_scale`). The largest
+/// scale still keeps the crate clear of the floor at the bob trough and
+/// below the marker beam at the bob crest. Always finite and positive,
+/// bounded in [0.8, 1.3].
+pub fn loot_bob_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
     }
 }
 
@@ -465,7 +494,8 @@ fn update_loot_visuals(
             let anchor = loot_world_pos(item.pos_cm);
             let highlighted = nearest == Some(i);
             let lift = loot_highlight_lift(highlighted, t);
-            tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase) + lift);
+            tf.translation =
+                anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
             let (tilt_x, tilt_z) = loot_wobble(t, phase);
             tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase))
                 * Quat::from_rotation_x(tilt_x)
@@ -554,6 +584,133 @@ mod tests {
         // Non-finite inputs rest at zero.
         assert_eq!(loot_bob(f32::NAN, 0.0), 0.0);
         assert_eq!(loot_bob(1.0, f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn loot_bob_weapon_scale_biases_heavy_and_smg() {
+        let sniper = loot_bob_weapon_scale("sniper");
+        let lmg = loot_bob_weapon_scale("lmg");
+        let shotgun = loot_bob_weapon_scale("shotgun");
+        let smg = loot_bob_weapon_scale("smg");
+        let rifle = loot_bob_weapon_scale("rifle");
+        let empty = loot_bob_weapon_scale("");
+        let unknown = loot_bob_weapon_scale("railgun");
+        assert_eq!(sniper, 1.25);
+        assert_eq!(lmg, 1.15);
+        assert_eq!(shotgun, 1.1);
+        assert_eq!(smg, 0.85);
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        // Heavy weapons bob higher than the rifle baseline, SMG lower.
+        assert!(sniper > lmg);
+        assert!(lmg > shotgun);
+        assert!(shotgun > rifle);
+        assert!(rifle > smg);
+        // Finite and bounded for every weapon id and the whole catalog.
+        let lo = 0.8_f32;
+        let hi = 1.3_f32;
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = loot_bob_weapon_scale(id);
+            assert!(s.is_finite(), "{id} scale {s} not finite");
+            assert!(s > 0.0, "{id} scale {s} not positive");
+            assert!((lo..=hi).contains(&s), "{id} scale {s} out of [{lo}, {hi}]");
+            assert_eq!(s, loot_bob_weapon_scale(id), "{id} not deterministic");
+        }
+        for w in crate::game::weapon_catalog() {
+            let s = loot_bob_weapon_scale(&w.id);
+            assert!(s.is_finite(), "{} scale {s} not finite", w.id);
+            assert!(
+                (lo..=hi).contains(&s),
+                "{} scale {s} out of [{lo}, {hi}]",
+                w.id
+            );
+        }
+    }
+
+    #[test]
+    fn loot_bob_for_scales_rest_bob_by_weapon() {
+        let phase = 0.7_f32;
+        let period = std::f32::consts::TAU / LOOT_BOB_RATE;
+        let crest_t = std::f32::consts::FRAC_PI_2 / LOOT_BOB_RATE;
+        let ids = ["sniper", "lmg", "shotgun", "smg", "rifle"];
+        for id in ids {
+            let scale = loot_bob_weapon_scale(id);
+            let bound = LOOT_BOB_AMP_M * scale + 1e-5;
+            for i in 0..50 {
+                let t = i as f32 * 0.13;
+                let base = loot_bob(t, phase);
+                let got = loot_bob_for(t, phase, id);
+                let expected = base * scale;
+                assert!(got.is_finite(), "{id} bob {got} not finite at t={t}");
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "{id} bob {got} != base*scale {expected} at t={t}"
+                );
+                assert!(
+                    got.abs() <= bound,
+                    "{id} bob {got} exceeds amplitude {bound} at t={t}"
+                );
+                assert_eq!(got, loot_bob_for(t, phase, id), "{id} not deterministic");
+                if id == "rifle" {
+                    assert_eq!(
+                        got.to_bits(),
+                        base.to_bits(),
+                        "rifle bob must match unscaled loot_bob exactly at t={t}"
+                    );
+                }
+            }
+            // At the sine crest the scale sets the peak amplitude.
+            let crest = loot_bob_for(crest_t, 0.0, id);
+            let expected_crest = LOOT_BOB_AMP_M * scale;
+            assert!(
+                (crest - expected_crest).abs() < 1e-5,
+                "{id} crest {crest} != {expected_crest}"
+            );
+            // Non-finite time or phase rests at zero for every weapon.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_bob_for(bad, 0.0, id), 0.0, "{id} bad t={bad}");
+                assert_eq!(loot_bob_for(1.0, bad, id), 0.0, "{id} bad phase={bad}");
+            }
+            // Periodic in t with the base bob period.
+            for t in [0.0, 0.4, 1.3, 7.7] {
+                let a = loot_bob_for(t, phase, id);
+                let b = loot_bob_for(t + period, phase, id);
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "{id} not periodic at t={t}: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_bob_weapon_scale_keeps_crate_clear_of_floor_and_beam() {
+        let mut max_scale = 0.0_f32;
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle"] {
+            max_scale = max_scale.max(loot_bob_weapon_scale(id));
+        }
+        assert!(max_scale <= 1.3, "max bob scale {max_scale} exceeds 1.3");
+        let hover = LOOT_HOVER_Y;
+        let half_y = LOOT_CRATE_HALF.y;
+        let peak_bob = LOOT_BOB_AMP_M * max_scale;
+        // Floor clearance at the bob trough (crate bottom above anchor).
+        let trough_bottom = hover - peak_bob - half_y;
+        assert!(
+            hover - peak_bob > half_y,
+            "trough crate bottom {trough_bottom} must stay above the anchor"
+        );
+        assert!(hover - peak_bob > 0.0);
+        // Beam bottom clears the crate top at the bob crest for the largest
+        // weapon scale: 0.52 > 0.30 + 0.08 + 0.075 = 0.455.
+        let beam_bottom = hover + LOOT_BEAM_BASE_ABOVE_HOVER_M;
+        let crest_top = hover + half_y + peak_bob;
+        assert!(
+            beam_bottom > crest_top,
+            "beam bottom {beam_bottom} must clear crest crate top {crest_top}"
+        );
+        assert!((beam_bottom - 0.52).abs() < 1e-5);
+        assert!((crest_top - 0.455).abs() < 1e-5);
     }
 
     #[test]
