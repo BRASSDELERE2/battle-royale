@@ -74,6 +74,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `F7` | mute toggle |
 | `F8` | audio debug gizmos |
 | `F10` | hide/show the whole HUD (clean screenshots) |
+| `F11` | toggle fullscreen/windowed on every screen (reapplies the persisted window mode and resolution immediately and saves settings) |
 | `F12` | numbered screenshot to `screenshots/shot_NNNN.png` |
 | `H` | help overlay |
 
@@ -144,7 +145,7 @@ Working, in the current build:
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
-  F10 HUD toggle, and F12: screenshot) plus the gamepad mapping (sticks
+  F10 HUD toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping (sticks
   move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
   main-menu footer hint line
   lists F12 screenshot too; pressing F12 on any screen saves
