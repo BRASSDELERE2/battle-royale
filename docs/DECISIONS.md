@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#475)
+## Client feature/graphics pass (2026-12-15, PRs #394-#479)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -571,6 +571,30 @@
   notes with accurate docs in `game.rs`, `main.rs`, `menu.rs` and
   `render.rs` (shared active map via `BR_MAP`, local median-of-5 clock
   offset, handled `HitConfirm`/`LootPickupResult` arms).
+- **Kill-feed counter resync across matches (#478)**: `pub enum KillsDelta
+  { None, Resync, Kill }` and pure `pub fn kills_delta(prev: u32, cur:
+  u32) -> KillsDelta` classify a change in the local kill count (`cur <
+  prev` -> `Resync`, `cur > prev` -> `Kill`, equal -> `None`). In
+  `update_hud` the kill-feed block now matches on
+  `kills_delta(hud.prev_kills, local.kills)`: `Resync` sets
+  `prev_kills = local.kills` with no feed line, because `game.rs`
+  `ReliableServerEvent::MatchStart` resets `local.kills = 0`; `Kill` sets
+  `prev_kills` and pushes the gold `FeedKind::OwnKill` "You > kill
+  confirmed" row; `None` is a no-op. Fixes the bug where after an N-kill
+  match `prev_kills` stayed at N, suppressing the next match's kills 1..N
+  (and their confirmations) until the old count was passed. Tests
+  `kills_delta_rules` and `kills_delta_resync_then_first_kill_feeds`.
+- **Main-menu Quit row (#479)**: `MenuScreen::Main` now has 5 rows (0
+  Play, 1 Settings, 2 Credits, 3 Controls, 4 Quit; `row_count(Main) ==
+  5`). The "Quit" button is spawned after Controls with
+  `observe_action(..., MenuAction::Quit)`; `action_for(Main, 4, dir)`
+  returns `Some(MenuAction::Quit)` for both directions and index 5 stays
+  `None`. The new `MenuAction::Quit` arm only sets
+  `MenuState.quit_requested = true` (no screen change, settings untouched);
+  `quit_on_request` runs in the `menu::install` Update chain immediately
+  after `handle_menu_action`, clears the flag and writes
+  `AppExit::Success`. Tests: `action_map_covers_every_row` updated to 5
+  Main rows, new `quit_action_requests_exit_and_system_sends_app_exit`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
