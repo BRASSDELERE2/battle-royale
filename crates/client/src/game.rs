@@ -379,13 +379,16 @@ pub struct LocalPlayer {
     /// [`punch_decay`], kicking the camera view up (plus a tiny roll) in
     /// `update_camera` so both the world and viewmodel cameras share it.
     pub cam_punch: f32,
-    /// Hit flinch weight (`0.0..=1.0`): set to `1.0` when an authoritative ack
-    /// drops local health (via [`health_damage_drop`]), and decayed to zero in
-    /// ~167 ms by [`hit_flinch_decay`] at the start of `update_camera`. Kicks
-    /// the first-person camera briefly down plus a tiny roll via
-    /// [`hit_flinch_pitch`] / [`hit_flinch_roll`] so damage has physical
-    /// weight; at rest `0.0` leaves the camera rotation unchanged. Shield-only
-    /// damage does not trigger it.
+    /// Hit flinch weight (`0.0..=1.0`): set from [`hit_flinch_kick`] when an
+    /// authoritative ack drops local health (via [`health_damage_drop`]),
+    /// scaled by the size of the health drop: the minimum
+    /// [`HIT_FLINCH_MIN_KICK`] for a small chip hit, ramping linearly up to
+    /// `1.0` at [`HIT_FLINCH_FULL_FRAC`] of max health lost in one hit (bigger
+    /// hits clamp at `1.0`). Decayed to zero in ~167 ms by [`hit_flinch_decay`]
+    /// at the start of `update_camera`. Kicks the first-person camera briefly
+    /// down plus a tiny roll via [`hit_flinch_pitch`] / [`hit_flinch_roll`] so
+    /// damage has physical weight; at rest `0.0` leaves the camera rotation
+    /// unchanged. Shield-only damage does not trigger it.
     pub hit_flinch: f32,
     /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
     /// landing (scaled by [`landing_dip_scale`] from the pre-contact descent
@@ -2523,8 +2526,11 @@ fn net_recv(
                     audio_q.push_event(SfxEvent::HealthDamage);
                     // Camera hit flinch: kick the view briefly down with a
                     // tiny roll, layering with the hit thud and HUD damage
-                    // flash. Shield-only damage does not flinch.
-                    local.hit_flinch = 1.0;
+                    // flash. Kick weight scales with the health drop
+                    // (minimum 0.35 for a chip, full 1.0 at 25% max health
+                    // lost). Shield-only damage does not flinch.
+                    local.hit_flinch =
+                        hit_flinch_kick(prev_hp, local.state.health, world.cfg.max_health);
                 }
                 if crossed_into_low_health(prev_hp, local.state.health, world.cfg.max_health) {
                     audio_q.push_event(SfxEvent::LowHealth);
@@ -3349,6 +3355,12 @@ pub const HIT_FLINCH_ROLL_RAD: f32 = 0.008;
 /// Linear decay rate (flinch weight per second) of [`LocalPlayer::hit_flinch`]:
 /// a full 1.0 flinch settles back to 0.0 in ~167 ms.
 pub const HIT_FLINCH_DECAY_PER_S: f32 = 6.0;
+/// Minimum hit-flinch weight for any authoritative health drop: even a
+/// small chip hit gives a readable 0.35 kick.
+pub const HIT_FLINCH_MIN_KICK: f32 = 0.35;
+/// Fraction of max health lost in one authoritative health drop at which
+/// the hit-flinch kick weight reaches its full 1.0; bigger drops clamp.
+pub const HIT_FLINCH_FULL_FRAC: f32 = 0.25;
 
 /// Camera pitch kick (radians) for a hit flinch weight: clamp `flinch` to
 /// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`HIT_FLINCH_PITCH_RAD`],
@@ -3388,6 +3400,27 @@ pub fn hit_flinch_decay(flinch: f32, dt: f32) -> f32 {
         return f;
     }
     (f - dt * HIT_FLINCH_DECAY_PER_S).max(0.0)
+}
+
+/// Hit-flinch kick weight for a single authoritative health drop from
+/// `prev_hp` to `now_hp` with `max_hp`: `0.0` when there is no drop
+/// (`now_hp >= prev_hp`), any input is non-finite, or `max_hp <= 0.0`;
+/// otherwise the fractional loss `frac = (prev_hp - now_hp) / max_hp`
+/// ramps linearly from [`HIT_FLINCH_MIN_KICK`] at zero lost to `1.0` at
+/// [`HIT_FLINCH_FULL_FRAC`], clamping at `1.0` for larger hits. Always
+/// finite, bounded `0.0..=1.0`, deterministic. Pure.
+pub fn hit_flinch_kick(prev_hp: f32, now_hp: f32, max_hp: f32) -> f32 {
+    if !prev_hp.is_finite()
+        || !now_hp.is_finite()
+        || !max_hp.is_finite()
+        || max_hp <= 0.0
+        || now_hp >= prev_hp
+    {
+        return 0.0;
+    }
+    let frac = ((prev_hp - now_hp) / max_hp).max(0.0);
+    let t = (frac / HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0);
+    HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * t
 }
 
 /// Per-weapon multiplier for the viewmodel recoil kick weight applied on
@@ -8794,6 +8827,100 @@ mod tests {
             }
         }
         assert_eq!(flinch, 0.0);
+    }
+
+    #[test]
+    fn hit_flinch_kick_scales_with_health_drop_and_guards() {
+        let min_kick = HIT_FLINCH_MIN_KICK;
+        let full_frac = HIT_FLINCH_FULL_FRAC;
+        assert!((min_kick - 0.35).abs() < 1e-6, "min_kick {min_kick}");
+        assert!((full_frac - 0.25).abs() < 1e-6, "full_frac {full_frac}");
+        assert!(min_kick.is_finite() && full_frac.is_finite());
+        assert!(min_kick > 0.0 && min_kick < 1.0);
+        assert!(full_frac > 0.0 && full_frac <= 1.0);
+        // No drop -> exactly zero.
+        assert_eq!(hit_flinch_kick(100.0, 100.0, 100.0), 0.0);
+        // Chip hits ramp linearly from the minimum kick.
+        let near = hit_flinch_kick(100.0, 99.9, 100.0);
+        assert!((near - 0.3526).abs() < 1e-4, "chip 0.1 gave {near}");
+        let small = hit_flinch_kick(100.0, 99.0, 100.0);
+        assert!((small - 0.376).abs() < 1e-4, "chip 1.0 gave {small}");
+        let mid = hit_flinch_kick(100.0, 90.0, 100.0);
+        assert!((mid - 0.61).abs() < 1e-4, "drop 10 gave {mid}");
+        // 25% or more of max health lost -> full 1.0 kick (clamped).
+        for &now in &[75.0_f32, 50.0, 0.0] {
+            let full = hit_flinch_kick(100.0, now, 100.0);
+            assert!((full - 1.0).abs() < 1e-6, "now {now} gave {full}");
+        }
+        // Healing never kicks.
+        assert_eq!(hit_flinch_kick(90.0, 100.0, 100.0), 0.0);
+        // Non-finite inputs -> zero.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hit_flinch_kick(bad, 90.0, 100.0), 0.0, "prev {bad}");
+            assert_eq!(hit_flinch_kick(100.0, bad, 100.0), 0.0, "now {bad}");
+            assert_eq!(hit_flinch_kick(100.0, 90.0, bad), 0.0, "max {bad}");
+        }
+        // Non-positive max health -> zero.
+        assert_eq!(hit_flinch_kick(100.0, 50.0, 0.0), 0.0);
+        assert_eq!(hit_flinch_kick(100.0, 50.0, -5.0), 0.0);
+        // Different max health scales the same absolute drop.
+        let half_frac = hit_flinch_kick(200.0, 175.0, 200.0);
+        assert!(
+            (half_frac - 0.675).abs() < 1e-5,
+            "200 drop 25 gave {half_frac}"
+        );
+        let full_200 = hit_flinch_kick(200.0, 150.0, 200.0);
+        assert!((full_200 - 1.0).abs() < 1e-6, "200 drop 50 gave {full_200}");
+        // Sweep: finite, bounded, monotonic, exact endpoints, deterministic.
+        let mut prev_kick = 0.0_f32;
+        for i in 0..100 {
+            let drop = i as f32;
+            let now = 100.0 - drop;
+            let k = hit_flinch_kick(100.0, now, 100.0);
+            assert!(
+                k.is_finite() && (0.0..=1.0).contains(&k),
+                "drop {drop} gave {k}"
+            );
+            assert!(k >= prev_kick, "drop {drop} fell: {k} < {prev_kick}");
+            assert_eq!(
+                k,
+                hit_flinch_kick(100.0, now, 100.0),
+                "nondeterministic at {drop}"
+            );
+            if drop == 0.0 {
+                assert_eq!(k, 0.0);
+            }
+            if drop >= 25.0 {
+                assert!((k - 1.0).abs() < 1e-6, "drop {drop} gave {k}");
+            }
+            prev_kick = k;
+        }
+    }
+
+    #[test]
+    fn hit_flinch_kick_feeds_pitch_and_roll_scaling() {
+        // A chip hit gives a partial downward pitch and positive roll kick.
+        let k = hit_flinch_kick(100.0, 99.0, 100.0);
+        let pitch = hit_flinch_pitch(k);
+        let roll = hit_flinch_roll(k);
+        assert!(
+            pitch < 0.0 && pitch > -HIT_FLINCH_PITCH_RAD,
+            "pitch {pitch}"
+        );
+        assert!(roll > 0.0 && roll < HIT_FLINCH_ROLL_RAD, "roll {roll}");
+        assert_eq!(pitch, hit_flinch_pitch(k));
+        assert_eq!(roll, hit_flinch_roll(k));
+        // Full (25% max health) hit reaches the full pitch and roll peaks.
+        let full = hit_flinch_kick(100.0, 75.0, 100.0);
+        assert!((hit_flinch_pitch(full) - (-HIT_FLINCH_PITCH_RAD)).abs() < 1e-7);
+        assert!((hit_flinch_roll(full) - HIT_FLINCH_ROLL_RAD).abs() < 1e-7);
+        assert_eq!(hit_flinch_pitch(full), hit_flinch_pitch(full));
+        assert_eq!(hit_flinch_roll(full), hit_flinch_roll(full));
+        // No drop -> exactly zero weight and zero camera offsets.
+        let none = hit_flinch_kick(100.0, 100.0, 100.0);
+        assert_eq!(none, 0.0);
+        assert_eq!(hit_flinch_pitch(none), 0.0);
+        assert_eq!(hit_flinch_roll(none), 0.0);
     }
 
     #[test]
