@@ -562,9 +562,16 @@ Working, in the current build:
   density-scaled),
   muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
-  rising and growing over 0.7 s, with the initial size also scaled per
-  weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown
-  1.0x default, sanitized and clamped to 0.5..1.5x; still one wisp per
+  rising and growing over a 0.7 s base lifetime, with the initial size also
+  scaled per weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.8x,
+  rifle/unknown 1.0x default, sanitized and clamped to 0.5..1.5x; the
+  wisp's lifetime now also scales per weapon via `muzzle_smoke_life_scale`:
+  sniper 1.25, LMG 1.15, shotgun 1.1, SMG 0.85, rifle/unknown 1.0, so the
+  0.7 s base becomes 0.875 s for the sniper and 0.595 s for the SMG, carried
+  via the new `VfxEvent::MuzzleSmoke.life_scale` field from `muzzle_smoke_for`
+  and sanitized to 0.5..1.5 at emit (non-finite falls back to 1.0), while the
+  legacy `muzzle_smoke` stays neutral 1.0 and wisp size scale, rise/drift/spin,
+  the one-wisp-per-shot rule and pooling stay unchanged; still one wisp per
   local shot and never density-scaled), pooled impact chip bursts scaling per weapon too
   (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales
   chip size and throw speed (2.6 m/s baseline) while the dust puff stays
