@@ -117,7 +117,11 @@
 //!   default) shows `CLICK TO CAPTURE MOUSE` only while a live match is
 //!   running, the local player is alive, the cursor is unlocked, and neither
 //!   a menu screen nor the F10 HUD toggle is hiding the HUD
-//!   ([`resume_hint_visible`]).
+//!   ([`resume_hint_visible`]). While visible its warm amber
+//!   [`RESUME_HINT_RGB`] colour breathes gently in alpha between
+//!   [`RESUME_HINT_PULSE_MIN_ALPHA`] and full opacity at
+//!   [`RESUME_HINT_PULSE_RATE`] rad/s via [`resume_hint_alpha`] /
+//!   [`resume_hint_color`].
 //! - Reload progress bar under the crosshair: one pre-spawned pooled bar
 //!   (dark translucent backdrop root [`ReloadBarRoot`] + warm amber fill
 //!   child [`ReloadBarFill`], [`RELOAD_BAR_COLOR`]) shown only in a live
@@ -863,6 +867,43 @@ pub fn resume_hint_visible(
     alive: bool,
 ) -> bool {
     !menu_open && !hud_hidden && !locked && live && alive
+}
+
+/// Warm amber base colour of the cursor-unlocked resume hint, matching the
+/// spawn colour of the pooled [`ResumeHint`] root text node.
+pub const RESUME_HINT_RGB: [f32; 3] = [1.0, 0.88, 0.45];
+
+/// Angular rate in rad/s of the gentle alpha breathing applied to the
+/// cursor-unlocked resume hint while it is visible.
+pub const RESUME_HINT_PULSE_RATE: f32 = 3.0;
+
+/// Trough opacity of the resume hint's alpha breath; the crest is full
+/// opacity (`1.0`).
+pub const RESUME_HINT_PULSE_MIN_ALPHA: f32 = 0.65;
+
+/// Opacity in `RESUME_HINT_PULSE_MIN_ALPHA..=1.0` for the cursor-unlocked
+/// resume hint at time `t` seconds:
+/// `MIN + (1 - MIN) * (0.5 + 0.5 * sin(t * RESUME_HINT_PULSE_RATE))`.
+/// Non-finite `t` returns `1.0` (steady full opacity). Finite, bounded and
+/// deterministic. Pure.
+pub fn resume_hint_alpha(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * RESUME_HINT_PULSE_RATE).sin();
+    RESUME_HINT_PULSE_MIN_ALPHA + (1.0 - RESUME_HINT_PULSE_MIN_ALPHA) * s
+}
+
+/// Text colour for the cursor-unlocked resume hint at time `t` seconds:
+/// [`RESUME_HINT_RGB`] with alpha [`resume_hint_alpha`]`(t)`. Always finite;
+/// non-finite `t` yields full opacity. Pure.
+pub fn resume_hint_color(t: f32) -> Color {
+    Color::srgba(
+        RESUME_HINT_RGB[0],
+        RESUME_HINT_RGB[1],
+        RESUME_HINT_RGB[2],
+        resume_hint_alpha(t),
+    )
 }
 
 /// Text of the H toggled in-game help overlay, with the rebindable movement
@@ -2691,7 +2732,7 @@ fn spawn_hud(mut commands: Commands) {
         "CLICK TO CAPTURE MOUSE",
         abs(Val::Percent(38.0), Val::Percent(60.0), Val::Auto, Val::Auto),
         18.0,
-        Color::srgb(1.0, 0.88, 0.45),
+        resume_hint_color(0.0),
     );
     commands.entity(e).insert(ResumeHint);
     commands.entity(e).insert(Visibility::Hidden);
@@ -3587,12 +3628,19 @@ type WorldCameraQuery<'w, 's> = Query<
 /// Show the pooled cursor-unlocked resume hint only when the pure
 /// [`resume_hint_visible`] rule holds; hides it otherwise (menu open, F10
 /// HUD toggle off, cursor locked, not in a live match, or local player dead).
+/// While visible its text colour breathes gently in alpha between
+/// [`RESUME_HINT_PULSE_MIN_ALPHA`] and full opacity at
+/// [`RESUME_HINT_PULSE_RATE`] rad/s via [`resume_hint_color`] evaluated at
+/// the elapsed time (non-finite time falls back to full opacity). The colour
+/// write also runs while hidden and is harmless there; the visibility rule
+/// is unchanged.
 fn update_resume_hint(
+    time: Res<Time>,
     cam: Option<Res<CameraState>>,
     local: Option<Res<LocalPlayer>>,
     menu: Option<Res<crate::menu::MenuState>>,
     hud: Option<Res<HudState>>,
-    mut hints: Query<&mut Visibility, With<ResumeHint>>,
+    mut hints: Query<(&mut Visibility, &mut TextColor), With<ResumeHint>>,
 ) {
     let menu_open = menu
         .as_deref()
@@ -3603,12 +3651,14 @@ fn update_resume_hint(
         .as_deref()
         .map_or((false, false), |l| (l.lobby_state == 2, l.state.alive));
     let visible = resume_hint_visible(menu_open, hud_hidden, locked, live, alive);
-    for mut vis in &mut hints {
+    let color = resume_hint_color(time.elapsed_secs());
+    for (mut vis, mut text_color) in &mut hints {
         *vis = if visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        text_color.0 = color;
     }
 }
 
@@ -7576,6 +7626,129 @@ mod tests {
         assert!(!resume_hint_visible(false, false, true, true, true));
         assert!(!resume_hint_visible(false, false, false, false, true));
         assert!(!resume_hint_visible(false, false, false, true, false));
+    }
+
+    #[test]
+    fn resume_hint_alpha_pulses_bounded_and_guards() {
+        use std::f32::consts::{PI, TAU};
+
+        // Constants are sane (read through locals so clippy does not treat
+        // these runtime checks as constant assertions).
+        let rate = RESUME_HINT_PULSE_RATE;
+        let min_alpha = RESUME_HINT_PULSE_MIN_ALPHA;
+        let rgb = RESUME_HINT_RGB;
+        assert!(rate.is_finite() && rate > 0.0);
+        assert!(min_alpha > 0.0 && min_alpha < 1.0);
+        for c in rgb {
+            assert!(c.is_finite() && (0.0..=1.0).contains(&c), "rgb {c}");
+        }
+
+        // Non-finite times guard to steady full opacity, exactly.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(resume_hint_alpha(t), 1.0, "t={t}");
+        }
+
+        let min = RESUME_HINT_PULSE_MIN_ALPHA;
+        // t = 0 sits at the midpoint between trough and crest.
+        let expected_mid = (min + 1.0) * 0.5;
+        assert!(
+            (resume_hint_alpha(0.0) - expected_mid).abs() <= 1e-5,
+            "t=0 alpha {} vs {expected_mid}",
+            resume_hint_alpha(0.0)
+        );
+
+        // Crest at a quarter period: full opacity.
+        let crest = 0.5 * PI / RESUME_HINT_PULSE_RATE;
+        assert!(
+            (resume_hint_alpha(crest) - 1.0).abs() <= 1e-5,
+            "crest {}",
+            resume_hint_alpha(crest)
+        );
+        // Trough at three quarters of a period: minimum alpha.
+        let trough = 1.5 * PI / RESUME_HINT_PULSE_RATE;
+        assert!(
+            (resume_hint_alpha(trough) - min).abs() <= 1e-5,
+            "trough {}",
+            resume_hint_alpha(trough)
+        );
+
+        // Periodic with TAU / RATE.
+        let period = TAU / RESUME_HINT_PULSE_RATE;
+        for &t in &[0.0, 0.11, crest, trough, 2.3] {
+            let a = resume_hint_alpha(t);
+            let b = resume_hint_alpha(t + period);
+            assert!((a - b).abs() <= 1e-4, "t={t} a={a} b={b}");
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = resume_hint_alpha(t);
+            assert!(a.is_finite(), "t={t}");
+            assert!(
+                a >= min - 1e-5 && a <= 1.0 + 1e-5,
+                "t={t} alpha={a} out of [{min}, 1]"
+            );
+            assert_eq!(a, resume_hint_alpha(t), "t={t} not deterministic");
+        }
+    }
+
+    #[test]
+    fn resume_hint_color_uses_pulse_alpha() {
+        use std::f32::consts::PI;
+
+        let crest = 0.5 * PI / RESUME_HINT_PULSE_RATE;
+        let trough = 1.5 * PI / RESUME_HINT_PULSE_RATE;
+
+        // Crest: warm RGB base with full opacity.
+        let c = resume_hint_color(crest).to_srgba();
+        for (got, want) in [
+            (c.red, RESUME_HINT_RGB[0]),
+            (c.green, RESUME_HINT_RGB[1]),
+            (c.blue, RESUME_HINT_RGB[2]),
+        ] {
+            assert!((got - want).abs() <= 1e-5, "crest rgb {got} vs {want}");
+        }
+        assert!((c.alpha - 1.0).abs() <= 1e-5, "crest alpha {}", c.alpha);
+
+        // Trough: minimum alpha, RGB unchanged.
+        let c = resume_hint_color(trough).to_srgba();
+        for (got, want) in [
+            (c.red, RESUME_HINT_RGB[0]),
+            (c.green, RESUME_HINT_RGB[1]),
+            (c.blue, RESUME_HINT_RGB[2]),
+        ] {
+            assert!((got - want).abs() <= 1e-5, "trough rgb {got} vs {want}");
+        }
+        assert!(
+            (c.alpha - RESUME_HINT_PULSE_MIN_ALPHA).abs() <= 1e-5,
+            "trough alpha {}",
+            c.alpha
+        );
+
+        // t = 0 uses the helper's midpoint alpha.
+        let c0 = resume_hint_color(0.0).to_srgba();
+        assert!((c0.alpha - resume_hint_alpha(0.0)).abs() <= 1e-5);
+
+        // Non-finite times yield full opacity and finite channels.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = resume_hint_color(t).to_srgba();
+            assert_eq!(c.alpha, 1.0, "t={t}");
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(ch.is_finite(), "t={t} channel {ch}");
+            }
+        }
+
+        // Sweep: always finite and deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = resume_hint_color(t);
+            let s = a.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "t={t} channel {ch}");
+            }
+            assert_eq!(a, resume_hint_color(t), "t={t} not deterministic");
+        }
     }
 
     #[test]
