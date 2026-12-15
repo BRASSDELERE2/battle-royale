@@ -230,7 +230,10 @@ Working, in the current build:
   ~143 ms) without kicking the camera, while the viewmodel recoil kick is
   scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
   smg 0.55; still decays at 5/s), the world camera gets a
-  +6 deg sprint FOV kick on top of the user FOV, a subtle roll lean
+  +6 deg sprint FOV kick on top of the user FOV (while the grapple is
+  attached, the FOV speed input includes vertical velocity — total 3D
+  speed — so straight-up and diagonal pulls widen the view, while normal
+  walking, sprinting and jumping stay horizontal-only), a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding), a slight strafe bank (up to 0.02 rad /
   ~1.15 deg, eased in `update_camera` and shared by the world and
