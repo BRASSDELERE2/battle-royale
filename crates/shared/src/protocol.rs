@@ -1948,6 +1948,26 @@ mod tests {
     }
 
     #[test]
+    fn loot_spawn_two_zeroed_items_exact_bytes() {
+        // Reliable(LootSpawn) two zeroed items: tags + items len 2
+        // + six zero bytes per item = sixteen bytes.
+        let zeroed = LootItem {
+            loot_id: 0,
+            weapon_id: String::new(),
+            pos_cm: [0, 0, 0],
+            ammo_left: 0,
+        };
+        let msg = ServerMsg::Reliable(ReliableServerEvent::LootSpawn {
+            items: vec![zeroed.clone(), zeroed],
+        });
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 4, 14, 2];
+        expected.extend([0_u8; 12]);
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
