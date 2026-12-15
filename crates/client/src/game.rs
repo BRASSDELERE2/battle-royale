@@ -272,6 +272,12 @@ pub struct LocalPlayer {
     /// [`punch_decay`], kicking the camera view up (plus a tiny roll) in
     /// `update_camera` so both the world and viewmodel cameras share it.
     pub cam_punch: f32,
+    /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
+    /// landing (scaled by [`landing_dip_scale`] from the pre-contact descent
+    /// speed) and decayed to zero in ~154 ms by [`land_dip_decay`]. Drops
+    /// the first-person eye by [`landing_dip_offset`] in `update_camera`
+    /// (shared by the world and viewmodel cameras) so landings have weight.
+    pub land_dip: f32,
     pub muzzle_timer: f32,
     pub hitmarker_timer: f32,
     pub tentative_hitmarker: bool,
@@ -935,6 +941,7 @@ pub fn install(app: &mut App) {
             fire_cooldown: 0.0,
             recoil: 0.0,
             cam_punch: 0.0,
+            land_dip: 0.0,
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
             tentative_hitmarker: false,
@@ -1533,6 +1540,9 @@ fn fixed_tick(
         if count > 0 {
             vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05, count);
         }
+        // Landing camera dip: kick the eye down proportional to the
+        // pre-contact descent speed; gentle step-downs scale to 0.
+        local.land_dip = landing_dip_scale(local.prev_vy);
     }
     local.prev_grounded = predicted.grounded;
     local.prev_vy = predicted.vel.y;
@@ -2476,6 +2486,67 @@ fn cam_punch_scale(weapon_id: &str) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Landing camera dip: hard landings briefly pull the first-person eye down
+// ---------------------------------------------------------------------------
+
+/// Maximum downward eye offset (metres) at landing dip weight 1.0: a full
+/// dip reads as the player's knees absorbing the impact without obscuring
+/// the view.
+pub const LAND_DIP_MAX_M: f32 = 0.07;
+/// Linear decay rate (dip weight per second) of [`LocalPlayer::land_dip`]:
+/// a full 1.0 dip settles back to 0.0 in ~154 ms.
+pub const LAND_DIP_DECAY_PER_S: f32 = 6.5;
+/// Descent speed threshold (m/s, negative = falling) at which a landing
+/// starts to dip; matches the landing dust threshold so gentler landings
+/// do not dip.
+pub const LAND_DIP_MIN_VY: f32 = -4.0;
+/// Descent speed (m/s, negative = falling) at which the landing dip reaches
+/// full weight; at or below this speed the dip is 1.0.
+pub const LAND_DIP_FULL_VY: f32 = -12.0;
+
+/// Landing dip weight (`0.0..=1.0`) for a pre-contact descent speed
+/// `prev_vy` (negative while falling).
+///
+/// Non-finite speeds and speeds above [`LAND_DIP_MIN_VY`] (gentler than the
+/// dust threshold, including upward motion) give `0.0`; from there the
+/// weight ramps linearly to `1.0` at [`LAND_DIP_FULL_VY`] and stays clamped
+/// at `1.0` for harder impacts: 0 at -4, 0.5 at -8, 1.0 at -12 and beyond.
+pub fn landing_dip_scale(prev_vy: f32) -> f32 {
+    if !prev_vy.is_finite() || prev_vy > LAND_DIP_MIN_VY {
+        return 0.0;
+    }
+    ((LAND_DIP_MIN_VY - prev_vy) / (LAND_DIP_MIN_VY - LAND_DIP_FULL_VY)).clamp(0.0, 1.0)
+}
+
+/// Downward eye offset (metres) for a landing dip weight: clamp `dip` to
+/// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`LAND_DIP_MAX_M`].
+/// Returns exactly `0.0` at dip 0.0 so the resting camera is unchanged.
+pub fn landing_dip_offset(dip: f32) -> f32 {
+    if !dip.is_finite() {
+        return 0.0;
+    }
+    dip.clamp(0.0, 1.0) * LAND_DIP_MAX_M
+}
+
+/// Advance the landing dip weight by one frame of `dt` seconds: linear
+/// decay at [`LAND_DIP_DECAY_PER_S`], clamped to `0.0..=1.0`.
+///
+/// A non-finite `dip` (NaN/Inf) resets to `0.0` so a bad value never sticks
+/// or poisons the eye position. A non-finite or non-positive `dt` leaves
+/// the dip unchanged (still clamped to `0.0..=1.0`), and an out-of-range
+/// finite dip clamps into range instead of overshooting.
+pub fn land_dip_decay(dip: f32, dt: f32) -> f32 {
+    if !dip.is_finite() {
+        return 0.0;
+    }
+    let d = dip.clamp(0.0, 1.0);
+    if !dt.is_finite() || dt <= 0.0 {
+        return d;
+    }
+    (d - dt * LAND_DIP_DECAY_PER_S).max(0.0)
+}
+
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
 /// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
 /// the sparkle/dust pops where the crate visually floats.
@@ -2635,7 +2706,11 @@ fn update_camera(
             local.visual_offset = Vec3::ZERO;
         }
     }
-    let eye = local.state.eye_pos() + local.visual_offset;
+    // Landing camera dip: lower the eye by the decaying dip offset. Both
+    // cameras receive this eye so the viewmodel follows the dip; at
+    // land_dip 0.0 the offset is exactly 0.0 and the eye is unchanged.
+    let eye =
+        local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(local.land_dip);
     // Camera recoil punch: add the decaying upward pitch kick and tiny
     // roll on top of the look angles. Both cameras get this rotation so
     // the viewmodel stays aligned with the eye; at punch 0.0 the offsets
@@ -2900,6 +2975,7 @@ fn update_viewmodel(
     let dt = time.delta_secs();
     local.recoil = (local.recoil - dt * 5.0).max(0.0);
     local.cam_punch = punch_decay(local.cam_punch, dt);
+    local.land_dip = land_dip_decay(local.land_dip, dt);
     local.muzzle_timer = (local.muzzle_timer - dt).max(0.0);
     local.hitmarker_timer = (local.hitmarker_timer - dt).max(0.0);
     if local.hitmarker_timer <= 0.0 {
@@ -4315,5 +4391,146 @@ mod tests {
         let c = Vec3::new(0.22, -0.16, 0.0);
         let a = Vec3::new(0.3, -0.2, -0.9);
         assert_eq!(muzzle_smoke_pos(o, c, a), muzzle_smoke_pos(o, c, a));
+    }
+
+    #[test]
+    fn landing_dip_scale_threshold_ramp_and_clamp() {
+        // Sanity on the constants themselves (max 7 cm, ~154 ms settle).
+        assert_eq!(LAND_DIP_MAX_M, 0.07);
+        assert_eq!(LAND_DIP_DECAY_PER_S, 6.5);
+        assert_eq!(LAND_DIP_MIN_VY, -4.0);
+        assert_eq!(LAND_DIP_FULL_VY, -12.0);
+        // Non-finite and gentle/upward speeds never dip.
+        for &vy in &[
+            0.0_f32,
+            -3.9,
+            2.0,
+            10.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(landing_dip_scale(vy), 0.0, "vy {vy}");
+        }
+        // Exactly at the dust/impact threshold the dip starts at zero.
+        assert_eq!(landing_dip_scale(-4.0), 0.0);
+        // Halfway between the thresholds (-8 m/s) gives half weight.
+        let half = landing_dip_scale(-8.0);
+        assert!((half - 0.5).abs() < 1e-5, "-8 m/s gave {half}");
+        // Full weight at -12 m/s and clamped for harder falls.
+        assert!((landing_dip_scale(-12.0) - 1.0).abs() < 1e-5);
+        assert_eq!(landing_dip_scale(-12.0), 1.0);
+        assert_eq!(landing_dip_scale(-40.0), 1.0);
+        assert_eq!(landing_dip_scale(-1e9), 1.0);
+        // Monotonic non-decreasing as prev_vy gets more negative.
+        let mut prev = 0.0_f32;
+        let mut vy = 6.0_f32;
+        while vy >= -40.0 {
+            let s = landing_dip_scale(vy);
+            assert!(
+                s.is_finite() && (0.0..=1.0).contains(&s),
+                "vy {vy} gave {s}"
+            );
+            assert!(s >= prev, "vy {vy} dropped: {s} < {prev}");
+            prev = s;
+            vy -= 0.25;
+        }
+        assert_eq!(prev, 1.0);
+    }
+
+    #[test]
+    fn landing_dip_offset_clamps_and_scales() {
+        // Zero, negative, and non-finite weights never move the eye.
+        assert_eq!(landing_dip_offset(0.0), 0.0);
+        assert_eq!(landing_dip_offset(-0.5), 0.0);
+        assert_eq!(landing_dip_offset(-1e30), 0.0);
+        assert_eq!(landing_dip_offset(f32::NAN), 0.0);
+        assert_eq!(landing_dip_offset(f32::INFINITY), 0.0);
+        assert_eq!(landing_dip_offset(f32::NEG_INFINITY), 0.0);
+        // Half weight gives half the max drop; full weight and above clamp
+        // to the max drop.
+        assert_eq!(landing_dip_offset(0.5), LAND_DIP_MAX_M * 0.5);
+        assert_eq!(landing_dip_offset(1.0), LAND_DIP_MAX_M);
+        assert_eq!(landing_dip_offset(1.5), LAND_DIP_MAX_M);
+        assert_eq!(landing_dip_offset(1e30), LAND_DIP_MAX_M);
+        // Always finite and within 0..=LAND_DIP_MAX_M.
+        for i in 0..=200 {
+            let dip = i as f32 / 100.0 - 0.5;
+            let off = landing_dip_offset(dip);
+            assert!(off.is_finite(), "dip {dip} gave {off}");
+            assert!(
+                (0.0..=LAND_DIP_MAX_M).contains(&off),
+                "dip {dip} gave {off}"
+            );
+        }
+    }
+
+    #[test]
+    fn land_dip_decay_linear_rate_and_floor() {
+        // One 13 Hz frame (1/13 s) removes exactly half of a full dip.
+        let half = land_dip_decay(1.0, 1.0 / 13.0);
+        assert!((half - 0.5).abs() < 1e-5, "1/13 s gave {half}");
+        // 60 Hz: one frame removes 6.5/60 of a full dip.
+        let one = land_dip_decay(1.0, 1.0 / 60.0);
+        assert!((one - (1.0 - 6.5 / 60.0)).abs() < 1e-5, "1/60 s gave {one}");
+        // Linear in dt, never below zero.
+        assert!((land_dip_decay(0.3, 0.02) - 0.17).abs() < 1e-5);
+        assert_eq!(land_dip_decay(0.05, 1.0), 0.0);
+        assert_eq!(land_dip_decay(1.0, 100.0), 0.0);
+        // dt 0 or negative dt leaves the (clamped) dip unchanged.
+        assert_eq!(land_dip_decay(0.4, 0.0), 0.4);
+        assert_eq!(land_dip_decay(1.0, 0.0), 1.0);
+        assert_eq!(land_dip_decay(0.4, -0.0), 0.4);
+        assert_eq!(land_dip_decay(0.4, -1.0), 0.4);
+        assert_eq!(land_dip_decay(1.0, -0.5), 1.0);
+        // NaN dt leaves the clamped dip unchanged.
+        assert_eq!(land_dip_decay(0.4, f32::NAN), 0.4);
+        assert_eq!(land_dip_decay(1.5, f32::NAN), 1.0);
+        // Non-finite dip resets to zero.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(land_dip_decay(bad, 1.0 / 60.0), 0.0, "dip {bad}");
+            assert_eq!(land_dip_decay(bad, 0.0), 0.0, "dip {bad} dt 0");
+        }
+        // Out-of-range finite dip clamps into 0..=1 before decaying.
+        assert_eq!(land_dip_decay(1.5, 0.0), 1.0);
+        assert!((land_dip_decay(1.5, 1.0 / 13.0) - 0.5).abs() < 1e-5);
+        assert_eq!(land_dip_decay(-0.3, 0.0), 0.0);
+        assert_eq!(land_dip_decay(-0.3, 0.5), 0.0);
+    }
+
+    #[test]
+    fn landing_dip_simulation_60hz_settles_to_exact_zero() {
+        let dt = 1.0 / 60.0;
+        // A hard fall (-20 m/s, past the -12 m/s full-dip speed) sets a
+        // full-weight dip at the landing edge.
+        let mut dip = landing_dip_scale(-20.0);
+        assert_eq!(dip, 1.0);
+        // First frame the camera sees the full downward eye offset.
+        assert_eq!(landing_dip_offset(dip), LAND_DIP_MAX_M);
+        let mut prev = dip;
+        for i in 0..60 {
+            dip = land_dip_decay(dip, dt);
+            assert!(dip.is_finite(), "frame {i} gave {dip}");
+            assert!(dip <= prev, "frame {i} rose: {dip} > {prev}");
+            assert!((0.0..=1.0).contains(&dip));
+            prev = dip;
+        }
+        // 6.5 /s for 1 s = 6.5 > 1.0, so the dip reaches exactly zero.
+        assert_eq!(dip, 0.0);
+        assert_eq!(landing_dip_offset(dip), 0.0);
+        // And it is already zero inside the ~154 ms settlement window.
+        let mut dip = 1.0_f32;
+        for _ in 0..10 {
+            dip = land_dip_decay(dip, 1.0 / 60.0);
+        }
+        assert_eq!(dip, 0.0);
+        // A gentle step-down (-3 m/s) sets no dip at all.
+        assert_eq!(landing_dip_scale(-3.0), 0.0);
+        assert_eq!(landing_dip_offset(landing_dip_scale(-3.0)), 0.0);
+        // A medium fall (-8 m/s) dips half as far.
+        assert_eq!(
+            landing_dip_offset(landing_dip_scale(-8.0)),
+            LAND_DIP_MAX_M * 0.5
+        );
     }
 }
