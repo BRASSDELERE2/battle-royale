@@ -154,7 +154,10 @@
 //!   whitespace-only weapon name), and rows are faded in briefly
 //!   over its first [`FEED_FADE_IN_S`] seconds via [`feed_fade_in_alpha`]
 //!   and faded out over its final [`FEED_FADE_S`] seconds via
-//!   [`feed_fade_alpha`] / [`feed_row_color`].
+//!   [`feed_fade_alpha`] / [`feed_row_color`]. Each arriving row also pops
+//!   its font size from a 14 px base ([`FEED_BASE_FONT_PX`]) up to ~17 px
+//!   at arrival ([`FEED_POP_SCALE_AMP`]), decaying linearly back to 14 px
+//!   over [`FEED_POP_S`] seconds ([`feed_font_size`]).
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -256,6 +259,14 @@ pub const FEED_FADE_S: f32 = 1.0;
 /// linearly from alpha 0 at age 0 to alpha 1 at `FEED_FADE_IN_S`, then stays
 /// opaque until the final [`FEED_FADE_S`] fade-out.
 pub const FEED_FADE_IN_S: f32 = 0.15;
+/// Resting font size (px) of every pooled kill-feed row.
+pub const FEED_BASE_FONT_PX: f32 = 14.0;
+/// Relative font-size boost applied to a kill-feed row at arrival: the peak
+/// size is `FEED_BASE_FONT_PX * (1 + FEED_POP_SCALE_AMP)` = 16.8 px.
+pub const FEED_POP_SCALE_AMP: f32 = 0.2;
+/// Kill-feed arrival font-size pop window (seconds of entry age): rows decay
+/// linearly from their peak back to [`FEED_BASE_FONT_PX`] over this window.
+pub const FEED_POP_S: f32 = 0.2;
 /// Health fraction strictly below which the HUD shows its low-health
 /// vignette/colour warning. Public so `game.rs` can pin its low-health audio
 /// cue threshold (`LOW_HEALTH_FRAC`) to the same value.
@@ -2209,6 +2220,21 @@ pub fn feed_row_color(kind: FeedKind, age: f32) -> Color {
     Color::srgba(c.red, c.green, c.blue, alpha)
 }
 
+/// Font size (px) for a kill-feed row at `age` seconds old: non-finite age
+/// returns [`FEED_BASE_FONT_PX`] (14 px); otherwise
+/// `t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0)` and the size is
+/// `FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * t)` - peak 16.8 px right
+/// as the entry arrives, decaying linearly to 14 px over [`FEED_POP_S`] and
+/// resting there afterwards (negative age clamps to the peak). Bounded
+/// `14.0..=16.8`, finite and deterministic. Pure.
+pub fn feed_font_size(age: f32) -> f32 {
+    if !age.is_finite() {
+        return FEED_BASE_FONT_PX;
+    }
+    let t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0);
+    FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * t)
+}
+
 /// Colour for the big ammo counter (pure, unit-tested).
 ///
 /// - `reloading`: warm amber [`AMMO_RELOAD_COLOR`], regardless of the other
@@ -3170,7 +3196,7 @@ fn spawn_hud(mut commands: Commands) {
                 Val::Px(12.0),
                 Val::Auto,
             ),
-            14.0,
+            FEED_BASE_FONT_PX,
             feed_color(FeedKind::OwnKill),
         );
         commands.entity(e).insert((
@@ -3324,8 +3350,14 @@ fn update_hud(
             >,
             Query<CrosshairTickRow>,
             Query<&mut Text, With<ScoreboardText>>,
-            // Pooled kill-feed rows: each has its own colour + visibility.
-            Query<(&FeedRow, &mut Text, &mut TextColor, &mut Visibility)>,
+            // Pooled kill-feed rows: each has its own colour, visibility, and font size.
+            Query<(
+                &FeedRow,
+                &mut Text,
+                &mut TextColor,
+                &mut Visibility,
+                &mut TextFont,
+            )>,
             // Pooled zone shrink warning banner: text + fading colour + visibility + font size.
             Query<
                 (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
@@ -3531,15 +3563,22 @@ fn update_hud(
     // entry changed; colour follows the entry kind, eases in over its first
     // `FEED_FADE_IN_S` seconds and fades its alpha over the entry's final
     // `FEED_FADE_S` seconds (opaque from 0.15 s through age 5 s at the 6 s
-    // TTL). Hidden while the HUD is hidden (menu open or F10
-    // toggle) or when the row has no live entry.
-    for (row, mut text, mut color, mut vis) in panels_texts.p4().iter_mut() {
+    // TTL), and its font size pops up at arrival then decays back to the
+    // base size over `FEED_POP_S` seconds. Hidden while the HUD is hidden
+    // (menu open or F10 toggle) or when the row has no live entry.
+    for (row, mut text, mut color, mut vis, mut font) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
         if let Some((kind, msg, age)) = entry {
             if **text != *msg {
                 **text = msg.clone();
             }
             color.0 = feed_row_color(*kind, *age);
+            // Arrival size pop: peaks as the entry arrives and decays linearly
+            // back to the base size over the pop window.
+            let next = FontSize::Px(feed_font_size(*age));
+            if font.font_size != next {
+                font.font_size = next;
+            }
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -7842,6 +7881,53 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn feed_font_size_pops_and_decays() {
+        let base = FEED_BASE_FONT_PX;
+        let amp = FEED_POP_SCALE_AMP;
+        let pop_s = FEED_POP_S;
+        let ttl = FEED_TTL_S;
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!(pop_s.is_finite() && pop_s > 0.0 && pop_s < ttl);
+        let peak = base * (1.0 + amp);
+        assert!((peak - 16.8).abs() < 1e-4);
+        // Non-finite ages rest at the base size.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_font_size(age), base, "age={age}");
+        }
+        assert!((feed_font_size(0.0) - 16.8).abs() < 1e-4);
+        assert!((feed_font_size(-0.1) - 16.8).abs() < 1e-4);
+        assert!((feed_font_size(pop_s * 0.5) - 15.4).abs() < 1e-4);
+        assert_eq!(feed_font_size(pop_s), base);
+        assert!((feed_font_size(1.0) - base).abs() < 1e-4);
+        // Finite, bounded, non-increasing, and deterministic across the pop.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = pop_s * i as f32 / 100.0;
+            let s = feed_font_size(age);
+            assert!(
+                s.is_finite() && s >= base - 1e-5 && s <= peak + 1e-5,
+                "age={age} s={s}"
+            );
+            assert!(s <= prev + 1e-6, "age={age}: {s} rose above {prev}");
+            assert_eq!(s, feed_font_size(age), "age={age}");
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn feed_font_size_matches_spawn_base() {
+        assert_eq!(FEED_BASE_FONT_PX, 14.0);
+        assert_eq!(FEED_POP_S, 0.2);
+        assert_eq!(feed_font_size(FEED_POP_S), FEED_BASE_FONT_PX);
+        assert!(feed_font_size(0.0) > feed_font_size(FEED_POP_S * 0.5));
+        assert!(feed_font_size(FEED_POP_S * 0.5) > feed_font_size(FEED_POP_S));
+        for age in [0.0f32, 0.05, 0.1, 0.15, 0.2, 0.5] {
+            assert_eq!(feed_font_size(age), feed_font_size(age), "age={age}");
         }
     }
 
