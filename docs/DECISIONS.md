@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#618)
+## Client feature/graphics pass (2026-12-15, PRs #394-#620)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1908,6 +1908,25 @@
   `DRY_FIRE_KICK_DECAY_PER_S`) are unchanged. Call-site comment and module
   docs updated; tests `viewmodel_dry_fire_scale_per_weapon_and_catalog` and
   `viewmodel_dry_fire_offset_scales_per_weapon_and_guards`.
+- **Per-weapon viewmodel inertia/lag scale (#620)**: `game.rs` gains pure
+  `pub fn viewmodel_lag_scale(weapon_id: &str) -> f32`: sniper 1.2 (most
+  trailing), lmg 1.15, shotgun 1.1, smg 0.85 (snappiest), rifle/unknown/
+  empty 1.0 (finite, in `[0.5, 1.5]`). Pure
+  `pub fn viewmodel_lag_offset(offset: f32, weapon_id: &str) -> f32` returns
+  `0.0` for non-finite `offset`, else `offset * viewmodel_lag_scale(weapon_id)`
+  (exact `0.0` at rest). Pure
+  `pub fn viewmodel_sway_offsets(sway_x: f32, sway_y: f32, weapon_id: &str) ->
+  (f32, f32)` passes both axes through `viewmodel_lag_offset`. `update_viewmodel`
+  now scales the look-sway offsets via
+  `viewmodel_sway_offsets(sway_x, sway_y, &local.weapon.id)` and the eased
+  strafe/air lag offsets via `viewmodel_lag_offset` after easing; stored
+  state (`sway_x`, `sway_y`, `strafe_lag`, `air_lag`), easing/target helpers
+  (`sway_target`, `sway_step`, `viewmodel_strafe_lag_target`/`_step`,
+  `viewmodel_air_lag_target`/`_step`) and constants are unchanged, and the
+  base pose uses the scaled offsets. Call-site comment and module docs
+  updated; tests `viewmodel_lag_scale_per_weapon_and_catalog`,
+  `viewmodel_lag_offset_scales_and_guards`,
+  `viewmodel_sway_offsets_scale_both_axes_per_weapon`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
