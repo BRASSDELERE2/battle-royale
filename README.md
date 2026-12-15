@@ -360,7 +360,11 @@ Working, in the current build:
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
   highlight it, with that highlight widening and breathe multiplied on
   top of the weapon's base beam scale, and both pulse gently by +-8% at
-  4 rad/s; hovering crates
+  4 rad/s; in sync with that pulse the highlighted crate AND its marker
+  beam also rise together by a subtle breathing hover lift (0.04 m
+  half-amplitude, 0..0.08 m, same sine phase as the scale pulse, peaking
+  at the top of the breath) while non-highlighted crates and beams keep
+  zero lift and the beam still ignores the crate's walk bob; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
