@@ -2256,6 +2256,53 @@ fn weapon_tip(tf: &Transform) -> Vec3 {
 // Viewmodel, muzzle flash, tracers, grapple rope
 // ---------------------------------------------------------------------------
 
+/// Peak downward drop (metres) of the viewmodel at the middle of a
+/// reload. Small on purpose: the rifle is ~0.5 m from the eye, so 10 cm
+/// reads as a clear "weapon leaves the sight line" dip without sweeping
+/// it out of frame.
+const RELOAD_DIP_DOWN_M: f32 = 0.10;
+/// Peak rearward pull (metres): the dip also draws the weapon toward the
+/// shoulder, which sells "the hand went to the magazine".
+const RELOAD_DIP_BACK_M: f32 = 0.04;
+/// Peak roll about the view axis (radians, ~20 deg). The weapon turns so
+/// the top of the receiver tilts toward the player's left, the way a
+/// magazine change cants the gun.
+const RELOAD_ROLL_RAD: f32 = 0.35;
+/// Peak nose-down pitch (radians, ~7 deg), applied inside the camera
+/// frame so the muzzle drops rather than the whole gun spinning.
+const RELOAD_PITCH_RAD: f32 = 0.12;
+
+/// Reload dip weight, `0.0..=1.0`, for the viewmodel animation.
+///
+/// `reloading` is `LocalPlayer::reloading` (seconds of reload REMAINING,
+/// `0` == idle) and `reload_s` is `WeaponDef::reload_s` (total duration).
+/// Returns `0.0` whenever the weapon is not mid-reload — idle, invalid or
+/// non-finite timers — so the viewmodel can sit at its exact rest pose.
+/// Otherwise the reload progress `t = 1 - reloading / reload_s` is mapped
+/// through `sin(pi * t)`: a smooth hump that is `0` on the first frame
+/// (`reloading == reload_s`), `1` at the midpoint and `0` again on the
+/// last frame before the timer clears, with zero velocity at both ends,
+/// so the weapon eases down and back with no snap.
+fn reload_dip(reloading: f32, reload_s: f32) -> f32 {
+    // `reloading <= 0.0` is the idle sentinel; check finiteness first
+    // because NaN fails every comparison. A zero/negative/NaN duration
+    // has no progress to normalise against.
+    if !reloading.is_finite() || !reload_s.is_finite() || reloading <= 0.0 || reload_s <= 0.0 {
+        return 0.0;
+    }
+    // A timer longer than the duration (out-of-range input) clamps to
+    // `t == 0` -> no dip instead of wrapping or going negative.
+    let t = (1.0 - reloading / reload_s).clamp(0.0, 1.0);
+    (std::f32::consts::PI * t).sin().clamp(0.0, 1.0)
+}
+
+/// View-axis roll (radians) for the reload animation: the dip weight
+/// scaled by [`RELOAD_ROLL_RAD`]. Exactly `0.0` when not reloading, so
+/// the rest rotation is unchanged.
+fn reload_roll(reloading: f32, reload_s: f32) -> f32 {
+    reload_dip(reloading, reload_s) * RELOAD_ROLL_RAD
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_viewmodel(
     time: Res<Time>,
@@ -2305,9 +2352,28 @@ fn update_viewmodel(
     let bob_amt = (speed / 7.0).clamp(0.0, 1.0);
     let bob_y = (local.bob_phase * 2.0).sin() * 0.012 * bob_amt;
     let bob_x = local.bob_phase.sin() * 0.008 * bob_amt;
+    // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
+    // window (see `reload_dip`). It is exactly 0.0 when idle, so every
+    // term below vanishes and the weapon sits at its unmodified rest
+    // pose; the rotation branch keeps the quaternion untouched too.
+    let dip = reload_dip(local.reloading, local.weapon.reload_s);
+    let roll = reload_roll(local.reloading, local.weapon.reload_s);
     let base = cam_tf.translation + right * (0.28 + bob_x) - up * (0.24 - bob_y) + fwd * 0.55
         - fwd * local.recoil * 0.06
-        + up * local.recoil * 0.02;
+        + up * local.recoil * 0.02
+        // Dip: drop toward the hip and pull back toward the shoulder.
+        - up * dip * RELOAD_DIP_DOWN_M
+        - fwd * dip * RELOAD_DIP_BACK_M;
+    // Roll about the view axis (local -Z) and pitch the muzzle down
+    // (negative local X): a small, camera-relative "magazine change"
+    // cant applied to the rigid weapon pose. Identity when not reloading.
+    let view_rot = if dip > 0.0 {
+        cam_tf.rotation
+            * Quat::from_axis_angle(Vec3::NEG_Z, roll)
+            * Quat::from_axis_angle(Vec3::X, -dip * RELOAD_PITCH_RAD)
+    } else {
+        cam_tf.rotation
+    };
     let vis = if local.state.alive {
         Visibility::Visible
     } else {
@@ -2321,8 +2387,11 @@ fn update_viewmodel(
     for (i, part) in viewmodel.parts.iter().enumerate() {
         let (off, _) = offsets.get(i).copied().unwrap_or((Vec3::ZERO, i));
         if let Ok((mut tf, ..)) = transforms.get_mut(*part) {
+            // The dip is baked into `base` and `view_rot`, so every part
+            // (and the muzzle light below) rides the same rigid pose and
+            // the weapon moves as one piece.
             tf.translation = base + off;
-            tf.rotation = cam_tf.rotation;
+            tf.rotation = view_rot;
         }
         if let Ok(mut v) = visibility.get_mut(*part) {
             *v = vis;
@@ -2331,7 +2400,7 @@ fn update_viewmodel(
     if let Some(light_e) = viewmodel.muzzle_light {
         if let Ok((mut tf, ..)) = transforms.get_mut(light_e) {
             tf.translation = base + fwd * 0.6 + up * 0.05;
-            tf.rotation = cam_tf.rotation;
+            tf.rotation = view_rot;
         }
         if let Ok(mut pl) = lights.get_mut(light_e) {
             pl.intensity = if local.muzzle_timer > 0.0 {
@@ -2753,5 +2822,139 @@ mod tests {
     fn median_of_five() {
         assert_eq!(median(&[10.0, 30.0, 20.0, 40.0, 50.0]), Some(30.0));
         assert_eq!(median(&[]), None);
+    }
+
+    /// Default-rifle reload duration, the value the live client uses.
+    const RELOAD_S: f32 = 1.6;
+
+    #[test]
+    fn reload_dip_idle_zero_duration_and_invalid_inputs_are_zero() {
+        // Idle sentinel: 0 = not reloading, and negative remaining time
+        // (already finished) is equally idle.
+        assert_eq!(reload_dip(0.0, RELOAD_S), 0.0);
+        assert_eq!(reload_dip(-0.5, RELOAD_S), 0.0);
+        // First frame of the reload: no dip yet.
+        assert_eq!(reload_dip(RELOAD_S, RELOAD_S), 0.0);
+        // A zero/negative/NaN duration cannot be normalised: no dip.
+        assert_eq!(reload_dip(0.8, 0.0), 0.0);
+        assert_eq!(reload_dip(0.8, -1.0), 0.0);
+        assert_eq!(reload_dip(0.8, f32::NAN), 0.0);
+        // Non-finite timers are rejected before any comparison (NaN
+        // fails `<= 0.0`, so finiteness must be checked first).
+        assert_eq!(reload_dip(f32::NAN, RELOAD_S), 0.0);
+        assert_eq!(reload_dip(f32::INFINITY, RELOAD_S), 0.0);
+        assert_eq!(reload_dip(f32::NEG_INFINITY, RELOAD_S), 0.0);
+        assert_eq!(reload_dip(0.8, f32::INFINITY), 0.0);
+        // Remaining time longer than the duration (stale/out-of-range
+        // timer) clamps to the start of the curve instead of wrapping.
+        assert_eq!(reload_dip(RELOAD_S * 2.0, RELOAD_S), 0.0);
+    }
+
+    #[test]
+    fn reload_dip_peaks_at_midpoint_and_is_symmetric() {
+        // Peak: sin(pi * 0.5) == 1.0 at half the reload window.
+        let mid = reload_dip(RELOAD_S * 0.5, RELOAD_S);
+        assert!((mid - 1.0).abs() < 1e-5, "midpoint dip {mid} != 1.0");
+        // Symmetric around the midpoint: progress `r` and its mirror
+        // `reload_s - r` produce the same dip.
+        for i in 1..20 {
+            let remaining = RELOAD_S * (i as f32) / 20.0;
+            let mirrored = RELOAD_S - remaining;
+            let (a, b) = (
+                reload_dip(remaining, RELOAD_S),
+                reload_dip(mirrored, RELOAD_S),
+            );
+            assert!(
+                (a - b).abs() < 1e-6,
+                "asymmetric at remaining {remaining}: {a} vs {b}"
+            );
+        }
+        // Rises to the midpoint then falls: strictly monotone on each
+        // half, no double hump.
+        let mut prev = 0.0;
+        for i in 0..=10 {
+            let remaining = RELOAD_S * (1.0 - i as f32 / 20.0);
+            let d = reload_dip(remaining, RELOAD_S);
+            assert!(d >= prev - 1e-6, "not rising at step {i}: {d} < {prev}");
+            assert!(d <= 1.0 + 1e-6);
+            prev = d;
+        }
+        for i in 0..=10 {
+            let remaining = RELOAD_S * (0.5 - i as f32 / 20.0);
+            let d = reload_dip(remaining.max(1e-4), RELOAD_S);
+            assert!(d <= prev + 1e-6, "not falling at step {i}: {d} > {prev}");
+            assert!(d >= -1e-6);
+            prev = d;
+        }
+    }
+
+    #[test]
+    fn reload_dip_is_finite_and_bounded_across_out_of_range_inputs() {
+        let durations = [RELOAD_S, 0.0, -1.0, 1e-6, 100.0, f32::NAN, f32::INFINITY];
+        let timers = [
+            0.0,
+            -0.0,
+            1e-6,
+            RELOAD_S * 0.25,
+            RELOAD_S * 0.5,
+            RELOAD_S,
+            RELOAD_S * 3.0,
+            -RELOAD_S,
+            1e30,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for &s in &durations {
+            for &r in &timers {
+                let d = reload_dip(r, s);
+                assert!(d.is_finite(), "reload_dip({r}, {s}) = {d} not finite");
+                assert!((0.0..=1.0).contains(&d), "reload_dip({r}, {s}) = {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn reload_roll_zero_idle_peaks_mid_and_bounded() {
+        assert_eq!(reload_roll(0.0, RELOAD_S), 0.0);
+        assert_eq!(reload_roll(-1.0, RELOAD_S), 0.0);
+        assert_eq!(reload_roll(RELOAD_S, RELOAD_S), 0.0);
+        assert_eq!(reload_roll(RELOAD_S * 0.5, 0.0), 0.0);
+        assert_eq!(reload_roll(f32::NAN, RELOAD_S), 0.0);
+        let mid = reload_roll(RELOAD_S * 0.5, RELOAD_S);
+        assert!(
+            (mid - RELOAD_ROLL_RAD).abs() < 1e-5,
+            "midpoint roll {mid} != {RELOAD_ROLL_RAD}"
+        );
+        for i in 0..=50 {
+            let r = reload_dip(RELOAD_S * (i as f32) / 50.0, RELOAD_S) * RELOAD_ROLL_RAD;
+            let roll = reload_roll(RELOAD_S * (i as f32) / 50.0, RELOAD_S);
+            assert!(roll.is_finite());
+            assert!(
+                (0.0..=RELOAD_ROLL_RAD).contains(&roll),
+                "roll {roll} out of range"
+            );
+            assert!((roll - r).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn reload_pose_is_exactly_the_rest_pose_when_idle() {
+        // The animation must be a no-op outside a reload: zero offsets
+        // and an untouched camera rotation. Reconstructs the base
+        // translation the system computes and checks every dip term is
+        // exactly 0.0 (bit-exact, not merely small).
+        let (fwd, up) = (Vec3::NEG_Z, Vec3::Y);
+        let rest = fwd * 0.55 + up * 0.24;
+        for reloading in [0.0, -1.0, f32::NAN] {
+            let dip = reload_dip(reloading, RELOAD_S);
+            assert_eq!(dip, 0.0);
+            assert_eq!(reload_roll(reloading, RELOAD_S), 0.0);
+            let animated = rest - up * (dip * RELOAD_DIP_DOWN_M) - fwd * (dip * RELOAD_DIP_BACK_M);
+            assert_eq!(animated, rest);
+            assert_eq!(
+                Quat::from_axis_angle(Vec3::NEG_Z, dip * RELOAD_ROLL_RAD),
+                Quat::IDENTITY
+            );
+        }
     }
 }
