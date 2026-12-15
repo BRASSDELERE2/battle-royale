@@ -272,6 +272,11 @@ pub struct LocalPlayer {
     /// [`reload_transition`] to emit `ReloadStart` / `ReloadEnd` once per edge.
     pub was_reloading: bool,
     pub fire_cooldown: f32,
+    /// Viewmodel recoil kick weight: set on each local shot to the
+    /// per-weapon weight from [`viewmodel_kick_scale`] (sniper strongest,
+    /// SMG softest, rifle `1.0` baseline) and decayed linearly to zero in
+    /// [`update_viewmodel`] (5/s), which pushes the gun back and up in
+    /// proportion to this weight.
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
     /// (scaled by [`cam_punch_scale`]) and decayed to zero in ~133 ms by
@@ -1970,7 +1975,9 @@ fn fixed_tick(
         let ammo_now = local.ammo;
         local.ammo_by_weapon.insert(wid, ammo_now);
         local.fire_cooldown = local.weapon.fire_interval_s;
-        local.recoil = 1.0;
+        // Viewmodel kick: weight the gun-model shove per weapon so heavy
+        // guns slam back harder while the fast SMG/LMG stay softer/readable.
+        local.recoil = viewmodel_kick_scale(&local.weapon.id);
         // Camera recoil punch: kick the view up (and a tiny roll); the
         // per-weapon scale keeps heavy guns punchier and the SMG softer.
         local.cam_punch = cam_punch_scale(&local.weapon.id);
@@ -2997,6 +3004,21 @@ pub fn hit_flinch_decay(flinch: f32, dt: f32) -> f32 {
         return f;
     }
     (f - dt * HIT_FLINCH_DECAY_PER_S).max(0.0)
+}
+
+/// Per-weapon multiplier for the viewmodel recoil kick weight applied on
+/// each local shot (`LocalPlayer::recoil`), keyed by weapon id:
+/// sniper 1.35 (heavy bolt-action shove), shotgun 1.25, rifle 1.0
+/// baseline (also fallback for unknown/future ids), lmg 0.8, smg 0.55
+/// so sustained spray stays readable. Always finite and in [0.5, 1.5].
+pub fn viewmodel_kick_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.25,
+        "lmg" => 0.8,
+        "smg" => 0.55,
+        _ => 1.0,
+    }
 }
 
 /// Per-weapon multiplier for the camera recoil punch, keyed by weapon id.
@@ -6509,5 +6531,87 @@ mod tests {
             let phase = i as f32 * 0.11;
             assert_eq!(camera_bob_offset(phase, 0.0, sprint, true), 0.0);
         }
+    }
+
+    #[test]
+    fn viewmodel_kick_scale_heavy_guns_kick_harder_than_light() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_kick_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_kick_scale("plasma-launcher"), 1.0);
+        assert_eq!(viewmodel_kick_scale(""), 1.0);
+        // Exact per-weapon weights.
+        let sniper = viewmodel_kick_scale("sniper");
+        let shotgun = viewmodel_kick_scale("shotgun");
+        let rifle = viewmodel_kick_scale("rifle");
+        let lmg = viewmodel_kick_scale("lmg");
+        let smg = viewmodel_kick_scale("smg");
+        assert!((sniper - 1.35).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 1.25).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.8).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 0.55).abs() < 1e-6, "smg {smg}");
+        // Ordering: the faster the fire rate, the softer the kick.
+        assert!(smg < lmg, "smg {smg} lmg {lmg}");
+        assert!(lmg < rifle, "lmg {lmg} rifle {rifle}");
+        assert!(rifle < shotgun, "rifle {rifle} shotgun {shotgun}");
+        assert!(shotgun < sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_kick_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown"] {
+            assert_eq!(viewmodel_kick_scale(id), viewmodel_kick_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_kick_scale_changes_decay_window() {
+        // Matches the decay in `update_viewmodel`: linear 5/s at 60 Hz.
+        let dt = 1.0_f32 / 60.0;
+        let settle_frame = |weapon_id: &str| {
+            let start = viewmodel_kick_scale(weapon_id);
+            let mut recoil = start;
+            let mut prev = recoil;
+            let mut settled = None;
+            for frame in 1..=40 {
+                recoil = (recoil - dt * 5.0).max(0.0);
+                assert!(recoil.is_finite(), "{weapon_id} frame {frame}: {recoil}");
+                assert!(recoil <= prev, "{weapon_id} frame {frame} rose");
+                assert!(recoil >= 0.0 && recoil <= start);
+                prev = recoil;
+                if recoil == 0.0 && settled.is_none() {
+                    settled = Some(frame);
+                }
+            }
+            assert_eq!(recoil, 0.0, "{weapon_id} never settled");
+            settled.expect("settle frame")
+        };
+
+        // SMG settles to exact zero no later than 8 frames (~133 ms).
+        let smg_frames = settle_frame("smg");
+        assert!(smg_frames <= 8, "smg took {smg_frames} frames");
+        // Rifle (~1.0 weight at 5/s) settles on the nominal 12th frame; f32
+        // accumulation leaves one ulp that the 13th frame clears.
+        let rifle_frames = settle_frame("rifle");
+        assert_eq!(rifle_frames, 13, "rifle took {rifle_frames} frames");
+        let mut rifle = viewmodel_kick_scale("rifle");
+        for _ in 0..11 {
+            rifle = (rifle - dt * 5.0).max(0.0);
+        }
+        assert!(rifle > 0.0, "rifle should still kick after 11 frames");
+        // Sniper is heavier: still kicking after 12 frames, gone within 20.
+        let mut sniper = viewmodel_kick_scale("sniper");
+        for _ in 0..12 {
+            sniper = (sniper - dt * 5.0).max(0.0);
+        }
+        assert!(sniper > 0.0, "sniper still kicking at 12 frames: {sniper}");
+        let sniper_frames = settle_frame("sniper");
+        assert!(sniper_frames > 12, "sniper took {sniper_frames} frames");
+        assert!(sniper_frames <= 20, "sniper took {sniper_frames} frames");
+        // SMG settles strictly earlier than the sniper.
+        assert!(smg_frames < sniper_frames);
     }
 }
