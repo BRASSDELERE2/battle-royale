@@ -143,7 +143,9 @@ Working, in the current build:
   main-menu footer hint line
   lists F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
-  git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
+  git-ignored). Credits renders the generated `assets/CREDITS.md`. Menu
+  buttons subtly scale up (1.04x) on hover or keyboard selection and dip
+  (0.97x) while pressed, staying 1.0x at rest or on inactive screens. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
@@ -184,7 +186,9 @@ Working, in the current build:
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
-  server drops the zone radius, a "FIGHT!" banner marks the transition
+  server drops the zone radius, its alpha gently breathing between 78% and
+  100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
+  a "FIGHT!" banner marks the transition
   from countdown to live, a gold "EQUIPPED {weapon}" toast confirms weapon
   switches, the live-match status line appends a camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,

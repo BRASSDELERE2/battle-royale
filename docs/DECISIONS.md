@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#523)
+## Client feature/graphics pass (2026-12-15, PRs #394-#526)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -990,6 +990,32 @@
   helpers (`scaled_count` density scaling preserved); `fire_hit_pop` and
   the 4-slot pool are unchanged. Tests `hit_pop_kill_profile_helpers` and
   `hit_pop_scale_curve_bounds_and_kill_boost`.
+- **Menu button scale feedback (#525)**: `MENU_BTN_SCALE_HOVER = 1.04` and
+  `MENU_BTN_SCALE_PRESSED = 0.97` next to `btn_color`; pure
+  `pub fn menu_button_scale(active, selected, hovered, pressed) -> f32`
+  returns 1.0 on inactive screens or at rest, `MENU_BTN_SCALE_PRESSED`
+  when active and pressed (pressed wins over hover/selection), and
+  `MENU_BTN_SCALE_HOVER` when active and hovered or keyboard-selected;
+  always finite in 0.9..=1.1. `menu_button_sized` spawns
+  `UiTransform::IDENTITY`; `style_menu_buttons` queries `&mut UiTransform`
+  and writes `Vec2::splat(scale)` only on change, leaving hover colour
+  and sound logic untouched. Module docs updated; test
+  `menu_button_scale_tracks_active_pressed_and_hover` (16-row truth
+  table, constant sanity, determinism, range).
+- **Zone banner alpha pulse (#526)**: `ZONE_BANNER_PULSE_MIN = 0.78` and
+  `ZONE_BANNER_PULSE_RAD_PER_S = 6.0` next to `zone_banner_alpha`; pure
+  `pub fn zone_banner_pulse_alpha(timer, duration, t) -> f32` returns 0.0
+  when `zone_banner_alpha(timer, duration) <= 0.0`, else multiplies the
+  base envelope by the breathing factor `ZONE_BANNER_PULSE_MIN + (1.0 -
+  ZONE_BANNER_PULSE_MIN) * s` with `s = 0.5 + 0.5 * sin(t * 6.0)`
+  (non-finite `t` treated as 0.0, the midpoint start); never exceeds the
+  fade envelope, always finite in 0..=1. `update_hud` banner `Color::srgba`
+  alpha now calls `zone_banner_pulse_alpha(hud.zone_banner_timer,
+  ZONE_BANNER_S, t)`; text, visibility and fade timing are unchanged, and
+  `zone_banner_alpha` plus its tests are untouched. Module docs and banner
+  render comment updated; tests
+  `zone_banner_pulse_alpha_breathes_within_fade_envelope`,
+  `zone_banner_pulse_alpha_respects_fade_tail`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
