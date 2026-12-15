@@ -661,7 +661,19 @@ Working, in the current build:
   about the view axis, returning when not sprinting; the carry pose scales
   per equipped weapon — sniper 1.2x deepest, LMG 1.15x, shotgun 1.1x, SMG
   0.85x shallowest, rifle/unknown 1.0x — with pose weight exactly 0.0 at
-  rest so the resting pose and rotation stay unchanged), an airborne vertical
+  rest so the resting pose and rotation stay unchanged, and the easing rate
+  now scales per weapon via `viewmodel_sprint_response_scale(weapon_id)`
+  (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0;
+  bounded [0.8, 1.3]) through `sprint_pose_step_for(current, target, dt,
+  weapon_id)`, which scales only positive finite `dt` and delegates to
+  unchanged `sprint_pose_step` (all guards, 0.0..=1.0 clamp and 1e-6 target
+  snap preserved; easing rate `SPRINT_POSE_RESPONSE_PER_S * scale` = 8.0/s *
+  scale, so heavy weapons ease into and out of the carry pose a little
+  slower while the SMG snaps quicker, and rifle/unknown/empty ids reproduce
+  `sprint_pose_step` exactly), wired into `update_viewmodel` as
+  `sprint_pose_step_for(viewmodel.sprint_pose,
+  sprint_pose_target(local.state.move_state), dt, &local.weapon.id)`, with
+  the pose amplitude scaling, offsets and roll cant unchanged), an airborne vertical
   inertia lag (while airborne the weapon trails up to 10 mm opposite
   vertical velocity - jumping lags it down, falling lags it up - eased at
   9/s and exactly zero when grounded or dead), and dry firing on
