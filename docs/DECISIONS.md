@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#664)
+## Client feature/graphics pass (2026-12-15, PRs #394-#666)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2380,6 +2380,34 @@
   pooling and visibility are unchanged. Module docs and the `loot_spin_y`
   doc comment updated; tests `loot_spin_weapon_scale_biases_light_and_heavy`
   and `loot_spin_y_for_scales_rate_by_weapon` (572 tests passed at merge).
+- **Per-weapon muzzle smoke lifetime scaling (#666)**: `vfx.rs` gains pure
+  `pub fn muzzle_smoke_life_scale(weapon_id: &str) -> f32` right after
+  `muzzle_smoke_scale`: sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85,
+  rifle/unknown/empty 1.0 (always finite and positive, bounded in
+  `[0.8, 1.3]`), plus pure
+  `pub fn muzzle_smoke_life_s(weapon_id: &str) -> f32` right after
+  `MUZZLE_SMOKE_LIFE_S = 0.7`, returning
+  `MUZZLE_SMOKE_LIFE_S * muzzle_smoke_life_scale(weapon_id)` (sniper
+  0.875 s, smg 0.595 s, rifle 0.7 s; marked `#[allow(dead_code)]` since the
+  emit path uses the stored sanitized scale). `VfxEvent::MuzzleSmoke` gains
+  `life_scale: f32`; legacy `VfxQueue::muzzle_smoke(pos)` still sends
+  `size_scale: 1.0, life_scale: 1.0`, while
+  `VfxQueue::muzzle_smoke_for(pos, weapon_id)` sends
+  `size_scale: muzzle_smoke_scale(weapon_id), life_scale:
+  muzzle_smoke_life_scale(weapon_id)`. `emit_muzzle_smoke` takes a trailing
+  `life_scale: f32` and computes
+  `let life = MUZZLE_SMOKE_LIFE_S * sanitize_impact_scale(life_scale);`
+  (non-finite falls back to 1.0, finite clamps to 0.5..1.5), passing `life`
+  to `emit_particle`; `emit_event` destructures and forwards `life_scale`.
+  Size clamp, rise/drift/spin, the unchanged one-wisp-per-shot
+  non-density-scaled rule and pooling stay unchanged. Module, queue and
+  variant docs updated; tests
+  `muzzle_smoke_life_scale_biases_heavy_and_smg` and
+  `muzzle_smoke_life_s_scales_base_lifetime` added, and updated
+  `muzzle_smoke_event_queues_one_wisp_with_pos` (legacy 1.0/1.0) and
+  `muzzle_smoke_for_records_weapon_scale` (sniper 1.35/1.25, legacy
+  1.0/1.0, unknown-blaster 1.0/1.0, smg 0.8/0.85, deterministic repeats)
+  (574 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
