@@ -67,7 +67,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `C` | slide |
 | Right mouse or `F` | grapple (hold) |
 | Left mouse | fire |
-| `R` | reload (key is bound; reload timing is cosmetic client-side so far) |
+| `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads) |
 | `F1` | netcode debug overlay |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
 | `F5` / `F6` | wireframe / fog |
@@ -161,8 +161,8 @@ Working, in the current build:
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
-  server drops the zone radius, a "FIGHT!" banner marks the countdown to
-  live transition, a gold "EQUIPPED {weapon}" toast confirms weapon
+  server drops the zone radius, a "FIGHT!" banner marks the transition
+  from countdown to live, a gold "EQUIPPED {weapon}" toast confirms weapon
   switches, the status line turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, and the debug overlay (F1) adds a live
   graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
@@ -186,8 +186,9 @@ Working, in the current build:
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
-  additive sun disc (+2 draw calls), sun-shaded voxel clouds plus a high
-  translucent wispy cloud layer drifting at its own speed, High-only
+  additive sun disc (dome + disc = 2 draw calls), sun-shaded voxel
+  clouds plus a high translucent wispy cloud layer drifting at its own
+  speed, High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, pulsing while you are outside
@@ -230,14 +231,17 @@ Working, in the current build:
   generic RPG-audio candidates; slide-end, rope-travel and cooldown-ready
   cues now resolve to existing RPG-Audio candidate files in `audio.rs`
   (audition pending) while looping slide/grapple/zone cues and
-  small-room/large-hall ambience stay silent. Whiz-by recordings and
-  outdoor ambience/menu loops are mapped in `audio.rs` (emission for
-  ambience loops pending); stone/metal footsteps use genuine labelled CC0
+  small-room/large-hall ambience stay silent. Whiz-by recordings are
+  mapped in `audio.rs` and emitted on near misses; the outdoor ambience
+  and menu-music loops are mapped and queued once at startup
+  (`game::start_ambience_loops`, retained as looping voices by the
+  manager; they keep playing through matches until a menu/match
+  stop-start seam exists). Stone/metal footsteps use genuine labelled CC0
   sets.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
-Not there yet, honestly:
+Caveats and not there yet, honestly:
 
 - Downloaded art is partial: Blocky Characters GLBs are the remote
   player models and the Kenney Voxel Kit is in `assets/models/`, but
@@ -324,8 +328,10 @@ Three rules shape the code:
 2. Tunables live in `data/config.ron` (mirrored by `Config::default()`),
    weapons in `data/weapons.ron`, skins in `data/skins.ron`. Adding a
    skin is one RON row — rarity, price, palette index — no code change.
-   Skins are palette swaps over shared voxel parts with one shared
-   material, per the design's draw-call budget.
+   Skin rows are data-only for now: remote players render the downloaded
+   Blocky Characters GLBs (four variants rotating by player id), with
+   palette-swapped shared cuboid parts as the fallback when the GLBs are
+   absent.
 3. Assets are downloaded, never made. Code can convert, split and
    re-palette them; nobody draws or synthesizes replacement art. Missing
    pieces are named `PLACEHOLDER_*` and tracked in `assets/MISSING.md`
@@ -398,8 +404,8 @@ verifies SHA-256 when a hash column is present, and refuses to overwrite
 a file whose hash changed. It contains no URLs of its own.
 
 `tools/convert_sfx.sh` is the audio prep pipeline (48 kHz, mono for
-positional sources, loudness normalization, click-free fades) once real
-SFX land.
+positional sources, loudness normalization, click-free fades) used to
+prepare the converted SFX sets.
 
 Preferred licenses, in order: CC0/public domain, then attribution-only
 licenses that allow commercial use. NC/ND/GPL-art and unclear licenses
