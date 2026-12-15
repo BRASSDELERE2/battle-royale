@@ -67,7 +67,10 @@
 //! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
 //! intensity from [`muzzle_light_scale`] via [`muzzle_light_intensity`], so
 //! heavy guns (sniper, shotgun, lmg) flash brighter and wider and the smg
-//! softer and tighter; intensity decays linearly over 0.08 s.
+//! softer and tighter. Intensity decays linearly over the per-weapon flash
+//! window [`muzzle_flash_life_s`] (base [`MUZZLE_FLASH_LIFE_S`] scaled by
+//! [`muzzle_flash_life_scale`]): sniper 0.10 s, lmg 0.092 s, shotgun 0.088 s,
+//! rifle 0.08 s, smg 0.068 s.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -1018,16 +1021,41 @@ pub fn muzzle_light_range(weapon_id: &str) -> f32 {
 }
 
 /// Muzzle `PointLight` intensity for a weapon at `timer` seconds remaining
-/// in the 0.08 s flash window: 0.0 when `timer` is non-finite or not
-/// positive, otherwise `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale`
-/// scaled linearly by `timer / 0.08` clamped to `[0.0, 1.0]`. Always finite
-/// and non-negative.
+/// in its per-weapon flash window [`muzzle_flash_life_s`]: 0.0 when `timer`
+/// is non-finite or not positive, otherwise `MUZZLE_LIGHT_BASE_INTENSITY *
+/// muzzle_light_scale` scaled linearly by `timer / muzzle_flash_life_s`
+/// clamped to `[0.0, 1.0]`. Always finite and non-negative.
 pub fn muzzle_light_intensity(weapon_id: &str, timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
     }
-    let t = (timer / 0.08).clamp(0.0, 1.0);
+    let t = (timer / muzzle_flash_life_s(weapon_id)).clamp(0.0, 1.0);
     MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t
+}
+
+/// Base muzzle-flash window in seconds at the rifle baseline (the historical
+/// fixed 0.08 s flash timer).
+pub const MUZZLE_FLASH_LIFE_S: f32 = 0.08;
+
+/// Per-weapon muzzle-flash window scale: sniper 1.25, lmg 1.15, shotgun 1.1,
+/// smg 0.85, rifle and unknown/empty ids 1.0. Heavy guns flash a little
+/// longer while the SMG's flash is snappier. Always finite and positive,
+/// bounded in [0.8, 1.3].
+pub fn muzzle_flash_life_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Total muzzle-flash window in seconds for `weapon_id`:
+/// [`MUZZLE_FLASH_LIFE_S`] * [`muzzle_flash_life_scale`]`(weapon_id)`
+/// (sniper 0.10 s, smg 0.068 s, rifle 0.08 s). Always finite and positive.
+pub fn muzzle_flash_life_s(weapon_id: &str) -> f32 {
+    MUZZLE_FLASH_LIFE_S * muzzle_flash_life_scale(weapon_id)
 }
 
 /// Apply a color triple to a shared viewmodel material in place.
@@ -2247,7 +2275,9 @@ fn fixed_tick(
         // Camera recoil punch: kick the view up (and a tiny roll); the
         // per-weapon scale keeps heavy guns punchier and the SMG softer.
         local.cam_punch = cam_punch_scale(&local.weapon.id);
-        local.muzzle_timer = 0.08;
+        // Muzzle flash window scales per weapon (heavy guns linger a little
+        // longer, the SMG is snappier), keeping the light and vfx quad in sync.
+        local.muzzle_timer = muzzle_flash_life_s(&local.weapon.id);
         let origin = local.state.eye_pos();
         let dir = input.aim_dir;
         // Eject one brass casing per trigger pull from the gun muzzle-right
@@ -5636,16 +5666,46 @@ mod tests {
         assert!((muzzle_light_intensity("rifle", 0.04) - 2000.0).abs() < 1e-3);
         assert!((muzzle_light_intensity("rifle", 0.08) - 4000.0).abs() < 1e-3);
         assert!((muzzle_light_intensity("rifle", 0.2) - 4000.0).abs() < 1e-3);
-        assert!((muzzle_light_intensity("sniper", 0.08) - 5600.0).abs() < 1e-3);
-        assert!((muzzle_light_intensity("shotgun", 0.08) - 5000.0).abs() < 1e-3);
-        assert!((muzzle_light_intensity("lmg", 0.08) - 4400.0).abs() < 1e-3);
-        assert!((muzzle_light_intensity("smg", 0.08) - 3000.0).abs() < 1e-3);
-        let sniper = muzzle_light_intensity("sniper", 0.04);
-        let shotgun = muzzle_light_intensity("shotgun", 0.04);
-        let lmg = muzzle_light_intensity("lmg", 0.04);
-        let rifle = muzzle_light_intensity("rifle", 0.04);
-        let smg = muzzle_light_intensity("smg", 0.04);
+        // Full-window peaks are evaluated at each weapon's own flash window.
+        let sniper_life = muzzle_flash_life_s("sniper");
+        let shotgun_life = muzzle_flash_life_s("shotgun");
+        let lmg_life = muzzle_flash_life_s("lmg");
+        let rifle_life = muzzle_flash_life_s("rifle");
+        let smg_life = muzzle_flash_life_s("smg");
+        assert!((muzzle_light_intensity("sniper", sniper_life) - 5600.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("shotgun", shotgun_life) - 5000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("lmg", lmg_life) - 4400.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("rifle", rifle_life) - 4000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("smg", smg_life) - 3000.0).abs() < 1e-3);
+        // Half-window intensity is exactly half of each weapon's peak.
+        assert!((muzzle_light_intensity("sniper", sniper_life * 0.5) - 2800.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("shotgun", shotgun_life * 0.5) - 2500.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("lmg", lmg_life * 0.5) - 2200.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("rifle", rifle_life * 0.5) - 2000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("smg", smg_life * 0.5) - 1500.0).abs() < 1e-3);
+        // Peak ordering at each weapon's own full window: heavier guns flash
+        // brighter, the SMG is the softest.
+        let sniper = muzzle_light_intensity("sniper", sniper_life);
+        let shotgun = muzzle_light_intensity("shotgun", shotgun_life);
+        let lmg = muzzle_light_intensity("lmg", lmg_life);
+        let rifle = muzzle_light_intensity("rifle", rifle_life);
+        let smg = muzzle_light_intensity("smg", smg_life);
         assert!(sniper > shotgun && shotgun > lmg && lmg > rifle && rifle > smg);
+        // Timers past the full window stay clamped at the peak.
+        for (id, peak) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("rifle", rifle),
+            ("smg", smg),
+        ] {
+            let life = muzzle_flash_life_s(id);
+            let clamped = muzzle_light_intensity(id, life * 2.0);
+            assert!(
+                (clamped - peak).abs() < 1e-3,
+                "{id} past-window {clamped} should clamp to peak {peak}"
+            );
+        }
         for id in ["rifle", "smg", "lmg", "shotgun", "sniper", "unknown", ""] {
             for timer in [0.0, 0.01, 0.04, 0.08, 0.2, -0.1, f32::NAN, f32::INFINITY] {
                 let v = muzzle_light_intensity(id, timer);
@@ -5653,6 +5713,91 @@ mod tests {
                 assert!(v >= 0.0, "{id} @ {timer} negative");
                 assert_eq!(v, muzzle_light_intensity(id, timer), "{id} @ {timer}");
             }
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_life_scale_biases_heavy_and_smg() {
+        assert!((muzzle_flash_life_scale("sniper") - 1.25).abs() < 1e-6);
+        assert!((muzzle_flash_life_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((muzzle_flash_life_scale("shotgun") - 1.1).abs() < 1e-6);
+        assert!((muzzle_flash_life_scale("smg") - 0.85).abs() < 1e-6);
+        assert_eq!(muzzle_flash_life_scale("rifle"), 1.0);
+        assert_eq!(muzzle_flash_life_scale(""), 1.0);
+        assert_eq!(muzzle_flash_life_scale("railgun"), 1.0);
+        let sniper = muzzle_flash_life_scale("sniper");
+        let lmg = muzzle_flash_life_scale("lmg");
+        let shotgun = muzzle_flash_life_scale("shotgun");
+        let rifle = muzzle_flash_life_scale("rifle");
+        let smg = muzzle_flash_life_scale("smg");
+        assert!(sniper > lmg && lmg > shotgun && shotgun > rifle && rifle > smg);
+        for w in weapon_catalog() {
+            let s = muzzle_flash_life_scale(&w.id);
+            assert!(
+                s.is_finite() && s > 0.0,
+                "{} scale {s} not finite positive",
+                w.id
+            );
+            assert!(
+                (0.8..=1.3).contains(&s),
+                "{} scale {s} out of range [0.8, 1.3]",
+                w.id
+            );
+        }
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            assert_eq!(muzzle_flash_life_scale(id), muzzle_flash_life_scale(id));
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_life_s_scales_base_window() {
+        assert_eq!(MUZZLE_FLASH_LIFE_S, 0.08);
+        let base = std::hint::black_box(MUZZLE_FLASH_LIFE_S);
+        assert!(base.is_finite() && base > 0.0);
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle"] {
+            let life = muzzle_flash_life_s(id);
+            let expected = MUZZLE_FLASH_LIFE_S * muzzle_flash_life_scale(id);
+            assert!(
+                (life - expected).abs() < 1e-6,
+                "{id} life {life} vs expected {expected}"
+            );
+            assert!(life.is_finite() && life > 0.0, "{id} life {life} invalid");
+        }
+        assert!((muzzle_flash_life_s("sniper") - 0.10).abs() < 1e-5);
+        assert!((muzzle_flash_life_s("lmg") - 0.092).abs() < 1e-5);
+        assert!((muzzle_flash_life_s("shotgun") - 0.088).abs() < 1e-5);
+        assert!((muzzle_flash_life_s("smg") - 0.068).abs() < 1e-5);
+        assert!((muzzle_flash_life_s("rifle") - MUZZLE_FLASH_LIFE_S).abs() < 1e-6);
+    }
+
+    #[test]
+    fn muzzle_light_intensity_tracks_per_weapon_window() {
+        for id in ["rifle", "smg", "lmg", "shotgun", "sniper", "unknown", ""] {
+            let life = muzzle_flash_life_s(id);
+            let peak = 4000.0 * muzzle_light_scale(id);
+            assert!(peak.is_finite() && peak > 0.0, "{id} peak {peak} invalid");
+            let full = muzzle_light_intensity(id, life);
+            assert!(
+                (full - peak).abs() < 1e-3,
+                "{id} full window {full} vs peak {peak}"
+            );
+            let half = muzzle_light_intensity(id, life * 0.5);
+            assert!(
+                (half - peak * 0.5).abs() < 1e-3,
+                "{id} half window {half} vs {}",
+                peak * 0.5
+            );
+            let quarter = muzzle_light_intensity(id, life * 0.25);
+            assert!(
+                (quarter - peak * 0.25).abs() < 1e-3,
+                "{id} quarter window {quarter} vs {}",
+                peak * 0.25
+            );
+            let past = muzzle_light_intensity(id, life * 1.05);
+            assert!(
+                (past - peak).abs() < 1e-3,
+                "{id} past window {past} should clamp to peak {peak}"
+            );
         }
     }
 
@@ -5702,8 +5847,8 @@ mod tests {
             let rb = muzzle_light_range(b);
             let sa = muzzle_light_scale(a);
             let sb = muzzle_light_scale(b);
-            let ia = muzzle_light_intensity(a, 0.08);
-            let ib = muzzle_light_intensity(b, 0.08);
+            let ia = muzzle_light_intensity(a, muzzle_flash_life_s(a));
+            let ib = muzzle_light_intensity(b, muzzle_flash_life_s(b));
             assert!(ra < rb, "range order {a} < {b}");
             assert!(sa < sb, "scale order {a} < {b}");
             assert!(ia < ib, "intensity order {a} < {b}");

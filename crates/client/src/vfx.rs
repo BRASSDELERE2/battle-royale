@@ -57,7 +57,9 @@
 //! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`]. The cross
 //! flash quads also scale their base size per weapon via
 //! [`muzzle_flash_scale`] / [`muzzle_flash_size`], so sniper/shotgun/LMG
-//! flashes read larger and SMG smaller.
+//! flashes read larger and SMG smaller. Both the light and the quads normalize
+//! their decay over the per-weapon window [`crate::game::muzzle_flash_life_s`],
+//! so heavy guns flash a little longer while the SMG's flash is snappier.
 //!
 //! Impact bursts: the pooled chip/dust burst left at a bullet hit carries a
 //! per-weapon `size_scale` (see [`impact_burst_scale`]) through
@@ -91,7 +93,8 @@ use glam::Vec3;
 use shared::movement::{GrapplePhase, MoveState};
 
 use crate::game::{
-    LocalPlayer, VIEWMODEL_LAYER, WorldCamera, tracer_life_scale, tracer_tint, tracer_width_scale,
+    LocalPlayer, VIEWMODEL_LAYER, WorldCamera, muzzle_flash_life_s, tracer_life_scale, tracer_tint,
+    tracer_width_scale,
 };
 use crate::render::QualitySettings;
 
@@ -710,9 +713,9 @@ pub fn muzzle_flash_colors(weapon_id: &str) -> MuzzleFlashColors {
 /// per-weapon [`muzzle_flash_scale`] multiplier.
 pub const MUZZLE_FLASH_BASE_SCALE: f32 = 0.13;
 
-/// Extra muzzle-flash quad scale added across the 0.08 s flash lifetime, so
-/// the full growth span at `t = 1` is `BASE + GROW = 0.22` before the
-/// per-weapon multiplier.
+/// Extra muzzle-flash quad scale added across the per-weapon flash lifetime
+/// (`game::muzzle_flash_life_s`), so the full growth span at `t = 1` is
+/// `BASE + GROW = 0.22` before the per-weapon multiplier.
 pub const MUZZLE_FLASH_GROW_SCALE: f32 = 0.09;
 
 /// Per-weapon muzzle-flash size multiplier, keyed by weapon id: sniper 1.45,
@@ -840,7 +843,8 @@ pub fn sanitize_impact_scale(size_scale: f32) -> f32 {
 }
 
 /// Muzzle-flash quad base size at normalized lifetime `t01` (0 = fire,
-/// 1 = 0.08 s later) for `weapon_id`. Non-finite `t01` yields 0.0; finite
+/// 1 = end of the per-weapon muzzle-flash window, `game::muzzle_flash_life_s`)
+/// for `weapon_id`. Non-finite `t01` yields 0.0; finite
 /// values clamp to `[0, 1]` and return
 /// `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)`.
 /// Always finite and positive for finite `t01`, bounded by 0.0975 (SMG at
@@ -1546,7 +1550,7 @@ fn update_vfx(
         }
         // Keep the muzzle flash lit and stream tracers so a screenshot
         // at any frame catches muzzle + burst (+ usually a tracer).
-        local.muzzle_timer = 0.08;
+        local.muzzle_timer = muzzle_flash_life_s(&local.weapon.id);
         let width_scale = tracer_width_scale(&local.weapon.id);
         let life_scale = tracer_life_scale(&local.weapon.id);
         local.pending_tracers.push((
@@ -1725,7 +1729,7 @@ fn update_muzzle(
     // quads sat inside the barrel cube and were depth-occluded (verified
     // by screenshot: visible at 0.98 when oversized, gone when shrunk).
     let tip = tf.translation + right * 0.28 - up * 0.16 + fwd * 1.32;
-    let t = (local.muzzle_timer / 0.08).clamp(0.0, 1.0);
+    let t = (local.muzzle_timer / muzzle_flash_life_s(&local.weapon.id)).clamp(0.0, 1.0);
     // Deterministic per-flash jitter from the frame counter at fire time:
     // spin the cross by an angle that varies with recent frames.
     let spin = (state.frame.wrapping_mul(37) % 360) as f32 * 0.01;
