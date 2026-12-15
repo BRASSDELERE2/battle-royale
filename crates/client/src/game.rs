@@ -278,6 +278,14 @@ pub struct LocalPlayer {
     /// [`punch_decay`], kicking the camera view up (plus a tiny roll) in
     /// `update_camera` so both the world and viewmodel cameras share it.
     pub cam_punch: f32,
+    /// Hit flinch weight (`0.0..=1.0`): set to `1.0` when an authoritative ack
+    /// drops local health (via [`health_damage_drop`]), and decayed to zero in
+    /// ~167 ms by [`hit_flinch_decay`] at the start of `update_camera`. Kicks
+    /// the first-person camera briefly down plus a tiny roll via
+    /// [`hit_flinch_pitch`] / [`hit_flinch_roll`] so damage has physical
+    /// weight; at rest `0.0` leaves the camera rotation unchanged. Shield-only
+    /// damage does not trigger it.
+    pub hit_flinch: f32,
     /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
     /// landing (scaled by [`landing_dip_scale`] from the pre-contact descent
     /// speed) and decayed to zero in ~154 ms by [`land_dip_decay`]. Drops
@@ -1017,6 +1025,7 @@ pub fn install(app: &mut App) {
             fire_cooldown: 0.0,
             recoil: 0.0,
             cam_punch: 0.0,
+            hit_flinch: 0.0,
             land_dip: 0.0,
             slide_tilt: 0.0,
             dry_fire_kick: 0.0,
@@ -2151,6 +2160,10 @@ fn net_recv(
                 }
                 if health_damage_drop(prev_hp, local.state.health) {
                     audio_q.push_event(SfxEvent::HealthDamage);
+                    // Camera hit flinch: kick the view briefly down with a
+                    // tiny roll, layering with the hit thud and HUD damage
+                    // flash. Shield-only damage does not flinch.
+                    local.hit_flinch = 1.0;
                 }
                 if crossed_into_low_health(prev_hp, local.state.health, world.cfg.max_health) {
                     audio_q.push_event(SfxEvent::LowHealth);
@@ -2926,6 +2939,61 @@ fn punch_decay(punch: f32, dt: f32) -> f32 {
     (p - dt * CAM_PUNCH_DECAY_PER_S).max(0.0)
 }
 
+// ---------------------------------------------------------------------------
+// Camera hit flinch: taking health damage kicks the view briefly down + roll
+// ---------------------------------------------------------------------------
+
+/// Peak downward camera pitch kick (radians, ~0.69 deg) at flinch weight 1.0.
+/// Applied as a negative pitch offset so it reads as a physical jolt on health
+/// damage without throwing the aim far off target.
+pub const HIT_FLINCH_PITCH_RAD: f32 = 0.012;
+/// Peak camera roll cant about the view axis (radians, ~0.46 deg) at flinch
+/// weight 1.0: a tiny sideways kick that sells the hit without disorienting.
+pub const HIT_FLINCH_ROLL_RAD: f32 = 0.008;
+/// Linear decay rate (flinch weight per second) of [`LocalPlayer::hit_flinch`]:
+/// a full 1.0 flinch settles back to 0.0 in ~167 ms.
+pub const HIT_FLINCH_DECAY_PER_S: f32 = 6.0;
+
+/// Camera pitch kick (radians) for a hit flinch weight: clamp `flinch` to
+/// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`HIT_FLINCH_PITCH_RAD`],
+/// negated so positive flinch pitches the view downward. Returns exactly
+/// `0.0` at flinch 0.0 so the resting camera is unchanged.
+pub fn hit_flinch_pitch(flinch: f32) -> f32 {
+    if !flinch.is_finite() {
+        return 0.0;
+    }
+    -flinch.clamp(0.0, 1.0) * HIT_FLINCH_PITCH_RAD
+}
+
+/// Camera roll kick (radians) for a hit flinch weight: same clamp as
+/// [`hit_flinch_pitch`], scaled by [`HIT_FLINCH_ROLL_RAD`]. Returns exactly
+/// `0.0` at flinch 0.0.
+pub fn hit_flinch_roll(flinch: f32) -> f32 {
+    if !flinch.is_finite() {
+        return 0.0;
+    }
+    flinch.clamp(0.0, 1.0) * HIT_FLINCH_ROLL_RAD
+}
+
+/// Advance the hit flinch weight by one frame of `dt` seconds: linear decay
+/// at [`HIT_FLINCH_DECAY_PER_S`], clamped to `0.0..=1.0`.
+///
+/// Mirrors [`punch_decay`]: a non-finite `flinch` (NaN/Inf) resets to `0.0`
+/// so a bad value never sticks or poisons the camera rotation. A non-finite
+/// or non-positive `dt` leaves the flinch unchanged (still clamped to
+/// `0.0..=1.0`), and an out-of-range finite flinch clamps into range instead
+/// of overshooting.
+pub fn hit_flinch_decay(flinch: f32, dt: f32) -> f32 {
+    if !flinch.is_finite() {
+        return 0.0;
+    }
+    let f = flinch.clamp(0.0, 1.0);
+    if !dt.is_finite() || dt <= 0.0 {
+        return f;
+    }
+    (f - dt * HIT_FLINCH_DECAY_PER_S).max(0.0)
+}
+
 /// Per-weapon multiplier for the camera recoil punch, keyed by weapon id.
 /// Heavy single-shot guns (sniper, shotgun) punch at full weight, the
 /// fast-firing SMG is noticeably softer so sustained spray does not walk
@@ -3360,19 +3428,24 @@ fn update_camera(
         0.0
     };
     local.strafe_lean = strafe_lean_step(local.strafe_lean, lean_target, dt);
-    // Camera recoil punch + slide tilt + strafe bank: add the decaying upward
-    // pitch kick, tiny punch roll, the smoothed slide lean roll, and the
-    // subtle strafe bank roll on top of the look angles. Both cameras get
-    // this rotation so the viewmodel stays aligned with the eye; at punch 0.0,
-    // slide_tilt 0.0 and strafe_lean 0.0 the offsets are exactly 0.0 and the
-    // rotation matches the plain look rotation.
+    // Hit flinch: decay the health-damage camera kick, then apply its downward
+    // pitch offset and tiny roll below alongside recoil, slide and strafe.
+    local.hit_flinch = hit_flinch_decay(local.hit_flinch, dt);
+    // Camera recoil punch + slide tilt + strafe bank + hit flinch: add the
+    // decaying upward pitch kick, tiny punch roll, the smoothed slide lean
+    // roll, the subtle strafe bank roll, and the decaying downward hit-flinch
+    // pitch + tiny roll on top of the look angles. Both cameras get this
+    // rotation so the viewmodel stays aligned with the eye; at punch 0.0,
+    // slide_tilt 0.0, strafe_lean 0.0 and hit_flinch 0.0 the offsets are
+    // exactly 0.0 and the rotation matches the plain look rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
-        cam.pitch + camera_punch_pitch(local.cam_punch),
+        cam.pitch + camera_punch_pitch(local.cam_punch) + hit_flinch_pitch(local.hit_flinch),
         camera_punch_roll(local.cam_punch)
             + slide_camera_roll(local.slide_tilt)
-            + local.strafe_lean,
+            + local.strafe_lean
+            + hit_flinch_roll(local.hit_flinch),
     );
     let mut saw_world = false;
     for (mut tf, world, viewmodel_cam) in cameras.iter_mut() {
@@ -6167,5 +6240,126 @@ mod tests {
             prev = kick;
         }
         assert_eq!(kick, 0.0);
+    }
+
+    #[test]
+    fn hit_flinch_helpers_guard_and_sign() {
+        // Constants are sane, positive and finite.
+        for c in [
+            HIT_FLINCH_PITCH_RAD,
+            HIT_FLINCH_ROLL_RAD,
+            HIT_FLINCH_DECAY_PER_S,
+        ] {
+            assert!(c.is_finite() && c > 0.0, "constant {c}");
+        }
+        assert_eq!(HIT_FLINCH_PITCH_RAD, 0.012);
+        assert_eq!(HIT_FLINCH_ROLL_RAD, 0.008);
+        assert_eq!(HIT_FLINCH_DECAY_PER_S, 6.0);
+        // Rest: zero flinch -> exactly zero offsets.
+        assert_eq!(hit_flinch_pitch(0.0), 0.0);
+        assert_eq!(hit_flinch_roll(0.0), 0.0);
+        // Full flinch: pitch kicks downward (negative), roll is positive.
+        assert_eq!(hit_flinch_pitch(1.0), -HIT_FLINCH_PITCH_RAD);
+        assert_eq!(hit_flinch_roll(1.0), HIT_FLINCH_ROLL_RAD);
+        assert!(hit_flinch_pitch(1.0) < 0.0);
+        // Half flinch -> half the peak in magnitude.
+        assert!((hit_flinch_pitch(0.5) - (-HIT_FLINCH_PITCH_RAD * 0.5)).abs() < 1e-6);
+        assert!((hit_flinch_roll(0.5) - HIT_FLINCH_ROLL_RAD * 0.5).abs() < 1e-6);
+        // Negative flinch clamps to zero offsets.
+        for &neg in &[-0.001_f32, -0.5, -10.0, -1e30] {
+            assert_eq!(hit_flinch_pitch(neg), 0.0, "pitch for {neg}");
+            assert_eq!(hit_flinch_roll(neg), 0.0, "roll for {neg}");
+        }
+        // Above-range flinch clamps to the full kick.
+        for &big in &[1.001_f32, 1.5, 10.0, 1e30] {
+            assert_eq!(hit_flinch_pitch(big), -HIT_FLINCH_PITCH_RAD, "pitch {big}");
+            assert_eq!(hit_flinch_roll(big), HIT_FLINCH_ROLL_RAD, "roll {big}");
+        }
+        // Non-finite flinch never reaches the camera rotation or decays.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hit_flinch_pitch(bad), 0.0, "pitch for {bad}");
+            assert_eq!(hit_flinch_roll(bad), 0.0, "roll for {bad}");
+            assert_eq!(hit_flinch_decay(bad, 1.0 / 60.0), 0.0, "decay for {bad}");
+            assert_eq!(hit_flinch_decay(bad, 0.0), 0.0, "decay for {bad} dt 0");
+        }
+        // Linear decay: 6/60 = 0.1 removed per 60 Hz frame.
+        let one = hit_flinch_decay(1.0, 1.0 / 60.0);
+        assert!((one - 0.9).abs() < 1e-6, "1/60 s gave {one}");
+        // dt 0, negative, or non-finite leaves the clamped flinch unchanged.
+        for &bad_dt in &[
+            0.0_f32,
+            -0.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(hit_flinch_decay(0.4, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(hit_flinch_decay(1.5, bad_dt), 1.0, "dt {bad_dt}");
+            assert_eq!(hit_flinch_decay(-0.5, bad_dt), 0.0, "dt {bad_dt}");
+        }
+        // Floors at zero and never leaves 0..=1.
+        assert_eq!(hit_flinch_decay(0.05, 1.0), 0.0);
+        assert_eq!(hit_flinch_decay(1.0, 100.0), 0.0);
+        for &(f, dt) in &[
+            (1.0_f32, 1.0 / 60.0_f32),
+            (0.4, 0.03),
+            (1.5, 0.5),
+            (-0.5, 0.5),
+            (0.05, 1.0),
+        ] {
+            let v = hit_flinch_decay(f, dt);
+            assert!(
+                v.is_finite() && (0.0..=1.0).contains(&v),
+                "{f},{dt} gave {v}"
+            );
+        }
+    }
+
+    #[test]
+    fn hit_flinch_simulation_60hz_settles_to_zero() {
+        let dt = 1.0 / 60.0;
+        // A health-damage ack sets the weight to full; the first camera frame
+        // sees the full downward pitch kick and tiny roll.
+        let mut flinch = 1.0_f32;
+        assert_eq!(hit_flinch_pitch(flinch), -HIT_FLINCH_PITCH_RAD);
+        assert_eq!(hit_flinch_roll(flinch), HIT_FLINCH_ROLL_RAD);
+        let mut prev = flinch;
+        let mut settled_at = None;
+        for i in 0..12 {
+            flinch = hit_flinch_decay(flinch, dt);
+            assert!(flinch.is_finite(), "frame {i} gave {flinch}");
+            assert!(flinch >= 0.0, "frame {i} went negative: {flinch}");
+            assert!(flinch <= prev, "frame {i} rose: {flinch} > {prev}");
+            prev = flinch;
+            if flinch == 0.0 {
+                settled_at = Some(i + 1);
+                break;
+            }
+        }
+        let frames = settled_at.expect("flinch did not settle to exactly 0.0 within 12 frames");
+        assert!(frames <= 12, "settled after {frames} frames");
+        // At rest both offsets are exactly zero, leaving rotation unchanged.
+        assert_eq!(hit_flinch_pitch(flinch), 0.0);
+        assert_eq!(hit_flinch_roll(flinch), 0.0);
+        // A second hit mid-match kicks back to full and decays again.
+        flinch = 1.0;
+        assert_eq!(hit_flinch_pitch(flinch), -HIT_FLINCH_PITCH_RAD);
+        assert_eq!(hit_flinch_roll(flinch), HIT_FLINCH_ROLL_RAD);
+        let mut prev = flinch;
+        for i in 0..12 {
+            flinch = hit_flinch_decay(flinch, dt);
+            assert!(
+                flinch.is_finite() && flinch >= 0.0 && flinch <= prev,
+                "frame {i} gave {flinch}"
+            );
+            prev = flinch;
+            if flinch == 0.0 {
+                assert_eq!(hit_flinch_pitch(flinch), 0.0);
+                assert_eq!(hit_flinch_roll(flinch), 0.0);
+                break;
+            }
+        }
+        assert_eq!(flinch, 0.0);
     }
 }
