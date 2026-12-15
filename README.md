@@ -348,7 +348,20 @@ Working, in the current build:
   with a fresh hit flash still taking precedence. While health is low
   (above 0 and below 30%) the health bar pulses between deep red and
   warning red-orange, a fresh damage flash takes precedence in flat red,
-  and an empty bar is shown deep red. Health damage also kicks
+  and an empty bar is shown deep red. The bottom-left `HP | SH` readout
+  text now mirrors those bar cues via `health_line_color(hp_frac,
+  hud.flash, t)`: plain white while healthy (`hp_frac >= LOW_HP_FRAC`,
+  0.30), flat `HEALTH_FLASH_COLOR` `[0.92, 0.28, 0.20]` while a damage
+  flash is active (finite `hp_flash` above `HEALTH_FLASH_TINT_MIN`),
+  deep red `HEALTH_LOW_COLOR` `[0.70, 0.14, 0.10]` at zero (or negative)
+  health, and the same red-orange low-HP pulse between deep red and
+  bright `[1.0, 0.45, 0.30]` at 6.0 rad/s (`s = 0.5 + 0.5 * sin(t * 6.0)`,
+  non-finite time treated as 0.0 -> midpoint) for `0 < hp_frac < 0.30`,
+  written per frame (not gated on the ~0.1 s text refresh; the spawn
+  colour stays white); non-finite `hp_frac` is treated as full health and
+  the result is always opaque, finite and deterministic, while the readout
+  text (`HP {:.0} | SH {:.0}`), 16 px size, position, health bar fill
+  colours and shield logic stay unchanged. Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth

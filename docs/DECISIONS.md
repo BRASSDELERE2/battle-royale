@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#688)
+## Client feature/graphics pass (2026-12-15, PRs #394-#690)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2679,6 +2679,28 @@
   the `update_screenshot_toast` doc comment mention the soft success-green
   tint; tests `screenshot_toast_color_tints_green_with_guarded_alpha` and
   `screenshot_toast_color_keeps_pulse_alpha` added (598 tests passed at
+  merge).
+- **HUD health readout colour sync (#690)**: `hud.rs` gains pure
+  `pub fn health_line_color(hp_frac: f32, hp_flash: f32, t: f32) -> Color`
+  right after the unchanged `health_fill_color`: an active damage flash
+  (`hp_flash` finite and above `HEALTH_FLASH_TINT_MIN`, non-finite treated
+  as 0.0) wins with `HEALTH_FLASH_COLOR` `[0.92, 0.28, 0.20]`; otherwise
+  non-finite `hp_frac` is treated as 1.0 and finite clamps to `0.0..=1.0`;
+  `0.0` (or negative) gives `HEALTH_LOW_COLOR` `[0.70, 0.14, 0.10]`;
+  `>= LOW_HP_FRAC` (0.30) gives plain `Color::WHITE`; `0 < hp_frac <
+  LOW_HP_FRAC` pulses per sRGB channel between `HEALTH_LOW_COLOR` and
+  `HEALTH_LOW_PULSE_COLOR` `[1.0, 0.45, 0.30]` with `s = 0.5 + 0.5 *
+  sin(t * HEALTH_PULSE_RAD_PER_S)` at 6.0 rad/s (non-finite `t` treated as
+  0.0 -> midpoint); always opaque, finite and deterministic. The
+  `health.is_some()` row branch in `update_hud` now writes `c.0 =
+  health_line_color(hp_frac, hud.flash, t)` every frame (not gated on the
+  ~0.1 s text refresh) after the unchanged text refresh; the spawn colour
+  stays `Color::WHITE`. The readout text (`HP {:.0} | SH {:.0}`), 16 px
+  size, position, health bar fill colours and shield logic stay unchanged.
+  Module docs updated to note the readout mirrors the bar's
+  flash/dead/low-HP pulse colour and rests white when healthy; tests
+  `health_line_color_rests_white_when_healthy` and
+  `health_line_color_flashes_and_pulses_low_hp` added (600 tests passed at
   merge).
 
 ## Milestones
