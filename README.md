@@ -413,8 +413,11 @@ Working, in the current build:
   shifting from electric blue to a warm orange-red danger tint while you
   are outside it via an HDR linear RGB multiplier [3.6, 0.75, 0.28] on
   the material base colour, so `ZONE_WALL_RGB * tint` = (0.90, 0.41, 0.28)
-  linear; neutral white inside keeps the electric-blue look unchanged
-  and the alpha pulse/breath, geometry and visibility are untouched),
+  linear; neutral white inside keeps the electric-blue look unchanged;
+  the electric-blue <-> warm orange-red danger tint now eases linearly over
+  ~0.25 s (at 4.0 blend-units/s, no overshoot; non-finite/negative dt or
+  blend guarded) instead of snapping, while the boolean tint helpers and
+  the alpha pulse/breath, geometry and visibility are untouched),
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (each weapon's beam now
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /

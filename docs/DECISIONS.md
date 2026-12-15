@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#628)
+## Client feature/graphics pass (2026-12-15, PRs #394-#630)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1994,6 +1994,30 @@
   comment updated; tests
   `fight_banner_pulse_alpha_breathes_within_fade_envelope` and
   `fight_banner_pulse_alpha_keeps_fade_envelope_bounds`.
+- **Zone wall danger tint easing (#630)**: `zone_fx.rs` gains
+  `pub const ZONE_WALL_DANGER_FADE_PER_S: f32 = 4.0` next to
+  `ZONE_WALL_DANGER_TINT_RGB`, plus pure
+  `pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32`
+  (non-finite `current` -> 0.0, finite clamped `0.0..=1.0`; non-finite or
+  non-positive `dt` returns the clamped current; target 1.0 outside else
+  0.0; linear step `dt * ZONE_WALL_DANGER_FADE_PER_S`, no overshoot),
+  pure `pub fn wall_tint_rgb_blend(blend: f32) -> [f32; 3]` (per-channel
+  lerp from neutral white `[1.0, 1.0, 1.0]` at 0.0 to
+  `ZONE_WALL_DANGER_TINT_RGB` at 1.0; non-finite -> neutral, finite
+  clamped, exact endpoints) and pure
+  `pub fn wall_base_color_blend(blend: f32, alpha: f32) -> Color`
+  (`Color::linear_rgba` of the blended tint; non-finite alpha -> 1.0,
+  finite clamped `0.0..=1.0`). `wall_tint_rgb(outside)` and
+  `wall_base_color(outside, alpha)` now delegate at blend 1.0 / 0.0
+  (signatures and behaviour unchanged, marked `#[allow(dead_code)]`).
+  `update_zone_wall` gains `mut blend: Local<f32>`, steps
+  `*blend = wall_danger_blend_step(*blend, outside, dt)` each frame from
+  `time.delta_secs()` and renders via `wall_base_color_blend(*blend, alpha)`;
+  alpha pulse/breath (`wall_shimmer_alpha`), visibility and geometry are
+  unchanged. Module and system docs updated; tests
+  `wall_danger_blend_step_eases_between_neutral_and_danger`,
+  `wall_tint_rgb_blend_interpolates_neutral_to_danger` and
+  `wall_base_color_blend_guards_and_delegates`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
