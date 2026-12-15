@@ -24,6 +24,9 @@
 //!   snapshots may undercount distant players — labelled as observed).
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others).
+//!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
+//!   each colour-coded by [`FeedKind`] via [`feed_color`] (own kills gold,
+//!   remote eliminations muted red).
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -154,7 +157,7 @@ pub struct HudState {
     prev_sh: f32,
     shield_flash: f32,
     shield_ghost: GhostBar,
-    feed: VecDeque<(String, f32)>,
+    feed: VecDeque<(FeedKind, String, f32)>,
     prev_remote_health: HashMap<u16, u8>,
     prev_kills: u32,
     prev_lobby_state: u8,
@@ -643,8 +646,32 @@ fn format_status(
     }
 }
 
-fn feed_push(feed: &mut VecDeque<(String, f32)>, msg: String) {
-    feed.push_front((msg, 0.0));
+/// What a kill-feed entry represents, used to colour-code its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedKind {
+    /// The local player confirmed a kill (gold).
+    OwnKill,
+    /// A remote player's health went to 0 in the snapshot (muted red).
+    Elimination,
+}
+
+/// Row colour for a kill-feed entry kind.
+///
+/// Own kills are warm gold (`R > G > B`) so they pop as a positive reward
+/// without blending into the pale-blue sky; remote eliminations are a muted
+/// red (`R > G >= B`, desaturated so they read as neutral information rather
+/// than an alarm) that still stays legible against the dark HUD panels and
+/// sky. Both are light enough to read at 14 px against the top-right of the
+/// frame.
+pub fn feed_color(kind: FeedKind) -> Color {
+    match kind {
+        FeedKind::OwnKill => Color::srgb(1.0, 0.84, 0.35),
+        FeedKind::Elimination => Color::srgb(0.90, 0.62, 0.58),
+    }
+}
+
+fn feed_push(feed: &mut VecDeque<(FeedKind, String, f32)>, kind: FeedKind, msg: String) {
+    feed.push_front((kind, msg, 0.0));
     while feed.len() > FEED_MAX {
         feed.pop_back();
     }
@@ -683,8 +710,12 @@ struct CompassText;
 struct StatusText;
 #[derive(Component)]
 struct CountdownText;
+/// One of the [`FEED_MAX`] pooled kill-feed row nodes. The payload is the
+/// fixed row index (`0..FEED_MAX`), matching the newest-first position in
+/// `HudState.feed`. Excluded from `HudTextRow` and driven separately every
+/// frame so each row can carry its own colour.
 #[derive(Component)]
-struct KillFeedText;
+pub struct FeedRow(pub usize);
 /// Text node inside the Tab-held scoreboard overlay panel. Excluded from
 /// `HudTextRow` so the row loop never rewrites its text or visibility.
 #[derive(Component)]
@@ -738,7 +769,6 @@ struct HudTextRow<'w> {
     compass: Option<&'w CompassText>,
     status: Option<&'w StatusText>,
     countdown: Option<&'w CountdownText>,
-    feed: Option<&'w KillFeedText>,
     vis: Option<&'w mut Visibility>,
 }
 
@@ -1106,15 +1136,29 @@ fn spawn_hud(mut commands: Commands) {
         Color::srgb(0.75, 0.95, 0.75),
     );
     commands.entity(e).insert(DebugText);
-    let e = text_node(
-        &mut commands,
-        "",
-        abs(Val::Auto, Val::Px(168.0), Val::Px(12.0), Val::Auto),
-        14.0,
-        Color::srgb(1.0, 0.8, 0.55),
-    );
-    commands.entity(e).insert(KillFeedText);
-    commands.entity(e).insert(Visibility::Hidden);
+    // Kill feed: a fixed pool of `FEED_MAX` stacked row nodes (row 0 topmost
+    // = newest entry). Each row starts hidden and its colour is overwritten
+    // every frame from `feed_color(entry.kind)`; tagged `FeedRow` so the
+    // `HudTextRow` query skips them (driven separately in update_hud).
+    for i in 0..FEED_MAX {
+        let e = text_node(
+            &mut commands,
+            "",
+            abs(
+                Val::Auto,
+                Val::Px(168.0 + i as f32 * 18.0),
+                Val::Px(12.0),
+                Val::Auto,
+            ),
+            14.0,
+            feed_color(FeedKind::OwnKill),
+        );
+        commands.entity(e).insert((
+            FeedRow(i),
+            Visibility::Hidden,
+            Name::new(format!("FeedRow{i}")),
+        ));
+    }
     // Centre death screen (hidden while alive).
     let e = text_node(
         &mut commands,
@@ -1228,10 +1272,20 @@ fn update_hud(
             // Nameplate labels are their own Text/Node pool driven by
             // `update_nameplates`; keep them out of the HUD text rows so
             // this system never overwrites their Visibility. The scoreboard
-            // text is driven separately (p3) and likewise excluded.
-            Query<HudTextRow, (Without<NameplateSlot>, Without<ScoreboardText>)>,
+            // text is driven separately (p3) and the pooled kill-feed rows
+            // separately (p4), so both are likewise excluded.
+            Query<
+                HudTextRow,
+                (
+                    Without<NameplateSlot>,
+                    Without<ScoreboardText>,
+                    Without<FeedRow>,
+                ),
+            >,
             Query<CrosshairTickRow>,
             Query<&mut Text, With<ScoreboardText>>,
+            // Pooled kill-feed rows: each has its own colour + visibility.
+            Query<(&FeedRow, &mut Text, &mut TextColor, &mut Visibility)>,
         ),
     >,
     mut fills: Query<
@@ -1321,15 +1375,19 @@ fn update_hud(
     };
 
     // Kill feed ageing + events (own kills, observed remote deaths).
-    for (_, age) in hud.feed.iter_mut() {
+    for (_, _, age) in hud.feed.iter_mut() {
         *age += dt;
     }
-    while hud.feed.back().is_some_and(|(_, a)| *a > FEED_TTL_S) {
+    while hud.feed.back().is_some_and(|(_, _, a)| *a > FEED_TTL_S) {
         hud.feed.pop_back();
     }
     if local.kills > hud.prev_kills {
         hud.prev_kills = local.kills;
-        feed_push(&mut hud.feed, "You > kill confirmed".to_string());
+        feed_push(
+            &mut hud.feed,
+            FeedKind::OwnKill,
+            "You > kill confirmed".to_string(),
+        );
     }
     {
         // In-place prev-health sync (no per-frame clone): collect deaths
@@ -1347,7 +1405,28 @@ fn update_hud(
             .retain(|id, _| remotes.health.contains_key(id));
         died.sort_unstable();
         for id in died {
-            feed_push(&mut hud.feed, format!("#{id} eliminated"));
+            feed_push(
+                &mut hud.feed,
+                FeedKind::Elimination,
+                format!("#{id} eliminated"),
+            );
+        }
+    }
+
+    // Pooled kill-feed rows (every frame, cheap): row `i` mirrors deque
+    // index `i` (newest first at row 0). Text is only rewritten when the
+    // entry changed; colour follows the entry kind. Hidden while a menu is
+    // open or when the row has no live entry.
+    for (row, mut text, mut color, mut vis) in panels_texts.p4().iter_mut() {
+        let entry = if menu_open { None } else { hud.feed.get(row.0) };
+        if let Some((kind, msg, _)) = entry {
+            if **text != *msg {
+                **text = msg.clone();
+            }
+            color.0 = feed_color(*kind);
+            *vis = Visibility::Inherited;
+        } else {
+            *vis = Visibility::Hidden;
         }
     }
 
@@ -1602,14 +1681,6 @@ fn update_hud(
             local.lobby_ready.len(),
         )
     });
-    let feed_line: Option<String> = refresh.then(|| {
-        hud.feed
-            .iter()
-            .map(|(m, _)| m.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    });
-
     // Apply to rows in one pass. Text writes only on change.
     for row in panels_texts.p1().iter_mut() {
         let HudTextRowItem {
@@ -1628,7 +1699,6 @@ fn update_hud(
             compass: compass_m,
             status: status_m,
             countdown: countdown_m,
-            feed: feed_m,
             vis,
         } = row;
         let mut show = !menu_open;
@@ -1705,13 +1775,6 @@ fn update_hud(
             }
         } else if status_m.is_some() {
             if let Some(s) = &status
-                && **text != *s
-            {
-                **text = s.clone();
-            }
-        } else if feed_m.is_some() {
-            show = show && !hud.feed.is_empty();
-            if let Some(s) = &feed_line
                 && **text != *s
             {
                 **text = s.clone();
@@ -1980,11 +2043,102 @@ mod tests {
     #[test]
     fn feed_caps_at_max() {
         let mut feed = VecDeque::new();
+        let kind_for = |i: usize| {
+            if i.is_multiple_of(2) {
+                FeedKind::OwnKill
+            } else {
+                FeedKind::Elimination
+            }
+        };
         for i in 0..(FEED_MAX + 3) {
-            feed_push(&mut feed, format!("m{i}"));
+            feed_push(&mut feed, kind_for(i), format!("m{i}"));
         }
         assert_eq!(feed.len(), FEED_MAX);
-        assert_eq!(feed.front().unwrap().0, format!("m{}", FEED_MAX + 2));
+        let newest = FEED_MAX + 2;
+        let (front_kind, front_msg, front_age) = feed.front().unwrap();
+        assert_eq!(*front_kind, kind_for(newest));
+        assert_eq!(*front_msg, format!("m{newest}"));
+        assert_eq!(*front_age, 0.0);
+        // Every surviving entry keeps the kind it was pushed with.
+        for (kind, msg, _) in &feed {
+            let i: usize = msg[1..].parse().unwrap();
+            assert_eq!(*kind, kind_for(i), "kind lost for {msg}");
+        }
+        // Push order is newest-first.
+        let msgs: Vec<&str> = feed.iter().map(|(_, m, _)| m.as_str()).collect();
+        assert_eq!(msgs, ["m7", "m6", "m5", "m4", "m3"]);
+    }
+
+    #[test]
+    fn feed_color_is_distinct_and_finite() {
+        let own = feed_color(FeedKind::OwnKill).to_srgba();
+        let elim = feed_color(FeedKind::Elimination).to_srgba();
+        for c in [own, elim] {
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(ch.is_finite() && (0.0..=1.0).contains(&ch), "{c:?}");
+            }
+        }
+        assert!(
+            own.red != elim.red || own.green != elim.green || own.blue != elim.blue,
+            "kinds must be visually distinguishable: {own:?} vs {elim:?}"
+        );
+        // Own kill: warm gold (red and green well above blue).
+        assert!(own.red > own.blue && own.green > own.blue, "{own:?}");
+        assert!(own.red >= own.green, "gold should lean red-orange: {own:?}");
+        // Elimination: muted red (red leads, green at least blue, not garish).
+        assert!(elim.red > elim.green && elim.green >= elim.blue, "{elim:?}");
+        assert!(
+            elim.red < 1.0,
+            "elimination colour should stay muted: {elim:?}"
+        );
+    }
+
+    #[test]
+    fn feed_rows_newest_first_with_kinds() {
+        // Mirrors update_hud's mapping row.0 -> feed.get(row.0): pushing
+        // alternating kinds must leave index 0 as the newest entry and each
+        // index's kind aligned with its message.
+        let mut feed = VecDeque::new();
+        feed_push(
+            &mut feed,
+            FeedKind::Elimination,
+            "#4 eliminated".to_string(),
+        );
+        feed_push(
+            &mut feed,
+            FeedKind::OwnKill,
+            "You > kill confirmed".to_string(),
+        );
+        feed_push(
+            &mut feed,
+            FeedKind::Elimination,
+            "#7 eliminated".to_string(),
+        );
+        // Row 0 shows the most recent push.
+        assert_eq!(
+            feed.front().map(|(k, m, _)| (*k, m.as_str())),
+            Some((FeedKind::Elimination, "#7 eliminated"))
+        );
+        assert_eq!(
+            feed.get(1).map(|(k, m, _)| (*k, m.as_str())),
+            Some((FeedKind::OwnKill, "You > kill confirmed"))
+        );
+        assert_eq!(
+            feed.get(2).map(|(k, m, _)| (*k, m.as_str())),
+            Some((FeedKind::Elimination, "#4 eliminated"))
+        );
+        // Slots past the live entries stay empty (rows hidden by update_hud).
+        assert!(feed.get(3).is_none());
+        // Oldest entry falls off the back once the cap is exceeded.
+        for i in 4..(FEED_MAX + 4) {
+            feed_push(&mut feed, FeedKind::OwnKill, format!("k{i}"));
+        }
+        assert_eq!(feed.len(), FEED_MAX);
+        assert_eq!(
+            feed.front().map(|(k, m, _)| (*k, m.as_str())),
+            Some((FeedKind::OwnKill, "k8"))
+        );
+        assert_eq!(feed.back().map(|(_, m, _)| m.as_str()), Some("k4"));
     }
 
     #[test]
