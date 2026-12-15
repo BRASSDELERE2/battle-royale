@@ -1,7 +1,7 @@
 //! HUD: health/shield bars (ghost trail + damage flash), ammo counter +
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
-//! zone/alive status, token line, countdown, low-HP vignette, death
-//! screen, F1 debug, H help.
+//! zone/alive status, token line, countdown, low-HP/damage/shield-hit
+//! vignette, death screen, F1 debug, H help.
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation.
@@ -43,6 +43,23 @@ const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
 const LOW_HP_FRAC: f32 = 0.30;
+/// Shield hit feedback: flash decays at the same 2.5/s rate as the health
+/// `flash`, a drop of more than 0.5 shield points triggers it, the fill
+/// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
+/// reuses the health `GhostBar` timing (`GHOST_DELAY_S` / drain rate).
+const SHIELD_FLASH_DECAY_PER_S: f32 = 2.5;
+const SHIELD_HIT_DROP: f32 = 0.5;
+const SHIELD_FLASH_TINT_MIN: f32 = 0.05;
+const SHIELD_COLOR: Color = Color::srgb(0.35, 0.75, 1.0);
+const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
+const SHIELD_GHOST_COLOR: Color = Color::srgb(0.82, 0.95, 1.0);
+/// Vignette palette. Health damage and the low-HP pulse stay red
+/// (`vignette_alpha`, up to 0.35 on a fresh hit); a shield-only hit tints
+/// the frame blue at up to 0.28 alpha, and red wins whenever its alpha is
+/// at least the blue one (so a health hit always dominates a shield hit).
+const VIGNETTE_RED_RGB: [f32; 3] = [1.0, 0.08, 0.04];
+const VIGNETTE_BLUE_RGB: [f32; 3] = [0.10, 0.42, 1.0];
+const VIGNETTE_SHIELD_ALPHA: f32 = 0.28;
 
 // Crosshair geometry (HUD pixels). Rest gap plus the per-frame spread
 // sources; `CROSS_CAP_PX` is the documented upper bound of
@@ -74,6 +91,9 @@ pub struct HudState {
     ghost: GhostBar,
     prev_hp: f32,
     flash: f32,
+    prev_sh: f32,
+    shield_flash: f32,
+    shield_ghost: GhostBar,
     feed: VecDeque<(String, f32)>,
     prev_remote_health: HashMap<u16, u8>,
     prev_kills: u32,
@@ -95,6 +115,9 @@ impl Default for HudState {
             ghost: GhostBar::default(),
             prev_hp: f32::INFINITY,
             flash: 0.0,
+            prev_sh: 0.0,
+            shield_flash: 0.0,
+            shield_ghost: GhostBar::default(),
             feed: VecDeque::new(),
             prev_remote_health: HashMap::new(),
             prev_kills: 0,
@@ -235,6 +258,59 @@ fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
         0.0
     };
     flash_a.max(low_a).clamp(0.0, 0.5)
+}
+
+/// Damage flash trigger: true when `cur` dropped by more than
+/// [`SHIELD_HIT_DROP`] relative to `prev`. NaN-safe (any NaN compares
+/// false, so it never fires on missing data). Pure (unit-tested).
+fn hit_flash(cur: f32, prev: f32) -> bool {
+    cur < prev - SHIELD_HIT_DROP
+}
+
+/// Vignette colour `[r, g, b, a]` (sRGB channels).
+///
+/// The red alpha is the existing [`vignette_alpha`] core (health flash up
+/// to 0.35, low-HP pulse up to 0.32). A shield hit adds a blue alpha
+/// scaled from `shield_flash` up to [`VIGNETTE_SHIELD_ALPHA`] (0.28).
+/// Whichever alpha is larger picks the tint, so red always dominates when
+/// health damage is flashing (0.35 > 0.28) and the frame stays fully
+/// transparent when neither is active. Every input is sanitised: non-finite
+/// values fall back to the neutral (no-flash, full-HP, t = 0) case and the
+/// returned channels are always finite in `0.0..=1.0`. Pure, no alloc.
+fn vignette_rgba(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32; 4] {
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let hp_flash = if hp_flash.is_finite() {
+        hp_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let shield_flash = if shield_flash.is_finite() {
+        shield_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
+    let red_a = vignette_alpha(hp_frac, hp_flash, t);
+    let blue_a = (shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5);
+    if red_a >= blue_a {
+        [
+            VIGNETTE_RED_RGB[0],
+            VIGNETTE_RED_RGB[1],
+            VIGNETTE_RED_RGB[2],
+            red_a,
+        ]
+    } else {
+        [
+            VIGNETTE_BLUE_RGB[0],
+            VIGNETTE_BLUE_RGB[1],
+            VIGNETTE_BLUE_RGB[2],
+            blue_a,
+        ]
+    }
 }
 
 /// Big countdown number from time spent in lobby state 1. Pure.
@@ -391,6 +467,9 @@ struct HpFill;
 struct GhostFill;
 #[derive(Component)]
 struct ShieldFill;
+/// Decaying ghost trail behind `ShieldFill` (mirrors `GhostFill`).
+#[derive(Component)]
+struct ShieldGhostFill;
 #[derive(Component)]
 struct ReloadFill;
 #[derive(Component)]
@@ -562,7 +641,12 @@ fn spawn_hud(mut commands: Commands) {
         }
         commands.spawn((
             node,
-            BackgroundColor(Color::srgba(1.0, 0.08, 0.04, 0.0)),
+            BackgroundColor(Color::srgba(
+                VIGNETTE_RED_RGB[0],
+                VIGNETTE_RED_RGB[1],
+                VIGNETTE_RED_RGB[2],
+                0.0,
+            )),
             UiFill,
             VignettePiece,
             Name::new("HudVignette"),
@@ -601,12 +685,17 @@ fn spawn_hud(mut commands: Commands) {
     );
     commands.entity(h).insert(HpFill);
     let sh_track = track(&mut commands, bl, 240.0, 10.0, "ShieldTrack");
-    let s = fill_node(
+    // Spawn the ghost before the real fill so it layers behind it (same
+    // order as GhostFill -> HpFill), pale cyan/white so it reads as a
+    // fading remainder against the blue fill.
+    let sg = fill_node(
         &mut commands,
         sh_track,
-        Color::srgb(0.35, 0.75, 1.0),
-        "ShieldFill",
+        SHIELD_GHOST_COLOR,
+        "ShieldGhostFill",
     );
+    commands.entity(sg).insert(ShieldGhostFill);
+    let s = fill_node(&mut commands, sh_track, SHIELD_COLOR, "ShieldFill");
     commands.entity(s).insert(ShieldFill);
     let e = child_text(&mut commands, bl, "HP --", 16.0, Color::WHITE);
     commands.entity(e).insert(HealthText);
@@ -836,6 +925,7 @@ fn update_hud(
             Option<&HpFill>,
             Option<&GhostFill>,
             Option<&ShieldFill>,
+            Option<&ShieldGhostFill>,
             Option<&ReloadFill>,
             Option<&VignettePiece>,
         ),
@@ -874,13 +964,21 @@ fn update_hud(
     let hp_frac = frac(local.state.health, cfg.max_health);
     let sh_frac = frac(local.state.shield, cfg.max_shield);
 
-    // Damage flash trigger + ghost trail (per frame, no alloc).
-    if local.state.health < hud.prev_hp - 0.5 {
+    // Damage flash trigger + ghost trails (per frame, no alloc). Health
+    // and shield each get their own flash timer + decaying ghost; both
+    // flashes decay at SHIELD_FLASH_DECAY_PER_S (2.5/s).
+    if hit_flash(local.state.health, hud.prev_hp) {
         hud.flash = 1.0;
     }
     hud.prev_hp = local.state.health;
-    hud.flash = (hud.flash - dt * 2.5).max(0.0);
+    hud.flash = (hud.flash - dt * SHIELD_FLASH_DECAY_PER_S).max(0.0);
     hud.ghost.step(hp_frac, dt);
+    if hit_flash(local.state.shield, hud.prev_sh) {
+        hud.shield_flash = 1.0;
+    }
+    hud.prev_sh = local.state.shield;
+    hud.shield_flash = (hud.shield_flash - dt * SHIELD_FLASH_DECAY_PER_S).max(0.0);
+    hud.shield_ghost.step(sh_frac, dt);
 
     // Lobby-state timing: countdown + zone clock.
     if local.lobby_state != hud.prev_lobby_state {
@@ -938,16 +1036,32 @@ fn update_hud(
     } else {
         frac(local.ammo as f32, local.weapon.mag_size as f32)
     };
+    // Frame vignette: red for health damage / low HP, blue for shield-only
+    // hits (see vignette_rgba for the palette and dominance rule). Zero
+    // alpha while any menu is open.
     let vig = if menu_open {
-        0.0
+        [
+            VIGNETTE_RED_RGB[0],
+            VIGNETTE_RED_RGB[1],
+            VIGNETTE_RED_RGB[2],
+            0.0,
+        ]
     } else {
-        vignette_alpha(hp_frac, hud.flash, t)
+        vignette_rgba(hp_frac, hud.flash, hud.shield_flash, t)
     };
+    let vig_color = Color::srgba(vig[0], vig[1], vig[2], vig[3]);
     let low_ammo = local.weapon.mag_size > 0 && local.ammo <= (local.weapon.mag_size / 4).max(1);
     let hp_color = if hud.flash > 0.05 || hp_frac < LOW_HP_FRAC {
         Color::srgb(0.92, 0.28, 0.20)
     } else {
         Color::srgb(0.25, 0.85, 0.35)
+    };
+    // Shield fill pulses bright cyan-white while a shield hit is fresh,
+    // then settles back to the spawn colour SHIELD_COLOR.
+    let shield_color = if hud.shield_flash > SHIELD_FLASH_TINT_MIN {
+        SHIELD_FLASH_COLOR
+    } else {
+        SHIELD_COLOR
     };
     let reload_color = if local.reloading > 0.0 {
         Color::srgb(0.95, 0.75, 0.30)
@@ -956,7 +1070,7 @@ fn update_hud(
     } else {
         Color::srgb(0.55, 0.62, 0.72)
     };
-    for (mut node, mut bg, hp, ghost, sh, rl, vig_piece) in fills.iter_mut() {
+    for (mut node, mut bg, hp, ghost, sh, sh_ghost, rl, vig_piece) in fills.iter_mut() {
         if hp.is_some() {
             node.width = Val::Percent(hp_frac * 100.0);
             bg.0 = hp_color;
@@ -964,11 +1078,14 @@ fn update_hud(
             node.width = Val::Percent(hud.ghost.value * 100.0);
         } else if sh.is_some() {
             node.width = Val::Percent(sh_frac * 100.0);
+            bg.0 = shield_color;
+        } else if sh_ghost.is_some() {
+            node.width = Val::Percent(hud.shield_ghost.value * 100.0);
         } else if rl.is_some() {
             node.width = Val::Percent(reload_frac * 100.0);
             bg.0 = reload_color;
         } else if vig_piece.is_some() {
-            bg.0 = Color::srgba(1.0, 0.08, 0.04, vig);
+            bg.0 = vig_color;
         }
     }
 
@@ -1528,5 +1645,104 @@ mod tests {
         let (rl2, _) = crosshair_tick_offset(false, true, gap + 5.0);
         assert!((tt - tt2 - 5.0).abs() < 1e-6);
         assert!((rl2 - rl - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hit_flash_triggers_only_on_meaningful_drop() {
+        assert!(hit_flash(40.0, 41.0), "drop of 1.0 must flash");
+        assert!(hit_flash(0.0, 100.0), "full-drop must flash");
+        assert!(!hit_flash(50.0, 50.0), "equal must not flash");
+        assert!(!hit_flash(60.0, 50.0), "rise (regen/pickup) must not flash");
+        assert!(!hit_flash(50.0, 50.4), "drop of 0.4 must not flash");
+        assert!(!hit_flash(49.5, 50.0), "exact 0.5 boundary must not flash");
+        assert!(!hit_flash(f32::NAN, 50.0), "NaN current is safe");
+        assert!(!hit_flash(40.0, f32::NAN), "NaN previous is safe");
+        assert!(
+            !hit_flash(f32::NEG_INFINITY, f32::NAN),
+            "non-finite prev is safe"
+        );
+    }
+
+    #[test]
+    fn vignette_rgba_state_cases() {
+        // Full HP, no flashes: fully transparent, finite channels.
+        let clear = vignette_rgba(1.0, 0.0, 0.0, 0.0);
+        assert!(clear.iter().all(|c| c.is_finite()));
+        assert_eq!(clear[3], 0.0);
+
+        // Health flash: red-dominant with the original red alpha (~0.35).
+        let hp_hit = vignette_rgba(1.0, 1.0, 0.0, 0.0);
+        assert!(hp_hit[0] > hp_hit[1] && hp_hit[0] > hp_hit[2], "{hp_hit:?}");
+        let old_alpha = vignette_alpha(1.0, 1.0, 0.0);
+        assert!((hp_hit[3] - old_alpha).abs() < 1e-6, "alpha={}", hp_hit[3]);
+        assert!((hp_hit[3] - 0.35).abs() < 1e-6);
+
+        // Shield-only hit: blue-dominant, visible but below the health flash.
+        let sh_hit = vignette_rgba(1.0, 0.0, 1.0, 0.0);
+        assert!(sh_hit[2] > sh_hit[0], "blue must dominate: {sh_hit:?}");
+        assert!(sh_hit[2] > sh_hit[1], "blue must dominate: {sh_hit:?}");
+        assert!(sh_hit[3] > 0.0, "shield vignette must be visible");
+        assert!(
+            sh_hit[3] < hp_hit[3],
+            "shield alpha {} must stay below health flash {}",
+            sh_hit[3],
+            hp_hit[3]
+        );
+        assert!(sh_hit[3] <= VIGNETTE_SHIELD_ALPHA + 1e-6);
+        // Shield flash scales linearly with the decaying timer.
+        let sh_half = vignette_rgba(1.0, 0.0, 0.5, 0.0);
+        assert!((sh_half[3] - sh_hit[3] * 0.5).abs() < 1e-6);
+
+        // Both active: health/red dominates even at peak shield flash.
+        let both = vignette_rgba(1.0, 1.0, 1.0, 0.0);
+        assert!(both[0] > both[1] && both[0] > both[2], "{both:?}");
+        assert!((both[3] - hp_hit[3]).abs() < 1e-6);
+
+        // Low HP without any flash: red-dominant pulse.
+        for t in [0.0f32, 0.7, 1.3, 2.9] {
+            let low = vignette_rgba(0.1, 0.0, 0.0, t);
+            assert!(low[0] > low[1] && low[0] > low[2], "t={t} {low:?}");
+            assert!(low[3] > 0.05, "t={t} alpha={}", low[3]);
+        }
+    }
+
+    #[test]
+    fn vignette_rgba_non_finite_is_safe() {
+        let weird = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -100.0, 100.0];
+        for &hp in &weird {
+            for &hf in &weird {
+                for &sf in &weird {
+                    for &t in &weird {
+                        let c = vignette_rgba(hp, hf, sf, t);
+                        assert!(
+                            c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                            "bad rgba {c:?} for hp={hp} hf={hf} sf={sf} t={t}"
+                        );
+                        // The low-HP pulse itself must stay bounded too.
+                        assert!(c[3] <= 0.5, "alpha {} out of range", c[3]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shield_ghost_bar_mirrors_health_ghost() {
+        let mut g = GhostBar::default();
+        g.step(1.0, 0.016);
+        assert!((g.value - 1.0).abs() < 1e-6);
+        // Shield drop: ghost holds during the delay window.
+        g.step(0.3, 0.1);
+        assert!((g.value - 1.0).abs() < 1e-6, "held:value={}", g.value);
+        g.step(0.3, 0.3);
+        assert!((g.value - 1.0).abs() < 1e-6, "held:value={}", g.value);
+        // After the delay it drains toward the target, never below it.
+        for _ in 0..40 {
+            g.step(0.3, 0.1);
+        }
+        assert!((g.value - 0.3).abs() < 1e-6, "drained:value={}", g.value);
+        // Shield regen snaps the ghost up immediately.
+        g.step(0.8, 0.016);
+        assert!((g.value - 0.8).abs() < 1e-6);
     }
 }
