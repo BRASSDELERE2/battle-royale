@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#620)
+## Client feature/graphics pass (2026-12-15, PRs #394-#622)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1927,6 +1927,26 @@
   updated; tests `viewmodel_lag_scale_per_weapon_and_catalog`,
   `viewmodel_lag_offset_scales_and_guards`,
   `viewmodel_sway_offsets_scale_both_axes_per_weapon`.
+- **Per-weapon viewmodel switch duration scale (#622)**: `game.rs` gains pure
+  `pub fn viewmodel_switch_duration_scale(weapon_id: &str) -> f32`: sniper
+  1.15 (slowest raise), lmg 1.1, shotgun 1.05, smg 0.85 (snappiest),
+  rifle/unknown/empty 1.0 (finite, in `[0.5, 1.5]`). Pure
+  `pub fn viewmodel_switch_duration(weapon_id: &str) -> f32` returns
+  `SWITCH_ANIM_S * viewmodel_switch_duration_scale(weapon_id)` (rifle
+  baseline 0.22 s, sniper 0.253 s, smg 0.187 s; always finite and positive).
+  `next_switch_timer(current_timer, prev_weapon, now_weapon, dt)` keeps its
+  signature and guards (`prev_weapon == None` initializes to 0.0, non-finite
+  `dt` returns the clamped current timer, `dt.max(0.0)` decay) but now clamps
+  incoming timers to and restarts on a weapon change at
+  `viewmodel_switch_duration(now_weapon)` instead of `SWITCH_ANIM_S`.
+  `update_viewmodel` passes `viewmodel_switch_duration(&local.weapon.id)` to
+  `viewmodel_switch_pose` in place of `SWITCH_ANIM_S`; switch constants
+  (`SWITCH_ANIM_S`, `SWITCH_DIP_M`, `SWITCH_BACK_M`, `SWITCH_ROLL_RAD`),
+  `switch_dip` and `viewmodel_switch_scale` are unchanged. Module docs
+  updated; tests `viewmodel_switch_duration_scale_per_weapon_and_catalog`,
+  `viewmodel_switch_duration_scales_base_and_stays_positive`,
+  `next_switch_timer_uses_weapon_duration` and the updated
+  `next_switch_timer_change_restarts_full_animation`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
