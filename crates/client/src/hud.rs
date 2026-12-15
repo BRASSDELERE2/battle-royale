@@ -47,7 +47,11 @@
 //!   live match, while the local player is alive, not reloading, and the
 //!   magazine is low (at or below a quarter, at least 1), the ammo subline
 //!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
-//!   counter tells new players which key reloads.
+//!   counter tells new players which key reloads. The subline colour keys off
+//!   the same ammo state ([`ammo_sub_color`]): warm amber
+//!   [`AMMO_RELOAD_COLOR`] while reloading, the same red-orange low-ammo
+//!   pulse while alive on a low magazine, and otherwise the resting cool
+//!   grey-blue [`AMMO_SUB_COLOR`] (including dead players).
 //! - Owned weapon slots: `LocalPlayer.owned_weapons` (server-synced, slot
 //!   order) and `LocalPlayer.ammo_by_weapon` (last known magazine per weapon
 //!   id) feed the bottom-right slot strip ([`weapon_slots_line`], e.g.
@@ -2371,6 +2375,36 @@ pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color
     }
 }
 
+/// Resting colour of the bottom-right ammo subline (`/ 30 MAG | RIFLE |
+/// R: RELOAD` / `RELOADING 1.2s`), matching its original spawn colour.
+pub const AMMO_SUB_COLOR: Color = Color::srgb(0.8, 0.85, 0.9);
+
+/// Colour of the bottom-right ammo subline, synced with the ammo counter
+/// state: amber [`AMMO_RELOAD_COLOR`] while `reloading` (wins over the low
+/// pulse); otherwise, when `low_ammo && alive`, a per-channel sRGB pulse
+/// between [`AMMO_LOW_COLOR`] and [`AMMO_LOW_PULSE_COLOR`] with
+/// `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)` (non-finite `t` treated
+/// as 0.0 -> midpoint, same phase/rate as [`ammo_color`]); otherwise the
+/// resting cool grey-blue [`AMMO_SUB_COLOR`] (including dead players).
+/// Always opaque, finite and deterministic. Pure.
+pub fn ammo_sub_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color {
+    if reloading {
+        AMMO_RELOAD_COLOR
+    } else if low_ammo && alive {
+        let tt = if t.is_finite() { t } else { 0.0 };
+        let s = 0.5 + 0.5 * (tt * AMMO_PULSE_RAD_PER_S).sin();
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            lo.red + (hi.red - lo.red) * s,
+            lo.green + (hi.green - lo.green) * s,
+            lo.blue + (hi.blue - lo.blue) * s,
+        )
+    } else {
+        AMMO_SUB_COLOR
+    }
+}
+
 /// Shield fill colour for the HUD bar:
 /// - a fresh shield-hit flash (`shield_flash > SHIELD_FLASH_TINT_MIN`,
 ///   non-finite treated as 0.0) wins with [`SHIELD_FLASH_COLOR`];
@@ -3052,7 +3086,7 @@ fn spawn_hud(mut commands: Commands) {
         .id();
     let e = child_text(&mut commands, br, "--", AMMO_BASE_FONT_PX, Color::WHITE);
     commands.entity(e).insert(AmmoText);
-    let e = child_text(&mut commands, br, "", 14.0, Color::srgb(0.8, 0.85, 0.9));
+    let e = child_text(&mut commands, br, "", 14.0, AMMO_SUB_COLOR);
     commands.entity(e).insert(AmmoSubText);
     let e = child_text(
         &mut commands,
@@ -4173,6 +4207,12 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Per-frame (not gated on the ~0.1 s text refresh) so the reload
+            // amber and the low-ammo pulse animate smoothly while the subline
+            // stays cached.
+            if let Some(mut c) = color {
+                c.0 = ammo_sub_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
             }
         } else if weapon_slots_m.is_some() {
             if let Some(s) = &weapon_slots
@@ -8166,6 +8206,153 @@ mod tests {
         assert!(mid.to_srgba().red > mid.to_srgba().green);
         assert!(AMMO_LOW_COLOR.to_srgba().red > AMMO_LOW_COLOR.to_srgba().green);
         assert!(AMMO_LOW_PULSE_COLOR.to_srgba().red > AMMO_LOW_PULSE_COLOR.to_srgba().green);
+    }
+
+    #[test]
+    fn ammo_sub_color_syncs_with_ammo_state() {
+        // Reloading amber wins over every other flag and t.
+        for &(low, alive) in &[(false, true), (true, true), (true, false)] {
+            for &t in &[0.0f32, 0.3, 2.0] {
+                let c = ammo_sub_color(true, low, alive, t);
+                assert!(
+                    ammo_srgba_close(c, AMMO_RELOAD_COLOR, 1e-6),
+                    "reloading low={low} alive={alive} t={t} got {c:?}"
+                );
+            }
+        }
+
+        // Low ammo + alive + not reloading: midpoint at t = 0, crest at
+        // sin = 1, trough at sin = -1.
+        let mid = ammo_low_midpoint();
+        let zero = ammo_sub_color(false, true, true, 0.0);
+        assert!(
+            ammo_srgba_close(zero, mid, 1e-4),
+            "t=0 got {zero:?} want midpoint {mid:?}"
+        );
+        let crest_t = 0.5 * std::f32::consts::PI / AMMO_PULSE_RAD_PER_S;
+        let crest = ammo_sub_color(false, true, true, crest_t);
+        assert!(
+            ammo_srgba_close(crest, AMMO_LOW_PULSE_COLOR, 1e-4),
+            "crest t={crest_t} got {crest:?}"
+        );
+        let trough_t = 1.5 * std::f32::consts::PI / AMMO_PULSE_RAD_PER_S;
+        let trough = ammo_sub_color(false, true, true, trough_t);
+        assert!(
+            ammo_srgba_close(trough, AMMO_LOW_COLOR, 1e-4),
+            "trough t={trough_t} got {trough:?}"
+        );
+
+        // Non-finite t rests at the midpoint.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = ammo_sub_color(false, true, true, t);
+            assert!(
+                ammo_srgba_close(c, mid, 1e-4),
+                "t={t} got {c:?} want midpoint {mid:?}"
+            );
+        }
+
+        // Pulse matches the big ammo counter channel-for-channel.
+        for &t in &[0.0f32, 0.1, 0.4, 0.9, 1.7] {
+            let sub = ammo_sub_color(false, true, true, t);
+            let big = ammo_color(false, true, true, t);
+            assert!(
+                ammo_srgba_close(sub, big, 1e-5),
+                "t={t} sub {sub:?} vs counter {big:?}"
+            );
+        }
+
+        // Not low, or dead: resting cool grey-blue.
+        for &t in &[0.0f32, 0.3, 2.0, f32::NAN, f32::INFINITY] {
+            let not_low = ammo_sub_color(false, false, true, t);
+            assert!(
+                ammo_srgba_close(not_low, AMMO_SUB_COLOR, 1e-6),
+                "not low t={t} got {not_low:?}"
+            );
+            let dead_low = ammo_sub_color(false, true, false, t);
+            assert!(
+                ammo_srgba_close(dead_low, AMMO_SUB_COLOR, 1e-6),
+                "dead low t={t} got {dead_low:?}"
+            );
+            let dead = ammo_sub_color(false, false, false, t);
+            assert!(
+                ammo_srgba_close(dead, AMMO_SUB_COLOR, 1e-6),
+                "dead t={t} got {dead:?}"
+            );
+        }
+
+        // Every branch stays opaque, finite and deterministic.
+        for &(reloading, low, alive) in &[
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+            (false, true, true),
+            (false, false, true),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            for &t in &[0.0f32, 0.4, 1.7, f32::NAN, f32::NEG_INFINITY] {
+                let a = ammo_sub_color(reloading, low, alive, t);
+                let b = ammo_sub_color(reloading, low, alive, t);
+                assert_eq!(
+                    a, b,
+                    "non-deterministic r={reloading} low={low} alive={alive} t={t}"
+                );
+                let s = a.to_srgba();
+                assert!(
+                    (s.alpha - 1.0).abs() <= 1e-6,
+                    "alpha r={reloading} low={low} alive={alive} t={t}: {s:?}"
+                );
+                for ch in [s.red, s.green, s.blue] {
+                    assert!(
+                        ch.is_finite(),
+                        "non-finite channel r={reloading} low={low} alive={alive} t={t}: {ch}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ammo_sub_color_constants_match_spawn() {
+        let sub = AMMO_SUB_COLOR.to_srgba();
+        let (r, g, b) = (0.8f32, 0.85f32, 0.9f32);
+        assert!((sub.red - r).abs() <= 1e-6, "red {}", sub.red);
+        assert!((sub.green - g).abs() <= 1e-6, "green {}", sub.green);
+        assert!((sub.blue - b).abs() <= 1e-6, "blue {}", sub.blue);
+        assert!((sub.alpha - 1.0).abs() <= 1e-6, "alpha {}", sub.alpha);
+
+        assert!(
+            !ammo_srgba_close(AMMO_SUB_COLOR, AMMO_RELOAD_COLOR, 1e-6),
+            "subline resting colour matches reload amber"
+        );
+        assert!(
+            !ammo_srgba_close(AMMO_SUB_COLOR, AMMO_LOW_COLOR, 1e-6),
+            "subline resting colour matches low-ammo red"
+        );
+
+        // 200-sample sweep of the low+alive pulse stays finite, in bounds and
+        // deterministic.
+        let low = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        let cycle = std::f32::consts::TAU / AMMO_PULSE_RAD_PER_S;
+        for i in 0..200 {
+            let t = cycle * i as f32 / 200.0;
+            let c = ammo_sub_color(false, true, true, t);
+            let c2 = ammo_sub_color(false, true, true, t);
+            assert_eq!(c, c2, "non-deterministic at t={t}");
+            let s = c.to_srgba();
+            for (ch, (lo_ch, hi_ch)) in [
+                (s.red, (low.red, hi.red)),
+                (s.green, (low.green, hi.green)),
+                (s.blue, (low.blue, hi.blue)),
+            ] {
+                assert!(
+                    ch.is_finite() && (lo_ch - 1e-4..=hi_ch + 1e-4).contains(&ch),
+                    "t={t} channel {ch} outside {lo_ch}..{hi_ch}"
+                );
+            }
+            assert!((s.alpha - 1.0).abs() <= 1e-6, "t={t} alpha {}", s.alpha);
+        }
     }
 
     #[test]
