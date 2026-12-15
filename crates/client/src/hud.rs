@@ -47,7 +47,12 @@
 //! - Zone/alive: ZoneWarning radius (`LocalPlayer.zone_radius`) + cfg
 //!   shrink interval counted from the local Live transition; alive =
 //!   snapshot remotes with health > 0 plus self (interest-managed
-//!   snapshots may undercount distant players — labelled as observed).
+//!   snapshots may undercount distant players — labelled as observed). The
+//!   top-centre status line is pale blue normally and warning red-orange
+//!   while outside the zone ([`status_color`]); in a live match with the
+//!   timer counting down through its last [`ZONE_TIMER_WARN_S`] seconds
+//!   inside the zone it pulses warm amber to bright warning orange
+//!   ([`status_color_at`]), unless the outside-zone red already wins.
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
@@ -1103,6 +1108,22 @@ pub fn zone_status_warning(status: &str, outside: bool) -> String {
     format!("{status} | OUTSIDE ZONE")
 }
 
+/// Low-zone-timer warning window (seconds): in a live match with the local
+/// player inside the zone, the top-centre status line pulses warm amber while
+/// `0 < zone_remaining <= ZONE_TIMER_WARN_S` so the upcoming shrink reads at a
+/// glance.
+pub const ZONE_TIMER_WARN_S: f32 = 10.0;
+/// Low-zone-timer pulse, resting (trough) end: warm amber. The status line
+/// interpolates from this colour toward [`ZONE_TIMER_WARN_PULSE_COLOR`].
+const ZONE_TIMER_WARN_COLOR: Color = Color::srgb(1.0, 0.72, 0.25);
+/// Low-zone-timer pulse, bright (crest) end: a hotter warning orange that is
+/// clearly redder than the amber trough while staying distinct from the
+/// outside-zone red-orange of [`status_color`].
+const ZONE_TIMER_WARN_PULSE_COLOR: Color = Color::srgb(1.0, 0.42, 0.20);
+/// Angular rate (radians per second) of the low-zone-timer pulse: about one
+/// cycle per second, matching the low-health/low-ammo HUD pulse cadence.
+const ZONE_TIMER_PULSE_RAD_PER_S: f32 = 6.0;
+
 /// Status-line colour for the local player's zone state (pure, unit-tested).
 ///
 /// Outside the live zone the line turns warning red-orange
@@ -1115,6 +1136,36 @@ pub fn status_color(outside: bool) -> Color {
     } else {
         Color::srgb(0.75, 0.90, 1.0)
     }
+}
+
+/// Status-line colour with low-zone-timer warning:
+/// - `outside == true` always uses the red-orange [`status_color`] warning
+///   (takes precedence over the timer pulse);
+/// - otherwise only in a live match (`live == true`) with a finite
+///   `zone_remain` in `(0.0, ZONE_TIMER_WARN_S]`, pulse per sRGB channel
+///   between [`ZONE_TIMER_WARN_COLOR`] and [`ZONE_TIMER_WARN_PULSE_COLOR`]
+///   with `s = 0.5 + 0.5 * sin(t * ZONE_TIMER_PULSE_RAD_PER_S)` (non-finite
+///   `t` treated as 0.0, starting at the midpoint);
+/// - otherwise the normal pale blue [`status_color(false)`].
+///
+/// Always fully opaque and finite.
+pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
+    if outside {
+        return status_color(true);
+    }
+    if !live || !zone_remain.is_finite() || zone_remain <= 0.0 || zone_remain > ZONE_TIMER_WARN_S {
+        return status_color(false);
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * ZONE_TIMER_PULSE_RAD_PER_S).sin();
+    let lo = ZONE_TIMER_WARN_COLOR.to_srgba();
+    let hi = ZONE_TIMER_WARN_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+        1.0,
+    )
 }
 
 /// Live graphics-state line for the F1 debug overlay (single line, pure).
@@ -2644,10 +2695,13 @@ fn update_hud(
     // using the exact same horizontal cylinder test as the zone wall/damage.
     let outside_zone = local.lobby_state == 2
         && crate::zone_fx::is_outside_zone(local.state.pos, zone_centre, local.zone_radius);
+    // Seconds until the next zone shrink: shared by the status text and its
+    // low-timer pulse colour below.
+    let zone_remain = zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s);
     let status: Option<String> = refresh.then(|| {
         let mut base = format_status(
             local.lobby_state,
-            zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
+            zone_remain,
             local.zone_radius,
             alive,
             local.lobby_total,
@@ -2758,8 +2812,11 @@ fn update_hud(
             {
                 **text = s.clone();
             }
+            // Per-frame (not gated on the ~0.1 s text refresh) so the
+            // low-zone-timer amber pulse animates smoothly while the text
+            // stays cached; the outside-zone red warning still wins.
             if let Some(mut c) = color {
-                c.0 = status_color(outside_zone);
+                c.0 = status_color_at(outside_zone, local.lobby_state == 2, zone_remain, t);
             }
         } else if debug.is_some() {
             if let Some(s) = &debug_line
@@ -5400,5 +5457,222 @@ mod tests {
             );
         }
         assert!(HEALTH_FLASH_TINT_MIN.is_finite() && HEALTH_PULSE_RAD_PER_S.is_finite());
+    }
+
+    fn srgba_midpoint(lo: Color, hi: Color) -> Color {
+        let (lo, hi) = (lo.to_srgba(), hi.to_srgba());
+        Color::srgba(
+            lo.red + (hi.red - lo.red) * 0.5,
+            lo.green + (hi.green - lo.green) * 0.5,
+            lo.blue + (hi.blue - lo.blue) * 0.5,
+            1.0,
+        )
+    }
+
+    fn srgba_channel_dist(a: Color, b: Color) -> f32 {
+        let (a, b) = (a.to_srgba(), b.to_srgba());
+        (a.red - b.red)
+            .abs()
+            .max((a.green - b.green).abs())
+            .max((a.blue - b.blue).abs())
+    }
+
+    #[test]
+    fn status_color_at_precedence_and_plain_cases() {
+        let plain = status_color(false);
+        let outside = status_color(true);
+
+        // Outside always wins, even in a live match with a low timer.
+        for t in [0.0f32, 0.26, 1.0, 2.5] {
+            assert!(
+                srgba_close(status_color_at(true, true, 5.0, t), outside, 1e-6),
+                "outside must win at t={t}"
+            );
+            assert!(srgba_close(
+                status_color_at(true, false, 0.5, t),
+                outside,
+                1e-6
+            ));
+            assert!(srgba_close(
+                status_color_at(true, true, 0.0, t),
+                outside,
+                1e-6
+            ));
+        }
+
+        // Non-live never pulses, even if the remaining time is low.
+        for remain in [0.01f32, 5.0, 10.0] {
+            assert!(srgba_close(
+                status_color_at(false, false, remain, 0.0),
+                plain,
+                1e-6
+            ));
+            assert!(srgba_close(
+                status_color_at(false, false, remain, 0.7),
+                plain,
+                1e-6
+            ));
+        }
+
+        // Live but outside the warning window (or invalid remaining) stays plain.
+        for remain in [
+            10.5f32,
+            10.001,
+            60.0,
+            0.0,
+            -0.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for t in [0.0f32, 0.3, 1.1] {
+                assert!(
+                    srgba_close(status_color_at(false, true, remain, t), plain, 1e-6),
+                    "remain={remain} t={t} must stay plain"
+                );
+            }
+        }
+
+        // Exactly ZONE_TIMER_WARN_S is still inside the warning window.
+        let edge = status_color_at(false, true, ZONE_TIMER_WARN_S, 0.0);
+        let mid = srgba_midpoint(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR);
+        assert!(srgba_close(edge, mid, 1e-6));
+        assert!(
+            srgba_channel_dist(edge, plain) > 0.01,
+            "low-timer pulse must differ from pale blue: {edge:?} vs {plain:?}"
+        );
+        // Just above the window is plain.
+        assert!(srgba_close(
+            status_color_at(false, true, 10.0001, 0.0),
+            plain,
+            1e-6
+        ));
+
+        // Deterministic.
+        for (remain, t) in [(10.0f32, 0.0f32), (5.0, 0.37), (0.01, 1.9)] {
+            assert_eq!(
+                status_color_at(false, true, remain, t).to_srgba(),
+                status_color_at(false, true, remain, t).to_srgba()
+            );
+        }
+        // A non-live warning case is bit-for-bit the plain colour.
+        assert_eq!(
+            status_color_at(false, false, 5.0, 0.3).to_srgba(),
+            plain.to_srgba()
+        );
+        // An outside warning is bit-for-bit the outside colour.
+        assert_eq!(
+            status_color_at(true, true, 5.0, 0.3).to_srgba(),
+            outside.to_srgba()
+        );
+    }
+
+    #[test]
+    fn status_color_at_warns_amber_in_last_ten_seconds() {
+        let plain = status_color(false);
+        let lo = ZONE_TIMER_WARN_COLOR.to_srgba();
+        let hi = ZONE_TIMER_WARN_PULSE_COLOR.to_srgba();
+        let mid = srgba_midpoint(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR);
+        let crest_t = std::f32::consts::FRAC_PI_2 / ZONE_TIMER_PULSE_RAD_PER_S;
+        let trough_t = 1.5 * std::f32::consts::PI / ZONE_TIMER_PULSE_RAD_PER_S;
+        let period = std::f32::consts::TAU / ZONE_TIMER_PULSE_RAD_PER_S;
+
+        for remain in [0.01f32, 5.0, 10.0] {
+            let mut min_r = f32::INFINITY;
+            let mut max_r = f32::NEG_INFINITY;
+            for i in 0..200 {
+                let t = i as f32 * 0.031;
+                let c = status_color_at(false, true, remain, t).to_srgba();
+                assert!(
+                    c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                    "remain={remain} t={t}"
+                );
+                for ch in [c.red, c.green, c.blue] {
+                    assert!((0.0..=1.0).contains(&ch), "remain={remain} t={t} ch={ch}");
+                }
+                assert!((c.alpha - 1.0).abs() <= 1e-6, "remain={remain} t={t}");
+                assert!(
+                    c.red >= lo.red.min(hi.red) - 1e-4
+                        && c.red <= lo.red.max(hi.red) + 1e-4
+                        && c.green >= lo.green.min(hi.green) - 1e-4
+                        && c.green <= lo.green.max(hi.green) + 1e-4
+                        && c.blue >= lo.blue.min(hi.blue) - 1e-4
+                        && c.blue <= lo.blue.max(hi.blue) + 1e-4,
+                    "remain={remain} t={t} out of palette: {c:?}"
+                );
+                min_r = min_r.min(c.red);
+                max_r = max_r.max(c.red);
+            }
+            assert!(
+                max_r - min_r >= (hi.red - lo.red) * 0.95,
+                "remain={remain} red span {min_r}..{max_r} too small"
+            );
+
+            // At t = 0 the pulse starts at the channel midpoint.
+            assert!(srgba_close(
+                status_color_at(false, true, remain, 0.0),
+                mid,
+                1e-4
+            ));
+            // Crest reaches the bright warning orange.
+            assert!(srgba_close(
+                status_color_at(false, true, remain, crest_t),
+                ZONE_TIMER_WARN_PULSE_COLOR,
+                1e-4
+            ));
+            // Trough returns to the warm amber base.
+            assert!(srgba_close(
+                status_color_at(false, true, remain, trough_t),
+                ZONE_TIMER_WARN_COLOR,
+                1e-4
+            ));
+            // One full period returns to the same colour.
+            assert!(srgba_close(
+                status_color_at(false, true, remain, 0.37),
+                status_color_at(false, true, remain, 0.37 + period),
+                1e-4
+            ));
+            // Non-finite t rests safely at the t = 0 midpoint.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(
+                    srgba_close(status_color_at(false, true, remain, bad_t), mid, 1e-6),
+                    "remain={remain} bad_t={bad_t}"
+                );
+            }
+            // Deterministic.
+            assert_eq!(
+                status_color_at(false, true, remain, 0.42).to_srgba(),
+                status_color_at(false, true, remain, 0.42).to_srgba()
+            );
+            // Both pulse endpoints are warm (red > blue) and visually distinct
+            // from the normal pale-blue line.
+            for (name, c) in [
+                ("warn", ZONE_TIMER_WARN_COLOR),
+                ("pulse", ZONE_TIMER_WARN_PULSE_COLOR),
+            ] {
+                let s = c.to_srgba();
+                assert!(s.red > s.blue, "{name} must be warm: {s:?}");
+                assert!(
+                    srgba_channel_dist(c, plain) > 0.01,
+                    "{name} {s:?} too close to plain {plain:?}"
+                );
+            }
+        }
+
+        // Constants are finite and positive; the warning window is 10 s.
+        assert_eq!(ZONE_TIMER_WARN_S, 10.0);
+        assert!(ZONE_TIMER_WARN_S.is_finite() && ZONE_TIMER_WARN_S > 0.0);
+        assert!(ZONE_TIMER_PULSE_RAD_PER_S.is_finite() && ZONE_TIMER_PULSE_RAD_PER_S > 0.0);
+        for (name, c) in [
+            ("ZONE_TIMER_WARN_COLOR", ZONE_TIMER_WARN_COLOR),
+            ("ZONE_TIMER_WARN_PULSE_COLOR", ZONE_TIMER_WARN_PULSE_COLOR),
+        ] {
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite() && c.alpha == 1.0,
+                "{name} not finite/opaque: {c:?}"
+            );
+        }
     }
 }
