@@ -180,8 +180,12 @@ Working, in the current build:
   visible, this screenshot toast's fade envelope is modulated by a gentle
   breathing alpha pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time
   at the midpoint; zero when hidden or expired so the fade tail and hide
-  gate are respected), keeping its `Screenshot saved: shot_NNNN.png` line, colour,
-  stacking position (72 px) and pooling unchanged.
+  gate are respected), and its text is now tinted a soft success green
+  (`[0.72, 1.0, 0.82]`) via `screenshot_toast_color` (alpha clamped
+  0..=1, non-finite alpha -> 0), composed with that breathing pulse
+  alpha while its `Screenshot saved: shot_NNNN.png` line text, fade
+  envelope, hide gate, stacking position (72 px) and pooling are
+  unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
