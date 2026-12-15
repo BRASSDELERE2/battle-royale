@@ -321,14 +321,18 @@ Working, in the current build:
   bottom-right readouts share one palette/phase, while the slot text
   format, position, 14 px base, switch font pop and equip toast logic
   stay unchanged), the local floor-loot pickup
-  prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload)`,
-  e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload)`, where
+  prompt `[E] Pick up {label} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload, {hs:.1}x head)`,
+  e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload, 1.8x head)`, where
   total damage per shot is damage x pellets (pellets treated as at least 1;
   non-finite or negative damage and overflowing products show 0, blank
   names fall back to the trimmed weapon id), `mode` is `auto`/`semi` from
-  `fire_mode_label(automatic)`, and reload seconds come from
+  `fire_mode_label(automatic)`, reload seconds come from
   `pickup_prompt_reload_s` (positive finite values pass through; zero,
-  negative, NaN or infinite values render as 0.0), always single-line
+  negative, NaN or infinite values render as 0.0), and the trailing
+  headshot stat `{hs:.1}` comes from `pickup_prompt_headshot_mult`
+  (non-finite values fall back to 1.0, finite values clamp to `1.0..=10.0`
+  so e.g. 1.8/2.0/2.5 pass through, 0.5 clamps to 1.0 and 25 to 10.0),
+  always single-line
   deterministic ASCII, a bottom-right grapple status
   line (while ready with a valid finite aim anchor it shows the approximate
   anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
@@ -495,17 +499,22 @@ Working, in the current build:
   84 px), while its alpha pulse, fade envelope, gold colour, text, position
   and visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
-  shot, fire mode and reload time, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG,
-  AUTO, 1.6S RELOAD)` (total damage is damage x
+  shot, fire mode, reload time and headshot multiplier, e.g.
+  `EQUIPPED  RIFLE  (30 MAG, 25 DMG, AUTO, 1.6S RELOAD, 1.8X HEAD)`
+  (total damage is damage x
   pellets with pellets treated as at least 1, non-finite or non-positive
   damage and overflowing products collapse to 0, the mode is `AUTO`/`SEMI`
   via `equip_toast_mode_label`, reload seconds come from
   `equip_toast_reload_s`, which delegates to
   `crate::game::pickup_prompt_reload_s` so zero, negative, non-finite or NaN
-  reloads render as `0.0S RELOAD`, blank names fall back to
+  reloads render as `0.0S RELOAD`, headshot multiplier comes from
+  `equip_toast_headshot_mult`, which delegates to
+  `crate::game::pickup_prompt_headshot_mult` so the equip toast and pickup
+  prompt stay in sync (non-finite -> 1.0, finite clamped `1.0..=10.0`,
+  rendered `{hs:.1}X HEAD`), blank names fall back to
   the trimmed weapon id, and the name is upper-cased via
   `equip_toast_line`; the stats now match the floor-loot pickup prompt's
-  mode and reload stats), while its text stays tinted with the equipped
+  mode, reload and headshot stats), while its text stays tinted with the equipped
   weapon's tracer base colour (sniper pale cyan, shotgun orange, SMG
   yellow, LMG red-orange, rifle/unknown amber) instead of a fixed warm
   gold, and now composes that fade envelope with a gentle breathing alpha

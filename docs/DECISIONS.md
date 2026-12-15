@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#742)
+## Client feature/graphics pass (2026-12-15, PRs #394-#744)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3312,6 +3312,27 @@
   tests `impact_dust_scale_dampens_weapon_scale_and_guards` and
   `impact_dust_scale_deviation_is_half_the_chip_scale` added (existing
   tests unchanged; 662 tests at merge).
+- **Headshot multiplier in pickup prompt and equip toast (#744)**: `game.rs`
+  adds pure `pub fn pickup_prompt_headshot_mult(headshot_mult: f32) -> f32`
+  right after `pickup_prompt_reload_s`: non-finite input (NaN/infinity)
+  returns 1.0, finite values clamp to `1.0..=10.0` (so 1.8/2.0/2.5 pass
+  through, 0.5 clamps to 1.0 and 25 to 10.0). `loot_pickup_prompt` now
+  renders `[E] Pick up {label} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s
+  reload, {hs:.1}x head)` with `hs =
+  pickup_prompt_headshot_mult(def.headshot_mult)`; the existing
+  name/damage/mode/reload guards stay unchanged. `hud.rs` adds pure
+  `pub fn equip_toast_headshot_mult(headshot_mult: f32) -> f32` right after
+  `equip_toast_reload_s`, delegating to
+  `crate::game::pickup_prompt_headshot_mult` so both readouts agree.
+  `equip_toast_stats_line` now renders `EQUIPPED  {NAME}  ({mag} MAG,
+  {dmg:.0} DMG, {MODE}, {reload:.1}S RELOAD, {hs:.1}X HEAD)` with `hs =
+  equip_toast_headshot_mult(def.headshot_mult)`; the existing
+  trim/upper-case/damage/mode/reload guards stay unchanged. Module docs
+  ("Floor-loot prompt" paragraph, "Equip toast" bullet) and function docs
+  updated; tests `pickup_prompt_headshot_mult_guards_and_clamps`,
+  `loot_pickup_prompt_includes_headshot_multiplier` and
+  `equip_toast_headshot_matches_pickup_prompt` added (existing prompt and
+  equip toast tests updated for the new tail; 665 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
