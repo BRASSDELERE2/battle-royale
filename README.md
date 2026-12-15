@@ -141,7 +141,15 @@ Working, in the current build:
   render scale/resolution/fullscreen/volumes/sensitivity, field of view
   (60-110 deg, the world-camera base the sprint kick adds to), effects
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
-  plus a Reset to defaults row, `settings.ron`)
+  plus a Reset to defaults row, `settings.ron`). The Settings header hint
+  and footer summary list the in-game F2-F8 hotkeys (quality, AA, CAS,
+  wireframe, fog, mute, audio debug), matching the Controls screen and HUD
+  help: the static footer reads `Changes save automatically | In-game:
+  F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio
+  debug`, and the header's fallback branches (before live quality state
+  is available) append `(F2 preset / F3 AA / F4 CAS / F5 wireframe / F6
+  fog / F7 mute / F8 audio debug also work in game)` on a second line
+  while the live-state header stays unchanged.
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
@@ -165,7 +173,12 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading), a bottom-right grapple status
+  live, alive and not already reloading), the local floor-loot pickup
+  prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg)`, e.g.
+  `[E] Pick up Rifle (30 mag, 25 dmg)`, where total damage per shot is
+  damage x pellets (pellets treated as at least 1; non-finite or
+  non-positive damage and overflowing products show 0, blank names fall
+  back to the trimmed weapon id), a bottom-right grapple status
   line (while ready with a valid finite aim anchor it shows the approximate
   anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
   `GRAPPLE READY` without one, and keeping the `GRAPPLE REJECTED`,

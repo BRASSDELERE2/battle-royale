@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#559)
+## Client feature/graphics pass (2026-12-15, PRs #394-#563)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1276,6 +1276,33 @@
   pins the exact line and the order F4 CAS < F5 wireframe < F6 fog <
   F7 mute < F8 audio debug < F10 HUD < F11 fullscreen while keeping the
   F2/F3/F4/F5/F6/F10/F11 assertions; other controls tests unchanged.
+- **Loot pickup prompt weapon stats (#562)**: new pure
+  `pub fn loot_pickup_prompt(def: &shared::data::WeaponDef) -> String` in
+  `game.rs` returns `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg)` where
+  total damage per shot is `damage * pellets.max(1)`; the name is trimmed
+  with the trimmed weapon id as fallback when empty, non-finite,
+  non-positive (including -0.0) damage becomes 0, and an overflowing
+  product falls back to 0 so the prompt never prints `inf`/`NaN`.
+  Single-line, ASCII, deterministic. The local interact prompt builder in
+  `fixed_tick` now calls `loot_pickup_prompt(&local.weapon_def(wid))`
+  (nearest-loot selection, distance check and `can_interact` unchanged);
+  module docs updated. Test `loot_pickup_prompt_formats_mag_and_total_damage`
+  covers rounding, pellet products, trimmed/blank names, zero pellets,
+  negative/NaN/infinite/overflow damage and every catalog weapon.
+- **Settings hotkey hints F2-F8 (#563)**: public
+  `settings_hotkeys_hint() -> &'static str` in `menu.rs` returns
+  `F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio
+  debug` in key order. New pure `settings_header_line(quality, persisted)`
+  used by `update_menu_texts` makes all three header branches testable:
+  `(Some(q), None)` shows the state line plus a second line
+  `({settings_hotkeys_hint()} also work in game)`; `(None, _)` shows
+  `Quality: F2 cycle preset, F3 cycle AA` plus the same hotkey second line;
+  `(Some(q), Some(p))` keeps the unchanged live-state header. The static
+  Settings footer label becomes `Changes save automatically | In-game:
+  {settings_hotkeys_hint()}`. Module docs mention the F2-F8 graphics/audio
+  hotkeys. Tests `settings_hotkeys_hint_lists_f2_to_f8_in_order` and
+  `settings_header_hint_lists_f2_to_f8_in_each_fallback_branch` pin the
+  hint string, key order, single-line ASCII output and each header branch.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
