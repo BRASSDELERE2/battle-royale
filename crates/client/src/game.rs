@@ -1697,11 +1697,10 @@ fn fixed_tick(
         // casing is not scaled by vfx_density).
         let (casing_off, casing_vel) = casing_eject(dir);
         vfx_q.casing(origin + casing_off, casing_vel);
-        // Muzzle smoke: one pale dust cube per shot rising from the muzzle
-        // (reuses the pooled DustPuff event, no new slot/material). The
-        // count is 1 and vfx.rs density scaling floors at 1, so it stays a
-        // light wisp even under automatic fire.
-        vfx_q.dust_puff(muzzle_smoke_pos(origin, casing_off, dir), 1);
+        // Muzzle smoke: one warm gun-smoke wisp per shot rising from the
+        // muzzle via its own VfxEvent::MuzzleSmoke kind/material (not
+        // density-scaled, so it stays a single light wisp under auto fire).
+        vfx_q.muzzle_smoke(muzzle_smoke_pos(origin, casing_off, dir));
         let world_hit = world.grid.raycast(origin, dir, local.weapon.range_m);
         let world_end = world_hit.map(|h| h.point);
         let mut end = world_end.unwrap_or(origin + dir * local.weapon.range_m);
