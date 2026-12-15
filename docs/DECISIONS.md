@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#413)
+## Client feature/graphics pass (2026-12-15, PRs #394-#438)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -161,9 +161,16 @@
   distorts. Camera recoil punch (#412, per-weapon scale, 7.5/s decay)
   and the punch rotation are applied to BOTH cameras from the single
   shared `update_camera` rotation so the eye and gun stay aligned;
-  look sway (#408), reload dip/roll (#397) and switch raise (#405) only
-  offset the viewmodel `base`/rotation and sum additively. When every
-  timer is zero the viewmodel pose is exactly the historical rest pose.
+  landing dip (#426: `landing_dip_scale` ramps 0 at -4 m/s to 1 at
+  -12 m/s on the same landing edge as the dust puff, max eye drop
+  0.07 m, decay 6.5/s) offsets the shared eye downward on both cameras;
+  look sway (#408), reload dip/roll (#397), switch raise (#405) and
+  idle breathing sway (#435: `idle_sway(t, moving_amt)` sines at 1.3 and
+  1.9 rad/s with amplitude 0.004 m right and 0.004 x 0.6 m up, scaled by
+  `1 - bob_amt` so it is exactly zero at full movement and for
+  non-finite inputs) only offset the viewmodel `base`/rotation and sum
+  additively. When every timer is zero the viewmodel pose is exactly the
+  historical rest pose.
 - **Per-weapon viewmodel finishes (#401, #423)**: three shared unlit
   `StandardMaterial` handles (body, barrel, grip) recolored in place by
   `apply_weapon_finish` when the equipped weapon id changes (one string
@@ -177,6 +184,17 @@
   smg pale lime, lmg red-orange, each with at least one emissive channel
   above 1.0 so tracers still bloom on High; the startup material is
   seeded from `tracer_tint("rifle")` so default colors are unchanged.
+  Muzzle flash tints (#429): `muzzle_flash_colors(weapon_id)` reuses
+  `tracer_tint` for the outer quads (`outer_base`/`outer_emissive`
+  equal the tint) and derives a hotter core (`core_base` = per-channel
+  midpoint toward white, `core_emissive` = emissive x 1.25); the two
+  shared muzzle materials are recolored in place in `update_vfx` when
+  `local.weapon.id` differs from `VfxState::applied_muzzle_weapon`,
+  seeded from the rifle row at setup. No new entities or materials;
+  `VFX_ENTITY_CAP` stays 279. The muzzle PointLight follows the same
+  palette (#437): `muzzle_light_color(weapon_id)` is `tracer_tint.base`,
+  seeded for the rifle in `setup_visuals` and recolored in place in the
+  `update_viewmodel` finish-change branch alongside the materials.
 - **Fixed pools, no runtime spawn/despawn**: every client world-visual
   entity is spawned once at Startup and mutated per frame — VFX
   particles/muzzle/hit-pop/tracer pools in `vfx.rs` plus the 48-slot
@@ -197,7 +215,33 @@
   origin + casing offset + normalized aim * 0.35 m (zero/NaN aim falls
   back to -Z). Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
   Tab scoreboard panel (#413) live in `hud.rs`, plus one zone wall
-  entity (#406).
+  entity (#406). Ambient dust motes (#431, `ambient_fx.rs`) are a single
+  merged mesh of `MOTE_COUNT = 36` tiny additive unlit cubes (288 verts,
+  1296 indices) whose POSITION/COLOR attributes are rewritten per frame
+  via `try_attribute_mut` around the `WorldCamera` translation, wrapped
+  per axis in +-`MOTE_BOX_HALF` (7, 4, 7) m and faded out
+  smoothstep between 1 m and 7 m so a mote is transparent before its
+  axis wraps; hidden unless `lobby_state == 2` and a camera exists; no
+  shadows, `NoFrustumCulling`, `fog_enabled: false`, one draw call.
+- **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
+  reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
+  false). At that edge `fixed_tick` starts the local timer AND sends
+  `ReliableClientEvent::Reload` once per empty magazine; the server
+  mirrors it (`handle_reload` accepts ammo below mag, and an empty
+  trigger pull auto-starts the same reload replying HitRetract +
+  `AmmoUpdate { ammo_left: 0, reloading: true }`), so the authoritative
+  timer no longer waits for the next trigger pull. The stale INTEGRATOR
+  note was removed; manual R still sends Reload once per press.
+- **Weapon switching (#434)**: 1/2/3, Q and the mouse wheel share
+  `equip_weapon_locally(local, target)`. `camera_input` reads
+  `MessageReader<MouseWheel>` only while pointer-locked with no menu
+  open and accumulates `wheel_notches(y, line_unit)` into
+  `WeaponScroll::pending` (clamped +-8; 40 px per notch for Pixel
+  units). `fixed_tick` consumes the pending count under the same guard
+  as the number keys and steps ONE slot per tick via
+  `cycle_weapon_index(len, cur, dir)` (wraps with `rem_euclid`, None for
+  len <= 1 / dir 0), sending `SwitchWeapon { weapon_id }` like the
+  slot keys (Q still sends `SwitchWeaponPrevious`).
 - **Effects density layering (#404)**: `BR_VFX_DENSITY` env override
   (screenshots/benches) > user Settings "Effects density"
   (`FxDensityChoice`: Auto follows the quality preset, or 50/75/100%) >
@@ -237,7 +281,29 @@
   entries carry `FeedKind` (`OwnKill` gold srgb(1.0, 0.84, 0.35),
   `Elimination` muted red srgb(0.90, 0.62, 0.58)) and are driven from
   the ParamSet's fifth arm so the queries stay disjoint; the help
-  overlay text mentions "hold Tab: scoreboard" (#420).
+  overlay text mentions "hold Tab: scoreboard" (#420). Zone shrink
+  banner (#427): `zone_radius_dropped(prev, cur)` (finite and
+  `cur < prev - 0.5`) during live matches restarts a 2.5 s timer;
+  pooled `ZoneBannerText` upper-centre shows "ZONE SHRINKING | R{n}m" in
+  `srgba(1.0, 0.55, 0.22, alpha)` fading over the last 0.6 s. Equip
+  toast (#430): `weapon_changed(prev, now)` ignores the first observed
+  frame; a change restarts a 1.8 s timer showing "EQUIPPED  NAME"
+  bottom-centre in `srgba(1.0, 0.90, 0.60, alpha)` fading over 0.5 s.
+  Outside-zone status (#433): in live matches `zone_fx::is_outside_zone`
+  drives `zone_status_warning` (appends " | OUTSIDE ZONE" once) and
+  `status_color` (warning red-orange srgb(1.0, 0.35, 0.25) vs pale blue
+  srgb(0.75, 0.90, 1.0)). Debug gfx line (#432):
+  `debug_gfx_line(preset, aa, cas, scale, fog_idx)` formats
+  "gfx {p} aa {a} cas {on|off} scale {s:.2} fog {preset|clear|dense}"
+  (scale clamped 0.25..=4.0, non-finite 1.0, fog index wraps
+  `render::FOG_CYCLE_LEN`) and is appended when `QualitySettings` is
+  present. Match-start banner (#436): `match_started(prev, cur)` is true
+  only for the 1 -> 2 (countdown -> live) transition; it arms a 0.9 s
+  timer showing a pooled 84 px gold "FIGHT!" node at the old countdown
+  spot (`srgba(1.0, 0.85, 0.30, alpha)`, fading over the last 0.35 s).
+  All of these are pooled nodes driven through separate ParamSet arms
+  (p5 ZoneBannerText, p6 EquipToastText, p7 FightBannerText) so they
+  never collide with `HudTextRow`.
 - **Persisted settings backward compatibility (#399, #404, #419)**:
   `PersistedSettings` uses struct-level serde defaults, so files
   written before the FOV and effects density rows parse with the new
@@ -248,11 +314,15 @@
   frees the quality probe (`adapter_resolved = false`,
   `RuntimeSync.snapshot = None`, `settle_pending = true`) so Auto/AA
   re-settle, and saves via the shared `changed` path.
-- **Main menu Controls screen (#424)**: `MenuScreen::Controls` is the
-  4th Main row (0 Play, 1 Settings, 2 Credits, 3 Controls), `controls_lines`
-  formats the live `KeyBindings` (falling back to defaults when the
-  resource is absent) with `{:?}` key names, Back row 0 and Esc both
-  return to Main; the screen parser hook also accepts `"controls"`.
+- **Main menu Controls screen (#424, #438)**: `MenuScreen::Controls` is
+  the 4th Main row (0 Play, 1 Settings, 2 Credits, 3 Controls),
+  `controls_lines` formats the live `KeyBindings` (falling back to
+  defaults when the resource is absent) with `{:?}` key names, Back row
+  0 and Esc both return to Main; the screen parser hook also accepts
+  `"controls"`. The list now also states "Wheel: cycle" on the weapons
+  line and adds "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog"
+  (#438); `SPLASHES` grew to 18 entries with the original 15 kept in
+  order and `pick_splash` unchanged.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
