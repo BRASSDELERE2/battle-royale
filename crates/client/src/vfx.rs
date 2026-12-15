@@ -63,9 +63,12 @@
 //!
 //! Impact bursts: the pooled chip/dust burst left at a bullet hit carries a
 //! per-weapon `size_scale` (see [`impact_burst_scale`]) through
-//! [`VfxQueue::impact_burst_for`], so heavy guns throw larger, faster chips
-//! and the SMG a smaller, softer burst while counts stay `vfx_density`-scaled
-//! and the dust puff stays neutral.
+//! [`VfxQueue::impact_burst_for`], so heavy guns throw larger, faster and more
+//! chips while the SMG throws a smaller, softer, thinner burst. The chip count
+//! follows the same sanitized per-weapon scale via [`impact_chip_count_for`]
+//! (base 12 on players, 8 on world hits), still multiplied by `vfx_density`
+//! at emit; rifle/unknown ids keep the historical base counts and the dust
+//! puff stays neutral.
 //!
 //! Footstep dust: local and remote stride puffs use [`footstep_dust_count`]
 //! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
@@ -78,11 +81,14 @@
 //! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]), `life_scale`
 //! (see [`hit_pop_life_weapon_scale`]) and `spin_scale` (see
 //! [`hit_pop_spin_weapon_scale`]) through [`VfxQueue::hit_pop_for`]:
-//! sniper/shotgun/LMG pop a larger diamond, throw faster, larger sparks and
-//! linger a little longer, while the SMG pops smaller, softer and snappier.
-//! Heavy weapons' pop diamonds also tumble slower and weightier while the
-//! SMG's spins faster (base rates, kill-vs-hit boost and counts stay
-//! unchanged); the legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
+//! sniper/shotgun/LMG pop a larger diamond, throw faster, larger and more
+//! sparks and linger a little longer, while the SMG pops smaller, softer,
+//! sparser and snappier. The spark count follows the same sanitized per-weapon
+//! size scale via [`hit_pop_spark_count_for`] (base 12 on kill, 5 on hit,
+//! still multiplied by `vfx_density` at emit), so rifle/unknown ids keep the
+//! historical counts. Heavy weapons' pop diamonds also tumble slower and
+//! weightier while the SMG's spins faster (base rates and kill-vs-hit boost
+//! stay unchanged); the legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -381,22 +387,25 @@ pub struct VfxQueue {
 #[derive(Clone, Copy, Debug)]
 pub enum VfxEvent {
     /// Pooled impact chip + dust burst at `pos`. `size_scale` is the
-    /// per-weapon chip size/speed multiplier (see [`impact_burst_scale`]);
-    /// it is sanitized at emit (non-finite falls back to 1.0, finite values
-    /// clamp to `[0.5, 1.5]`) and scales only the chips, with counts still
-    /// following `vfx_density`. The legacy [`VfxQueue::impact_burst`] API
-    /// always sends 1.0.
+    /// per-weapon chip size/speed/count multiplier (see
+    /// [`impact_burst_scale`]); it is sanitized at emit (non-finite falls
+    /// back to 1.0, finite values clamp to `[0.5, 1.5]`) and scales the
+    /// chips only: size and speed directly, and the chip count through
+    /// [`impact_chip_count_for`] before `vfx_density` scaling. The dust puff
+    /// stays neutral. The legacy [`VfxQueue::impact_burst`] API always sends
+    /// 1.0.
     ImpactBurst {
         pos: Vec3,
         on_player: bool,
         size_scale: f32,
     },
     /// Pooled hit-confirm pop at `pos` plus its spark burst. `size_scale` is
-    /// the per-weapon pop size/speed multiplier (see
+    /// the per-weapon pop size/speed/count multiplier (see
     /// [`hit_pop_weapon_scale`]): it multiplies the diamond's
-    /// [`hit_pop_scale`] curve, the spark burst speed and the spark size;
-    /// counts and spin rates stay unchanged. It is sanitized at emit
-    /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`).
+    /// [`hit_pop_scale`] curve, the spark burst speed, the spark size and,
+    /// via [`hit_pop_spark_count_for`], the spark count before `vfx_density`
+    /// scaling. It is sanitized at emit (non-finite falls back to 1.0, finite
+    /// values clamp to `[0.5, 1.5]`).
     /// `life_scale` is the per-weapon pop lifetime multiplier (see
     /// [`hit_pop_life_weapon_scale`]): it multiplies the base
     /// [`hit_pop_life`] of hit or kill pops and is sanitized at emit the same
@@ -487,8 +496,8 @@ impl VfxQueue {
     /// Queue a pooled impact burst at `pos` with the legacy neutral
     /// `size_scale` of 1.0 (still density-scaled chips/dust). Prefer
     /// [`VfxQueue::impact_burst_for`] when the shooter's weapon id is known
-    /// so heavy guns throw bigger, faster chips and the SMG a smaller,
-    /// softer burst.
+    /// so heavy guns throw bigger, faster and more chips and the SMG a
+    /// smaller, softer, thinner burst.
     pub fn impact_burst(&mut self, pos: Vec3, on_player: bool) {
         self.last_impact = Some(pos);
         self.events.push(VfxEvent::ImpactBurst {
@@ -499,7 +508,8 @@ impl VfxQueue {
     }
     /// Queue an impact burst at `pos` for `weapon_id`, carrying its
     /// [`impact_burst_scale`] in the event (still density-scaled chips/dust;
-    /// the scale only affects chip size and speed).
+    /// the scale affects chip size, speed and, via [`impact_chip_count_for`],
+    /// chip count, while the dust puff stays neutral).
     pub fn impact_burst_for(&mut self, pos: Vec3, on_player: bool, weapon_id: &str) {
         self.last_impact = Some(pos);
         self.events.push(VfxEvent::ImpactBurst {
@@ -511,9 +521,9 @@ impl VfxQueue {
     /// Queue a hit-confirm pop at the last local impact with the legacy
     /// neutral `size_scale`, `life_scale` and `spin_scale` of 1.0. Prefer
     /// [`VfxQueue::hit_pop_for`] when the shooter's weapon id is known so
-    /// heavy guns pop a larger diamond with faster, larger sparks, linger a
-    /// little longer and tumble slower and weightier, while the SMG pops
-    /// smaller, softer, snappier and spins faster.
+    /// heavy guns pop a larger diamond with faster, larger and more sparks,
+    /// linger a little longer and tumble slower and weightier, while the SMG
+    /// pops smaller, softer, sparser, snappier and spins faster.
     #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn hit_pop(&mut self, killed: bool) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
@@ -528,11 +538,12 @@ impl VfxQueue {
     /// Queue a hit-confirm pop at the last local impact for `weapon_id`,
     /// carrying its [`hit_pop_weapon_scale`], [`hit_pop_life_weapon_scale`]
     /// and [`hit_pop_spin_weapon_scale`] in the event. The size scale drives
-    /// the pop diamond size, spark burst speed and spark size; the lifetime
-    /// scale scales the pop's base lifetime so heavy weapons linger and the
-    /// SMG stays snappy; the spin scale multiplies both tumble-spin axes so
-    /// heavy weapons' pop diamonds turn slower and weightier while the SMG's
-    /// spins faster. Spark and pop counts stay unchanged.
+    /// the pop diamond size, spark burst speed, spark size and, via
+    /// [`hit_pop_spark_count_for`], spark count (still density-scaled at
+    /// emit); the lifetime scale scales the pop's base lifetime so heavy
+    /// weapons linger and the SMG stays snappy; the spin scale multiplies
+    /// both tumble-spin axes so heavy weapons' pop diamonds turn slower and
+    /// weightier while the SMG's spins faster.
     pub fn hit_pop_for(&mut self, killed: bool, weapon_id: &str) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
         self.events.push(VfxEvent::HitPop {
@@ -1094,6 +1105,29 @@ pub fn hit_pop_scale(killed: bool, t: f32) -> f32 {
 /// throw a denser burst than normal hits.
 pub fn hit_pop_spark_base(killed: bool) -> u32 {
     if killed { 12 } else { 5 }
+}
+
+/// Per-weapon hit-pop spark count before `vfx_density` scaling:
+/// [`hit_pop_spark_base`]`(killed)` multiplied by
+/// [`sanitize_impact_scale`]`(size_scale)` (non-finite -> 1.0, clamped
+/// [0.5, 1.5]), rounded to nearest and floored at 1. Scale 1.0 (rifle and
+/// unknown/empty ids) returns the base count exactly; the result is
+/// bounded 1..=18. Pure.
+pub fn hit_pop_spark_count_for(killed: bool, size_scale: f32) -> u32 {
+    let scale = sanitize_impact_scale(size_scale);
+    let base = hit_pop_spark_base(killed);
+    ((base as f32 * scale).round() as u32).max(1)
+}
+
+/// Per-weapon impact chip count before `vfx_density` scaling: base 12
+/// chips for a player hit (`on_player`) or 8 for a world hit, multiplied
+/// by [`sanitize_impact_scale`]`(size_scale)` (non-finite -> 1.0, clamped
+/// [0.5, 1.5]), rounded to nearest and floored at 1. Scale 1.0 returns
+/// 12/8 exactly; the result is bounded 1..=18. Pure.
+pub fn impact_chip_count_for(on_player: bool, size_scale: f32) -> u32 {
+    let scale = sanitize_impact_scale(size_scale);
+    let base = if on_player { 12 } else { 8 };
+    ((base as f32 * scale).round() as u32).max(1)
 }
 
 /// Spark burst speed (m/s) for a hit pop. Killing blows spray sparks faster.
@@ -1829,7 +1863,7 @@ fn emit_event(
             size_scale,
         } => {
             let scale = sanitize_impact_scale(size_scale);
-            let chips = scaled_count(if on_player { 12 } else { 8 }, density);
+            let chips = scaled_count(impact_chip_count_for(on_player, scale), density);
             emit_burst(
                 pool,
                 state,
@@ -1863,7 +1897,7 @@ fn emit_event(
             if pos != Vec3::ZERO {
                 fire_hit_pop(pool, pos, killed, scale, life_scale, spin_scale);
             }
-            let sparks = scaled_count(hit_pop_spark_base(killed), density);
+            let sparks = scaled_count(hit_pop_spark_count_for(killed, scale), density);
             emit_burst(
                 pool,
                 state,
@@ -4281,6 +4315,188 @@ mod tests {
             let s = sanitize_impact_scale(impact_burst_scale(id));
             assert_eq!(s, impact_burst_scale(id));
             assert!(s.is_finite() && (0.5..=1.5).contains(&s));
+        }
+    }
+
+    #[test]
+    fn hit_pop_spark_count_for_scales_base_and_guards() {
+        for killed in [true, false] {
+            let base = hit_pop_spark_base(killed);
+            // Scale 1.0 keeps the historical base count exactly.
+            assert_eq!(hit_pop_spark_count_for(killed, 1.0), base);
+            // Per-weapon style scales, rounded to nearest.
+            if killed {
+                let sniper = 15;
+                let smg = 10;
+                let floor_scale = 6;
+                let cap_scale = 18;
+                assert_eq!(hit_pop_spark_count_for(true, 1.25), sniper);
+                assert_eq!(hit_pop_spark_count_for(true, 0.85), smg);
+                assert_eq!(hit_pop_spark_count_for(true, 0.5), floor_scale);
+                assert_eq!(hit_pop_spark_count_for(true, 1.5), cap_scale);
+            } else {
+                // 5 * 1.25 = 6.25 rounds to 6; 5 * 0.85 = 4.25 -> 4;
+                // 5 * 0.5 = 2.5 rounds to 3; 5 * 1.5 = 7.5 rounds to 8.
+                let shotgun = 6;
+                let smg = 4;
+                let floor_scale = 3;
+                let cap_scale = 8;
+                assert_eq!(hit_pop_spark_count_for(false, 1.25), shotgun);
+                assert_eq!(hit_pop_spark_count_for(false, 0.85), smg);
+                assert_eq!(hit_pop_spark_count_for(false, 0.5), floor_scale);
+                assert_eq!(hit_pop_spark_count_for(false, 1.5), cap_scale);
+            }
+            // Non-finite scales fall back to 1.0 -> base counts.
+            assert_eq!(hit_pop_spark_count_for(killed, f32::NAN), base);
+            assert_eq!(hit_pop_spark_count_for(killed, f32::INFINITY), base);
+            assert_eq!(hit_pop_spark_count_for(killed, f32::NEG_INFINITY), base);
+            // Finite out-of-range scales clamp to [0.5, 1.5].
+            let at_half = hit_pop_spark_count_for(killed, 0.5);
+            let at_cap = hit_pop_spark_count_for(killed, 1.5);
+            assert_eq!(hit_pop_spark_count_for(killed, 0.0), at_half);
+            assert_eq!(hit_pop_spark_count_for(killed, -3.0), at_half);
+            assert_eq!(hit_pop_spark_count_for(killed, 9.0), at_cap);
+            // 100-sample sweep over [0.5, 1.5]: bounded 1..=18,
+            // non-decreasing, deterministic.
+            let mut prev = 0u32;
+            for i in 0..100 {
+                let scale = 0.5 + (i as f32 / 99.0);
+                assert!((0.5..=1.5).contains(&scale));
+                let n = hit_pop_spark_count_for(killed, scale);
+                assert!((1..=18).contains(&n), "scale {scale} gave {n}");
+                assert!(n >= prev, "non-monotonic at scale {scale}: {n} < {prev}");
+                assert_eq!(n, hit_pop_spark_count_for(killed, scale), "deterministic");
+                prev = n;
+            }
+        }
+        // Per-weapon: sniper/shotgun/lmg throw more sparks than rifle,
+        // smg fewer; rifle/unknown/empty keep the base counts exactly.
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        let scales: Vec<f32> = ids.iter().map(|id| hit_pop_weapon_scale(id)).collect();
+        let sniper_scale = scales[0];
+        let shotgun_scale = scales[1];
+        let lmg_scale = scales[2];
+        let rifle_scale = scales[3];
+        let smg_scale = scales[4];
+        let empty_scale = scales[5];
+        let unknown_scale = scales[6];
+        let kill_base = hit_pop_spark_base(true);
+        let hit_base = hit_pop_spark_base(false);
+        assert!(sniper_scale > rifle_scale && shotgun_scale > rifle_scale);
+        assert!(lmg_scale > rifle_scale && smg_scale < rifle_scale);
+        let sniper_kill = hit_pop_spark_count_for(true, sniper_scale);
+        let rifle_kill = hit_pop_spark_count_for(true, rifle_scale);
+        let smg_kill = hit_pop_spark_count_for(true, smg_scale);
+        assert_eq!(rifle_kill, kill_base);
+        assert!(sniper_kill > rifle_kill && rifle_kill > smg_kill);
+        assert!(sniper_kill >= hit_pop_spark_count_for(true, shotgun_scale));
+        assert!(
+            hit_pop_spark_count_for(true, shotgun_scale)
+                >= hit_pop_spark_count_for(true, lmg_scale)
+        );
+        assert_eq!(hit_pop_spark_count_for(true, empty_scale), kill_base);
+        assert_eq!(hit_pop_spark_count_for(true, unknown_scale), kill_base);
+        let rifle_hit = hit_pop_spark_count_for(false, rifle_scale);
+        let smg_hit = hit_pop_spark_count_for(false, smg_scale);
+        assert_eq!(rifle_hit, hit_base);
+        assert!(hit_pop_spark_count_for(false, sniper_scale) > rifle_hit);
+        assert!(rifle_hit > smg_hit);
+        assert_eq!(hit_pop_spark_count_for(false, empty_scale), hit_base);
+        assert_eq!(hit_pop_spark_count_for(false, unknown_scale), hit_base);
+        for id in ids {
+            let s = hit_pop_weapon_scale(id);
+            for killed in [true, false] {
+                let n = hit_pop_spark_count_for(killed, s);
+                assert!(
+                    (1..=18).contains(&n),
+                    "{id} killed={killed} scale={s} gave bad count {n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn impact_chip_count_for_scales_base_and_guards() {
+        let player_base = 12u32;
+        let world_base = 8u32;
+        for on_player in [true, false] {
+            let base = if on_player { player_base } else { world_base };
+            // Scale 1.0 keeps the historical base count exactly.
+            assert_eq!(impact_chip_count_for(on_player, 1.0), base);
+            if on_player {
+                let cap_scale = 18;
+                let floor_scale = 6;
+                let sniper = 15;
+                assert_eq!(impact_chip_count_for(true, 1.5), cap_scale);
+                assert_eq!(impact_chip_count_for(true, 0.5), floor_scale);
+                assert_eq!(impact_chip_count_for(true, 1.25), sniper);
+            } else {
+                let cap_scale = 12;
+                let floor_scale = 4;
+                let shotgun = 10;
+                assert_eq!(impact_chip_count_for(false, 1.5), cap_scale);
+                assert_eq!(impact_chip_count_for(false, 0.5), floor_scale);
+                assert_eq!(impact_chip_count_for(false, 1.25), shotgun);
+            }
+            // Non-finite scales fall back to 1.0 -> base counts.
+            assert_eq!(impact_chip_count_for(on_player, f32::NAN), base);
+            assert_eq!(impact_chip_count_for(on_player, f32::INFINITY), base);
+            assert_eq!(impact_chip_count_for(on_player, f32::NEG_INFINITY), base);
+            // Finite out-of-range scales clamp to [0.5, 1.5].
+            let at_half = impact_chip_count_for(on_player, 0.5);
+            let at_cap = impact_chip_count_for(on_player, 1.5);
+            assert_eq!(impact_chip_count_for(on_player, 0.0), at_half);
+            assert_eq!(impact_chip_count_for(on_player, -1.0), at_half);
+            assert_eq!(impact_chip_count_for(on_player, 3.0), at_cap);
+            // 100-sample sweep over [0.5, 1.5]: bounded 1..=18,
+            // non-decreasing, deterministic.
+            let mut prev = 0u32;
+            for i in 0..100 {
+                let scale = 0.5 + (i as f32 / 99.0);
+                assert!((0.5..=1.5).contains(&scale));
+                let n = impact_chip_count_for(on_player, scale);
+                assert!((1..=18).contains(&n), "scale {scale} gave {n}");
+                assert!(n >= prev, "non-monotonic at scale {scale}: {n} < {prev}");
+                assert_eq!(n, impact_chip_count_for(on_player, scale), "deterministic");
+                prev = n;
+            }
+        }
+        // Per-weapon: sniper/shotgun/lmg throw more chips than rifle,
+        // smg fewer; rifle/unknown/empty keep the base counts exactly.
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        let scales: Vec<f32> = ids.iter().map(|id| impact_burst_scale(id)).collect();
+        let sniper_scale = scales[0];
+        let shotgun_scale = scales[1];
+        let lmg_scale = scales[2];
+        let rifle_scale = scales[3];
+        let smg_scale = scales[4];
+        let empty_scale = scales[5];
+        let unknown_scale = scales[6];
+        assert!(sniper_scale > rifle_scale && shotgun_scale > rifle_scale);
+        assert!(lmg_scale > rifle_scale && smg_scale < rifle_scale);
+        let sniper_player = impact_chip_count_for(true, sniper_scale);
+        let rifle_player = impact_chip_count_for(true, rifle_scale);
+        let smg_player = impact_chip_count_for(true, smg_scale);
+        assert_eq!(rifle_player, player_base);
+        assert!(sniper_player > rifle_player && rifle_player > smg_player);
+        assert_eq!(impact_chip_count_for(true, empty_scale), player_base);
+        assert_eq!(impact_chip_count_for(true, unknown_scale), player_base);
+        let rifle_world = impact_chip_count_for(false, rifle_scale);
+        let smg_world = impact_chip_count_for(false, smg_scale);
+        assert_eq!(rifle_world, world_base);
+        assert!(impact_chip_count_for(false, sniper_scale) > rifle_world);
+        assert!(rifle_world > smg_world);
+        assert_eq!(impact_chip_count_for(false, empty_scale), world_base);
+        assert_eq!(impact_chip_count_for(false, unknown_scale), world_base);
+        for id in ids {
+            let s = impact_burst_scale(id);
+            for on_player in [true, false] {
+                let n = impact_chip_count_for(on_player, s);
+                assert!(
+                    (1..=18).contains(&n),
+                    "{id} on_player={on_player} scale={s} gave bad count {n}"
+                );
+            }
         }
     }
 
