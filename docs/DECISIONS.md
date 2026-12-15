@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#595)
+## Client feature/graphics pass (2026-12-15, PRs #394-#597)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1686,6 +1686,24 @@
   `loot_highlight_scale_at` doc comments updated; tests
   `loot_highlight_lift_rises_only_for_highlighted_slot` and
   `loot_highlight_lift_syncs_with_scale_pulse`.
+- **Per-weapon viewmodel walk-bob scale (#597)**: `game.rs` gains pure
+  `pub fn viewmodel_bob_scale(weapon_id: &str) -> f32`: sniper 0.75
+  (steadiest), lmg 0.85, shotgun 0.9, smg 1.15 (liveliest), rifle 1.0 and
+  fallback for unknown/empty ids, always finite in `[0.5, 1.5]`. Pure
+  `pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str)
+  -> (f32, f32)` returns `(0.0, 0.0)` for non-finite phase, treats
+  non-finite speed as 0.0, computes `amt = (speed / 7.0).clamp(0.0, 1.0)`
+  and `scale = viewmodel_bob_scale(weapon_id)`, and returns
+  `(sin(bob_phase) * 0.008 * amt * scale, sin(bob_phase * 2.0) * 0.012 *
+  amt * scale)` (always finite and bounded). `update_viewmodel` calls
+  `viewmodel_bob_offsets(local.bob_phase, speed, &local.weapon.id)` in
+  place of the inline bob_x/bob_y lines, keeping `bob_amt` for `idle_sway`
+  and the remaining camera bob, sprint pose, reload/switch/dry-fire and
+  sway/lag terms; the rest of the base expression is otherwise unchanged,
+  so idle sway, sprint pose and the shared camera bob stay weapon-neutral.
+  Module docs updated; tests
+  `viewmodel_bob_scale_per_weapon_and_catalog` and
+  `viewmodel_bob_offsets_scale_with_weapon_and_guard`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
