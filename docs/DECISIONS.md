@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#544)
+## Client feature/graphics pass (2026-12-15, PRs #394-#546)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1175,6 +1175,22 @@
   windowed to fullscreen, fullscreen to windowed, no-key untouched) and the
   updated `controls_lines_lists_every_binding` /
   `controls_lines_document_wheel_and_graphics_hotkeys`.
+- **Scoreboard remote shield readout (#546)**: `RemotePlayers` in
+  `game.rs` gained `pub shield: HashMap<u16, u8>` with docs mirroring
+  `health`; `ServerMsg::Snapshot` handling inserts `p.shield` into
+  `remotes.shield` right after health and stale remote despawn cleanup
+  removes `remotes.shield` alongside `remotes.health`. In `hud.rs`,
+  `scoreboard_rows`'s remote slice is now `&[(u16, u8, u8)]` as
+  `(id, hp, shield)`, sorted by id ascending: alive rows format
+  `#{id}  {hp}/{max_hp:.0}  SH {shield}/{max_sh:.0}` (`max_sh` from
+  `safe_nonneg(max_shield).round()`), dead remotes stay `#{id}  OUT`
+  with shield ignored; the local row and header are unchanged.
+  `update_hud` builds the remote rows from `remotes.health` with
+  `remotes.shield.get(id).copied().unwrap_or(0)`. Module header and
+  `scoreboard_rows` docs updated; tests
+  `remote_players_default_has_empty_shield_map` and
+  `scoreboard_rows_remote_shield_formats_and_sanitizes` plus updated
+  existing scoreboard tests.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
