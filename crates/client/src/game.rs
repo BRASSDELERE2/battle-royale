@@ -59,6 +59,16 @@
 //! every offset is exactly `0.0` at rest, leaving the resting pose
 //! bit-identical.
 //!
+//! Viewmodel landing dip: the shared camera landing dip
+//! ([`landing_dip_offset`]) stays unchanged while the first-person viewmodel
+//! adds a weapon-scaled extra dip relative to the camera via
+//! [`viewmodel_landing_scale`] / [`viewmodel_landing_offset`] (sniper 1.25,
+//! lmg 1.15, shotgun 1.1, smg 0.85, rifle/unknown/empty 1.0, so extra =
+//! `landing_dip_offset(dip) * (scale - 1.0)`): heavy guns dip deeper, the
+//! SMG lighter, and rifle/unknown are exactly zero. The extra offset is
+//! exactly `0.0` at `land_dip == 0.0`, leaving the resting pose bit-identical;
+//! a non-finite dip gives `0.0`.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size, total damage per shot (`damage * pellets`), fire
@@ -3595,6 +3605,32 @@ pub fn landing_dip_offset(dip: f32) -> f32 {
     dip.clamp(0.0, 1.0) * LAND_DIP_MAX_M
 }
 
+/// Per-weapon landing-dip weight for the first-person viewmodel: sniper
+/// 1.25, lmg 1.15, shotgun 1.1, smg 0.85, rifle and unknown/empty ids
+/// 1.0. Heavy guns dip a little deeper than the shared camera on landing
+/// while the SMG stays lighter. Always finite and positive, bounded
+/// [0.8, 1.3]. Pure.
+pub fn viewmodel_landing_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Extra viewmodel-only vertical landing offset (metres, positive =
+/// downward relative to the camera) for landing dip weight `dip`:
+/// [`landing_dip_offset`]`(dip) * (viewmodel_landing_scale(weapon_id) - 1.0)`.
+/// Exactly `0.0` for rifle and unknown/empty ids, at `dip == 0.0`, for
+/// non-finite `dip`, and beyond the clamped range of `landing_dip_offset`;
+/// bounded `-0.3 * LAND_DIP_MAX_M ..= 0.3 * LAND_DIP_MAX_M` (SNIPER +0.25x,
+/// SMG -0.15x of the shared camera dip). Finite and deterministic. Pure.
+pub fn viewmodel_landing_offset(dip: f32, weapon_id: &str) -> f32 {
+    landing_dip_offset(dip) * (viewmodel_landing_scale(weapon_id) - 1.0)
+}
+
 /// Advance the landing dip weight by one frame of `dt` seconds: linear
 /// decay at [`LAND_DIP_DECAY_PER_S`], clamped to `0.0..=1.0`.
 ///
@@ -4848,6 +4884,10 @@ fn update_viewmodel(
     // SMG stays shallower (rifle baseline). Both terms are exactly 0.0 at
     // rest, leaving `base` bit-identical when the player is not dry-firing.
     let (dry_down, dry_back) = viewmodel_dry_fire_offset(local.dry_fire_kick, &local.weapon.id);
+    // Landing dip: heavy guns dip a little deeper than the shared camera
+    // while the SMG stays lighter; exactly 0.0 at rest / rifle, leaving the
+    // resting pose bit-identical.
+    let land_extra = viewmodel_landing_offset(local.land_dip, &local.weapon.id);
     // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The
     // weight scales per equipped weapon (heavy guns deeper carry pose, SMG
     // shallower; easing rate/constants unchanged), and is exactly 0.0 at
@@ -4884,6 +4924,11 @@ fn update_viewmodel(
         // motion, amplitude scaled per weapon; exactly 0.0 when grounded,
         // dead, or at rest, leaving the resting pose bit-identical.
         + up * air_lag
+        // Landing dip: extra viewmodel-only dip relative to the camera's
+        // shared landing dip, along world-Y down to match `update_camera`.
+        // Per-weapon scaled; exactly 0.0 at rest and for rifle, leaving `base`
+        // bit-identical then.
+        - Vec3::Y * land_extra
         // Idle breathing sway: vanishes at full movement (`idle_r` and
         // `idle_u` are exactly 0.0 then), leaving sprint poses intact.
         + right * idle_r
@@ -7355,6 +7400,113 @@ mod tests {
             landing_dip_offset(landing_dip_scale(-8.0)),
             LAND_DIP_MAX_M * 0.5
         );
+    }
+
+    #[test]
+    fn viewmodel_landing_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_landing_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_landing_scale(""), 1.0);
+        assert_eq!(viewmodel_landing_scale("railgun"), 1.0);
+        // Exact per-weapon landing-dip multipliers.
+        let sniper = viewmodel_landing_scale("sniper");
+        let lmg = viewmodel_landing_scale("lmg");
+        let shotgun = viewmodel_landing_scale("shotgun");
+        let smg = viewmodel_landing_scale("smg");
+        let rifle = viewmodel_landing_scale("rifle");
+        assert!((sniper - 1.25).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns dip deeper, the SMG stays lighter.
+        assert!(smg < rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle < shotgun, "rifle {rifle} shotgun {shotgun}");
+        assert!(shotgun < lmg, "shotgun {shotgun} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded weight,
+        // and the rifle is exactly the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = viewmodel_landing_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "{} scale {s}", w.id);
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(viewmodel_landing_scale(id), viewmodel_landing_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_landing_offset_scales_extra_dip_and_guards() {
+        let max = LAND_DIP_MAX_M;
+        // Sanity on the shared constant the guard math assumes.
+        assert_eq!(max, 0.07);
+        // Rifle, empty and unknown ids add exactly zero at every dip sample.
+        for id in ["rifle", "", "railgun"] {
+            for dip in [0.0_f32, 0.25, 0.5, 1.0] {
+                assert_eq!(
+                    viewmodel_landing_offset(dip, id),
+                    0.0,
+                    "id {id:?} dip {dip}"
+                );
+            }
+        }
+        // Sniper: +0.25x the shared camera dip, lmg +0.15x, shotgun +0.10x,
+        // smg -0.15x (rides lighter than the camera).
+        let sniper_full = viewmodel_landing_offset(1.0, "sniper");
+        assert!((sniper_full - max * 0.25).abs() < 1e-6, "{sniper_full}");
+        let sniper_half = viewmodel_landing_offset(0.5, "sniper");
+        assert!(
+            (sniper_half - max * 0.5 * 0.25).abs() < 1e-6,
+            "{sniper_half}"
+        );
+        let lmg_full = viewmodel_landing_offset(1.0, "lmg");
+        assert!((lmg_full - max * 0.15).abs() < 1e-6, "{lmg_full}");
+        let shotgun_full = viewmodel_landing_offset(1.0, "shotgun");
+        assert!((shotgun_full - max * 0.10).abs() < 1e-6, "{shotgun_full}");
+        let smg_full = viewmodel_landing_offset(1.0, "smg");
+        assert!((smg_full - (-max * 0.15)).abs() < 1e-6, "{smg_full}");
+        let smg_half = viewmodel_landing_offset(0.5, "smg");
+        assert!((smg_half - (-max * 0.5 * 0.15)).abs() < 1e-6, "{smg_half}");
+        // Zero, negative and non-finite dip return exactly 0.0 for every id.
+        let all_ids = ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"];
+        for id in all_ids {
+            for dip in [0.0_f32, -0.2, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_landing_offset(dip, id),
+                    0.0,
+                    "id {id:?} dip {dip}"
+                );
+            }
+        }
+        // Out-of-range positive dip clamps to the dip 1.0 result.
+        for id in all_ids {
+            let full = viewmodel_landing_offset(1.0, id);
+            let over = viewmodel_landing_offset(2.0, id);
+            assert!(
+                (over - full).abs() < 1e-6,
+                "id {id:?} full {full} over {over}"
+            );
+        }
+        // Sweep [0, 1] for the two extremes: finite, bounded by 0.3 * max,
+        // equal to landing_dip_offset(dip) * (scale - 1.0), deterministic.
+        for (id, scale) in [("sniper", 1.25_f32), ("smg", 0.85_f32)] {
+            for i in 0..=100 {
+                let dip = i as f32 / 100.0;
+                let v = viewmodel_landing_offset(dip, id);
+                assert!(v.is_finite(), "{id} dip {dip} gave {v}");
+                assert!(v.abs() <= max * 0.3 + 1e-6, "{id} dip {dip} gave {v}");
+                assert!(
+                    (v - landing_dip_offset(dip) * (scale - 1.0)).abs() < 1e-6,
+                    "{id} dip {dip} gave {v}"
+                );
+                assert_eq!(v, viewmodel_landing_offset(dip, id));
+            }
+        }
     }
 
     #[test]
