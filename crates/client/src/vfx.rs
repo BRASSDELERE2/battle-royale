@@ -75,12 +75,14 @@
 //! and fall-scaled landing dust are unchanged.
 //!
 //! Hit pops: the pooled hit-confirm diamond pop and its spark burst also carry
-//! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]) and `life_scale`
-//! (see [`hit_pop_life_weapon_scale`]) through [`VfxQueue::hit_pop_for`]:
+//! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]), `life_scale`
+//! (see [`hit_pop_life_weapon_scale`]) and `spin_scale` (see
+//! [`hit_pop_spin_weapon_scale`]) through [`VfxQueue::hit_pop_for`]:
 //! sniper/shotgun/LMG pop a larger diamond, throw faster, larger sparks and
 //! linger a little longer, while the SMG pops smaller, softer and snappier.
-//! Counts, spin rates and the `hit_pop_scale` curve stay unchanged; the
-//! legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
+//! Heavy weapons' pop diamonds also tumble slower and weightier while the
+//! SMG's spins faster (base rates, kill-vs-hit boost and counts stay
+//! unchanged); the legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -358,6 +360,12 @@ pub struct HitPop {
     /// [`hit_pop_life_weapon_scale`] and [`sanitize_hit_pop_life_scale`]).
     /// 1.0 is the legacy neutral lifetime.
     pub life_scale: f32,
+    /// Per-weapon tumble-spin multiplier stored sanitized (non-finite falls
+    /// back to 1.0, finite values clamp to `[0.5, 1.5]`; see
+    /// [`hit_pop_spin_weapon_scale`] and [`sanitize_impact_scale`]). It
+    /// multiplies both spin axes of [`hit_pop_spin_rates`]; 1.0 is the legacy
+    /// neutral spin.
+    pub spin_scale: f32,
 }
 
 /// Events queued by gameplay systems; drained once per frame by
@@ -392,13 +400,17 @@ pub enum VfxEvent {
     /// `life_scale` is the per-weapon pop lifetime multiplier (see
     /// [`hit_pop_life_weapon_scale`]): it multiplies the base
     /// [`hit_pop_life`] of hit or kill pops and is sanitized at emit the same
-    /// way. The legacy [`VfxQueue::hit_pop`] API always sends 1.0 for both
-    /// scales.
+    /// way. `spin_scale` is the per-weapon tumble-spin multiplier (see
+    /// [`hit_pop_spin_weapon_scale`]): it multiplies both axes of
+    /// [`hit_pop_spin_rates`], is sanitized at emit the same way and is stored
+    /// on the slot to scale the diamond's tumble. The legacy
+    /// [`VfxQueue::hit_pop`] API always sends 1.0 for all three scales.
     HitPop {
         pos: Vec3,
         killed: bool,
         size_scale: f32,
         life_scale: f32,
+        spin_scale: f32,
     },
     DeathPuff {
         pos: Vec3,
@@ -497,10 +509,11 @@ impl VfxQueue {
         });
     }
     /// Queue a hit-confirm pop at the last local impact with the legacy
-    /// neutral `size_scale` and `life_scale` of 1.0. Prefer
+    /// neutral `size_scale`, `life_scale` and `spin_scale` of 1.0. Prefer
     /// [`VfxQueue::hit_pop_for`] when the shooter's weapon id is known so
-    /// heavy guns pop a larger diamond with faster, larger sparks and linger a
-    /// little longer, while the SMG pops smaller, softer and snappier.
+    /// heavy guns pop a larger diamond with faster, larger sparks, linger a
+    /// little longer and tumble slower and weightier, while the SMG pops
+    /// smaller, softer, snappier and spins faster.
     #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn hit_pop(&mut self, killed: bool) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
@@ -509,14 +522,17 @@ impl VfxQueue {
             killed,
             size_scale: 1.0,
             life_scale: 1.0,
+            spin_scale: 1.0,
         });
     }
     /// Queue a hit-confirm pop at the last local impact for `weapon_id`,
-    /// carrying its [`hit_pop_weapon_scale`] and
-    /// [`hit_pop_life_weapon_scale`] in the event. The size scale drives the
-    /// pop diamond size, spark burst speed and spark size; the lifetime scale
-    /// scales the pop's base lifetime so heavy weapons linger and the SMG
-    /// stays snappy. Counts and spin are unchanged.
+    /// carrying its [`hit_pop_weapon_scale`], [`hit_pop_life_weapon_scale`]
+    /// and [`hit_pop_spin_weapon_scale`] in the event. The size scale drives
+    /// the pop diamond size, spark burst speed and spark size; the lifetime
+    /// scale scales the pop's base lifetime so heavy weapons linger and the
+    /// SMG stays snappy; the spin scale multiplies both tumble-spin axes so
+    /// heavy weapons' pop diamonds turn slower and weightier while the SMG's
+    /// spins faster. Spark and pop counts stay unchanged.
     pub fn hit_pop_for(&mut self, killed: bool, weapon_id: &str) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
         self.events.push(VfxEvent::HitPop {
@@ -524,6 +540,7 @@ impl VfxQueue {
             killed,
             size_scale: hit_pop_weapon_scale(weapon_id),
             life_scale: hit_pop_life_weapon_scale(weapon_id),
+            spin_scale: hit_pop_spin_weapon_scale(weapon_id),
         });
     }
     pub fn death_puff(&mut self, pos: Vec3) {
@@ -1023,6 +1040,20 @@ pub fn hit_pop_life_for(killed: bool, weapon_id: &str) -> f32 {
     hit_pop_life(killed) * hit_pop_life_weapon_scale(weapon_id)
 }
 
+/// Per-weapon tumble-spin rate scale for a hit-confirm pop: sniper 0.75,
+/// lmg 0.85, shotgun 0.9, smg 1.25, rifle and unknown/empty ids 1.0. Heavy
+/// weapons' pop diamonds turn slower and weightier while the SMG's spins
+/// faster. Always finite and positive, bounded in [0.7, 1.3].
+pub fn hit_pop_spin_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.75,
+        "lmg" => 0.85,
+        "shotgun" => 0.9,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
 /// Peak-scale multiplier for a hit pop before the expansion/fade curve is
 /// applied. Killing blows pop noticeably larger (1.0 vs 0.55).
 pub fn hit_pop_base_scale(killed: bool) -> f32 {
@@ -1033,6 +1064,17 @@ pub fn hit_pop_base_scale(killed: bool) -> f32 {
 /// pop age `t`) for a hit pop. Killing blows spin faster than normal hits.
 pub fn hit_pop_spin_rates(killed: bool) -> (f32, f32) {
     if killed { (2.2, 3.4) } else { (1.2, 2.0) }
+}
+
+/// Hit-pop tumble spin rates `(yaw, pitch)` in rad/s for a `killed` outcome
+/// with a weapon's [`hit_pop_spin_weapon_scale`]: [`hit_pop_spin_rates`]
+/// `(killed)` with both axes multiplied by the weapon's spin scale. Always
+/// finite and positive.
+#[allow(dead_code)] // convenience helper for callers/tests; runtime uses the stored per-slot spin scale
+pub fn hit_pop_spin_rates_for(killed: bool, weapon_id: &str) -> (f32, f32) {
+    let (yaw, pitch) = hit_pop_spin_rates(killed);
+    let scale = hit_pop_spin_weapon_scale(weapon_id);
+    (yaw * scale, pitch * scale)
 }
 
 /// Scale of a hit pop at normalized age `t` in `0..=1` (clamped; non-finite
@@ -1379,6 +1421,7 @@ fn setup_vfx_pool(
             active: false,
             size_scale: 1.0,
             life_scale: 1.0,
+            spin_scale: 1.0,
         });
     }
     // Scorch decals: unit quad lying in the XZ plane facing +Y (positions
@@ -1546,7 +1589,7 @@ fn update_vfx(
             );
         }
         if state.frame.is_multiple_of(54) {
-            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true, 1.0, 1.0);
+            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true, 1.0, 1.0, 1.0);
         }
         // Keep the muzzle flash lit and stream tracers so a screenshot
         // at any frame catches muzzle + burst (+ usually a tracer).
@@ -1664,7 +1707,13 @@ fn update_vfx(
         if let Ok((mut tf, _)) = transforms.get_mut(hp.entity) {
             tf.translation = hp.pos;
             let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
-            tf.rotation = Quat::from_euler(bevy::math::EulerRot::YXZ, t * yaw, t * pitch, 0.0);
+            let spin = sanitize_impact_scale(hp.spin_scale);
+            tf.rotation = Quat::from_euler(
+                bevy::math::EulerRot::YXZ,
+                t * yaw * spin,
+                t * pitch * spin,
+                0.0,
+            );
             tf.scale = Vec3::splat(s.max(0.01));
         }
         if let Ok(mut v) = visibility.get_mut(hp.entity) {
@@ -1808,10 +1857,11 @@ fn emit_event(
             killed,
             size_scale,
             life_scale,
+            spin_scale,
         } => {
             let scale = sanitize_impact_scale(size_scale);
             if pos != Vec3::ZERO {
-                fire_hit_pop(pool, pos, killed, scale, life_scale);
+                fire_hit_pop(pool, pos, killed, scale, life_scale, spin_scale);
             }
             let sparks = scaled_count(hit_pop_spark_base(killed), density);
             emit_burst(
@@ -1989,14 +2039,25 @@ fn place_decal(
 /// callers cannot inject NaN into the pooled slot's transform scale.
 /// `life_scale` is the per-weapon lifetime multiplier and is sanitized the
 /// same way (see [`sanitize_hit_pop_life_scale`]) before it scales
-/// [`hit_pop_life`] at use. Spin and the [`hit_pop_scale`] curve are
-/// unchanged; the stored size scale multiplies the diamond's final size.
-fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32, life_scale: f32) {
+/// [`hit_pop_life`] at use. `spin_scale` is the per-weapon tumble-spin
+/// multiplier and is sanitized the same way (see [`sanitize_impact_scale`])
+/// before it scales both axes of [`hit_pop_spin_rates`] at use. The
+/// [`hit_pop_scale`] curve is unchanged; the stored size scale multiplies the
+/// diamond's final size.
+fn fire_hit_pop(
+    pool: &mut VfxPool,
+    pos: Vec3,
+    killed: bool,
+    size_scale: f32,
+    life_scale: f32,
+    spin_scale: f32,
+) {
     if pool.hit_pops.is_empty() {
         return;
     }
     let size_scale = sanitize_impact_scale(size_scale);
     let life_scale = sanitize_hit_pop_life_scale(life_scale);
+    let spin_scale = sanitize_impact_scale(spin_scale);
     // Round-robin over the 4 slots: track via a static-ish scan for the
     // oldest inactive/first slot (cheap, 4 entries, no extra state).
     let idx = pool
@@ -2023,6 +2084,7 @@ fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32, li
         active: true,
         size_scale,
         life_scale,
+        spin_scale,
     };
 }
 
@@ -4272,6 +4334,7 @@ mod tests {
                 killed,
                 size_scale,
                 life_scale,
+                spin_scale,
             } => {
                 assert_eq!(p, pos);
                 assert!(killed);
@@ -4279,6 +4342,8 @@ mod tests {
                 assert!(size_scale.is_finite());
                 assert!((life_scale - 1.25).abs() < 1e-6);
                 assert!(life_scale.is_finite());
+                assert!((spin_scale - 0.75).abs() < 1e-6);
+                assert!(spin_scale.is_finite());
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -4291,18 +4356,20 @@ mod tests {
                 killed,
                 size_scale,
                 life_scale,
+                spin_scale,
             } => {
                 assert_eq!(p, pos);
                 assert!(!killed);
                 assert_eq!(size_scale, 1.0);
                 assert_eq!(life_scale, 1.0);
+                assert_eq!(spin_scale, 1.0);
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
         // Fresh queue with no recorded impact falls back to the origin.
         let mut fresh = VfxQueue::default();
         assert_eq!(fresh.last_impact, None);
-        fresh.hit_pop_for(true, "smg");
+        fresh.hit_pop_for(false, "smg");
         assert_eq!(fresh.events.len(), 1);
         match fresh.events[0] {
             VfxEvent::HitPop {
@@ -4310,13 +4377,16 @@ mod tests {
                 killed,
                 size_scale,
                 life_scale,
+                spin_scale,
             } => {
                 assert_eq!(p, Vec3::ZERO);
-                assert!(killed);
+                assert!(!killed);
                 assert!((size_scale - 0.85).abs() < 1e-6);
                 assert!(size_scale.is_finite());
                 assert!((life_scale - 0.85).abs() < 1e-6);
                 assert!(life_scale.is_finite());
+                assert!((spin_scale - 1.25).abs() < 1e-6);
+                assert!(spin_scale.is_finite());
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -4330,11 +4400,13 @@ mod tests {
                 killed,
                 size_scale,
                 life_scale,
+                spin_scale,
             } => {
                 assert_eq!(p, Vec3::new(0.5, 1.5, -2.0));
                 assert!(!killed);
                 assert_eq!(size_scale, 1.0);
                 assert_eq!(life_scale, 1.0);
+                assert_eq!(spin_scale, 1.0);
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -4353,22 +4425,100 @@ mod tests {
                     killed: ka,
                     size_scale: sa,
                     life_scale: la,
+                    spin_scale: spa,
                 },
                 VfxEvent::HitPop {
                     pos: pb,
                     killed: kb,
                     size_scale: sb,
                     life_scale: lb,
+                    spin_scale: spb,
                 },
             ) => {
                 assert_eq!(pa, pb);
                 assert_eq!(ka, kb);
                 assert_eq!(sa, sb);
                 assert_eq!(la, lb);
+                assert_eq!(spa, spb);
                 assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
                 assert!((*la - 1.15).abs() < 1e-6 && la.is_finite());
+                assert!((*spa - 0.85).abs() < 1e-6 && spa.is_finite());
             }
             other => panic!("expected two HitPop events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hit_pop_spin_weapon_scale_biases_light_and_heavy() {
+        let sniper = hit_pop_spin_weapon_scale("sniper");
+        let lmg = hit_pop_spin_weapon_scale("lmg");
+        let shotgun = hit_pop_spin_weapon_scale("shotgun");
+        let smg = hit_pop_spin_weapon_scale("smg");
+        let rifle = hit_pop_spin_weapon_scale("rifle");
+        let empty = hit_pop_spin_weapon_scale("");
+        let unknown = hit_pop_spin_weapon_scale("railgun");
+        assert!((sniper - 0.75).abs() < 1e-6);
+        assert!((lmg - 0.85).abs() < 1e-6);
+        assert!((shotgun - 0.9).abs() < 1e-6);
+        assert!((smg - 1.25).abs() < 1e-6);
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        for (id, s) in [
+            ("sniper", sniper),
+            ("lmg", lmg),
+            ("shotgun", shotgun),
+            ("smg", smg),
+            ("rifle", rifle),
+            ("", empty),
+            ("railgun", unknown),
+        ] {
+            assert!(
+                s.is_finite() && s > 0.0 && (0.7..=1.3).contains(&s),
+                "weapon {id} mapped to bad hit pop spin scale {s}"
+            );
+        }
+        assert!(
+            smg > rifle && rifle > shotgun && shotgun > lmg && lmg > sniper,
+            "expected smg > rifle > shotgun > lmg > sniper"
+        );
+        assert_eq!(sniper, hit_pop_spin_weapon_scale("sniper"), "deterministic");
+    }
+
+    #[test]
+    fn hit_pop_spin_rates_for_scales_base_rates() {
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle"] {
+            let scale = hit_pop_spin_weapon_scale(id);
+            for killed in [false, true] {
+                let (base_yaw, base_pitch) = hit_pop_spin_rates(killed);
+                let (yaw, pitch) = hit_pop_spin_rates_for(killed, id);
+                assert!((yaw - base_yaw * scale).abs() < 1e-6);
+                assert!((pitch - base_pitch * scale).abs() < 1e-6);
+                assert!(yaw.is_finite() && yaw > 0.0);
+                assert!(pitch.is_finite() && pitch > 0.0);
+            }
+            let (hit_yaw, hit_pitch) = hit_pop_spin_rates_for(false, id);
+            let (kill_yaw, kill_pitch) = hit_pop_spin_rates_for(true, id);
+            assert!(
+                kill_yaw > hit_yaw && kill_pitch > hit_pitch,
+                "kill pop should spin faster than hit pop for {id}"
+            );
+        }
+        for killed in [false, true] {
+            let (base_yaw, base_pitch) = hit_pop_spin_rates(killed);
+            let (rifle_yaw, rifle_pitch) = hit_pop_spin_rates_for(killed, "rifle");
+            assert!((rifle_yaw - base_yaw).abs() < 1e-6);
+            assert!((rifle_pitch - base_pitch).abs() < 1e-6);
+        }
+        let (sniper_kill_yaw, sniper_kill_pitch) = hit_pop_spin_rates_for(true, "sniper");
+        assert!((sniper_kill_yaw - 1.65).abs() < 1e-5);
+        assert!((sniper_kill_pitch - 2.55).abs() < 1e-5);
+        let (smg_hit_yaw, smg_hit_pitch) = hit_pop_spin_rates_for(false, "smg");
+        assert!((smg_hit_yaw - 1.5).abs() < 1e-5);
+        assert!((smg_hit_pitch - 2.5).abs() < 1e-5);
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let raw = hit_pop_spin_weapon_scale(id);
+            assert!((sanitize_impact_scale(raw) - raw).abs() < 1e-6);
         }
     }
 
