@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#666)
+## Client feature/graphics pass (2026-12-15, PRs #394-#668)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2408,6 +2408,26 @@
   `muzzle_smoke_for_records_weapon_scale` (sniper 1.35/1.25, legacy
   1.0/1.0, unknown-blaster 1.0/1.0, smg 0.8/0.85, deterministic repeats)
   (574 tests passed at merge).
+- **Screenshot toast breathing alpha pulse (#668)**: `screenshot_key.rs`
+  gains `SCREENSHOT_TOAST_PULSE_MIN = 0.78` and
+  `SCREENSHOT_TOAST_PULSE_RAD_PER_S = 6.0` right after
+  `SCREENSHOT_TOAST_FADE_S`, plus pure
+  `pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32` right
+  after the unchanged `screenshot_toast_alpha`: `base =
+  screenshot_toast_alpha(timer)`; returns 0.0 when `base <= 0.0`; non-finite
+  `t` uses 0.0 (midpoint factor); `s = 0.5 + 0.5 * sin(tt *
+  SCREENSHOT_TOAST_PULSE_RAD_PER_S)`; returns `base *
+  (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)`
+  (bounded in `0.0..=1.0`, never above the fade envelope).
+  `update_screenshot_toast` now reads `t = time.elapsed_secs()` and writes
+  `alpha = screenshot_toast_pulse_alpha(toast.timer, t)`; the dt/timer
+  guards, hide gate (`alpha <= 0.0`, i.e. only when the fade envelope is
+  zero) and `Color::srgba(1.0, 1.0, 1.0, alpha)` write are unchanged.
+  `screenshot_toast_alpha` itself is unchanged (fully opaque until the last
+  0.4 s, linear fade to 0). Module docs and system doc comment updated; tests
+  `screenshot_toast_pulse_alpha_breathes_within_fade_envelope` and
+  `screenshot_toast_pulse_alpha_keeps_fade_envelope_bounds` (576 tests
+  passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
