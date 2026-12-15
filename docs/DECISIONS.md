@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#438)
+## Client feature/graphics pass (2026-12-15, PRs #394-#448)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -164,6 +164,13 @@
   landing dip (#426: `landing_dip_scale` ramps 0 at -4 m/s to 1 at
   -12 m/s on the same landing edge as the dust puff, max eye drop
   0.07 m, decay 6.5/s) offsets the shared eye downward on both cameras;
+  the shared roll also adds the slide lean (#441): `LocalPlayer.slide_tilt`
+  eases each fixed tick toward `slide_tilt_target` (1.0 only for
+  `MoveState::Sliding`, else 0.0) via `slide_tilt_step` at
+  `SLIDE_TILT_RESPONSE_PER_S = 9.0`, clamped 0..=1 with non-finite guards,
+  and `slide_camera_roll` scales it by `SLIDE_ROLL_RAD = -0.06` rad
+  (about -3.4 deg) next to `camera_punch_roll`; at tilt 0 the rotation is
+  exactly the old one;
   look sway (#408), reload dip/roll (#397), switch raise (#405) and
   idle breathing sway (#435: `idle_sway(t, moving_amt)` sines at 1.3 and
   1.9 rad/s with amplitude 0.004 m right and 0.004 x 0.6 m up, scaled by
@@ -216,7 +223,12 @@
   back to -Z). Muzzle smoke has its own `ParticleKind::MuzzleSmoke` (idx 5,
   params -1.0/1.8/2.2/0.035: rises, drag, grows, 0.7 s life) and sixth
   translucent warm material (0.86, 0.82, 0.74, alpha 0.38), separate from
-  the pale terrain dust. Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
+  the pale terrain dust (#444): `VfxEvent::MuzzleSmoke { pos }` via
+  `VfxQueue::muzzle_smoke(pos)` emits one wisp per shot, not
+  density-scaled, `MUZZLE_SMOKE_LIFE_S = 0.7`, velocity (+-0.25, 0.55,
+  +-0.25) m/s, start size 1.4x base; the fire site calls
+  `vfx_q.muzzle_smoke(muzzle_smoke_pos(...))` and `VFX_ENTITY_CAP`
+  stays 279. Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
   Tab scoreboard panel (#413) live in `hud.rs`, plus one zone wall
   entity (#406). Ambient dust motes (#431, `ambient_fx.rs`) are a single
   merged mesh of `MOTE_COUNT = 36` tiny additive unlit cubes (288 verts,
@@ -306,7 +318,47 @@
   spot (`srgba(1.0, 0.85, 0.30, alpha)`, fading over the last 0.35 s).
   All of these are pooled nodes driven through separate ParamSet arms
   (p5 ZoneBannerText, p6 EquipToastText, p7 FightBannerText) so they
-  never collide with `HudTextRow`.
+  never collide with `HudTextRow`. Ammo pulse (#443):
+  `ammo_color(reloading, low_ammo, alive, t)` returns
+  `AMMO_RELOAD_COLOR` srgb(0.95, 0.75, 0.30) while reloading; when low
+  (ammo at or below `max(mag/4, 1)`) and alive it lerps per channel from
+  `AMMO_LOW_COLOR` srgb(0.92, 0.28, 0.20) to `AMMO_LOW_PULSE_COLOR`
+  srgb(1.0, 0.48, 0.36) with `s = 0.5 + 0.5*sin(t * 7.0)`
+  (`AMMO_PULSE_RAD_PER_S = 7.0`, non-finite `t` -> 0.0 resting at the
+  midpoint); otherwise white. It is evaluated every frame in the ammo
+  row colour arm so the digits stay on the ~0.1 s text refresh while the
+  colour animates smoothly. F10 HUD toggle (#448):
+  `hud_visible(menu_open, hud_hidden) = !(menu_open || hud_hidden)`;
+  `HudState.hud_hidden` toggles on `keys.just_pressed(KeyCode::F10)` and
+  every former `menu_open` gate in `update_hud` now uses `hide_hud`
+  (scoreboard, the panels Visibility loop, feed rows, zone banner, equip
+  toast, FIGHT banner, vignette alpha, crosshair show, HudTextRow show);
+  `update_nameplates` takes `Option<Res<HudState>>` and hides with the
+  same rule; the help overlay lists "F12: screenshot  F10: HUD".
+- **Audio cue wiring (#446, #447)**: `dry_fire_edge(fire_edge, locked,
+  alive, cooldown, reloading, ammo)` = edge && locked && alive &&
+  cooldown <= 0 && (reloading > 0 || ammo == 0) plays `SfxEvent::DryFire`
+  on the click edge, mutually exclusive with fire. `reload_transition(was_reloading,
+  reloading) -> Option<bool>` drives `ReloadStart`/`ReloadEnd` through
+  `LocalPlayer.was_reloading` each fixed tick (covers auto-reload, manual
+  R, cancel by switch and server syncs; NaN counts as not reloading).
+  `match_end_is_victory`, `lobby_countdown_started` and
+  `weapon_equip_changed` are the pure edge helpers: `Equip` plays at the
+  three local switch sites (digit, Q, wheel) and from the server
+  `WeaponState` only when the equipped id actually changed (optimistic
+  equip updates the id, so the confirming state does not double-play);
+  `ZoneWarning` plays on each `ZoneWarning`; `Countdown` on the
+  `LobbyUpdate` edge into state 1 (`prev != 1 && new == 1`);
+  `VictoryStinger`/`DefeatStinger` on `MatchEnd` by
+  `net.player_id == Some(winner_id)`.
+- **Loot pickup highlight (#445)**: `LOOT_HIGHLIGHT_SCALE = 1.18`;
+  `nearest_in_range(iterator, range)` picks the smallest finite distance
+  at or below `LOOT_PICKUP_RANGE_M` (first wins ties, non-finite
+  distances ignored, `None` for non-finite or non-positive range).
+  `update_loot_visuals` finds the highlighted slot allocation-free from
+  `local.state.pos.distance(loot_world_pos(...))` (the same rule and
+  distance as the pickup prompt) and scales only that crate; marker
+  beams are untouched.
 - **Persisted settings backward compatibility (#399, #404, #419)**:
   `PersistedSettings` uses struct-level serde defaults, so files
   written before the FOV and effects density rows parse with the new
@@ -324,8 +376,9 @@
   0 and Esc both return to Main; the screen parser hook also accepts
   `"controls"`. The list now also states "Wheel: cycle" on the weapons
   line and adds "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog"
-  (#438); `SPLASHES` grew to 18 entries with the original 15 kept in
-  order and `pick_splash` unchanged.
+  (#438), extended to "/ F10 HUD" so the F10 toggle is discoverable from
+  the Controls screen; `SPLASHES` grew to 18 entries with the original
+  15 kept in order and `pick_splash` unchanged.
 - **F12 screenshot key (#440)**: `screenshot_key.rs` captures the primary
   window to `screenshots/shot_NNNN.png` (four-digit minimum, wider for
   larger indices) on each F12 press; `just_pressed` limits it to one shot
@@ -335,7 +388,9 @@
   with `next_index_from_names` (one past the highest `shot_NNNN.png`, or
   1 when none), so earlier captures are never overwritten. The help
   overlay (H) and the main-menu Controls screen now list "F12:
-  screenshot", and `screenshots/` is git-ignored.
+  screenshot", and `screenshots/` is git-ignored. The F10 HUD toggle
+  (#448) pairs with it for clean captures: the help overlay lists
+  "F10: HUD" and the Controls line covers it as well.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

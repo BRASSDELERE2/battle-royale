@@ -73,6 +73,8 @@ positions hash. Two runs with the same seed print the same hash.
 | `F5` / `F6` | wireframe / fog |
 | `F7` | mute toggle |
 | `F8` | audio debug gizmos |
+| `F10` | hide/show the whole HUD (clean screenshots) |
+| `F12` | numbered screenshot to `screenshots/shot_NNNN.png` |
 | `H` | help overlay |
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
@@ -131,10 +133,12 @@ Working, in the current build:
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
-  and F12: screenshot); pressing F12 on any screen saves a numbered
-  screenshot to `screenshots/shot_NNNN.png` (the directory is
+  F10 HUD toggle, and F12: screenshot); pressing F12 on any screen saves
+  a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
-  health/shield with ghost bars, ammo + reload, hitmarker, dynamic
+  health/shield with ghost bars, ammo + reload (the ammo counter turns
+  amber while reloading and pulses between deep and bright red when the
+  magazine is low), hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
@@ -143,7 +147,10 @@ Working, in the current build:
   and per-player health/OUT rows), and projected nameplates over visible
   remote players (id + health, colour-coded green/amber/red, pooled).
   Shield hits flash the shield bar and add a blue vignette pulse beside
-  the red health vignette; the help overlay (H) lists the Tab scoreboard.
+  the red health vignette; the help overlay (H) lists the Tab scoreboard
+  and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
+  banners, toasts, vignette, crosshair and nameplates) for clean
+  screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
   server drops the zone radius, a "FIGHT!" banner marks the countdown to
   live transition, a gold "EQUIPPED {weapon}" toast confirms weapon
@@ -164,7 +171,9 @@ Working, in the current build:
   muzzle flash materials and muzzle light tinted per weapon), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
   sway and a subtle idle breathing sway, while the world camera gets a
-  +6 deg sprint FOV kick on top of the user FOV and both cameras get a
+  +6 deg sprint FOV kick on top of the user FOV, a subtle roll lean
+  during slides (easing to about -3.4 deg and back at 9/s, exact old
+  rotation when not sliding), and both cameras get a
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
@@ -174,12 +183,14 @@ Working, in the current build:
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, pulsing while you are outside
   it), floating weapon crates over floor loot tinted per weapon with
-  glowing additive marker beams above them, and drifting warm dust motes
+  glowing additive marker beams above them (the nearest crate inside
+  pickup range scales up 1.18x to highlight it), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, local and remote landing/footstep dust, muzzle
-  smoke wisps, a sparkle burst where picked-up loot vanishes, ejected
+  smoke wisps as their own warm translucent particle kind (one per shot,
+  rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire, and bullet-impact scorch decals
   aligned to the hit surface normal.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
@@ -187,7 +198,12 @@ Working, in the current build:
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
   jingles, and real gunshots (Tabasco, CC-BY 3.0 — see Assets). The
   game emits cues for local/remote footsteps, land/jump/slide, fire,
-  impacts, hitmarkers, grapple attach, death and purchases. Grapple sounds are generic RPG-audio candidates. Whiz-by recordings and outdoor ambience/menu loops are mapped in `audio.rs` (emission for ambience loops pending); stone/metal footsteps use genuine labelled CC0 sets.
+  dry-fire click on an empty or reloading trigger pull, reload start/end
+  on the local timer edges, weapon equip on switches (optimistic local
+  switch plus authoritative sync without double-playing), zone warning
+  when the zone shrinks, a countdown tick when the lobby enters
+  countdown, victory/defeat stingers on match end, impacts, hitmarkers,
+  grapple attach, death and purchases. Grapple sounds are generic RPG-audio candidates. Whiz-by recordings and outdoor ambience/menu loops are mapped in `audio.rs` (emission for ambience loops pending); stone/metal footsteps use genuine labelled CC0 sets.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
