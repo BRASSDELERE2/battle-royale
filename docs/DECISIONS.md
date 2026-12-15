@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#521)
+## Client feature/graphics pass (2026-12-15, PRs #394-#523)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -181,6 +181,21 @@
   non-finite inputs) only offset the viewmodel `base`/rotation and sum
   additively. When every timer is zero the viewmodel pose is exactly the
   historical rest pose.
+- **Grapple vertical-speed FOV kick (#523)**: pure
+  `pub fn fov_speed_with_grapple(hspeed: f32, vertical_speed: f32,
+  attached: bool) -> f32` next to `speed_fov`: returns `hspeed` unchanged
+  when not attached or if either input is non-finite; when attached and
+  both finite it returns `sqrt(hspeed^2 + vertical_speed^2)`, falling back
+  to `hspeed` if the squared sum overflows to non-finite. `update_camera`
+  computes `fov_speed = fov_speed_with_grapple(hspeed,
+  local.state.vel.y, local.state.grapple.phase ==
+  GrapplePhase::Attached)` and passes it to the existing `speed_fov(base_fov,
+  fov_speed, world.cfg.walk_speed, world.cfg.sprint_speed)`, so straight-up
+  and diagonal grapple pulls widen the world camera while normal
+  walking/sprinting/jumping stays horizontal-only; `speed_fov`, `fov_step`,
+  camera rotation/eye/bob/flinch logic and the fixed viewmodel FOV are
+  untouched. Tests `fov_speed_with_grapple_includes_vertical_only_when_attached`
+  and `fov_speed_with_grapple_feeds_speed_fov`.
 - **Dry-fire viewmodel dip (#495)**: `DRY_FIRE_KICK_DECAY_PER_S = 7.0`,
   `DRY_FIRE_DIP_M = 0.018`, `DRY_FIRE_BACK_M = 0.012`.
   `dry_fire_kick_decay(kick, dt)` linearly decays the weight at 7/s floored
