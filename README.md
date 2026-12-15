@@ -349,8 +349,12 @@ Working, in the current build:
   scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
   smg 0.55; still decays at 5/s), the viewmodel walk-bob amplitude scales per
   weapon (sniper 0.75x steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x
-  liveliest, rifle/unknown 1.0x) while the camera bob, idle sway and sprint
-  pose stay unchanged, the world camera gets a
+  liveliest, rifle/unknown 1.0x) while the camera bob stays unchanged, the
+  idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
+  steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x liveliest, rifle/unknown
+  1.0x) and is still exactly zero at t = 0 and at full movement so sprint
+  poses are unchanged, with the same non-finite guards and bounds, the world
+  camera gets a
   +6 deg sprint FOV kick on top of the user FOV (while the grapple is
   attached, the FOV speed input includes vertical velocity — total 3D
   speed — so straight-up and diagonal pulls widen the view, while normal

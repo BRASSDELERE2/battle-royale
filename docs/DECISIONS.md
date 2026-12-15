@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#612)
+## Client feature/graphics pass (2026-12-15, PRs #394-#614)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1859,6 +1859,22 @@
   hide/visibility logic are unchanged. Loop comment and module docs
   updated; tests `equip_toast_stats_line_formats_mag_and_total_damage` and
   `equip_toast_stats_line_matches_catalog_weapons`.
+- **Per-weapon viewmodel idle sway scale (#614)**: `game.rs` gains pure
+  `pub fn viewmodel_idle_scale(weapon_id: &str) -> f32`: sniper 0.75
+  (steadiest), lmg 0.85, shotgun 0.9, smg 1.15 (liveliest), rifle/unknown/
+  empty 1.0 (finite, in `[0.5, 1.5]`). Pure
+  `pub fn viewmodel_idle_sway(t: f32, moving_amt: f32, weapon_id: &str) ->
+  (f32, f32)` returns `idle_sway(t, moving_amt)` multiplied componentwise by
+  `viewmodel_idle_scale(weapon_id)`
+  and preserves every guard: non-finite `t` or `moving_amt` gives `(0.0,
+  0.0)`, exactly zero at `t == 0.0` and at `moving_amt >= 1.0`, else bounded
+  `|right_m| <= IDLE_SWAY_AMP_M * 1.5` and `|up_m| <= IDLE_SWAY_AMP_M *
+  IDLE_SWAY_UP_FACTOR * 1.5`. `update_viewmodel` now calls
+  `viewmodel_idle_sway(time.elapsed_secs(), bob_amt, &local.weapon.id)`
+  replacing the inline `idle_sway` call; sprint poses, camera bob and sway
+  constants are unchanged. Call-site comment and module docs updated; tests
+  `viewmodel_idle_scale_per_weapon_and_catalog` and
+  `viewmodel_idle_sway_scales_amplitude_per_weapon`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
