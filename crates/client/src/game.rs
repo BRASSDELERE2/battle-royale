@@ -2114,6 +2114,21 @@ fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> 
     base_fov + SPRINT_FOV_KICK_RAD * s
 }
 
+/// User-configured base world FOV in radians: non-finite falls back to
+/// [`WORLD_FOV_RAD`] (75°), finite values clamp to 60..=110°. The
+/// sprint kick in [`speed_fov`] is added on top of this base.
+fn user_base_fov(setting_deg: f32) -> f32 {
+    if !setting_deg.is_finite() {
+        return WORLD_FOV_RAD;
+    }
+    setting_deg
+        .clamp(
+            crate::menu::WORLD_FOV_MIN_DEG,
+            crate::menu::WORLD_FOV_MAX_DEG,
+        )
+        .to_radians()
+}
+
 /// One frame of FOV smoothing: step `current` toward `target` with a
 /// frame-rate-independent factor, never overshooting. `dt <= 0` is a
 /// no-op; a non-finite `current` snaps to the target so a bad value
@@ -2232,6 +2247,9 @@ fn update_camera(
         With<Camera3d>,
     >,
     mut world_fov: Query<&mut Projection, With<WorldCamera>>,
+    // Settings base FOV (menu.rs, persisted); absent falls back to the
+    // historical 75° so headless/test apps without it still work.
+    user_settings: Option<Res<crate::menu::UserSettings>>,
 ) {
     let dt = time.delta_secs();
     // Visual (reconciliation) offset decays to zero over ~100 ms.
@@ -2261,8 +2279,14 @@ fn update_camera(
     // game feel. The viewmodel camera keeps its fixed FOV so the
     // weapon itself does not visibly distort.
     let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
+    let base_fov = user_base_fov(
+        user_settings
+            .as_deref()
+            .map(|u| u.persisted.world_fov_deg)
+            .unwrap_or(75.0),
+    );
     let target = speed_fov(
-        WORLD_FOV_RAD,
+        base_fov,
         hspeed,
         world.cfg.walk_speed,
         world.cfg.sprint_speed,
@@ -2852,6 +2876,27 @@ mod tests {
         assert!((fov_step(fov, target, 10.0) - target).abs() < 1e-6);
         // A non-finite current value snaps to the target instead of sticking.
         assert_eq!(fov_step(f32::NAN, target, 1.0 / 60.0), target);
+    }
+
+    #[test]
+    fn user_base_fov_defaults_clamps_and_rejects_non_finite() {
+        // Default 75 degrees equals the historical world FOV.
+        assert!((user_base_fov(75.0) - WORLD_FOV_RAD).abs() < 1e-6);
+        assert!((user_base_fov(90.0) - 90.0_f32.to_radians()).abs() < 1e-6);
+        assert!((user_base_fov(10.0) - 60.0_f32.to_radians()).abs() < 1e-6);
+        assert!((user_base_fov(200.0) - 110.0_f32.to_radians()).abs() < 1e-6);
+        assert_eq!(user_base_fov(f32::NAN), WORLD_FOV_RAD);
+        assert_eq!(user_base_fov(f32::INFINITY), WORLD_FOV_RAD);
+        assert_eq!(user_base_fov(f32::NEG_INFINITY), WORLD_FOV_RAD);
+    }
+
+    #[test]
+    fn sprint_kick_adds_on_top_of_user_base_fov() {
+        let base = user_base_fov(90.0);
+        let full = speed_fov(base, 7.0, 4.5, 7.0);
+        assert!((full - 96.0_f32.to_radians()).abs() < 1e-5);
+        // Walk speed stays exactly at the user's base FOV.
+        assert_eq!(speed_fov(base, 4.5, 4.5, 7.0), base);
     }
 
     #[test]

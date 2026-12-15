@@ -282,6 +282,9 @@ pub struct PersistedSettings {
     pub ambience: f32,
     /// Mouse-look multiplier over game.rs's base `MOUSE_SENS`.
     pub mouse_sensitivity: f32,
+    /// Base vertical/horizontal world camera FOV in degrees (60..=110,
+    /// default 75). game.rs applies the sprint FOV kick on top of this.
+    pub world_fov_deg: f32,
 }
 
 impl Default for PersistedSettings {
@@ -300,8 +303,27 @@ impl Default for PersistedSettings {
             ui: 0.8,
             ambience: 0.35,
             mouse_sensitivity: 1.0,
+            world_fov_deg: WORLD_FOV_DEFAULT_DEG,
         }
     }
+}
+
+/// World camera base FOV bounds and step (degrees) exposed on the
+/// Settings screen. The sprint FOV kick in game.rs adds on top.
+pub const WORLD_FOV_MIN_DEG: f32 = 60.0;
+pub const WORLD_FOV_MAX_DEG: f32 = 110.0;
+pub const WORLD_FOV_DEFAULT_DEG: f32 = 75.0;
+pub const WORLD_FOV_STEP_DEG: f32 = 5.0;
+
+/// One Settings-screen FOV step: non-finite values fall back to the
+/// default 75°, then `dir` moves in 5° steps clamped to 60..=110.
+fn step_world_fov(cur: f32, dir: i32) -> f32 {
+    let base = if cur.is_finite() {
+        cur
+    } else {
+        WORLD_FOV_DEFAULT_DEG
+    };
+    (base + dir as f32 * WORLD_FOV_STEP_DEG).clamp(WORLD_FOV_MIN_DEG, WORLD_FOV_MAX_DEG)
 }
 
 fn clamp01_or(v: f32, default: f32) -> f32 {
@@ -345,6 +367,12 @@ impl PersistedSettings {
         } else {
             1.0
         };
+        self.world_fov_deg = if self.world_fov_deg.is_finite() {
+            self.world_fov_deg
+                .clamp(WORLD_FOV_MIN_DEG, WORLD_FOV_MAX_DEG)
+        } else {
+            WORLD_FOV_DEFAULT_DEG
+        };
     }
 
     /// One-line human summary for log lines / the settings summary row.
@@ -358,7 +386,7 @@ impl PersistedSettings {
             .map(|s| format!("{s:.2}"))
             .unwrap_or_else(|| "preset-default".to_string());
         format!(
-            "quality={} aa={} render_scale={scale} fullscreen={} res={}x{} master={:.2} music={:.2} sfx={:.2} sens=x{:.2}",
+            "quality={} aa={} render_scale={scale} fullscreen={} res={}x{} master={:.2} music={:.2} sfx={:.2} sens=x{:.2} fov={:.0}deg",
             self.quality.name(),
             aa,
             self.fullscreen,
@@ -368,6 +396,7 @@ impl PersistedSettings {
             self.music,
             self.sfx,
             self.mouse_sensitivity,
+            self.world_fov_deg,
         )
     }
 }
@@ -567,6 +596,7 @@ enum MenuAction {
     ToggleFullscreen,
     Volume(VolumeKind, i32),
     Sensitivity(i32),
+    Fov(i32),
 }
 
 #[derive(Resource, Default)]
@@ -576,8 +606,8 @@ fn row_count(screen: MenuScreen) -> usize {
     match screen {
         MenuScreen::Main => 3,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
-        // Sfx, Sensitivity, Back
-        MenuScreen::Settings => 10,
+        // Sfx, Sensitivity, Field of view, Back
+        MenuScreen::Settings => 11,
         MenuScreen::Credits => 1,
         MenuScreen::Hidden => 0,
     }
@@ -603,7 +633,8 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             6 => Some(MenuAction::Volume(VolumeKind::Music, dir)),
             7 => Some(MenuAction::Volume(VolumeKind::Sfx, dir)),
             8 => Some(MenuAction::Sensitivity(dir)),
-            9 => Some(MenuAction::Back),
+            9 => Some(MenuAction::Fov(dir)),
+            10 => Some(MenuAction::Back),
             _ => None,
         },
         MenuScreen::Credits => match idx {
@@ -804,6 +835,10 @@ fn handle_menu_action(
         MenuAction::Sensitivity(dir) => {
             let cur = user.persisted.mouse_sensitivity;
             user.persisted.mouse_sensitivity = (cur + dir as f32 * 0.25).clamp(0.25, 3.0);
+            changed = true;
+        }
+        MenuAction::Fov(dir) => {
+            user.persisted.world_fov_deg = step_world_fov(user.persisted.world_fov_deg, dir);
             changed = true;
         }
     }
@@ -1031,6 +1066,7 @@ enum SettingKind {
     Music,
     Sfx,
     Sensitivity,
+    Fov,
 }
 
 #[derive(Component)]
@@ -1766,6 +1802,14 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         8,
         MenuAction::Sensitivity(1),
     );
+    setting_row(
+        &mut commands,
+        settings_panel,
+        "Field of view",
+        SettingKind::Fov,
+        9,
+        MenuAction::Fov(1),
+    );
     label(
         &mut commands,
         settings_panel,
@@ -1778,7 +1822,7 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         settings_panel,
         "Back",
         MenuScreen::Settings,
-        9,
+        10,
         false,
     );
     observe_action(&mut commands, settings_back, MenuAction::Back);
@@ -1990,6 +2034,7 @@ fn setting_value_text(
             (audio.map(|a| a.sfx).unwrap_or(p.sfx) * 100.0).round() as i32
         ),
         SettingKind::Sensitivity => format!("x{:.2}", p.mouse_sensitivity),
+        SettingKind::Fov => format!("{:.0} deg", p.world_fov_deg),
     }
 }
 
@@ -2148,6 +2193,7 @@ mod tests {
             ui: 0.5,
             ambience: 0.2,
             mouse_sensitivity: 1.75,
+            world_fov_deg: 95.0,
             ..Default::default()
         };
         s.sanitize();
@@ -2174,6 +2220,150 @@ mod tests {
         assert_eq!(s.quality, QualityChoice::Auto);
         assert_eq!((s.res_w, s.res_h), (1280, 720));
         assert_eq!(s.mouse_sensitivity, 1.0);
+        assert_eq!(s.world_fov_deg, 75.0);
+    }
+
+    #[test]
+    fn default_world_fov_deg_is_75() {
+        assert_eq!(PersistedSettings::default().world_fov_deg, 75.0);
+    }
+
+    #[test]
+    fn old_file_without_fov_field_defaults_to_75() {
+        let s = parse_persisted("(version: 4, quality: High, master: 0.5, mouse_sensitivity: 1.5)");
+        assert_eq!(s.world_fov_deg, 75.0);
+        assert_eq!(s.mouse_sensitivity, 1.5);
+    }
+
+    #[test]
+    fn persisted_fov_roundtrips_through_file() {
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-fov-roundtrip", std::process::id()));
+        let path = dir.join("settings.ron");
+        let mut s = PersistedSettings {
+            world_fov_deg: 95.0,
+            ..Default::default()
+        };
+        s.sanitize();
+        assert!(save_persisted(&s, &path));
+        let back = load_persisted(&path);
+        assert_eq!(back.world_fov_deg, 95.0);
+        assert_eq!(back, s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_fov_clamps_and_resets_non_finite() {
+        let mut s = PersistedSettings {
+            world_fov_deg: 10.0,
+            ..Default::default()
+        };
+        s.sanitize();
+        assert_eq!(s.world_fov_deg, 60.0);
+        s.world_fov_deg = 400.0;
+        s.sanitize();
+        assert_eq!(s.world_fov_deg, 110.0);
+        s.world_fov_deg = 110.0;
+        s.sanitize();
+        assert_eq!(s.world_fov_deg, 110.0);
+        s.world_fov_deg = f32::NAN;
+        s.sanitize();
+        assert_eq!(s.world_fov_deg, 75.0);
+        s.world_fov_deg = f32::INFINITY;
+        s.sanitize();
+        assert_eq!(s.world_fov_deg, 75.0);
+    }
+
+    #[test]
+    fn step_world_fov_moves_in_5_deg_steps_and_clamps() {
+        assert_eq!(step_world_fov(75.0, 1), 80.0);
+        assert_eq!(step_world_fov(75.0, -1), 70.0);
+        assert_eq!(step_world_fov(60.0, -1), 60.0);
+        assert_eq!(step_world_fov(110.0, 1), 110.0);
+        assert_eq!(step_world_fov(108.0, 1), 110.0);
+        assert_eq!(step_world_fov(f32::NAN, 1), 80.0);
+        assert_eq!(step_world_fov(f32::NAN, -1), 70.0);
+        assert_eq!(step_world_fov(f32::INFINITY, -1), 70.0);
+    }
+
+    #[test]
+    fn summary_contains_fov() {
+        let s = PersistedSettings {
+            world_fov_deg: 95.0,
+            ..Default::default()
+        };
+        assert!(s.describe().contains("fov=95deg"), "{}", s.describe());
+    }
+
+    #[test]
+    fn fov_action_handler_updates_clamps_and_saves() {
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-fov-action", std::process::id()));
+        let path = dir.join("settings.ron");
+        let mut app = App::new();
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings::default(),
+            path: path.clone(),
+        });
+        app.insert_resource(RuntimeSync::default());
+        app.add_systems(Update, handle_menu_action);
+
+        let send = |app: &mut App, dir: i32| {
+            app.insert_resource(PendingAction(Some(MenuAction::Fov(dir))));
+            app.update();
+        };
+        send(&mut app, 1);
+        assert_eq!(
+            app.world()
+                .resource::<UserSettings>()
+                .persisted
+                .world_fov_deg,
+            80.0
+        );
+        assert!(path.exists());
+        assert_eq!(load_persisted(&path).world_fov_deg, 80.0);
+        send(&mut app, -1);
+        assert_eq!(
+            app.world()
+                .resource::<UserSettings>()
+                .persisted
+                .world_fov_deg,
+            75.0
+        );
+        // Drive down to the lower clamp and up past the upper clamp.
+        let mut app2 = App::new();
+        app2.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app2.insert_resource(UserSettings {
+            persisted: PersistedSettings {
+                world_fov_deg: 60.0,
+                ..Default::default()
+            },
+            path: dir.join("low.ron"),
+        });
+        app2.insert_resource(RuntimeSync::default());
+        app2.add_systems(Update, handle_menu_action);
+        app2.insert_resource(PendingAction(Some(MenuAction::Fov(-1))));
+        app2.update();
+        assert_eq!(
+            app2.world()
+                .resource::<UserSettings>()
+                .persisted
+                .world_fov_deg,
+            60.0
+        );
+        // action_for(Settings, 9, +1) is the same Fov(+1) a click enqueues.
+        assert_eq!(
+            action_for(MenuScreen::Settings, 9, 1),
+            Some(MenuAction::Fov(1))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2186,9 +2376,11 @@ mod tests {
             music: -1.0,
             sfx: f32::NAN,
             mouse_sensitivity: 99.0,
+            world_fov_deg: 999.0,
             ..Default::default()
         };
         s.sanitize();
+        assert_eq!(s.world_fov_deg, 110.0);
         assert_eq!(s.render_scale, Some(2.0));
         assert_eq!((s.res_w, s.res_h), (1280, 720));
         assert_eq!(s.master, 1.0);
@@ -2402,7 +2594,7 @@ mod tests {
     #[test]
     fn action_map_covers_every_row() {
         assert_eq!(row_count(MenuScreen::Main), 3);
-        assert_eq!(row_count(MenuScreen::Settings), 10);
+        assert_eq!(row_count(MenuScreen::Settings), 11);
         assert_eq!(row_count(MenuScreen::Credits), 1);
         for idx in 0..row_count(MenuScreen::Settings) {
             assert!(action_for(MenuScreen::Settings, idx, 1).is_some());
@@ -2416,6 +2608,19 @@ mod tests {
             action_for(MenuScreen::Settings, 8, -1),
             Some(MenuAction::Sensitivity(-1))
         );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 9, 1),
+            Some(MenuAction::Fov(1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 9, -1),
+            Some(MenuAction::Fov(-1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 10, 1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(action_for(MenuScreen::Settings, 11, 1), None);
     }
 
     #[test]
