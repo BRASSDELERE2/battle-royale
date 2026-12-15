@@ -174,7 +174,11 @@ Working, in the current build:
   from countdown to live, a gold "EQUIPPED {weapon}" toast confirms weapon
   switches, the live-match status line appends a camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
-  " | ZONE IN" when inside, " | ZONE ?" on invalid data), the status line
+  " | ZONE IN" when inside, " | ZONE ?" on invalid data), the compass strip
+  shows a `Z` marker toward the safe-zone centre when you are outside the
+  zone and the centre lies within +/-60 degrees of your heading (replacing
+  the nearest 15-degree tick; plain strip inside the zone or out of view),
+  the status line
   turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, and the debug overlay (F1) adds a live
   graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
@@ -194,7 +198,9 @@ Working, in the current build:
   sway and a subtle idle breathing sway, and dry firing on an empty
   magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
-  ~143 ms) without kicking the camera, while the world camera gets a
+  ~143 ms) without kicking the camera, while the viewmodel recoil kick is
+  scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
+  smg 0.55; still decays at 5/s), the world camera gets a
   +6 deg sprint FOV kick on top of the user FOV, a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding), a slight strafe bank (up to 0.02 rad /
@@ -202,7 +208,10 @@ Working, in the current build:
   viewmodel cameras), taking health damage briefly flinches both cameras
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
   rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
-  damage does not flinch), and both cameras get a
+  damage does not flinch), a subtle first-person camera walk bob (up to
+  8 mm vertical eye offset at full sprint, scaled by horizontal speed and
+  using the matching viewmodel bob phase; zero at rest or when dead, shared
+  by the world and viewmodel cameras), and both cameras get a
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
@@ -218,7 +227,9 @@ Working, in the current build:
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (the nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
-  highlight it, and both pulse gently by +-8% at 4 rad/s), and drifting warm dust motes
+  highlight it, and both pulse gently by +-8% at 4 rad/s; hovering crates
+  also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
+  two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
   with a fixed per-index phase). Combat VFX are pooled with a
