@@ -46,6 +46,10 @@
 //! settle-pin in [`sync_quality_with_user`] re-applies an explicit AA /
 //! render-scale after the probe resolves. Every settings change (menu
 //! rows and the in-game F2-F8 graphics/audio hotkeys alike) is written back immediately;
+//! when both live quality settings and persisted settings are present, the
+//! Settings header also shows the live F4 CAS, F5 wireframe and F6 fog state
+//! via [`settings_live_hotkey_line`] alongside quality, AA, render scale and
+//! resolution;
 //! F11 toggles borderless fullscreen/windowed on every screen (including
 //! while the menu is `Hidden`) and saves the settings right away.
 //! A missing or corrupt file falls back to defaults without panicking.
@@ -2490,18 +2494,37 @@ fn setting_value_text(
     }
 }
 
+/// Live F4/F5/F6 hotkey state for the Settings header: `CAS {on|off} |
+/// wireframe {on|off} | fog {preset|clear|dense}` where the fog index
+/// wraps modulo [`crate::render::FOG_CYCLE_LEN`] (0 preset, 1 clear, 2
+/// dense). Single-line, deterministic, no allocation beyond the returned
+/// string. Pure.
+pub fn settings_live_hotkey_line(q: &QualitySettings) -> String {
+    let fog = match q.fog_density_idx % crate::render::FOG_CYCLE_LEN {
+        0 => "preset",
+        1 => "clear",
+        _ => "dense",
+    };
+    format!(
+        "CAS {} | wireframe {} | fog {fog}",
+        if q.cas_enabled { "on" } else { "off" },
+        if q.wireframe { "on" } else { "off" },
+    )
+}
+
 /// Header line shown at the top of the Settings screen. Pure (unit-tested):
 /// with both live quality settings and persisted settings it shows the
-/// current state values; otherwise it spells out the in-game F2-F8
-/// graphics/audio hotkey hint from [`settings_hotkeys_hint`] on a second
-/// line.
+/// current state values followed by the live F4/F5/F6 CAS, wireframe and
+/// fog state suffix from [`settings_live_hotkey_line`]; otherwise it spells
+/// out the in-game F2-F8 graphics/audio hotkey hint from
+/// [`settings_hotkeys_hint`] on a second line.
 fn settings_header_line(
     quality: Option<&QualitySettings>,
     persisted: Option<&PersistedSettings>,
 ) -> String {
     match (quality, persisted) {
         (Some(q), Some(p)) => format!(
-            "Quality {} | AA {} | scale {:.2} | {}x{} {}",
+            "Quality {} | AA {} | scale {:.2} | {}x{} {} | {}",
             setting_value_text(SettingKind::Quality, Some(p), Some(q), None),
             q.aa_mode.name(),
             q.render_scale,
@@ -2512,6 +2535,7 @@ fn settings_header_line(
             } else {
                 "windowed"
             },
+            settings_live_hotkey_line(q),
         ),
         (Some(q), None) => format!(
             "Quality: {}  AA: {}  render scale: {:.2}\n({} also work in game)",
@@ -4307,5 +4331,189 @@ mod tests {
             !both.contains('\n'),
             "state header must stay a single line: {both}"
         );
+    }
+
+    #[test]
+    fn settings_live_hotkey_line_reflects_toggles_and_fog_wrap() {
+        let mut q = QualitySettings::default();
+        assert_eq!(
+            settings_live_hotkey_line(&q),
+            "CAS off | wireframe off | fog preset",
+            "defaults show all three toggles off and preset fog"
+        );
+
+        q.cas_enabled = true;
+        assert_eq!(
+            settings_live_hotkey_line(&q),
+            "CAS on | wireframe off | fog preset",
+            "F4 CAS toggle is reflected live"
+        );
+
+        q.wireframe = true;
+        assert_eq!(
+            settings_live_hotkey_line(&q),
+            "CAS on | wireframe on | fog preset",
+            "F5 wireframe toggle is reflected live"
+        );
+
+        // F6 fog cycle: 0 preset, 1 clear, 2 dense, wrapping modulo
+        // FOG_CYCLE_LEN.
+        for (idx, expected) in [
+            (0usize, "fog preset"),
+            (1, "fog clear"),
+            (2, "fog dense"),
+            (crate::render::FOG_CYCLE_LEN, "fog preset"),
+            (crate::render::FOG_CYCLE_LEN + 1, "fog clear"),
+            (crate::render::FOG_CYCLE_LEN + 2, "fog dense"),
+            (crate::render::FOG_CYCLE_LEN * 2, "fog preset"),
+        ] {
+            q.fog_density_idx = idx;
+            let line = settings_live_hotkey_line(&q);
+            assert!(
+                line.ends_with(expected),
+                "fog index {idx} must render `{expected}`: {line}"
+            );
+        }
+
+        // Always single-line, ASCII, non-empty, deterministic and made of
+        // valid tokens.
+        for cas_enabled in [false, true] {
+            for wireframe in [false, true] {
+                for fog_density_idx in 0..=crate::render::FOG_CYCLE_LEN * 2 {
+                    q.cas_enabled = cas_enabled;
+                    q.wireframe = wireframe;
+                    q.fog_density_idx = fog_density_idx;
+                    let a = settings_live_hotkey_line(&q);
+                    let b = settings_live_hotkey_line(&q);
+                    assert_eq!(a, b, "deterministic");
+                    assert!(!a.is_empty(), "non-empty");
+                    assert!(a.is_ascii(), "ASCII only: {a}");
+                    assert!(!a.contains('\n') && !a.contains('\r'), "single line: {a}");
+                    assert_eq!(a.matches(" | ").count(), 2, "three fields: {a}");
+                    assert!(
+                        a.starts_with(if cas_enabled { "CAS on" } else { "CAS off" }),
+                        "CAS token: {a}"
+                    );
+                    assert!(
+                        a.contains(if wireframe {
+                            "| wireframe on "
+                        } else {
+                            "| wireframe off "
+                        }),
+                        "wireframe token: {a}"
+                    );
+                    let fog = match fog_density_idx % crate::render::FOG_CYCLE_LEN {
+                        0 => "preset",
+                        1 => "clear",
+                        _ => "dense",
+                    };
+                    assert!(a.ends_with(&format!("| fog {fog}")), "fog token: {a}");
+                    assert!(a.len() <= 64, "compact: {a}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_header_line_live_branch_includes_hotkey_state() {
+        let mut q = QualitySettings::default();
+        let p = PersistedSettings::default();
+        let prefix = format!(
+            "Quality {} | AA {} | scale {:.2} | {}x{} {}",
+            setting_value_text(SettingKind::Quality, Some(&p), Some(&q), None),
+            q.aa_mode.name(),
+            q.render_scale,
+            p.res_w,
+            p.res_h,
+            if p.fullscreen {
+                "fullscreen"
+            } else {
+                "windowed"
+            },
+        );
+
+        let defaults_suffix = " | CAS off | wireframe off | fog preset";
+        let both = settings_header_line(Some(&q), Some(&p));
+        assert!(both.starts_with("Quality "), "starts with Quality: {both}");
+        assert!(both.contains("| AA "), "contains AA: {both}");
+        assert!(
+            both.contains(&format!("| {}x{} ", p.res_w, p.res_h)),
+            "contains resolution: {both}"
+        );
+        assert!(
+            both.contains(defaults_suffix),
+            "live branch must include CAS/wireframe/fog state: {both}"
+        );
+        assert!(
+            both.ends_with(defaults_suffix),
+            "hotkey state must be the header suffix: {both}"
+        );
+        assert!(
+            both.starts_with(&prefix),
+            "live branch keeps quality/AA/scale/resolution prefix: {both}"
+        );
+        assert!(
+            !both.contains('\n') && !both.contains('\r'),
+            "live branch stays a single line: {both}"
+        );
+        assert_eq!(
+            both,
+            settings_header_line(Some(&q), Some(&p)),
+            "deterministic"
+        );
+
+        q.cas_enabled = true;
+        q.wireframe = true;
+        q.fog_density_idx = 2;
+        let toggled_suffix = " | CAS on | wireframe on | fog dense";
+        let both_toggled = settings_header_line(Some(&q), Some(&p));
+        assert!(
+            both_toggled.contains(toggled_suffix),
+            "live branch must track F4/F5/F6 toggles: {both_toggled}"
+        );
+        assert!(
+            both_toggled.ends_with(toggled_suffix),
+            "toggled hotkey state must be the header suffix: {both_toggled}"
+        );
+        assert!(
+            both_toggled.starts_with(&prefix),
+            "toggled header keeps the same prefix: {both_toggled}"
+        );
+        assert!(
+            !both_toggled.contains('\n') && !both_toggled.contains('\r'),
+            "toggled header stays a single line: {both_toggled}"
+        );
+        assert_eq!(
+            both_toggled,
+            settings_header_line(Some(&q), Some(&p)),
+            "deterministic toggled"
+        );
+
+        // Fallback branches stay byte-identical hotkey hints: no live CAS /
+        // wireframe tokens leak into them.
+        let quality_only = settings_header_line(Some(&q), None);
+        let no_quality = settings_header_line(None, Some(&p));
+        for fallback in [&quality_only, &no_quality] {
+            assert!(
+                !fallback.contains("| CAS "),
+                "fallback branch must not show live CAS state: {fallback}"
+            );
+            assert!(
+                !fallback.contains("| wireframe "),
+                "fallback branch must not show live wireframe state: {fallback}"
+            );
+            assert!(
+                !fallback.contains("| fog preset")
+                    && !fallback.contains("| fog clear")
+                    && !fallback.contains("| fog dense"),
+                "fallback branch must not show live fog state: {fallback}"
+            );
+            assert!(
+                !fallback.contains(" | CAS ")
+                    && !fallback.contains(" | wireframe ")
+                    && !fallback.contains(" | fog "),
+                "fallback branch must not gain the live hotkey suffix: {fallback}"
+            );
+        }
     }
 }
