@@ -4,8 +4,10 @@
 //! - Wired: full [`SfxEvent`] taxonomy, [`AudioSettings`], [`VoicePool`] logic,
 //!   [`SpatialVoiceManager`] (attenuation, voxel-DDA occlusion, lowpass
 //!   smoothing, ducking, variation), a seedling `SpatialListener3D` entity
-//!   synced from the camera, F7 mute / F8 gizmo-debug toggles, and
-//!   [`AudioStats`] counters for the debug overlay.
+//!   synced from the camera, F7 mute / F8 gizmo-debug toggles (each with a
+//!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
+//!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`), and [`AudioStats`]
+//!   counters for the debug overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
 //!   (plan ASSETS: sounds are downloaded, never created; see
 //!   `assets/MISSING.md` for the gaps). [`AudioSettings::playback_enabled`]
@@ -1696,17 +1698,140 @@ fn sync_listener_from_camera(
     }
 }
 
+/// Total lifetime of the bottom-centre audio toggle toast, in seconds,
+/// counted down from the frame F7 or F8 is pressed.
+pub const AUDIO_TOAST_S: f32 = 1.2;
+
+/// Length of the final fade-out tail of the audio toggle toast, in seconds.
+/// The toast is fully opaque while its timer is at or above this value and
+/// fades linearly to zero alpha over the last [`AUDIO_TOAST_FADE_S`] seconds.
+pub const AUDIO_TOAST_FADE_S: f32 = 0.4;
+
+/// Text shown in the audio toast after F7 toggles master mute.
+pub fn mute_toast_line(muted: bool) -> String {
+    if muted {
+        "AUDIO MUTED".to_string()
+    } else {
+        "AUDIO ON".to_string()
+    }
+}
+
+/// Text shown in the audio toast after F8 toggles gizmo debug drawing.
+pub fn gizmos_toast_line(on: bool) -> String {
+    if on {
+        "AUDIO DEBUG ON".to_string()
+    } else {
+        "AUDIO DEBUG OFF".to_string()
+    }
+}
+
+/// Opacity of the audio toggle toast for the remaining `timer` seconds (as a
+/// value in `[0.0, 1.0]`). Non-finite or non-positive timers yield `0.0`.
+/// While `timer` is at or above [`AUDIO_TOAST_FADE_S`] the toast is fully
+/// opaque; below that it fades linearly to zero at `timer == 0.0`.
+pub fn audio_toast_alpha(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)
+}
+
+/// State of the bottom-centre audio toggle confirmation toast. `timer` is
+/// the remaining lifetime in seconds (0 means hidden); `text` is the line to
+/// show when visible.
+#[derive(Resource, Default)]
+pub struct AudioToast {
+    pub timer: f32,
+    pub text: String,
+}
+
+/// Marker for the single pooled UI text node that renders [`AudioToast`].
+#[derive(Component)]
+struct AudioToastText;
+
+/// Startup: spawn the single pooled, initially hidden bottom-centre toast
+/// text node (above the F12 screenshot toast so the two never overlap). It is
+/// reused for every F7/F8 toggle (no runtime spawn/despawn).
+fn spawn_audio_toast(mut commands: Commands) {
+    commands.spawn((
+        Name::new("AudioToast"),
+        AudioToastText,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(18.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        TextShadow {
+            offset: Vec2::splat(2.0),
+            color: Color::srgba(0.0, 0.0, 0.0, 0.8),
+        },
+        TextLayout::justify(Justify::Center),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            bottom: Val::Px(104.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Visibility::Hidden,
+    ));
+}
+
+/// Update: count down the toast timer, show the pooled text node with the
+/// armed line while visible, and fade its alpha out over the final
+/// [`AUDIO_TOAST_FADE_S`] seconds. Hidden whenever the timer is zero.
+fn update_audio_toast(
+    time: Res<Time>,
+    mut toast: ResMut<AudioToast>,
+    mut nodes: Query<(&mut Text, &mut Visibility, &mut TextColor), With<AudioToastText>>,
+) {
+    let dt = time.delta_secs();
+    if dt.is_finite() && dt > 0.0 {
+        toast.timer = (toast.timer - dt).max(0.0);
+    } else if !toast.timer.is_finite() {
+        toast.timer = 0.0;
+    }
+    let alpha = audio_toast_alpha(toast.timer);
+    if alpha <= 0.0 {
+        for (_, mut vis, _) in &mut nodes {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+    for (mut text, mut vis, mut color) in &mut nodes {
+        if **text != toast.text {
+            **text = toast.text.clone();
+        }
+        color.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+        *vis = Visibility::Inherited;
+    }
+}
+
+/// Update: F7 cycles master mute, F8 toggles gizmo debug drawing. Each press
+/// also arms [`AudioToast`] with a confirmation line for [`AUDIO_TOAST_S`]
+/// seconds; the toast resource is optional so bare tests without it still work.
 fn audio_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut settings: ResMut<AudioSettings>,
     mut stats: ResMut<AudioStats>,
+    mut toast: Option<ResMut<AudioToast>>,
 ) {
     // F7: cycle master mute. F8: toggle gizmo debug drawing.
     if keys.just_pressed(KeyCode::F7) {
         settings.cycle_mute();
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = mute_toast_line(settings.muted);
+            t.timer = AUDIO_TOAST_S;
+        }
     }
     if keys.just_pressed(KeyCode::F8) {
         stats.debug_gizmos = !stats.debug_gizmos;
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = gizmos_toast_line(stats.debug_gizmos);
+            t.timer = AUDIO_TOAST_S;
+        }
     }
 }
 
@@ -1880,13 +2005,14 @@ pub fn install(app: &mut App) {
         .init_resource::<ListenerState>()
         .init_resource::<AudioWorld>()
         .init_resource::<ProcessedCues>()
-        .add_systems(Startup, spawn_audio_listener)
+        .init_resource::<AudioToast>()
+        .add_systems(Startup, (spawn_audio_listener, spawn_audio_toast))
         .add_systems(Update, sync_listener_from_camera)
         .add_systems(
             Update,
             (process_audio_queue, flush_playback, draw_audio_debug_gizmos).chain(),
         )
-        .add_systems(Update, audio_keys);
+        .add_systems(Update, (audio_keys, update_audio_toast).chain());
 }
 
 // ---------------------------------------------------------------------------
@@ -2503,5 +2629,120 @@ mod tests {
                 "{event:?} should stay silent"
             );
         }
+    }
+
+    #[test]
+    fn audio_toast_lines_and_alpha() {
+        assert_eq!(AUDIO_TOAST_S, 1.2);
+        assert_eq!(AUDIO_TOAST_FADE_S, 0.4);
+        let total = AUDIO_TOAST_S;
+        let fade = AUDIO_TOAST_FADE_S;
+        assert!(total.is_finite() && total > 0.0);
+        assert!(fade.is_finite() && fade > 0.0);
+        assert!(fade < total);
+
+        assert_eq!(mute_toast_line(true), "AUDIO MUTED");
+        assert_eq!(mute_toast_line(false), "AUDIO ON");
+        assert_eq!(gizmos_toast_line(true), "AUDIO DEBUG ON");
+        assert_eq!(gizmos_toast_line(false), "AUDIO DEBUG OFF");
+        for line in [
+            mute_toast_line(true),
+            mute_toast_line(false),
+            gizmos_toast_line(true),
+            gizmos_toast_line(false),
+        ] {
+            assert_eq!(line, line.clone());
+            assert!(!line.contains('\n') && !line.contains('\r'));
+        }
+
+        // Guards: zero, negative, NaN and infinities all hide the toast.
+        assert_eq!(audio_toast_alpha(0.0), 0.0);
+        assert_eq!(audio_toast_alpha(-0.1), 0.0);
+        assert_eq!(audio_toast_alpha(f32::NAN), 0.0);
+        assert_eq!(audio_toast_alpha(f32::INFINITY), 0.0);
+        assert_eq!(audio_toast_alpha(f32::NEG_INFINITY), 0.0);
+
+        // Full opacity at and above the fade tail.
+        assert_eq!(audio_toast_alpha(1.2), 1.0);
+        assert_eq!(audio_toast_alpha(0.4), 1.0);
+
+        // Linear fade below the fade tail.
+        assert!((audio_toast_alpha(0.2) - 0.5).abs() < 1e-4);
+        assert!((audio_toast_alpha(0.04) - 0.1).abs() < 1e-4);
+        assert_eq!(audio_toast_alpha(0.0), 0.0);
+
+        // Sweep: finite, within [0, 1], non-decreasing as the timer rises.
+        let mut previous = 0.0_f32;
+        for i in 0..=120 {
+            let timer = i as f32 * 0.01;
+            let alpha = audio_toast_alpha(timer);
+            assert!(alpha.is_finite());
+            assert!((0.0..=1.0).contains(&alpha));
+            assert!(alpha >= previous, "alpha decreased at timer {timer}");
+            assert_eq!(alpha, audio_toast_alpha(timer));
+            previous = alpha;
+        }
+    }
+
+    fn audio_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
+        let mut app = App::new();
+        let mut input = ButtonInput::<KeyCode>::default();
+        for key in keys {
+            input.press(*key);
+        }
+        app.insert_resource(input);
+        app.init_resource::<AudioSettings>();
+        app.init_resource::<AudioStats>();
+        if with_toast {
+            app.init_resource::<AudioToast>();
+        }
+        app.add_systems(Update, audio_keys);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn audio_keys_toggles_and_arms_toast() {
+        // F7: mutes and arms the toast with the muted line.
+        let app = audio_keys_app(&[KeyCode::F7], true);
+        assert!(app.world().resource::<AudioSettings>().muted);
+        let toast = app.world().resource::<AudioToast>();
+        assert_eq!(toast.text, "AUDIO MUTED");
+        assert_eq!(toast.timer, AUDIO_TOAST_S);
+
+        // F8: enables debug gizmos and arms the toast with the ON line.
+        let app = audio_keys_app(&[KeyCode::F8], true);
+        let stats = app.world().resource::<AudioStats>();
+        assert!(stats.debug_gizmos);
+        let toast = app.world().resource::<AudioToast>();
+        assert_eq!(toast.text, "AUDIO DEBUG ON");
+        assert_eq!(toast.timer, AUDIO_TOAST_S);
+
+        // Both keys in one frame: both toggled, timer armed; the text is
+        // whichever branch runs last (one of the two valid lines).
+        let app = audio_keys_app(&[KeyCode::F7, KeyCode::F8], true);
+        assert!(app.world().resource::<AudioSettings>().muted);
+        assert!(app.world().resource::<AudioStats>().debug_gizmos);
+        let toast = app.world().resource::<AudioToast>();
+        assert_eq!(toast.timer, AUDIO_TOAST_S);
+        assert!(
+            toast.text == "AUDIO MUTED" || toast.text == "AUDIO DEBUG ON",
+            "unexpected toast text: {}",
+            toast.text
+        );
+
+        // No keys: defaults untouched, toast stays empty and disarmed.
+        let app = audio_keys_app(&[], true);
+        assert!(!app.world().resource::<AudioSettings>().muted);
+        assert!(!app.world().resource::<AudioStats>().debug_gizmos);
+        let toast = app.world().resource::<AudioToast>();
+        assert!(toast.text.is_empty());
+        assert_eq!(toast.timer, 0.0);
+
+        // Works without an AudioToast resource (Option param).
+        let app = audio_keys_app(&[KeyCode::F7, KeyCode::F8], false);
+        assert!(app.world().resource::<AudioSettings>().muted);
+        assert!(app.world().resource::<AudioStats>().debug_gizmos);
+        assert!(app.world().get_resource::<AudioToast>().is_none());
     }
 }
