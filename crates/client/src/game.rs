@@ -1494,10 +1494,8 @@ fn fixed_tick(
         // casing is not scaled by vfx_density).
         let (casing_off, casing_vel) = casing_eject(dir);
         vfx_q.casing(origin + casing_off, casing_vel);
-        let world_end = world
-            .grid
-            .raycast(origin, dir, local.weapon.range_m)
-            .map(|h| h.point);
+        let world_hit = world.grid.raycast(origin, dir, local.weapon.range_m);
+        let world_end = world_hit.map(|h| h.point);
         let mut end = world_end.unwrap_or(origin + dir * local.weapon.range_m);
         let mut remote_hit = false;
         let render_t = net.server_now_estimate();
@@ -1544,6 +1542,13 @@ fn fixed_tick(
         local.pending_tracers.push((origin + dir * 0.6, end));
         if world_end.is_some() || remote_hit {
             vfx_q.impact_burst(end, remote_hit);
+        }
+        // Scorch decal only when the shot actually struck world geometry
+        // and no remote player intercepted it first.
+        if let Some(hit) = world_hit
+            && !remote_hit
+        {
+            vfx_q.impact_decal(hit.point, hit.normal);
         }
         audio_q.push_event(SfxEvent::WeaponFire {
             weapon: WeaponKind::from_weapon_id(&local.weapon.id),
@@ -1804,9 +1809,8 @@ fn net_recv(
                             .find(|w| w.id.as_str() == weapon_id.as_str())
                             .map(|w| w.range_m)
                             .unwrap_or(200.0);
-                        let end = world
-                            .grid
-                            .raycast(origin, dir, range)
+                        let world_hit = world.grid.raycast(origin, dir, range);
+                        let end = world_hit
                             .map(|h| origin + dir * h.dist)
                             .unwrap_or(origin + dir * range);
                         local.pending_tracers.push((origin + dir * 0.6, end));
@@ -1833,6 +1837,9 @@ fn net_recv(
                         }
                         if end.distance(origin) < range {
                             vfx_q.impact_burst(end, false);
+                        }
+                        if let Some(hit) = world_hit {
+                            vfx_q.impact_decal(hit.point, hit.normal);
                         }
                     }
                 }
