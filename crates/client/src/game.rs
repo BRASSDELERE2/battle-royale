@@ -307,9 +307,9 @@ pub struct LocalPlayer {
     pub prev_grounded: bool,
     pub prev_vy: f32,
     pub prev_move_state: shared::movement::MoveState,
-    /// Last fixed tick's grapple phase, used by [`grapple_released`] and
-    /// [`grapple_ready`] to play `GrappleRelease` and
-    /// `GrappleCooldownReady` once per transition.
+    /// Last fixed tick's grapple phase, used by [`grapple_released`],
+    /// [`grapple_ready`] and [`grapple_attached`] to play `GrappleRelease`,
+    /// `GrappleCooldownReady` and `GrappleRopeTravel` once per transition.
     pub prev_grapple_phase: GrapplePhase,
     /// World-space surface point the grapple would attach to for the current
     /// aim (from [`shared::movement::validate_grapple`], the same rule the
@@ -1457,6 +1457,12 @@ pub fn grapple_ready(prev: GrapplePhase, now: GrapplePhase) -> bool {
     prev == GrapplePhase::Cooldown && now == GrapplePhase::Ready
 }
 
+/// True on the transition into `Attached` from any other phase, used to
+/// play `SfxEvent::GrappleRopeTravel` once per attach.
+pub fn grapple_attached(prev: GrapplePhase, now: GrapplePhase) -> bool {
+    prev != GrapplePhase::Attached && now == GrapplePhase::Attached
+}
+
 /// Decide whether the grapple aim marker should be drawn from a
 /// [`shared::movement::validate_grapple`] result. Only an `Ok` verdict with a
 /// finite world-space anchor is shown; every rejection (out of range, blocked
@@ -1884,6 +1890,13 @@ fn fixed_tick(
         }
         if grapple_ready(local.prev_grapple_phase, phase) {
             audio_q.push_event(SfxEvent::GrappleCooldownReady);
+        }
+        // Rope-travel zip when the grapple becomes attached (once per
+        // transition because prev_grapple_phase is updated immediately
+        // after; layers with the GrappleAttach confirmation cue from the
+        // server GrappleConfirm arm).
+        if grapple_attached(local.prev_grapple_phase, phase) {
+            audio_q.push_event(SfxEvent::GrappleRopeTravel);
         }
         local.prev_grapple_phase = phase;
         if predicted.grapple.phase == GrapplePhase::Attached
@@ -5547,6 +5560,38 @@ mod tests {
         ));
         assert!(!grapple_ready(GrapplePhase::Attached, GrapplePhase::Ready));
         assert!(!grapple_ready(GrapplePhase::Ready, GrapplePhase::Ready));
+    }
+
+    #[test]
+    fn grapple_attached_cases() {
+        assert!(grapple_attached(
+            GrapplePhase::Ready,
+            GrapplePhase::Attached
+        ));
+        assert!(grapple_attached(
+            GrapplePhase::Cooldown,
+            GrapplePhase::Attached
+        ));
+        assert!(!grapple_attached(
+            GrapplePhase::Attached,
+            GrapplePhase::Attached
+        ));
+        assert!(!grapple_attached(
+            GrapplePhase::Attached,
+            GrapplePhase::Ready
+        ));
+        assert!(!grapple_attached(
+            GrapplePhase::Attached,
+            GrapplePhase::Cooldown
+        ));
+        assert!(!grapple_attached(
+            GrapplePhase::Ready,
+            GrapplePhase::Cooldown
+        ));
+        assert!(!grapple_attached(
+            GrapplePhase::Cooldown,
+            GrapplePhase::Ready
+        ));
     }
 
     #[test]
