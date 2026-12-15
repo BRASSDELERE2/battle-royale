@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#656)
+## Client feature/graphics pass (2026-12-15, PRs #394-#660)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2285,6 +2285,64 @@
   `build_motes_mesh` docs and `update_motes` docs updated; tests
   `mote_size_scale_twinkles_with_brightness` and
   `mote_size_scale_constants_and_periodicity` (559 tests passed at merge).
+- **Render toast per-setting tint (#658)**: `render.rs` gains six text-tint
+  constants next to `RENDER_TOAST_BOTTOM_PX`: `RENDER_TOAST_QUALITY_RGB =
+  [1.0, 0.86, 0.45]` (gold), `RENDER_TOAST_AA_RGB = [0.55, 0.90, 1.0]`
+  (cyan), `RENDER_TOAST_CAS_RGB = [0.62, 1.0, 0.68]` (green),
+  `RENDER_TOAST_WIREFRAME_RGB = [1.0, 0.62, 0.95]` (magenta),
+  `RENDER_TOAST_FOG_RGB = [0.78, 0.88, 1.0]` (pale blue) and
+  `RENDER_TOAST_DEFAULT_RGB = [1.0, 1.0, 1.0]` (white fallback), plus pure
+  `pub fn render_toast_tint_rgb(text: &str) -> [f32; 3]` which matches the
+  line prefixes `QUALITY `, `AA `, `CAS `, `WIREFRAME ` and `FOG ` and falls
+  back to white for empty or unrecognised text. `update_render_toast` now
+  derives `tint = render_toast_tint_rgb(&toast.text)` and writes
+  `Color::srgba(tint[0], tint[1], tint[2], alpha)` with alpha still coming
+  from `render_toast_pulse_alpha`; hide gate (`alpha <= 0.0`), text refresh,
+  visibility and pooling are unchanged. Module docs and the
+  `update_render_toast` doc updated; tests
+  `render_toast_tint_maps_each_setting` and
+  `render_toast_tint_keeps_pulse_alpha` (563 tests passed at merge).
+- **High-cloud warm tint breath (#659)**: `sky.rs` gains
+  `HIGH_CLOUD_TINT_NEUTRAL_RGB = [1.0, 1.0, 1.0]` and
+  `HIGH_CLOUD_TINT_WARM_RGB = [1.06, 1.01, 0.94]` right after
+  `HIGH_CLOUD_BREATH_RAD_PER_S`, plus pure
+  `pub fn high_cloud_tint(t: f32) -> [f32; 3]` right after
+  `high_cloud_alpha`: non-finite `t` returns the neutral tint, otherwise
+  `s = 0.5 + 0.5 * sin(t * HIGH_CLOUD_BREATH_RAD_PER_S)` interpolates each
+  channel linearly from neutral at the trough to warm at the crest, in sync
+  with `high_cloud_alpha`'s breath. `breathe_high_clouds` now writes
+  `Color::srgba(tint[0], tint[1], tint[2], alpha)` using
+  `t = time.elapsed_secs()`; the change guard and loop are preserved and
+  non-finite time yields the neutral white tint at alpha 1.0 as before.
+  Alpha breath, vertex colours/palettes, drift, dome, sun disc and low
+  clouds are untouched. Module docs and the function doc updated; tests
+  `high_cloud_tint_breathes_warm_with_alpha` and
+  `high_cloud_tint_constants_and_periodicity` (565 tests passed at merge).
+- **Hit-pop lifetime per weapon (#660)**: `vfx.rs` gains
+  `pub fn hit_pop_life_weapon_scale(weapon_id: &str) -> f32` (sniper 1.25,
+  lmg 1.15, shotgun 1.1, smg 0.85, rifle/unknown/empty 1.0), pure
+  `pub fn sanitize_hit_pop_life_scale(life_scale: f32) -> f32` (non-finite
+  falls back to 1.0, finite clamps to 0.5..1.5) and
+  `pub fn hit_pop_life_for(killed: bool, weapon_id: &str) -> f32` =
+  `hit_pop_life(killed) * hit_pop_life_weapon_scale(weapon_id)` (marked
+  `#[allow(dead_code)]` since runtime uses the stored per-slot scale).
+  `HitPop` gained `life_scale: f32` (pool init 1.0) and `VfxEvent::HitPop`
+  gained `life_scale: f32`; legacy `VfxQueue::hit_pop(killed)` queues
+  `size_scale: 1.0, life_scale: 1.0`, while `hit_pop_for(killed, weapon_id)`
+  queues `hit_pop_weapon_scale(weapon_id)` and
+  `hit_pop_life_weapon_scale(weapon_id)`. `fire_hit_pop` takes a trailing
+  `life_scale: f32`, sanitizes and stores it; `emit_event` forwards it; the
+  hit-pop update loop computes
+  `life = hit_pop_life(hp.killed) * sanitize_hit_pop_life_scale(hp.life_scale)`
+  for the age cutoff and `t = age / life`. Base lifetimes
+  (`HIT_POP_LIFE_S = 0.16`, `KILL_POP_LIFE_S = 0.24`), pop scale curve,
+  spin, spark counts, visibility and pooling are unchanged. Module docs and
+  queue docs updated; tests `hit_pop_life_weapon_scale_scales_heavy_and_smg`,
+  `hit_pop_life_for_scales_base_life_by_weapon` and
+  `sanitize_hit_pop_life_scale_guards` added, and
+  `hit_pop_for_records_weapon_scale` updated (sniper 1.35/1.25, smg
+  0.85/0.85, unknown 1.0/1.0, legacy 1.0/1.0, lmg 1.15/1.15) (566 tests
+  passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

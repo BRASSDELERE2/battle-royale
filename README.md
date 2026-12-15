@@ -188,8 +188,14 @@ Working, in the current build:
   136 px vs 104 px and 72 px). While visible, that F2-F6 toast's fade
   envelope is modulated by a gentle breathing alpha pulse (multiplier
   0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero when hidden
-  or expired so the fade tail and hide gate are respected), while its line
-  text, colour, stacking position and pooling are unchanged.
+  or expired so the fade tail and hide gate are respected), and its text is
+  now tinted per setting kind via `render_toast_tint_rgb` (gold
+  `[1.0, 0.86, 0.45]` for quality, cyan `[0.55, 0.90, 1.0]` for AA, green
+  `[0.62, 1.0, 0.68]` for CAS, magenta `[1.0, 0.62, 0.95]` for wireframe,
+  pale blue `[0.78, 0.88, 1.0]` for fog, and white fallback for
+  empty/unrecognised lines), composed with that breathing pulse alpha, while
+  its line text, fade envelope, hide gate, stacking position and pooling are
+  unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
@@ -446,7 +452,12 @@ Working, in the current build:
   (dome + disc = 2 draw calls), sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s
-  while the low clouds, sky dome and sun disc are untouched), High-only
+  and in sync its material tint also warms via `high_cloud_tint`, from
+  neutral white `[1.0, 1.0, 1.0]` at the trough to subtle warm
+  `[1.06, 1.01, 0.94]` at the crest, with non-finite time falling back to
+  neutral white at full alpha, while the alpha breath, vertex
+  colours/palettes, drift, low clouds, sky dome and sun disc are untouched),
+  High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, breathing gently between 88%
@@ -504,11 +515,17 @@ Working, in the current build:
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
   0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs
-  5 sparks (still scaled by effects density), and hit-pop size and spark
+  5 sparks (still scaled by effects density), hit-pop size and spark
   burst also scale per weapon (sniper 1.35x, shotgun 1.25x, LMG 1.15x,
-  SMG 0.85x, rifle/unknown 1.0x), clamped to 0.5..1.5 with a non-finite
-  fallback of 1.0 while the kill/hit base curve, lifetimes and spin stay
-  unchanged, local and remote
+  SMG 0.85x, rifle/unknown 1.0x), and the pop diamond's lifetime now also
+  scales per weapon via `hit_pop_life_weapon_scale` (sniper 1.25, LMG 1.15,
+  shotgun 1.1, SMG 0.85, rifle/unknown 1.0), so the 0.16 s hit / 0.24 s kill
+  base lifetimes become e.g. 0.30 s for a sniper kill and 0.136 s for an SMG
+  hit; the lifetime scale rides `HitPop.life_scale` /
+  `VfxEvent::HitPop.life_scale` from `hit_pop_for`, the legacy `hit_pop`
+  keeps neutral 1.0 size and life scales, and both scales clamp to 0.5..1.5
+  with a non-finite fallback of 1.0 while the kill/hit base curve, pop scale
+  curve, spin, spark counts and pooling stay unchanged, local and remote
   landing/footstep dust (local player strides emit the same ground dust
   puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
   above the stride position, driven from the existing `FootstepScheduler`
