@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#748)
+## Client feature/graphics pass (2026-12-15, PRs #394-#750)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -396,6 +396,26 @@
   `CAM_PUNCH_ROLL_RAD = 0.006`) stay unchanged. Tests
   `cam_punch_recovery_scale_per_weapon_and_catalog` and
   `cam_punch_decay_scales_rate_and_guards` added. 669 tests at merge.
+- **Per-weapon hitmarker font pop (#750)**: pure
+  `hitmarker_font_size_for(hitmarker_timer, weapon_id) -> f32` and
+  `hit_sub_font_size_for(hitmarker_timer, weapon_id) -> f32` reuse
+  `crosshair_hit_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
+  lmg 1.1, smg 0.85, rifle/unknown/empty 1.0). Non-finite or non-positive
+  timers return the bases (`HITMARKER_BASE_FONT_PX` 34 px /
+  `HIT_SUB_BASE_FONT_PX` 16 px) for every weapon; otherwise
+  `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and size =
+  `base * (1.0 + AMP * scale * t)` with
+  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35`. Peaks: sniper
+  48.875 px (X) / 23.0 px (subline), SMG 44.115 px / 20.76 px; the
+  `w == 1.0` path delegates to the unchanged `hitmarker_font_size` /
+  `hit_sub_font_size`, so rifle/unknown/empty ids reproduce the original
+  45.9 px / 21.6 px peaks exactly; bounded 34.0..=48.875 and 16.0..=23.0.
+  `update_hud`'s row branches now pass `&local.weapon.id` to both wrappers;
+  module docs and nearby comments updated, while the original base
+  helpers, hitmarker colours, kill/hit tints and crosshair tick pop stay
+  unchanged. Tests `hitmarker_font_size_for_scales_pop_amplitude_by_weapon`
+  and `hit_sub_font_size_for_scales_pop_amplitude_by_weapon` added (existing
+  tests unchanged). 671 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends

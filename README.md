@@ -347,18 +347,33 @@ Working, in the current build:
   `[1.0, 0.56, 0.42]` at 9.0 rad/s (`s = 0.5 + 0.5 * sin(t * 9.0)`,
   non-finite time treated as 0.0 -> midpoint), with the line text
   (`grapple_hud_line`), position, 15 px size and visibility unchanged), hitmarker (the centre
-  `X` keeps its white body-hit / red-orange kill colours and also pops
-  its font size from the 34 px base up to ~46 px (`34 * 1.35 = 45.9 px`)
-  at hit confirm, decaying linearly back to 34 px with the 0.1 s
-  hitmarker timer, with a non-finite or non-positive timer showing the
+  `X` keeps its white body-hit / red-orange kill colours and pops its
+  font size from the 34 px `HITMARKER_BASE_FONT_PX` base at hit confirm,
+  decaying linearly back to 34 px over the 0.1 s `CROSS_HIT_POP_S`
+  hitmarker timer with a non-finite or non-positive timer showing the
   base size, while the `X`'s colour, visibility and the crosshair tick
-  pop are unchanged and the small hit-confirm subline is tinted by
-  outcome: own-kill gold `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale
-  warm gold `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font
-  size also pops from the 16 px base up to ~22 px (`16 * 1.35 = 21.6 px`)
-  at hit confirm, decaying linearly back to 16 px over the same 0.1 s
-  hitmarker timer with a non-finite or non-positive timer showing the base
-  size — same window and shape as the `X` pop — while its colour,
+  pop are unchanged. The `X` and hit-subline font pops now have
+  per-weapon amplitude via `hitmarker_font_size_for(hitmarker_timer,
+  weapon_id)` and `hit_sub_font_size_for(hitmarker_timer, weapon_id)`,
+  both reusing `crosshair_hit_pop_weapon_scale` (sniper 1.25, shotgun
+  1.15, lmg 1.1, smg 0.85, rifle/unknown/empty 1.0): non-positive or
+  non-finite timers return the 34 px / 16 px bases for every weapon,
+  otherwise `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)`
+  and size = `base * (1.0 + AMP * scale * t)` with
+  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35`. The sniper
+  peaks at 48.875 px (X) / 23.0 px (subline), the SMG at 44.115 px /
+  20.76 px, and rifle/unknown/empty ids reproduce the original 45.9 px /
+  21.6 px peaks exactly (the `w == 1.0` path delegates to the original
+  `hitmarker_font_size` / `hit_sub_font_size` helpers, which are
+  unchanged); bounded 34.0..=48.875 px and 16.0..=23.0 px. Both wrappers
+  are wired into `update_hud`'s row branches using `local.weapon.id`.
+  The small hit-confirm subline is tinted by outcome: own-kill gold
+  `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale warm gold
+  `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font size also
+  pops from the 16 px `HIT_SUB_BASE_FONT_PX` base with the same 0.1 s
+  window, shape and per-weapon amplitude as the `X` pop (non-positive or
+  non-finite timer shows the base size; sniper peak 23.0 px, SMG
+  20.76 px, rifle/unknown/empty the original 21.6 px), while its colour,
   visibility and text stay unchanged), dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
@@ -368,8 +383,8 @@ Working, in the current build:
   sniper 6.25 px, smg 4.25 px against the 5 px `CROSS_HIT_POP_PX` base),
   while the gap clamp is scaled by the same factor
   (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and `crosshair_hit_pop`,
-  `crosshair_gap`, `crosshair_color`, the hitmarker/subline font pops and
-  the reload bar stay unchanged; the ticks also turn red-orange when the
+  `crosshair_gap`, `crosshair_color`, the base hitmarker/subline font
+  pop helpers and the reload bar stay unchanged; the ticks also turn red-orange when the
   aim ray is on a live enemy
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with
