@@ -50,8 +50,10 @@
 //! strips, blue-grey hover, inset pressed, UiClick sound), corner
 //! footer (version bottom-left, hints bottom-right).
 //!
-//! Screenshot aid: `BR_MENU_SCREEN=settings|credits` starts on that
-//! screen (combined with `BR_SCREENSHOT` in main.rs to capture it).
+//! Screenshot aid: `BR_MENU_SCREEN=settings|credits|controls` starts on
+//! that screen (combined with `BR_SCREENSHOT` in main.rs to capture it).
+//! The Controls screen lists the active [`KeyBindings`] (read-only; no
+//! rebinding here) and returns to Main via Back / Esc like Settings.
 //!
 //! Wiring: `menu::install(&mut app);` in `main.rs` SUBAGENT WIRING region.
 
@@ -69,6 +71,7 @@ use shared::QualityPreset;
 use std::path::{Path, PathBuf};
 
 use crate::audio::{AudioBus, AudioSettings};
+use crate::game::KeyBindings;
 use crate::render::{AaMode, QualitySettings};
 
 /// Which menu screen is showing. `Hidden` = in game (no panel).
@@ -78,7 +81,33 @@ pub enum MenuScreen {
     Main,
     Settings,
     Credits,
+    Controls,
     Hidden,
+}
+
+/// Lines shown by the Controls screen, derived from the live
+/// [`KeyBindings`] resource so the panel always matches what the game
+/// actually reads. Fixed-order, deterministic, one entry per display
+/// line (never empty); read-only (no rebinding UI yet).
+pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
+    vec![
+        format!(
+            "Move: {:?} / {:?} / {:?} / {:?}",
+            b.forward, b.back, b.left, b.right
+        ),
+        format!("Jump: {:?}", b.jump),
+        format!("Slide: {:?}", b.slide),
+        format!("Sprint: {:?}", b.sprint),
+        format!("Grapple: RMB / {:?}", b.grapple_alt),
+        "Fire: LMB".to_string(),
+        format!("Reload: {:?}", b.reload),
+        "Weapons: 1 / 2 / 3  (Q: previous)".to_string(),
+        "Pick up loot: E".to_string(),
+        "Scoreboard: hold Tab".to_string(),
+        format!("Debug: {:?}", b.debug),
+        format!("Help: {:?}", b.help),
+        "Mouse: click to lock / Esc to unlock".to_string(),
+    ]
 }
 
 /// Menu + lobby state shared with `game.rs`.
@@ -639,6 +668,7 @@ enum MenuAction {
     Play,
     OpenSettings,
     OpenCredits,
+    OpenControls,
     Back,
     Quality(i32),
     Aa(i32),
@@ -657,12 +687,14 @@ struct PendingAction(Option<MenuAction>);
 
 fn row_count(screen: MenuScreen) -> usize {
     match screen {
-        MenuScreen::Main => 3,
+        // Play, Settings, Credits, Controls
+        MenuScreen::Main => 4,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
         // Sfx, Sensitivity, Field of view, Effects density,
         // Reset to defaults, Back
         MenuScreen::Settings => 13,
         MenuScreen::Credits => 1,
+        MenuScreen::Controls => 1,
         MenuScreen::Hidden => 0,
     }
 }
@@ -675,6 +707,7 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             0 => Some(MenuAction::Play),
             1 => Some(MenuAction::OpenSettings),
             2 => Some(MenuAction::OpenCredits),
+            3 => Some(MenuAction::OpenControls),
             _ => None,
         },
         MenuScreen::Settings => match idx {
@@ -694,6 +727,10 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             _ => None,
         },
         MenuScreen::Credits => match idx {
+            0 => Some(MenuAction::Back),
+            _ => None,
+        },
+        MenuScreen::Controls => match idx {
             0 => Some(MenuAction::Back),
             _ => None,
         },
@@ -791,6 +828,7 @@ fn handle_menu_action(
         }
         MenuAction::OpenSettings => menu.screen = MenuScreen::Settings,
         MenuAction::OpenCredits => menu.screen = MenuScreen::Credits,
+        MenuAction::OpenControls => menu.screen = MenuScreen::Controls,
         MenuAction::Back => {
             // Apply-exit: flush settings even if the last change came
             // from a path that reshaped `persisted` without saving.
@@ -978,6 +1016,8 @@ struct MainPanel;
 struct SettingsPanel;
 #[derive(Component)]
 struct CreditsPanel;
+#[derive(Component)]
+struct ControlsPanel;
 #[derive(Component)]
 struct LobbyStatusText;
 #[derive(Component)]
@@ -1199,10 +1239,11 @@ pub fn install(app: &mut App) {
     if let Some(mut a) = app.world_mut().get_resource_mut::<AudioSettings>() {
         apply_audio(&mut a, &user.persisted);
     }
-    // Screenshot aid: BR_MENU_SCREEN=settings|credits starts there.
+    // Screenshot aid: BR_MENU_SCREEN=settings|credits|controls starts there.
     let initial_screen = match std::env::var("BR_MENU_SCREEN").as_deref() {
         Ok("settings") => MenuScreen::Settings,
         Ok("credits") => MenuScreen::Credits,
+        Ok("controls") => MenuScreen::Controls,
         _ => MenuScreen::Main,
     };
     if let Some(mut m) = app.world_mut().get_resource_mut::<MenuState>() {
@@ -1542,7 +1583,12 @@ fn pulse_splash(time: Res<Time>, mut q: Query<&mut UiTransform, With<SplashText>
     }
 }
 
-fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
+fn spawn_menu(
+    mut commands: Commands,
+    mut images: ResMut<Assets<BevyImage>>,
+    bindings: Option<Res<KeyBindings>>,
+) {
+    let bindings = bindings.map(|b| *b).unwrap_or_default();
     let root = commands
         .spawn((
             Node {
@@ -1773,6 +1819,8 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
     observe_action(&mut commands, settings_btn, MenuAction::OpenSettings);
     let credits_btn = menu_button(&mut commands, main, "Credits", MenuScreen::Main, 2, false);
     observe_action(&mut commands, credits_btn, MenuAction::OpenCredits);
+    let controls_btn = menu_button(&mut commands, main, "Controls", MenuScreen::Main, 3, false);
+    observe_action(&mut commands, controls_btn, MenuAction::OpenControls);
 
     // --- Settings panel ---------------------------------------------------
     // QualitySettings is a pub resource in render.rs, so these rows
@@ -2005,6 +2053,46 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         false,
     );
     observe_action(&mut commands, credits_back, MenuAction::Back);
+
+    // --- Controls panel ---------------------------------------------------
+    // Read-only key list built from the live KeyBindings resource (falls
+    // back to defaults in bare test Apps without game::install).
+    let controls_panel = commands
+        .spawn((panel_node(), ControlsPanel, Name::new("MenuControlsPanel")))
+        .id();
+    commands.entity(root).add_child(controls_panel);
+    shadowed_label(
+        &mut commands,
+        controls_panel,
+        "Controls",
+        32.0,
+        Color::WHITE,
+        3.0,
+    );
+    shadowed_label(
+        &mut commands,
+        controls_panel,
+        &controls_lines(&bindings).join("\n"),
+        16.0,
+        Color::srgb(0.90, 0.90, 0.92),
+        2.0,
+    );
+    label(
+        &mut commands,
+        controls_panel,
+        "Keys are read-only here | Esc or Back returns to the main menu",
+        13.0,
+        Color::srgb(0.60, 0.66, 0.78),
+    );
+    let controls_back = menu_button(
+        &mut commands,
+        controls_panel,
+        "Back",
+        MenuScreen::Controls,
+        0,
+        false,
+    );
+    observe_action(&mut commands, controls_back, MenuAction::Back);
 }
 
 /// Show exactly one panel (or none, when `Hidden`) via `Display::None`
@@ -2018,9 +2106,10 @@ fn sync_menu_visibility(
         Option<&MainPanel>,
         Option<&SettingsPanel>,
         Option<&CreditsPanel>,
+        Option<&ControlsPanel>,
     )>,
 ) {
-    for (mut node, root, main, settings, credits) in nodes.iter_mut() {
+    for (mut node, root, main, settings, credits, controls) in nodes.iter_mut() {
         node.display = if root.is_some() {
             if menu.screen == MenuScreen::Hidden {
                 Display::None
@@ -2041,6 +2130,12 @@ fn sync_menu_visibility(
             }
         } else if credits.is_some() {
             if menu.screen == MenuScreen::Credits {
+                Display::Flex
+            } else {
+                Display::None
+            }
+        } else if controls.is_some() {
+            if menu.screen == MenuScreen::Controls {
                 Display::Flex
             } else {
                 Display::None
@@ -2862,9 +2957,37 @@ mod tests {
 
     #[test]
     fn action_map_covers_every_row() {
-        assert_eq!(row_count(MenuScreen::Main), 3);
+        assert_eq!(row_count(MenuScreen::Main), 4);
         assert_eq!(row_count(MenuScreen::Settings), 13);
         assert_eq!(row_count(MenuScreen::Credits), 1);
+        assert_eq!(row_count(MenuScreen::Controls), 1);
+        assert_eq!(action_for(MenuScreen::Main, 0, 1), Some(MenuAction::Play));
+        assert_eq!(
+            action_for(MenuScreen::Main, 1, 1),
+            Some(MenuAction::OpenSettings)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Main, 2, 1),
+            Some(MenuAction::OpenCredits)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Main, 3, 1),
+            Some(MenuAction::OpenControls)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Main, 3, -1),
+            Some(MenuAction::OpenControls)
+        );
+        assert_eq!(action_for(MenuScreen::Main, 4, 1), None);
+        assert_eq!(
+            action_for(MenuScreen::Controls, 0, 1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Controls, 0, -1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(action_for(MenuScreen::Controls, 1, 1), None);
         for idx in 0..row_count(MenuScreen::Settings) {
             assert!(action_for(MenuScreen::Settings, idx, 1).is_some());
             assert!(action_for(MenuScreen::Settings, idx, -1).is_some());
@@ -2911,6 +3034,112 @@ mod tests {
         );
         assert_eq!(action_for(MenuScreen::Settings, 13, 1), None);
         assert_eq!(action_for(MenuScreen::Settings, 13, -1), None);
+    }
+
+    #[test]
+    fn controls_lines_lists_every_binding() {
+        let custom = KeyBindings {
+            forward: KeyCode::KeyI,
+            back: KeyCode::KeyK,
+            left: KeyCode::KeyJ,
+            right: KeyCode::KeyL,
+            jump: KeyCode::KeyU,
+            slide: KeyCode::KeyO,
+            sprint: KeyCode::ShiftLeft,
+            grapple_alt: KeyCode::KeyG,
+            reload: KeyCode::KeyR,
+            debug: KeyCode::F1,
+            help: KeyCode::KeyH,
+        };
+        let lines = controls_lines(&custom);
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| !l.trim().is_empty()));
+        assert_eq!(lines, controls_lines(&custom), "deterministic");
+        let joined = lines.join("\n");
+        for token in [
+            "KeyI",
+            "KeyK",
+            "KeyJ",
+            "KeyL",
+            "KeyU",
+            "KeyO",
+            "ShiftLeft",
+            "KeyG",
+            "KeyR",
+            "F1",
+            "KeyH",
+            "Tab",
+            "RMB",
+            "LMB",
+            "E",
+            "1 / 2 / 3",
+        ] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        let default_lines = controls_lines(&KeyBindings::default());
+        assert_eq!(default_lines.len(), lines.len());
+        let joined_default = default_lines.join("\n");
+        for token in ["KeyW", "KeyS", "KeyA", "KeyD", "Space", "KeyC", "KeyF"] {
+            assert!(
+                joined_default.contains(token),
+                "missing default {token} in:\n{joined_default}"
+            );
+        }
+    }
+
+    fn controls_nav_app(dir: &std::path::Path) -> App {
+        let mut app = App::new();
+        app.insert_resource(MenuState::default());
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings::default(),
+            path: dir.join("settings.ron"),
+        });
+        app.insert_resource(RuntimeSync::default());
+        app.insert_resource(PendingAction(None));
+        app.add_systems(Update, handle_menu_action);
+        app
+    }
+
+    #[test]
+    fn controls_open_and_back_actions_switch_screens() {
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-controls-nav", std::process::id()));
+        let mut app = controls_nav_app(&dir);
+        assert_eq!(app.world().resource::<MenuState>().screen, MenuScreen::Main);
+        // Main row 3 (Controls) -> Controls screen.
+        app.insert_resource(PendingAction(action_for(MenuScreen::Main, 3, 1)));
+        app.update();
+        assert_eq!(
+            app.world().resource::<MenuState>().screen,
+            MenuScreen::Controls
+        );
+        assert_eq!(app.world().resource::<PendingAction>().0, None);
+        // Back -> Main (and persists settings on the way out).
+        app.insert_resource(PendingAction(action_for(MenuScreen::Controls, 0, 1)));
+        app.update();
+        assert_eq!(app.world().resource::<MenuState>().screen, MenuScreen::Main);
+        assert!(dir.join("settings.ron").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_from_controls_enqueues_back() {
+        let mut app = App::new();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Escape);
+        app.insert_resource(keys);
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Controls,
+            seen_screen: MenuScreen::Controls,
+            ..Default::default()
+        });
+        app.insert_resource(PendingAction(None));
+        app.add_systems(Update, menu_keyboard);
+        app.update();
+        assert_eq!(
+            app.world().resource::<PendingAction>().0,
+            Some(MenuAction::Back)
+        );
     }
 
     #[test]
