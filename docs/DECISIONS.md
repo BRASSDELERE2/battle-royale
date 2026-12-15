@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#662)
+## Client feature/graphics pass (2026-12-15, PRs #394-#664)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2361,6 +2361,25 @@
   tests `audio_toast_pulse_alpha_breathes_within_fade_envelope` and
   `audio_toast_pulse_alpha_keeps_fade_envelope_bounds` (570 tests passed
   at merge).
+- **Loot crate spin rate per weapon (#664)**: `loot_visual.rs` gains pure
+  `pub fn loot_spin_weapon_scale(weapon_id: &str) -> f32` right after
+  `loot_bob_weapon_scale`: sniper 0.8, lmg 0.9, shotgun 0.95, smg 1.25,
+  rifle/unknown/empty 1.0 (always finite and positive, bounded in
+  `[0.75, 1.3]`), plus pure
+  `pub fn loot_spin_y_for(t: f32, phase: f32, weapon_id: &str) -> f32` right
+  after `loot_spin_y`, returning
+  `t * LOOT_SPIN_RATE * loot_spin_weapon_scale(weapon_id) + phase` with
+  non-finite `t` or `phase` yielding 0.0 (matching `loot_spin_y`) and the
+  rifle identical to `loot_spin_y(t, phase)`; heavy weapons turn slowly and
+  the SMG spins noticeably faster. `update_loot_visuals` now rotates crates
+  by `Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))`
+  times the unchanged wobble tilt factors; `loot_spin_y` itself is
+  unchanged and marked `#[allow(dead_code)]` (same pattern as legacy
+  `loot_beam_center_y`) since the visuals call `loot_spin_y_for`. Per-weapon
+  bob amplitude, wobble, highlight lift/scale, beam scaling, materials,
+  pooling and visibility are unchanged. Module docs and the `loot_spin_y`
+  doc comment updated; tests `loot_spin_weapon_scale_biases_light_and_heavy`
+  and `loot_spin_y_for_scales_rate_by_weapon` (572 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
