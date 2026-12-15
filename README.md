@@ -207,8 +207,15 @@ Working, in the current build:
   green `[0.62, 1.0, 0.72]` for `AUDIO ON`, cyan `[0.55, 0.9, 1.0]` for
   `AUDIO DEBUG ON`, cool grey `[0.82, 0.86, 0.92]` for `AUDIO DEBUG OFF`,
   and white `[1.0, 1.0, 1.0]` fallback for empty/unrecognised lines),
-  composed with that breathing pulse alpha, while its line text, fade
-  envelope, hide gate, stacking position (104 px) and pooling are unchanged.
+  composed with that breathing pulse alpha, and its font size now pops at
+  arm time from the 18 px base (`AUDIO_TOAST_BASE_FONT_PX`) up to 21.96 px
+  (scale factor 1.22, `AUDIO_TOAST_POP_SCALE_AMP = 0.22`) and decays
+  linearly back to 18 px over `AUDIO_TOAST_POP_S = 0.24` s via
+  `audio_toast_font_size(timer)` (timers at or above the 1.2 s lifetime
+  clamp to the peak; non-positive or non-finite timers return 18 px),
+  written to the pooled text node's `TextFont` only when changed, while its
+  line text, fade envelope, hide gate, stacking position (104 px) and
+  pooling are unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
@@ -222,7 +229,14 @@ Working, in the current build:
   `[1.0, 0.86, 0.45]` for quality, cyan `[0.55, 0.90, 1.0]` for AA, green
   `[0.62, 1.0, 0.68]` for CAS, magenta `[1.0, 0.62, 0.95]` for wireframe,
   pale blue `[0.78, 0.88, 1.0]` for fog, and white fallback for
-  empty/unrecognised lines), composed with that breathing pulse alpha, while
+  empty/unrecognised lines), composed with that breathing pulse alpha, and
+  its font size now pops at arm time from the 18 px base
+  (`RENDER_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
+  `RENDER_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to 18 px
+  over `RENDER_TOAST_POP_S = 0.24` s via `render_toast_font_size(timer)`
+  (timers at or above the 1.2 s lifetime clamp to the peak; non-positive or
+  non-finite timers return 18 px; the 0.2 s tail rests at the base size),
+  written to the pooled text node's `TextFont` only when changed, while
   its line text, fade envelope, hide gate, stacking position and pooling are
   unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
@@ -277,11 +291,15 @@ Working, in the current build:
   observed frame; a non-finite or non-positive pop timer shows the base
   size), while the slot text format, colour, position and equip toast
   logic stay unchanged), the local floor-loot pickup
-  prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg)`, e.g.
-  `[E] Pick up Rifle (30 mag, 25 dmg)`, where total damage per shot is
-  damage x pellets (pellets treated as at least 1; non-finite or
-  non-positive damage and overflowing products show 0, blank names fall
-  back to the trimmed weapon id), a bottom-right grapple status
+  prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload)`,
+  e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload)`, where
+  total damage per shot is damage x pellets (pellets treated as at least 1;
+  non-finite or negative damage and overflowing products show 0, blank
+  names fall back to the trimmed weapon id), `mode` is `auto`/`semi` from
+  `fire_mode_label(automatic)`, and reload seconds come from
+  `pickup_prompt_reload_s` (positive finite values pass through; zero,
+  negative, NaN or infinite values render as 0.0), always single-line
+  deterministic ASCII, a bottom-right grapple status
   line (while ready with a valid finite aim anchor it shows the approximate
   anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
   `GRAPPLE READY` without one, and keeping the `GRAPPLE REJECTED`,
