@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#630)
+## Client feature/graphics pass (2026-12-15, PRs #394-#632)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2018,6 +2018,21 @@
   `wall_danger_blend_step_eases_between_neutral_and_danger`,
   `wall_tint_rgb_blend_interpolates_neutral_to_danger` and
   `wall_base_color_blend_guards_and_delegates`.
+- **Settings live-state header FOV segment (#632)**: `menu.rs` gains pure
+  `pub fn settings_live_fov_text(fov_deg: f32) -> String` near
+  `settings_live_hotkey_line`: finite values are clamped to
+  `WORLD_FOV_MIN_DEG..=WORLD_FOV_MAX_DEG` (60..=110 deg), non-finite
+  values fall back to `WORLD_FOV_DEFAULT_DEG` (75), and it returns
+  `FOV {:.0} deg` (e.g. 75.0 -> `FOV 75 deg`, 72.6 -> `FOV 73 deg`).
+  `settings_header_line`'s live branch `(Some(q), Some(p))` now renders
+  `Quality {..} | AA {..} | scale {:.2} | {w}x{h} {fullscreen|windowed} |
+  FOV N deg | CAS {on|off} | wireframe {on|off} | fog {preset|clear|dense}`,
+  inserting the FOV segment between the resolution/windowed segment and
+  the hotkey-state suffix; both fallback branches `(Some(q), None)` and
+  `(None, _)` are byte-identical. Module docs and the
+  `settings_header_line` doc comment updated; tests
+  `settings_live_fov_text_clamps_and_formats` and
+  `settings_header_line_live_branch_includes_fov`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
