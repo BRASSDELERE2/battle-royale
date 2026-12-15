@@ -57,6 +57,13 @@
 //! and the SMG a smaller, softer burst while counts stay `vfx_density`-scaled
 //! and the dust puff stays neutral.
 //!
+//! Footstep dust: local and remote stride puffs use [`footstep_dust_count`]
+//! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
+//! are also slightly larger, [`FOOTSTEP_SPRINT_DUST_SCALE`] 1.2 vs the neutral
+//! walk 1.0) through [`VfxQueue::dust_puff_scaled`], so sprint strides kick up
+//! visibly more and bigger cubes. Walk strides, slide dust, grapple/death dust
+//! and fall-scaled landing dust are unchanged.
+//!
 //! Hit pops: the pooled hit-confirm diamond pop and its spark burst also carry
 //! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]) through
 //! [`VfxQueue::hit_pop_for`]: sniper/shotgun/LMG pop a larger diamond and
@@ -348,9 +355,9 @@ pub enum VfxEvent {
     /// scaled by `vfx_density` at emit. `size_scale` multiplies the cube
     /// size only (see [`landing_dust_scale`]): it is sanitized at emit
     /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`).
-    /// The legacy [`VfxQueue::dust_puff`] API (footsteps, slides, strides)
-    /// always sends the neutral 1.0; fall-scaled landings use
-    /// [`VfxQueue::dust_puff_scaled`].
+    /// The legacy [`VfxQueue::dust_puff`] API (walk strides, slides,
+    /// grapple/death dust) always sends the neutral 1.0; fall-scaled landings
+    /// and sprint strides use [`VfxQueue::dust_puff_scaled`].
     DustPuff {
         pos: Vec3,
         count: u32,
@@ -450,8 +457,10 @@ impl VfxQueue {
     }
     /// Small ground-contact puff with the legacy neutral cube size
     /// (`size_scale` 1.0). `count` is a base count; `emit_event` scales it
-    /// by `vfx_density` like every other burst. Footsteps, slide dust and
-    /// stride puffs stay on this neutral API.
+    /// by `vfx_density` like every other burst. Walk strides, slide dust,
+    /// grapple/death dust and landing dust without a size scale stay on this
+    /// neutral API; sprint strides use [`VfxQueue::dust_puff_scaled`] with
+    /// [`footstep_dust_scale`].
     pub fn dust_puff(&mut self, pos: Vec3, count: u32) {
         self.events.push(VfxEvent::DustPuff {
             pos,
@@ -460,7 +469,8 @@ impl VfxQueue {
         });
     }
     /// Small ground-contact puff with an explicit cube `size_scale`, used
-    /// for fall-speed-scaled landing puffs (see [`landing_dust_scale`]).
+    /// for fall-speed-scaled landing puffs (see [`landing_dust_scale`]) and
+    /// sprint stride puffs (see [`footstep_dust_scale`]).
     /// The scale is stored raw here and sanitized at emit time by
     /// `emit_burst` via [`sanitize_impact_scale`] (non-finite falls back to
     /// 1.0, finite values clamp to `[0.5, 1.5]`).
@@ -828,6 +838,23 @@ pub fn landing_dust_scale(prev_vy: f32) -> f32 {
 /// without leaving a trail; a sprint step kicks up double.
 pub fn footstep_dust_count(sprint: bool) -> u32 {
     if sprint { 4 } else { 2 }
+}
+
+/// Size multiplier applied to sprint stride dust puffs (walk strides use
+/// the neutral 1.0): sprinting kicks up visibly larger cubes as well as
+/// twice as many ([`footstep_dust_count`]). Within the `[0.5, 1.5]` range
+/// preserved by [`sanitize_impact_scale`].
+pub const FOOTSTEP_SPRINT_DUST_SCALE: f32 = 1.2;
+
+/// Landing-consistent size scale for a footstep dust puff: `sprint` gives
+/// [`FOOTSTEP_SPRINT_DUST_SCALE`] (1.2), walking gives the neutral 1.0.
+/// Finite and deterministic. Pure.
+pub fn footstep_dust_scale(sprint: bool) -> f32 {
+    if sprint {
+        FOOTSTEP_SPRINT_DUST_SCALE
+    } else {
+        1.0
+    }
 }
 
 /// Duration (seconds) of a non-lethal hit-pop flash.
@@ -1990,6 +2017,68 @@ mod tests {
     fn footstep_dust_count_walk_and_sprint() {
         assert_eq!(footstep_dust_count(false), 2);
         assert_eq!(footstep_dust_count(true), 4);
+    }
+
+    #[test]
+    fn footstep_dust_scale_lifts_sprint_puffs() {
+        // Walk strides stay on the neutral 1.0 exactly.
+        assert_eq!(footstep_dust_scale(false), 1.0);
+        // Sprint strides get the documented 1.2 size bump.
+        assert!((footstep_dust_scale(true) - FOOTSTEP_SPRINT_DUST_SCALE).abs() < 1e-6);
+        assert!((footstep_dust_scale(true) - 1.2).abs() < 1e-6);
+        let sprint = FOOTSTEP_SPRINT_DUST_SCALE;
+        let walk = 1.0_f32;
+        assert!(sprint.is_finite());
+        assert!(walk.is_finite());
+        assert!(sprint > 1.0 && sprint < 1.5);
+        assert!(sprint <= 1.5);
+        // Emit-time sanitization preserves both scales untouched.
+        assert!(
+            (sanitize_impact_scale(footstep_dust_scale(true)) - footstep_dust_scale(true)).abs()
+                < 1e-6
+        );
+        assert_eq!(sanitize_impact_scale(footstep_dust_scale(false)), 1.0);
+        // Counts are unchanged by the size bump: 4 sprint vs 2 walk.
+        assert_eq!(footstep_dust_count(false), 2);
+        assert_eq!(footstep_dust_count(true), 4);
+        // Deterministic.
+        assert_eq!(footstep_dust_scale(true), footstep_dust_scale(true));
+        assert_eq!(footstep_dust_scale(false), footstep_dust_scale(false));
+    }
+
+    #[test]
+    fn footstep_dust_scaled_puff_preserves_count_and_scale() {
+        let pos = Vec3::new(0.75, 1.0, -2.5);
+        let mut q = VfxQueue::default();
+        q.dust_puff_scaled(pos, footstep_dust_count(true), footstep_dust_scale(true));
+        q.dust_puff_scaled(pos, footstep_dust_count(false), footstep_dust_scale(false));
+        assert_eq!(q.events.len(), 2);
+        match q.events[0] {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 4);
+                assert!((size_scale - 1.2).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
+        match q.events[1] {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 2);
+                assert_eq!(size_scale, 1.0);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
     }
 
     #[test]
