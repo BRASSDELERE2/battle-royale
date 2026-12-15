@@ -3,7 +3,11 @@
 //! dust, remote footstep dust, grapple attach sparks, ejected brass shell
 //! casings on local fire (ejection velocity scaled per weapon via
 //! [`casing_eject_for`] / [`casing_eject_scale`] so heavy guns throw brass
-//! harder and the SMG kicks it out gentler, with the spawn offset unchanged),
+//! harder and the SMG kicks it out gentler, with the spawn offset unchanged;
+//! the ejected shell's mesh size is also scaled per weapon via
+//! [`casing_size_scale`] carried in [`VfxEvent::Casing`] so heavy guns eject
+//! bigger brass and the SMG smaller ones, while life, tumble and the one
+//! casing per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust, with its initial size scaled per weapon via
@@ -345,10 +349,16 @@ pub enum VfxEvent {
     },
     /// One brass shell casing with an explicit initial velocity (already
     /// world-space; see [`casing_eject_for`] for the per-weapon scaled eject
-    /// built on [`casing_eject`]). Not density-scaled.
+    /// built on [`casing_eject`]). Not density-scaled. `size_scale` is the
+    /// per-weapon casing size multiplier (see [`casing_size_scale`]): it
+    /// multiplies [`ParticleKind::Casing`]'s base mesh size and is sanitized
+    /// at emit (non-finite falls back to 1.0, finite values clamp to
+    /// `[0.5, 1.5]`). 1.0 is the legacy neutral casing; [`VfxQueue::casing`]
+    /// always sends 1.0.
     Casing {
         pos: Vec3,
         vel: Vec3,
+        size_scale: f32,
     },
     /// One scorch decal aligned to the world surface hit at `pos` with
     /// outward `normal` (see [`decal_placement`]). Not density-scaled.
@@ -435,9 +445,27 @@ impl VfxQueue {
         self.events.push(VfxEvent::GrappleSpark { pos });
     }
     /// Queue one ejected brass casing at `pos` with world-space velocity
-    /// `vel` (one per trigger pull, independent of `vfx_density`).
+    /// `vel` using the legacy neutral `size_scale` of 1.0 (one per trigger
+    /// pull, independent of `vfx_density`). Prefer [`VfxQueue::casing_for`]
+    /// when the shooter's weapon id is known so heavy guns eject bigger brass
+    /// and the SMG smaller ones.
+    #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn casing(&mut self, pos: Vec3, vel: Vec3) {
-        self.events.push(VfxEvent::Casing { pos, vel });
+        self.events.push(VfxEvent::Casing {
+            pos,
+            vel,
+            size_scale: 1.0,
+        });
+    }
+    /// Queue one ejected brass casing at `pos` with world-space velocity
+    /// `vel` (one per trigger pull, independent of `vfx_density`) for
+    /// `weapon_id`, carrying its [`casing_size_scale`] in the event.
+    pub fn casing_for(&mut self, pos: Vec3, vel: Vec3, weapon_id: &str) {
+        self.events.push(VfxEvent::Casing {
+            pos,
+            vel,
+            size_scale: casing_size_scale(weapon_id),
+        });
     }
     /// Queue one scorch decal at a world-surface hit `pos` with outward
     /// surface `normal` using the legacy neutral `size_scale` of 1.0 (one
@@ -876,6 +904,23 @@ pub fn casing_eject_scale(weapon_id: &str) -> f32 {
 pub fn casing_eject_for(weapon_id: &str, aim_dir: Vec3) -> (Vec3, Vec3) {
     let (offset, velocity) = casing_eject(aim_dir);
     (offset, velocity * casing_eject_scale(weapon_id))
+}
+
+/// Per-weapon ejected casing size multiplier: sniper 1.35, shotgun 1.3,
+/// lmg 1.15, smg 0.85, rifle 1.0 baseline (also fallback for unknown/empty
+/// ids). Multiplies [`ParticleKind::Casing`]'s base mesh size of 0.03 m so
+/// heavy guns eject visibly bigger brass and the SMG smaller shells; the
+/// casing lifetime, tumble spin and one-casing-per-shot count are unchanged,
+/// and the emitted scale is sanitized through [`sanitize_impact_scale`].
+/// Always finite and in [0.5, 1.5].
+pub fn casing_size_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.3,
+        "lmg" => 1.15,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
 }
 
 fn setup_vfx_pool(
@@ -1533,11 +1578,17 @@ fn emit_event(
                 1.0,
             );
         }
-        VfxEvent::Casing { pos, vel } => {
+        VfxEvent::Casing {
+            pos,
+            vel,
+            size_scale,
+        } => {
             // Exactly ONE casing per shot at every quality preset: casings
             // are deliberately NOT scaled by `vfx_density` (a missing shell
-            // on Low would read as a bug, not as reduced juice).
-            emit_casing(pool, mesh_mats, pos, vel);
+            // on Low would read as a bug, not as reduced juice). Only the
+            // initial mesh size follows the per-weapon multiplier.
+            let scale = sanitize_impact_scale(size_scale);
+            emit_casing(pool, mesh_mats, pos, vel, scale);
         }
         VfxEvent::ImpactDecal {
             pos,
@@ -1695,14 +1746,21 @@ fn emit_particle(
 }
 
 /// Emit one brass casing with the caller's exact eject velocity (no RNG
-/// jitter) and a fixed deterministic tumble.
+/// jitter) and a fixed deterministic tumble. One casing per shot, never
+/// density-scaled: `size_scale` is the per-weapon casing size multiplier
+/// (sanitized at entry through [`sanitize_impact_scale`]: non-finite falls
+/// back to 1.0, finite values clamp to `[0.5, 1.5]`) and only scales the
+/// initial casing mesh size (`base_size * scale`); life, tumble and spin stay
+/// identical across weapons.
 fn emit_casing(
     pool: &mut VfxPool,
     mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
     pos: Vec3,
     vel: Vec3,
+    size_scale: f32,
 ) {
     let (_, _, _, base_size) = ParticleKind::Casing.params();
+    let scale = sanitize_impact_scale(size_scale);
     emit_particle(
         pool,
         mesh_mats,
@@ -1710,7 +1768,7 @@ fn emit_casing(
         pos,
         vel,
         CASING_LIFETIME_S,
-        base_size,
+        base_size * scale,
         CASING_SPIN,
     );
 }
@@ -2120,11 +2178,160 @@ mod tests {
         q.casing(pos, vel);
         assert_eq!(q.events.len(), 1);
         match q.events[0] {
-            VfxEvent::Casing { pos: p, vel: v } => {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+            } => {
                 assert_eq!(p, pos);
                 assert_eq!(v, vel);
+                assert_eq!(size_scale, 1.0);
             }
             other => panic!("expected Casing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn casing_size_scale_per_weapon_and_catalog() {
+        assert_eq!(casing_size_scale("rifle"), 1.0);
+        assert_eq!(casing_size_scale(""), 1.0);
+        assert_eq!(casing_size_scale("plasma-launcher"), 1.0);
+        assert!((casing_size_scale("sniper") - 1.35).abs() < 1e-6);
+        assert!((casing_size_scale("shotgun") - 1.3).abs() < 1e-6);
+        assert!((casing_size_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((casing_size_scale("smg") - 0.85).abs() < 1e-6);
+        assert!(
+            casing_size_scale("smg") < casing_size_scale("rifle")
+                && casing_size_scale("rifle") < casing_size_scale("lmg")
+                && casing_size_scale("lmg") < casing_size_scale("shotgun")
+                && casing_size_scale("shotgun") < casing_size_scale("sniper")
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = casing_size_scale(&w.id);
+            assert!(s.is_finite(), "non-finite casing size scale for {}", w.id);
+            assert!(
+                s > 0.0 && (0.5..=1.5).contains(&s),
+                "casing size scale {s} out of [0.5, 1.5] for {}",
+                w.id
+            );
+        }
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "unknown"] {
+            assert_eq!(casing_size_scale(id), casing_size_scale(id));
+        }
+    }
+
+    #[test]
+    fn casing_for_records_weapon_size_scale() {
+        let pos = Vec3::new(1.0, 2.0, 3.0);
+        let vel = Vec3::new(0.5, 1.0, -0.25);
+        let mut q = VfxQueue::default();
+        q.casing_for(pos, vel, "sniper");
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(v, vel);
+                assert!((size_scale - 1.35).abs() < 1e-6);
+            }
+            other => panic!("expected Casing, got {other:?}"),
+        }
+        // Legacy neutral API sends an exact 1.0 scale.
+        q.casing(Vec3::ZERO, Vec3::Y);
+        assert_eq!(q.events.len(), 2);
+        match q.events[1] {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::ZERO);
+                assert_eq!(v, Vec3::Y);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected Casing, got {other:?}"),
+        }
+        // Unknown ids fall back to the rifle baseline.
+        q.casing_for(pos, vel, "plasma-launcher");
+        assert_eq!(q.events.len(), 3);
+        match q.events[2] {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(v, vel);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected Casing, got {other:?}"),
+        }
+        // Deterministic: identical queues produce identical events.
+        let mut a = VfxQueue::default();
+        let mut b = VfxQueue::default();
+        a.casing_for(pos, vel, "lmg");
+        b.casing_for(pos, vel, "lmg");
+        assert_eq!(a.events.len(), 1);
+        assert_eq!(b.events.len(), 1);
+        match (&a.events[0], &b.events[0]) {
+            (
+                VfxEvent::Casing {
+                    pos: pa,
+                    vel: va,
+                    size_scale: sa,
+                },
+                VfxEvent::Casing {
+                    pos: pb,
+                    vel: vb,
+                    size_scale: sb,
+                },
+            ) => {
+                assert_eq!(pa, pb);
+                assert_eq!(va, vb);
+                assert_eq!(sa, sb);
+                assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+            }
+            other => panic!("expected two Casing events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn casing_size_scale_keeps_scaled_size_bounded() {
+        let (_, _, _, base_size) = ParticleKind::Casing.params();
+        let lo = base_size * 0.5;
+        let hi = base_size * 1.5;
+        for w in crate::game::weapon_catalog() {
+            let scale = sanitize_impact_scale(casing_size_scale(&w.id));
+            let s = base_size * scale;
+            assert!(s.is_finite() && s > 0.0, "bad casing size {s} for {}", w.id);
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "casing size {s} out of range [{lo}, {hi}] for {}",
+                w.id
+            );
+        }
+        let sniper = base_size * sanitize_impact_scale(casing_size_scale("sniper"));
+        let smg = base_size * sanitize_impact_scale(casing_size_scale("smg"));
+        assert!(
+            sniper > smg,
+            "sniper casing {sniper} should exceed smg casing {smg}"
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -4.0, 99.0] {
+            let scale = sanitize_impact_scale(bad);
+            assert!(scale.is_finite() && (0.5..=1.5).contains(&scale));
+            let s = base_size * scale;
+            assert!(
+                s.is_finite() && s > 0.0 && s >= lo - 1e-6 && s <= hi + 1e-6,
+                "bad scale {bad} gave casing size {s}"
+            );
+        }
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle"] {
+            let a = base_size * sanitize_impact_scale(casing_size_scale(id));
+            let b = base_size * sanitize_impact_scale(casing_size_scale(id));
+            assert_eq!(a, b);
         }
     }
 

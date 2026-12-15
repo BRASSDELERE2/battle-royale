@@ -2139,9 +2139,10 @@ fn fixed_tick(
         // (the helper normalizes `dir` and guards zero/non-finite aim; its
         // velocity is scaled per weapon so heavy guns throw brass harder and
         // the SMG gentler, while the spawn offset stays identical; the casing
-        // is not scaled by vfx_density).
+        // size also scales per weapon so heavy guns eject bigger brass and
+        // the SMG smaller ones; the casing is not scaled by vfx_density).
         let (casing_off, casing_vel) = casing_eject_for(&local.weapon.id, dir);
-        vfx_q.casing(origin + casing_off, casing_vel);
+        vfx_q.casing_for(origin + casing_off, casing_vel, &local.weapon.id);
         // Muzzle smoke: one warm gun-smoke wisp per shot rising from the
         // muzzle via its own VfxEvent::MuzzleSmoke kind/material (not
         // density-scaled, so it stays a single light wisp under auto fire),
