@@ -45,7 +45,9 @@
 //! (`adapter_resolved = true`); `Auto` leaves the probe free and the
 //! settle-pin in [`sync_quality_with_user`] re-applies an explicit AA /
 //! render-scale after the probe resolves. Every settings change (menu
-//! rows and the in-game F2/F3 keys alike) is written back immediately.
+//! rows and the in-game F2/F3 keys alike) is written back immediately;
+//! F11 toggles borderless fullscreen/windowed on every screen (including
+//! while the menu is `Hidden`) and saves the settings right away.
 //! A missing or corrupt file falls back to defaults without panicking.
 //! Path: `$BR_SETTINGS_PATH`, else `$XDG_CONFIG_HOME/battle-royale/
 //! settings.ron` (or `~/.config/...`), else `./settings.ron`.
@@ -122,7 +124,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
-        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD".to_string(),
+        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
 }
@@ -672,12 +674,18 @@ fn apply_audio(a: &mut AudioSettings, p: &PersistedSettings) {
     a.set_ambience(p.ambience);
 }
 
-fn apply_window(window: &mut Window, p: &PersistedSettings) {
-    window.mode = if p.fullscreen {
+/// Window mode for the persisted fullscreen flag: borderless fullscreen on
+/// the primary monitor when true, windowed when false. Pure.
+fn window_mode_for(fullscreen: bool) -> WindowMode {
+    if fullscreen {
         WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
     } else {
         WindowMode::Windowed
-    };
+    }
+}
+
+fn apply_window(window: &mut Window, p: &PersistedSettings) {
+    window.mode = window_mode_for(p.fullscreen);
     window.resolution.set_physical_resolution(p.res_w, p.res_h);
 }
 
@@ -1054,6 +1062,23 @@ fn quit_on_request(mut menu: ResMut<MenuState>, mut exit: MessageWriter<AppExit>
     }
 }
 
+/// F11 toggles fullscreen/windowed on every screen, applies the persisted
+/// window mode and resolution immediately, and saves settings.
+fn fullscreen_hotkey(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut user: ResMut<UserSettings>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    if !keys.just_pressed(KeyCode::F11) {
+        return;
+    }
+    user.persisted.fullscreen = !user.persisted.fullscreen;
+    for mut w in windows.iter_mut() {
+        apply_window(&mut w, &user.persisted);
+    }
+    user.save();
+}
+
 /// Post-probe settle-pin + F2/F3 capture. Runs after
 /// `handle_menu_action` (chain order in [`install`]).
 fn sync_quality_with_user(
@@ -1395,6 +1420,7 @@ pub fn install(app: &mut App) {
                 menu_keyboard,
                 handle_menu_action,
                 quit_on_request,
+                fullscreen_hotkey,
                 reroll_splash_on_main_open,
                 sync_quality_with_user,
                 sync_menu_visibility,
@@ -3299,6 +3325,7 @@ mod tests {
             "F4",
             "F6",
             "F10",
+            "F11",
             "F12",
             "Gamepad",
             "LeftStick",
@@ -3333,9 +3360,145 @@ mod tests {
             "F4 CAS",
             "F6 fog",
             "F10 HUD",
+            "F11 fullscreen",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
+        assert!(
+            joined.contains(
+                "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD / F11 fullscreen"
+            ),
+            "in-game keys line must document F11 fullscreen:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn window_mode_for_maps_fullscreen_and_windowed() {
+        assert!(matches!(
+            window_mode_for(true),
+            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+        ));
+        assert!(matches!(window_mode_for(false), WindowMode::Windowed));
+        assert!(
+            matches!(
+                window_mode_for(true),
+                WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+            ),
+            "deterministic"
+        );
+        assert!(matches!(window_mode_for(false), WindowMode::Windowed));
+    }
+
+    fn fullscreen_hotkey_app(
+        persisted: PersistedSettings,
+        path: &std::path::Path,
+        press_f11: bool,
+    ) -> App {
+        let mut app = App::new();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        if press_f11 {
+            keys.press(KeyCode::F11);
+        }
+        app.insert_resource(keys);
+        app.insert_resource(UserSettings {
+            persisted,
+            path: path.to_path_buf(),
+        });
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.add_systems(Update, fullscreen_hotkey);
+        app
+    }
+
+    fn window_state(app: &mut App) -> (WindowMode, u32, u32) {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<&Window, With<PrimaryWindow>>();
+        let window = query.single(world).expect("primary window");
+        (
+            window.mode,
+            window.resolution.physical_width(),
+            window.resolution.physical_height(),
+        )
+    }
+
+    #[test]
+    fn fullscreen_hotkey_toggles_window_and_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "br-menu-test-{}-f11-fullscreen",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.ron");
+
+        // Windowed -> F11 -> borderless fullscreen, resolution applied, saved.
+        let persisted = PersistedSettings {
+            fullscreen: false,
+            res_w: 1600,
+            res_h: 900,
+            ..Default::default()
+        };
+        let mut app = fullscreen_hotkey_app(persisted, &path, true);
+        app.update();
+        assert!(app.world().resource::<UserSettings>().persisted.fullscreen);
+        let (mode, w, h) = window_state(&mut app);
+        assert!(matches!(
+            mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+        ));
+        assert_eq!((w, h), (1600, 900));
+        let saved = load_persisted(&path);
+        assert!(saved.fullscreen);
+        assert_eq!((saved.res_w, saved.res_h), (1600, 900));
+
+        // Fullscreen -> F11 -> windowed, saved back as false.
+        let persisted = PersistedSettings {
+            fullscreen: true,
+            res_w: 1920,
+            res_h: 1080,
+            ..Default::default()
+        };
+        let mut app = fullscreen_hotkey_app(persisted, &path, true);
+        app.update();
+        assert!(!app.world().resource::<UserSettings>().persisted.fullscreen);
+        let (mode, w, h) = window_state(&mut app);
+        assert!(matches!(mode, WindowMode::Windowed));
+        assert_eq!((w, h), (1920, 1080));
+        let saved = load_persisted(&path);
+        assert!(!saved.fullscreen);
+        assert_eq!((saved.res_w, saved.res_h), (1920, 1080));
+
+        // No F11: stays windowed, no save, no resource changes.
+        let persisted = PersistedSettings {
+            fullscreen: false,
+            res_w: 2560,
+            res_h: 1440,
+            ..Default::default()
+        };
+        let mut app = fullscreen_hotkey_app(persisted.clone(), &path, false);
+        app.update();
+        assert_eq!(
+            app.world().resource::<UserSettings>().persisted,
+            persisted,
+            "no F11 leaves persisted settings untouched"
+        );
+        let (mode, w, h) = window_state(&mut app);
+        assert!(matches!(mode, WindowMode::Windowed));
+        let default_window = Window::default();
+        assert_eq!(
+            (w, h),
+            (
+                default_window.resolution.physical_width(),
+                default_window.resolution.physical_height()
+            ),
+            "no F11 leaves the window untouched"
+        );
+        let saved = load_persisted(&path);
+        assert!(
+            !saved.fullscreen,
+            "no F11 must not rewrite the saved settings"
+        );
+        assert_eq!((saved.res_w, saved.res_h), (1920, 1080));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
