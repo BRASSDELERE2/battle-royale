@@ -644,6 +644,9 @@ pub struct RemotePlayers {
     pub buffers: HashMap<u16, SnapshotBuffer>,
     pub yaw: HashMap<u16, f32>,
     pub health: HashMap<u16, u8>,
+    /// Last observed snapshot shield per remote (0..=255); mirrors
+    /// `health` and is kept for the Tab scoreboard readout.
+    pub shield: HashMap<u16, u8>,
     pub last_seen: HashMap<u16, f32>,
     pub entities: HashMap<u16, RemoteVisual>,
     pub step_scheds: HashMap<u16, FootstepScheduler>,
@@ -2374,6 +2377,7 @@ fn net_recv(
                         .push(server_time, pos, vel);
                     remotes.yaw.insert(p.id, dequant_yaw(p.yaw_q));
                     remotes.health.insert(p.id, p.health);
+                    remotes.shield.insert(p.id, p.shield);
                     remotes.last_seen.insert(p.id, net.now());
                     if !remotes.entities.contains_key(&p.id)
                         && assets.ready()
@@ -2881,6 +2885,7 @@ fn update_remotes(
             remotes.buffers.remove(&id);
             remotes.yaw.remove(&id);
             remotes.health.remove(&id);
+            remotes.shield.remove(&id);
             remotes.last_seen.remove(&id);
             remotes.step_scheds.remove(&id);
             remotes.grounded.remove(&id);
@@ -4572,6 +4577,13 @@ fn median(samples: &[f32]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_players_default_has_empty_shield_map() {
+        let remotes = RemotePlayers::default();
+        assert!(remotes.shield.is_empty());
+        assert!(remotes.health.is_empty());
+    }
 
     #[test]
     fn local_map_is_shared_test_map() {
