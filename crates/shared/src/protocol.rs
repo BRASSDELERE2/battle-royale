@@ -1710,6 +1710,27 @@ mod tests {
     }
 
     #[test]
+    fn loot_spawn_one_item_nonzero_exact_bytes() {
+        // Reliable(LootSpawn) one item loot 300, weapon "x",
+        // pos_cm [300,-1,0], ammo 300: tags + vec len + varint,
+        // string, zigzag varints, varint payloads.
+        let msg = ServerMsg::Reliable(ReliableServerEvent::LootSpawn {
+            items: vec![LootItem {
+                loot_id: 300,
+                weapon_id: "x".to_string(),
+                pos_cm: [300, -1, 0],
+                ammo_left: 300,
+            }],
+        });
+        let bytes = encode_server(&msg);
+        assert_eq!(
+            bytes,
+            [2, 4, 14, 1, 0xAC, 0x02, 1, 120, 0xD8, 0x04, 0x01, 0x00, 0xAC, 0x02]
+        );
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
