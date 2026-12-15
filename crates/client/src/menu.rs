@@ -15,8 +15,9 @@
 //!
 //! Flow: Play hides the menu (`screen = Hidden`, `play_pressed = true`);
 //! `game.rs` then sends one reliable `Ready` (see `menu_ready_tick` there)
-//! and the integrator's `LobbyUpdate` arm (PR patch snippet) fills in the
-//! lobby counts shown by [`MenuState::lobby_status_line`]. While any menu
+//! and the server's `LobbyUpdate` events, handled in `game.rs::net_recv`,
+//! fill in the lobby counts shown by [`MenuState::lobby_status_line`]. While
+//! any menu
 //! screen is up, this module forces the cursor visible/unlocked and
 //! clears `CameraState::locked`, so the buttons are clickable; clicking
 //! Play therefore does *not* lock the pointer itself - the next left
@@ -56,7 +57,7 @@
 //! The Controls screen lists the active [`KeyBindings`] (read-only; no
 //! rebinding here) and returns to Main via Back / Esc like Settings.
 //!
-//! Wiring: `menu::install(&mut app);` in `main.rs` SUBAGENT WIRING region.
+//! Wiring: `menu::install(&mut app);` in `main.rs` module wiring block.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image as BevyImage, ImageAddressMode, ImageSampler};
@@ -123,12 +124,12 @@ pub fn footer_hint_text(protocol: u16) -> String {
 
 /// Menu + lobby state shared with `game.rs`.
 ///
-/// Lobby fields are written by the integrator's `LobbyUpdate` patch arm
-/// in `game.rs::net_recv` (see PR body): `lobby_ready_count` becomes
-/// `ready.len()`, `lobby_total` the server `total`, and `lobby_state`
-/// 0=lobby / 1=countdown / 2=live / 3=ended. Until that patch lands they
-/// stay at their defaults and the status line shows the plain waiting
-/// text.
+/// Lobby fields are written from the server's `LobbyUpdate` events in
+/// `game.rs::net_recv`: `lobby_ready_count` becomes `ready.len()`,
+/// `lobby_total` the server `total`, and `lobby_state`
+/// 0=lobby / 1=countdown / 2=live / 3=ended. Before the first
+/// `LobbyUpdate` they stay at their defaults and the status line shows
+/// the plain waiting text.
 #[derive(Resource, Debug, Clone)]
 pub struct MenuState {
     pub screen: MenuScreen,
