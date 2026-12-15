@@ -173,11 +173,14 @@
   The same palette is reused by floor-loot crates (#407).
 - **Fixed pools, no runtime spawn/despawn**: every client world-visual
   entity is spawned once at Startup and mutated per frame — VFX
-  particles/muzzle/hit-pop/tracer pools in `vfx.rs`, loot crates
-  (`LOOT_VISUAL_SLOTS = 64`, #407) keyed to `LocalPlayer.loot_items`
-  via `dequantize_cm`, nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the
-  single Tab scoreboard panel (#413) in `hud.rs`, one zone wall entity
-  (#406).
+  particles/muzzle/hit-pop/tracer pools in `vfx.rs` plus the 48-slot
+  bullet-impact decal pool (#416; `VFX_ENTITY_CAP` is 192 + 4 + 3 + 48
+  + 32 = 279; decals are `RayHit.point/normal`-aligned unit quads lifted
+  12 mm off the surface, emitted only when a world surface was hit and
+  no remote intercepted), loot crates (`LOOT_VISUAL_SLOTS = 64`, #407)
+  keyed to `LocalPlayer.loot_items` via `dequantize_cm`, nameplates
+  (`NAMEPLATE_SLOTS = 8`, #409) and the single Tab scoreboard panel
+  (#413) in `hud.rs`, one zone wall entity (#406).
 - **Effects density layering (#404)**: `BR_VFX_DENSITY` env override
   (screenshots/benches) > user Settings "Effects density"
   (`FxDensityChoice`: Auto follows the quality preset, or 50/75/100%) >
@@ -202,12 +205,16 @@
   alpha fade.
 - **HUD additions**: 4-tick dynamic spread crosshair (#396: gap grows
   with speed, recoil, muzzle heat, airborne and reload, capped at
-  26 px); shield hit feedback (#400: shield ghost trail, bright shield
-  bar tint and a blue vignette pulse that health-red outranks);
-  projected remote nameplates (#409: `Camera::world_to_viewport`
-  already returns logical pixels in Bevy 0.20, so no scale-factor
-  division; 8 pooled labels, hidden with menus); Tab-held scoreboard
-  (#413) built only while visible on the 0.1 s refresh tick.
+  26 px) plus a hit pop (#415: confirmed hits add up to 5 px extra gap
+  decaying linearly over the 0.1 s `HITMARKER_S` window, under an
+  extended cap of 31 px, and flash the ticks white — or red-orange on
+  a kill — with reload dimming taking precedence); shield hit feedback
+  (#400: shield ghost trail, bright shield bar tint and a blue vignette
+  pulse that health-red outranks); projected remote nameplates (#409:
+  `Camera::world_to_viewport` already returns logical pixels in
+  Bevy 0.20, so no scale-factor division; 8 pooled labels, hidden with
+  menus); Tab-held scoreboard (#413) built only while visible on the
+  0.1 s refresh tick, rows sorted by ascending player id.
 - **Persisted settings backward compatibility**: `PersistedSettings`
   uses struct-level serde defaults, so files written before the FOV
   (#399) and effects density (#404) rows parse with the new fields at
