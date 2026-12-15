@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#459)
+## Client feature/graphics pass (2026-12-15, PRs #394-#462)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -291,17 +291,30 @@
   Bevy 0.20, so no scale-factor division; 8 pooled labels, hidden with
   menus); Tab-held scoreboard (#413) built only while visible on the
   0.1 s refresh tick, rows sorted by ascending player id; colour-coded
-  kill feed (#422) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
+  kill feed (#422, #462) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
   nodes stacked top-right at 18 px steps (no single joined text node),
   entries carry `FeedKind` (`OwnKill` gold srgb(1.0, 0.84, 0.35),
-  `Elimination` muted red srgb(0.90, 0.62, 0.58)) and are driven from
+  `Elimination` muted red srgb(0.90, 0.62, 0.58), `Pickup` cyan
+  srgb(0.55, 0.85, 1.0)) and are driven from
   the ParamSet's fifth arm so the queries stay disjoint; the pooled row
   loop writes the colour every frame via `feed_row_color(kind, age)` so
   rows fade out over their last second before the 6 s TTL pops them
   (#454): `FEED_FADE_S = 1.0`, `feed_fade_alpha(age, ttl)` is opaque
   through `max(ttl - 1, 0)` then falls linearly to 0 at `ttl`
   (non-finite age/ttl or `ttl <= 0` -> 0), and `feed_row_color` keeps
-  `feed_color`'s RGB and applies that fade as alpha; the help
+  `feed_color`'s RGB and applies that fade as alpha.
+  Local pickup feed lines (#462): on `LootPickupResult { ok: true }`
+  game.rs looks the picked item up in `local.loot_items` by loot_id,
+  resolves its display name via `pickup_display_name(catalog, weapon_id)`
+  (catalog name, else raw id), and bumps the monotonic wrapping
+  `LocalPlayer.pickup_notice`; `update_hud` compares it with
+  `HudState.last_pickup_notice` (default 0, so the first frame's 0 == 0
+  pushes nothing) via `pickup_feed_line(notice, last_seen, name) ->
+  Option<(u32, String)>`, which returns `Some((notice, "Picked up
+  {name}"))` only when the counter changed and the name is non-empty,
+  and pushes one cyan row that fades like the others. Nothing new is
+  pooled: the feed stays at `FEED_MAX = 5` rows and `VFX_ENTITY_CAP`
+  stays 279. The help
   overlay text mentions "hold Tab: scoreboard" (#420). Zone shrink
   banner (#427): `zone_radius_dropped(prev, cur)` (finite and
   `cur < prev - 0.5`) during live matches restarts a 2.5 s timer;
@@ -433,6 +446,13 @@
   screenshot", and `screenshots/` is git-ignored. The F10 HUD toggle
   (#448) pairs with it for clean captures: the help overlay lists
   "F10: HUD" and the Controls line covers it as well.
+- **Main menu footer hint (#461)**: `menu::footer_hint_text(protocol)`
+  returns the single-line `MenuFooter` label
+  `protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter
+  select | Esc back | F12 screenshot`; `spawn_menu` calls it with
+  `shared::PROTOCOL_VERSION`, so the main menu footer keeps the protocol
+  version and now advertises the F12 screenshot key
+  (`footer_hint_text_includes_navigation_and_screenshot`).
 - **Cross-module consistency pins (#452)**: five constant pairs shared
   across modules are pinned by tests so independent modules cannot drift:
   `hud::CROSS_HIT_POP_S` == `game::HITMARKER_S` (both `pub`, 0.1 s;
