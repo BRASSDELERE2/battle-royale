@@ -32,7 +32,9 @@
 //! [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
 //! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast fades out over
 //! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
-//! spawn/despawn).
+//! spawn/despawn). The toast text is tinted a soft success green
+//! ([`SCREENSHOT_TOAST_RGB`]) via [`screenshot_toast_color`], composed with
+//! the animated pulse alpha.
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -62,6 +64,12 @@ pub const SCREENSHOT_TOAST_PULSE_MIN: f32 = 0.78;
 /// Angular rate of the screenshot toast breathing pulse, in radians per
 /// second.
 pub const SCREENSHOT_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+
+/// sRGB tint of the screenshot confirmation toast: a soft success green with
+/// green dominant and red/blue kept high so it reads clearly on dark scenes
+/// and never looks like plain white. Composed with the pulse alpha by
+/// [`screenshot_toast_color`].
+pub const SCREENSHOT_TOAST_RGB: [f32; 3] = [0.72, 1.0, 0.82];
 
 /// Text shown in the screenshot toast for a capture file name, e.g.
 /// `shot_0001.png` -> `Screenshot saved: shot_0001.png`.
@@ -95,6 +103,24 @@ pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
     base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)
+}
+
+/// Colour of the screenshot confirmation toast at opacity `alpha`: the
+/// success-green [`SCREENSHOT_TOAST_RGB`] at guarded alpha. Non-finite or
+/// negative alpha -> 0.0, finite alpha clamps to `0.0..=1.0`, so the colour
+/// is always finite and never opaque above 1.0. Pure.
+pub fn screenshot_toast_color(alpha: f32) -> Color {
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Color::srgba(
+        SCREENSHOT_TOAST_RGB[0],
+        SCREENSHOT_TOAST_RGB[1],
+        SCREENSHOT_TOAST_RGB[2],
+        a,
+    )
 }
 
 /// State of the bottom-centre screenshot confirmation toast. `timer` is the
@@ -221,7 +247,8 @@ fn screenshot_hotkey(
 }
 
 /// Update: count down the toast timer, show the pooled text node with the
-/// armed line while visible, and drive its alpha with the breathing pulse
+/// armed line while visible, and drive its soft success-green tint
+/// ([`screenshot_toast_color`]) with the breathing pulse alpha
 /// ([`screenshot_toast_pulse_alpha`]) over the linear fade envelope
 /// ([`screenshot_toast_alpha`]) during the final [`SCREENSHOT_TOAST_FADE_S`]
 /// seconds. Hidden whenever the fade envelope is zero.
@@ -249,7 +276,7 @@ fn update_screenshot_toast(
         if **text != toast.text {
             **text = toast.text.clone();
         }
-        color.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+        color.0 = screenshot_toast_color(alpha);
         *vis = Visibility::Inherited;
     }
 }
@@ -510,5 +537,85 @@ mod tests {
             );
             assert!((crest - screenshot_toast_alpha(timer)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn screenshot_toast_color_tints_green_with_guarded_alpha() {
+        let rgb = SCREENSHOT_TOAST_RGB;
+        // The tint itself: finite, in range, soft green (g dominant, r/b high)
+        // and clearly not plain white.
+        for c in rgb {
+            assert!(c.is_finite(), "non-finite channel {c}");
+            assert!((0.0..=1.0).contains(&c), "channel out of range: {c}");
+        }
+        assert!(rgb[1] > rgb[0], "green must dominate red");
+        assert!(rgb[1] > rgb[2], "green must dominate blue");
+        assert!(rgb[0] > 0.5 && rgb[2] > 0.5, "red/blue kept high");
+        assert_ne!(rgb, [1.0, 1.0, 1.0], "tint must not be plain white");
+
+        // Full opacity keeps the exact tint.
+        let full = screenshot_toast_color(1.0).to_srgba();
+        for (got, want) in [full.red, full.green, full.blue].into_iter().zip(rgb) {
+            assert!((got - want).abs() < 1e-5, "channel {got} != {want}");
+        }
+        assert!((full.alpha - 1.0).abs() < 1e-6);
+
+        // Partial opacity scales only the alpha channel.
+        let half = screenshot_toast_color(0.5).to_srgba();
+        for (got, want) in [half.red, half.green, half.blue].into_iter().zip(rgb) {
+            assert!((got - want).abs() < 1e-5, "channel {got} != {want}");
+        }
+        assert!((half.alpha - 0.5).abs() < 1e-6);
+
+        // Zero, negative and non-finite alpha are transparent but keep tint.
+        for alpha in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = screenshot_toast_color(alpha).to_srgba();
+            assert_eq!(c.alpha, 0.0, "alpha guard failed for {alpha}");
+            for (got, want) in [c.red, c.green, c.blue].into_iter().zip(rgb) {
+                assert!((got - want).abs() < 1e-5, "channel {got} != {want}");
+            }
+        }
+
+        // Above 1.0 clamps to opaque; colours stay finite and bounded.
+        assert!((screenshot_toast_color(2.0).to_srgba().alpha - 1.0).abs() < 1e-6);
+
+        // Deterministic repeat.
+        let a = screenshot_toast_color(0.63).to_srgba();
+        let b = screenshot_toast_color(0.63).to_srgba();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn screenshot_toast_color_keeps_pulse_alpha() {
+        let rgb = SCREENSHOT_TOAST_RGB;
+
+        // Pulse alpha is carried onto the green tint.
+        let timer = SCREENSHOT_TOAST_S;
+        let t = 0.3;
+        let alpha = screenshot_toast_pulse_alpha(timer, t);
+        let c = screenshot_toast_color(alpha).to_srgba();
+        assert!(
+            (c.alpha - alpha).abs() < 1e-5,
+            "alpha {} != {alpha}",
+            c.alpha
+        );
+        for (got, want) in [c.red, c.green, c.blue].into_iter().zip(rgb) {
+            assert!((got - want).abs() < 1e-5, "channel {got} != {want}");
+        }
+
+        // In the fade tail the colour alpha stays at most the envelope.
+        let tail_timer = SCREENSHOT_TOAST_FADE_S * 0.25;
+        let tail_alpha = screenshot_toast_pulse_alpha(tail_timer, t);
+        let tail = screenshot_toast_color(tail_alpha).to_srgba();
+        assert!(
+            tail.alpha <= 0.25 + 1e-5,
+            "tail alpha too high: {}",
+            tail.alpha
+        );
+
+        // Expired timer gates to fully transparent.
+        let hidden_alpha = screenshot_toast_pulse_alpha(0.0, t);
+        assert_eq!(hidden_alpha, 0.0);
+        assert_eq!(screenshot_toast_color(hidden_alpha).to_srgba().alpha, 0.0);
     }
 }
