@@ -165,7 +165,12 @@ Working, in the current build:
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
-  screenshot toast (bottom 104 px vs 72 px).
+  screenshot toast (bottom 104 px vs 72 px). Pressing F2 quality, F3 AA,
+  F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
+  bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
+  `FOG DENSE`, etc.) for 1.2 s, fading out over its final 0.4 s,
+  positioned above both the audio toast and the screenshot toast (bottom
+  136 px vs 104 px and 72 px).
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
@@ -197,7 +202,10 @@ Working, in the current build:
   4 px tall on a dark translucent backdrop appears 24 px below the
   crosshair while reloading, filling left-to-right by `1 - reloading /
   reload_s` and hidden when not reloading, dead, behind a menu, or with the
-  F10 HUD hidden), compass, zone timer, a colour-coded kill feed (5 pooled rows:
+  F10 HUD hidden; the amber fill brightens from warm amber toward pale gold
+  `[1.0, 0.95, 0.72, 1.0]` as progress approaches 1.0, resetting to the
+  start amber while hidden), compass, zone timer, a colour-coded kill feed
+  (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
   an empty or whitespace-only name falls back to `You > kill confirmed`),
@@ -246,8 +254,11 @@ Working, in the current build:
   server drops the zone radius, its alpha gently breathing between 78% and
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
   a "FIGHT!" banner marks the transition
-  from countdown to live, a gold "EQUIPPED {weapon}" toast confirms weapon
-  switches, the live-match status line appends a camera-relative safe-zone
+  from countdown to live, an "EQUIPPED {weapon}" toast confirms weapon
+  switches, its text tinted with the equipped weapon's tracer base colour
+  (sniper pale cyan, shotgun orange, SMG yellow, LMG red-orange,
+  rifle/unknown amber) instead of a fixed warm gold, with the same fade
+  timer; the live-match status line appends a camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
   " | ZONE IN" when inside, " | ZONE ?" on invalid data), the compass strip
   shows a `Z` marker toward the safe-zone centre when you are outside the
@@ -318,6 +329,10 @@ Working, in the current build:
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
+  and in sync breathes a subtle warm tint on its material base colour
+  (linear RGB neutral `[1.0, 1.0, 1.0]` at the trough to `[1.06, 1.0,
+  0.86]` at the crest; baked vertex core/halo colours untouched, rest
+  neutral, non-finite clock neutral)
   (dome + disc = 2 draw calls), sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s
@@ -379,7 +394,11 @@ Working, in the current build:
   while the spawn offset stays the same), and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
-  stamped; scorch decals hold full size for 10 s, then shrink out
+  stamped; scorch decal size also scales per weapon (sniper 1.35x,
+  shotgun 1.3x, LMG 1.15x, SMG 0.85x, rifle/unknown 1.0x), clamped to
+  0.5..1.5 with a non-finite fallback of 1.0, still one decal per world
+  hit and never density-scaled (remote-fire decals keep the neutral 1.0x
+  scale); scorch decals hold full size for 10 s, then shrink out
   linearly over 2 s (12 s lifetime) and hide. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
