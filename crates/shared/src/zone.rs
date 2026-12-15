@@ -911,6 +911,44 @@ mod tests {
     }
 
     #[test]
+    fn stage20_shrink_settles_to_target_then_holds() {
+        // Stage-20 settled plateau at the floor (cf. stage-19
+        // settle/hold and the stage-19 pinned-at-floor midpoint):
+        // stage 20 starts at 1800 s (20 * 90 s interval), so its
+        // nominal settle point is 1800 + 45 = 1845 s (shrink window
+        // is interval * 0.5) and stage 21 starts at 1890 s. Target
+        // is max(200 * 0.75^20, 5) = max(0.6342, 5) = 5.0 exactly,
+        // and prev_radius is likewise floored:
+        // max(200 * 0.75^19, 5) = max(0.8457, 5) = 5.0, since both
+        // apply `.max(cfg.zone_end_radius)`. After stage 13
+        // settles at 5.0, `current_radius == target_radius == 5.0`,
+        // so the `current > target` guard is false and
+        // shrink_progress stays at its 0.0 reset on stage advance
+        // instead of accumulating to the 1.0 clamp seen at
+        // geometric (unfloored) stages. Exact equality is
+        // therefore sound: no f32 accumulation happens once the
+        // guard stops progress, mirroring the stage-14/15/16/17/18/19
+        // floor tests. Damage keeps scaling at the floor:
+        // 5 * (1 + 20) = 105.0. `run` ticks `(secs / dt) as u64`
+        // times: 1845 s is 110700 ticks, and a further 30 s
+        // (1800 ticks) reaches t=1875, before stage 21 at 1890 s.
+        let cfg = Config::default();
+        let mut z = ZoneState::new(&cfg, Vec3::ZERO);
+        run(&mut z, &cfg, 1845.0);
+        assert_eq!(z.stage, 20);
+        assert_eq!(z.target_radius, cfg.zone_end_radius);
+        assert_eq!(z.shrink_progress, 0.0);
+        assert_eq!(z.current_radius, cfg.zone_end_radius);
+        assert_eq!(z.damage_per_second(&cfg), 105.0); // 5 * (1 + 20)
+        let settled = z.current_radius;
+        run(&mut z, &cfg, 30.0); // t=1875, before stage 21 at 1890 s
+        assert_eq!(z.stage, 20);
+        assert_eq!(z.shrink_progress, 0.0);
+        assert_eq!(z.current_radius, settled);
+        assert_eq!(z.damage_per_second(&cfg), 105.0); // 5 * (1 + 20)
+    }
+
+    #[test]
     fn stage17_shrink_settles_to_target_then_holds() {
         // Stage-17 settled plateau at the floor (cf. stage-16
         // settle/hold and stage-14/15/16 pinned-at-floor midpoints):
