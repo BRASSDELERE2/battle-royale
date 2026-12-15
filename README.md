@@ -197,8 +197,12 @@ Working, in the current build:
   reloading it fills by `reload_progress` and heats from warm amber to
   bright pale gold via `reload_bar_fill_color`, and when not reloading or
   with invalid/non-finite reload durations it keeps the magazine-fraction
-  fill in low-ammo red `[0.92, 0.28, 0.20]` or idle grey-blue
-  `[0.55, 0.62, 0.72]`), plus an owned-weapon slot strip
+  fill: low ammo while alive pulses via `ammo_bar_low_color(t)` between
+  deep red `[0.92, 0.28, 0.20]` and bright red-orange `[1.0, 0.48, 0.36]`
+  at 7.0 rad/s in sync with the big ammo counter's pulse (same phase/rate,
+  non-finite time settles at the midpoint), dead players never pulse and
+  fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and valid reload
+  heating still wins over the pulse), plus an owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
   1-based slot order with its trimmed upper-cased name (falling back to
