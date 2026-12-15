@@ -114,7 +114,9 @@
 //!   HUD toggle, death or an idle weapon ([`reload_bar_visible`]). Driven
 //!   every frame by `update_reload_bar`, whose fill width is
 //!   [`reload_progress`] * 100% (`1 - reloading / reload_s` clamped to
-//!   `0..=1`).
+//!   `0..=1`) and whose fill colour lerps from warm amber
+//!   [`RELOAD_BAR_COLOR`] toward bright pale gold [`RELOAD_BAR_DONE_COLOR`]
+//!   via [`reload_bar_fill_color`] as the reload nears completion.
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -302,6 +304,11 @@ const RELOAD_BAR_HEIGHT_PX: f32 = 4.0;
 const RELOAD_BAR_OFFSET_Y_PX: f32 = 24.0;
 /// Warm amber fill of the reload progress bar, matching the ammo reload hue.
 pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
+/// Bright pale-gold fill of the reload progress bar at full progress
+/// (1.0), for the warm-to-bright completion lerp [`reload_bar_fill_color`].
+/// Same warm family as [`RELOAD_BAR_COLOR`] but lighter in green/blue and
+/// fully opaque, so the bar visibly heats up as the reload finishes.
+pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 /// Dark translucent track behind the reload progress bar fill.
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
 
@@ -1119,6 +1126,27 @@ pub fn reload_progress(reloading: f32, reload_s: f32) -> f32 {
     (1.0 - reloading / reload_s).clamp(0.0, 1.0)
 }
 
+/// Fill colour for the reload progress bar at `progress` in `0.0..=1.0`:
+/// per-channel sRGB interpolation from [`RELOAD_BAR_COLOR`] (progress 0)
+/// to [`RELOAD_BAR_DONE_COLOR`] (progress 1). Non-finite `progress` falls
+/// back to the start colour; finite values clamp to `0..=1`. Always finite
+/// and deterministic. Pure.
+pub fn reload_bar_fill_color(progress: f32) -> Color {
+    let p = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let lo = RELOAD_BAR_COLOR.to_srgba();
+    let hi = RELOAD_BAR_DONE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * p,
+        lo.green + (hi.green - lo.green) * p,
+        lo.blue + (hi.blue - lo.blue) * p,
+        lo.alpha + (hi.alpha - lo.alpha) * p,
+    )
+}
+
 /// Whether the pooled reload progress bar should be shown: live match,
 /// local player alive, not behind an open menu or F10-hidden HUD, and
 /// actively reloading with finite positive remaining time and finite
@@ -1847,7 +1875,8 @@ struct CrosshairTick {
 #[derive(Component)]
 struct ReloadBarRoot;
 /// Fill node child of [`ReloadBarRoot`]; `update_reload_bar` sets its
-/// `width` to `progress * 100%`.
+/// `width` to `progress * 100%` and its background colour to
+/// [`reload_bar_fill_color`]`(progress)`.
 #[derive(Component)]
 struct ReloadBarFill;
 #[derive(Component)]
@@ -2246,7 +2275,8 @@ fn spawn_hud(mut commands: Commands) {
         ));
     }
     // Pooled reload progress bar under the crosshair: one root (dark
-    // translucent track) + one amber fill child, driven by update_reload_bar.
+    // translucent track) + one fill child that lerps amber -> bright pale gold
+    // as reload completes, driven by update_reload_bar.
     let reload_bar = commands
         .spawn((
             Node {
@@ -3351,16 +3381,26 @@ fn update_resume_hint(
     }
 }
 
+/// Fill node + background colour of the pooled reload bar (never the root).
+type ReloadBarFillQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Node, &'static mut BackgroundColor),
+    (With<ReloadBarFill>, Without<ReloadBarRoot>),
+>;
+
 /// Show and fill the pooled reload progress bar: visible only when
-/// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%`.
-/// Hides and resets the fill to 0% otherwise. Uses `Option` resources so
-/// bare test Apps never panic.
+/// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%` and
+/// fill colour lerped from [`RELOAD_BAR_COLOR`] toward
+/// [`RELOAD_BAR_DONE_COLOR`] via [`reload_bar_fill_color`] as progress
+/// approaches 1. Hides and resets the fill to 0% / start colour otherwise.
+/// Uses `Option` resources so bare test Apps never panic.
 fn update_reload_bar(
     local: Option<Res<LocalPlayer>>,
     menu: Option<Res<crate::menu::MenuState>>,
     hud: Option<Res<HudState>>,
     mut roots: Query<&mut Visibility, (With<ReloadBarRoot>, Without<ReloadBarFill>)>,
-    mut fills: Query<&mut Node, (With<ReloadBarFill>, Without<ReloadBarRoot>)>,
+    mut fills: ReloadBarFillQuery,
 ) {
     let menu_open = menu
         .as_deref()
@@ -3388,13 +3428,16 @@ fn update_reload_bar(
             Visibility::Hidden
         };
     }
-    for mut node in &mut fills {
+    for (mut node, mut bg) in &mut fills {
         let pct = if progress.is_finite() {
             progress.clamp(0.0, 1.0) * 100.0
         } else {
             0.0
         };
         node.width = Val::Percent(pct);
+        // Hidden frames reset progress to 0.0, which resets the fill to the
+        // warm start amber; live frames heat it up toward bright pale gold.
+        bg.0 = reload_bar_fill_color(progress);
     }
 }
 
@@ -7123,5 +7166,106 @@ mod tests {
                 fill_again.alpha
             )
         );
+    }
+
+    #[test]
+    fn reload_bar_fill_color_brightens_toward_completion() {
+        let start = RELOAD_BAR_COLOR.to_srgba();
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        let c0 = reload_bar_fill_color(0.0).to_srgba();
+        assert!((c0.red - start.red).abs() < 1e-5);
+        assert!((c0.green - start.green).abs() < 1e-5);
+        assert!((c0.blue - start.blue).abs() < 1e-5);
+        assert!((c0.alpha - start.alpha).abs() < 1e-5);
+        let c1 = reload_bar_fill_color(1.0).to_srgba();
+        assert!((c1.red - done.red).abs() < 1e-5);
+        assert!((c1.green - done.green).abs() < 1e-5);
+        assert!((c1.blue - done.blue).abs() < 1e-5);
+        assert!((c1.alpha - done.alpha).abs() < 1e-5);
+        // Midpoint is the channel-wise average.
+        let mid = reload_bar_fill_color(0.5).to_srgba();
+        assert!((mid.red - (start.red + done.red) * 0.5).abs() < 1e-4);
+        assert!((mid.green - (start.green + done.green) * 0.5).abs() < 1e-4);
+        assert!((mid.blue - (start.blue + done.blue) * 0.5).abs() < 1e-4);
+        assert!((mid.alpha - (start.alpha + done.alpha) * 0.5).abs() < 1e-4);
+        // Non-finite progress falls back to the start colour.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = reload_bar_fill_color(bad).to_srgba();
+            assert!((c.red - start.red).abs() < 1e-5, "bad={bad}");
+            assert!((c.green - start.green).abs() < 1e-5, "bad={bad}");
+            assert!((c.blue - start.blue).abs() < 1e-5, "bad={bad}");
+            assert!((c.alpha - start.alpha).abs() < 1e-5, "bad={bad}");
+        }
+        // Finite out-of-range progress clamps to the endpoints.
+        let neg = reload_bar_fill_color(-1.0).to_srgba();
+        assert!((neg.red - start.red).abs() < 1e-5);
+        assert!((neg.green - start.green).abs() < 1e-5);
+        assert!((neg.blue - start.blue).abs() < 1e-5);
+        assert!((neg.alpha - start.alpha).abs() < 1e-5);
+        let over = reload_bar_fill_color(2.0).to_srgba();
+        assert!((over.red - done.red).abs() < 1e-5);
+        assert!((over.green - done.green).abs() < 1e-5);
+        assert!((over.blue - done.blue).abs() < 1e-5);
+        assert!((over.alpha - done.alpha).abs() < 1e-5);
+        // Done is brighter in green and blue than start, and distinct.
+        assert!(done.green > start.green && done.blue > start.blue);
+        assert_ne!(RELOAD_BAR_COLOR, RELOAD_BAR_DONE_COLOR);
+        // Sweep 0..=100%: finite, bounded, monotonic in g/b/a, red >= 1.
+        let mut prev_g = f32::NEG_INFINITY;
+        let mut prev_b = f32::NEG_INFINITY;
+        let mut prev_a = f32::NEG_INFINITY;
+        for i in 0..=100u32 {
+            let progress = i as f32 / 100.0;
+            let c = reload_bar_fill_color(progress).to_srgba();
+            assert!(c.red.is_finite() && c.green.is_finite());
+            assert!(c.blue.is_finite() && c.alpha.is_finite());
+            for (v, lo, hi) in [
+                (c.red, start.red.min(done.red), start.red.max(done.red)),
+                (
+                    c.green,
+                    start.green.min(done.green),
+                    start.green.max(done.green),
+                ),
+                (c.blue, start.blue.min(done.blue), start.blue.max(done.blue)),
+                (
+                    c.alpha,
+                    start.alpha.min(done.alpha),
+                    start.alpha.max(done.alpha),
+                ),
+            ] {
+                assert!(
+                    v >= lo - 1e-6 && v <= hi + 1e-6,
+                    "progress={progress} v={v}"
+                );
+            }
+            assert!(c.green >= prev_g, "progress={progress}");
+            assert!(c.blue >= prev_b, "progress={progress}");
+            assert!(c.alpha >= prev_a, "progress={progress}");
+            assert!(c.red >= 1.0 - 1e-6, "progress={progress} red={}", c.red);
+            prev_g = c.green;
+            prev_b = c.blue;
+            prev_a = c.alpha;
+        }
+        // Deterministic.
+        for progress in [0.0f32, 0.25, 0.5, 0.83, 1.0] {
+            let a = reload_bar_fill_color(progress).to_srgba();
+            let b = reload_bar_fill_color(progress).to_srgba();
+            assert_eq!(
+                (a.red, a.green, a.blue, a.alpha),
+                (b.red, b.green, b.blue, b.alpha)
+            );
+        }
+    }
+
+    #[test]
+    fn reload_bar_done_color_is_finite_and_distinct() {
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        for v in [done.red, done.green, done.blue, done.alpha] {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+        }
+        assert!((done.alpha - 1.0).abs() < 1e-6);
+        assert!(done.red > done.green && done.green > done.blue);
+        assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_COLOR);
+        assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_BACKDROP_COLOR);
     }
 }
