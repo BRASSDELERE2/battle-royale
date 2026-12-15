@@ -13,7 +13,17 @@
 //! the floor reads as the same gun the player raises when equipping it.
 //! Emissive is a dim fraction of the finish barrel colour so crates stay
 //! readable in shadow without blowing out the bloom pass.
+//!
+//! Marker beams: each hovering crate is paired with a thin, tall additive
+//! unlit light pillar ([`LootBeam`]) rising from just above the crate top,
+//! tinted by the same per-weapon barrel colour (brighter than the crate
+//! emissive) so dropped weapons read from across the map like a
+//! battle-royale loot beacon. Beams are spawned in the same fixed slot order
+//! as crates, never bob (steady beacon while the crate bobs beneath), stay
+//! out of the fog (`fog_enabled: false`) so distant beacons are not washed
+//! out, and never cast or receive shadows.
 
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use glam::Vec3;
 use shared::protocol::{LootItem, dequantize_cm};
@@ -34,6 +44,16 @@ pub const LOOT_BOB_AMP_M: f32 = 0.06;
 pub const LOOT_BOB_RATE: f32 = 2.4;
 /// Y-axis spin rate (rad/s).
 pub const LOOT_SPIN_RATE: f32 = 1.6;
+/// Loot-marker beam height and cross-section width (metres).
+pub const LOOT_BEAM_HEIGHT_M: f32 = 2.6;
+pub const LOOT_BEAM_WIDTH_M: f32 = 0.035;
+/// Clearance (metres) between the crate's hover centre and the bottom of
+/// the beam, so the beam sits above the 0.08 m half-height crate top.
+pub const LOOT_BEAM_BASE_ABOVE_HOVER_M: f32 = 0.22;
+/// Vertical offset from a loot anchor to the beam box centre: hover height
+/// plus clearance plus half the beam height.
+const LOOT_BEAM_CENTER_OFFSET_Y: f32 =
+    LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5;
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -44,11 +64,18 @@ const LOOT_FINISH_IDS: [&str; 5] = ["rifle", "shotgun", "sniper", "smg", "lmg"];
 #[derive(Component)]
 pub struct LootVisual;
 
-/// Shared handles created once at Startup (one mesh, five materials).
+/// Marker on every pooled marker-beam entity.
+#[derive(Component)]
+pub struct LootBeam;
+
+/// Shared handles created once at Startup (crate mesh + five materials, beam
+/// mesh + five additive materials).
 #[derive(Resource, Default)]
 pub struct LootVisualAssets {
     pub mesh: Option<Handle<Mesh>>,
     pub materials: Vec<Handle<StandardMaterial>>,
+    pub beam_mesh: Option<Handle<Mesh>>,
+    pub beam_materials: Vec<Handle<StandardMaterial>>,
 }
 
 /// Material slot for a loot item's weapon id: index into
@@ -89,6 +116,16 @@ pub fn loot_spin_y(t: f32, phase: f32) -> f32 {
         return 0.0;
     }
     t * LOOT_SPIN_RATE + phase
+}
+
+/// Y centre of the marker beam box placed above a loot anchor at `anchor_y`.
+///
+/// The beam does not bob (steady beacon) while the crate bobs beneath it.
+/// A non-finite `anchor_y` is treated as 0, returning the offset-only part
+/// `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5`.
+pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
+    let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
+    anchor_y + LOOT_BEAM_CENTER_OFFSET_Y
 }
 
 pub fn install(app: &mut App) {
@@ -136,8 +173,44 @@ fn setup_loot_visuals(
             Name::new(format!("LootVisual{i}")),
         ));
     }
+
+    let beam_mesh = meshes.add(Cuboid::new(
+        LOOT_BEAM_WIDTH_M,
+        LOOT_BEAM_HEIGHT_M,
+        LOOT_BEAM_WIDTH_M,
+    ));
+    let beam_mats: Vec<Handle<StandardMaterial>> = LOOT_FINISH_IDS
+        .iter()
+        .map(|id| {
+            let b = weapon_finish(id).barrel;
+            materials.add(StandardMaterial {
+                base_color: Color::srgb(b[0] * 0.9, b[1] * 0.9, b[2] * 0.9),
+                emissive: Color::srgb(b[0] * 1.8, b[1] * 1.8, b[2] * 1.8).into(),
+                alpha_mode: bevy::material::AlphaMode::Add,
+                unlit: true,
+                // Fog would wash out distant beacons; keep them readable
+                // across the map so loot locations can be seen from afar.
+                fog_enabled: false,
+                ..default()
+            })
+        })
+        .collect();
+    for i in 0..LOOT_VISUAL_SLOTS {
+        commands.spawn((
+            Mesh3d(beam_mesh.clone()),
+            MeshMaterial3d(beam_mats[0].clone()),
+            Transform::from_xyz(0.0, -100.0, 0.0),
+            Visibility::Hidden,
+            LootBeam,
+            NotShadowCaster,
+            NotShadowReceiver,
+            Name::new(format!("LootBeam{i}")),
+        ));
+    }
     assets.mesh = Some(mesh);
     assets.materials = mats;
+    assets.beam_mesh = Some(beam_mesh);
+    assets.beam_materials = beam_mats;
 }
 
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)
@@ -151,10 +224,18 @@ fn update_loot_visuals(
             &mut Visibility,
             &mut MeshMaterial3d<StandardMaterial>,
         ),
-        With<LootVisual>,
+        (With<LootVisual>, Without<LootBeam>),
+    >,
+    mut beams: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        (With<LootBeam>, Without<LootVisual>),
     >,
 ) {
-    if assets.materials.is_empty() {
+    if assets.materials.is_empty() || assets.beam_materials.is_empty() {
         return; // Startup has not run yet (bare test apps).
     }
     let t = time.elapsed_secs();
@@ -162,21 +243,34 @@ fn update_loot_visuals(
         .as_deref()
         .map(|l| l.loot_items.as_slice())
         .unwrap_or(&[]);
-    for (i, (mut tf, mut vis, mut mat)) in crates.iter_mut().enumerate() {
+    // Both pools are spawned in the same slot order at Startup and never
+    // change archetypes, so the i-th crate entity always pairs with the
+    // i-th beam entity in a deterministic iteration order.
+    let paired = crates.iter_mut().zip(beams.iter_mut());
+    for (i, ((mut tf, mut vis, mut mat), (mut btf, mut bvis, mut bmat))) in paired.enumerate() {
         if let Some(item) = items.get(i) {
             let phase = i as f32 * 0.9;
             let anchor = loot_world_pos(item.pos_cm);
             tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase));
             tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase));
             *vis = Visibility::Inherited;
+            btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
+            btf.rotation = Quat::IDENTITY;
+            *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
                 && mat.0 != *handle
             {
                 mat.0 = handle.clone();
             }
+            if let Some(handle) = assets.beam_materials.get(idx)
+                && bmat.0 != *handle
+            {
+                bmat.0 = handle.clone();
+            }
         } else {
             *vis = Visibility::Hidden;
+            *bvis = Visibility::Hidden;
         }
     }
 }
@@ -258,5 +352,38 @@ mod tests {
         assert!(LOOT_HOVER_Y > 0.0 && LOOT_BOB_AMP_M > 0.0);
         // Crate stays clear of the floor at the bottom of its bob.
         assert!(LOOT_HOVER_Y - LOOT_BOB_AMP_M > LOOT_CRATE_HALF.y);
+    }
+
+    #[test]
+    fn loot_beam_center_y_places_beam_above_anchor() {
+        let expected = 1.5 + LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5;
+        assert!((loot_beam_center_y(1.5) - expected).abs() < 1e-5);
+        // Non-finite anchor falls back to the offset-only value.
+        let offset_only = LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5;
+        assert!((loot_beam_center_y(f32::NAN) - offset_only).abs() < 1e-5);
+        assert!((loot_beam_center_y(f32::INFINITY) - offset_only).abs() < 1e-5);
+        assert!((loot_beam_center_y(f32::NEG_INFINITY) - offset_only).abs() < 1e-5);
+        // Deterministic and finite.
+        assert_eq!(loot_beam_center_y(2.25), loot_beam_center_y(2.25));
+        assert!(loot_beam_center_y(1.5).is_finite());
+        assert!(loot_beam_center_y(-3.0).is_finite());
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time geometry bounds is the test's intent
+    fn loot_beam_geometry_clears_crate_and_is_a_thin_tall_pillar() {
+        let beam_bottom = LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M;
+        let crate_top_at_rest = LOOT_HOVER_Y + LOOT_CRATE_HALF.y;
+        assert!(
+            beam_bottom > crate_top_at_rest,
+            "beam bottom {beam_bottom} must sit above crate top {crate_top_at_rest}"
+        );
+        // Also clears the crate at the top of its bob.
+        assert!(beam_bottom > crate_top_at_rest + LOOT_BOB_AMP_M);
+        assert!(LOOT_BEAM_HEIGHT_M > 1.0);
+        assert!(LOOT_BEAM_WIDTH_M > 0.0);
+        assert!(LOOT_BEAM_WIDTH_M < LOOT_CRATE_HALF.x * 0.5);
+        assert!(LOOT_BEAM_WIDTH_M < LOOT_CRATE_HALF.z * 0.5);
+        assert_eq!(LOOT_FINISH_IDS.len(), 5);
     }
 }
