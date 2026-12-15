@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#552)
+## Client feature/graphics pass (2026-12-15, PRs #394-#555)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -385,7 +385,7 @@
   `QualitySettings::table().vfx_density` > 1.0, clamped 0..=1 with
   non-finite values ignored at every layer. One-casing-per-shot and the
   per-shot dust counts use base counts scaled only where documented.
-- **Sky (#395, #403, #493)**: the additive HDR sun disc sits at 0.94 x
+- **Sky (#395, #403, #493, #555)**: the additive HDR sun disc sits at 0.94 x
   `DOME_RADIUS_M` in the plane perpendicular to `render::SUN_POSITION`
   (the same anchor the directional light uses), with linear HDR RGBA
   vertex colours fading to alpha 0 at the rim. Low clouds shade their
@@ -399,6 +399,16 @@
   `SUN_PULSE_AMP = 0.015` and `SUN_PULSE_RATE = 0.8`; bounded
   0.985..=1.015, non-finite `t` -> 1.0, translation and rotation
   untouched. Test `sun_pulse_scale_is_bounded_periodic_and_safe`.
+  High-cloud breathing (#555): `HIGH_CLOUD_BREATH_MIN_ALPHA = 0.72` and
+  `HIGH_CLOUD_BREATH_RAD_PER_S = 0.6`; pure `high_cloud_alpha(t) -> f32`
+  returns 1.0 for non-finite `t`, else `MIN + (1.0 - MIN) * (0.5 + 0.5 *
+  sin(t * RATE))` bounded 0.72..=1.0. Update system
+  `breathe_high_clouds` writes `Color::srgba(1.0, 1.0, 1.0, alpha)` to
+  the shared `CloudLayerHigh` material's `base_color` only when it
+  changed (mesh vertex alpha 0.55-0.72 still multiplies it), and is
+  registered in `sky::install` Update alongside `drift_clouds` and
+  `pulse_sun_disc`; the low layer, dome and sun disc are untouched.
+  Module docs updated; test `high_cloud_alpha_is_bounded_periodic_and_safe`.
 - **Zone boundary wall (#406, #411, #491)**: one unit cylinder scaled to the
   authoritative `LocalPlayer.zone_radius` at the client mirror of the
   server's `zone_centre_for(grid)`. The two formulas must stay in
@@ -506,7 +516,18 @@
   {name}"))` only when the counter changed and the name is non-empty,
   and pushes one cyan row that fades like the others. Nothing new is
   pooled: the feed stays at `FEED_MAX = 5` rows and `VFX_ENTITY_CAP`
-  stays 279. The help
+  stays 279. Own-kill weapon name (#554): pure `pub fn
+  own_kill_feed_line(weapon_name: &str) -> String` next to
+  `pickup_feed_line` / `kills_delta` trims the name; an empty trimmed
+  name returns the historical `You > kill confirmed`, otherwise
+  `You > {NAME} > kill confirmed` with the name uppercased (e.g.
+  `You > RIPPER SMG > kill confirmed`, `You > RIFLE > kill confirmed`).
+  `update_hud`'s `KillsDelta::Kill` arm now pushes
+  `own_kill_feed_line(&local.weapon.name)` with `FeedKind::OwnKill`
+  instead of the hardcoded string; module and `kills_delta` docs updated.
+  Test `own_kill_feed_line_formats_weapon_and_falls_back` (Rifle, Ripper
+  SMG, trimmed Sniper, lowercase smg, empty/whitespace/tab-newline
+  fallbacks, determinism, single-line ASCII). The help
   overlay text mentions "hold Tab: scoreboard" (#420). Zone shrink
   banner (#427): `zone_radius_dropped(prev, cur)` (finite and
   `cur < prev - 0.5`) during live matches restarts a 2.5 s timer;
@@ -963,8 +984,9 @@
   `kills_delta(hud.prev_kills, local.kills)`: `Resync` sets
   `prev_kills = local.kills` with no feed line, because `game.rs`
   `ReliableServerEvent::MatchStart` resets `local.kills = 0`; `Kill` sets
-  `prev_kills` and pushes the gold `FeedKind::OwnKill` "You > kill
-  confirmed" row; `None` is a no-op. Fixes the bug where after an N-kill
+  `prev_kills` and pushes the gold `FeedKind::OwnKill` row (now
+  weapon-named via `own_kill_feed_line`, #554); `None` is a no-op.
+  Fixes the bug where after an N-kill
   match `prev_kills` stayed at N, suppressing the next match's kills 1..N
   (and their confirmations) until the old count was passed. Tests
   `kills_delta_rules` and `kills_delta_resync_then_first_kill_feeds`.
