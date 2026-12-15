@@ -31,7 +31,10 @@
 //! Muzzle-flash tint: the shared outer/core muzzle materials are recolorized
 //! in place (no new assets, entities, or draw calls) whenever the equipped
 //! weapon changes, so the flash matches that weapon's tracer tint
-//! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`].
+//! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`]. The cross
+//! flash quads also scale their base size per weapon via
+//! [`muzzle_flash_scale`] / [`muzzle_flash_size`], so sniper/shotgun/LMG
+//! flashes read larger and SMG smaller.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -421,6 +424,42 @@ pub fn muzzle_flash_colors(weapon_id: &str) -> MuzzleFlashColors {
             hot(tint.emissive[2]),
         ],
     }
+}
+
+/// Base muzzle-flash quad scale at `t = 0` (flash just fired), before the
+/// per-weapon [`muzzle_flash_scale`] multiplier.
+pub const MUZZLE_FLASH_BASE_SCALE: f32 = 0.13;
+
+/// Extra muzzle-flash quad scale added across the 0.08 s flash lifetime, so
+/// the full growth span at `t = 1` is `BASE + GROW = 0.22` before the
+/// per-weapon multiplier.
+pub const MUZZLE_FLASH_GROW_SCALE: f32 = 0.09;
+
+/// Per-weapon muzzle-flash size multiplier, keyed by weapon id: sniper 1.45,
+/// shotgun 1.3, lmg 1.15, smg 0.75, rifle 1.0 (also fallback for unknown or
+/// empty ids). Always finite and in [0.5, 1.5].
+pub fn muzzle_flash_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.45,
+        "shotgun" => 1.3,
+        "lmg" => 1.15,
+        "smg" => 0.75,
+        _ => 1.0,
+    }
+}
+
+/// Muzzle-flash quad base size at normalized lifetime `t01` (0 = fire,
+/// 1 = 0.08 s later) for `weapon_id`. Non-finite `t01` yields 0.0; finite
+/// values clamp to `[0, 1]` and return
+/// `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)`.
+/// Always finite and positive for finite `t01`, bounded by 0.0975 (SMG at
+/// `t = 0`) to 0.319 (sniper at `t = 1`).
+pub fn muzzle_flash_size(t01: f32, weapon_id: &str) -> f32 {
+    if !t01.is_finite() {
+        return 0.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    (MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)
 }
 
 impl VfxState {
@@ -1137,7 +1176,7 @@ fn update_muzzle(
     // Deterministic per-flash jitter from the frame counter at fire time:
     // spin the cross by an angle that varies with recent frames.
     let spin = (state.frame.wrapping_mul(37) % 360) as f32 * 0.01;
-    let s = (0.13 + 0.09 * t) * if lit { 1.0 } else { 0.0 };
+    let s = muzzle_flash_size(t, &local.weapon.id) * if lit { 1.0 } else { 0.0 };
     for (i, e) in pool.muzzle.iter().enumerate() {
         if let Ok(mut v) = visibility.get_mut(*e) {
             *v = if lit {
@@ -2123,5 +2162,106 @@ mod tests {
         // Normal hit at mid-life matches the old inline formula exactly.
         let old_mid = 0.55 * (0.3 + 1.1 * 0.5) * (1.0 - 0.25);
         assert!((hit_pop_scale(false, 0.5) - old_mid).abs() < 1e-6);
+    }
+
+    #[test]
+    fn muzzle_flash_scale_per_weapon_and_catalog() {
+        assert_eq!(muzzle_flash_scale("rifle"), 1.0);
+        assert_eq!(muzzle_flash_scale(""), 1.0);
+        assert_eq!(muzzle_flash_scale("plasma-launcher"), 1.0);
+        assert!((muzzle_flash_scale("sniper") - 1.45).abs() < 1e-6);
+        assert!((muzzle_flash_scale("shotgun") - 1.3).abs() < 1e-6);
+        assert!((muzzle_flash_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((muzzle_flash_scale("smg") - 0.75).abs() < 1e-6);
+        assert!(
+            muzzle_flash_scale("smg") < muzzle_flash_scale("rifle")
+                && muzzle_flash_scale("rifle") < muzzle_flash_scale("lmg")
+                && muzzle_flash_scale("lmg") < muzzle_flash_scale("shotgun")
+                && muzzle_flash_scale("shotgun") < muzzle_flash_scale("sniper"),
+            "expected smg < rifle < lmg < shotgun < sniper"
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = muzzle_flash_scale(&w.id);
+            assert!(
+                s.is_finite() && (0.5..=1.5).contains(&s) && s > 0.0,
+                "weapon {} mapped to bad scale {s}",
+                w.id
+            );
+            assert_eq!(
+                s,
+                muzzle_flash_scale(&w.id),
+                "non-deterministic for {}",
+                w.id
+            );
+        }
+        assert_eq!(
+            muzzle_flash_scale("sniper"),
+            muzzle_flash_scale("sniper"),
+            "deterministic"
+        );
+        assert_eq!(MUZZLE_FLASH_BASE_SCALE, 0.13);
+        assert_eq!(MUZZLE_FLASH_GROW_SCALE, 0.09);
+        assert!(MUZZLE_FLASH_BASE_SCALE.is_finite() && MUZZLE_FLASH_BASE_SCALE > 0.0);
+        assert!(MUZZLE_FLASH_GROW_SCALE.is_finite() && MUZZLE_FLASH_GROW_SCALE > 0.0);
+    }
+
+    #[test]
+    fn muzzle_flash_size_scales_with_life_and_weapon() {
+        assert!((muzzle_flash_size(0.0, "rifle") - 0.13).abs() < 1e-6);
+        assert!((muzzle_flash_size(0.5, "rifle") - 0.175).abs() < 1e-6);
+        assert!((muzzle_flash_size(1.0, "rifle") - 0.22).abs() < 1e-6);
+        // Out-of-range t clamps to the nearest end of the flash.
+        assert!((muzzle_flash_size(-1.0, "rifle") - muzzle_flash_size(0.0, "rifle")).abs() < 1e-6);
+        assert!((muzzle_flash_size(2.0, "rifle") - muzzle_flash_size(1.0, "rifle")).abs() < 1e-6);
+        // Non-finite t never produces a phantom flash.
+        assert_eq!(muzzle_flash_size(f32::NAN, "rifle"), 0.0);
+        assert_eq!(muzzle_flash_size(f32::INFINITY, "sniper"), 0.0);
+        assert_eq!(muzzle_flash_size(f32::NEG_INFINITY, "smg"), 0.0);
+
+        let sniper = muzzle_flash_size(1.0, "sniper");
+        let shotgun = muzzle_flash_size(1.0, "shotgun");
+        let lmg = muzzle_flash_size(1.0, "lmg");
+        let rifle = muzzle_flash_size(1.0, "rifle");
+        let smg = muzzle_flash_size(1.0, "smg");
+        assert!(
+            sniper > shotgun && shotgun > lmg && lmg > rifle && rifle > smg,
+            "expected sniper {sniper} > shotgun {shotgun} > lmg {lmg} > rifle {rifle} > smg {smg}"
+        );
+        for v in [sniper, shotgun, lmg, rifle, smg] {
+            assert!(v.is_finite() && v > 0.0, "bad size {v}");
+        }
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let smg_t = muzzle_flash_size(t, "smg");
+            let rifle_t = muzzle_flash_size(t, "rifle");
+            let sniper_t = muzzle_flash_size(t, "sniper");
+            assert!(
+                smg_t < rifle_t && rifle_t < sniper_t,
+                "t={t}: smg {smg_t} < rifle {rifle_t} < sniper {sniper_t}"
+            );
+        }
+        assert_eq!(
+            muzzle_flash_size(0.5, "shotgun"),
+            muzzle_flash_size(0.5, "shotgun"),
+            "deterministic"
+        );
+        // Sweep: monotonic non-decreasing and finite/positive across the flash.
+        let mut prev = 0.0_f32;
+        for i in 0..=20 {
+            let t = i as f32 * 0.05;
+            let s = muzzle_flash_size(t, "rifle");
+            assert!(s.is_finite() && s > 0.0, "t={t}: bad size {s}");
+            assert!(s >= prev, "t={t}: size {s} decreased from {prev}");
+            prev = s;
+        }
+        for id in ["rifle", "shotgun", "sniper", "smg", "lmg"] {
+            for i in 0..=20 {
+                let t = i as f32 * 0.05;
+                let s = muzzle_flash_size(t, id);
+                assert!(
+                    s.is_finite() && s > 0.0 && (0.0975 - 1e-6..=0.319 + 1e-6).contains(&s),
+                    "{id} t={t}: size {s} out of bounds"
+                );
+            }
+        }
     }
 }
