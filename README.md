@@ -176,7 +176,12 @@ Working, in the current build:
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored) and shows a brief bottom-centre `Screenshot saved:
-  shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s.
+  shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s. While
+  visible, this screenshot toast's fade envelope is modulated by a gentle
+  breathing alpha pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time
+  at the midpoint; zero when hidden or expired so the fade tail and hide
+  gate are respected), keeping its `Screenshot saved: shot_NNNN.png` line, colour,
+  stacking position (72 px) and pooling unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
