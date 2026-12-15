@@ -176,7 +176,12 @@
 //!   visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for [`RELOAD_COMPLETE_FLASH_S`] seconds and
 //!   its alpha fades linearly to zero ([`reload_completed_edge`],
-//!   [`reload_flash_alpha`], [`reload_flash_color`]). The bottom-right ammo
+//!   [`reload_flash_alpha`], [`reload_flash_color`]). The big bottom-right
+//!   ammo counter ([`AmmoText`]) pops its font size in sync with that
+//!   flash: [`ammo_font_size`] drives it from 49.56 px
+//!   ([`AMMO_BASE_FONT_PX`] * (1 + [`AMMO_RELOAD_POP_SCALE_AMP`])) at the
+//!   completion frame linearly back down to the 42 px resting size over
+//!   [`RELOAD_COMPLETE_FLASH_S`]. The bottom-right ammo
 //!   panel's reload fill bar ([`ammo_bar_progress`] / [`ammo_bar_color`])
 //!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
 //!   actively reloading, so it heats in sync from warm amber toward bright
@@ -457,6 +462,15 @@ pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
 /// [`RELOAD_BAR_DONE_COLOR`] and fades linearly to zero alpha over this
 /// window ([`reload_flash_alpha`] / [`reload_flash_color`]).
 pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18;
+/// Resting font size (px) of the big bottom-right ammo counter
+/// (`AmmoText`), and the base from which the reload-complete punch scales.
+/// Used by [`ammo_font_size`] and the `spawn_hud` ammo label.
+pub const AMMO_BASE_FONT_PX: f32 = 42.0;
+/// Fractional size boost applied to the big ammo counter at its reload-complete
+/// peak: `AMMO_BASE_FONT_PX * (1 + AMMO_RELOAD_POP_SCALE_AMP)` = 49.56 px at
+/// the completion frame, decaying linearly back to [`AMMO_BASE_FONT_PX`] over
+/// [`RELOAD_COMPLETE_FLASH_S`] via [`ammo_font_size`].
+pub const AMMO_RELOAD_POP_SCALE_AMP: f32 = 0.18;
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
 // despawn): every slot is spawned once in `spawn_hud` with
@@ -1669,6 +1683,22 @@ pub fn reload_flash_color(timer: f32) -> Color {
     Color::srgba(done.red, done.green, done.blue, a)
 }
 
+/// Font size (px) for the big bottom-right ammo counter at remaining
+/// reload-complete flash timer seconds: non-finite or non-positive timers
+/// return [`AMMO_BASE_FONT_PX`] (42 px); otherwise
+/// `t = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` and the size is
+/// `AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)` - peak
+/// 49.56 px right when the reload finishes, decaying linearly to 42 px
+/// over [`RELOAD_COMPLETE_FLASH_S`]. Bounded `42.0..=49.56`, finite and
+/// deterministic. Pure.
+pub fn ammo_font_size(reload_flash_timer: f32) -> f32 {
+    if !reload_flash_timer.is_finite() || reload_flash_timer <= 0.0 {
+        return AMMO_BASE_FONT_PX;
+    }
+    let t = (reload_flash_timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0);
+    AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)
+}
+
 /// Whether the pooled reload progress bar should be shown: live match,
 /// local player alive, not behind an open menu or F10-hidden HUD, and
 /// actively reloading with finite positive remaining time and finite
@@ -2813,7 +2843,7 @@ fn spawn_hud(mut commands: Commands) {
             Name::new("HudBottomRight"),
         ))
         .id();
-    let e = child_text(&mut commands, br, "--", 42.0, Color::WHITE);
+    let e = child_text(&mut commands, br, "--", AMMO_BASE_FONT_PX, Color::WHITE);
     commands.entity(e).insert(AmmoText);
     let e = child_text(&mut commands, br, "", 14.0, Color::srgb(0.8, 0.85, 0.9));
     commands.entity(e).insert(AmmoSubText);
@@ -3880,6 +3910,14 @@ fn update_hud(
             // low-ammo pulse animates smoothly while the digits stay cached.
             if let Some(mut c) = color {
                 c.0 = ammo_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
+            }
+            // Reload-complete punch: the big ammo digits pop with the
+            // reload-bar completion flash and decay back to the base size.
+            if let Some(mut f) = font {
+                let next = FontSize::Px(ammo_font_size(hud.reload_flash_timer));
+                if f.font_size != next {
+                    f.font_size = next;
+                }
             }
         } else if ammo_sub_m.is_some() {
             if let Some(s) = &ammo_sub
@@ -9977,6 +10015,64 @@ mod tests {
                 (a.red, a.green, a.blue, a.alpha),
                 (b.red, b.green, b.blue, b.alpha)
             );
+        }
+    }
+
+    #[test]
+    fn ammo_font_size_pops_on_reload_complete() {
+        let base = AMMO_BASE_FONT_PX;
+        let amp = AMMO_RELOAD_POP_SCALE_AMP;
+        let s = RELOAD_COMPLETE_FLASH_S;
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!(s.is_finite() && s > 0.0);
+        let peak = base * (1.0 + amp);
+        assert!((peak - 49.56).abs() < 1e-4, "peak={peak}");
+        // Resting size when expired, negative or non-finite.
+        assert_eq!(ammo_font_size(0.0), AMMO_BASE_FONT_PX);
+        assert_eq!(ammo_font_size(0.0), 42.0);
+        assert_eq!(ammo_font_size(-0.1), 42.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(ammo_font_size(bad), 42.0, "bad={bad}");
+        }
+        // Full timer peaks; half timer sits halfway between base and peak.
+        assert!((ammo_font_size(s) - 42.0 * 1.18).abs() < 1e-4);
+        assert!((ammo_font_size(s) - 49.56).abs() < 1e-4);
+        assert!((ammo_font_size(s * 0.5) - 42.0 * 1.09).abs() < 1e-4);
+        assert!((ammo_font_size(s * 0.5) - 45.78).abs() < 1e-4);
+        // Over-long timers clamp to the peak.
+        assert!((ammo_font_size(s * 2.0) - 49.56).abs() < 1e-4);
+        // Sweep: finite, bounded, non-decreasing in timer, deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=100u32 {
+            let timer = s * i as f32 / 100.0;
+            let size = ammo_font_size(timer);
+            assert!(size.is_finite(), "timer={timer}");
+            assert!(
+                (42.0 - 1e-5..=49.56 + 1e-5).contains(&size),
+                "timer={timer} size={size}"
+            );
+            assert!(size >= prev, "timer={timer} size={size} prev={prev}");
+            assert_eq!(size, ammo_font_size(timer), "timer={timer}");
+            prev = size;
+        }
+    }
+
+    #[test]
+    fn ammo_font_size_matches_spawn_base() {
+        let base = AMMO_BASE_FONT_PX;
+        let s = RELOAD_COMPLETE_FLASH_S;
+        assert_eq!(base, 42.0);
+        assert_eq!(s, 0.18);
+        assert_eq!(ammo_font_size(0.0), base);
+        assert!(ammo_font_size(s) > ammo_font_size(s * 0.5));
+        assert!(ammo_font_size(s * 0.5) > ammo_font_size(0.0));
+        assert!((ammo_font_size(s) - 49.56).abs() < 1e-4);
+        // Spawn resting size equals the helper's resting size.
+        assert_eq!(ammo_font_size(0.0), base);
+        // Deterministic at representative points.
+        for timer in [0.0f32, 0.03, 0.09, s] {
+            assert_eq!(ammo_font_size(timer), ammo_font_size(timer));
         }
     }
 }
