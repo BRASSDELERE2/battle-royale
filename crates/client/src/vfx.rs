@@ -5,7 +5,9 @@
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust), and pooled scorch decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
-//! z-fighting, round-robin recycled, never density-scaled). Emission sites
+//! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
+//! a random in-plane spin (0..TAU) and a +-15% size jitter from the VFX RNG so
+//! repeated hits on the same wall do not look stamped. Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
 //! local and remote shot world hits); this module owns all entities.
@@ -65,8 +67,9 @@ pub const DECAL_SURFACE_OFFSET_M: f32 = 0.012;
 /// - `point` must be finite; otherwise it falls back to `Vec3::ZERO` so the
 ///   resulting transform is always finite.
 /// - position = `point + n * DECAL_SURFACE_OFFSET_M`.
-/// - rotation maps the quad's default `+Y` facing onto `n`
-///   (`Quat::from_rotation_arc(Vec3::Y, n)`).
+/// - rotation maps the quad's default `+Y` facing onto `n` with zero
+///   in-plane spin (see [`decal_orientation`]); `place_decal` adds the
+///   per-impact spin variation.
 ///
 /// Pure and deterministic, so it is unit-tested directly.
 pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
@@ -77,8 +80,43 @@ pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
     };
     let base = if point.is_finite() { point } else { Vec3::ZERO };
     let pos = base + n * DECAL_SURFACE_OFFSET_M;
-    let rot = Quat::from_rotation_arc(Vec3::Y, n);
+    let rot = decal_orientation(normal, 0.0);
     (pos, rot)
+}
+
+/// Orientation for a scorch decal stuck to a surface with outward `normal`,
+/// spun by `spin` radians in the plane of the surface.
+///
+/// - `normal` is normalized with the same rule as [`decal_placement`]:
+///   zero, non-finite or sub-epsilon normals fall back to `+Y`.
+/// - `spin` rotates about the quad's local `+Y` axis, which after
+///   `Quat::from_rotation_arc(Vec3::Y, n)` alignment IS the surface normal,
+///   so the quad stays flush on the surface while rotating in-plane. A
+///   non-finite `spin` falls back to `0.0`.
+///
+/// Pure and deterministic, so it is unit-tested directly.
+pub fn decal_orientation(normal: Vec3, spin: f32) -> Quat {
+    let n = if normal.is_finite() && normal.length_squared() > 1e-12 {
+        normal.normalize()
+    } else {
+        Vec3::Y
+    };
+    let spin = if spin.is_finite() { spin } else { 0.0 };
+    Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(spin)
+}
+
+/// Edge length (m) of a scorch decal for a uniform RNG draw `jitter01` in
+/// `[0, 1]`: linear from `0.85x` to `1.15x` [`DECAL_SIZE_M`], with `0.5`
+/// landing exactly on [`DECAL_SIZE_M`]. Out-of-range draws clamp to the
+/// range and non-finite draws use the `0.5` midpoint, so the result is
+/// always finite and within `[0.85x, 1.15x]`.
+pub fn decal_size(jitter01: f32) -> f32 {
+    let j = if jitter01.is_finite() {
+        jitter01.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    DECAL_SIZE_M * (0.85 + 0.30 * j)
 }
 
 /// Next round-robin scorch decal slot: `(next + 1) % DECAL_POOL`. Wraps
@@ -1083,7 +1121,12 @@ fn emit_event(
         VfxEvent::ImpactDecal { pos, normal } => {
             // Exactly ONE decal per world hit at every quality preset:
             // scorch marks are deliberately NOT scaled by `vfx_density`.
-            place_decal(pool, transforms, visibility, pos, normal);
+            // One RNG draw pair per decal: random in-plane spin (0..TAU) and
+            // size jitter 0..1 (mapped by `decal_size` to 0.85x..1.15x), so
+            // repeated hits on the same wall do not look stamped.
+            let spin = state.range(0.0, std::f32::consts::TAU);
+            let jitter = state.rand();
+            place_decal(pool, transforms, visibility, pos, normal, spin, jitter);
         }
         VfxEvent::MuzzleSmoke { pos } => {
             // Exactly ONE wisp per local shot at every quality preset, like
@@ -1095,7 +1138,8 @@ fn emit_event(
 }
 
 /// Claim the next round-robin decal slot and place its pre-spawned entity
-/// on the surface hit `(pos, normal)`. No spawn/despawn: only mutates the
+/// on the surface hit `(pos, normal)`, spun by `spin` radians in-plane and
+/// sized by `decal_size(jitter01)`. No spawn/despawn: only mutates the
 /// pooled entity's Transform and Visibility.
 fn place_decal(
     pool: &mut VfxPool,
@@ -1103,6 +1147,8 @@ fn place_decal(
     visibility: &mut Query<&mut Visibility>,
     pos: Vec3,
     normal: Vec3,
+    spin: f32,
+    jitter01: f32,
 ) {
     if pool.decals.is_empty() {
         return;
@@ -1112,11 +1158,13 @@ fn place_decal(
     let Some(&entity) = pool.decals.get(slot) else {
         return;
     };
-    let (translation, rotation) = decal_placement(pos, normal);
+    let (translation, _) = decal_placement(pos, normal);
+    let rotation = decal_orientation(normal, spin);
+    let size = decal_size(jitter01);
     if let Ok((mut tf, _)) = transforms.get_mut(entity) {
         tf.translation = translation;
         tf.rotation = rotation;
-        tf.scale = Vec3::splat(DECAL_SIZE_M);
+        tf.scale = Vec3::splat(size);
     }
     if let Ok(mut v) = visibility.get_mut(entity) {
         *v = Visibility::Visible;
@@ -1631,6 +1679,99 @@ mod tests {
                 assert_eq!(n, normal);
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_orientation_aligns_y_with_normal_for_any_spin() {
+        for normal in [
+            Vec3::Y,
+            Vec3::X,
+            Vec3::NEG_Z,
+            Vec3::new(1.0, 1.0, 0.0).normalize(),
+        ] {
+            let n = normal.normalize();
+            for spin in [0.0, 0.7, 2.5, -1.2] {
+                let q = decal_orientation(normal, spin);
+                assert!(q.is_finite(), "non-finite quat for {normal} spin {spin}");
+                let mapped = q.mul_vec3(Vec3::Y);
+                assert!(
+                    (mapped - n).length() < 1e-4,
+                    "spin {spin} should keep +Y on {n}, got {mapped}"
+                );
+            }
+            let base = decal_orientation(normal, 0.0);
+            for bad_spin in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let q = decal_orientation(normal, bad_spin);
+                assert!((q.x - base.x).abs() < 1e-6, "bad spin x: {q:?}");
+                assert!((q.y - base.y).abs() < 1e-6, "bad spin y: {q:?}");
+                assert!((q.z - base.z).abs() < 1e-6, "bad spin z: {q:?}");
+                assert!((q.w - base.w).abs() < 1e-6, "bad spin w: {q:?}");
+            }
+        }
+        // Zero / NaN / infinite normals fall back to +Y, whatever the spin.
+        for bad in [Vec3::ZERO, Vec3::NAN, Vec3::new(f32::INFINITY, 0.0, 0.0)] {
+            for spin in [0.0, 0.9] {
+                let q = decal_orientation(bad, spin);
+                assert!(q.is_finite());
+                let mapped = q.mul_vec3(Vec3::Y);
+                assert!(
+                    (mapped - Vec3::Y).length() < 1e-4,
+                    "bad normal {bad:?} spin {spin} should fall back to +Y, got {mapped}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decal_orientation_spins_in_plane() {
+        let q0 = decal_orientation(Vec3::Y, 0.0);
+        let q90 = decal_orientation(Vec3::Y, std::f32::consts::FRAC_PI_2);
+        let x0 = q0.mul_vec3(Vec3::X);
+        let x90 = q90.mul_vec3(Vec3::X);
+        assert!(
+            x0.dot(x90).abs() < 1e-4,
+            "expected ~90 deg in-plane spin, dot {}",
+            x0.dot(x90)
+        );
+        for x in [x0, x90] {
+            assert!((x.length() - 1.0).abs() < 1e-4, "not unit length: {x}");
+            assert!(x.dot(Vec3::Y).abs() < 1e-4, "not perpendicular: {x}");
+        }
+        // On a wall normal the spin still stays perpendicular to the normal.
+        let n = Vec3::NEG_Z;
+        let a = decal_orientation(n, 0.0).mul_vec3(Vec3::X);
+        let b = decal_orientation(n, std::f32::consts::FRAC_PI_2).mul_vec3(Vec3::X);
+        assert!(a.dot(b).abs() < 1e-4, "wall spin dot {}", a.dot(b));
+        assert!(a.dot(n).abs() < 1e-4, "wall a dot {a}");
+        assert!(b.dot(n).abs() < 1e-4, "wall b dot {b}");
+    }
+
+    #[test]
+    fn decal_size_jitters_and_clamps() {
+        let lo = 0.85 * DECAL_SIZE_M;
+        let hi = 1.15 * DECAL_SIZE_M;
+        assert!((decal_size(0.0) - lo).abs() < 1e-5);
+        assert!((decal_size(1.0) - hi).abs() < 1e-5);
+        assert!((decal_size(0.5) - DECAL_SIZE_M).abs() < 1e-5);
+        assert!((decal_size(-1.0) - lo).abs() < 1e-5);
+        assert!((decal_size(2.0) - hi).abs() < 1e-5);
+        let nan = decal_size(f32::NAN);
+        assert!(
+            nan.is_finite() && (nan - DECAL_SIZE_M).abs() < 1e-5,
+            "NaN should map to DECAL_SIZE_M, got {nan}"
+        );
+        for i in 0..=100 {
+            let s = decal_size(i as f32 / 100.0);
+            assert!(s.is_finite(), "size not finite: {s}");
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "size {s} out of range [{lo}, {hi}]"
+            );
+        }
+        for raw in [f32::NEG_INFINITY, f32::INFINITY] {
+            let s = decal_size(raw);
+            assert!(s.is_finite() && s >= lo - 1e-6 && s <= hi + 1e-6);
         }
     }
 
