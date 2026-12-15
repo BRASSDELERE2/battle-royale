@@ -6,6 +6,10 @@
 //! switch) and [`tracer_width_scale`] (thickness multiplier stored with each
 //! queued tracer so remote shots use the shooter's weapon width too).
 //!
+//! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
+//! between a warm base orange and a brighter gold glow via
+//! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
+//!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
 //! by `BR_MAP` (`build_active_map`, `build_active_map_with_spawns_and_loot`).
@@ -4441,9 +4445,38 @@ fn update_tracers(
     }
 }
 
+/// Static warm orange the attached grapple rope used before it gained its
+/// live-energy pulse; the low end of [`grapple_rope_color`].
+pub const GRAPPLE_ROPE_BASE_COLOR: Color = Color::srgb(1.0, 0.62, 0.2);
+/// Brighter warm gold at the crest of the attached grapple rope pulse; the
+/// high end of [`grapple_rope_color`].
+pub const GRAPPLE_ROPE_GLOW_COLOR: Color = Color::srgb(1.0, 0.86, 0.48);
+/// Angular rate (radians per second) of the attached grapple rope colour
+/// pulse, a full base-to-glow-to-base cycle every `TAU / 6` seconds.
+pub const GRAPPLE_ROPE_PULSE_RAD_PER_S: f32 = 6.0;
+
+/// Pulsing colour for the attached grapple rope line: `s = 0.5 + 0.5 *
+/// sin(t * GRAPPLE_ROPE_PULSE_RAD_PER_S)` interpolates per sRGB channel
+/// from GRAPPLE_ROPE_BASE_COLOR (s = 0) to GRAPPLE_ROPE_GLOW_COLOR (s = 1).
+/// Non-finite `t` returns the base colour. Always opaque and finite.
+pub fn grapple_rope_color(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_ROPE_BASE_COLOR;
+    }
+    let s = 0.5 + 0.5 * (t * GRAPPLE_ROPE_PULSE_RAD_PER_S).sin();
+    let lo = GRAPPLE_ROPE_BASE_COLOR.to_srgba();
+    let hi = GRAPPLE_ROPE_GLOW_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
 fn draw_grapple(
     mut gizmos: bevy::gizmos::gizmos::Gizmos,
     local: Res<LocalPlayer>,
+    time: Res<Time>,
     cameras: Query<(&Transform, Option<&ViewmodelCamera>), With<Camera3d>>,
 ) {
     if local.state.grapple.phase != GrapplePhase::Attached {
@@ -4465,7 +4498,7 @@ fn draw_grapple(
     gizmos.line(
         weapon_tip(cam_tf),
         local.state.grapple.anchor,
-        Color::srgb(1.0, 0.62, 0.2),
+        grapple_rope_color(time.elapsed_secs()),
     );
 }
 
@@ -8092,5 +8125,81 @@ mod tests {
             restart_emits, 1,
             "restart did not emit once within 6 frames"
         );
+    }
+
+    #[test]
+    fn grapple_rope_color_pulses_base_to_glow_and_guards() {
+        let base = GRAPPLE_ROPE_BASE_COLOR.to_srgba();
+        let glow = GRAPPLE_ROPE_GLOW_COLOR.to_srgba();
+        assert!((base.red - 1.0).abs() <= 1e-6);
+        assert!((base.green - 0.62).abs() <= 1e-6);
+        assert!((base.blue - 0.2).abs() <= 1e-6);
+        assert!(glow.red >= base.red && glow.green > base.green && glow.blue >= base.blue);
+        assert!(glow.red + glow.green + glow.blue > base.red + base.green + base.blue);
+        assert_eq!(GRAPPLE_ROPE_PULSE_RAD_PER_S, 6.0);
+
+        let channel_close = |a: Color, b: Color, tol: f32| {
+            let (a, b) = (a.to_srgba(), b.to_srgba());
+            (a.red - b.red).abs() <= tol
+                && (a.green - b.green).abs() <= tol
+                && (a.blue - b.blue).abs() <= tol
+        };
+
+        // t = 0 sits at the midpoint of base and glow.
+        let mid = grapple_rope_color(0.0).to_srgba();
+        assert!((mid.red - (base.red + glow.red) * 0.5).abs() <= 1e-5);
+        assert!((mid.green - (base.green + glow.green) * 0.5).abs() <= 1e-5);
+        assert!((mid.blue - (base.blue + glow.blue) * 0.5).abs() <= 1e-5);
+
+        let rate = GRAPPLE_ROPE_PULSE_RAD_PER_S;
+        // Crest and trough reach glow and base respectively.
+        let crest = grapple_rope_color(std::f32::consts::FRAC_PI_2 / rate);
+        assert!(channel_close(crest, GRAPPLE_ROPE_GLOW_COLOR, 1e-4));
+        let trough = grapple_rope_color(1.5 * std::f32::consts::PI / rate);
+        assert!(channel_close(trough, GRAPPLE_ROPE_BASE_COLOR, 1e-4));
+
+        // One full period later the colour matches.
+        let period = std::f32::consts::TAU / rate;
+        let t = 0.137;
+        assert!(channel_close(
+            grapple_rope_color(t),
+            grapple_rope_color(t + period),
+            1e-4
+        ));
+
+        // Non-finite times fall back to the opaque base colour.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = grapple_rope_color(bad);
+            assert!(channel_close(c, GRAPPLE_ROPE_BASE_COLOR, 1e-6), "{bad}");
+            let c = c.to_srgba();
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+            assert!((c.alpha - 1.0).abs() <= 1e-6);
+        }
+
+        // Sweep stays finite, opaque, bounded by the two endpoint colours,
+        // and deterministic.
+        let min_r = base.red.min(glow.red);
+        let max_r = base.red.max(glow.red);
+        let min_g = base.green.min(glow.green);
+        let max_g = base.green.max(glow.green);
+        let min_b = base.blue.min(glow.blue);
+        let max_b = base.blue.max(glow.blue);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let c = grapple_rope_color(t);
+            assert_eq!(c, grapple_rope_color(t), "sample {i} not deterministic");
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "sample {i} non-finite"
+            );
+            assert!((0.0..=1.0).contains(&c.red));
+            assert!((0.0..=1.0).contains(&c.green));
+            assert!((0.0..=1.0).contains(&c.blue));
+            assert!((c.alpha - 1.0).abs() <= 1e-6);
+            assert!(c.red >= min_r - 1e-5 && c.red <= max_r + 1e-5);
+            assert!(c.green >= min_g - 1e-5 && c.green <= max_g + 1e-5);
+            assert!(c.blue >= min_b - 1e-5 && c.blue <= max_b + 1e-5);
+        }
     }
 }
