@@ -194,7 +194,11 @@ Working, in the current build:
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire, and bullet-impact scorch decals
-  aligned to the hit surface normal.
+  aligned to the hit surface normal, each with a random in-plane spin
+  and +-15% size jitter so repeated hits on the same wall do not look
+  stamped. While the grapple is ready, a small pulsing gold marker sits
+  on the exact surface point the grapple would attach to, using the
+  server's `validate_grapple` rule.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
