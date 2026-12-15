@@ -1731,6 +1731,34 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_one_player_nonzero_exact_bytes() {
+        // Snapshot one nonzero player: tags + server_time 1.5 f32 +
+        // players len 1 + id/pos/vel/yaw varints + u8 fields + bool.
+        let msg = ServerMsg::Snapshot {
+            server_time: 1.5,
+            players: vec![SnapshotPlayer {
+                id: 300,
+                pos_cm: [300, -1, 0],
+                vel_q: [1000, -1000, 0],
+                yaw_q: 300,
+                health: 100,
+                shield: 50,
+                move_state: 5,
+                grappling: true,
+            }],
+        };
+        let bytes = encode_server(&msg);
+        assert_eq!(
+            bytes,
+            [
+                2, 2, 0, 0, 0xC0, 0x3F, 1, 0xAC, 0x02, 0xD8, 0x04, 0x01, 0x00, 0xD0, 0x0F,
+                0xCF, 0x0F, 0x00, 0xAC, 0x02, 100, 50, 5, 1
+            ]
+        );
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
