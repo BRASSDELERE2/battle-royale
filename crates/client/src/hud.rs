@@ -135,7 +135,8 @@
 //!   to 26 px over [`ZONE_BANNER_POP_S`] ([`zone_banner_font_size`]).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
-//!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG)` bottom-centre for
+//!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
+//!   RELOAD)` bottom-centre for
 //!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
 //!   while gently breathing its alpha between 78% and 100% of that fade
 //!   envelope at 6 rad/s ([`equip_toast_pulse_alpha`]). Its font size also
@@ -143,7 +144,11 @@
 //!   to 24 px (factor 1.2, [`EQUIP_TOAST_POP_SCALE_AMP`]), decaying linearly
 //!   back to 20 px over [`EQUIP_TOAST_POP_S`] ([`equip_toast_font_size`]).
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
-//!   stats ([`equip_toast_stats_line`]). Its colour is the equipped
+//!   stats ([`equip_toast_stats_line`]), and the stats suffix also matches
+//!   the pickup prompt's fire mode and reload time (upper-cased `AUTO`/`SEMI`
+//!   via [`equip_toast_mode_label`] and `{reload:.1}S RELOAD` from the
+//!   sanitised [`equip_toast_reload_s`], which shares the pickup prompt's
+//!   rounding and guards). Its colour is the equipped
 //!   weapon's tracer base tint ([`equip_toast_color`] over
 //!   `crate::game::tracer_tint`), so the pickup confirmation matches the
 //!   weapon's tracer/muzzle-light palette instead of a fixed warm gold.
@@ -1040,13 +1045,36 @@ pub fn equip_toast_line(weapon_name: &str) -> String {
     format!("EQUIPPED  {}", weapon_name.to_uppercase())
 }
 
+/// Fire-mode label for the equip toast stats line, upper-cased to match
+/// the toast style: `AUTO` when `automatic`, otherwise `SEMI` (the
+/// floor-loot pickup prompt uses the lower-case
+/// `crate::game::fire_mode_label` wording instead). ASCII, deterministic.
+/// Pure.
+pub fn equip_toast_mode_label(automatic: bool) -> &'static str {
+    if automatic { "AUTO" } else { "SEMI" }
+}
+
+/// Sanitised reload time (seconds) for the equip toast stats line:
+/// delegates to [`crate::game::pickup_prompt_reload_s`] so the equip toast
+/// and the floor-loot pickup prompt agree (positive finite pass through;
+/// zero, negative, non-finite or NaN -> 0.0). Always finite and
+/// non-negative. Pure.
+pub fn equip_toast_reload_s(reload_s: f32) -> f32 {
+    crate::game::pickup_prompt_reload_s(reload_s)
+}
+
 /// Equip toast label with weapon stats: `EQUIPPED  {NAME}  ({mag} MAG,
-/// {dmg:.0} DMG)` where `{NAME}` is trimmed and upper-cased via
-/// [`equip_toast_line`] (blank names fall back to the trimmed weapon id)
-/// and total damage per shot is `damage * pellets` with pellets treated
-/// as at least 1; non-finite or non-positive damage and overflowing
-/// products collapse to 0 so the output never contains NaN/inf. Always
-/// single-line ASCII, deterministic. Pure.
+/// {dmg:.0} DMG, {MODE}, {reload:.1}S RELOAD)` where `{NAME}` is trimmed
+/// and upper-cased via [`equip_toast_line`] (blank names fall back to the
+/// trimmed weapon id), `MODE` is `AUTO`/`SEMI` from
+/// [`equip_toast_mode_label`], and `{reload:.1}` is the sanitised reload
+/// time from [`equip_toast_reload_s`]. The stats suffix stays in sync with
+/// the floor-loot pickup prompt (`crate::game::loot_pickup_prompt`), which
+/// renders the same fields in its own lower-case wording. Total damage per
+/// shot is `damage * pellets` with pellets treated as at least 1;
+/// non-finite or non-positive damage and overflowing products collapse to 0
+/// so the output never contains NaN/inf. Always single-line ASCII,
+/// deterministic. Pure.
 pub fn equip_toast_stats_line(def: &shared::data::WeaponDef) -> String {
     let name = def.name.trim();
     let fallback = def.id.trim();
@@ -1058,10 +1086,12 @@ pub fn equip_toast_stats_line(def: &shared::data::WeaponDef) -> String {
     };
     let raw = per_pellet * def.pellets.max(1) as f32;
     let dmg = if raw.is_finite() { raw } else { 0.0 };
+    let reload = equip_toast_reload_s(def.reload_s);
     format!(
-        "{}  ({} MAG, {dmg:.0} DMG)",
+        "{}  ({} MAG, {dmg:.0} DMG, {}, {reload:.1}S RELOAD)",
         equip_toast_line(label),
-        def.mag_size
+        def.mag_size,
+        equip_toast_mode_label(def.automatic),
     )
 }
 
@@ -7455,39 +7485,48 @@ mod tests {
         // Total damage = damage * pellets (2 pellets x 12.5 = 25).
         assert_eq!(
             equip_toast_stats_line(&gun("Test Gun", "test", 12.5, 2, 24)),
-            "EQUIPPED  TEST GUN  (24 MAG, 25 DMG)"
+            "EQUIPPED  TEST GUN  (24 MAG, 25 DMG, AUTO, 1.6S RELOAD)"
         );
         assert_eq!(
             equip_toast_stats_line(&gun("Rifle", "rifle", 25.0, 1, 30)),
-            "EQUIPPED  RIFLE  (30 MAG, 25 DMG)"
+            "EQUIPPED  RIFLE  (30 MAG, 25 DMG, AUTO, 1.6S RELOAD)"
         );
         // Surrounding whitespace in the name is trimmed before upper-casing.
         let sniper = equip_toast_stats_line(&gun("  Sniper  ", "sniper", 80.0, 1, 5));
-        assert_eq!(sniper, "EQUIPPED  SNIPER  (5 MAG, 80 DMG)");
+        assert_eq!(
+            sniper,
+            "EQUIPPED  SNIPER  (5 MAG, 80 DMG, AUTO, 1.6S RELOAD)"
+        );
         assert!(sniper.starts_with("EQUIPPED  SNIPER  ("));
         // Blank names fall back to the trimmed, upper-cased weapon id.
         assert_eq!(
             equip_toast_stats_line(&gun("   ", "smg", 10.0, 1, 30)),
-            "EQUIPPED  SMG  (30 MAG, 10 DMG)"
+            "EQUIPPED  SMG  (30 MAG, 10 DMG, AUTO, 1.6S RELOAD)"
         );
         // Rounds to nearest integer like the pickup prompt (`{dmg:.0}`).
         assert_eq!(
             equip_toast_stats_line(&gun("Rifle", "rifle", 7.6, 1, 30)),
-            "EQUIPPED  RIFLE  (30 MAG, 8 DMG)"
+            "EQUIPPED  RIFLE  (30 MAG, 8 DMG, AUTO, 1.6S RELOAD)"
         );
         // Pellets below 1 are treated as 1.
         assert_eq!(
             equip_toast_stats_line(&gun("Rifle", "rifle", 10.0, 0, 30)),
-            "EQUIPPED  RIFLE  (30 MAG, 10 DMG)"
+            "EQUIPPED  RIFLE  (30 MAG, 10 DMG, AUTO, 1.6S RELOAD)"
         );
         // Non-positive and non-finite damage collapse to 0.
         for bad in [-5.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let line = equip_toast_stats_line(&gun("Rifle", "rifle", bad, 1, 30));
-            assert_eq!(line, "EQUIPPED  RIFLE  (30 MAG, 0 DMG)", "damage={bad}");
+            assert_eq!(
+                line, "EQUIPPED  RIFLE  (30 MAG, 0 DMG, AUTO, 1.6S RELOAD)",
+                "damage={bad}"
+            );
         }
         // Overflowing product collapses to 0 and never leaks inf/NaN.
         let overflow = equip_toast_stats_line(&gun("Rifle", "rifle", f32::MAX, 2, 30));
-        assert_eq!(overflow, "EQUIPPED  RIFLE  (30 MAG, 0 DMG)");
+        assert_eq!(
+            overflow,
+            "EQUIPPED  RIFLE  (30 MAG, 0 DMG, AUTO, 1.6S RELOAD)"
+        );
         assert!(!overflow.contains("inf") && !overflow.contains("NaN"));
 
         // Always single-line ASCII and deterministic.
@@ -7518,7 +7557,22 @@ mod tests {
                 "id={} line={line:?}",
                 w.id
             );
-            assert!(line.ends_with(" DMG)"), "id={} line={line:?}", w.id);
+            assert!(
+                line.contains(&format!(" DMG, {}", equip_toast_mode_label(w.automatic))),
+                "id={} line={line:?}",
+                w.id
+            );
+            assert!(line.ends_with("S RELOAD)"), "id={} line={line:?}", w.id);
+            let tail = format!(
+                ", {}, {:.1}S RELOAD)",
+                equip_toast_mode_label(w.automatic),
+                equip_toast_reload_s(w.reload_s)
+            );
+            assert!(
+                line.ends_with(&tail),
+                "id={} line={line:?} tail={tail:?}",
+                w.id
+            );
             assert!(
                 !line.contains("inf") && !line.contains("NaN"),
                 "id={} line={line:?}",
@@ -7534,6 +7588,118 @@ mod tests {
         }
         // equip_toast_line semantics are unchanged.
         assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
+    }
+
+    #[test]
+    fn equip_toast_mode_and_reload_helpers() {
+        assert_eq!(equip_toast_mode_label(true), "AUTO");
+        assert_eq!(equip_toast_mode_label(false), "SEMI");
+        for b in [true, false] {
+            assert!(
+                equip_toast_mode_label(b).eq_ignore_ascii_case(crate::game::fire_mode_label(b)),
+                "mode mismatch for automatic={b}"
+            );
+        }
+        assert_eq!(equip_toast_reload_s(1.6), 1.6);
+        assert_eq!(equip_toast_reload_s(2.8), 2.8);
+        assert_eq!(equip_toast_reload_s(0.0), 0.0);
+        assert_eq!(equip_toast_reload_s(-0.0), 0.0);
+        assert_eq!(equip_toast_reload_s(-2.0), 0.0);
+        assert_eq!(equip_toast_reload_s(f32::NAN), 0.0);
+        assert_eq!(equip_toast_reload_s(f32::INFINITY), 0.0);
+        assert_eq!(equip_toast_reload_s(f32::NEG_INFINITY), 0.0);
+        // Bit-for-bit parity with the floor-loot pickup prompt's sanitiser.
+        for v in [
+            0.0f32,
+            0.75,
+            1.6,
+            2.8,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                equip_toast_reload_s(v).to_bits(),
+                crate::game::pickup_prompt_reload_s(v).to_bits(),
+                "reload parity for {v}"
+            );
+        }
+        // Deterministic.
+        assert_eq!(equip_toast_mode_label(true), equip_toast_mode_label(true));
+        assert_eq!(equip_toast_mode_label(false), equip_toast_mode_label(false));
+        assert_eq!(equip_toast_reload_s(1.6), equip_toast_reload_s(1.6));
+        assert_eq!(
+            equip_toast_reload_s(f32::NAN).to_bits(),
+            equip_toast_reload_s(f32::NAN).to_bits()
+        );
+    }
+
+    #[test]
+    fn equip_toast_stats_line_includes_mode_and_reload() {
+        let gun = |name: &str,
+                   id: &str,
+                   damage: f32,
+                   pellets: u32,
+                   mag_size: u32,
+                   reload_s: f32,
+                   automatic: bool| {
+            shared::data::WeaponDef {
+                id: id.to_string(),
+                name: name.to_string(),
+                damage,
+                headshot_mult: 2.0,
+                fire_interval_s: 0.12,
+                mag_size,
+                reload_s,
+                range_m: 200.0,
+                pellets,
+                automatic,
+            }
+        };
+        // Semi-auto weapon shows SEMI and its reload time.
+        let scattergun = gun("Scattergun", "shotgun", 9.0, 8, 6, 2.2, false);
+        assert_eq!(
+            equip_toast_stats_line(&scattergun),
+            "EQUIPPED  SCATTERGUN  (6 MAG, 72 DMG, SEMI, 2.2S RELOAD)"
+        );
+        // Automatic weapon shows AUTO and its reload time.
+        let rifle = gun("Rifle", "rifle", 25.0, 1, 30, 1.6, true);
+        assert_eq!(
+            equip_toast_stats_line(&rifle),
+            "EQUIPPED  RIFLE  (30 MAG, 25 DMG, AUTO, 1.6S RELOAD)"
+        );
+        // Reload rounds to one decimal place.
+        let low = equip_toast_stats_line(&gun("Low", "low", 10.0, 1, 10, 0.34, true));
+        assert!(low.contains("0.3S RELOAD)"), "unexpected rounding {low:?}");
+        let high = equip_toast_stats_line(&gun("High", "high", 10.0, 1, 10, 2.26, false));
+        assert!(
+            high.contains("2.3S RELOAD)"),
+            "unexpected rounding {high:?}"
+        );
+        // Bad reload values render as 0.0S RELOAD and never NaN/inf.
+        for (id, reload_s) in [
+            ("badzero", 0.0f32),
+            ("badnegzero", -0.0),
+            ("badneg", -2.0),
+            ("badnan", f32::NAN),
+            ("badinf", f32::INFINITY),
+            ("badninf", f32::NEG_INFINITY),
+        ] {
+            let def = gun("Bad", id, 10.0, 1, 12, reload_s, true);
+            let line = equip_toast_stats_line(&def);
+            assert!(
+                line.ends_with(", AUTO, 0.0S RELOAD)"),
+                "bad reload for {id}: {line:?}"
+            );
+            assert!(
+                !line.contains("NaN") && !line.contains("inf"),
+                "leaked non-finite reload for {id}: {line:?}"
+            );
+            assert_eq!(line, equip_toast_stats_line(&def));
+            assert!(!line.contains('\n') && !line.contains('\r'));
+            assert!(line.is_ascii(), "non-ascii line {line:?}");
+        }
     }
 
     #[test]
