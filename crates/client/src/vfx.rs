@@ -40,6 +40,12 @@
 //! flash quads also scale their base size per weapon via
 //! [`muzzle_flash_scale`] / [`muzzle_flash_size`], so sniper/shotgun/LMG
 //! flashes read larger and SMG smaller.
+//!
+//! Impact bursts: the pooled chip/dust burst left at a bullet hit carries a
+//! per-weapon `size_scale` (see [`impact_burst_scale`]) through
+//! [`VfxQueue::impact_burst_for`], so heavy guns throw larger, faster chips
+//! and the SMG a smaller, softer burst while counts stay `vfx_density`-scaled
+//! and the dust puff stays neutral.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -287,9 +293,16 @@ pub struct VfxQueue {
 
 #[derive(Clone, Copy, Debug)]
 pub enum VfxEvent {
+    /// Pooled impact chip + dust burst at `pos`. `size_scale` is the
+    /// per-weapon chip size/speed multiplier (see [`impact_burst_scale`]);
+    /// it is sanitized at emit (non-finite falls back to 1.0, finite values
+    /// clamp to `[0.5, 1.5]`) and scales only the chips, with counts still
+    /// following `vfx_density`. The legacy [`VfxQueue::impact_burst`] API
+    /// always sends 1.0.
     ImpactBurst {
         pos: Vec3,
         on_player: bool,
+        size_scale: f32,
     },
     HitPop {
         pos: Vec3,
@@ -330,9 +343,29 @@ pub enum VfxEvent {
 }
 
 impl VfxQueue {
+    /// Queue a pooled impact burst at `pos` with the legacy neutral
+    /// `size_scale` of 1.0 (still density-scaled chips/dust). Prefer
+    /// [`VfxQueue::impact_burst_for`] when the shooter's weapon id is known
+    /// so heavy guns throw bigger, faster chips and the SMG a smaller,
+    /// softer burst.
     pub fn impact_burst(&mut self, pos: Vec3, on_player: bool) {
         self.last_impact = Some(pos);
-        self.events.push(VfxEvent::ImpactBurst { pos, on_player });
+        self.events.push(VfxEvent::ImpactBurst {
+            pos,
+            on_player,
+            size_scale: 1.0,
+        });
+    }
+    /// Queue an impact burst at `pos` for `weapon_id`, carrying its
+    /// [`impact_burst_scale`] in the event (still density-scaled chips/dust;
+    /// the scale only affects chip size and speed).
+    pub fn impact_burst_for(&mut self, pos: Vec3, on_player: bool, weapon_id: &str) {
+        self.last_impact = Some(pos);
+        self.events.push(VfxEvent::ImpactBurst {
+            pos,
+            on_player,
+            size_scale: impact_burst_scale(weapon_id),
+        });
     }
     pub fn hit_pop(&mut self, killed: bool) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
@@ -484,6 +517,30 @@ pub fn muzzle_smoke_scale(weapon_id: &str) -> f32 {
         "lmg" => 1.15,
         "smg" => 0.8,
         _ => 1.0,
+    }
+}
+
+/// Per-weapon impact burst intensity multiplier for the pooled chip
+/// burst: sniper 1.4, shotgun 1.3, lmg 1.15, smg 0.8, rifle 1.0 and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5].
+pub fn impact_burst_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.4,
+        "shotgun" => 1.3,
+        "lmg" => 1.15,
+        "smg" => 0.8,
+        _ => 1.0,
+    }
+}
+
+/// Sanitize an impact burst `size_scale` before it drives chip size and
+/// speed: non-finite values fall back to 1.0 and finite values clamp to
+/// `[0.5, 1.5]`. Always returns a finite value in `[0.5, 1.5]`.
+pub fn sanitize_impact_scale(size_scale: f32) -> f32 {
+    if size_scale.is_finite() {
+        size_scale.clamp(0.5, 1.5)
+    } else {
+        1.0
     }
 }
 
@@ -1043,6 +1100,7 @@ fn update_vfx(
                 ParticleKind::ImpactChip,
                 3,
                 2.8,
+                1.0,
             );
         }
         if state.frame.is_multiple_of(6) {
@@ -1054,6 +1112,7 @@ fn update_vfx(
                 ParticleKind::Dust,
                 1,
                 0.7,
+                1.0,
             );
         }
         if state.frame.is_multiple_of(54) {
@@ -1090,6 +1149,7 @@ fn update_vfx(
                 ParticleKind::Dust,
                 n,
                 0.55,
+                1.0,
             );
         }
     } else {
@@ -1107,6 +1167,7 @@ fn update_vfx(
             ParticleKind::Spark,
             scaled_count(8, density),
             2.6,
+            1.0,
         );
     }
     state.was_grapple_attached = attached;
@@ -1280,7 +1341,12 @@ fn emit_event(
     visibility: &mut Query<&mut Visibility>,
 ) {
     match *ev {
-        VfxEvent::ImpactBurst { pos, on_player } => {
+        VfxEvent::ImpactBurst {
+            pos,
+            on_player,
+            size_scale,
+        } => {
+            let scale = sanitize_impact_scale(size_scale);
             let chips = scaled_count(if on_player { 12 } else { 8 }, density);
             emit_burst(
                 pool,
@@ -1289,10 +1355,20 @@ fn emit_event(
                 pos,
                 ParticleKind::ImpactChip,
                 chips,
-                2.6,
+                2.6 * scale,
+                scale,
             );
             let dust = scaled_count(3, density);
-            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Dust, dust, 0.8);
+            emit_burst(
+                pool,
+                state,
+                mesh_mats,
+                pos,
+                ParticleKind::Dust,
+                dust,
+                0.8,
+                1.0,
+            );
         }
         VfxEvent::HitPop { pos, killed } => {
             if pos != Vec3::ZERO {
@@ -1307,6 +1383,7 @@ fn emit_event(
                 ParticleKind::Spark,
                 sparks,
                 hit_pop_spark_speed(killed),
+                1.0,
             );
         }
         VfxEvent::DeathPuff { pos } => {
@@ -1319,17 +1396,36 @@ fn emit_event(
                 ParticleKind::DeathChip,
                 chips,
                 2.4,
+                1.0,
             );
             let dust = scaled_count(10, density);
-            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Dust, dust, 1.1);
+            emit_burst(
+                pool,
+                state,
+                mesh_mats,
+                pos,
+                ParticleKind::Dust,
+                dust,
+                1.1,
+                1.0,
+            );
         }
         VfxEvent::DustPuff { pos, count } => {
             let n = scaled_count(count, density);
-            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Dust, n, 0.6);
+            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Dust, n, 0.6, 1.0);
         }
         VfxEvent::GrappleSpark { pos } => {
             let n = scaled_count(8, density);
-            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Spark, n, 2.6);
+            emit_burst(
+                pool,
+                state,
+                mesh_mats,
+                pos,
+                ParticleKind::Spark,
+                n,
+                2.6,
+                1.0,
+            );
         }
         VfxEvent::Casing { pos, vel } => {
             // Exactly ONE casing per shot at every quality preset: casings
@@ -1531,6 +1627,13 @@ fn emit_muzzle_smoke(
     );
 }
 
+/// Emit `count` pooled particles of `kind` around `center` at `speed`
+/// (m/s, before per-particle jitter). `size_scale` multiplies the base
+/// particle size only (sanitized via [`sanitize_impact_scale`]: non-finite
+/// falls back to 1.0, finite clamps to `[0.5, 1.5]`); counts, lifetimes,
+/// speed jitter and spin are unchanged, so callers that do not vary size
+/// pass 1.0.
+#[allow(clippy::too_many_arguments)] // flat burst params read clearly at every call site
 fn emit_burst(
     pool: &mut VfxPool,
     state: &mut VfxState,
@@ -1539,10 +1642,12 @@ fn emit_burst(
     kind: ParticleKind,
     count: u32,
     speed: f32,
+    size_scale: f32,
 ) {
     if pool.particles.is_empty() || pool.materials.is_empty() {
         return;
     }
+    let scale = sanitize_impact_scale(size_scale);
     let (_, _, _, base_size) = kind.params();
     let life_range = match kind {
         ParticleKind::ImpactChip => (0.25, 0.5),
@@ -1567,7 +1672,7 @@ fn emit_burst(
             };
         let pos = center + dir * state.range(0.0, 0.08);
         let life = state.range(life_range.0, life_range.1);
-        let size = base_size * state.range(0.7, 1.5);
+        let size = base_size * scale * state.range(0.7, 1.5);
         let spin = Vec3::new(
             state.range(-6.0, 6.0),
             state.range(-6.0, 6.0),
@@ -2517,6 +2622,141 @@ mod tests {
                 assert!((*sa - 0.8).abs() < 1e-6 && sa.is_finite());
             }
             other => panic!("expected two MuzzleSmoke events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn impact_burst_scale_per_weapon_and_catalog() {
+        assert_eq!(impact_burst_scale("rifle"), 1.0);
+        assert_eq!(impact_burst_scale(""), 1.0);
+        assert_eq!(impact_burst_scale("plasma-launcher"), 1.0);
+        assert!((impact_burst_scale("sniper") - 1.4).abs() < 1e-6);
+        assert!((impact_burst_scale("shotgun") - 1.3).abs() < 1e-6);
+        assert!((impact_burst_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((impact_burst_scale("smg") - 0.8).abs() < 1e-6);
+        assert!(
+            impact_burst_scale("smg") < impact_burst_scale("rifle")
+                && impact_burst_scale("rifle") < impact_burst_scale("lmg")
+                && impact_burst_scale("lmg") < impact_burst_scale("shotgun")
+                && impact_burst_scale("shotgun") < impact_burst_scale("sniper"),
+            "expected smg < rifle < lmg < shotgun < sniper"
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = impact_burst_scale(&w.id);
+            assert!(
+                s.is_finite() && (0.5..=1.5).contains(&s) && s > 0.0,
+                "weapon {} mapped to bad impact burst scale {s}",
+                w.id
+            );
+            assert_eq!(
+                s,
+                impact_burst_scale(&w.id),
+                "non-deterministic impact burst scale for {}",
+                w.id
+            );
+        }
+        assert_eq!(
+            impact_burst_scale("sniper"),
+            impact_burst_scale("sniper"),
+            "deterministic"
+        );
+    }
+
+    #[test]
+    fn impact_burst_for_records_weapon_scale() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.0, 2.0, 3.0);
+        q.impact_burst_for(pos, true, "sniper");
+        assert_eq!(q.events.len(), 1);
+        assert_eq!(q.last_impact, Some(pos));
+        match q.events[0] {
+            VfxEvent::ImpactBurst {
+                pos: p,
+                on_player,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert!(on_player);
+                assert!((size_scale - 1.4).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected ImpactBurst, got {other:?}"),
+        }
+        q.impact_burst(Vec3::ZERO, false);
+        assert_eq!(q.events.len(), 2);
+        assert_eq!(q.last_impact, Some(Vec3::ZERO));
+        match q.events[1] {
+            VfxEvent::ImpactBurst {
+                pos: p,
+                on_player,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::ZERO);
+                assert!(!on_player);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected ImpactBurst, got {other:?}"),
+        }
+        q.impact_burst_for(Vec3::new(0.5, 1.5, -2.0), false, "unknown-blaster");
+        assert_eq!(q.events.len(), 3);
+        assert_eq!(q.last_impact, Some(Vec3::new(0.5, 1.5, -2.0)));
+        match q.events[2] {
+            VfxEvent::ImpactBurst {
+                pos: p,
+                on_player,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::new(0.5, 1.5, -2.0));
+                assert!(!on_player);
+                assert_eq!(size_scale, 1.0);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected ImpactBurst, got {other:?}"),
+        }
+        let mut a = VfxQueue::default();
+        let mut b = VfxQueue::default();
+        a.impact_burst_for(Vec3::new(4.0, 5.0, 6.0), true, "smg");
+        b.impact_burst_for(Vec3::new(4.0, 5.0, 6.0), true, "smg");
+        assert_eq!(a.events.len(), b.events.len());
+        assert_eq!(a.last_impact, b.last_impact);
+        match (&a.events[0], &b.events[0]) {
+            (
+                VfxEvent::ImpactBurst {
+                    pos: pa,
+                    on_player: oa,
+                    size_scale: sa,
+                },
+                VfxEvent::ImpactBurst {
+                    pos: pb,
+                    on_player: ob,
+                    size_scale: sb,
+                },
+            ) => {
+                assert_eq!(pa, pb);
+                assert_eq!(oa, ob);
+                assert_eq!(sa, sb);
+                assert!((*sa - 0.8).abs() < 1e-6 && sa.is_finite());
+            }
+            other => panic!("expected two ImpactBurst events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sanitize_impact_scale_clamps_and_falls_back() {
+        assert_eq!(sanitize_impact_scale(f32::NAN), 1.0);
+        assert_eq!(sanitize_impact_scale(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_impact_scale(f32::NEG_INFINITY), 1.0);
+        assert_eq!(sanitize_impact_scale(0.0), 0.5);
+        assert_eq!(sanitize_impact_scale(-3.0), 0.5);
+        assert_eq!(sanitize_impact_scale(0.5), 0.5);
+        assert_eq!(sanitize_impact_scale(1.5), 1.5);
+        assert_eq!(sanitize_impact_scale(9.0), 1.5);
+        assert_eq!(sanitize_impact_scale(1.0), 1.0);
+        assert_eq!(sanitize_impact_scale(1.15), 1.15);
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "unknown"] {
+            let s = sanitize_impact_scale(impact_burst_scale(id));
+            assert_eq!(s, impact_burst_scale(id));
+            assert!(s.is_finite() && (0.5..=1.5).contains(&s));
         }
     }
 }

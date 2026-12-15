@@ -2197,8 +2197,12 @@ fn fixed_tick(
         local
             .pending_tracers
             .push((origin + dir * 0.6, end, width_scale));
+        // Impact burst: chip size/speed follows the shooter's weapon via
+        // `impact_burst_scale` (heavier guns throw bigger, faster debris, the
+        // SMG a smaller, softer burst); counts stay density-scaled and the dust
+        // puff stays neutral.
         if world_end.is_some() || remote_hit {
-            vfx_q.impact_burst(end, remote_hit);
+            vfx_q.impact_burst_for(end, remote_hit, &local.weapon.id);
         }
         // Scorch decal only when the shot actually struck world geometry
         // and no remote player intercepted it first.
