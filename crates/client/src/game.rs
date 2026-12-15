@@ -69,6 +69,14 @@
 //! exactly `0.0` at `land_dip == 0.0`, leaving the resting pose bit-identical;
 //! a non-finite dip gives `0.0`.
 //!
+//! Viewmodel recoil kick: each local shot sets [`LocalPlayer::recoil`] from
+//! [`viewmodel_kick_scale`] (sniper 1.35, shotgun 1.25, lmg 0.8, smg 0.55,
+//! rifle/unknown 1.0) and `update_viewmodel` settles it via
+//! [`viewmodel_kick_decay`] at [`RECOIL_DECAY_PER_S`] (5/s) scaled per
+//! weapon by [`viewmodel_kick_recovery_scale`] (sniper 0.85, shotgun 0.9,
+//! lmg 0.95, smg 1.25, rifle/unknown 1.0), so heavy weapons' kicks settle a
+//! little slower while the SMG snaps back quicker.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size, total damage per shot (`damage * pellets`), fire
@@ -371,7 +379,10 @@ pub struct LocalPlayer {
     /// Viewmodel recoil kick weight: set on each local shot to the
     /// per-weapon weight from [`viewmodel_kick_scale`] (sniper strongest,
     /// SMG softest, rifle `1.0` baseline) and decayed linearly to zero in
-    /// [`update_viewmodel`] (5/s), which pushes the gun back and up in
+    /// [`update_viewmodel`] at [`RECOIL_DECAY_PER_S`] (5/s) scaled per
+    /// weapon by [`viewmodel_kick_recovery_scale`] via
+    /// [`viewmodel_kick_decay`] (heavy weapons settle a little slower, the
+    /// SMG snaps back quicker), which pushes the gun back and up in
     /// proportion to this weight.
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
@@ -3438,6 +3449,44 @@ pub fn viewmodel_kick_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Linear decay rate (kick weight per second) of [`LocalPlayer::recoil`]
+/// at recovery scale 1.0: a rifle kick (1.0) settles to zero in ~200 ms.
+/// Scaled per weapon by [`viewmodel_kick_recovery_scale`] through
+/// [`viewmodel_kick_decay`].
+pub const RECOIL_DECAY_PER_S: f32 = 5.0;
+
+/// Per-weapon recoil recovery rate multiplier: sniper 0.85, shotgun 0.9,
+/// lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy weapons'
+/// kicks settle a little slower while the SMG snaps back quicker. Always
+/// finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn viewmodel_kick_recovery_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Advance the viewmodel recoil kick weight `recoil` by one frame of `dt`
+/// seconds for `weapon_id`: clamp `recoil` to `0.0..=1.5` (non-finite ->
+/// 0.0); non-finite or non-positive `dt` returns the clamped weight
+/// unchanged; otherwise linear decay at `RECOIL_DECAY_PER_S *
+/// viewmodel_kick_recovery_scale(weapon_id)` per second, floored at 0.0.
+/// Never overshoots below zero; finite and deterministic. Pure.
+pub fn viewmodel_kick_decay(recoil: f32, dt: f32, weapon_id: &str) -> f32 {
+    if !recoil.is_finite() {
+        return 0.0;
+    }
+    let r = recoil.clamp(0.0, 1.5);
+    if !dt.is_finite() || dt <= 0.0 {
+        return r;
+    }
+    let rate = RECOIL_DECAY_PER_S * viewmodel_kick_recovery_scale(weapon_id);
+    (r - dt * rate).max(0.0)
+}
+
 /// Per-weapon viewmodel walk-bob amplitude multiplier: sniper 0.75
 /// (heaviest, steadiest), lmg 0.85, shotgun 0.9, smg 1.15 (lightest,
 /// liveliest), rifle 1.0 and fallback for unknown/empty ids. Always
@@ -4764,7 +4813,7 @@ fn update_viewmodel(
     mut lights: Query<&mut PointLight>,
 ) {
     let dt = time.delta_secs();
-    local.recoil = (local.recoil - dt * 5.0).max(0.0);
+    local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id);
     local.cam_punch = punch_decay(local.cam_punch, dt);
     local.land_dip = land_dip_decay(local.land_dip, dt);
     local.dry_fire_kick = dry_fire_kick_decay(local.dry_fire_kick, dt);
@@ -9061,6 +9110,135 @@ mod tests {
     }
 
     #[test]
+    fn viewmodel_kick_recovery_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_kick_recovery_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_kick_recovery_scale(""), 1.0);
+        assert_eq!(viewmodel_kick_recovery_scale("railgun"), 1.0);
+        // Exact per-weapon recovery multipliers.
+        let sniper = viewmodel_kick_recovery_scale("sniper");
+        let shotgun = viewmodel_kick_recovery_scale("shotgun");
+        let lmg = viewmodel_kick_recovery_scale("lmg");
+        let smg = viewmodel_kick_recovery_scale("smg");
+        let rifle = viewmodel_kick_recovery_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        // Every id is finite, positive and bounded in [0.8, 1.3].
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("rifle", rifle),
+            ("smg", smg),
+            ("", viewmodel_kick_recovery_scale("")),
+            ("railgun", viewmodel_kick_recovery_scale("railgun")),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "{id} recovery scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id} recovery scale {s}");
+        }
+        // Ordering: the SMG snaps back quickest, heavy guns settle slower.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded recovery
+        // multiplier; the rifle id is the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = viewmodel_kick_recovery_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} recovery scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} recovery scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "rifle recovery scale {s}");
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(
+                viewmodel_kick_recovery_scale(id),
+                viewmodel_kick_recovery_scale(id)
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_kick_decay_scales_rate_and_guards() {
+        let base = RECOIL_DECAY_PER_S;
+        assert!((base - 5.0).abs() < 1e-6, "base decay {base}");
+        let dt = 1.0_f32 / 60.0;
+        // One 60 Hz frame decays at the base rate scaled per weapon.
+        let rifle = viewmodel_kick_decay(1.0, dt, "rifle");
+        assert!((rifle - (1.0 - 5.0 / 60.0)).abs() < 1e-5, "rifle {rifle}");
+        let smg = viewmodel_kick_decay(0.55, dt, "smg");
+        assert!((smg - (0.55 - 5.0 * 1.25 / 60.0)).abs() < 1e-5, "smg {smg}");
+        let sniper = viewmodel_kick_decay(1.35, dt, "sniper");
+        assert!(
+            (sniper - (1.35 - 5.0 * 0.85 / 60.0)).abs() < 1e-5,
+            "sniper {sniper}"
+        );
+        let shotgun = viewmodel_kick_decay(1.25, dt, "shotgun");
+        assert!(
+            (shotgun - (1.25 - 5.0 * 0.9 / 60.0)).abs() < 1e-5,
+            "shotgun {shotgun}"
+        );
+        let lmg = viewmodel_kick_decay(0.8, dt, "lmg");
+        assert!((lmg - (0.8 - 5.0 * 0.95 / 60.0)).abs() < 1e-5, "lmg {lmg}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // A large dt floors at exactly zero.
+        for id in ids {
+            assert_eq!(viewmodel_kick_decay(1.0, 10.0, id), 0.0, "{id}");
+            // Non-finite or non-positive dt leaves the clamped weight as is.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let out = viewmodel_kick_decay(1.0, bad_dt, id);
+                assert!((out - 1.0).abs() < 1e-6, "{id} dt {bad_dt}: {out}");
+            }
+            // Non-finite recoil resets to zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(viewmodel_kick_decay(bad, dt, id), 0.0, "{id} {bad}");
+            }
+        }
+        // Zero and negative recoil stay zero.
+        for id in ids {
+            assert_eq!(viewmodel_kick_decay(0.0, dt, id), 0.0, "{id}");
+            assert_eq!(viewmodel_kick_decay(-0.5, dt, id), 0.0, "{id}");
+        }
+        // Recoil above 1.5 clamps to 1.5 before decaying: with dt = 1/120
+        // the rifle loses 5/120, leaving 1.4583333.
+        let clamped = viewmodel_kick_decay(2.0, 1.0 / 120.0, "rifle");
+        assert!(
+            (clamped - (1.5 - 5.0 / 120.0)).abs() < 1e-5,
+            "clamped {clamped}"
+        );
+        // Full sweep: 100 frames at 60 Hz from each weapon's kick weight.
+        for id in ids {
+            let start = viewmodel_kick_scale(id);
+            let mut recoil = start;
+            let mut prev = recoil;
+            for frame in 1..=100 {
+                recoil = viewmodel_kick_decay(recoil, dt, id);
+                assert!(recoil.is_finite(), "{id} frame {frame}: {recoil}");
+                assert!(recoil <= prev, "{id} frame {frame} rose");
+                assert!(
+                    (0.0..=start).contains(&recoil),
+                    "{id} frame {frame}: {recoil} outside [0, {start}]"
+                );
+                assert_eq!(
+                    viewmodel_kick_decay(prev, dt, id),
+                    recoil,
+                    "{id} frame {frame} not deterministic"
+                );
+                if frame >= 40 {
+                    assert_eq!(recoil, 0.0, "{id} frame {frame}: {recoil}");
+                }
+                prev = recoil;
+            }
+            assert_eq!(recoil, 0.0, "{id} never settled");
+        }
+    }
+
+    #[test]
     fn viewmodel_bob_scale_per_weapon_and_catalog() {
         // Rifle is the 1.0 baseline; unknown/future ids and the empty string
         // also fall back to the baseline.
@@ -9185,7 +9363,9 @@ mod tests {
 
     #[test]
     fn viewmodel_kick_scale_changes_decay_window() {
-        // Matches the decay in `update_viewmodel`: linear 5/s at 60 Hz.
+        // Matches the decay in `update_viewmodel`: linear decay at
+        // `RECOIL_DECAY_PER_S` scaled per weapon by
+        // `viewmodel_kick_recovery_scale` via `viewmodel_kick_decay`, at 60 Hz.
         let dt = 1.0_f32 / 60.0;
         let settle_frame = |weapon_id: &str| {
             let start = viewmodel_kick_scale(weapon_id);
@@ -9193,7 +9373,7 @@ mod tests {
             let mut prev = recoil;
             let mut settled = None;
             for frame in 1..=40 {
-                recoil = (recoil - dt * 5.0).max(0.0);
+                recoil = viewmodel_kick_decay(recoil, dt, weapon_id);
                 assert!(recoil.is_finite(), "{weapon_id} frame {frame}: {recoil}");
                 assert!(recoil <= prev, "{weapon_id} frame {frame} rose");
                 assert!(recoil >= 0.0 && recoil <= start);
@@ -9215,13 +9395,14 @@ mod tests {
         assert_eq!(rifle_frames, 13, "rifle took {rifle_frames} frames");
         let mut rifle = viewmodel_kick_scale("rifle");
         for _ in 0..11 {
-            rifle = (rifle - dt * 5.0).max(0.0);
+            rifle = viewmodel_kick_decay(rifle, dt, "rifle");
         }
         assert!(rifle > 0.0, "rifle should still kick after 11 frames");
-        // Sniper is heavier: still kicking after 12 frames, gone within 20.
+        // Sniper is heavier and recovers slower (0.85x): still kicking after
+        // 12 frames, gone within 20 (settles at frame 20 at 60 Hz).
         let mut sniper = viewmodel_kick_scale("sniper");
         for _ in 0..12 {
-            sniper = (sniper - dt * 5.0).max(0.0);
+            sniper = viewmodel_kick_decay(sniper, dt, "sniper");
         }
         assert!(sniper > 0.0, "sniper still kicking at 12 frames: {sniper}");
         let sniper_frames = settle_frame("sniper");
