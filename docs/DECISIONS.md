@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#750)
+## Client feature/graphics pass (2026-12-15, PRs #394-#752)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -416,6 +416,27 @@
   unchanged. Tests `hitmarker_font_size_for_scales_pop_amplitude_by_weapon`
   and `hit_sub_font_size_for_scales_pop_amplitude_by_weapon` added (existing
   tests unchanged). 671 tests at merge.
+- **Per-weapon dry-fire kick recovery (#752)**: pure
+  `dry_fire_recovery_scale(weapon_id: &str) -> f32` — sniper 0.85, shotgun
+  0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0 (bounded
+  [0.8, 1.3], finite and positive; mirrors `viewmodel_kick_recovery_scale`
+  and `cam_punch_recovery_scale`). Pure `dry_fire_kick_decay_for(kick, dt,
+  weapon_id) -> f32` scales positive finite `dt` by
+  `dry_fire_recovery_scale(weapon_id)` and delegates to the unchanged
+  `dry_fire_kick_decay`, preserving all its guards (non-finite `kick` ->
+  0.0; clamped `0.0..=1.0`; non-finite or non-positive `dt` returns the
+  clamped kick unchanged) so decay runs at `DRY_FIRE_KICK_DECAY_PER_S = 7.0`
+  per second scaled by the weapon factor, floored at 0.0. `update_viewmodel`
+  now sets `local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick,
+  dt, &local.weapon.id)` (was `dry_fire_kick_decay(local.dry_fire_kick, dt)`);
+  the `LocalPlayer::dry_fire_kick` field doc and module dry-fire paragraph
+  updated, while `dry_fire_kick_decay` body/tests, `viewmodel_dry_fire_scale`
+  (sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85, rifle 1.0),
+  `dry_fire_kick_offset`, `viewmodel_dry_fire_offset`, `DRY_FIRE_DIP_M =
+  0.018` and `DRY_FIRE_BACK_M = 0.012` stay unchanged. Tests
+  `dry_fire_recovery_scale_per_weapon_and_catalog` and
+  `dry_fire_kick_decay_for_scales_rate_and_guards` added (existing tests
+  unchanged). 673 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends

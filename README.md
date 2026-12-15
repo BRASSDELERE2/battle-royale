@@ -633,7 +633,20 @@ Working, in the current build:
   ~143 ms) without kicking the camera; the click nudge scales per equipped
   weapon too (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x
   shallowest, rifle/unknown 1.0x), preserving the kick clamp to 0.0..=1.0
-  and exact zero at rest, while the viewmodel look sway, strafe lag and
+  and exact zero at rest, and the dry-fire kick now recovers at a per-weapon
+  rate: `dry_fire_kick_decay_for(kick, dt, weapon_id)` scales positive finite
+  `dt` by `dry_fire_recovery_scale` (sniper 0.85, shotgun 0.9, lmg 0.95, smg
+  1.25, rifle/unknown/empty 1.0; bounded [0.8, 1.3]) and delegates to
+  `dry_fire_kick_decay`, so the `DRY_FIRE_KICK_DECAY_PER_S = 7.0` decay
+  settles a little slower for heavy weapons and quicker for the SMG while
+  all `dry_fire_kick_decay` guards are preserved (non-finite kick -> 0.0,
+  clamp 0.0..=1.0, non-finite or non-positive `dt` returns the clamped kick
+  unchanged, floored at 0.0), wired into `update_viewmodel` as
+  `local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick, dt,
+  &local.weapon.id)`, with the dry-fire amplitude scaling
+  (`viewmodel_dry_fire_scale`, `viewmodel_dry_fire_offset`) and
+  `DRY_FIRE_DIP_M` / `DRY_FIRE_BACK_M` constants unchanged, while the
+  viewmodel look sway, strafe lag and
   airborne lag offsets all scale per equipped weapon too (sniper 1.2x most
   trailing, LMG 1.15x, shotgun 1.1x, SMG 0.85x snappiest, rifle/unknown 1.0x),
   keeping every easing/target guard and the exact zero resting pose, and the
