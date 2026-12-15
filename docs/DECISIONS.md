@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#527)
+## Client feature/graphics pass (2026-12-15, PRs #394-#531)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1036,6 +1036,36 @@
   scaled by effects density in `vfx.rs`). Tests
   `slide_dust_step_cadence_and_guards` and
   `slide_dust_step_emits_periodically_at_60hz`.
+- **F12 screenshot confirmation toast (#530)**: `SCREENSHOT_TOAST_S = 1.4`
+  and `SCREENSHOT_TOAST_FADE_S = 0.4` in `screenshot_key.rs`, with pure
+  `pub fn screenshot_toast_line(file_name) -> String` returning
+  `Screenshot saved: {file_name}` and
+  `pub fn screenshot_toast_alpha(timer) -> f32` returning 0.0 for
+  non-finite or non-positive timers and
+  `(timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)` otherwise (full
+  opacity until the 0.4 s tail, then linear fade). `ScreenshotToast
+  { timer, text }` resource plus private `ScreenshotToastText` marker;
+  Startup `spawn_screenshot_toast` spawns one pooled, initially hidden
+  bottom-centre text node (18 px white with shadow, centred, absolute
+  bottom 72 px, `Name` "ScreenshotToast"). `screenshot_hotkey` arms the
+  toast text and timer after queueing the capture; the chained
+  `update_screenshot_toast` ages the timer (finite positive `dt` guard,
+  non-finite timer -> 0.0), updates text, applies alpha via `TextColor`
+  and hides at zero. `install` adds the resource, Startup
+  `(init_screenshot_counter, spawn_screenshot_toast)` and Update
+  `(screenshot_hotkey, update_screenshot_toast).chain()`. Module docs
+  updated; tests `screenshot_toast_line_formats_file_name` and
+  `screenshot_toast_alpha_fades_tail_and_guards`.
+- **Grapple rope glow pulse (#531)**: `GRAPPLE_ROPE_BASE_COLOR =
+  srgb(1.0, 0.62, 0.2)`, `GRAPPLE_ROPE_GLOW_COLOR = srgb(1.0, 0.86,
+  0.48)` and `GRAPPLE_ROPE_PULSE_RAD_PER_S = 6.0` next to pure
+  `pub fn grapple_rope_color(t) -> Color`: non-finite `t` returns the
+  base colour, else per-channel sRGB interpolation from base to glow with
+  `s = 0.5 + 0.5 * sin(t * 6.0)`. `draw_grapple` now takes `time:
+  Res<Time>` and passes `grapple_rope_color(time.elapsed_secs())` to
+  `gizmos.line` (early return, camera picking, tip and anchor math
+  unchanged). Top module docs updated; test
+  `grapple_rope_color_pulses_base_to_glow_and_guards`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
