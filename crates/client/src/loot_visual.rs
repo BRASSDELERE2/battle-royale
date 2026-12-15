@@ -2,10 +2,13 @@
 //! every floor-loot item the server has spawned (`LocalPlayer::loot_items`,
 //! fed by `LootSpawn` / `LootDespawn`). Before this module the loot was only
 //! reachable through the proximity prompt — nothing was drawn in the world.
-//! Each hovering crate spins around Y ([`LOOT_SPIN_RATE`] rad/s), bobs
-//! vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s, amplitude scaled
-//! per weapon by [`loot_bob_weapon_scale`] via [`loot_bob_for`] so heavy
-//! weapons bob a little higher and the SMG lower) and wobbles gently on two
+//! Each hovering crate spins around Y ([`LOOT_SPIN_RATE`] rad/s, rate scaled
+//! per weapon by [`loot_spin_weapon_scale`] via [`loot_spin_y_for`] so heavy
+//! weapons turn slowly and deliberately while the SMG spins noticeably
+//! faster), bobs vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s,
+//! amplitude scaled per weapon by [`loot_bob_weapon_scale`] via
+//! [`loot_bob_for`] so heavy weapons bob a little higher and the SMG lower)
+//! and wobbles gently on two
 //! phase-shifted local axes (up to ~4 degrees per axis, [`LOOT_WOBBLE_AMP_RAD`]
 //! at [`LOOT_WOBBLE_RATE`] rad/s) so it feels buoyant instead of rigidly
 //! spinning.
@@ -171,12 +174,27 @@ pub fn loot_bob_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
 }
 
 /// Y rotation (radians) for a slot at time `t`, phase-shifted per slot.
-/// Non-finite inputs return 0.0.
+/// Non-finite inputs return 0.0. This is the weapon-agnostic base spin; the
+/// crate visuals use [`loot_spin_y_for`], which scales this rate per weapon.
+#[allow(dead_code)] // weapon-agnostic base API kept for compatibility and tests
 pub fn loot_spin_y(t: f32, phase: f32) -> f32 {
     if !t.is_finite() || !phase.is_finite() {
         return 0.0;
     }
     t * LOOT_SPIN_RATE + phase
+}
+
+/// Weapon-scaled Y rotation (radians) for a loot slot at time `t` and slot
+/// `phase`: `t * LOOT_SPIN_RATE * loot_spin_weapon_scale(weapon_id) + phase`,
+/// i.e. [`loot_spin_y`] with its rate scaled per weapon. Non-finite `t` or
+/// `phase` returns 0.0, matching [`loot_spin_y`]. Finite, deterministic,
+/// and identical to `loot_spin_y(t, phase)` for the rifle (scale 1.0).
+/// Pure.
+pub fn loot_spin_y_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 0.0;
+    }
+    t * LOOT_SPIN_RATE * loot_spin_weapon_scale(weapon_id) + phase
 }
 
 /// Small hover tilt `(tilt_x, tilt_z)` in radians for a slot at time `t`,
@@ -222,6 +240,20 @@ pub fn loot_bob_weapon_scale(weapon_id: &str) -> f32 {
         "lmg" => 1.15,
         "shotgun" => 1.1,
         "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon spin-rate scale for loot crates: sniper 0.8, lmg 0.9,
+/// shotgun 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy weapons
+/// turn slowly and deliberately while the SMG spins noticeably faster.
+/// Always finite and positive, bounded in [0.75, 1.3].
+pub fn loot_spin_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "lmg" => 0.9,
+        "shotgun" => 0.95,
+        "smg" => 1.25,
         _ => 1.0,
     }
 }
@@ -497,7 +529,7 @@ fn update_loot_visuals(
             tf.translation =
                 anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
             let (tilt_x, tilt_z) = loot_wobble(t, phase);
-            tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase))
+            tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
             tf.scale = Vec3::splat(loot_highlight_scale_at(highlighted, t));
@@ -682,6 +714,117 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn loot_spin_weapon_scale_biases_light_and_heavy() {
+        let sniper = loot_spin_weapon_scale("sniper");
+        let lmg = loot_spin_weapon_scale("lmg");
+        let shotgun = loot_spin_weapon_scale("shotgun");
+        let smg = loot_spin_weapon_scale("smg");
+        let rifle = loot_spin_weapon_scale("rifle");
+        let empty = loot_spin_weapon_scale("");
+        let unknown = loot_spin_weapon_scale("railgun");
+        assert_eq!(sniper, 0.8);
+        assert_eq!(lmg, 0.9);
+        assert_eq!(shotgun, 0.95);
+        assert_eq!(smg, 1.25);
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        // Light, fast SMG outpaces rifle, which outpaces the heavier classes.
+        assert!(smg > rifle);
+        assert!(rifle > shotgun);
+        assert!(shotgun > lmg);
+        assert!(lmg > sniper);
+        // Finite and bounded for every weapon id and the whole catalog.
+        let lo = 0.75_f32;
+        let hi = 1.3_f32;
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = loot_spin_weapon_scale(id);
+            assert!(s.is_finite(), "{id} scale {s} not finite");
+            assert!(s > 0.0, "{id} scale {s} not positive");
+            assert!((lo..=hi).contains(&s), "{id} scale {s} out of [{lo}, {hi}]");
+            assert_eq!(s, loot_spin_weapon_scale(id), "{id} not deterministic");
+        }
+        for w in crate::game::weapon_catalog() {
+            let s = loot_spin_weapon_scale(&w.id);
+            assert!(s.is_finite(), "{} scale {s} not finite", w.id);
+            assert!(
+                (lo..=hi).contains(&s),
+                "{} scale {s} out of [{lo}, {hi}]",
+                w.id
+            );
+        }
+    }
+
+    #[test]
+    fn loot_spin_y_for_scales_rate_by_weapon() {
+        let phase = 0.7_f32;
+        let ids = ["sniper", "lmg", "shotgun", "smg", "rifle"];
+        for id in ids {
+            let scale = loot_spin_weapon_scale(id);
+            // At t = 0 only the slot phase remains.
+            let at_zero = loot_spin_y_for(0.0, phase, id);
+            assert!(
+                (at_zero - phase).abs() < 1e-6,
+                "{id} at t=0: {at_zero} != phase {phase}"
+            );
+            // Per-second delta equals the weapon-scaled spin rate.
+            let expected_rate = LOOT_SPIN_RATE * scale;
+            for t in [0.0_f32, 0.5, 2.3] {
+                let y0 = loot_spin_y_for(t, phase, id);
+                let y1 = loot_spin_y_for(t + 1.0, phase, id);
+                let delta = y1 - y0;
+                assert!(
+                    (delta - expected_rate).abs() < 1e-4,
+                    "{id} delta {delta} != rate {expected_rate} at t={t}"
+                );
+                let expected = t * LOOT_SPIN_RATE * scale + phase;
+                assert!(
+                    (y0 - expected).abs() < 1e-5,
+                    "{id} angle {y0} != {expected} at t={t}"
+                );
+            }
+            // One full turn period adds exactly TAU.
+            let period = std::f32::consts::TAU / expected_rate;
+            let y0 = loot_spin_y_for(0.4, phase, id);
+            let y1 = loot_spin_y_for(0.4 + period, phase, id);
+            assert!(
+                (y1 - y0 - std::f32::consts::TAU).abs() < 1e-4,
+                "{id} period {period}: not a full turn"
+            );
+            // Rifle matches the unscaled base spin exactly.
+            if id == "rifle" {
+                for t in [0.0_f32, 0.13, 0.5, 2.3, 7.7] {
+                    assert_eq!(
+                        loot_spin_y_for(t, phase, id),
+                        loot_spin_y(t, phase),
+                        "rifle spin must match loot_spin_y exactly at t={t}"
+                    );
+                }
+            }
+            // Non-finite time or phase returns 0.0 for every weapon.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_spin_y_for(bad, phase, id), 0.0, "{id} bad t={bad}");
+                assert_eq!(loot_spin_y_for(1.0, bad, id), 0.0, "{id} bad phase={bad}");
+            }
+            // Finite, deterministic sweep.
+            for i in 0..50 {
+                let t = i as f32 * 0.13;
+                let y = loot_spin_y_for(t, phase, id);
+                assert!(y.is_finite(), "{id} angle {y} not finite at t={t}");
+                assert_eq!(y, loot_spin_y_for(t, phase, id), "{id} not deterministic");
+            }
+        }
+        // At a fixed positive time the spin angle grows with the scale:
+        // smg (fastest) > rifle > sniper (slowest).
+        let t = 1.0_f32;
+        let smg = loot_spin_y_for(t, phase, "smg");
+        let rifle = loot_spin_y_for(t, phase, "rifle");
+        let sniper = loot_spin_y_for(t, phase, "sniper");
+        assert!(smg > rifle, "smg {smg} should lead rifle {rifle}");
+        assert!(rifle > sniper, "rifle {rifle} should lead sniper {sniper}");
     }
 
     #[test]
