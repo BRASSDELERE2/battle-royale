@@ -34,7 +34,10 @@
 //! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
 //! spawn/despawn). The toast text is tinted a soft success green
 //! ([`SCREENSHOT_TOAST_RGB`]) via [`screenshot_toast_color`], composed with
-//! the animated pulse alpha.
+//! the animated pulse alpha. It also pops its font size at arm time
+//! ([`screenshot_toast_font_size`]): an 18 px base
+//! ([`SCREENSHOT_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22), decaying
+//! linearly over [`SCREENSHOT_TOAST_POP_S`].
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -64,6 +67,21 @@ pub const SCREENSHOT_TOAST_PULSE_MIN: f32 = 0.78;
 /// Angular rate of the screenshot toast breathing pulse, in radians per
 /// second.
 pub const SCREENSHOT_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+
+/// Base font size (px) of the screenshot confirmation toast; also the
+/// resting size after its arm-time pop has decayed.
+pub const SCREENSHOT_TOAST_BASE_FONT_PX: f32 = 18.0;
+
+/// Fractional start-size pop applied to [`SCREENSHOT_TOAST_BASE_FONT_PX`]
+/// right when the toast arms: peak size is `BASE * (1.0 + AMP)`
+/// (21.96 px).
+pub const SCREENSHOT_TOAST_POP_SCALE_AMP: f32 = 0.22;
+
+/// Duration (seconds) of the screenshot-toast arm-time font-size pop: the
+/// size decays linearly from the peak back to
+/// [`SCREENSHOT_TOAST_BASE_FONT_PX`] over this window and rests there for
+/// the remainder of the toast.
+pub const SCREENSHOT_TOAST_POP_S: f32 = 0.24;
 
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
@@ -103,6 +121,25 @@ pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
     base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)
+}
+
+/// Font size (px) for the screenshot confirmation toast at remaining
+/// `timer` seconds: non-positive or non-finite timers return
+/// [`SCREENSHOT_TOAST_BASE_FONT_PX`] (18 px). Otherwise the toast age is
+/// `elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+/// `SCREENSHOT_TOAST_BASE_FONT_PX * (1.0 + SCREENSHOT_TOAST_POP_SCALE_AMP * t)`
+/// Peak is ~21.96 px right when the toast arms (timer == SCREENSHOT_TOAST_S),
+/// decaying linearly to 18 px over [`SCREENSHOT_TOAST_POP_S`] and resting
+/// there afterwards. Bounded `18.0..=21.96`, finite and deterministic.
+/// Pure.
+pub fn screenshot_toast_font_size(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return SCREENSHOT_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0);
+    let t = (1.0 - elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0);
+    SCREENSHOT_TOAST_BASE_FONT_PX * (1.0 + SCREENSHOT_TOAST_POP_SCALE_AMP * t)
 }
 
 /// Colour of the screenshot confirmation toast at opacity `alpha`: the
@@ -198,7 +235,7 @@ fn spawn_screenshot_toast(mut commands: Commands) {
         ScreenshotToastText,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(18.0),
+            font_size: FontSize::Px(SCREENSHOT_TOAST_BASE_FONT_PX),
             ..default()
         },
         TextColor(Color::WHITE),
@@ -251,11 +288,16 @@ fn screenshot_hotkey(
 /// ([`screenshot_toast_color`]) with the breathing pulse alpha
 /// ([`screenshot_toast_pulse_alpha`]) over the linear fade envelope
 /// ([`screenshot_toast_alpha`]) during the final [`SCREENSHOT_TOAST_FADE_S`]
-/// seconds. Hidden whenever the fade envelope is zero.
+/// seconds. Also drives the arm-time font-size pop
+/// ([`screenshot_toast_font_size`]): 18 px up to ~22 px, decaying linearly
+/// over [`SCREENSHOT_TOAST_POP_S`]. Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
     mut toast: ResMut<ScreenshotToast>,
-    mut nodes: Query<(&mut Text, &mut Visibility, &mut TextColor), With<ScreenshotToastText>>,
+    mut nodes: Query<
+        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        With<ScreenshotToastText>,
+    >,
 ) {
     let dt = time.delta_secs();
     if dt.is_finite() && dt > 0.0 {
@@ -267,16 +309,20 @@ fn update_screenshot_toast(
     let t = time.elapsed_secs();
     let alpha = screenshot_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _) in &mut nodes {
+        for (_, mut vis, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
-    for (mut text, mut vis, mut color) in &mut nodes {
+    let next_size = FontSize::Px(screenshot_toast_font_size(toast.timer));
+    for (mut text, mut vis, mut color, mut font) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = screenshot_toast_color(alpha);
+        if font.font_size != next_size {
+            font.font_size = next_size;
+        }
         *vis = Visibility::Inherited;
     }
 }
@@ -537,6 +583,105 @@ mod tests {
             );
             assert!((crest - screenshot_toast_alpha(timer)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn screenshot_toast_font_size_matches_spawn_base() {
+        let base = SCREENSHOT_TOAST_BASE_FONT_PX;
+        let amp = SCREENSHOT_TOAST_POP_SCALE_AMP;
+        let pop_s = SCREENSHOT_TOAST_POP_S;
+        assert!((base - 18.0).abs() < 1e-6, "base {base} != 18.0");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 0.5, "amp {amp}");
+        assert!(pop_s.is_finite() && pop_s > 0.0, "pop_s {pop_s}");
+        assert!(pop_s < SCREENSHOT_TOAST_S, "pop window too long: {pop_s}");
+
+        let peak = base * (1.0 + amp);
+        assert!(peak.is_finite());
+        assert!(peak > base, "peak {peak} not above base {base}");
+        assert!(peak < 30.0, "peak {peak} too large");
+        assert!((peak - 21.96).abs() < 1e-4, "peak {peak} != 21.96");
+
+        // Invalid/expired timers fall back to the resting base size.
+        for timer in [
+            0.0_f32,
+            -0.0,
+            -0.5,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(screenshot_toast_font_size(timer), base, "timer {timer}");
+        }
+
+        // Timer above the lifetime clamps elapsed to zero -> peak.
+        assert!(
+            (screenshot_toast_font_size(3.0) - peak).abs() < 1e-5,
+            "timer above lifetime should hold peak"
+        );
+
+        // Deterministic repeat.
+        assert_eq!(
+            screenshot_toast_font_size(SCREENSHOT_TOAST_S),
+            screenshot_toast_font_size(SCREENSHOT_TOAST_S)
+        );
+        assert_eq!(
+            screenshot_toast_font_size(0.9),
+            screenshot_toast_font_size(0.9)
+        );
+    }
+
+    #[test]
+    fn screenshot_toast_font_size_pops_and_decays() {
+        let base = SCREENSHOT_TOAST_BASE_FONT_PX;
+        let amp = SCREENSHOT_TOAST_POP_SCALE_AMP;
+        let pop_s = SCREENSHOT_TOAST_POP_S;
+        let total = SCREENSHOT_TOAST_S;
+        let peak = base * (1.0 + amp);
+
+        // Peak at the instant the toast arms.
+        assert!(
+            (screenshot_toast_font_size(total) - peak).abs() < 1e-5,
+            "arm-time size {} != peak {peak}",
+            screenshot_toast_font_size(total)
+        );
+
+        // Linear midpoint of the pop window.
+        let mid = screenshot_toast_font_size(total - pop_s * 0.5);
+        assert!(
+            (mid - base * (1.0 + amp * 0.5)).abs() < 1e-5,
+            "midpoint {mid} != {}",
+            base * (1.0 + amp * 0.5)
+        );
+
+        // End of the pop window and afterwards rest at base.
+        assert!(
+            (screenshot_toast_font_size(total - pop_s) - base).abs() < 1e-5,
+            "end of pop should equal base"
+        );
+        assert!((screenshot_toast_font_size(0.6) - base).abs() < 1e-6);
+        assert!((screenshot_toast_font_size(0.2) - base).abs() < 1e-6);
+
+        // Sweep the whole lifetime: finite, bounded, non-increasing with age.
+        let mut previous = peak;
+        for i in 0..=100 {
+            let age = total * i as f32 / 100.0;
+            let timer = total - age;
+            let size = screenshot_toast_font_size(timer);
+            assert!(size.is_finite(), "non-finite at age {age}");
+            assert!(size >= base - 1e-5, "below base at age {age}: {size}");
+            assert!(size <= peak + 1e-5, "above peak at age {age}: {size}");
+            assert!(
+                size <= previous + 1e-6,
+                "size increased at age {age}: {size} > {previous}"
+            );
+            assert_eq!(size, screenshot_toast_font_size(timer));
+            previous = size;
+        }
+
+        // Re-arm equality: same timer yields bit-identical size.
+        let first = screenshot_toast_font_size(total).to_bits();
+        let second = screenshot_toast_font_size(total).to_bits();
+        assert_eq!(first, second);
     }
 
     #[test]
