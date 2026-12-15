@@ -26,6 +26,10 @@
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
 //!   fading over the last `EQUIP_TOAST_FADE_S`.
+//! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
+//!   [`match_started`]) a large gold `FIGHT!` label appears at the old
+//!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
+//!   last [`FIGHT_BANNER_FADE_S`] seconds (`fight_banner_alpha`).
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others).
 //!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
@@ -81,6 +85,12 @@ pub const EQUIP_TOAST_S: f32 = 1.8;
 /// Length of the equip toast's fade-out tail (seconds): full opacity while
 /// the timer is at or above this, then linear fade to 0 at timer 0.
 pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
+/// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
+/// centre label after the lobby countdown ends (lobby state 1 -> 2).
+pub const FIGHT_BANNER_S: f32 = 0.9;
+/// Length of the fight banner's fade-out tail (seconds): full opacity while
+/// the timer is at or above this, then linear fade to 0 at timer 0.
+pub const FIGHT_BANNER_FADE_S: f32 = 0.35;
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -196,6 +206,9 @@ pub struct HudState {
     prev_weapon_id: Option<String>,
     /// Remaining lifetime (seconds) of the weapon equip toast.
     equip_toast_timer: f32,
+    /// Remaining lifetime (seconds) of the match-start "FIGHT!" banner
+    /// (armed only on the countdown -> live transition 1 -> 2).
+    fight_banner_timer: f32,
 }
 
 impl Default for HudState {
@@ -225,6 +238,7 @@ impl Default for HudState {
             zone_banner_timer: 0.0,
             prev_weapon_id: None,
             equip_toast_timer: 0.0,
+            fight_banner_timer: 0.0,
         }
     }
 }
@@ -410,6 +424,34 @@ pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
 /// spacing style). Pure (unit-tested).
 pub fn equip_toast_line(weapon_name: &str) -> String {
     format!("EQUIPPED  {}", weapon_name.to_uppercase())
+}
+
+/// Whether the lobby state transition from `prev_lobby_state` to
+/// `cur_lobby_state` is the countdown -> live handover that arms the
+/// match-start "FIGHT!" banner. True only for `1 -> 2` (lobby -> countdown
+/// `0 -> 1`, match end/reset `2 -> 0`/`2 -> 1` and same-state frames all
+/// return false). Pure, no alloc (unit-tested).
+pub fn match_started(prev_lobby_state: u8, cur_lobby_state: u8) -> bool {
+    prev_lobby_state == 1 && cur_lobby_state == 2
+}
+
+/// Opacity of the match-start "FIGHT!" banner at `timer` seconds remaining
+/// out of a total `duration`.
+///
+/// Returns 0 when the timer is non-positive or either input is non-finite
+/// or non-positive. Otherwise full 1.0 while `timer >= FIGHT_BANNER_FADE_S`
+/// and linear fade `(timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)` to 0 at
+/// timer 0, capped by `(duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)`
+/// so a short duration can never show more opacity than its lifetime
+/// allows. Always within `0.0..=1.0` and non-decreasing in `timer` on
+/// `(0, FIGHT_BANNER_FADE_S]`. Pure, no alloc.
+pub fn fight_banner_alpha(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    fade.min(cap)
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -880,6 +922,12 @@ struct ZoneBannerText;
 /// `TextColor` while hidden outside its timer window and behind menus.
 #[derive(Component)]
 struct EquipToastText;
+/// Single pooled match-start "FIGHT!" banner label (centre, over the old
+/// countdown spot). Excluded from `HudTextRow` and driven separately every
+/// frame so it can fade via `TextColor` while hidden outside its timer
+/// window and behind menus.
+#[derive(Component)]
+struct FightBannerText;
 /// One of the [`FEED_MAX`] pooled kill-feed row nodes. The payload is the
 /// fixed row index (`0..FEED_MAX`), matching the newest-first position in
 /// `HudState.feed`. Excluded from `HudTextRow` and driven separately every
@@ -1290,6 +1338,22 @@ fn spawn_hud(mut commands: Commands) {
         Visibility::Hidden,
         Name::new("HudEquipToast"),
     ));
+    // Match-start "FIGHT!" banner (centre, over the old countdown spot,
+    // pooled single node). Driven every frame from `fight_banner_timer`
+    // (armed on the countdown -> live handover, fading over its last
+    // `FIGHT_BANNER_FADE_S` seconds).
+    let e = text_node(
+        &mut commands,
+        "FIGHT!",
+        abs(Val::Percent(39.0), Val::Percent(32.0), Val::Auto, Val::Auto),
+        84.0,
+        Color::srgba(1.0, 0.85, 0.30, 1.0),
+    );
+    commands.entity(e).insert((
+        FightBannerText,
+        Visibility::Hidden,
+        Name::new("HudFightBanner"),
+    ));
     // Above ammo: grapple state/cooldown.
     let e = text_node(
         &mut commands,
@@ -1474,9 +1538,9 @@ fn update_hud(
             // `update_nameplates`; keep them out of the HUD text rows so
             // this system never overwrites their Visibility. The scoreboard
             // text is driven separately (p3), the pooled kill-feed rows
-            // separately (p4), the zone shrink banner separately (p5) and
-            // the weapon equip toast separately (p6), so all four are
-            // likewise excluded.
+            // separately (p4), the zone shrink banner separately (p5), the
+            // weapon equip toast separately (p6) and the match-start fight
+            // banner separately (p7), so all five are likewise excluded.
             Query<
                 HudTextRow,
                 (
@@ -1485,6 +1549,7 @@ fn update_hud(
                     Without<FeedRow>,
                     Without<ZoneBannerText>,
                     Without<EquipToastText>,
+                    Without<FightBannerText>,
                 ),
             >,
             Query<CrosshairTickRow>,
@@ -1495,6 +1560,8 @@ fn update_hud(
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<ZoneBannerText>>,
             // Pooled weapon equip toast: text + fading colour + visibility.
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<EquipToastText>>,
+            // Pooled match-start "FIGHT!" banner: text + fading colour + visibility.
+            Query<(&mut Text, &mut TextColor, &mut Visibility), With<FightBannerText>>,
         ),
     >,
     mut fills: Query<
@@ -1566,6 +1633,9 @@ fn update_hud(
 
     // Lobby-state timing: countdown + zone clock.
     if local.lobby_state != hud.prev_lobby_state {
+        if match_started(hud.prev_lobby_state, local.lobby_state) {
+            hud.fight_banner_timer = FIGHT_BANNER_S;
+        }
         hud.state_elapsed = 0.0;
         if local.lobby_state == 2 {
             hud.live_elapsed = 0.0;
@@ -1577,6 +1647,7 @@ fn update_hud(
             hud.live_elapsed += dt;
         }
     }
+    hud.fight_banner_timer = (hud.fight_banner_timer - dt).max(0.0);
     let countdown: Option<u32> = if local.lobby_state == 1 {
         Some(countdown_num(hud.state_elapsed, COUNTDOWN_S))
     } else {
@@ -1700,6 +1771,24 @@ fn update_hud(
                 0.90,
                 0.60,
                 equip_toast_alpha(hud.equip_toast_timer, EQUIP_TOAST_S),
+            );
+            *vis = Visibility::Inherited;
+        }
+    }
+
+    // Pooled match-start "FIGHT!" banner (centre): hidden while a menu is
+    // open or the timer has expired; the text is preset to "FIGHT!" at
+    // spawn, and the gold tint fades over the last FIGHT_BANNER_FADE_S
+    // seconds.
+    for (_text, mut color, mut vis) in &mut panels_texts.p7() {
+        if menu_open || hud.fight_banner_timer <= 0.0 {
+            *vis = Visibility::Hidden;
+        } else {
+            color.0 = Color::srgba(
+                1.0,
+                0.85,
+                0.30,
+                fight_banner_alpha(hud.fight_banner_timer, FIGHT_BANNER_S),
             );
             *vis = Visibility::Inherited;
         }
@@ -3256,5 +3345,75 @@ mod tests {
             "warning must be red-dominant: {o:?}"
         );
         assert!(i.blue >= i.red, "inside colour stays pale blue: {i:?}");
+    }
+
+    #[test]
+    fn match_started_only_on_countdown_to_live() {
+        assert!(match_started(1, 2), "countdown -> live");
+        assert!(!match_started(0, 2), "lobby -> live skips countdown");
+        assert!(!match_started(2, 2), "already live");
+        assert!(!match_started(1, 1), "still counting down");
+        assert!(!match_started(1, 0), "countdown -> lobby");
+        assert!(!match_started(2, 1), "live -> countdown");
+        assert!(!match_started(0, 0), "lobby -> lobby");
+    }
+
+    #[test]
+    fn fight_banner_alpha_zero_endpoints_and_non_finite() {
+        for t in [0.0f32, -0.0, -0.1, -5.0] {
+            assert_eq!(fight_banner_alpha(t, FIGHT_BANNER_S), 0.0, "timer={t}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_alpha(bad, FIGHT_BANNER_S), 0.0, "timer={bad}");
+            assert_eq!(fight_banner_alpha(1.0, bad), 0.0, "duration={bad}");
+        }
+        for d in [0.0f32, -0.0, -1.0] {
+            assert_eq!(fight_banner_alpha(1.0, d), 0.0, "duration={d}");
+        }
+        assert_eq!(fight_banner_alpha(f32::NAN, f32::NAN), 0.0);
+        assert_eq!(fight_banner_alpha(f32::INFINITY, f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn fight_banner_alpha_full_half_and_monotonic() {
+        // Full opacity at the fade start, at full duration and beyond.
+        for t in [
+            FIGHT_BANNER_FADE_S,
+            FIGHT_BANNER_S,
+            FIGHT_BANNER_S * 2.0,
+            f32::MAX,
+        ] {
+            let a = fight_banner_alpha(t, FIGHT_BANNER_S);
+            assert!((a - 1.0).abs() < 1e-6, "timer={t} alpha={a}");
+        }
+        // Half opacity halfway through the fade window.
+        let half = fight_banner_alpha(FIGHT_BANNER_FADE_S * 0.5, FIGHT_BANNER_S);
+        assert!((half - 0.5).abs() < 1e-6, "half={half}");
+        // Non-decreasing across the fade window, bounded 0..=1.
+        let steps = 64;
+        let mut prev = 0.0f32;
+        for i in 1..=steps {
+            let t = FIGHT_BANNER_FADE_S * i as f32 / steps as f32;
+            let a = fight_banner_alpha(t, FIGHT_BANNER_S);
+            assert!(a >= prev, "timer {t}: {a} below {prev}");
+            assert!((0.0..=1.0).contains(&a), "alpha {a} outside 0..=1");
+            prev = a;
+        }
+        assert!((prev - 1.0).abs() < 1e-6, "end={prev}");
+        // Bounded for a sweep of timers/durations including extremes.
+        for &t in &[-1.0, 0.0, 0.01, 0.2, 0.35, 0.9, 100.0, f32::MAX] {
+            for &d in &[-1.0, 0.0, 0.2, 0.35, 0.9, 100.0, f32::MAX] {
+                let a = fight_banner_alpha(t, d);
+                assert!((0.0..=1.0).contains(&a), "t={t} d={d} alpha={a}");
+            }
+        }
+        // Short duration caps opacity by duration / FADE.
+        let capped = fight_banner_alpha(10.0, FIGHT_BANNER_FADE_S * 0.5);
+        assert!((capped - 0.5).abs() < 1e-6, "capped={capped}");
+        let capped_short = fight_banner_alpha(FIGHT_BANNER_S, FIGHT_BANNER_FADE_S * 0.25);
+        assert!(
+            (capped_short - 0.25).abs() < 1e-6,
+            "capped_short={capped_short}"
+        );
     }
 }
