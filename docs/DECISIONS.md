@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#448)
+## Client feature/graphics pass (2026-12-15, PRs #394-#450)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -350,7 +350,33 @@
   `ZoneWarning` plays on each `ZoneWarning`; `Countdown` on the
   `LobbyUpdate` edge into state 1 (`prev != 1 && new == 1`);
   `VictoryStinger`/`DefeatStinger` on `MatchEnd` by
-  `net.player_id == Some(winner_id)`.
+  `net.player_id == Some(winner_id)`. Movement and grapple edge cues (#449):
+  `entered_move_state(prev, cur, wanted)` = `cur == wanted && prev != wanted`
+  plays `Mantle` on entering `MoveState::Mantling`, and `SlideEnd` plays on
+  leaving `MoveState::Sliding`; `grapple_fire_edge(prev_held, held, phase)`
+  = `!prev_held && held && phase == GrapplePhase::Ready` plays
+  `GrappleFire` on the rising local grapple input edge while ready;
+  `grapple_released(prev, now)` = `prev == Attached && now != Attached`
+  plays `GrappleRelease`, and `grapple_ready(prev, now)` = `Cooldown` ->
+  `Ready` plays `GrappleCooldownReady`, driven through
+  `LocalPlayer.prev_grapple_phase` and `LocalPlayer.was_grapple_held` in
+  `fixed_tick`. Damage cues (#450): `ShieldCue::{Damage, Break}` from
+  `shield_drop_cue(prev, now)` (positive shield to zero or below is
+  `Break`; any other drop larger than 0.5 is `Damage`; tiny drops and
+  regen are ignored) play `ShieldBreak`/`ShieldDamage`;
+  `health_damage_drop(prev, now)` (health drop larger than 0.5) plays
+  `HealthDamage`; `crossed_into_low_health(prev, now, max_health)` fires
+  at `LOW_HEALTH_FRAC = 0.30` of max health while still alive (`now > 0`)
+  and plays `LowHealth`. The previous health and shield are captured
+  before and compared after the `Ack` health/shield writes in `net_recv`,
+  so a shield break does not also play shield damage and the hit thud can
+  layer with the low-health warning on the same ack. UI hover tick: menu
+  buttons on the currently visible screen play `SfxEvent::UiHover` once
+  per pointer entry via `HoverTracker` (a `HashSet<Entity>` rebuilt each
+  frame so entities on hidden screens are dropped) and the pure helper
+  `hover_sound_edge(was_hovered, now_hovered, active_screen)` =
+  `!was_hovered && now_hovered && active_screen`; pointer hover only,
+  keyboard selection navigation stays silent.
 - **Loot pickup highlight (#445)**: `LOOT_HIGHLIGHT_SCALE = 1.18`;
   `nearest_in_range(iterator, range)` picks the smallest finite distance
   at or below `LOOT_PICKUP_RANGE_M` (first wins ties, non-finite

@@ -47,8 +47,9 @@
 //! world camera is owned by game.rs, so no panorama pan here), huge
 //! shadowed wordmark, angled pulsing yellow splash picked per open,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
-//! strips, blue-grey hover, inset pressed, UiClick sound), corner
-//! footer (version bottom-left, hints bottom-right).
+//! strips, blue-grey hover, inset pressed, UiClick sound, soft UiHover
+//! tick on pointer entry), corner footer (version bottom-left, hints
+//! bottom-right).
 //!
 //! Screenshot aid: `BR_MENU_SCREEN=settings|credits|controls` starts on
 //! that screen (combined with `BR_SCREENSHOT` in main.rs to capture it).
@@ -1203,6 +1204,14 @@ struct MenuBtn {
     primary: bool,
 }
 
+/// Menu buttons the pointer was hovering on the previous frame, used by
+/// `style_menu_buttons` to play one `SfxEvent::UiHover` tick per pointer
+/// entry onto a button of the active screen.
+#[derive(Resource, Default)]
+pub struct HoverTracker {
+    hovered: std::collections::HashSet<Entity>,
+}
+
 /// Splash yellow (Minecraft signature splash text colour).
 const SPLASH_YELLOW: Color = Color::srgb(1.0, 0.98, 0.28);
 /// Stone-button palette (procedural approximation of the classic
@@ -1230,6 +1239,7 @@ fn btn_color(_primary: bool, selected: bool, hovered: bool, pressed: bool) -> Co
 pub fn install(app: &mut App) {
     app.init_resource::<MenuState>();
     app.init_resource::<CreditsState>();
+    app.init_resource::<HoverTracker>();
     // Load BEFORE the first Update - i.e. before render.rs's adapter
     // probe system can overwrite QualitySettings - and apply to the
     // resources render/audio install() already inserted (main.rs wires
@@ -2171,17 +2181,52 @@ fn sync_menu_cursor(
     }
 }
 
+/// True exactly on the frame the pointer enters a button (`!was && now`)
+/// that belongs to the currently visible screen. Pure edge rule behind the
+/// `SfxEvent::UiHover` tick.
+pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: bool) -> bool {
+    !was_hovered && now_hovered && active_screen
+}
+
 /// Hover / keyboard-selected / pressed button colours. `Pressed` is
 /// the marker bevy_ui_widgets' Button inserts while held (verified in
 /// bevy_ui_widgets-0.20.1 button.rs), giving the inset look.
+///
+/// Also emits one `SfxEvent::UiHover` tick when the pointer enters a
+/// button on the active screen. Pointer hover only: keyboard selection
+/// changes `menu.selected`, not `Hovered`, so keyboard navigation stays
+/// silent. [`HoverTracker`] is rebuilt each frame from the currently
+/// hovered active-screen buttons, so entities on hidden screens are
+/// dropped and cannot leave stale state behind when switching screens.
 fn style_menu_buttons(
     menu: Res<MenuState>,
-    mut buttons: Query<(&mut BackgroundColor, &MenuBtn, &Hovered, Has<Pressed>)>,
+    mut tracker: ResMut<HoverTracker>,
+    mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>,
+    mut buttons: Query<(
+        Entity,
+        &mut BackgroundColor,
+        &MenuBtn,
+        &Hovered,
+        Has<Pressed>,
+    )>,
 ) {
-    for (mut bg, btn, hovered, pressed) in buttons.iter_mut() {
+    let mut next_hovered = std::collections::HashSet::new();
+    for (entity, mut bg, btn, hovered, pressed) in buttons.iter_mut() {
         let selected = menu.screen == btn.screen && menu.selected == btn.idx;
         *bg = BackgroundColor(btn_color(btn.primary, selected, hovered.0, pressed));
+        let active = menu.screen == btn.screen;
+        let now_hovered = hovered.0 && active;
+        let was = tracker.hovered.contains(&entity);
+        if hover_sound_edge(was, now_hovered, active)
+            && let Some(q) = audio_q.as_mut()
+        {
+            q.push_event(crate::audio::SfxEvent::UiHover);
+        }
+        if now_hovered {
+            next_hovered.insert(entity);
+        }
     }
+    tracker.hovered = next_hovered;
 }
 
 fn setting_value_text(
@@ -3268,5 +3313,14 @@ mod tests {
         let mut out = Vec::new();
         wrap_line(&"x".repeat(300), 92, &mut out);
         assert!(out.len() >= 4 && out.iter().all(|l| l.chars().count() <= 92));
+    }
+
+    #[test]
+    fn hover_sound_edge_truth_table() {
+        assert!(hover_sound_edge(false, true, true));
+        assert!(!hover_sound_edge(true, true, true));
+        assert!(!hover_sound_edge(false, false, true));
+        assert!(!hover_sound_edge(false, true, false));
+        assert!(!hover_sound_edge(true, false, false));
     }
 }
