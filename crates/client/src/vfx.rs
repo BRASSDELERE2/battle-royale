@@ -65,11 +65,12 @@
 //! and fall-scaled landing dust are unchanged.
 //!
 //! Hit pops: the pooled hit-confirm diamond pop and its spark burst also carry
-//! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]) through
-//! [`VfxQueue::hit_pop_for`]: sniper/shotgun/LMG pop a larger diamond and
-//! throw faster, larger sparks, while the SMG pops smaller and softer. Counts,
-//! pop lifetime, spin rates and the `hit_pop_scale` curve stay unchanged; the
-//! legacy [`VfxQueue::hit_pop`] sends a neutral 1.0 scale.
+//! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]) and `life_scale`
+//! (see [`hit_pop_life_weapon_scale`]) through [`VfxQueue::hit_pop_for`]:
+//! sniper/shotgun/LMG pop a larger diamond, throw faster, larger sparks and
+//! linger a little longer, while the SMG pops smaller, softer and snappier.
+//! Counts, spin rates and the `hit_pop_scale` curve stay unchanged; the
+//! legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -311,6 +312,11 @@ pub struct HitPop {
     /// [`hit_pop_weapon_scale`] and [`sanitize_impact_scale`]). 1.0 is the
     /// legacy neutral pop.
     pub size_scale: f32,
+    /// Per-weapon pop lifetime multiplier stored sanitized (non-finite falls
+    /// back to 1.0, finite values clamp to `[0.5, 1.5]`; see
+    /// [`hit_pop_life_weapon_scale`] and [`sanitize_hit_pop_life_scale`]).
+    /// 1.0 is the legacy neutral lifetime.
+    pub life_scale: f32,
 }
 
 /// Events queued by gameplay systems; drained once per frame by
@@ -340,13 +346,18 @@ pub enum VfxEvent {
     /// the per-weapon pop size/speed multiplier (see
     /// [`hit_pop_weapon_scale`]): it multiplies the diamond's
     /// [`hit_pop_scale`] curve, the spark burst speed and the spark size;
-    /// counts, pop lifetime and spin rates stay unchanged. It is sanitized at
-    /// emit (non-finite falls back to 1.0, finite values clamp to
-    /// `[0.5, 1.5]`). The legacy [`VfxQueue::hit_pop`] API always sends 1.0.
+    /// counts and spin rates stay unchanged. It is sanitized at emit
+    /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`).
+    /// `life_scale` is the per-weapon pop lifetime multiplier (see
+    /// [`hit_pop_life_weapon_scale`]): it multiplies the base
+    /// [`hit_pop_life`] of hit or kill pops and is sanitized at emit the same
+    /// way. The legacy [`VfxQueue::hit_pop`] API always sends 1.0 for both
+    /// scales.
     HitPop {
         pos: Vec3,
         killed: bool,
         size_scale: f32,
+        life_scale: f32,
     },
     DeathPuff {
         pos: Vec3,
@@ -428,9 +439,10 @@ impl VfxQueue {
         });
     }
     /// Queue a hit-confirm pop at the last local impact with the legacy
-    /// neutral `size_scale` of 1.0. Prefer [`VfxQueue::hit_pop_for`] when the
-    /// shooter's weapon id is known so heavy guns pop a larger diamond with
-    /// faster, larger sparks and the SMG a smaller, softer pop.
+    /// neutral `size_scale` and `life_scale` of 1.0. Prefer
+    /// [`VfxQueue::hit_pop_for`] when the shooter's weapon id is known so
+    /// heavy guns pop a larger diamond with faster, larger sparks and linger a
+    /// little longer, while the SMG pops smaller, softer and snappier.
     #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn hit_pop(&mut self, killed: bool) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
@@ -438,18 +450,22 @@ impl VfxQueue {
             pos,
             killed,
             size_scale: 1.0,
+            life_scale: 1.0,
         });
     }
     /// Queue a hit-confirm pop at the last local impact for `weapon_id`,
-    /// carrying its [`hit_pop_weapon_scale`] in the event. The scale drives
-    /// the pop diamond size, spark burst speed and spark size; counts,
-    /// lifetime and spin are unchanged.
+    /// carrying its [`hit_pop_weapon_scale`] and
+    /// [`hit_pop_life_weapon_scale`] in the event. The size scale drives the
+    /// pop diamond size, spark burst speed and spark size; the lifetime scale
+    /// scales the pop's base lifetime so heavy weapons linger and the SMG
+    /// stays snappy. Counts and spin are unchanged.
     pub fn hit_pop_for(&mut self, killed: bool, weapon_id: &str) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
         self.events.push(VfxEvent::HitPop {
             pos,
             killed,
             size_scale: hit_pop_weapon_scale(weapon_id),
+            life_scale: hit_pop_life_weapon_scale(weapon_id),
         });
     }
     pub fn death_puff(&mut self, pos: Vec3) {
@@ -685,6 +701,20 @@ pub fn hit_pop_weapon_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Per-weapon lifespan scale for a hit-confirm pop: sniper 1.25, lmg 1.15,
+/// shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0. Heavy weapons
+/// linger a little longer while the SMG stays snappy. Always finite and
+/// positive, bounded in [0.8, 1.3].
+pub fn hit_pop_life_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
 /// Per-weapon scorch decal size multiplier: sniper 1.35, shotgun 1.3,
 /// lmg 1.15, smg 0.85, rifle 1.0 and fallback for unknown/empty ids.
 /// Multiplies the jittered [`decal_size`] base edge length of a pooled scorch
@@ -863,6 +893,17 @@ pub const HIT_POP_LIFE_S: f32 = 0.16;
 /// as a normal hit so the final marker lingers and reads clearly.
 pub const KILL_POP_LIFE_S: f32 = 0.24;
 
+/// Sanitize a hit-pop lifetime scale before it drives `age / life`: non-finite
+/// values fall back to 1.0 and finite values clamp to `[0.5, 1.5]`. Always
+/// returns a finite value in `[0.5, 1.5]`.
+pub fn sanitize_hit_pop_life_scale(life_scale: f32) -> f32 {
+    if life_scale.is_finite() {
+        life_scale.clamp(0.5, 1.5)
+    } else {
+        1.0
+    }
+}
+
 /// Lifetime (seconds) for a hit pop, based on whether the hit killed.
 pub fn hit_pop_life(killed: bool) -> f32 {
     if killed {
@@ -870,6 +911,14 @@ pub fn hit_pop_life(killed: bool) -> f32 {
     } else {
         HIT_POP_LIFE_S
     }
+}
+
+/// Total hit-pop lifetime in seconds for a `killed` outcome with a weapon's
+/// [`hit_pop_life_weapon_scale`]: [`hit_pop_life`]`(killed) *
+/// hit_pop_life_weapon_scale(weapon_id)`. Always finite and positive.
+#[allow(dead_code)] // convenience helper for callers/tests; runtime uses the stored per-slot scale
+pub fn hit_pop_life_for(killed: bool, weapon_id: &str) -> f32 {
+    hit_pop_life(killed) * hit_pop_life_weapon_scale(weapon_id)
 }
 
 /// Peak-scale multiplier for a hit pop before the expansion/fade curve is
@@ -1197,6 +1246,7 @@ fn setup_vfx_pool(
             killed: false,
             active: false,
             size_scale: 1.0,
+            life_scale: 1.0,
         });
     }
     // Scorch decals: unit quad lying in the XZ plane facing +Y (positions
@@ -1363,7 +1413,7 @@ fn update_vfx(
             );
         }
         if state.frame.is_multiple_of(54) {
-            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true, 1.0);
+            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true, 1.0, 1.0);
         }
         // Keep the muzzle flash lit and stream tracers so a screenshot
         // at any frame catches muzzle + burst (+ usually a tracer).
@@ -1467,7 +1517,7 @@ fn update_vfx(
             continue;
         }
         hp.age += dt;
-        let life = hit_pop_life(hp.killed);
+        let life = hit_pop_life(hp.killed) * sanitize_hit_pop_life_scale(hp.life_scale);
         if hp.age >= life {
             hp.active = false;
             if let Ok(mut v) = visibility.get_mut(hp.entity) {
@@ -1624,10 +1674,11 @@ fn emit_event(
             pos,
             killed,
             size_scale,
+            life_scale,
         } => {
             let scale = sanitize_impact_scale(size_scale);
             if pos != Vec3::ZERO {
-                fire_hit_pop(pool, pos, killed, scale);
+                fire_hit_pop(pool, pos, killed, scale, life_scale);
             }
             let sparks = scaled_count(hit_pop_spark_base(killed), density);
             emit_burst(
@@ -1786,14 +1837,17 @@ fn place_decal(
 /// Activate a pooled hit-confirm pop at `pos`. `size_scale` is the per-weapon
 /// pop multiplier and is sanitized here (non-finite falls back to 1.0, finite
 /// values clamp to `[0.5, 1.5]`; see [`sanitize_impact_scale`]) so direct
-/// callers cannot inject NaN into the pooled slot's transform scale. Lifetime,
-/// spin and the [`hit_pop_scale`] curve are unchanged; the stored scale
-/// multiplies the diamond's final size.
-fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32) {
+/// callers cannot inject NaN into the pooled slot's transform scale.
+/// `life_scale` is the per-weapon lifetime multiplier and is sanitized the
+/// same way (see [`sanitize_hit_pop_life_scale`]) before it scales
+/// [`hit_pop_life`] at use. Spin and the [`hit_pop_scale`] curve are
+/// unchanged; the stored size scale multiplies the diamond's final size.
+fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32, life_scale: f32) {
     if pool.hit_pops.is_empty() {
         return;
     }
     let size_scale = sanitize_impact_scale(size_scale);
+    let life_scale = sanitize_hit_pop_life_scale(life_scale);
     // Round-robin over the 4 slots: track via a static-ish scan for the
     // oldest inactive/first slot (cheap, 4 entries, no extra state).
     let idx = pool
@@ -1819,6 +1873,7 @@ fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32) {
         killed,
         active: true,
         size_scale,
+        life_scale,
     };
 }
 
@@ -3707,15 +3762,18 @@ mod tests {
                 pos: p,
                 killed,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert!(killed);
                 assert!((size_scale - 1.35).abs() < 1e-6);
                 assert!(size_scale.is_finite());
+                assert!((life_scale - 1.25).abs() < 1e-6);
+                assert!(life_scale.is_finite());
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
-        // Legacy API keeps the neutral 1.0 scale and still reads last_impact.
+        // Legacy API keeps the neutral 1.0 scales and still reads last_impact.
         q.hit_pop(false);
         assert_eq!(q.events.len(), 2);
         match q.events[1] {
@@ -3723,10 +3781,12 @@ mod tests {
                 pos: p,
                 killed,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert!(!killed);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -3740,11 +3800,14 @@ mod tests {
                 pos: p,
                 killed,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, Vec3::ZERO);
                 assert!(killed);
                 assert!((size_scale - 0.85).abs() < 1e-6);
                 assert!(size_scale.is_finite());
+                assert!((life_scale - 0.85).abs() < 1e-6);
+                assert!(life_scale.is_finite());
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -3757,10 +3820,12 @@ mod tests {
                 pos: p,
                 killed,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, Vec3::new(0.5, 1.5, -2.0));
                 assert!(!killed);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected HitPop, got {other:?}"),
         }
@@ -3778,19 +3843,124 @@ mod tests {
                     pos: pa,
                     killed: ka,
                     size_scale: sa,
+                    life_scale: la,
                 },
                 VfxEvent::HitPop {
                     pos: pb,
                     killed: kb,
                     size_scale: sb,
+                    life_scale: lb,
                 },
             ) => {
                 assert_eq!(pa, pb);
                 assert_eq!(ka, kb);
                 assert_eq!(sa, sb);
+                assert_eq!(la, lb);
                 assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+                assert!((*la - 1.15).abs() < 1e-6 && la.is_finite());
             }
             other => panic!("expected two HitPop events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hit_pop_life_weapon_scale_scales_heavy_and_smg() {
+        let sniper = hit_pop_life_weapon_scale("sniper");
+        let lmg = hit_pop_life_weapon_scale("lmg");
+        let shotgun = hit_pop_life_weapon_scale("shotgun");
+        let smg = hit_pop_life_weapon_scale("smg");
+        let rifle = hit_pop_life_weapon_scale("rifle");
+        let empty = hit_pop_life_weapon_scale("");
+        let unknown = hit_pop_life_weapon_scale("railgun");
+        assert!((sniper - 1.25).abs() < 1e-6);
+        assert!((lmg - 1.15).abs() < 1e-6);
+        assert!((shotgun - 1.1).abs() < 1e-6);
+        assert!((smg - 0.85).abs() < 1e-6);
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = hit_pop_life_weapon_scale(id);
+            assert!(
+                s.is_finite() && s > 0.0 && (0.8..=1.3).contains(&s),
+                "weapon {id} mapped to bad hit pop life scale {s}"
+            );
+        }
+        assert!(
+            smg < rifle && rifle < shotgun && shotgun < lmg && lmg < sniper,
+            "expected smg < rifle < shotgun < lmg < sniper"
+        );
+        assert_eq!(sniper, hit_pop_life_weapon_scale("sniper"), "deterministic");
+    }
+
+    #[test]
+    fn hit_pop_life_for_scales_base_life_by_weapon() {
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle"] {
+            for killed in [false, true] {
+                let total = hit_pop_life_for(killed, id);
+                let expected = hit_pop_life(killed) * hit_pop_life_weapon_scale(id);
+                assert!(
+                    (total - expected).abs() < 1e-6,
+                    "killed={killed} id={id} total={total} expected={expected}"
+                );
+                assert!(total.is_finite() && total > 0.0);
+            }
+            assert!(
+                hit_pop_life_for(true, id) > hit_pop_life_for(false, id),
+                "kill pop should outlast hit pop for {id}"
+            );
+        }
+        let sniper_kill = hit_pop_life_for(true, "sniper");
+        let smg_hit = hit_pop_life_for(false, "smg");
+        assert!((sniper_kill - 0.30).abs() < 1e-5);
+        assert!((smg_hit - 0.136).abs() < 1e-5);
+        for killed in [false, true] {
+            let rifle = hit_pop_life_for(killed, "rifle");
+            let base = hit_pop_life(killed);
+            assert!((rifle - base).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn sanitize_hit_pop_life_scale_guards() {
+        assert_eq!(sanitize_hit_pop_life_scale(f32::NAN), 1.0);
+        assert_eq!(sanitize_hit_pop_life_scale(f32::INFINITY), 1.0);
+        assert_eq!(sanitize_hit_pop_life_scale(f32::NEG_INFINITY), 1.0);
+        let low = sanitize_hit_pop_life_scale(0.1);
+        let high = sanitize_hit_pop_life_scale(3.0);
+        let sniper = sanitize_hit_pop_life_scale(1.25);
+        let smg = sanitize_hit_pop_life_scale(0.85);
+        let low_edge = sanitize_hit_pop_life_scale(0.5);
+        let high_edge = sanitize_hit_pop_life_scale(1.5);
+        assert_eq!(low, 0.5);
+        assert_eq!(high, 1.5);
+        assert_eq!(sniper, 1.25);
+        assert_eq!(smg, 0.85);
+        assert_eq!(low_edge, 0.5);
+        assert_eq!(high_edge, 1.5);
+        for bad in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -100.0,
+            0.0,
+            0.1,
+            3.0,
+            1e9,
+            0.5,
+            0.85,
+            1.25,
+            1.5,
+        ] {
+            let s = sanitize_hit_pop_life_scale(bad);
+            assert!(
+                s.is_finite() && (0.5..=1.5).contains(&s),
+                "bad {bad} gave {s}"
+            );
+        }
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let raw = hit_pop_life_weapon_scale(id);
+            assert!((sanitize_hit_pop_life_scale(raw) - raw).abs() < 1e-6);
         }
     }
 
