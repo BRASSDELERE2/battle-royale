@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#487)
+## Client feature/graphics pass (2026-12-15, PRs #394-#489)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -428,6 +428,23 @@
   toast, FIGHT banner, vignette alpha, crosshair show, HudTextRow show);
   `update_nameplates` takes `Option<Res<HudState>>` and hides with the
   same rule; the help overlay lists "F12: screenshot  F10: HUD".
+  Zone bearing hint (#489): `relative_zone_direction(yaw, dx, dz)`
+  projects the world offset toward the zone centre onto the camera
+  forward `(-sin yaw, -cos yaw)` and right `(cos yaw, -sin yaw)` axes and
+  quantises it into eight 45-degree sectors: `AHEAD`, `AHEAD-R`, `RIGHT`,
+  `BACK-R`, `BEHIND`, `BACK-L`, `LEFT`, `AHEAD-L` (non-finite inputs ->
+  `AHEAD`). `zone_bearing_hint(yaw, pos, centre, radius)` returns
+  `ZONE ?` for non-finite inputs or `radius <= 0`, `ZONE IN` when the
+  horizontal distance to the centre is at most `radius`, and otherwise
+  `ZONE {DIRECTION} {metres}m` where metres is the horizontal overshoot
+  `(dist - radius).ceil()` clamped to 1..=9999 (vertical offset ignored,
+  matching `is_outside_zone`). `update_hud` hoists `zone_centre`,
+  computes `outside_zone` as before, and in live matches
+  (`lobby_state == 2`) appends `" | "` plus the hint to the
+  `format_status` text before `zone_status_warning`; non-live states,
+  `format_status` and `zone_status_warning` are unchanged. Tests
+  `relative_zone_direction_sectors` and
+  `zone_bearing_hint_inside_outside_and_safe`.
 - **Audio cue wiring (#446, #447)**: `dry_fire_edge(fire_edge, locked,
   alive, cooldown, reloading, ammo)` = edge && locked && alive &&
   cooldown <= 0 && (reloading > 0 || ammo == 0) plays `SfxEvent::DryFire`
