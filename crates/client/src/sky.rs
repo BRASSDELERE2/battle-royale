@@ -56,10 +56,16 @@
 //! Sun pulse: the sun-disc entity ([`SunDisc`]) is scaled uniformly by
 //! [`sun_pulse_scale`] every frame in [`pulse_sun_disc`] — a gentle
 //! +/-1.5% breathing at 0.8 rad/s ([`SUN_PULSE_AMP`],
-//! [`SUN_PULSE_RATE`]) around its resting scale of 1.0. Only the scale
-//! changes: the disc's translation and orientation (and the dome and
-//! cloud layers) stay untouched, so the glare subtly shimmers without
-//! visibly moving the sun.
+//! [`SUN_PULSE_RATE`]) around its resting scale of 1.0. In sync with the
+//! same phase, [`sun_pulse_tint`] breathes the shared sun material's
+//! `base_color` from neutral white ([`SUN_TINT_NEUTRAL_RGB`], trough) to
+//! a subtle warm tint ([`SUN_TINT_WARM_RGB`], crest) — red rises and
+//! blue drops slightly, so the additive glare swells and warms at the
+//! crest while multiplying the baked vertex core/halo colours (which
+//! stay untouched). The disc's translation and orientation (and the dome
+//! and cloud layers) stay untouched, so the glare subtly shimmers and
+//! warms without visibly moving the sun; a non-finite clock falls back
+//! to neutral tint and resting scale.
 //!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
@@ -125,6 +131,14 @@ pub const SUN_PULSE_AMP: f32 = 0.015;
 /// Angular rate of the sun disc's breathing pulse in radians/second
 /// (one full cycle is `TAU / SUN_PULSE_RATE` ~ 7.85 s).
 pub const SUN_PULSE_RATE: f32 = 0.8;
+/// Linear RGB multiplier on the sun-disc material at the resting/trough
+/// pulse phase: neutral white, so the baked vertex core/halo colours
+/// render unchanged ([`sun_pulse_tint`]).
+pub const SUN_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+/// Linear RGB multiplier on the sun-disc material at the warm pulse
+/// crest: red rises and blue drops slightly, so the additive glow warms
+/// as the disc swells ([`sun_pulse_tint`]).
+pub const SUN_TINT_WARM_RGB: [f32; 3] = [1.06, 1.0, 0.86];
 
 /// White-hot disc centre (linear HDR RGBA; channels above 1.0 tonemap
 /// to a white core like the rest of the scene).
@@ -416,7 +430,7 @@ fn spawn_sky_when_fog_ready(
     // the disc into the baked halo (see module docs).
     let sun_distance = DOME_RADIUS_M * SUN_DISC_DISTANCE_FACTOR;
     let sun_material = materials.add(StandardMaterial {
-        base_color: Color::WHITE, // vertex colours carry core/halo
+        base_color: Color::linear_rgba(1.0, 1.0, 1.0, 1.0), // neutral rest; pulse_sun_disc warms at crest, vertex colours carry core/halo
         unlit: true,
         fog_enabled: false, // same dome distance, same reason
         alpha_mode: AlphaMode::Add,
@@ -507,6 +521,24 @@ pub fn sun_pulse_scale(t: f32) -> f32 {
         return 1.0;
     }
     1.0 + SUN_PULSE_AMP * (t * SUN_PULSE_RATE).sin()
+}
+
+/// Linear RGB tint multiplier for the sun-disc material at time `t`
+/// (seconds): `s = 0.5 + 0.5 * sin(t * SUN_PULSE_RATE)` interpolates each
+/// channel from [`SUN_TINT_NEUTRAL_RGB`] (s = 0, trough) to
+/// [`SUN_TINT_WARM_RGB`] (s = 1, crest), in sync with [`sun_pulse_scale`]'s
+/// phase. Non-finite `t` returns the neutral tint. Always finite, with
+/// components bounded between neutral and warm and `r >= g >= b`. Pure.
+pub fn sun_pulse_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SUN_TINT_NEUTRAL_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * SUN_PULSE_RATE).sin();
+    [
+        SUN_TINT_NEUTRAL_RGB[0] + (SUN_TINT_WARM_RGB[0] - SUN_TINT_NEUTRAL_RGB[0]) * s,
+        SUN_TINT_NEUTRAL_RGB[1] + (SUN_TINT_WARM_RGB[1] - SUN_TINT_NEUTRAL_RGB[1]) * s,
+        SUN_TINT_NEUTRAL_RGB[2] + (SUN_TINT_WARM_RGB[2] - SUN_TINT_NEUTRAL_RGB[2]) * s,
+    ]
 }
 
 /// Base-alpha multiplier for the high wispy cloud layer at time `t`
@@ -828,14 +860,33 @@ fn drift_clouds(
 }
 
 /// Gently breathe the sun disc: scale every [`SunDisc`] entity
-/// uniformly by [`sun_pulse_scale`] at the current elapsed time, so the
-/// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s). Translation
-/// and rotation are left untouched, so the sun never visibly moves; the
-/// computed scale is always finite even if the clock is degenerate.
-fn pulse_sun_disc(time: Res<Time>, mut suns: Query<&mut Transform, With<SunDisc>>) {
-    let scale = Vec3::splat(sun_pulse_scale(time.elapsed_secs()));
-    for mut transform in &mut suns {
+/// uniformly by [`sun_pulse_scale`] and tint its shared material's
+/// `base_color` by [`sun_pulse_tint`] at the current elapsed time, so the
+/// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) and warms at
+/// the crest (neutral white at the trough, multiplying the baked vertex
+/// core/halo colours). Translation and rotation are left untouched, so
+/// the sun never visibly moves; the computed scale is always finite and
+/// a non-finite clock falls back to neutral tint. Uses
+/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
+/// without an asset plugin never panic; the material base colour is
+/// only written when it actually changed.
+fn pulse_sun_disc(
+    time: Res<Time>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut suns: Query<(&mut Transform, &MeshMaterial3d<StandardMaterial>), With<SunDisc>>,
+) {
+    let t = time.elapsed_secs();
+    let scale = Vec3::splat(sun_pulse_scale(t));
+    let tint = sun_pulse_tint(t);
+    let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
+    for (mut transform, mat_handle) in &mut suns {
         transform.scale = scale;
+        if let Some(mats) = materials.as_deref_mut()
+            && let Some(mut mat) = mats.get_mut(&mat_handle.0)
+            && mat.base_color != want
+        {
+            mat.base_color = want;
+        }
     }
 }
 
@@ -1410,6 +1461,117 @@ mod tests {
         assert_eq!(sun_pulse_scale(f32::NAN), 1.0);
         assert_eq!(sun_pulse_scale(f32::INFINITY), 1.0);
         assert_eq!(sun_pulse_scale(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn sun_pulse_tint_warms_at_crest_and_cools_at_trough() {
+        let tau = std::f32::consts::TAU;
+        let crest = 0.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        let trough = 1.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        // Crest hits the warm tint within 1e-4 per channel.
+        let warm = sun_pulse_tint(crest);
+        for i in 0..3 {
+            assert!(
+                (warm[i] - SUN_TINT_WARM_RGB[i]).abs() < 1e-4,
+                "crest channel {i}: {} vs {}",
+                warm[i],
+                SUN_TINT_WARM_RGB[i]
+            );
+        }
+        // Trough returns to neutral [1, 1, 1] within 1e-5 per channel.
+        let cool = sun_pulse_tint(trough);
+        for (i, c) in cool.iter().enumerate() {
+            assert!((c - 1.0).abs() < 1e-5, "trough channel {i}: {c} vs 1.0");
+        }
+        // t = 0 is the midpoint (sin = 0 -> s = 0.5).
+        let mid = sun_pulse_tint(0.0);
+        for i in 0..3 {
+            let want = (SUN_TINT_NEUTRAL_RGB[i] + SUN_TINT_WARM_RGB[i]) * 0.5;
+            assert!(
+                (mid[i] - want).abs() < 1e-4,
+                "midpoint channel {i}: {} vs {want}",
+                mid[i]
+            );
+        }
+        // Periodic with period = TAU / SUN_PULSE_RATE.
+        let period = tau / SUN_PULSE_RATE;
+        for t in [0.0f32, 0.7, 1.9, 4.2, 7.5] {
+            let a = sun_pulse_tint(t);
+            let b = sun_pulse_tint(t + period);
+            for i in 0..3 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-4,
+                    "not periodic at t={t} channel {i}: {} vs {}",
+                    a[i],
+                    b[i]
+                );
+            }
+        }
+        // Non-finite times fall back to neutral exactly.
+        assert_eq!(sun_pulse_tint(f32::NAN), SUN_TINT_NEUTRAL_RGB);
+        assert_eq!(sun_pulse_tint(f32::INFINITY), SUN_TINT_NEUTRAL_RGB);
+        assert_eq!(sun_pulse_tint(f32::NEG_INFINITY), SUN_TINT_NEUTRAL_RGB);
+        // Constants are finite.
+        for c in SUN_TINT_NEUTRAL_RGB.iter().chain(SUN_TINT_WARM_RGB.iter()) {
+            assert!(c.is_finite(), "non-finite tint constant {c}");
+        }
+        // Bounded warm-gold sweep, deterministic, r >= g >= b.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let tint = sun_pulse_tint(t);
+            for (ch, v) in tint.iter().enumerate() {
+                assert!(v.is_finite(), "non-finite tint {v} at t={t}");
+                let lo = SUN_TINT_NEUTRAL_RGB[ch].min(SUN_TINT_WARM_RGB[ch]);
+                let hi = SUN_TINT_NEUTRAL_RGB[ch].max(SUN_TINT_WARM_RGB[ch]);
+                assert!(
+                    (lo..=hi).contains(v),
+                    "channel {ch} value {v} out of bounds at t={t}"
+                );
+            }
+            assert!(
+                tint[0] + 1e-6 >= tint[1] && tint[1] + 1e-6 >= tint[2],
+                "ordering r >= g >= b violated at t={t}: {tint:?}"
+            );
+            assert!(tint[0] >= 1.0, "red dipped below 1.0 at t={t}: {tint:?}");
+            assert!(tint[2] <= 1.0, "blue rose above 1.0 at t={t}: {tint:?}");
+            assert!(tint[2] >= 0.85, "blue fell below 0.85 at t={t}: {tint:?}");
+            // Deterministic: repeated evaluation is bit-identical.
+            assert_eq!(tint, sun_pulse_tint(t));
+        }
+    }
+
+    #[test]
+    fn sun_pulse_tint_syncs_with_scale_pulse() {
+        let crest = 0.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        let trough = 1.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        // Scale crest coincides with the warm tint, which leans red-over-blue
+        // by at least 0.15 and is warmer than neutral in the red channel.
+        assert!(sun_pulse_scale(crest) > 1.0);
+        let warm = sun_pulse_tint(crest);
+        assert!(
+            warm[0] - warm[2] >= 0.15,
+            "warm tint not red-shifted enough: {warm:?}"
+        );
+        assert!(warm[0] > SUN_TINT_NEUTRAL_RGB[0]);
+        for i in 0..3 {
+            assert!((warm[i] - SUN_TINT_WARM_RGB[i]).abs() < 1e-4);
+        }
+        // Scale trough coincides with neutral tint.
+        assert!(sun_pulse_scale(trough) < 1.0);
+        let neutral = sun_pulse_tint(trough);
+        for c in &neutral {
+            assert!((c - 1.0).abs() < 1e-5);
+        }
+        // Both pulses share the same period.
+        let period = std::f32::consts::TAU / SUN_PULSE_RATE;
+        for t in [0.0f32, 1.1, 3.4, 6.0] {
+            assert!((sun_pulse_scale(t) - sun_pulse_scale(t + period)).abs() < 1e-4);
+            let a = sun_pulse_tint(t);
+            let b = sun_pulse_tint(t + period);
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 1e-4);
+            }
+        }
     }
 
     #[test]
