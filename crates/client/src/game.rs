@@ -53,7 +53,7 @@ use shared::voxel::VoxelGrid;
 use shared::world::WorldQuery;
 
 use crate::menu::{MenuScreen, MenuState};
-use crate::vfx::{casing_eject, footstep_dust_count, landing_dust_count};
+use crate::vfx::{casing_eject_for, footstep_dust_count, landing_dust_count};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -2113,9 +2113,11 @@ fn fixed_tick(
         let origin = local.state.eye_pos();
         let dir = input.aim_dir;
         // Eject one brass casing per trigger pull from the gun muzzle-right
-        // (the helper normalizes `dir` and guards zero/non-finite aim; the
-        // casing is not scaled by vfx_density).
-        let (casing_off, casing_vel) = casing_eject(dir);
+        // (the helper normalizes `dir` and guards zero/non-finite aim; its
+        // velocity is scaled per weapon so heavy guns throw brass harder and
+        // the SMG gentler, while the spawn offset stays identical; the casing
+        // is not scaled by vfx_density).
+        let (casing_off, casing_vel) = casing_eject_for(&local.weapon.id, dir);
         vfx_q.casing(origin + casing_off, casing_vel);
         // Muzzle smoke: one warm gun-smoke wisp per shot rising from the
         // muzzle via its own VfxEvent::MuzzleSmoke kind/material (not
