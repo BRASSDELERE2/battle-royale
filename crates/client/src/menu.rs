@@ -48,8 +48,8 @@
 //! rows and the in-game F2-F8 graphics/audio hotkeys alike) is written back immediately;
 //! when both live quality settings and persisted settings are present, the
 //! Settings header also shows the live F4 CAS, F5 wireframe and F6 fog state
-//! via [`settings_live_hotkey_line`] alongside quality, AA, render scale and
-//! resolution;
+//! via [`settings_live_hotkey_line`] alongside quality, AA, render scale,
+//! resolution and the live world FOV via [`settings_live_fov_text`];
 //! F11 toggles borderless fullscreen/windowed on every screen (including
 //! while the menu is `Hidden`) and saves the settings right away.
 //! A missing or corrupt file falls back to defaults without panicking.
@@ -2512,11 +2512,25 @@ pub fn settings_live_hotkey_line(q: &QualitySettings) -> String {
     )
 }
 
+/// Live FOV text for the Settings header: `FOV {:.0} deg` using `fov_deg`
+/// clamped to [`WORLD_FOV_MIN_DEG`]`..=`[`WORLD_FOV_MAX_DEG`], with
+/// non-finite values falling back to [`WORLD_FOV_DEFAULT_DEG`]. Single-line,
+/// deterministic. Pure.
+pub fn settings_live_fov_text(fov_deg: f32) -> String {
+    let fov = if fov_deg.is_finite() {
+        fov_deg.clamp(WORLD_FOV_MIN_DEG, WORLD_FOV_MAX_DEG)
+    } else {
+        WORLD_FOV_DEFAULT_DEG
+    };
+    format!("FOV {fov:.0} deg")
+}
+
 /// Header line shown at the top of the Settings screen. Pure (unit-tested):
 /// with both live quality settings and persisted settings it shows the
-/// current state values followed by the live F4/F5/F6 CAS, wireframe and
-/// fog state suffix from [`settings_live_hotkey_line`]; otherwise it spells
-/// out the in-game F2-F8 graphics/audio hotkey hint from
+/// current state values (quality, AA, render scale, resolution and the live
+/// world FOV from [`settings_live_fov_text`]) followed by the live F4/F5/F6
+/// CAS, wireframe and fog state suffix from [`settings_live_hotkey_line`];
+/// otherwise it spells out the in-game F2-F8 graphics/audio hotkey hint from
 /// [`settings_hotkeys_hint`] on a second line.
 fn settings_header_line(
     quality: Option<&QualitySettings>,
@@ -2524,7 +2538,7 @@ fn settings_header_line(
 ) -> String {
     match (quality, persisted) {
         (Some(q), Some(p)) => format!(
-            "Quality {} | AA {} | scale {:.2} | {}x{} {} | {}",
+            "Quality {} | AA {} | scale {:.2} | {}x{} {} | {} | {}",
             setting_value_text(SettingKind::Quality, Some(p), Some(q), None),
             q.aa_mode.name(),
             q.render_scale,
@@ -2535,6 +2549,7 @@ fn settings_header_line(
             } else {
                 "windowed"
             },
+            settings_live_fov_text(p.world_fov_deg),
             settings_live_hotkey_line(q),
         ),
         (Some(q), None) => format!(
@@ -4513,6 +4528,106 @@ mod tests {
                     && !fallback.contains(" | wireframe ")
                     && !fallback.contains(" | fog "),
                 "fallback branch must not gain the live hotkey suffix: {fallback}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_live_fov_text_clamps_and_formats() {
+        assert_eq!(settings_live_fov_text(75.0), "FOV 75 deg");
+        assert_eq!(settings_live_fov_text(60.0), "FOV 60 deg");
+        assert_eq!(settings_live_fov_text(110.0), "FOV 110 deg");
+        assert_eq!(settings_live_fov_text(30.0), "FOV 60 deg");
+        assert_eq!(settings_live_fov_text(-10.0), "FOV 60 deg");
+        assert_eq!(settings_live_fov_text(200.0), "FOV 110 deg");
+        assert_eq!(settings_live_fov_text(f32::NAN), "FOV 75 deg");
+        assert_eq!(settings_live_fov_text(f32::INFINITY), "FOV 75 deg");
+        assert_eq!(settings_live_fov_text(f32::NEG_INFINITY), "FOV 75 deg");
+        assert_eq!(settings_live_fov_text(72.6), "FOV 73 deg");
+        let (min, default, max) = (
+            std::hint::black_box(WORLD_FOV_MIN_DEG),
+            std::hint::black_box(WORLD_FOV_DEFAULT_DEG),
+            std::hint::black_box(WORLD_FOV_MAX_DEG),
+        );
+        assert!(
+            min < default && default < max,
+            "FOV bounds must bracket the default"
+        );
+        for fov in [-50.0_f32, 0.0, 75.0, 110.0, 500.0, f32::NAN] {
+            let text = settings_live_fov_text(fov);
+            assert!(!text.is_empty(), "non-empty FOV text");
+            assert!(text.is_ascii(), "ASCII FOV text: {text}");
+            assert!(
+                !text.contains('\n') && !text.contains('\r'),
+                "single-line FOV text: {text}"
+            );
+            assert_eq!(text, settings_live_fov_text(fov), "deterministic");
+        }
+    }
+
+    #[test]
+    fn settings_header_line_live_branch_includes_fov() {
+        let q = QualitySettings::default();
+        let mut p = PersistedSettings::default();
+        let suffix = " | CAS off | wireframe off | fog preset";
+        let both = settings_header_line(Some(&q), Some(&p));
+        assert!(both.starts_with("Quality "), "starts with Quality: {both}");
+        assert!(
+            both.contains(" | FOV 75 deg | "),
+            "live branch must include the live FOV segment: {both}"
+        );
+        assert!(
+            both.contains(suffix),
+            "live branch must include CAS/wireframe/fog state: {both}"
+        );
+        assert!(
+            both.ends_with(suffix),
+            "hotkey state must remain the header suffix: {both}"
+        );
+        assert_eq!(
+            both.matches(" | FOV ").count(),
+            1,
+            "exactly one FOV segment: {both}"
+        );
+        assert!(
+            !both.contains('\n') && !both.contains('\r'),
+            "live branch stays a single line: {both}"
+        );
+        assert_eq!(
+            both,
+            settings_header_line(Some(&q), Some(&p)),
+            "deterministic"
+        );
+
+        p.world_fov_deg = 90.0;
+        let fov_90 = settings_header_line(Some(&q), Some(&p));
+        assert!(
+            fov_90.contains(" | FOV 90 deg | "),
+            "live branch tracks persisted FOV: {fov_90}"
+        );
+
+        p.world_fov_deg = 200.0;
+        let fov_clamped = settings_header_line(Some(&q), Some(&p));
+        assert!(
+            fov_clamped.contains(" | FOV 110 deg | "),
+            "live branch clamps high FOV: {fov_clamped}"
+        );
+
+        p.world_fov_deg = f32::NAN;
+        let fov_nan = settings_header_line(Some(&q), Some(&p));
+        assert!(
+            fov_nan.contains(" | FOV 75 deg | "),
+            "live branch falls back to default for non-finite FOV: {fov_nan}"
+        );
+
+        // Fallback branches stay byte-identical hotkey hints: no live FOV
+        // token leaks into them.
+        let quality_only = settings_header_line(Some(&q), None);
+        let no_quality = settings_header_line(None, Some(&p));
+        for fallback in [&quality_only, &no_quality] {
+            assert!(
+                !fallback.contains("FOV "),
+                "fallback branch must not show live FOV state: {fallback}"
             );
         }
     }
