@@ -273,7 +273,10 @@ Working, in the current build:
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
   0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs
   5 sparks (still scaled by effects density), local and remote
-  landing/footstep dust, muzzle
+  landing/footstep dust, a pooled slide dust trail kicked up behind the
+  player while sliding on the ground (a 2-particle puff every ~0.08 s,
+  spawned 0.25 m behind along horizontal velocity, still density-scaled),
+  muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire, and bullet-impact scorch decals

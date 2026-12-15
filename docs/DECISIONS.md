@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#526)
+## Client feature/graphics pass (2026-12-15, PRs #394-#527)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1016,6 +1016,26 @@
   render comment updated; tests
   `zone_banner_pulse_alpha_breathes_within_fade_envelope`,
   `zone_banner_pulse_alpha_respects_fade_tail`.
+- **Slide dust trail (#527)**: `SLIDE_DUST_INTERVAL_S = 0.08`,
+  `SLIDE_DUST_COUNT = 2` and `SLIDE_DUST_BEHIND_M = 0.25` next to pure
+  `pub fn slide_dust_step(timer, dt, sliding) -> (f32, bool)`: not sliding
+  returns `(0.0, false)` (resets the timer); non-finite timer treated as
+  0.0, finite timer clamped `0.0..=SLIDE_DUST_INTERVAL_S`; non-finite or
+  non-positive `dt` returns `(clamped_timer, false)`; otherwise accumulates
+  `dt`, and when the sum reaches the interval emits once and keeps the
+  remainder modulo the interval (non-finite sum -> `(0.0, true)`); always
+  returns a finite timer in `0.0..=SLIDE_DUST_INTERVAL_S` and emits at
+  most once per call. `LocalPlayer.slide_dust_timer` starts at 0.0;
+  `fixed_tick` (after the landing dust block, before the prev updates)
+  treats the player as sliding when `predicted.move_state ==
+  MoveState::Sliding && predicted.grounded && predicted.alive`, steps the
+  timer, and on emit builds `hs = (vel.x, 0, vel.z)`, offsets `behind =
+  hs.normalize() * SLIDE_DUST_BEHIND_M` only when `hs.length_squared() >
+  1e-6` (else zero), and queues `vfx_q.dust_puff(predicted.pos - behind +
+  Vec3::Y * 0.05, SLIDE_DUST_COUNT)` through the pooled particles (still
+  scaled by effects density in `vfx.rs`). Tests
+  `slide_dust_step_cadence_and_guards` and
+  `slide_dust_step_emits_periodically_at_60hz`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
