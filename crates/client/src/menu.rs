@@ -649,6 +649,7 @@ enum MenuAction {
     Sensitivity(i32),
     Fov(i32),
     FxDensity(i32),
+    ResetDefaults,
 }
 
 #[derive(Resource, Default)]
@@ -658,8 +659,9 @@ fn row_count(screen: MenuScreen) -> usize {
     match screen {
         MenuScreen::Main => 3,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
-        // Sfx, Sensitivity, Field of view, Effects density, Back
-        MenuScreen::Settings => 12,
+        // Sfx, Sensitivity, Field of view, Effects density,
+        // Reset to defaults, Back
+        MenuScreen::Settings => 13,
         MenuScreen::Credits => 1,
         MenuScreen::Hidden => 0,
     }
@@ -687,7 +689,8 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             8 => Some(MenuAction::Sensitivity(dir)),
             9 => Some(MenuAction::Fov(dir)),
             10 => Some(MenuAction::FxDensity(dir)),
-            11 => Some(MenuAction::Back),
+            11 => Some(MenuAction::ResetDefaults),
+            12 => Some(MenuAction::Back),
             _ => None,
         },
         MenuScreen::Credits => match idx {
@@ -896,6 +899,25 @@ fn handle_menu_action(
         }
         MenuAction::FxDensity(dir) => {
             user.persisted.vfx_density = user.persisted.vfx_density.cycle(dir);
+            changed = true;
+        }
+        MenuAction::ResetDefaults => {
+            user.persisted = PersistedSettings::default();
+            if let Some(q) = quality.as_deref_mut() {
+                // Defaults are quality=Auto with no pinned AA/scale, so
+                // mirror the Quality arm's Auto branch: free the adapter
+                // probe to re-pick and let settle-pin re-apply anything
+                // explicit (nothing, for defaults).
+                q.adapter_resolved = false;
+                sync.snapshot = None;
+                sync.settle_pending = true;
+            }
+            if let Some(a) = audio.as_deref_mut() {
+                apply_audio(a, &user.persisted);
+            }
+            for mut w in windows.iter_mut() {
+                apply_window(&mut w, &user.persisted);
+            }
             changed = true;
         }
     }
@@ -1125,6 +1147,7 @@ enum SettingKind {
     Sensitivity,
     Fov,
     FxDensity,
+    ResetDefaults,
 }
 
 #[derive(Component)]
@@ -1755,7 +1778,8 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
     // QualitySettings is a pub resource in render.rs, so these rows
     // cycle the same fields the F2/F3 keys drive (render::handle_keys);
     // every change persists via handle_menu_action.
-    // Compact panel: 10 rows must fit 720p with the heading.
+    // Compact panel: 13 rows (12 setting rows + Back) must fit 720p
+    // with the heading and summary.
     let settings_panel = commands
         .spawn((
             Node {
@@ -1876,6 +1900,14 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         10,
         MenuAction::FxDensity(1),
     );
+    setting_row(
+        &mut commands,
+        settings_panel,
+        "Reset to defaults",
+        SettingKind::ResetDefaults,
+        11,
+        MenuAction::ResetDefaults,
+    );
     label(
         &mut commands,
         settings_panel,
@@ -1888,7 +1920,7 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         settings_panel,
         "Back",
         MenuScreen::Settings,
-        11,
+        12,
         false,
     );
     observe_action(&mut commands, settings_back, MenuAction::Back);
@@ -2102,6 +2134,7 @@ fn setting_value_text(
         SettingKind::Sensitivity => format!("x{:.2}", p.mouse_sensitivity),
         SettingKind::Fov => format!("{:.0} deg", p.world_fov_deg),
         SettingKind::FxDensity => p.vfx_density.name().to_string(),
+        SettingKind::ResetDefaults => "Reset".to_string(),
     }
 }
 
@@ -2441,15 +2474,93 @@ mod tests {
             app.world().resource::<UserSettings>().persisted.vfx_density,
             FxDensityChoice::Auto
         );
-        // Row 10 is the Effects density row; Back follows it.
+        // Row 10 is the Effects density row; Reset to defaults and Back follow.
         assert_eq!(
             action_for(MenuScreen::Settings, 10, 1),
             Some(MenuAction::FxDensity(1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 11, 1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 12, 1),
             Some(MenuAction::Back)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_defaults_action_restores_and_persists_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "br-menu-test-{}-reset-defaults",
+            std::process::id()
+        ));
+        let path = dir.join("settings.ron");
+        let custom = PersistedSettings {
+            quality: QualityChoice::High,
+            aa: Some(AaChoice::Off),
+            render_scale: Some(1.5),
+            fullscreen: true,
+            res_w: 1920,
+            res_h: 1080,
+            master: 0.1,
+            music: 0.05,
+            sfx: 0.2,
+            mouse_sensitivity: 2.5,
+            world_fov_deg: 100.0,
+            vfx_density: FxDensityChoice::High,
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app.insert_resource(UserSettings {
+            persisted: custom,
+            path: path.clone(),
+        });
+        app.insert_resource(RuntimeSync {
+            snapshot: Some((QualityPreset::High, AaMode::Off, 1.5f32.to_bits())),
+            settle_pending: false,
+        });
+        app.insert_resource(QualitySettings {
+            preset: QualityPreset::High,
+            aa_mode: AaMode::Off,
+            render_scale: 1.5,
+            adapter_resolved: true,
+            ..Default::default()
+        });
+        app.insert_resource(AudioSettings {
+            master: 0.1,
+            music: 0.05,
+            ..Default::default()
+        });
+        app.insert_resource(PendingAction(Some(MenuAction::ResetDefaults)));
+        app.add_systems(Update, handle_menu_action);
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<UserSettings>().persisted,
+            PersistedSettings::default()
+        );
+        assert!(path.exists(), "reset must persist settings.ron");
+        assert_eq!(load_persisted(&path), PersistedSettings::default());
+        assert_eq!(
+            app.world().resource::<PendingAction>().0,
+            None,
+            "action must be consumed"
+        );
+        let sync = app.world().resource::<RuntimeSync>();
+        assert!(sync.settle_pending);
+        assert_eq!(sync.snapshot, None);
+        let q = app.world().resource::<QualitySettings>();
+        assert!(!q.adapter_resolved, "Auto must free the adapter probe");
+        let a = app.world().resource::<AudioSettings>();
+        assert_eq!(a.master, PersistedSettings::default().master);
+        assert_eq!(a.music, PersistedSettings::default().music);
+        assert_eq!(a.sfx, PersistedSettings::default().sfx);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2752,7 +2863,7 @@ mod tests {
     #[test]
     fn action_map_covers_every_row() {
         assert_eq!(row_count(MenuScreen::Main), 3);
-        assert_eq!(row_count(MenuScreen::Settings), 12);
+        assert_eq!(row_count(MenuScreen::Settings), 13);
         assert_eq!(row_count(MenuScreen::Credits), 1);
         for idx in 0..row_count(MenuScreen::Settings) {
             assert!(action_for(MenuScreen::Settings, idx, 1).is_some());
@@ -2784,9 +2895,22 @@ mod tests {
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 11, 1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 11, -1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 12, 1),
             Some(MenuAction::Back)
         );
-        assert_eq!(action_for(MenuScreen::Settings, 12, 1), None);
+        assert_eq!(
+            action_for(MenuScreen::Settings, 12, -1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(action_for(MenuScreen::Settings, 13, 1), None);
+        assert_eq!(action_for(MenuScreen::Settings, 13, -1), None);
     }
 
     #[test]
