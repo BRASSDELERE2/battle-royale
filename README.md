@@ -142,7 +142,20 @@ Working, in the current build:
   helper with named constants `SPLASH_PULSE_AMP = 0.09` and
   `SPLASH_PULSE_RAD_PER_S = 6.0` (same 1.09 crest / 0.91 trough shape as
   before for finite time, while non-finite time rests at exactly 1.0
-  instead of writing NaN into the UI transform); rows:
+  instead of writing NaN into the UI transform). Its colour breathes in
+  sync with that wobble: pure guarded `splash_pulse_tint(t)` interpolates
+  each channel with the same `s = 0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)`
+  phase from classic splash yellow `SPLASH_TINT_BASE_RGB` `[1.0, 0.98,
+  0.28]` at the trough to paler, brighter gold `SPLASH_TINT_CREST_RGB`
+  `[1.0, 1.0, 0.55]` at the crest (so the scale crest is also the
+  brightest tint; the midpoint tint sits at `t = 0` / scale 1.0, period
+  `TAU / SPLASH_PULSE_RAD_PER_S`), falling back to base yellow for
+  non-finite time; `SPLASH_YELLOW` derives from `SPLASH_TINT_BASE_RGB` so
+  the spawn colour and trough tint are identical. `pulse_splash` writes
+  the tint to the splash `TextColor` only when it changed alongside the
+  existing scale write; splash text, re-roll logic
+  (`reroll_splash_on_main_open` / `next_splash`), rotation, font, shadow
+  and all buttons/screens are unchanged; rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/

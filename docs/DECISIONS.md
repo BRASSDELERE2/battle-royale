@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#730)
+## Client feature/graphics pass (2026-12-15, PRs #394-#732)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3166,6 +3166,30 @@
   `hit_pop_spark_count_for_scales_base_and_guards` and
   `impact_chip_count_for_scales_base_and_guards` added (existing tests
   unchanged; 648 tests at merge).
+- **Main-menu splash tint pulse (#732)**: `menu.rs` gains
+  `pub const SPLASH_TINT_BASE_RGB: [f32; 3] = [1.0, 0.98, 0.28]` (classic
+  splash yellow at the scale trough) and
+  `pub const SPLASH_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 0.55]` (paler,
+  brighter sunlit gold at the crest) right after `SPLASH_PULSE_RAD_PER_S`;
+  `SPLASH_YELLOW` now derives from `SPLASH_TINT_BASE_RGB` so the spawn
+  colour and trough tint are identical. Pure
+  `pub fn splash_pulse_tint(t: f32) -> [f32; 3]` right after
+  `splash_pulse_scale`: non-finite `t` returns the base tint; otherwise
+  `s = 0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)` (same phase/rate as
+  the scale wobble, so the scale crest is also the brightest tint) and
+  each channel interpolates from base (s = 0, trough) to crest (s = 1,
+  crest) - finite, bounded between base and crest, deterministic, midpoint
+  at `t = 0` and `t = PI / SPLASH_PULSE_RAD_PER_S` (where scale == 1.0),
+  period `TAU / SPLASH_PULSE_RAD_PER_S`. `pulse_splash` now queries
+  `(&mut UiTransform, &mut TextColor), With<SplashText>`, sets the
+  unchanged `tr.scale = Vec2::splat(scale)` and writes
+  `color.0 = Color::srgb(tint[0], tint[1], tint[2])` only when it changed.
+  Splash text, re-roll logic (`reroll_splash_on_main_open` /
+  `next_splash`), scale pulse, rotation, font, shadow and all
+  buttons/screens stay unchanged. Module docs updated; tests
+  `splash_pulse_tint_breathes_between_base_and_crest` and
+  `splash_pulse_tint_base_matches_splash_yellow` added (no existing tests
+  modified; 650 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
