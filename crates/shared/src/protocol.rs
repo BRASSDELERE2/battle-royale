@@ -1904,6 +1904,25 @@ mod tests {
     }
 
     #[test]
+    fn input_batch_two_neutral_exact_bytes() {
+        // InputBatch neutral(300)+neutral(301): client tag +
+        // variant (1) + vec len 2 + per-input seq varint + zero
+        // move_vec + four false bools + aim (0,0,-1) payloads.
+        let msg = ClientMsg::InputBatch {
+            inputs: vec![PlayerInput::neutral(300), PlayerInput::neutral(301)],
+        };
+        let bytes = encode_client(&msg);
+        let mut expected = vec![1, 1, 2];
+        for seq in [0xAC_u8, 0xAD_u8] {
+            expected.extend([seq, 0x02]);
+            expected.extend([0_u8; 20]);
+            expected.extend([0, 0, 0x80, 0xBF]);
+        }
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
