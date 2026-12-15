@@ -125,7 +125,10 @@ Working, in the current build:
   UDP server persists wallets to `battle.db` (`BR_DB` env to relocate);
   bots/tests use an in-memory store. Joining grants 1000 tokens.
 - Lobby flow: Minecraft-style main menu (dirt backdrop, beveled stone
-  buttons, yellow splash text; rows: Play, Settings, Credits, Controls,
+  buttons, angled yellow splash text that re-rolls on each return to the
+  main menu — Back from a sub-screen or returning from a match — via
+  deterministic seed progression, with the startup splash unchanged; rows:
+  Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
   render scale/resolution/fullscreen/volumes/sensitivity, field of view
@@ -169,7 +172,10 @@ Working, in the current build:
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
-  with a fresh hit flash still taking precedence. Health damage also kicks
+  with a fresh hit flash still taking precedence. While health is low
+  (above 0 and below 30%) the health bar pulses between deep red and
+  warning red-orange, a fresh damage flash takes precedence in flat red,
+  and an empty bar is shown deep red. Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
   and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
@@ -203,8 +209,12 @@ Working, in the current build:
   thickness scaled per weapon: sniper 1.5x, LMG 1.2x, rifle 1.0x,
   shotgun 0.85x, SMG 0.75x), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
-  sway and a subtle idle breathing sway, and dry firing on an empty
-  magazine or mid-reload adds a small decaying viewmodel dip/back nudge
+  sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
+  trails up to 12 mm opposite lateral motion in camera space, eased at
+  10/s, exactly zero at rest and when dead), a sprint pose (while
+  sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
+  about the view axis, returning when not sprinting), and dry firing on
+  an empty magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
   ~143 ms) without kicking the camera, while the viewmodel recoil kick is
   scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
