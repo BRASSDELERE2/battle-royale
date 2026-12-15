@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#605)
+## Client feature/graphics pass (2026-12-15, PRs #394-#607)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1798,6 +1798,22 @@
   `ReloadFill` spawn/marker stay untouched. Module docs updated; tests
   `ammo_bar_progress_uses_reload_or_mag_fraction` and
   `ammo_bar_color_heats_during_reload_and_keeps_low_idle`.
+- **Per-weapon viewmodel reload dip/roll scale (#607)**: `game.rs` gains pure
+  `pub fn viewmodel_reload_scale(weapon_id: &str) -> f32`: sniper 1.25, lmg
+  1.15, shotgun 1.1, smg 0.85, rifle/unknown/empty 1.0 (finite, in
+  `[0.5, 1.5]`). Pure `pub fn viewmodel_reload_pose(reloading: f32,
+  reload_s: f32, weapon_id: &str) -> (f32, f32)` returns
+  `(reload_dip(reloading, reload_s) * scale, reload_roll(reloading,
+  reload_s) * scale)` with `scale = viewmodel_reload_scale(weapon_id)`; it
+  is exactly `(0.0, 0.0)` at rest or for invalid/non-finite reload values
+  (dip in `0.0..=1.5`, roll in `0.0..=1.5 * RELOAD_ROLL_RAD`). `update_viewmodel`
+  derives `(dip, roll)` from `viewmodel_reload_pose(local.reloading,
+  local.weapon.reload_s, &local.weapon.id)` replacing the inline
+  `reload_dip`/`reload_roll` calls; downstream uses and constants
+  (`RELOAD_DIP_DOWN_M`, `RELOAD_DIP_BACK_M`, `RELOAD_ROLL_RAD`,
+  `RELOAD_PITCH_RAD`) are unchanged. Module docs gain a viewmodel reload
+  animation section; tests `viewmodel_reload_scale_per_weapon_and_catalog`
+  and `viewmodel_reload_pose_scales_dip_and_roll_per_weapon`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
