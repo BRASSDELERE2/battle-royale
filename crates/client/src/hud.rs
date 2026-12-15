@@ -1,10 +1,14 @@
 //! HUD: health/shield bars (ghost trail + damage flash), ammo counter +
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
-//! vignette, death screen, F1 debug, H help.
+//! vignette, death screen, F1 debug, H help, projected remote-player
+//! nameplates.
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
-//! per-frame `Val`/`Color` writes with no allocation.
+//! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
+//! fixed pool of [`NAMEPLATE_SLOTS`] HUD labels re-placed per frame from
+//! the world camera projection (text rewritten only when id/health
+//! change).
 //!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
@@ -26,12 +30,23 @@
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
 //!   only), so a direction arrow would be invented data.
+//! - Remote-player nameplates: `RemotePlayers.health` (id + 0..=100 health)
+//!   and `RemotePlayers.buffers` sampled at the same
+//!   `net.server_now_estimate()` / `INTERP_DELAY_S` as `update_remotes`,
+//!   anchored 2.2 m above the interpolated feet and projected through the
+//!   `WorldCamera` (in Bevy 0.20 `Camera::world_to_viewport` already
+//!   returns logical viewport pixels, matching UI `Node` units).
 
 use bevy::prelude::*;
+use bevy::ui::FocusPolicy;
+use bevy::window::PrimaryWindow;
 use shared::movement::GrapplePhase;
 use std::collections::{HashMap, VecDeque};
 
-use crate::game::{CameraState, KeyBindings, LocalPlayer, LocalWorld, NetClient, RemotePlayers};
+use crate::game::{
+    CameraState, INTERP_DELAY_S, KeyBindings, LocalPlayer, LocalWorld, NetClient, RemotePlayers,
+    ViewmodelCamera, WorldCamera,
+};
 
 /// Server countdown length: 180 ticks at 60 Hz (server `COUNTDOWN_TICKS`).
 /// `LobbyUpdate` carries no ticks-remaining field, so the big countdown
@@ -79,6 +94,36 @@ const CROSS_CAP_PX: f32 =
     CROSS_BASE_PX + CROSS_MOVE_PX + CROSS_RECOIL_PX + CROSS_MUZZLE_PX + CROSS_AIR_PX;
 const CROSS_COLOR: Color = Color::srgba(0.95, 0.97, 1.0, 0.90);
 const CROSS_RELOAD_COLOR: Color = Color::srgba(0.80, 0.70, 0.45, 0.55);
+
+// Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
+// despawn): every slot is spawned once in `spawn_hud` with
+// `Visibility::Hidden` and driven by `update_nameplates`.
+/// Number of pooled nameplate labels (max remotes labelled at once).
+pub const NAMEPLATE_SLOTS: usize = 8;
+/// Nameplate anchor height above a remote player's interpolated feet (m):
+/// clears the ~1.8 m torso/head cuboids.
+pub const NAMEPLATE_HEIGHT_M: f32 = 2.2;
+/// Beyond this camera-to-anchor distance (m) a nameplate is hidden.
+pub const NAMEPLATE_MAX_DIST_M: f32 = 80.0;
+/// Health fraction strictly above this is the green "high" band; strictly
+/// above [`NAMEPLATE_LOW_HP`] (and at/below the high threshold) is amber;
+/// everything at/below [`NAMEPLATE_LOW_HP`] is red-orange.
+const NAMEPLATE_HIGH_HP: f32 = 0.5;
+const NAMEPLATE_LOW_HP: f32 = 0.25;
+const NAMEPLATE_HIGH_COLOR: Color = Color::srgb(0.45, 0.90, 0.45);
+const NAMEPLATE_MID_COLOR: Color = Color::srgb(1.0, 0.78, 0.25);
+const NAMEPLATE_LOW_COLOR: Color = Color::srgb(1.0, 0.38, 0.20);
+/// Nameplate label geometry (logical HUD pixels).
+const NAMEPLATE_WIDTH_PX: f32 = 96.0;
+const NAMEPLATE_FONT_PX: f32 = 13.0;
+/// Vertical lift of the label's top edge above the projected anchor so the
+/// text sits just over the player rather than covering the head.
+const NAMEPLATE_LIFT_PX: f32 = 18.0;
+/// Small slack (logical px) outside the viewport edges where an anchor is
+/// still accepted, so a label straddling the screen edge stays visible.
+const NAMEPLATE_MARGIN_PX: f32 = 24.0;
+/// Global UI z-index of the nameplate pool so labels draw over the panels.
+const NAMEPLATE_Z_INDEX: i32 = 20;
 
 #[derive(Resource)]
 pub struct HudState {
@@ -380,6 +425,98 @@ fn crosshair_tick_offset(vertical: bool, positive: bool, gap: f32) -> (f32, f32)
     if vertical { (half, axis) } else { (axis, half) }
 }
 
+/// World-space anchor of a remote player's nameplate: 2.2 m above the
+/// interpolated feet position. Pure.
+pub fn nameplate_anchor(feet: Vec3) -> Vec3 {
+    feet + Vec3::Y * NAMEPLATE_HEIGHT_M
+}
+
+/// Whether a projected remote player deserves a nameplate this frame.
+///
+/// `screen_x`/`screen_y` are the projected anchor in logical viewport
+/// pixels, `w`/`h` the logical viewport size, `alive` the remote's
+/// health > 0 state and `dist` the camera-to-anchor distance in metres.
+/// Visible only when alive, every input finite, the viewport non-empty,
+/// `0..=NAMEPLATE_MAX_DIST_M` in range, and the anchor strictly inside
+/// the viewport grown by [`NAMEPLATE_MARGIN_PX`] on every side. Pure.
+pub fn nameplate_visible(
+    screen_x: f32,
+    screen_y: f32,
+    w: f32,
+    h: f32,
+    alive: bool,
+    dist: f32,
+) -> bool {
+    if !alive {
+        return false;
+    }
+    if !(screen_x.is_finite()
+        && screen_y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && dist.is_finite())
+    {
+        return false;
+    }
+    if w <= 0.0 || h <= 0.0 || dist < 0.0 || dist > NAMEPLATE_MAX_DIST_M {
+        return false;
+    }
+    screen_x > -NAMEPLATE_MARGIN_PX
+        && screen_x < w + NAMEPLATE_MARGIN_PX
+        && screen_y > -NAMEPLATE_MARGIN_PX
+        && screen_y < h + NAMEPLATE_MARGIN_PX
+}
+
+/// Nameplate text colour from a health fraction.
+///
+/// Bands: strictly above 0.5 green (0.45, 0.90, 0.45), strictly above
+/// 0.25 up to 0.5 amber (1.0, 0.78, 0.25), at/below 0.25 red-orange
+/// (1.0, 0.38, 0.20). NaN falls back to full health (green), +/-infinity
+/// clamp to the high/low end bands, and finite input is clamped to
+/// `0.0..=1.0`, so the result is always one of the three finite band
+/// colours. Pure, no alloc.
+pub fn nameplate_color(hp_frac: f32) -> Color {
+    let f = if hp_frac.is_nan() {
+        1.0
+    } else {
+        hp_frac.clamp(0.0, 1.0)
+    };
+    if f > NAMEPLATE_HIGH_HP {
+        NAMEPLATE_HIGH_COLOR
+    } else if f > NAMEPLATE_LOW_HP {
+        NAMEPLATE_MID_COLOR
+    } else {
+        NAMEPLATE_LOW_COLOR
+    }
+}
+
+/// Top-left UI position `(left, top)` of a nameplate label whose anchor
+/// projected to `(px, py)` logical pixels: horizontally centred on the
+/// anchor via the fixed label width, lifted [`NAMEPLATE_LIFT_PX`] so the
+/// text sits above the anchor. Pure.
+fn nameplate_top_left(px: f32, py: f32) -> (f32, f32) {
+    (px - NAMEPLATE_WIDTH_PX * 0.5, py - NAMEPLATE_LIFT_PX)
+}
+
+/// What a nameplate pool slot should show this frame.
+#[derive(Clone, Copy)]
+struct NameplatePlacement {
+    id: u16,
+    hp: u8,
+    left: f32,
+    top: f32,
+    color: Color,
+}
+
+/// Last text written to a slot so the label string is only rebuilt when
+/// the id or health actually changes (no per-frame `format!`).
+#[derive(Clone, Copy, Default)]
+struct NameplateTextCache {
+    id: u16,
+    hp: u8,
+    valid: bool,
+}
+
 /// Zone/alive status line (top-centre). Pure (unit-tested).
 fn format_status(
     lobby_state: u8,
@@ -461,6 +598,10 @@ struct UiFill;
 /// numeric texts). Hidden while a menu screen is open.
 #[derive(Component)]
 struct HudPanel;
+/// One of the [`NAMEPLATE_SLOTS`] pooled remote-player nameplate labels.
+/// The payload is the fixed pool slot index (`0..NAMEPLATE_SLOTS`).
+#[derive(Component)]
+struct NameplateSlot(usize);
 #[derive(Component)]
 struct HpFill;
 #[derive(Component)]
@@ -512,7 +653,7 @@ struct CrosshairTickRow<'w> {
 pub fn install(app: &mut App) {
     app.init_resource::<HudState>()
         .add_systems(Startup, spawn_hud)
-        .add_systems(Update, update_hud);
+        .add_systems(Update, (update_hud, update_nameplates.after(update_hud)));
 }
 
 fn text_node(
@@ -892,6 +1033,40 @@ fn spawn_hud(mut commands: Commands) {
     );
     commands.entity(e).insert(HelpText);
     commands.entity(e).insert(Visibility::Hidden);
+
+    // Remote-player nameplates: fixed pool spawned once, hidden until
+    // `update_nameplates` projects a visible remote into the slot. Each
+    // label is a Text node with a fixed width + centred layout so the
+    // system can centre it on the projected anchor without measuring it.
+    // `FocusPolicy::Pass` keeps the labels click-through; `GlobalZIndex`
+    // draws them above every other HUD root.
+    for i in 0..NAMEPLATE_SLOTS {
+        commands.spawn((
+            NameplateSlot(i),
+            Text::new(""),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(NAMEPLATE_WIDTH_PX),
+                ..default()
+            },
+            TextLayout::justify(Justify::Center),
+            TextFont {
+                font_size: FontSize::Px(NAMEPLATE_FONT_PX),
+                ..default()
+            },
+            TextColor(NAMEPLATE_HIGH_COLOR),
+            TextShadow {
+                offset: Vec2::splat(1.0),
+                color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+            },
+            Visibility::Hidden,
+            GlobalZIndex(NAMEPLATE_Z_INDEX),
+            FocusPolicy::Pass,
+            Name::new(format!("Nameplate{i}")),
+        ));
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / ParamSet + Query tuples
@@ -914,7 +1089,10 @@ fn update_hud(
         '_,
         (
             Query<&mut Visibility, With<HudPanel>>,
-            Query<HudTextRow>,
+            // Nameplate labels are their own Text/Node pool driven by
+            // `update_nameplates`; keep them out of the HUD text rows so
+            // this system never overwrites their Visibility.
+            Query<HudTextRow, Without<NameplateSlot>>,
             Query<CrosshairTickRow>,
         ),
     >,
@@ -1394,6 +1572,132 @@ fn update_hud(
     }
 }
 
+/// Remote-player nameplates: a fixed-size pure helper output per frame.
+///
+/// Each frame: sample `render_t = net.server_now_estimate()`, iterate
+/// remote ids ascending (deterministic, stable slot order) that have
+/// `health > 0`, a snapshot buffer and an interpolated feet position, anchor
+/// [`NAMEPLATE_HEIGHT_M`] above the feet, project through the `WorldCamera`
+/// (logical viewport px in Bevy 0.20), reject out-of-bounds/dead/far/behind-
+/// camera anchors via [`nameplate_visible`], and assign the first
+/// [`NAMEPLATE_SLOTS`] survivors to slots in id order. Then one pass over the
+/// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
+/// `cfg.max_health`), visibility, and rebuilds the `#id  hp` string only when
+/// the slot's id/health changed. The whole pass hides the pool while a menu
+/// is open (same gate as the rest of the HUD). No runtime spawn/despawn and
+/// only one `format!` per changed label.
+/// The single world camera (never the dedicated viewmodel camera).
+type WorldCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Camera, &'static GlobalTransform),
+    (With<WorldCamera>, Without<ViewmodelCamera>),
+>;
+
+#[allow(clippy::too_many_arguments)] // Bevy system params (ECS-injected)
+fn update_nameplates(
+    net: Res<NetClient>,
+    remotes: Res<RemotePlayers>,
+    world: Res<LocalWorld>,
+    menu: Option<Res<crate::menu::MenuState>>,
+    cameras: WorldCameraQuery,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut slots: Query<(
+        &NameplateSlot,
+        &mut Text,
+        &mut TextColor,
+        &mut Node,
+        &mut Visibility,
+    )>,
+    mut text_cache: Local<[NameplateTextCache; NAMEPLATE_SLOTS]>,
+) {
+    let menu_open = menu
+        .as_deref()
+        .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    let mut placed: [Option<NameplatePlacement>; NAMEPLATE_SLOTS] = [None; NAMEPLATE_SLOTS];
+    if !menu_open
+        && let Ok((camera, cam_xf)) = cameras.single()
+        && let Ok(window) = windows.single()
+    {
+        let w = window.width();
+        let h = window.height();
+        let cam_pos = cam_xf.translation();
+        let render_t = net.server_now_estimate();
+        let mut ids: Vec<u16> = remotes
+            .health
+            .iter()
+            .filter(|(_, hp)| **hp > 0)
+            .map(|(id, _)| *id)
+            .filter(|id| remotes.buffers.contains_key(id))
+            .collect();
+        ids.sort_unstable();
+        let mut next_slot = 0usize;
+        for id in ids {
+            if next_slot >= NAMEPLATE_SLOTS {
+                break;
+            }
+            let Some(&hp) = remotes.health.get(&id) else {
+                continue;
+            };
+            if hp == 0 {
+                continue;
+            }
+            let Some(buf) = remotes.buffers.get(&id) else {
+                continue;
+            };
+            let Some(feet) = buf.sample_at(render_t, INTERP_DELAY_S) else {
+                continue;
+            };
+            let anchor = nameplate_anchor(feet);
+            let dist = anchor.distance(cam_pos);
+            if !dist.is_finite() {
+                continue;
+            }
+            let Ok(screen) = camera.world_to_viewport(cam_xf, anchor) else {
+                continue;
+            };
+            if !nameplate_visible(screen.x, screen.y, w, h, true, dist) {
+                continue;
+            }
+            let (left, top) = nameplate_top_left(screen.x, screen.y);
+            let hp_frac = frac(hp as f32, world.cfg.max_health);
+            placed[next_slot] = Some(NameplatePlacement {
+                id,
+                hp,
+                left,
+                top,
+                color: nameplate_color(hp_frac),
+            });
+            next_slot += 1;
+        }
+    }
+    for (slot, mut text, mut color, mut node, mut vis) in &mut slots {
+        let idx = slot.0;
+        if idx >= NAMEPLATE_SLOTS {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        if let Some(p) = placed[idx] {
+            node.left = Val::Px(p.left);
+            node.top = Val::Px(p.top);
+            color.0 = p.color;
+            let cache = &mut text_cache[idx];
+            if !cache.valid || cache.id != p.id || cache.hp != p.hp {
+                text.0 = format!("#{}  {}", p.id, p.hp);
+                *cache = NameplateTextCache {
+                    id: p.id,
+                    hp: p.hp,
+                    valid: true,
+                };
+            }
+            *vis = Visibility::Visible;
+        } else {
+            text_cache[idx].valid = false;
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,5 +2048,139 @@ mod tests {
         // Shield regen snaps the ghost up immediately.
         g.step(0.8, 0.016);
         assert!((g.value - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn nameplate_color_health_bands() {
+        // High health (> 0.5): green-dominant, including full health.
+        for f in [0.51f32, 0.75, 1.0] {
+            let c = nameplate_color(f).to_srgba();
+            assert!(c.green > c.red && c.green > c.blue, "f={f} {c:?}");
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+        }
+        // Mid health (0.25 < f <= 0.5, e.g. 0.4): amber (red > green > blue).
+        for f in [0.26f32, 0.4, 0.5] {
+            let c = nameplate_color(f).to_srgba();
+            assert!(c.red > c.green && c.green > c.blue, "f={f} {c:?}");
+            assert!(c.green > 0.5, "amber must keep a strong green: f={f} {c:?}");
+        }
+        // Low health (<= 0.25, including 0.0): red-dominant, orange-leaning.
+        for f in [0.0f32, 0.1, 0.25] {
+            let c = nameplate_color(f).to_srgba();
+            assert!(c.red > c.green && c.red > c.blue, "f={f} {c:?}");
+            assert!(c.green < 0.5, "low band must not look yellow: f={f} {c:?}");
+        }
+        // Non-finite inputs still yield a finite, defined band colour:
+        // NaN maps to full health (green), infinities clamp to the ends.
+        for weird in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.0, 3.0] {
+            let c = nameplate_color(weird).to_srgba();
+            assert!(
+                c.red.is_finite()
+                    && c.green.is_finite()
+                    && c.blue.is_finite()
+                    && c.alpha.is_finite(),
+                "{weird}: {c:?}"
+            );
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!((0.0..=1.0).contains(&ch), "{weird}: {c:?}");
+            }
+        }
+        let nan = nameplate_color(f32::NAN).to_srgba();
+        let full = nameplate_color(1.0).to_srgba();
+        assert_eq!(nan, full, "NaN falls in the full-health band");
+        assert!(nan.green > nan.red && nan.green > nan.blue);
+        let pos_inf = nameplate_color(f32::INFINITY).to_srgba();
+        assert_eq!(pos_inf, full, "+inf clamps to full health");
+        let neg_inf = nameplate_color(f32::NEG_INFINITY).to_srgba();
+        assert_eq!(neg_inf, nameplate_color(0.0).to_srgba(), "-inf clamps to 0");
+    }
+
+    #[test]
+    fn nameplate_visible_bounds_and_gates() {
+        let (w, h) = (1280.0f32, 720.0f32);
+        // Inside the viewport (centre and near an edge).
+        assert!(nameplate_visible(640.0, 360.0, w, h, true, 10.0));
+        assert!(nameplate_visible(1.0, 1.0, w, h, true, 0.0));
+        assert!(nameplate_visible(w - 1.0, h - 1.0, w, h, true, 79.0));
+        // Inside the margin just outside each edge.
+        let m = NAMEPLATE_MARGIN_PX;
+        assert!(nameplate_visible(-m + 0.01, 360.0, w, h, true, 5.0));
+        assert!(nameplate_visible(w + m - 0.01, 360.0, w, h, true, 5.0));
+        assert!(nameplate_visible(640.0, -m + 0.01, w, h, true, 5.0));
+        assert!(nameplate_visible(640.0, h + m - 0.01, w, h, true, 5.0));
+        // At the margin boundary and just beyond it: hidden.
+        assert!(!nameplate_visible(-m, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(-m - 0.01, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(w + m, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(w + m + 0.01, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(640.0, -m, w, h, true, 5.0));
+        assert!(!nameplate_visible(640.0, h + m, w, h, true, 5.0));
+        // Far outside the viewport.
+        assert!(!nameplate_visible(-500.0, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(640.0, h + 500.0, w, h, true, 5.0));
+        // Dead remotes never get a plate.
+        assert!(!nameplate_visible(640.0, 360.0, w, h, false, 5.0));
+        assert!(!nameplate_visible(640.0, 360.0, w, h, false, 0.0));
+        // Distance gate: at the cap is visible, past it is hidden.
+        assert!(nameplate_visible(
+            640.0,
+            360.0,
+            w,
+            h,
+            true,
+            NAMEPLATE_MAX_DIST_M
+        ));
+        assert!(!nameplate_visible(
+            640.0,
+            360.0,
+            w,
+            h,
+            true,
+            NAMEPLATE_MAX_DIST_M + 0.01
+        ));
+        assert!(!nameplate_visible(640.0, 360.0, w, h, true, 200.0));
+        assert!(!nameplate_visible(640.0, 360.0, w, h, true, -1.0));
+        // Non-finite inputs are never visible.
+        assert!(!nameplate_visible(f32::NAN, 360.0, w, h, true, 5.0));
+        assert!(!nameplate_visible(640.0, f32::NAN, w, h, true, 5.0));
+        assert!(!nameplate_visible(640.0, 360.0, f32::NAN, h, true, 5.0));
+        assert!(!nameplate_visible(
+            640.0,
+            360.0,
+            w,
+            f32::INFINITY,
+            true,
+            5.0
+        ));
+        assert!(!nameplate_visible(640.0, 360.0, w, h, true, f32::NAN));
+        assert!(!nameplate_visible(640.0, 360.0, w, h, true, f32::INFINITY));
+        assert!(!nameplate_visible(f32::INFINITY, 360.0, w, h, true, 5.0));
+        // Degenerate viewport.
+        assert!(!nameplate_visible(0.0, 0.0, 0.0, h, true, 5.0));
+        assert!(!nameplate_visible(0.0, 0.0, w, -1.0, true, 5.0));
+    }
+
+    #[test]
+    fn nameplate_anchor_sits_above_feet() {
+        let feet = Vec3::new(12.5, 3.0, -7.25);
+        let anchor = nameplate_anchor(feet);
+        let expected = feet + Vec3::new(0.0, 2.2, 0.0);
+        assert!(
+            (anchor - expected).length() < 1e-6,
+            "{anchor} vs {expected}"
+        );
+        assert!((anchor.y - feet.y - NAMEPLATE_HEIGHT_M).abs() < 1e-6);
+        assert_eq!(anchor.x, feet.x);
+        assert_eq!(anchor.z, feet.z);
+        // Different feet -> different anchors.
+        let other = nameplate_anchor(Vec3::new(-4.0, 0.5, 9.0));
+        assert!((anchor - other).length() > 1.0);
+        assert_ne!(anchor, other);
+        let (l1, t1) = nameplate_top_left(640.0, 360.0);
+        let (l2, t2) = nameplate_top_left(320.0, 180.0);
+        assert!((l1 - 640.0 + NAMEPLATE_WIDTH_PX * 0.5).abs() < 1e-6);
+        assert!((t1 - 360.0 + NAMEPLATE_LIFT_PX).abs() < 1e-6);
+        assert!(l1 != l2 && t1 != t2);
+        assert!((l1 - l2 - 320.0).abs() < 1e-6);
     }
 }
