@@ -297,8 +297,17 @@ Working, in the current build:
   to 14 px over 0.25 s (`WEAPON_SLOTS_POP_S`), armed on the same
   `weapon_changed` trigger as the equip toast (never on the first
   observed frame; a non-finite or non-positive pop timer shows the base
-  size), while the slot text format, colour, position and equip toast
-  logic stay unchanged), the local floor-loot pickup
+  size); the strip colour now syncs with the ammo state via
+  `weapon_slots_color` — amber `AMMO_RELOAD_COLOR` while reloading
+  (winning over the low pulse), the same red-orange low-ammo pulse
+  between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s
+  when low on ammo, alive and not reloading (non-finite time settles at
+  the midpoint), and the original resting steel-blue `WEAPON_SLOTS_COLOR`
+  `[0.82, 0.88, 0.96]` at alpha 0.92 otherwise (including dead players),
+  written per frame while the strip text stays cached, so the three
+  bottom-right readouts share one palette/phase, while the slot text
+  format, position, 14 px base, switch font pop and equip toast logic
+  stay unchanged), the local floor-loot pickup
   prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload)`,
   e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload)`, where
   total damage per shot is damage x pellets (pellets treated as at least 1;

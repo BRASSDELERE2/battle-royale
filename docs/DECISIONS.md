@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#722)
+## Client feature/graphics pass (2026-12-15, PRs #394-#724)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3079,6 +3079,28 @@
   updated; tests `mote_sway_is_bounded_guarded_and_per_index` and
   `mote_sway_layers_onto_drift_in_mote_position` added (639 tests at
   merge).
+- **HUD weapon-slot strip colour sync (#724)**: `hud.rs` adds
+  `pub const WEAPON_SLOTS_COLOR: Color = Color::srgba(0.82, 0.88, 0.96,
+  0.92)` (resting steel-blue spawn colour) and pure
+  `pub fn weapon_slots_color(reloading: bool, low_ammo: bool, alive: bool,
+  t: f32) -> Color` right after `ammo_sub_color`: when
+  `reloading || (low_ammo && alive)` it delegates to
+  `ammo_sub_color(reloading, low_ammo, alive, t)` (amber
+  `AMMO_RELOAD_COLOR` while reloading, winning over the low pulse;
+  per-channel sRGB pulse between `AMMO_LOW_COLOR` `[0.92, 0.28, 0.20]`
+  and `AMMO_LOW_PULSE_COLOR` `[1.0, 0.48, 0.36]` at
+  `AMMO_PULSE_RAD_PER_S = 7.0` rad/s when low on ammo, alive and not
+  reloading, non-finite `t` -> midpoint), else returns
+  `WEAPON_SLOTS_COLOR` (including dead players). `spawn_hud` spawns
+  `WeaponSlotsText` with `WEAPON_SLOTS_COLOR`, and the
+  `weapon_slots_m.is_some()` row branch in `update_hud` writes
+  `c.0 = weapon_slots_color(local.reloading > 0.0, low_ammo,
+  local.state.alive, t)` every frame (not gated on the ~0.1 s text
+  refresh) after the existing switch font pop, so all three bottom-right
+  readouts share one palette/phase; text content, 14 px base font and the
+  switch font pop are unchanged. Module docs updated; tests
+  `weapon_slots_color_rests_steel_and_syncs_with_ammo_state` and
+  `weapon_slots_color_constants_match_spawn` added (641 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
