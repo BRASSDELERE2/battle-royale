@@ -1494,6 +1494,11 @@ fn fixed_tick(
         // casing is not scaled by vfx_density).
         let (casing_off, casing_vel) = casing_eject(dir);
         vfx_q.casing(origin + casing_off, casing_vel);
+        // Muzzle smoke: one pale dust cube per shot rising from the muzzle
+        // (reuses the pooled DustPuff event, no new slot/material). The
+        // count is 1 and vfx.rs density scaling floors at 1, so it stays a
+        // light wisp even under automatic fire.
+        vfx_q.dust_puff(muzzle_smoke_pos(origin, casing_off, dir), 1);
         let world_hit = world.grid.raycast(origin, dir, local.weapon.range_m);
         let world_end = world_hit.map(|h| h.point);
         let mut end = world_end.unwrap_or(origin + dir * local.weapon.range_m);
@@ -1958,6 +1963,16 @@ fn net_recv(
                     eprintln!("client: LootSpawn {} items", local.loot_items.len());
                 }
                 ReliableServerEvent::LootDespawn { loot_id } => {
+                    // Pickup crate vanishes this frame: burst a small sparkle
+                    // + dust at its hover anchor before removing it, reusing
+                    // the pooled GrappleSpark/DustPuff events (no new slots
+                    // or materials). Remote pickups included, since every
+                    // client receives LootDespawn.
+                    if let Some(item) = local.loot_items.iter().find(|i| i.loot_id == loot_id) {
+                        let pos = loot_vanish_pos(item.pos_cm);
+                        vfx_q.grapple_spark(pos);
+                        vfx_q.dust_puff(pos, 3);
+                    }
                     local.loot_items.retain(|i| i.loot_id != loot_id);
                 }
                 ReliableServerEvent::LootPickupResult {
@@ -2385,6 +2400,50 @@ fn cam_punch_scale(weapon_id: &str) -> f32 {
         "smg" => 0.55,
         _ => 1.0,
     }
+}
+
+/// Vertical lift of the loot vanish burst above the decoded floor anchor.
+/// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
+/// the sparkle/dust pops where the crate visually floats.
+pub const LOOT_VANISH_LIFT_Y: f32 = 0.30;
+
+/// World-space anchor for the loot vanish burst: the decoded (cm -> m)
+/// `LootSpawn` position plus [`LOOT_VANISH_LIFT_Y`] (same lift as the
+/// hovering crate in `loot_visual.rs`). Pure and deterministic.
+pub fn loot_vanish_pos(pos_cm: [i32; 3]) -> Vec3 {
+    Vec3::new(
+        dequantize_cm(pos_cm[0]),
+        dequantize_cm(pos_cm[1]),
+        dequantize_cm(pos_cm[2]),
+    ) + Vec3::Y * LOOT_VANISH_LIFT_Y
+}
+
+/// How far ahead of the eye origin the muzzle smoke wisp spawns (metres),
+/// just past the casing ejection offset so the puff reads at the muzzle.
+pub const MUZZLE_SMOKE_FORWARD_M: f32 = 0.35;
+
+/// World-space position for the per-shot muzzle smoke wisp: `origin` plus
+/// the casing local offset `casing_off` plus `aim_dir` extended by
+/// [`MUZZLE_SMOKE_FORWARD_M`]. Zero/non-finite aim falls back to `-Z`
+/// (same convention as `casing_eject`); non-finite `origin` or `casing_off`
+/// contribute zero, so the result is always finite.
+pub fn muzzle_smoke_pos(origin: Vec3, casing_off: Vec3, aim_dir: Vec3) -> Vec3 {
+    let origin = if origin.is_finite() {
+        origin
+    } else {
+        Vec3::ZERO
+    };
+    let casing_off = if casing_off.is_finite() {
+        casing_off
+    } else {
+        Vec3::ZERO
+    };
+    let dir = if aim_dir.is_finite() && aim_dir.length_squared() > 1e-12 {
+        aim_dir.normalize()
+    } else {
+        Vec3::NEG_Z
+    };
+    origin + casing_off + dir * MUZZLE_SMOKE_FORWARD_M
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4019,5 +4078,100 @@ mod tests {
             let s = cam_punch_scale(&w.id);
             assert!(s.is_finite() && s > 0.0 && s <= 1.0, "{} scale {s}", w.id);
         }
+    }
+
+    #[test]
+    fn loot_vanish_pos_decodes_cm_and_applies_crate_lift() {
+        // 2800 cm = 28.0 m, 150 cm = 1.5 m + 0.30 hover lift = 1.8 m.
+        let p = loot_vanish_pos([2800, 150, 2800]);
+        assert!((p.x - 28.0).abs() < 1e-4, "x {}", p.x);
+        assert!((p.y - 1.8).abs() < 1e-4, "y {}", p.y);
+        assert!((p.z - 28.0).abs() < 1e-4, "z {}", p.z);
+        assert_eq!(
+            loot_vanish_pos([0, 0, 0]),
+            Vec3::new(0.0, LOOT_VANISH_LIFT_Y, 0.0)
+        );
+        // Matches the crate hover height documented in loot_visual.rs.
+        assert_eq!(LOOT_VANISH_LIFT_Y, crate::loot_visual::LOOT_HOVER_Y);
+        // Equals the dequantized anchor plus the lift.
+        let pos_cm = [-1234, 567, 8901];
+        let anchor = Vec3::new(
+            dequantize_cm(pos_cm[0]),
+            dequantize_cm(pos_cm[1]),
+            dequantize_cm(pos_cm[2]),
+        );
+        assert_eq!(
+            loot_vanish_pos(pos_cm),
+            anchor + Vec3::Y * LOOT_VANISH_LIFT_Y
+        );
+        assert!(loot_vanish_pos([i32::MAX, i32::MIN, 1]).is_finite());
+    }
+
+    #[test]
+    fn muzzle_smoke_pos_offsets_from_muzzle_along_aim() {
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        let casing_off = Vec3::new(0.22, -0.16, 0.0);
+        let p = muzzle_smoke_pos(origin, casing_off, Vec3::new(0.0, 0.0, -1.0));
+        let expected = Vec3::new(1.22, 1.84, 3.0 - MUZZLE_SMOKE_FORWARD_M);
+        assert!(
+            (p - expected).length() < 1e-4,
+            "got {p:?} expected {expected:?}"
+        );
+
+        // Non-unit aim is normalized: (0,-2,0) displaces exactly (0,-F,0).
+        let p = muzzle_smoke_pos(origin, casing_off, Vec3::new(0.0, -2.0, 0.0));
+        let expected = Vec3::new(1.22, 1.84, 3.0) + Vec3::new(0.0, -MUZZLE_SMOKE_FORWARD_M, 0.0);
+        assert!(
+            (p - expected).length() < 1e-4,
+            "got {p:?} expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn muzzle_smoke_pos_zero_and_nan_aim_fall_back_to_neg_z() {
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        let casing_off = Vec3::new(0.22, -0.16, 0.0);
+        let base = origin + casing_off;
+        for aim in [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::splat(f32::INFINITY),
+        ] {
+            let p = muzzle_smoke_pos(origin, casing_off, aim);
+            let disp = p - base;
+            assert!(
+                (disp - Vec3::new(0.0, 0.0, -MUZZLE_SMOKE_FORWARD_M)).length() < 1e-4,
+                "aim {aim:?} disp {disp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_pos_guards_non_finite_vectors_and_is_deterministic() {
+        let aim = Vec3::new(0.0, 0.0, -1.0);
+        let origin = Vec3::new(f32::NAN, 2.0, 3.0);
+        let casing_off = Vec3::new(0.22, f32::NAN, 0.0);
+        let p = muzzle_smoke_pos(origin, casing_off, aim);
+        assert!(p.is_finite(), "got {p:?}");
+        // Both bad vectors contribute zero, leaving only the aim extension.
+        let expected = Vec3::new(0.0, 0.0, -MUZZLE_SMOKE_FORWARD_M);
+        assert!(
+            (p - expected).length() < 1e-4,
+            "got {p:?} expected {expected:?}"
+        );
+        // Infinite components are likewise zeroed out.
+        let p_inf = muzzle_smoke_pos(
+            Vec3::new(f32::INFINITY, 1.0, 1.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+            aim,
+        );
+        assert!(p_inf.is_finite(), "got {p_inf:?}");
+        assert!((p_inf - expected).length() < 1e-4, "got {p_inf:?}");
+
+        // Deterministic: repeated calls give bit-identical results.
+        let o = Vec3::new(1.0, 2.0, 3.0);
+        let c = Vec3::new(0.22, -0.16, 0.0);
+        let a = Vec3::new(0.3, -0.2, -0.9);
+        assert_eq!(muzzle_smoke_pos(o, c, a), muzzle_smoke_pos(o, c, a));
     }
 }
