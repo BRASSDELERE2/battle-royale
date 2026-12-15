@@ -17,7 +17,11 @@
 //! - Palette constants `PAL_*` / [`PALETTE_NAMES`] (index 0 = empty).
 //!
 //! Keys: F2 cycle quality preset, F3 cycle AA mode, F4 toggle CAS
-//! sharpening, F5 toggle wireframe, F6 cycle fog density.
+//! sharpening, F5 toggle wireframe, F6 cycle fog density. Each press also
+//! shows a brief pooled bottom-centre [`RenderToast`] confirmation line
+//! (e.g. `QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`, `FOG DENSE`)
+//! for [`RENDER_TOAST_S`] seconds, stacked above the audio and screenshot
+//! toasts.
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -403,6 +407,144 @@ pub fn preset_name(p: QualityPreset) -> &'static str {
 /// far plane), 2 = denser (pulled in). Per-preset spans live in
 /// `shared::config::PresetTable` (`fog_start_m`/`fog_end_m`).
 pub const FOG_CYCLE_LEN: usize = 3;
+
+/// Total lifetime of the bottom-centre graphics hotkey confirmation toast,
+/// in seconds, counted down from the frame F2-F6 is pressed.
+pub const RENDER_TOAST_S: f32 = 1.2;
+
+/// Length of the final fade-out tail of the graphics hotkey toast, in
+/// seconds. The toast is fully opaque while its timer is at or above this
+/// value and fades linearly to zero alpha over the last
+/// [`RENDER_TOAST_FADE_S`] seconds.
+pub const RENDER_TOAST_FADE_S: f32 = 0.4;
+
+/// Vertical offset from the bottom of the screen for the render toast, in
+/// pixels. Stacked above the audio toast (104 px) and the F12 screenshot
+/// toast (72 px) so the three never overlap.
+pub const RENDER_TOAST_BOTTOM_PX: f32 = 136.0;
+
+/// Text shown in the render toast after F2 changes the quality preset.
+pub fn quality_toast_line(preset: QualityPreset) -> String {
+    format!("QUALITY {}", preset_name(preset).to_uppercase())
+}
+
+/// Text shown in the render toast after F3 cycles the anti-aliasing mode.
+pub fn aa_toast_line(mode: AaMode) -> String {
+    format!("AA {}", mode.name().to_uppercase())
+}
+
+/// Text shown in the render toast after F4 toggles CAS sharpening.
+pub fn cas_toast_line(on: bool) -> String {
+    if on {
+        "CAS ON".to_string()
+    } else {
+        "CAS OFF".to_string()
+    }
+}
+
+/// Text shown in the render toast after F5 toggles wireframe drawing.
+pub fn wireframe_toast_line(on: bool) -> String {
+    if on {
+        "WIREFRAME ON".to_string()
+    } else {
+        "WIREFRAME OFF".to_string()
+    }
+}
+
+/// Text shown in the render toast after F6 advances the fog density cycle
+/// (wraps modulo [`FOG_CYCLE_LEN`], matching `QualitySettings::fog_falloff`).
+pub fn fog_toast_line(fog_density_idx: usize) -> String {
+    match fog_density_idx % FOG_CYCLE_LEN {
+        0 => "FOG PRESET".to_string(),
+        1 => "FOG CLEAR".to_string(),
+        _ => "FOG DENSE".to_string(),
+    }
+}
+
+/// Opacity of the render hotkey toast for the remaining `timer` seconds (as
+/// a value in `[0.0, 1.0]`). Non-finite or non-positive timers yield `0.0`.
+/// While `timer` is at or above [`RENDER_TOAST_FADE_S`] the toast is fully
+/// opaque; below that it fades linearly to zero at `timer == 0.0`.
+pub fn render_toast_alpha(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    (timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)
+}
+
+/// State of the bottom-centre graphics hotkey confirmation toast. `timer` is
+/// the remaining lifetime in seconds (0 means hidden); `text` is the line to
+/// show when visible.
+#[derive(Resource, Default)]
+pub struct RenderToast {
+    pub timer: f32,
+    pub text: String,
+}
+
+/// Marker for the single pooled UI text node that renders [`RenderToast`].
+#[derive(Component)]
+struct RenderToastText;
+
+/// Startup: spawn the single pooled, initially hidden bottom-centre render
+/// toast text node, stacked above the audio toast (104 px) and the F12
+/// screenshot toast (72 px). It is reused for every F2-F6 press (no runtime
+/// spawn/despawn).
+fn spawn_render_toast(mut commands: Commands) {
+    commands.spawn((
+        Name::new("RenderToast"),
+        RenderToastText,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(18.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        TextShadow {
+            offset: Vec2::splat(2.0),
+            color: Color::srgba(0.0, 0.0, 0.0, 0.8),
+        },
+        TextLayout::justify(Justify::Center),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            bottom: Val::Px(RENDER_TOAST_BOTTOM_PX),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Visibility::Hidden,
+    ));
+}
+
+/// Update: count down the render toast timer, show the pooled text node with
+/// the armed line while visible, and fade its alpha out over the final
+/// [`RENDER_TOAST_FADE_S`] seconds. Hidden whenever the timer is zero.
+fn update_render_toast(
+    time: Res<Time>,
+    mut toast: ResMut<RenderToast>,
+    mut nodes: Query<(&mut Text, &mut Visibility, &mut TextColor), With<RenderToastText>>,
+) {
+    let dt = time.delta_secs();
+    if dt.is_finite() && dt > 0.0 {
+        toast.timer = (toast.timer - dt).max(0.0);
+    } else if !toast.timer.is_finite() {
+        toast.timer = 0.0;
+    }
+    let alpha = render_toast_alpha(toast.timer);
+    if alpha <= 0.0 {
+        for (_, mut vis, _) in &mut nodes {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+    for (mut text, mut vis, mut color) in &mut nodes {
+        if **text != toast.text {
+            **text = toast.text.clone();
+        }
+        color.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+        *vis = Visibility::Inherited;
+    }
+}
 
 /// Sun direction anchor: ~40 deg elevation, 45 deg azimuth (+x/+z quadrant),
 /// 40 m out (distance is irrelevant for a directional light; only the
@@ -1323,6 +1465,7 @@ pub fn install(app: &mut App) {
     app.insert_resource(WorldGrid(grid.clone()));
     app.insert_resource(QualitySettings::default());
     app.insert_resource(RenderStats::default());
+    app.init_resource::<RenderToast>();
     app.insert_resource(WarmupState::default());
     app.insert_resource(AaTestEnabled(aa_test));
     // AntiAliasPlugin (SMAA/TAA/FXAA/CAS) already comes from DefaultPlugins
@@ -1340,6 +1483,7 @@ pub fn install(app: &mut App) {
             spawn_voxel_world,
             spawn_warmup_cube,
             spawn_aa_test_geometry,
+            spawn_render_toast,
         )
             .chain(),
     );
@@ -1357,6 +1501,7 @@ pub fn install(app: &mut App) {
             warmup_tick,
         ),
     );
+    app.add_systems(Update, update_render_toast.after(handle_keys));
 
     info!(
         "render: WorldGrid ready {}x{}x{} voxels ({} m), AA_TEST={}, keys F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog",
@@ -1599,10 +1744,15 @@ fn probe_adapter(mut settings: ResMut<QualitySettings>, adapter: Option<Res<Rend
     }
 }
 
+/// Update: F2 cycles the quality preset, F3 the AA mode, F4 toggles CAS,
+/// F5 toggles wireframe and F6 cycles fog density. Each press also arms
+/// [`RenderToast`] with a confirmation line for [`RENDER_TOAST_S`] seconds;
+/// the toast resource is optional so bare tests without it still work.
 fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut settings: ResMut<QualitySettings>,
     mut wireframe_cfg: Option<ResMut<WireframeConfig>>,
+    mut toast: Option<ResMut<RenderToast>>,
 ) {
     if keys.just_pressed(KeyCode::F2) {
         settings.preset = next_preset(settings.preset);
@@ -1616,10 +1766,18 @@ fn handle_keys(
             settings.view_distance(),
             settings.table().shadow_map_size
         );
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = quality_toast_line(settings.preset);
+            t.timer = RENDER_TOAST_S;
+        }
     }
     if keys.just_pressed(KeyCode::F3) {
         settings.aa_mode = settings.aa_mode.next();
         info!("AA mode -> {}", settings.aa_mode.name());
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = aa_toast_line(settings.aa_mode);
+            t.timer = RENDER_TOAST_S;
+        }
     }
     if keys.just_pressed(KeyCode::F4) {
         settings.cas_enabled = !settings.cas_enabled;
@@ -1629,6 +1787,10 @@ fn handle_keys(
             cas_strength_for_render_scale(settings.render_scale),
             settings.render_scale
         );
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = cas_toast_line(settings.cas_enabled);
+            t.timer = RENDER_TOAST_S;
+        }
     }
     if keys.just_pressed(KeyCode::F5) {
         settings.wireframe = !settings.wireframe;
@@ -1639,6 +1801,10 @@ fn handle_keys(
             "wireframe -> {}",
             if settings.wireframe { "on" } else { "off" }
         );
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = wireframe_toast_line(settings.wireframe);
+            t.timer = RENDER_TOAST_S;
+        }
     }
     if keys.just_pressed(KeyCode::F6) {
         settings.fog_density_idx = (settings.fog_density_idx + 1) % FOG_CYCLE_LEN;
@@ -1647,6 +1813,10 @@ fn handle_keys(
                 "fog -> linear {:.0}m..{:.0}m (preset fog cycle)",
                 start, end
             );
+        }
+        if let Some(t) = toast.as_deref_mut() {
+            t.text = fog_toast_line(settings.fog_density_idx);
+            t.timer = RENDER_TOAST_S;
         }
     }
 }
@@ -2257,6 +2427,180 @@ mod tests {
         assert_eq!(EXPOSURE_EV100, 9.7);
         assert_eq!(EXPOSURE_EV100, Exposure::EV100_BLENDER);
         assert!(POST_SATURATION > 1.0 && POST_SATURATION <= 1.15);
+    }
+
+    #[test]
+    fn render_toast_line_helpers_format_all_values() {
+        assert_eq!(quality_toast_line(QualityPreset::Low), "QUALITY LOW");
+        assert_eq!(quality_toast_line(QualityPreset::Medium), "QUALITY MEDIUM");
+        assert_eq!(quality_toast_line(QualityPreset::High), "QUALITY HIGH");
+
+        assert_eq!(aa_toast_line(AaMode::Off), "AA OFF");
+        assert_eq!(aa_toast_line(AaMode::Fsr1), "AA FSR1");
+        assert_eq!(aa_toast_line(AaMode::Smaa), "AA SMAA");
+        assert_eq!(aa_toast_line(AaMode::Taa), "AA TAA");
+        assert_eq!(aa_toast_line(AaMode::Fxaa), "AA FXAA");
+
+        assert_eq!(cas_toast_line(true), "CAS ON");
+        assert_eq!(cas_toast_line(false), "CAS OFF");
+
+        assert_eq!(wireframe_toast_line(true), "WIREFRAME ON");
+        assert_eq!(wireframe_toast_line(false), "WIREFRAME OFF");
+
+        assert_eq!(fog_toast_line(0), "FOG PRESET");
+        assert_eq!(fog_toast_line(1), "FOG CLEAR");
+        assert_eq!(fog_toast_line(2), "FOG DENSE");
+        // Wraps modulo FOG_CYCLE_LEN like the fog cycle itself.
+        assert_eq!(fog_toast_line(3), "FOG PRESET");
+        assert_eq!(fog_toast_line(4), "FOG CLEAR");
+        assert_eq!(fog_toast_line(5), "FOG DENSE");
+        assert_eq!(fog_toast_line(FOG_CYCLE_LEN * 2), "FOG PRESET");
+
+        for line in [
+            quality_toast_line(QualityPreset::Low),
+            quality_toast_line(QualityPreset::Medium),
+            quality_toast_line(QualityPreset::High),
+            aa_toast_line(AaMode::Off),
+            aa_toast_line(AaMode::Fsr1),
+            aa_toast_line(AaMode::Smaa),
+            aa_toast_line(AaMode::Taa),
+            aa_toast_line(AaMode::Fxaa),
+            cas_toast_line(true),
+            cas_toast_line(false),
+            wireframe_toast_line(true),
+            wireframe_toast_line(false),
+            fog_toast_line(0),
+            fog_toast_line(1),
+            fog_toast_line(2),
+        ] {
+            assert!(!line.is_empty());
+            assert!(line.is_ascii(), "non-ASCII toast line: {line}");
+            assert!(!line.contains('\n') && !line.contains('\r'));
+            assert_eq!(line, line.clone());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning compile-time constants is the test's intent
+    fn render_toast_alpha_fades_and_guards() {
+        assert_eq!(RENDER_TOAST_S, 1.2);
+        assert_eq!(RENDER_TOAST_FADE_S, 0.4);
+        assert_eq!(RENDER_TOAST_BOTTOM_PX, 136.0);
+        assert!(RENDER_TOAST_S.is_finite() && RENDER_TOAST_S > 0.0);
+        assert!(RENDER_TOAST_FADE_S.is_finite() && RENDER_TOAST_FADE_S > 0.0);
+        assert!(RENDER_TOAST_FADE_S < RENDER_TOAST_S);
+        // Stacked above the audio toast at 104 px (and screenshot toast at 72).
+        assert!(RENDER_TOAST_BOTTOM_PX > 104.0);
+
+        // Guards: zero, negative, NaN and infinities all hide the toast.
+        assert_eq!(render_toast_alpha(0.0), 0.0);
+        assert_eq!(render_toast_alpha(-0.1), 0.0);
+        assert_eq!(render_toast_alpha(f32::NAN), 0.0);
+        assert_eq!(render_toast_alpha(f32::INFINITY), 0.0);
+        assert_eq!(render_toast_alpha(f32::NEG_INFINITY), 0.0);
+
+        // Full opacity at and above the fade tail.
+        assert_eq!(render_toast_alpha(1.2), 1.0);
+        assert_eq!(render_toast_alpha(0.4), 1.0);
+
+        // Linear fade below the fade tail.
+        assert!((render_toast_alpha(0.2) - 0.5).abs() < 1e-4);
+        assert!((render_toast_alpha(0.04) - 0.1).abs() < 1e-4);
+        assert_eq!(render_toast_alpha(0.0), 0.0);
+
+        // Sweep: finite, within [0, 1], non-decreasing as the timer rises.
+        let mut previous = 0.0_f32;
+        for i in 0..=120 {
+            let timer = i as f32 * 0.01;
+            let alpha = render_toast_alpha(timer);
+            assert!(alpha.is_finite());
+            assert!((0.0..=1.0).contains(&alpha));
+            assert!(alpha >= previous, "alpha decreased at timer {timer}");
+            assert_eq!(alpha, render_toast_alpha(timer));
+            previous = alpha;
+        }
+    }
+
+    fn handle_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
+        let mut app = App::new();
+        let mut input = ButtonInput::<KeyCode>::default();
+        for key in keys {
+            input.press(*key);
+        }
+        app.insert_resource(input);
+        app.init_resource::<QualitySettings>();
+        if with_toast {
+            app.init_resource::<RenderToast>();
+        }
+        app.add_systems(Update, handle_keys);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn handle_keys_arms_render_toast_and_keeps_settings() {
+        let default = QualitySettings::default();
+
+        // F2: preset advances and arms the quality toast.
+        let app = handle_keys_app(&[KeyCode::F2], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(settings.preset, next_preset(default.preset));
+        assert_eq!(settings.aa_mode, default_aa_for_preset(settings.preset));
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.text, quality_toast_line(settings.preset));
+        assert_eq!(toast.timer, RENDER_TOAST_S);
+
+        // F3: AA mode advances and arms the AA toast.
+        let app = handle_keys_app(&[KeyCode::F3], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(settings.aa_mode, default.aa_mode.next());
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.text, aa_toast_line(settings.aa_mode));
+        assert_eq!(toast.timer, RENDER_TOAST_S);
+
+        // F4: CAS flips and arms the CAS toast.
+        let app = handle_keys_app(&[KeyCode::F4], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(settings.cas_enabled, !default.cas_enabled);
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.text, cas_toast_line(settings.cas_enabled));
+        assert_eq!(toast.timer, RENDER_TOAST_S);
+
+        // F5: wireframe flips and arms the wireframe toast.
+        let app = handle_keys_app(&[KeyCode::F5], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(settings.wireframe, !default.wireframe);
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.text, wireframe_toast_line(settings.wireframe));
+        assert_eq!(toast.timer, RENDER_TOAST_S);
+
+        // F6: fog index cycles and arms the fog toast.
+        let app = handle_keys_app(&[KeyCode::F6], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(
+            settings.fog_density_idx,
+            (default.fog_density_idx + 1) % FOG_CYCLE_LEN
+        );
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.text, fog_toast_line(settings.fog_density_idx));
+        assert_eq!(toast.timer, RENDER_TOAST_S);
+
+        // No keys: defaults untouched, toast stays empty and disarmed.
+        let app = handle_keys_app(&[], true);
+        let settings = app.world().resource::<QualitySettings>();
+        assert_eq!(settings.preset, default.preset);
+        assert_eq!(settings.aa_mode, default.aa_mode);
+        assert_eq!(settings.cas_enabled, default.cas_enabled);
+        assert_eq!(settings.wireframe, default.wireframe);
+        assert_eq!(settings.fog_density_idx, default.fog_density_idx);
+        let toast = app.world().resource::<RenderToast>();
+        assert_eq!(toast.timer, 0.0);
+        assert!(toast.text.is_empty());
+
+        // Works without a RenderToast resource (Option param).
+        let app = handle_keys_app(&[KeyCode::F4], false);
+        assert!(app.world().resource::<QualitySettings>().cas_enabled);
+        assert!(app.world().get_resource::<RenderToast>().is_none());
     }
 
     #[test]
