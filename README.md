@@ -203,7 +203,12 @@ Working, in the current build:
   switch plus authoritative sync without double-playing), zone warning
   when the zone shrinks, a countdown tick when the lobby enters
   countdown, victory/defeat stingers on match end, impacts, hitmarkers,
-  grapple attach, death and purchases. Grapple sounds are generic RPG-audio candidates. Whiz-by recordings and outdoor ambience/menu loops are mapped in `audio.rs` (emission for ambience loops pending); stone/metal footsteps use genuine labelled CC0 sets.
+  grapple attach, death and purchases; also mantle on entering a mantle,
+  slide-end on leaving a slide, grapple fire on the ready input edge,
+  grapple release and cooldown-ready edges, shield break/damage, health
+  damage and a low-health warning at 30% max health, plus a soft hover
+  tick when the pointer enters a menu button on the active screen
+  (keyboard selection stays silent). Grapple sounds are generic RPG-audio candidates. Whiz-by recordings and outdoor ambience/menu loops are mapped in `audio.rs` (emission for ambience loops pending); stone/metal footsteps use genuine labelled CC0 sets.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
