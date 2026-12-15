@@ -300,6 +300,12 @@ Working, in the current build:
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
   server drops the zone radius, its alpha gently breathing between 78% and
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
+  the big gold centre countdown number now pops its font size on each tick
+  change (3 -> 2 -> 1) from the 92 px base up to ~112 px
+  (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
+  (`COUNTDOWN_POP_S`), with a non-finite or non-positive pop timer resting
+  at 92 px, while the number text/logic, gold colour, visibility and
+  FIGHT! banner stay unchanged,
   a "FIGHT!" banner marks the transition
   from countdown to live, its alpha composing the fade envelope with a
   gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite

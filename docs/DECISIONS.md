@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#645)
+## Client feature/graphics pass (2026-12-15, PRs #394-#647)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2181,6 +2181,29 @@
   `dust_puff_scaled_queues_size_scale_and_legacy_defaults_to_one` and the
   updated `dust_puff_queues_one_event_with_pos_and_count` (547 tests
   passed at merge).
+- **HUD countdown tick font-size pop (#647)**: `hud.rs` gains
+  `pub const COUNTDOWN_BASE_FONT_PX: f32 = 92.0`,
+  `pub const COUNTDOWN_POP_SCALE_AMP: f32 = 0.22` and
+  `pub const COUNTDOWN_POP_S: f32 = 0.25` next to `COUNTDOWN_S`, plus pure
+  `pub fn countdown_font_size(pop_timer: f32) -> f32` right after
+  `countdown_num`: non-finite or non-positive timers return the 92 px base
+  (`COUNTDOWN_BASE_FONT_PX`); otherwise
+  `t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0)` and it returns
+  `COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)`, peaking
+  at 112.24 px (92 * 1.22) and bounded `92.0..=112.24`, finite and
+  deterministic. `HudState` gained `countdown_pop_timer: f32` (default
+  0.0), decayed toward 0 in `update_hud` beside the banner timers; the
+  countdown row branch arms it to `COUNTDOWN_POP_S` whenever the displayed
+  countdown value changes (first showing of 3 since `countdown_shown`
+  starts at `u32::MAX`, then every 3 -> 2 -> 1 tick), resets it to 0.0
+  along with `countdown_shown = u32::MAX` when the countdown is hidden,
+  and writes `FontSize::Px(countdown_font_size(hud.countdown_pop_timer))`
+  to the row only when the size changed. `spawn_hud` now sizes the
+  countdown number with `COUNTDOWN_BASE_FONT_PX`; countdown logic
+  (`countdown_num`), visibility, gold colour, position and the FIGHT!
+  banner are unchanged. Module docs gained a countdown pop bullet; tests
+  `countdown_font_size_pops_and_decays` and
+  `countdown_font_size_matches_spawn_base` (549 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
