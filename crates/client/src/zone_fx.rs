@@ -20,7 +20,13 @@
 //! old sRGB white produced) inside the zone, and an HDR warm orange-red
 //! multiplier ([`ZONE_WALL_DANGER_TINT_RGB`]) outside the zone via
 //! [`wall_tint_rgb`] / [`wall_base_color`], turning the electric-blue wall
-//! into a danger glow. The material is unlit (pure emissive look, independent of sun
+//! into a danger glow. Crossing the zone boundary does not snap the tint:
+//! `update_zone_wall` keeps a per-system danger blend in `0.0..=1.0` stepped
+//! toward 1.0 while outside / 0.0 while inside by [`wall_danger_blend_step`]
+//! at [`ZONE_WALL_DANGER_FADE_PER_S`] (4.0/s, a full 0.25 s cross-fade), and
+//! renders it through [`wall_tint_rgb_blend`] / [`wall_base_color_blend`] so
+//! the wall eases smoothly between electric blue and the warm orange-red
+//! danger glow. The material is unlit (pure emissive look, independent of sun
 //! and shadows), blended (`AlphaMode::Blend`) so the alpha fade works, and
 //! `fog_enabled: false` so scene fog does not wash out or brighten the far
 //! side of the wall. `cull_mode: None` because the whole match happens
@@ -41,11 +47,16 @@
 //! modulated by [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`]
 //! and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`], and its base-colour rgb is
 //! multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so the electric-blue vertex
-//! colour shifts to a warm orange-red danger glow. Inside the zone the wall
+//! colour shifts to a warm orange-red danger glow. The rgb shift is eased
+//! over [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade) instead of
+//! snapping at the boundary; the blend step ignores non-finite or
+//! non-positive `dt` and clamps non-finite/out-of-range blend state so the
+//! tint can never receive NaN or inf. Inside the zone the wall
 //! breathes gently via [`wall_inside_pulse`] between
 //! [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0 at
 //! [`ZONE_WALL_INSIDE_RAD_PER_S`] (composed by [`wall_shimmer_alpha`]) and
-//! stays electric blue; non-finite time stays steady at 1.0. The alpha
+//! the blend eases back to electric blue; non-finite time stays steady at
+//! 1.0. The alpha
 //! multiplier composes with the baked vertex-alpha fade, so the
 //! top-to-ground gradient is preserved.
 //!
@@ -80,6 +91,12 @@ pub const ZONE_WALL_RGB: [f32; 3] = [0.25, 0.55, 1.0];
 /// linear. Inside the zone the neutral multiplier `[1.0, 1.0, 1.0]` keeps
 /// the wall electric blue.
 pub const ZONE_WALL_DANGER_TINT_RGB: [f32; 3] = [3.6, 0.75, 0.28];
+
+/// Linear blend-units per second of the zone wall's eased danger-tint
+/// transition between electric blue (blend 0.0) and the warm danger tint
+/// (blend 1.0): 4.0/s gives a full 0.25 s cross-fade when crossing the zone
+/// boundary.
+pub const ZONE_WALL_DANGER_FADE_PER_S: f32 = 4.0;
 
 /// Vertex alpha at the bottom ring of the wall.
 pub const ZONE_WALL_BASE_ALPHA: f32 = 0.42;
@@ -240,16 +257,72 @@ pub fn wall_shimmer_alpha(t: f32, outside: bool) -> f32 {
     }
 }
 
+/// Step the zone-wall danger tint blend toward its target: `1.0` while
+/// `outside`, `0.0` while inside, moving linearly by at most
+/// `dt * ZONE_WALL_DANGER_FADE_PER_S`, never overshooting. Non-finite or
+/// out-of-range `current` clamps into `0.0..=1.0` (non-finite -> 0.0);
+/// non-finite or non-positive `dt` returns the clamped current unchanged.
+/// Always finite and in `0.0..=1.0`; deterministic. Pure.
+pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32 {
+    let cur = if current.is_finite() {
+        current.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if !dt.is_finite() || dt <= 0.0 {
+        return cur;
+    }
+    let target = if outside { 1.0 } else { 0.0 };
+    let step = (dt * ZONE_WALL_DANGER_FADE_PER_S).max(0.0);
+    if cur < target {
+        (cur + step).min(target)
+    } else {
+        (cur - step).max(target)
+    }
+}
+
+/// Linear RGB tint multiplier for danger blend `blend` in `0.0..=1.0`:
+/// per-channel lerp from neutral white `[1.0, 1.0, 1.0]` (blend 0.0) to
+/// [`ZONE_WALL_DANGER_TINT_RGB`] (blend 1.0). Non-finite `blend` falls back
+/// to 0.0; finite values clamp. Always finite; deterministic. Pure.
+pub fn wall_tint_rgb_blend(blend: f32) -> [f32; 3] {
+    let b = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if b >= 1.0 {
+        return ZONE_WALL_DANGER_TINT_RGB;
+    }
+    [
+        1.0 + (ZONE_WALL_DANGER_TINT_RGB[0] - 1.0) * b,
+        1.0 + (ZONE_WALL_DANGER_TINT_RGB[1] - 1.0) * b,
+        1.0 + (ZONE_WALL_DANGER_TINT_RGB[2] - 1.0) * b,
+    ]
+}
+
+/// Material `base_color` for danger blend `blend` and `alpha`: linear RGBA
+/// `(tint.r, tint.g, tint.b, alpha)` using [`wall_tint_rgb_blend`]. Alpha
+/// guards match [`wall_base_color`]: non-finite -> 1.0, finite clamped to
+/// `0.0..=1.0`. Pure.
+pub fn wall_base_color_blend(blend: f32, alpha: f32) -> Color {
+    let tint = wall_tint_rgb_blend(blend);
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+}
+
 /// Linear RGB tint multiplier for the zone wall material: warm danger
 /// tint [`ZONE_WALL_DANGER_TINT_RGB`] while `outside`, otherwise neutral
 /// white `[1.0, 1.0, 1.0]` (keeps the baked electric-blue vertex colour).
-/// Pure and deterministic.
+/// Delegates to [`wall_tint_rgb_blend`] at blend 1.0 / 0.0. Pure and
+/// deterministic.
+#[allow(dead_code)] // boolean endpoint API kept for compatibility and tests; update uses the blend form
 pub fn wall_tint_rgb(outside: bool) -> [f32; 3] {
-    if outside {
-        ZONE_WALL_DANGER_TINT_RGB
-    } else {
-        [1.0, 1.0, 1.0]
-    }
+    wall_tint_rgb_blend(if outside { 1.0 } else { 0.0 })
 }
 
 /// Material `base_color` for the zone wall: linear RGBA
@@ -259,15 +332,11 @@ pub fn wall_tint_rgb(outside: bool) -> [f32; 3] {
 /// Uses `Color::linear_rgba`, so neutral white inside the zone renders
 /// identically to the previous `Color::srgba(1.0, 1.0, 1.0, alpha)` (sRGB
 /// 1.0 is linear 1.0, alpha unchanged) while allowing HDR rgb multipliers
-/// above 1.0 for the outside danger tint.
+/// above 1.0 for the outside danger tint. Delegates to
+/// [`wall_base_color_blend`] at blend 1.0 / 0.0.
+#[allow(dead_code)] // boolean endpoint API kept for compatibility and tests; update uses the blend form
 pub fn wall_base_color(outside: bool, alpha: f32) -> Color {
-    let tint = wall_tint_rgb(outside);
-    let a = if alpha.is_finite() {
-        alpha.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+    wall_base_color_blend(if outside { 1.0 } else { 0.0 }, alpha)
 }
 
 /// Startup system: spawn the single zone-wall entity hidden at the origin.
@@ -301,17 +370,25 @@ pub fn spawn_zone_wall(
 
 /// Update system: follow the local player's zone radius and lobby state,
 /// positioning the wall at the grid-centred zone origin and modulating its
-/// material `base_color` via [`wall_base_color`]: while the local player is
-/// inside the zone the wall stays electric blue and breathes gently; while
-/// they are outside it pulses strongly in alpha and shifts to the warm
-/// orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). Geometry, winding
-/// and visibility rules are unchanged.
+/// material `base_color` via [`wall_base_color_blend`]: while the local
+/// player is inside the zone the wall stays electric blue and breathes
+/// gently; while they are outside it pulses strongly in alpha and shifts to
+/// the warm orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). The
+/// tint cross-fades instead of snapping: a per-system `Local<f32>` danger
+/// blend in `0.0..=1.0` is stepped toward 1.0 while outside / 0.0 while
+/// inside by [`wall_danger_blend_step`] using the frame delta at
+/// [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s transition; non-finite or
+/// non-positive `dt` leaves the blend unchanged, non-finite/out-of-range
+/// state is clamped), and the eased tint is rendered through
+/// [`wall_base_color_blend`]. Alpha pulses, geometry, winding and
+/// visibility rules are unchanged.
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
 pub fn update_zone_wall(
     time: Res<Time>,
     world: Option<Res<LocalWorld>>,
     local: Option<Res<LocalPlayer>>,
+    mut blend: Local<f32>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut walls: Query<
         (
@@ -343,8 +420,11 @@ pub fn update_zone_wall(
     } else {
         1.0
     };
+    // Ease the danger tint toward the current side of the boundary.
+    let dt = time.delta_secs();
+    *blend = wall_danger_blend_step(*blend, outside, dt);
     // Loop-invariant: only tint/alpha the material while the wall is shown.
-    let want = scale.map(|_| wall_base_color(outside, alpha));
+    let want = scale.map(|_| wall_base_color_blend(*blend, alpha));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -827,5 +907,207 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn wall_danger_blend_step_eases_between_neutral_and_danger() {
+        // Inside at neutral stays neutral; zero dt never moves the blend.
+        assert_eq!(wall_danger_blend_step(0.0, false, 0.125), 0.0);
+        assert_eq!(wall_danger_blend_step(0.0, true, 0.0), 0.0);
+        // 0.125 s * 4.0/s = 0.5 blend units both ways.
+        assert!((wall_danger_blend_step(0.0, true, 0.125) - 0.5).abs() < 1e-6);
+        assert_eq!(wall_danger_blend_step(0.0, true, 1.0), 1.0);
+        assert!((wall_danger_blend_step(1.0, false, 0.125) - 0.5).abs() < 1e-6);
+        assert_eq!(wall_danger_blend_step(1.0, false, 10.0), 0.0);
+        // Non-finite or non-positive dt returns the clamped current unchanged.
+        assert!((wall_danger_blend_step(0.3, true, f32::NAN) - 0.3).abs() < 1e-6);
+        assert_eq!(wall_danger_blend_step(0.3, true, -1.0), 0.3);
+        assert_eq!(wall_danger_blend_step(0.3, true, f32::INFINITY), 0.3);
+        assert_eq!(wall_danger_blend_step(0.3, true, f32::NEG_INFINITY), 0.3);
+        // Non-finite current starts from 0.0 before stepping.
+        assert!((wall_danger_blend_step(f32::NAN, false, 0.125) - 0.0).abs() < 1e-6);
+        assert!((wall_danger_blend_step(f32::NAN, true, 0.0125) - 0.05).abs() < 1e-6);
+        assert!((wall_danger_blend_step(f32::INFINITY, false, 0.125) - 0.0).abs() < 1e-6);
+        // Out-of-range current clamps before stepping toward the target.
+        assert_eq!(wall_danger_blend_step(2.0, true, 0.125), 1.0);
+        assert!((wall_danger_blend_step(2.0, false, 0.125) - 0.5).abs() < 1e-6);
+        assert_eq!(wall_danger_blend_step(-1.0, false, 0.125), 0.0);
+        assert!((wall_danger_blend_step(-1.0, true, 0.125) - 0.5).abs() < 1e-6);
+        // 4 steps of 0.0625 s (0.25 s) cross the full range and never overshoot.
+        let mut b = 0.0;
+        for step in 1..=4 {
+            b = wall_danger_blend_step(b, true, 0.0625);
+            assert!(
+                b <= 1.0 && b.is_finite(),
+                "blend {b} overshot at step {step}"
+            );
+        }
+        assert_eq!(b, 1.0, "outside blend should reach exactly 1.0 in 0.25 s");
+        for step in 1..=4 {
+            b = wall_danger_blend_step(b, false, 0.0625);
+            assert!(
+                b >= 0.0 && b.is_finite(),
+                "blend {b} undershot at step {step}"
+            );
+        }
+        assert_eq!(b, 0.0, "inside blend should reach exactly 0.0 in 0.25 s");
+        // 200-step sweep across alternating sides stays finite and bounded.
+        let mut sweep = 0.37;
+        for i in 0..200 {
+            let outside = i % 3 == 0;
+            let dt = (i % 5) as f32 * 0.013;
+            sweep = wall_danger_blend_step(sweep, outside, dt);
+            assert!(
+                sweep.is_finite() && (0.0..=1.0).contains(&sweep),
+                "sweep blend {sweep} out of range at step {i}"
+            );
+        }
+        // Constant sanity + determinism.
+        assert!(ZONE_WALL_DANGER_FADE_PER_S.is_finite() && ZONE_WALL_DANGER_FADE_PER_S > 0.0);
+        assert_eq!(ZONE_WALL_DANGER_FADE_PER_S, 4.0);
+        for _ in 0..3 {
+            assert_eq!(
+                wall_danger_blend_step(0.0, true, 0.125),
+                wall_danger_blend_step(0.0, true, 0.125)
+            );
+            assert_eq!(
+                wall_danger_blend_step(0.8, false, 0.05),
+                wall_danger_blend_step(0.8, false, 0.05)
+            );
+        }
+    }
+
+    #[test]
+    fn wall_tint_rgb_blend_interpolates_neutral_to_danger() {
+        assert_eq!(wall_tint_rgb_blend(0.0), [1.0, 1.0, 1.0]);
+        assert_eq!(wall_tint_rgb_blend(1.0), ZONE_WALL_DANGER_TINT_RGB);
+        let mid = wall_tint_rgb_blend(0.5);
+        for ch in 0..3 {
+            let expect = 1.0 + (ZONE_WALL_DANGER_TINT_RGB[ch] - 1.0) * 0.5;
+            assert!(
+                (mid[ch] - expect).abs() < 1e-6,
+                "mid channel {ch} = {}",
+                mid[ch]
+            );
+        }
+        // Non-finite blend falls back to neutral; out-of-range clamps.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_tint_rgb_blend(bad), [1.0, 1.0, 1.0]);
+        }
+        assert_eq!(wall_tint_rgb_blend(-1.0), [1.0, 1.0, 1.0]);
+        assert_eq!(wall_tint_rgb_blend(2.0), ZONE_WALL_DANGER_TINT_RGB);
+        // Sweep 0.0..=1.0: finite, bounded between neutral and danger, and
+        // each channel monotonic (red rises, green and blue fall).
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for i in 0..=100 {
+            let b = i as f32 / 100.0;
+            let tint = wall_tint_rgb_blend(b);
+            for ch in 0..3 {
+                assert!(tint[ch].is_finite(), "non-finite blend tint at b={b}");
+                let a = 1.0f32.min(ZONE_WALL_DANGER_TINT_RGB[ch]);
+                let c = 1.0f32.max(ZONE_WALL_DANGER_TINT_RGB[ch]);
+                assert!(
+                    (a - 1e-5..=c + 1e-5).contains(&tint[ch]),
+                    "blend tint channel {ch} = {} out of [{a}, {c}] at b={b}",
+                    tint[ch]
+                );
+                lo[ch] = lo[ch].min(tint[ch]);
+                hi[ch] = hi[ch].max(tint[ch]);
+            }
+        }
+        assert!((lo[0] - 1.0).abs() < 1e-6 && (hi[0] - 3.6).abs() < 1e-6);
+        assert!((hi[1] - 1.0).abs() < 1e-6 && (lo[1] - 0.75).abs() < 1e-6);
+        assert!((hi[2] - 1.0).abs() < 1e-6 && (lo[2] - 0.28).abs() < 1e-6);
+        let tau = ZONE_WALL_DANGER_FADE_PER_S;
+        assert!(tau > 0.0 && tau.is_finite());
+        // Endpoints delegate: boolean helpers equal blend 0.0 / 1.0.
+        for ch in 0..3 {
+            assert!((wall_tint_rgb(false)[ch] - wall_tint_rgb_blend(0.0)[ch]).abs() < 1e-6);
+            assert!((wall_tint_rgb(true)[ch] - wall_tint_rgb_blend(1.0)[ch]).abs() < 1e-6);
+        }
+        // Deterministic.
+        for i in 0..=10 {
+            let b = i as f32 / 10.0;
+            assert_eq!(wall_tint_rgb_blend(b), wall_tint_rgb_blend(b));
+        }
+    }
+
+    #[test]
+    fn wall_base_color_blend_guards_and_delegates() {
+        for alpha in [0.0f32, 0.42, 1.0] {
+            // Blend 0.0 matches wall_base_color(false, alpha) in linear space.
+            let neutral = wall_base_color_blend(0.0, alpha).to_linear();
+            let inside = wall_base_color(false, alpha).to_linear();
+            for (a, b) in [
+                (neutral.red, inside.red),
+                (neutral.green, inside.green),
+                (neutral.blue, inside.blue),
+                (neutral.alpha, inside.alpha),
+            ] {
+                assert!(
+                    (a - b).abs() < 1e-5,
+                    "blend 0 mismatch {a} != {b} at alpha {alpha}"
+                );
+            }
+            // Blend 1.0 matches wall_base_color(true, alpha).
+            let danger = wall_base_color_blend(1.0, alpha).to_linear();
+            let outside = wall_base_color(true, alpha).to_linear();
+            for (a, b) in [
+                (danger.red, outside.red),
+                (danger.green, outside.green),
+                (danger.blue, outside.blue),
+                (danger.alpha, outside.alpha),
+            ] {
+                assert!(
+                    (a - b).abs() < 1e-5,
+                    "blend 1 mismatch {a} != {b} at alpha {alpha}"
+                );
+            }
+        }
+        // Blend 0.5: midpoint tint with alpha preserved.
+        let mid = wall_base_color_blend(0.5, 0.42).to_linear();
+        let tint = wall_tint_rgb_blend(0.5);
+        assert!((mid.red - tint[0]).abs() < 1e-5);
+        assert!((mid.green - tint[1]).abs() < 1e-5);
+        assert!((mid.blue - tint[2]).abs() < 1e-5);
+        assert!((mid.alpha - 0.42).abs() < 1e-5);
+        for ch in 0..3 {
+            let expect = 0.5 * (1.0 + ZONE_WALL_DANGER_TINT_RGB[ch]);
+            assert!((tint[ch] - expect).abs() < 1e-6);
+        }
+        // Alpha guards: non-finite -> 1.0, negative -> 0.0, 2.0 -> 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for blend in [0.0f32, 0.5, 1.0] {
+                let lin = wall_base_color_blend(blend, bad).to_linear();
+                assert!(
+                    (lin.alpha - 1.0).abs() < 1e-5,
+                    "non-finite alpha {bad} -> {}",
+                    lin.alpha
+                );
+                assert!(
+                    lin.red.is_finite()
+                        && lin.green.is_finite()
+                        && lin.blue.is_finite()
+                        && lin.alpha.is_finite()
+                );
+            }
+        }
+        let neg = wall_base_color_blend(0.5, -1.0).to_linear();
+        assert_eq!(neg.alpha, 0.0);
+        let over = wall_base_color_blend(0.5, 2.0).to_linear();
+        assert!((over.alpha - 1.0).abs() < 1e-5);
+        for blend in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let lin = wall_base_color_blend(blend, 0.42).to_linear();
+            for c in [lin.red, lin.green, lin.blue, lin.alpha] {
+                assert!(c.is_finite(), "non-finite channel {c} at blend {blend}");
+            }
+            assert!((lin.alpha - 0.42).abs() < 1e-5);
+        }
+        // Deterministic.
+        assert_eq!(
+            wall_base_color_blend(0.5, 0.42),
+            wall_base_color_blend(0.5, 0.42)
+        );
     }
 }
