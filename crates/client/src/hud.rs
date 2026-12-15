@@ -24,6 +24,12 @@
 //!   magazine is low (at or below a quarter, at least 1), the ammo subline
 //!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
 //!   counter tells new players which key reloads.
+//! - Grapple: the bottom-right grapple status line ([`grapple_hud_line`])
+//!   shows `GRAPPLE REJECTED`, `GRAPPLE ATTACHED`, `GRAPPLE CD {s}s`, or
+//!   `GRAPPLE READY`; when ready with a valid finite aim anchor
+//!   (`LocalPlayer.grapple_aim`) it appends the approximate anchor range in
+//!   whole metres (e.g. `GRAPPLE READY 16m`) so players can judge the pull
+//!   before firing.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed).
 //! - Compass: `CameraState.yaw` (local camera heading). In a live match,
 //!   while the local player is outside the zone and the zone centre lies
@@ -1260,6 +1266,51 @@ pub fn ammo_reload_hint(live: bool, reloading: bool, low_ammo: bool, alive: bool
     }
 }
 
+/// Text of the bottom-right grapple status line.
+/// - `rejected_timer > 0.0` (finite only; NaN/negative/infinity not rejected)
+///   -> `GRAPPLE REJECTED`;
+/// - `Attached` -> `GRAPPLE ATTACHED`;
+/// - `Cooldown` -> `GRAPPLE CD {cd:.1}s` with non-finite/negative cd clamped
+///   to 0.0;
+/// - `Ready` -> `GRAPPLE READY {metres:.0}m` when `aim` is `Some` finite and
+///   `eye` is finite (distance = |anchor - eye|, finite, rounded to whole
+///   metres via `{:.0}`), else plain `GRAPPLE READY`.
+///
+/// Pure and deterministic; always single-line printable ASCII.
+pub fn grapple_hud_line(
+    phase: GrapplePhase,
+    rejected_timer: f32,
+    cooldown_timer: f32,
+    aim: Option<Vec3>,
+    eye: Vec3,
+) -> String {
+    if rejected_timer.is_finite() && rejected_timer > 0.0 {
+        return "GRAPPLE REJECTED".to_string();
+    }
+    match phase {
+        GrapplePhase::Attached => "GRAPPLE ATTACHED".to_string(),
+        GrapplePhase::Cooldown => {
+            let cd = if cooldown_timer.is_finite() {
+                cooldown_timer.max(0.0)
+            } else {
+                0.0
+            };
+            format!("GRAPPLE CD {cd:.1}s")
+        }
+        GrapplePhase::Ready => match aim {
+            Some(a) if a.is_finite() && eye.is_finite() => {
+                let d = a.distance(eye);
+                if d.is_finite() {
+                    format!("GRAPPLE READY {d:.0}m")
+                } else {
+                    "GRAPPLE READY".to_string()
+                }
+            }
+            _ => "GRAPPLE READY".to_string(),
+        },
+    }
+}
+
 /// Kill-feed line for a local floor-loot pickup.
 ///
 /// `notice` is `LocalPlayer.pickup_notice` (bumped once per accepted local
@@ -2414,17 +2465,13 @@ fn update_hud(
         }
     });
     let grapple_line: Option<String> = refresh.then(|| {
-        if local.grapple_rejected_timer > 0.0 {
-            "GRAPPLE REJECTED".to_string()
-        } else {
-            match local.state.grapple.phase {
-                GrapplePhase::Attached => "GRAPPLE ATTACHED".to_string(),
-                GrapplePhase::Cooldown => {
-                    format!("GRAPPLE CD {:.1}s", local.state.grapple.cooldown_timer)
-                }
-                GrapplePhase::Ready => "GRAPPLE READY".to_string(),
-            }
-        }
+        grapple_hud_line(
+            local.state.grapple.phase,
+            local.grapple_rejected_timer,
+            local.state.grapple.cooldown_timer,
+            local.grapple_aim,
+            local.state.eye_pos(),
+        )
     });
     let frame_ms = if hud.fps > 0.0 { 1000.0 / hud.fps } else { 0.0 };
     let debug_line: Option<String> = refresh.then(|| {
@@ -4873,5 +4920,154 @@ mod tests {
             !srgba_close(SHIELD_LOW_COLOR, SHIELD_FLASH_COLOR, 1e-6),
             "low-shield trough should differ from hit flash"
         );
+    }
+
+    #[test]
+    fn grapple_hud_line_reports_phase_rejection_and_range() {
+        let zero = Vec3::ZERO;
+        let valid_aim = Some(Vec3::new(0.0, 0.0, -16.0));
+
+        // Rejection (finite positive timer) wins over every phase.
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, 0.5, 0.0, None, zero),
+            "GRAPPLE REJECTED"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Attached, 0.5, 0.0, valid_aim, zero),
+            "GRAPPLE REJECTED"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Cooldown, 0.5, 2.3, valid_aim, zero),
+            "GRAPPLE REJECTED"
+        );
+        // Zero, negative, NaN, and non-finite timers are not rejected.
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, None, zero),
+            "GRAPPLE READY"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, -0.5, 0.0, None, zero),
+            "GRAPPLE READY"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, f32::NAN, 0.0, None, zero),
+            "GRAPPLE READY"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, f32::INFINITY, 0.0, None, zero),
+            "GRAPPLE READY"
+        );
+
+        // Attached ignores the aim anchor.
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Attached, 0.0, 0.0, valid_aim, zero),
+            "GRAPPLE ATTACHED"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Attached, 0.0, 9.9, None, zero),
+            "GRAPPLE ATTACHED"
+        );
+
+        // Cooldown formatting, including clamps for non-finite/negative cd.
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Cooldown, 0.0, 2.34, None, zero),
+            "GRAPPLE CD 2.3s"
+        );
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Cooldown, 0.0, 0.0, None, zero),
+            "GRAPPLE CD 0.0s"
+        );
+        for bad_cd in [f32::NAN, -1.0, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_hud_line(GrapplePhase::Cooldown, 0.0, bad_cd, None, zero),
+                "GRAPPLE CD 0.0s",
+                "bad_cd={bad_cd}"
+            );
+        }
+
+        // Ready without a usable finite anchor falls back to plain text.
+        assert_eq!(
+            grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, None, zero),
+            "GRAPPLE READY"
+        );
+        assert_eq!(
+            grapple_hud_line(
+                GrapplePhase::Ready,
+                0.0,
+                0.0,
+                Some(Vec3::new(f32::NAN, 0.0, 0.0)),
+                zero
+            ),
+            "GRAPPLE READY"
+        );
+        assert_eq!(
+            grapple_hud_line(
+                GrapplePhase::Ready,
+                0.0,
+                0.0,
+                Some(Vec3::new(0.0, f32::INFINITY, 0.0)),
+                zero
+            ),
+            "GRAPPLE READY"
+        );
+        for bad_eye in [
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+        ] {
+            assert_eq!(
+                grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, valid_aim, bad_eye),
+                "GRAPPLE READY",
+                "bad_eye={bad_eye:?}"
+            );
+        }
+        // Finite inputs whose separation overflows to infinity also fall back.
+        assert_eq!(
+            grapple_hud_line(
+                GrapplePhase::Ready,
+                0.0,
+                0.0,
+                Some(Vec3::new(f32::MAX, 0.0, 0.0)),
+                Vec3::new(-f32::MAX, 0.0, 0.0)
+            ),
+            "GRAPPLE READY"
+        );
+
+        // Ready with a valid finite anchor reports the rounded range.
+        let cases = [
+            (Vec3::new(0.0, 0.0, -16.0), zero, "GRAPPLE READY 16m"),
+            (Vec3::new(3.0, 4.0, 12.0), zero, "GRAPPLE READY 13m"),
+            (Vec3::new(0.0, 0.0, 15.6), zero, "GRAPPLE READY 16m"),
+            (
+                Vec3::new(1.0, 2.0, 3.0),
+                Vec3::new(1.0, 2.0, 3.0),
+                "GRAPPLE READY 0m",
+            ),
+        ];
+        for (aim, eye, expected) in cases {
+            let got = grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, Some(aim), eye);
+            assert_eq!(got, expected, "aim={aim:?} eye={eye:?}");
+            // Deterministic and single-line printable ASCII.
+            assert_eq!(
+                got,
+                grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, Some(aim), eye)
+            );
+            assert!(!got.contains('\n') && !got.contains('\r'));
+            assert!(got.is_ascii() && got.chars().all(|c| c.is_ascii_graphic() || c == ' '));
+        }
+        // Every branch stays single-line printable ASCII.
+        for line in [
+            grapple_hud_line(GrapplePhase::Ready, 0.5, 0.0, None, zero),
+            grapple_hud_line(GrapplePhase::Attached, 0.0, 0.0, None, zero),
+            grapple_hud_line(GrapplePhase::Cooldown, 0.0, 2.34, None, zero),
+            grapple_hud_line(GrapplePhase::Ready, 0.0, 0.0, None, zero),
+        ] {
+            assert!(!line.is_empty());
+            assert!(!line.contains('\n') && !line.contains('\r'), "{line:?}");
+            assert!(line.is_ascii(), "{line:?}");
+            assert!(
+                line.chars().all(|c| c.is_ascii_graphic() || c == ' '),
+                "{line:?}"
+            );
+        }
     }
 }
