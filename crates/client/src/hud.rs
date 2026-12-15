@@ -2,7 +2,9 @@
 //! pulses deep-red to bright-red-orange when health is low, see
 //! [`health_fill_color`], and the shield fill also pulses deep-blue to
 //! bright-cyan when shield is low, see [`shield_fill_color`]), ammo counter +
-//! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
+//! reload bar, dynamic spread crosshair (ticks tint red-orange while the
+//! aim ray intersects a live enemy, see [`crosshair_color`]), hitmarker,
+//! kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette, weapon equip toast, death screen, F1 debug, H help (the overlay
 //! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
@@ -42,7 +44,13 @@
 //!   (`LocalPlayer.grapple_aim`) it appends the approximate anchor range in
 //!   whole metres (e.g. `GRAPPLE READY 16m`) so players can judge the pull
 //!   before firing.
-//! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed).
+//! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
+//!   dynamic crosshair ticks also turn red-orange while the local aim ray
+//!   intersects a live remote player's target cylinder (same 0.55 m
+//!   cylinder and weapon range as the fire path, occluded by closer world
+//!   geometry; [`aim_direction`], [`crosshair_hits_target`]); tick tint
+//!   precedence is reload dim > hit (white) / kill (red-orange) flash >
+//!   enemy-target red-orange > normal white ([`crosshair_color`]).
 //! - Compass: `CameraState.yaw` (local camera heading). In a live match,
 //!   while the local player is outside the zone and the zone centre lies
 //!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
@@ -263,6 +271,15 @@ pub const CROSS_HIT_POP_S: f32 = 0.1;
 /// reloading dim, which stays on top).
 const CROSS_HIT_COLOR: Color = Color::srgba(1.0, 1.0, 1.0, 1.0);
 const CROSS_KILL_COLOR: Color = Color::srgba(1.0, 0.55, 0.45, 1.0);
+/// Enemy-target tick colour: red-orange while the aim ray is on a live
+/// enemy ([`crosshair_hits_target`]). Takes precedence over the normal
+/// `CROSS_COLOR` only; the reloading dim and the hitmarker hit/kill flash
+/// stay on top (see [`crosshair_color`]).
+const CROSS_TARGET_COLOR: Color = Color::srgba(1.0, 0.28, 0.22, 0.95);
+/// Radius (m) of the enemy target cylinder around a remote player's centre
+/// (interpolated feet + 0.9 m). Matches the local fire path in `game.rs`
+/// so the red crosshair cue lines up with what a shot would hit.
+pub const CROSSHAIR_TARGET_RADIUS_M: f32 = 0.55;
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
 // despawn): every slot is spawned once in `spawn_hud` with
@@ -980,6 +997,85 @@ fn crosshair_tick_offset(vertical: bool, positive: bool, gap: f32) -> (f32, f32)
     let axis = if positive { gap } else { -gap - CROSS_TICK_LEN };
     let half = -CROSS_TICK_W * 0.5;
     if vertical { (half, axis) } else { (axis, half) }
+}
+
+/// World-space aim direction for the local camera yaw/pitch (radians).
+///
+/// Mirrors `game::aim_dir` (the fire path): yaw 0 / pitch 0 looks down
+/// `-Z`, positive pitch looks up (`+Y`), positive yaw turns left (`-X`).
+/// Non-finite `yaw` or `pitch` return [`Vec3::NEG_Z`]; finite inputs always
+/// produce a finite unit vector. Pure and deterministic.
+pub fn aim_direction(yaw: f32, pitch: f32) -> Vec3 {
+    if !yaw.is_finite() || !pitch.is_finite() {
+        return Vec3::NEG_Z;
+    }
+    let (sy, cy) = yaw.sin_cos();
+    let cp = pitch.cos();
+    Vec3::new(-sy * cp, pitch.sin(), -cy * cp)
+}
+
+/// True when a live enemy centre `center` lies under the local aim ray:
+/// the ray from `origin` along `aim_dir` (normalized here) passes within
+/// [`CROSSHAIR_TARGET_RADIUS_M`] of `center`, the enemy lies strictly in
+/// front of the muzzle and inside `range`, and no closer world geometry
+/// blocks it (`world_clip` = distance to the first world hit along the
+/// same ray, clamped to `0.0..=range`; non-finite `world_clip` means no
+/// world hit). Non-finite inputs, a zero/non-finite aim vector, or a
+/// non-positive/non-finite range return false. Pure and deterministic.
+pub fn crosshair_hits_target(
+    origin: Vec3,
+    aim_dir: Vec3,
+    range: f32,
+    world_clip: f32,
+    center: Vec3,
+) -> bool {
+    if !origin.is_finite() || !aim_dir.is_finite() || !center.is_finite() {
+        return false;
+    }
+    if !range.is_finite() || range <= 0.0 {
+        return false;
+    }
+    let len = aim_dir.length();
+    if !len.is_finite() || len <= 1e-6 {
+        return false;
+    }
+    let dir = aim_dir / len;
+    let clip = if world_clip.is_finite() {
+        world_clip.clamp(0.0, range)
+    } else {
+        range
+    };
+    let to_c = center - origin;
+    let along = to_c.dot(dir);
+    if along <= 0.0 || along >= range || along > clip {
+        return false;
+    }
+    let closest = origin + dir * along;
+    (center - closest).length() < CROSSHAIR_TARGET_RADIUS_M
+}
+
+/// Tick colour for the dynamic crosshair.
+///
+/// Precedence: reloading dim (`CROSS_RELOAD_COLOR`) wins over everything;
+/// else an active hitmarker
+/// flashes [`CROSS_KILL_COLOR`] on a confirmed kill or [`CROSS_HIT_COLOR`]
+/// (white) on a body hit; else aiming at a live enemy tints the ticks
+/// [`CROSS_TARGET_COLOR`] (red-orange); otherwise the normal
+/// `CROSS_COLOR`. Pure and deterministic.
+pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool) -> Color {
+    if reloading {
+        CROSS_RELOAD_COLOR
+    } else if hit {
+        if killed {
+            CROSS_KILL_COLOR
+        } else {
+            CROSS_HIT_COLOR
+        }
+    } else if on_enemy {
+        CROSS_TARGET_COLOR
+    } else {
+        CROSS_COLOR
+    }
 }
 
 /// World-space anchor of a remote player's nameplate: 2.2 m above the
@@ -2716,19 +2812,44 @@ fn update_hud(
     ) + hit_pop)
         .min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
     let cross_show = !hide_hud && local.state.alive;
-    // Reload dim wins; otherwise an active hitmarker flashes the ticks
-    // white (red-orange on a confirmed kill) over the normal colour.
-    let cross_color = if local.reloading > 0.0 {
-        CROSS_RELOAD_COLOR
-    } else if show_hit {
-        if local.last_hit_killed {
-            CROSS_KILL_COLOR
-        } else {
-            CROSS_HIT_COLOR
-        }
+    // Enemy-target cue (red-orange ticks) only when the tint can show:
+    // crosshair visible, not reloading, no active hitmarker flash. Same
+    // aim ray + 0.55 m enemy cylinder + weapon range as the fire path,
+    // blocked by closer world geometry; skip self and dead remotes.
+    let on_enemy = if cross_show && local.reloading <= 0.0 && !show_hit {
+        let origin = local.state.eye_pos();
+        let aim = aim_direction(cam.yaw, cam.pitch);
+        let range = local.weapon.range_m;
+        let world_clip = world
+            .grid
+            .raycast(origin, aim, range)
+            .map(|h| origin.distance(h.point))
+            .unwrap_or(range);
+        let render_t = net.server_now_estimate();
+        remotes.buffers.iter().any(|(id, buf)| {
+            if Some(*id) == net.player_id {
+                return false;
+            }
+            if remotes.health.get(id).copied().unwrap_or(0) == 0 {
+                return false;
+            }
+            let Some(p) = buf.sample_at(render_t, crate::game::INTERP_DELAY_S) else {
+                return false;
+            };
+            crosshair_hits_target(origin, aim, range, world_clip, p + Vec3::new(0.0, 0.9, 0.0))
+        })
     } else {
-        CROSS_COLOR
+        false
     };
+    // Reload dim wins; otherwise an active hitmarker flashes the ticks
+    // white (red-orange on a confirmed kill), then the enemy-target tint
+    // (red-orange), else the normal colour.
+    let cross_color = crosshair_color(
+        local.reloading > 0.0,
+        show_hit,
+        local.last_hit_killed,
+        on_enemy,
+    );
     for row in panels_texts.p2().iter_mut() {
         let CrosshairTickRowItem {
             mut node,
@@ -4313,6 +4434,265 @@ mod tests {
         );
         // No hit => gap is untouched.
         assert_eq!(crosshair_hit_pop(0.0), 0.0);
+    }
+
+    #[test]
+    fn crosshair_hits_target_detects_centered_and_edge_enemies() {
+        let origin = Vec3::ZERO;
+        let aim = Vec3::new(0.0, 0.0, -1.0);
+        let hit = |aim: Vec3, center: Vec3| crosshair_hits_target(origin, aim, 50.0, 50.0, center);
+        // Dead centre on the ray.
+        assert!(hit(aim, Vec3::new(0.0, 0.0, -10.0)), "centered enemy");
+        // Inside the 0.55 m cylinder radius (0.5 < 0.55).
+        assert!(hit(aim, Vec3::new(0.5, 0.0, -10.0)), "edge inside radius");
+        // Outside the cylinder radius (0.6 > 0.55).
+        assert!(!hit(aim, Vec3::new(0.6, 0.0, -10.0)), "outside radius");
+        // Vertical offset 0.9 m from the ray is outside the cylinder.
+        assert!(
+            !hit(aim, Vec3::new(0.0, 0.9, -20.0)),
+            "vertical 0.9 m offset is outside 0.55 m cylinder"
+        );
+        // Diagonal offset within radius at another depth.
+        assert!(hit(aim, Vec3::new(0.3, 0.0, -20.0)), "offset 0.3 inside");
+        // Non-unit aim vector is normalized before use.
+        assert!(
+            hit(Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.0, 0.0, -10.0)),
+            "non-normalized aim still hits"
+        );
+        assert!(
+            hit(Vec3::new(0.0, 0.0, -0.01), Vec3::new(0.0, 0.0, -10.0)),
+            "small non-unit aim still hits"
+        );
+        // Behind the muzzle.
+        assert!(!hit(aim, Vec3::new(0.0, 0.0, 5.0)), "enemy behind");
+        // At the origin: along == 0 is not strictly in front.
+        assert!(!hit(aim, Vec3::ZERO), "enemy at origin");
+        // Beyond range and exactly at range (range is exclusive).
+        assert!(!hit(aim, Vec3::new(0.0, 0.0, -60.0)), "beyond range");
+        assert!(
+            !crosshair_hits_target(origin, aim, 10.0, 10.0, Vec3::new(0.0, 0.0, -10.0)),
+            "exactly at range is outside"
+        );
+        assert!(
+            crosshair_hits_target(origin, aim, 10.0001, 10.0001, Vec3::new(0.0, 0.0, -10.0)),
+            "just inside range hits"
+        );
+        // Diagonal aims work: 45 degrees toward (+X, 0, -Z), and pitched up.
+        let diag = Vec3::new(1.0, 0.0, -1.0).normalize();
+        assert!(
+            hit(diag, Vec3::new(10.0, 0.0, -10.0)),
+            "diagonal aim hits centered target"
+        );
+        assert!(
+            !hit(aim, Vec3::new(10.0, 0.0, -10.0)),
+            "diagonal target misses -Z aim"
+        );
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        assert!(hit(up, Vec3::new(0.0, 12.0, 0.0)), "straight-up aim hits");
+        assert!(!hit(up, Vec3::new(0.0, 0.0, -12.0)), "up aim misses level");
+        // Radius constant matches the fire path.
+        assert!((CROSSHAIR_TARGET_RADIUS_M - 0.55).abs() < 1e-7);
+    }
+
+    #[test]
+    fn crosshair_hits_target_respects_world_occlusion() {
+        let origin = Vec3::ZERO;
+        let aim = Vec3::new(0.0, 0.0, -1.0);
+        let center = Vec3::new(0.0, 0.0, -10.0);
+        let t = |range: f32, clip: f32, center: Vec3| {
+            crosshair_hits_target(origin, aim, range, clip, center)
+        };
+        // World hit beyond the enemy: not blocked.
+        assert!(t(50.0, 20.0, center), "clip 20 behind enemy at 10 hits");
+        // World geometry at exactly the enemy distance is not *closer*
+        // (`along > clip` is strict), matching the fire path's cylinder
+        // tolerance; the red cue still shows.
+        assert!(t(50.0, 10.0, center), "clip equal to along is not closer");
+        // World hit in front of the enemy blocks it.
+        assert!(!t(50.0, 9.999, center), "clip 9.999 blocks");
+        assert!(!t(50.0, 9.5, center), "clip 9.5 blocks");
+        // Clip 0 (world right at the muzzle) blocks everything in front.
+        assert!(!t(50.0, 0.0, center), "clip 0 blocks");
+        // Negative clip clamps to 0 and blocks.
+        assert!(!t(50.0, -5.0, center), "negative clip blocks");
+        // Non-finite clip means no world hit.
+        assert!(t(50.0, f32::NAN, center), "NaN clip = no world hit");
+        assert!(
+            t(50.0, f32::NEG_INFINITY, center),
+            "-inf clip = no world hit"
+        );
+        assert!(t(50.0, f32::INFINITY, center), "+inf clip = no world hit");
+        // Center beyond weapon range is rejected even with clear world.
+        assert!(!t(8.0, 30.0, center), "center at 10 beyond range 8");
+        assert!(t(12.0, 30.0, center), "center at 10 inside range 12");
+        // Clip above range is clamped to range without changing hit logic.
+        assert!(t(12.0, 100.0, center), "clip above range is clear");
+    }
+
+    #[test]
+    fn crosshair_hits_target_guards_non_finite_and_degenerate() {
+        let origin = Vec3::ZERO;
+        let aim = Vec3::new(0.0, 0.0, -1.0);
+        let center = Vec3::new(0.0, 0.0, -10.0);
+        // Valid baseline.
+        assert!(crosshair_hits_target(origin, aim, 50.0, 50.0, center));
+        // Non-finite origin / aim / center.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!crosshair_hits_target(
+                Vec3::new(bad, 0.0, 0.0),
+                aim,
+                50.0,
+                50.0,
+                center
+            ));
+            assert!(!crosshair_hits_target(
+                origin,
+                Vec3::new(0.0, 0.0, bad),
+                50.0,
+                50.0,
+                center
+            ));
+            assert!(!crosshair_hits_target(
+                origin,
+                aim,
+                50.0,
+                50.0,
+                Vec3::new(0.0, bad, -10.0)
+            ));
+        }
+        // Zero and tiny aim vectors are rejected.
+        assert!(!crosshair_hits_target(
+            origin,
+            Vec3::ZERO,
+            50.0,
+            50.0,
+            center
+        ));
+        for tiny in [1e-8f32, 0.0, -1e-8, 5e-7] {
+            assert!(
+                !crosshair_hits_target(origin, Vec3::new(0.0, 0.0, -tiny), 50.0, 50.0, center),
+                "tiny aim {tiny} rejected"
+            );
+        }
+        // Non-positive / non-finite range is rejected.
+        for r in [
+            0.0f32,
+            -0.0,
+            -1.0,
+            -50.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(
+                !crosshair_hits_target(origin, aim, r, 50.0, center),
+                "range {r} rejected"
+            );
+        }
+        // Deterministic: repeated calls agree.
+        for i in 0..64 {
+            let x = (i as f32 - 32.0) * 0.03;
+            let c = Vec3::new(x, 0.0, -10.0);
+            let a = crosshair_hits_target(origin, aim, 50.0, 50.0, c);
+            let b = crosshair_hits_target(origin, aim, 50.0, 50.0, c);
+            assert_eq!(a, b, "non-deterministic at i={i}");
+            assert_eq!(a, x.abs() <= 0.55, "radius boundary at x={x}");
+        }
+    }
+
+    #[test]
+    fn aim_direction_matches_fire_path_and_guards() {
+        use std::f32::consts::PI;
+        let approx = |a: Vec3, b: Vec3| (a - b).length() < 1e-5;
+        // Straight ahead: yaw 0, pitch 0 -> -Z.
+        assert!(approx(aim_direction(0.0, 0.0), Vec3::NEG_Z));
+        // Looking straight up.
+        assert!(approx(aim_direction(0.0, PI * 0.5), Vec3::Y));
+        // Looking straight down.
+        assert!(approx(aim_direction(0.0, -PI * 0.5), Vec3::NEG_Y));
+        // Yaw +90 degrees turns left toward -X.
+        assert!(approx(aim_direction(PI * 0.5, 0.0), Vec3::NEG_X));
+        // Yaw -90 degrees turns right toward +X.
+        assert!(approx(aim_direction(-PI * 0.5, 0.0), Vec3::X));
+        // Mirrors game::aim_dir formula for arbitrary finite inputs.
+        let ys = [-7.0f32, -PI, -1.3, -0.2, 0.0, 0.4, 2.1, PI, 9.5];
+        let ps = [-PI * 0.5f32, -1.1, -0.3, 0.0, 0.2, 0.9, PI * 0.5];
+        for yaw in ys {
+            for pitch in ps {
+                let d = aim_direction(yaw, pitch);
+                let (sy, cy) = yaw.sin_cos();
+                let cp = pitch.cos();
+                let expected = Vec3::new(-sy * cp, pitch.sin(), -cy * cp);
+                assert!(d.is_finite(), "non-finite for yaw={yaw} pitch={pitch}");
+                assert!(
+                    (d.length() - 1.0).abs() < 1e-5,
+                    "not unit for yaw={yaw} pitch={pitch}: len={}",
+                    d.length()
+                );
+                assert!(
+                    approx(d, expected),
+                    "mismatch for yaw={yaw} pitch={pitch}: {d:?} vs {expected:?}"
+                );
+                // Deterministic.
+                assert_eq!(d, aim_direction(yaw, pitch));
+            }
+        }
+        // Extreme finite inputs still produce finite unit vectors.
+        for yaw in [f32::MAX, f32::MIN, -f32::MAX, 1e30, -1e30] {
+            for pitch in [f32::MAX, f32::MIN, -f32::MAX, 1e30, -1e30] {
+                let d = aim_direction(yaw, pitch);
+                assert!(d.is_finite(), "non-finite for yaw={yaw} pitch={pitch}");
+                assert!(
+                    (d.length() - 1.0).abs() < 1e-4,
+                    "not unit for yaw={yaw} pitch={pitch}: len={}",
+                    d.length()
+                );
+            }
+        }
+        // Non-finite yaw or pitch falls back to -Z.
+        let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for b in bad {
+            assert_eq!(aim_direction(b, 0.25), Vec3::NEG_Z, "bad yaw {b}");
+            assert_eq!(aim_direction(0.25, b), Vec3::NEG_Z, "bad pitch {b}");
+            assert_eq!(aim_direction(b, b), Vec3::NEG_Z, "bad both {b}");
+        }
+    }
+
+    #[test]
+    fn crosshair_color_priority_reload_hit_target_normal() {
+        assert_eq!(crosshair_color(false, false, false, false), CROSS_COLOR);
+        assert_eq!(
+            crosshair_color(false, false, false, true),
+            CROSS_TARGET_COLOR
+        );
+        // Hit flash beats the enemy-target tint.
+        assert_eq!(crosshair_color(false, true, false, true), CROSS_HIT_COLOR);
+        assert_eq!(crosshair_color(false, true, true, true), CROSS_KILL_COLOR);
+        assert_eq!(crosshair_color(false, true, false, false), CROSS_HIT_COLOR);
+        assert_eq!(crosshair_color(false, true, true, false), CROSS_KILL_COLOR);
+        // Reload dim beats everything.
+        assert_eq!(crosshair_color(true, true, true, true), CROSS_RELOAD_COLOR);
+        assert_eq!(
+            crosshair_color(true, false, false, true),
+            CROSS_RELOAD_COLOR
+        );
+        assert_eq!(
+            crosshair_color(true, false, true, false),
+            CROSS_RELOAD_COLOR
+        );
+        assert_eq!(
+            crosshair_color(true, true, false, false),
+            CROSS_RELOAD_COLOR
+        );
+        // Target colour is distinct from every other crosshair colour and
+        // is red-dominant with positive alpha.
+        assert_ne!(CROSS_TARGET_COLOR, CROSS_COLOR);
+        assert_ne!(CROSS_TARGET_COLOR, CROSS_HIT_COLOR);
+        assert_ne!(CROSS_TARGET_COLOR, CROSS_KILL_COLOR);
+        assert_ne!(CROSS_TARGET_COLOR, CROSS_RELOAD_COLOR);
+        let s = CROSS_TARGET_COLOR.to_srgba();
+        assert!(s.red > s.green && s.red > s.blue, "not red-dominant: {s:?}");
+        assert!(s.alpha > 0.0, "alpha must be positive: {s:?}");
     }
 
     #[test]
