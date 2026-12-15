@@ -1786,6 +1786,20 @@ mod tests {
     }
 
     #[test]
+    fn welcome_300s_exact_bytes() {
+        // Welcome player/protocol/tick all 300: server tag + Welcome
+        // variant (0) + three varint-300 fields = eight bytes.
+        let msg = ServerMsg::Welcome {
+            player_id: 300,
+            protocol: 300,
+            tick_rate: 300,
+        };
+        let bytes = encode_server(&msg);
+        assert_eq!(bytes, [2, 0, 0xAC, 0x02, 0xAC, 0x02, 0xAC, 0x02]);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
