@@ -185,7 +185,14 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading), the local floor-loot pickup
+  live, alive and not already reloading), plus an owned-weapon slot strip
+  on a compact 14 px line under the ammo subline in the bottom-right
+  panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
+  1-based slot order with its trimmed upper-cased name (falling back to
+  the trimmed id) and cached magazine (falling back to the weapon's mag
+  size), the active slot whose id exactly matches the equipped weapon
+  bracketed, refreshed on the ~0.1 s HUD tick and hidden with the HUD),
+  the local floor-loot pickup
   prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg)`, e.g.
   `[E] Pick up Rifle (30 mag, 25 dmg)`, where total damage per shot is
   damage x pellets (pellets treated as at least 1; non-finite or
