@@ -2004,6 +2004,31 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_three_zeroed_players_exact_bytes() {
+        // Snapshot three zeroed players: tags + zero time + players
+        // len 3 + twelve zero bytes per player = forty-three bytes.
+        let zeroed = SnapshotPlayer {
+            id: 0,
+            pos_cm: [0, 0, 0],
+            vel_q: [0, 0, 0],
+            yaw_q: 0,
+            health: 0,
+            shield: 0,
+            move_state: 0,
+            grappling: false,
+        };
+        let msg = ServerMsg::Snapshot {
+            server_time: 0.0,
+            players: vec![zeroed.clone(), zeroed.clone(), zeroed],
+        };
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 2, 0, 0, 0, 0, 3];
+        expected.extend([0_u8; 36]);
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
