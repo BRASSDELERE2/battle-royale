@@ -125,7 +125,9 @@ Working, in the current build:
   UDP server persists wallets to `battle.db` (`BR_DB` env to relocate);
   bots/tests use an in-memory store. Joining grants 1000 tokens.
 - Lobby flow: Minecraft-style main menu (dirt backdrop, beveled stone
-  buttons, yellow splash text) with persistent settings (quality/AA/
+  buttons, yellow splash text; rows: Play, Settings, Credits, Controls,
+  and a Quit row at index 4 that exits the app cleanly) with persistent
+  settings (quality/AA/
   render scale/resolution/fullscreen/volumes/sensitivity, field of view
   (60-110 deg, the world-camera base the sprint kick adds to), effects
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
@@ -147,7 +149,9 @@ Working, in the current build:
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
   own kills gold, remote eliminations muted red, cyan "Picked up {weapon}"
   lines for the local player's accepted floor-loot pickups, fading out
-  over their last second before popping at the 6 s TTL), lobby roster, a Tab-held
+  over their last second before popping at the 6 s TTL; the own-kill
+  counter resyncs across match resets, so a multi-kill match never
+  suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
   as NEXT mm:ss, local kills and per-player health/OUT rows), and
   projected nameplates over visible
