@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#754)
+## Client feature/graphics pass (2026-12-15, PRs #394-#756)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -458,6 +458,30 @@
   comment updated. Tests `crosshair_rest_scale_per_weapon_and_catalog` and
   `crosshair_gap_for_scales_rest_gap_and_matches_base` added (existing tests
   unchanged). 675 tests at merge.
+- **Main-menu splash rotation sway (#756)**: `menu.rs` (right after
+  `SPLASH_TINT_BASE_RGB` / `SPLASH_TINT_CREST_RGB`) gains
+  `pub const SPLASH_BASE_ROT_DEG: f32 = -14.0` (resting tilt) and
+  `pub const SPLASH_ROT_AMP_DEG: f32 = 2.5` (sway amplitude), plus pure
+  `pub fn splash_pulse_rotation_deg(t: f32) -> f32` right after
+  `splash_pulse_tint`: non-finite `t` returns `SPLASH_BASE_ROT_DEG`;
+  otherwise `SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (t *
+  SPLASH_PULSE_RAD_PER_S).sin()` (same sine phase as `splash_pulse_scale`
+  and `splash_pulse_tint`, so the tilt is most upright at -11.5 deg on the
+  scale crest and flattest at -16.5 deg on the trough, base -14.0 deg at
+  `t = 0` and `t = PI / SPLASH_PULSE_RAD_PER_S` where scale is 1.0, bounded
+  -16.5..=-11.5 deg, finite, deterministic, period
+  `TAU / SPLASH_PULSE_RAD_PER_S`). `pulse_splash` now also computes
+  `rot_deg = splash_pulse_rotation_deg(t)` and sets `tr.rotation =
+  Rot2::degrees(rot_deg)` alongside `tr.scale` and the
+  write-only-if-changed `TextColor` tint; the splash spawn in
+  `spawn_menu` uses `rotation: Rot2::degrees(SPLASH_BASE_ROT_DEG)` so the
+  rest tilt is preserved. Module docs splash paragraph and `pulse_splash`
+  doc updated; splash text, re-roll logic (`reroll_splash_on_main_open` /
+  `next_splash`), scale pulse, tint breath, font, shadow and all
+  buttons/screens stay unchanged. Tests
+  `splash_pulse_rotation_deg_syncs_with_scale_pulse` and
+  `splash_pulse_rotation_deg_constants_and_spawn_tilt` added (existing
+  tests unchanged). 677 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
