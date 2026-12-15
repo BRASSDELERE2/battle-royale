@@ -53,6 +53,18 @@
 //! The baked halo in [`sky_color`] stays unchanged: the alpha-0 rim is
 //! what makes the crisp disc melt into it without a hard edge.
 //!
+//! Clouds: two drifting vertex-coloured box layers share the dome
+//! centre and the same `unlit` / `fog_enabled: false` material
+//! settings. The low layer (~14 clusters at 28-38 m) is opaque and
+//! sun-shaded: tops stay brightest, bottoms darkest, and each vertical
+//! face colour comes from [`cloud_face_color`], which lerps between a
+//! cool shaded tint and a warm sunlit tint by `normal . sun_dir`
+//! (clamped to 0..1, sun direction from `render::SUN_POSITION`). The
+//! high layer (`build_high_cloud_mesh`, ~10 sparse wide thin clusters
+//! at 46-58 m) uses pale translucent vertex colours (alpha 0.55-0.72,
+//! `AlphaMode::Blend`) and drifts faster (0.75 m/s vs 0.4 m/s), so the
+//! layers slide past each other for a cheap parallax cue.
+//!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -415,9 +427,28 @@ fn spawn_sky_when_fog_ready(
         CloudLayer,
         Name::new("VoxelClouds"),
     ));
+    // High wispy layer: same centre, blended vertex alpha so the thin
+    // wide boxes read as translucent haze above the opaque low clouds.
+    let high_cloud_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        unlit: true,
+        fog_enabled: false,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(meshes.add(build_high_cloud_mesh())),
+        MeshMaterial3d(high_cloud_material),
+        Transform::from_translation(Vec3::new(centre.x, 2.0, centre.z)),
+        NotShadowCaster,
+        NotShadowReceiver,
+        NoFrustumCulling,
+        CloudLayerHigh,
+        Name::new("VoxelCloudsHigh"),
+    ));
     *spawned = true;
     info!(
-        "sky spawned: dome radius={:.0}m horizon=fog({:.2},{:.2},{:.2} lin) sun_dir=({:.2},{:.2},{:.2}) sun_disc={:.1}m radius at {:.1}m",
+        "sky spawned: dome radius={:.0}m horizon=fog({:.2},{:.2},{:.2} lin) sun_dir=({:.2},{:.2},{:.2}) sun_disc={:.1}m radius at {:.1}m clouds=low({:.2}m/s)+high({:.2}m/s, blend)",
         DOME_RADIUS_M,
         horizon[0],
         horizon[1],
@@ -426,13 +457,28 @@ fn spawn_sky_when_fog_ready(
         sun_dir.y,
         sun_dir.z,
         SUN_DISC_RADIUS_M,
-        sun_distance
+        sun_distance,
+        LOW_CLOUD_DRIFT_MPS,
+        HIGH_CLOUD_DRIFT_MPS
     );
 }
 
-/// Marker for the drifting cloud layer mesh.
+/// Marker for the drifting low (opaque) cloud layer mesh.
 #[derive(Component)]
 pub struct CloudLayer;
+
+/// Marker for the drifting high (translucent, wispy) cloud layer mesh.
+#[derive(Component)]
+pub struct CloudLayerHigh;
+
+/// Eastward drift speed of the low cloud layer in m/s.
+pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
+/// Eastward drift speed of the high wispy layer in m/s; faster than
+/// the low layer so the two layers slide past each other.
+pub const HIGH_CLOUD_DRIFT_MPS: f32 = 0.75;
+/// Width of the drift wrap band around the arena centre in metres
+/// (the offset wraps into -160..160 m).
+pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
 
 /// Deterministic tiny PRNG for cloud placement (fixed seed: same sky
 /// every launch, zero asset/crate cost).
@@ -458,25 +504,74 @@ struct CloudBuffers<'a> {
     indices: &'a mut Vec<u32>,
 }
 
-/// Per-face colours for a cloud box (bright top, shaded bottom).
+/// Linear RGBA lerp (alpha included).
+fn mix4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
+}
+
+/// Per-face colours for a cloud box: bright top, shaded bottom, and
+/// vertical faces lerped from cool shade (away from the sun) to warm
+/// sunlight (facing the sun). `side` is the neutral fallback used when
+/// the sun direction or the face normal is degenerate.
 #[derive(Clone, Copy)]
 struct CloudPalette {
     top: [f32; 4],
     side: [f32; 4],
+    side_sun: [f32; 4],
+    side_shade: [f32; 4],
     bottom: [f32; 4],
 }
 
-fn push_box(buffers: &mut CloudBuffers<'_>, centre: Vec3, half: Vec3, palette: CloudPalette) {
-    // 6 faces, outward normals/winding.
-    let faces: [(Vec3, [f32; 4]); 6] = [
-        (Vec3::Y, palette.top),
-        (Vec3::NEG_Y, palette.bottom),
-        (Vec3::X, palette.side),
-        (Vec3::NEG_X, palette.side),
-        (Vec3::Z, palette.side),
-        (Vec3::NEG_Z, palette.side),
+/// Colour of a cloud face with outward `normal` under `sun_dir`.
+/// Tops and bottoms are fixed (always the brightest / darkest, whatever
+/// the sun does). Vertical faces lerp from `palette.side_shade` to
+/// `palette.side_sun` by the clamped dot of the face normal with the
+/// sun direction: sun-facing sides get a warm-bright tint, sides facing
+/// away get the cool shade. A zero, NaN or infinite `sun_dir` (or
+/// normal) falls back to `palette.side`, so degenerate inputs can never
+/// leak NaNs into the mesh.
+fn cloud_face_color(normal: Vec3, sun_dir: Vec3, palette: &CloudPalette) -> [f32; 4] {
+    let n = normal.normalize_or_zero();
+    if !n.is_finite() || n.length_squared() == 0.0 {
+        return palette.side;
+    }
+    if n.y > 0.5 {
+        return palette.top;
+    }
+    if n.y < -0.5 {
+        return palette.bottom;
+    }
+    let s = sun_dir.normalize_or_zero();
+    if !s.is_finite() || s.length_squared() == 0.0 {
+        return palette.side;
+    }
+    let lit = n.dot(s).clamp(0.0, 1.0);
+    mix4(palette.side_shade, palette.side_sun, lit)
+}
+
+fn push_box(
+    buffers: &mut CloudBuffers<'_>,
+    centre: Vec3,
+    half: Vec3,
+    palette: CloudPalette,
+    sun_dir: Vec3,
+) {
+    // 6 faces, outward normals/winding; colours sun-shaded per face.
+    let normals = [
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Z,
+        Vec3::NEG_Z,
     ];
-    for (n, col) in faces {
+    for n in normals {
+        let col = cloud_face_color(n, sun_dir, &palette);
         let base = buffers.positions.len() as u32;
         let axis = if n.x.abs() > 0.5 {
             0
@@ -516,26 +611,55 @@ fn push_box(buffers: &mut CloudBuffers<'_>, centre: Vec3, half: Vec3, palette: C
     }
 }
 
+/// Low opaque cloud palette: neutral-bright top, cool shaded bottom,
+/// neutral fallback side, and the warm sunlit / cool shaded side tints.
+fn low_cloud_palette() -> CloudPalette {
+    CloudPalette {
+        top: [1.12, 1.12, 1.15, 1.0],
+        side: [0.94, 0.96, 1.0, 1.0],
+        side_sun: [1.10, 1.04, 0.93, 1.0],
+        side_shade: [0.82, 0.86, 0.95, 1.0],
+        bottom: [0.70, 0.74, 0.82, 1.0],
+    }
+}
+
+/// High wispy cloud palette: paler than the low layer and translucent
+/// (vertex alpha 0.55-0.72, read as wisps via `AlphaMode::Blend`).
+fn high_cloud_palette() -> CloudPalette {
+    CloudPalette {
+        top: [1.10, 1.10, 1.16, 0.70],
+        side: [0.98, 0.99, 1.06, 0.64],
+        side_sun: [1.09, 1.05, 0.96, 0.72],
+        side_shade: [0.86, 0.90, 0.99, 0.58],
+        bottom: [0.84, 0.87, 0.95, 0.55],
+    }
+}
+
+/// Fixed LCG seed for the low cloud layer placement.
+const LOW_CLOUD_SEED: u64 = 0xC10D5;
+/// Different fixed LCG seed for the high layer so the two layers never
+/// line up in plan view.
+const HIGH_CLOUD_SEED: u64 = 0x5C10D5;
+
 /// Merged voxel-cloud mesh: ~14 deterministic flat-bottomed box clusters
 /// at 28-38 m, one draw call, unlit vertex colours (bright tops, shaded
-/// bottoms). Render-only: no collision, never shadow-cast/received.
+/// bottoms, and sun-shaded vertical sides via [`cloud_face_color`] with
+/// `render::SUN_POSITION` as the light direction). Render-only: no
+/// collision, never shadow-cast/received.
 pub fn build_cloud_mesh() -> Mesh {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
-    let palette = CloudPalette {
-        top: [1.12, 1.12, 1.15, 1.0],
-        side: [0.94, 0.96, 1.0, 1.0],
-        bottom: [0.70, 0.74, 0.82, 1.0],
-    };
+    let palette = low_cloud_palette();
+    let sun_dir = crate::render::SUN_POSITION.normalize_or_zero();
     let mut buffers = CloudBuffers {
         positions: &mut positions,
         normals: &mut normals,
         colors: &mut colors,
         indices: &mut indices,
     };
-    let mut rng = Lcg(0xC10D5);
+    let mut rng = Lcg(LOW_CLOUD_SEED);
     for _ in 0..14 {
         let cx = rng.range(-130.0, 130.0);
         let cz = rng.range(-90.0, 90.0);
@@ -552,7 +676,7 @@ pub fn build_cloud_mesh() -> Mesh {
                 rng.range(0.6, 1.0),
                 rng.range(1.5, 3.5),
             );
-            push_box(&mut buffers, centre, half, palette);
+            push_box(&mut buffers, centre, half, palette, sun_dir);
         }
     }
     Mesh::new(
@@ -565,20 +689,83 @@ pub fn build_cloud_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Slow eastward drift with wrap over a 320 m span around the arena
-/// centre; the wrap pop happens ~150 m away inside linear fog.
+/// Merged high wispy cloud mesh: ~10 deterministic sparse clusters of
+/// wide, thin, shallow boxes at 46-58 m (2-3 boxes per cluster, half
+/// extents x 5-12, y 0.4-0.7, z 1.2-2.5 m), one draw call. Vertex
+/// colours are pale and translucent (alpha 0.55-0.72) and sun-shaded
+/// like the low layer; the caller draws it with `AlphaMode::Blend`.
+/// Render-only: no collision, never shadow-cast/received.
+pub fn build_high_cloud_mesh() -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    let palette = high_cloud_palette();
+    let sun_dir = crate::render::SUN_POSITION.normalize_or_zero();
+    let mut buffers = CloudBuffers {
+        positions: &mut positions,
+        normals: &mut normals,
+        colors: &mut colors,
+        indices: &mut indices,
+    };
+    let mut rng = Lcg(HIGH_CLOUD_SEED);
+    for _ in 0..10 {
+        let cx = rng.range(-140.0, 140.0);
+        let cz = rng.range(-100.0, 100.0);
+        let cy = rng.range(47.0, 57.0);
+        let boxes = 2 + (rng.next_f32() * 2.0) as i32;
+        for _ in 0..boxes {
+            let centre = Vec3::new(
+                cx + rng.range(-9.0, 9.0),
+                cy + rng.range(-0.5, 0.5),
+                cz + rng.range(-1.5, 1.5),
+            );
+            let half = Vec3::new(
+                rng.range(5.0, 12.0),
+                rng.range(0.4, 0.7),
+                rng.range(1.2, 2.5),
+            );
+            push_box(&mut buffers, centre, half, palette, sun_dir);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Eastward drift with wrap over a 320 m span around the arena centre:
+/// the low layer drifts at [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) and the
+/// high layer at [`HIGH_CLOUD_DRIFT_MPS`] (0.75 m/s), so the layers
+/// slide past each other. Both reuse the same wrap formula
+/// `(elapsed * speed) % 320 - 160`, mapping the offset into
+/// -160..160 m around the grid centre; the wrap pop happens ~150 m away
+/// inside linear fog. The marker components are distinct, so the two
+/// `&mut Transform` queries are disjoint.
 fn drift_clouds(
     time: Res<Time>,
     grid: Option<Res<crate::render::WorldGrid>>,
-    mut clouds: Query<&mut Transform, With<CloudLayer>>,
+    mut low_clouds: Query<&mut Transform, With<CloudLayer>>,
+    mut high_clouds: Query<&mut Transform, With<CloudLayerHigh>>,
 ) {
     let centre_x = grid
         .as_deref()
         .map(|g| g.0.dims.x as f32 * shared::VOXEL_SIZE * 0.5)
         .unwrap_or(crate::render::ARENA_CENTER.x);
-    let offset = (time.elapsed_secs() * 0.4) % 320.0 - 160.0;
-    for mut t in &mut clouds {
-        t.translation.x = centre_x + offset;
+    let elapsed = time.elapsed_secs();
+    let low_offset =
+        (elapsed * LOW_CLOUD_DRIFT_MPS) % CLOUD_DRIFT_WRAP_SPAN_M - CLOUD_DRIFT_WRAP_SPAN_M * 0.5;
+    let high_offset =
+        (elapsed * HIGH_CLOUD_DRIFT_MPS) % CLOUD_DRIFT_WRAP_SPAN_M - CLOUD_DRIFT_WRAP_SPAN_M * 0.5;
+    for mut t in &mut low_clouds {
+        t.translation.x = centre_x + low_offset;
+    }
+    for mut t in &mut high_clouds {
+        t.translation.x = centre_x + high_offset;
     }
 }
 
@@ -876,5 +1063,223 @@ mod tests {
         assert_eq!(n1, n2);
         assert_eq!(c1, c2);
         assert_eq!(i1, i2);
+    }
+
+    /// Cloud-mesh attribute arrays (positions, normals, colours, indices).
+    type CloudMeshParts = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u32>);
+
+    /// Cloud-mesh attribute arrays (panics on unexpected formats).
+    fn cloud_mesh_parts(mesh: &Mesh) -> CloudMeshParts {
+        let bevy::mesh::VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("unexpected position format");
+        };
+        let bevy::mesh::VertexAttributeValues::Float32x3(normals) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!("unexpected normal format");
+        };
+        let bevy::mesh::VertexAttributeValues::Float32x4(colors) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+        else {
+            panic!("unexpected color format");
+        };
+        let Indices::U32(indices) = mesh.indices().unwrap() else {
+            panic!("unexpected index format");
+        };
+        (
+            positions.clone(),
+            normals.clone(),
+            colors.clone(),
+            indices.clone(),
+        )
+    }
+
+    #[test]
+    fn cloud_face_color_keeps_top_and_bottom_independent_of_sun() {
+        let low = low_cloud_palette();
+        let high = high_cloud_palette();
+        for sun in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::new(0.4, 0.8, 0.45).normalize(),
+            Vec3::ZERO,
+            Vec3::NAN,
+        ] {
+            for palette in [low, high] {
+                assert_eq!(cloud_face_color(Vec3::Y, sun, &palette), palette.top);
+                assert_eq!(cloud_face_color(Vec3::NEG_Y, sun, &palette), palette.bottom);
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_face_color_shades_sides_toward_the_sun() {
+        let sun = Vec3::X;
+        for palette in [low_cloud_palette(), high_cloud_palette()] {
+            let lit = cloud_face_color(Vec3::X, sun, &palette);
+            let shaded = cloud_face_color(Vec3::NEG_X, sun, &palette);
+            // +X faces the sun exactly -> side_sun; -X faces away -> side_shade.
+            assert_eq!(lit, palette.side_sun);
+            assert_eq!(shaded, palette.side_shade);
+            // Sun-facing side is brighter and warmer (higher R relative to B).
+            assert!(luminance(lit) > luminance(shaded));
+            assert!(lit[0] / lit[2] > shaded[0] / shaded[2]);
+            assert!(lit[0] > lit[2], "sun-facing side should be warm");
+            assert!(shaded[2] > shaded[0], "shaded side should be cool");
+            // Top stays the brightest and bottom the darkest for every
+            // sun azimuth, and every output is finite and in range.
+            for sun in [
+                Vec3::X,
+                Vec3::NEG_X,
+                Vec3::Z,
+                Vec3::NEG_Z,
+                Vec3::new(0.4, 0.8, 0.45).normalize(),
+                Vec3::new(21.7, 25.7, 21.7).normalize(),
+            ] {
+                let top = luminance(cloud_face_color(Vec3::Y, sun, &palette));
+                let bottom = luminance(cloud_face_color(Vec3::NEG_Y, sun, &palette));
+                for normal in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+                    let c = cloud_face_color(normal, sun, &palette);
+                    assert!(c.iter().all(|v| v.is_finite()));
+                    assert!(c.iter().all(|v| (0.0..=1.2).contains(v)), "{c:?}");
+                    assert!(c[3] > 0.0 && c[3] <= 1.0);
+                    let l = luminance(c);
+                    assert!(l < top, "side {normal:?} not darker than top");
+                    assert!(l > bottom, "side {normal:?} not brighter than bottom");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_face_color_partial_sun_lerps_and_degenerate_falls_back() {
+        let palette = low_cloud_palette();
+        // 45 deg between the normal and the sun: strictly between the two
+        // side tints, lerped by the clamped dot.
+        let sun = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let side = cloud_face_color(Vec3::X, sun, &palette);
+        let expected = mix4(palette.side_shade, palette.side_sun, 0.5_f32.sqrt());
+        for i in 0..4 {
+            assert!((side[i] - expected[i]).abs() < 1e-5);
+        }
+        assert_ne!(side, palette.side_sun);
+        assert_ne!(side, palette.side_shade);
+        // Negative dot clamps to the full cool shade.
+        assert_eq!(
+            cloud_face_color(Vec3::NEG_X, sun, &palette),
+            palette.side_shade
+        );
+        // Zero / NaN / infinite sun directions fall back to the base side
+        // colour on vertical faces; top and bottom stay fixed.
+        for bad in [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::NAN,
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        ] {
+            for normal in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+                assert_eq!(
+                    cloud_face_color(normal, bad, &palette),
+                    palette.side,
+                    "bad sun {bad:?} normal {normal:?}"
+                );
+            }
+            assert_eq!(cloud_face_color(Vec3::Y, bad, &palette), palette.top);
+            assert_eq!(cloud_face_color(Vec3::NEG_Y, bad, &palette), palette.bottom);
+        }
+        // Degenerate normals also fall back to the base side colour.
+        for bad in [Vec3::ZERO, Vec3::NAN, Vec3::INFINITY] {
+            assert_eq!(cloud_face_color(bad, Vec3::X, &palette), palette.side);
+        }
+    }
+
+    #[test]
+    fn low_cloud_mesh_uses_sun_shaded_sides() {
+        // Production low mesh: SUN_POSITION has positive x and z, so +X
+        // faces get the warm lit tint and -X / -Z the cool shaded tint.
+        let (_, normals, colors, _) = cloud_mesh_parts(&build_cloud_mesh());
+        let palette = low_cloud_palette();
+        let sun = crate::render::SUN_POSITION.normalize_or_zero();
+        let expected_lit = cloud_face_color(Vec3::X, sun, &palette);
+        let expected_shade = cloud_face_color(Vec3::NEG_X, sun, &palette);
+        assert_ne!(expected_lit, expected_shade);
+        let mut saw_lit = false;
+        let mut saw_shade = false;
+        for (n, c) in normals.iter().zip(&colors) {
+            let n = Vec3::from_array(*n);
+            if n == Vec3::X {
+                assert_eq!(*c, expected_lit);
+                saw_lit = true;
+            } else if n == Vec3::NEG_X || n == Vec3::NEG_Z {
+                assert_eq!(*c, expected_shade);
+                saw_shade = true;
+            }
+        }
+        assert!(saw_lit && saw_shade);
+    }
+
+    #[test]
+    fn high_cloud_mesh_is_thin_wispy_and_deterministic() {
+        let first = build_high_cloud_mesh();
+        let second = build_high_cloud_mesh();
+        let (p1, n1, c1, i1) = cloud_mesh_parts(&first);
+        let (p2, n2, c2, i2) = cloud_mesh_parts(&second);
+        // Non-empty, parallel attributes, valid indices.
+        assert!(!p1.is_empty());
+        assert_eq!(n1.len(), p1.len());
+        assert_eq!(c1.len(), p1.len());
+        assert!(!i1.is_empty() && i1.len().is_multiple_of(6));
+        assert!(i1.iter().all(|i| (*i as usize) < p1.len()));
+        // Deterministic: two calls produce identical buffers.
+        assert_eq!(p1, p2);
+        assert_eq!(n1, n2);
+        assert_eq!(c1, c2);
+        assert_eq!(i1, i2);
+        // Height band 46-58 m (+/- centre jitter and box half height).
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        for v in &p1 {
+            assert!(v.iter().all(|x| x.is_finite()));
+            assert!(
+                (45.0..=60.0).contains(&v[1]),
+                "high cloud vertex y {} outside band",
+                v[1]
+            );
+            min_x = min_x.min(v[0]);
+            max_x = max_x.max(v[0]);
+            min_y = min_y.min(v[1]);
+            max_y = max_y.max(v[1]);
+        }
+        // The whole layer is a thin sheet: total height far below width.
+        let x_extent = max_x - min_x;
+        let y_extent = max_y - min_y;
+        assert!(y_extent > 0.0 && x_extent > 0.0);
+        assert!(
+            y_extent * 10.0 < x_extent,
+            "high cloud layer not thin: y {y_extent}m vs x {x_extent}m"
+        );
+        assert!(y_extent < 20.0, "high cloud y extent {y_extent}m too tall");
+        // Translucent vertex colours: positive alpha never above 1.0, and
+        // at least some vertices are clearly wispy (alpha below 0.9).
+        let mut wispy_vertices = 0usize;
+        for c in &c1 {
+            assert!(c.iter().all(|x| x.is_finite()));
+            assert!(c.iter().all(|x| (0.0..=1.2).contains(x)), "{c:?}");
+            assert!(c[3] > 0.0 && c[3] <= 1.0, "bad alpha {}", c[3]);
+            if c[3] < 0.9 {
+                wispy_vertices += 1;
+            }
+        }
+        assert!(wispy_vertices > 0);
+        assert!(wispy_vertices * 2 >= c1.len());
+        // Normals are unit axis directions.
+        assert!(n1.iter().all(|n| {
+            let n = Vec3::from_array(*n);
+            n.is_finite() && (n.length() - 1.0).abs() < 1e-5
+        }));
     }
 }
