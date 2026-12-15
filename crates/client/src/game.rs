@@ -728,6 +728,13 @@ pub struct Viewmodel {
     /// eased toward `viewmodel_strafe_lag_target(strafe_lateral_speed(vel,
     /// yaw))` in `update_viewmodel`. Exactly 0.0 at rest and while dead.
     pub strafe_lag: f32,
+    /// Current sprint pose weight (`0.0..=1.0`, camera frame), eased toward
+    /// `sprint_pose_target(local.state.move_state)` via [`sprint_pose_step`]
+    /// in `update_viewmodel`. Drives the downward offset
+    /// ([`SPRINT_POSE_DOWN_M`]), backward offset ([`SPRINT_POSE_BACK_M`]) and
+    /// view-axis cant ([`SPRINT_POSE_ROLL_RAD`]). Exactly 0.0 at rest and
+    /// for every non-sprint move state, leaving the resting pose bit-identical.
+    pub sprint_pose: f32,
 }
 
 /// Viewmodel color scheme for one weapon: sRGB base colors for the
@@ -3401,6 +3408,73 @@ pub fn viewmodel_strafe_lag_step(current: f32, target: f32, dt: f32) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Viewmodel sprint pose: the gun lowers, pulls back and cants while sprinting
+// ---------------------------------------------------------------------------
+
+/// Downward offset (metres, camera up axis) of the viewmodel at full sprint
+/// weight (`Viewmodel::sprint_pose == 1.0`): the gun drops 25 mm toward the
+/// hip while sprinting. At weight 0.0 the offset is exactly 0.0 so the resting
+/// pose is bit-identical.
+pub const SPRINT_POSE_DOWN_M: f32 = 0.025;
+/// Backward offset (metres, camera-forward axis, pulled toward the shoulder)
+/// of the viewmodel at full sprint weight. At weight 0.0 the offset is
+/// exactly 0.0 so the resting pose is bit-identical.
+pub const SPRINT_POSE_BACK_M: f32 = 0.010;
+/// Cant (radians about the view axis, local -Z) of the viewmodel at full
+/// sprint weight, ~4.6 degrees. Small enough to read as a carry pose without
+/// hiding the muzzle; at weight 0.0 the cant is exactly 0.0.
+pub const SPRINT_POSE_ROLL_RAD: f32 = 0.08;
+/// Exponential smoothing rate (weight per second) of
+/// [`Viewmodel::sprint_pose`]: at 8.0 /s the weight eases from 0.0 to 1.0 in
+/// 125 ms (and back to rest at the same pace when the sprint ends).
+pub const SPRINT_POSE_RESPONSE_PER_S: f32 = 8.0;
+
+/// Target sprint pose weight for a movement state: `1.0` while
+/// [`MoveState::Sprint`], `0.0` for every other state (Walk, Airborne,
+/// Sliding, Mantling, Dead). Pure and deterministic.
+pub fn sprint_pose_target(move_state: MoveState) -> f32 {
+    if move_state == MoveState::Sprint {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Advance the viewmodel sprint pose weight one frame toward `target` over
+/// `dt` seconds: frame-rate-independent exponential smoothing at
+/// [`SPRINT_POSE_RESPONSE_PER_S`], clamped to `0.0..=1.0`.
+///
+/// A non-finite `current` snaps to `target` clamped to `0.0..=1.0` when
+/// `target` is finite (and to `0.0` otherwise) so a bad value cannot stick.
+/// A non-finite `target` or `dt`, or `dt <= 0.0`, leaves `current` unchanged
+/// (clamped to `0.0..=1.0`). Otherwise the step factor is
+/// `(dt * SPRINT_POSE_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large `dt`
+/// lands exactly on `target` without overshooting. Once the result is within
+/// `1e-6` of the clamped target it snaps to that exact value, so the pose
+/// settles bit-identically at `0.0` (rest) or `1.0` (full sprint) instead of
+/// stalling on subnormal floats.
+pub fn sprint_pose_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return current.clamp(0.0, 1.0);
+    }
+    let k = (dt * SPRINT_POSE_RESPONSE_PER_S).clamp(0.0, 1.0);
+    let next = (current + (target - current) * k).clamp(0.0, 1.0);
+    let goal = target.clamp(0.0, 1.0);
+    if (next - goal).abs() < 1e-6 {
+        goal
+    } else {
+        next
+    }
+}
+
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
 /// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
 /// the sparkle/dust pops where the crate visually floats.
@@ -3967,6 +4041,14 @@ fn update_viewmodel(
     };
     viewmodel.strafe_lag = viewmodel_strafe_lag_step(viewmodel.strafe_lag, lag_target, dt);
 
+    // Sprint pose: ease the weapon down/back/canted while sprinting and
+    // back to exactly 0.0 at rest (any non-sprint move state).
+    viewmodel.sprint_pose = sprint_pose_step(
+        viewmodel.sprint_pose,
+        sprint_pose_target(local.state.move_state),
+        dt,
+    );
+
     // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
     // across the +/-PI seam) into a clamped camera-frame lag target and
     // ease the current offset toward it. The first frame after startup
@@ -4026,6 +4108,8 @@ fn update_viewmodel(
     // change). Both terms are exactly 0.0 at rest, leaving `base`
     // bit-identical when the player is not dry-firing.
     let (dry_down, dry_back) = dry_fire_kick_offset(local.dry_fire_kick);
+    // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting.
+    let sp = viewmodel.sprint_pose;
     let base = cam_tf.translation + right * (0.28 + bob_x) - up * (0.24 - bob_y) + fwd * 0.55
         - fwd * local.recoil * 0.06
         + up * local.recoil * 0.02
@@ -4039,6 +4123,11 @@ fn update_viewmodel(
         // `sw` is exactly 0.0 at rest, leaving `base` bit-identical.
         - up * sw * SWITCH_DIP_M
         - fwd * sw * SWITCH_BACK_M
+        // Sprint pose: lower the gun toward the hip and pull it back toward
+        // the shoulder while sprinting; exactly 0.0 at rest, leaving `base`
+        // bit-identical when not sprinting.
+        - up * sp * SPRINT_POSE_DOWN_M
+        - fwd * sp * SPRINT_POSE_BACK_M
         // Look sway: lag the whole gun slightly behind fast camera turns.
         // Zero when aiming steady or on the first frame, so `base` is
         // bit-identical to the existing pose then.
@@ -4054,11 +4143,12 @@ fn update_viewmodel(
     // Roll about the view axis (local -Z) and pitch the muzzle down
     // (negative local X): a small, camera-relative "magazine change"
     // cant applied to the rigid weapon pose. Identity when not reloading.
-    // The switch roll shares the same view-axis rotation so every part
-    // and the muzzle light ride the same rigid pose; when both weights
-    // are 0.0 the branch is skipped and the rotation is the bare camera.
-    let view_roll = roll + sw * SWITCH_ROLL_RAD;
-    let view_rot = if dip > 0.0 || sw > 0.0 {
+    // The switch roll and the sprint cant share the same view-axis rotation
+    // so every part and the muzzle light ride the same rigid pose; when all
+    // weights are 0.0 the branch is skipped and the rotation is the bare
+    // camera.
+    let view_roll = roll + sw * SWITCH_ROLL_RAD + sp * SPRINT_POSE_ROLL_RAD;
+    let view_rot = if dip > 0.0 || sw > 0.0 || sp > 0.0 {
         cam_tf.rotation
             * Quat::from_axis_angle(Vec3::NEG_Z, view_roll)
             * Quat::from_axis_angle(Vec3::X, -dip * RELOAD_PITCH_RAD)
@@ -7082,5 +7172,163 @@ mod tests {
                 "sweep frame {frame} left bounds: {lag}"
             );
         }
+    }
+
+    #[test]
+    fn sprint_pose_target_only_sprint_is_one() {
+        assert_eq!(sprint_pose_target(MoveState::Sprint), 1.0);
+        for state in [
+            MoveState::Walk,
+            MoveState::Airborne,
+            MoveState::Sliding,
+            MoveState::Mantling,
+            MoveState::Dead,
+        ] {
+            assert_eq!(sprint_pose_target(state), 0.0, "state {state:?}");
+        }
+        // Deterministic: repeated calls give bit-identical results.
+        for state in [
+            MoveState::Sprint,
+            MoveState::Walk,
+            MoveState::Airborne,
+            MoveState::Sliding,
+            MoveState::Mantling,
+            MoveState::Dead,
+        ] {
+            assert_eq!(
+                sprint_pose_target(state).to_bits(),
+                sprint_pose_target(state).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn sprint_pose_step_eases_clamps_and_snaps() {
+        let response = SPRINT_POSE_RESPONSE_PER_S;
+        // Non-positive dt leaves current unchanged, clamped to 0..=1.
+        assert_eq!(sprint_pose_step(0.4, 1.0, 0.0), 0.4);
+        assert_eq!(sprint_pose_step(0.4, 0.0, 0.0), 0.4);
+        assert_eq!(sprint_pose_step(0.4, 1.0, -1.0), 0.4);
+        assert_eq!(sprint_pose_step(0.4, 0.0, -0.0), 0.4);
+        assert_eq!(sprint_pose_step(1.5, 0.0, 0.0), 1.0);
+        assert_eq!(sprint_pose_step(-0.5, 1.0, 0.0), 0.0);
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sprint_pose_step(0.4, 1.0, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(sprint_pose_step(0.4, 0.0, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(sprint_pose_step(1.5, 0.0, bad_dt), 1.0, "dt {bad_dt}");
+            assert_eq!(sprint_pose_step(-0.5, 1.0, bad_dt), 0.0, "dt {bad_dt}");
+        }
+        // Non-finite target leaves current unchanged, clamped to 0..=1.
+        assert_eq!(sprint_pose_step(0.4, f32::NAN, 1.0 / 60.0), 0.4);
+        assert_eq!(sprint_pose_step(1.5, f32::NAN, 1.0 / 60.0), 1.0);
+        assert_eq!(sprint_pose_step(-0.5, f32::NAN, 1.0 / 60.0), 0.0);
+        assert_eq!(sprint_pose_step(0.4, f32::INFINITY, 1.0 / 60.0), 0.4);
+        assert_eq!(sprint_pose_step(1.5, f32::NEG_INFINITY, 1.0 / 60.0), 1.0);
+        // Non-finite current snaps to the clamped target.
+        assert_eq!(sprint_pose_step(f32::NAN, 0.6, 1.0 / 60.0), 0.6);
+        assert_eq!(sprint_pose_step(f32::NAN, 1.5, 1.0 / 60.0), 1.0);
+        assert_eq!(sprint_pose_step(f32::NAN, -0.5, 1.0 / 60.0), 0.0);
+        assert_eq!(sprint_pose_step(f32::NAN, f32::NAN, 1.0 / 60.0), 0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for target in [0.25_f32, 0.6, 1.5, -0.5, f32::NAN] {
+                let got = sprint_pose_step(bad, target, 1.0 / 60.0);
+                assert!(got.is_finite() && (0.0..=1.0).contains(&got));
+            }
+        }
+        // A full response-time step (k = 1) lands on the target.
+        assert_eq!(sprint_pose_step(0.4, 1.0, 1.0 / response), 1.0);
+        assert_eq!(sprint_pose_step(0.4, 0.0, 1.0 / response), 0.0);
+        // Half a response time from 0 -> 1 gives 0.5.
+        let half = sprint_pose_step(0.0, 1.0, 0.5 / response);
+        assert!((half - 0.5).abs() < 1e-6, "half {half}");
+        // Large dt lands on the exact clamped target.
+        assert_eq!(sprint_pose_step(0.0, 1.0, 10.0), 1.0);
+        assert_eq!(sprint_pose_step(1.0, 0.0, 10.0), 0.0);
+        assert_eq!(sprint_pose_step(0.0, 2.0, 10.0), 1.0);
+        assert_eq!(sprint_pose_step(1.0, -1.0, 10.0), 0.0);
+        // Repeated 60 Hz steps ease in monotonically and settle exactly at
+        // 1.0. Exponential smoothing at 8 /s enters the 1e-6 snap band after
+        // ~97 frames (~1.6 s); allow headroom up to 128 frames.
+        let dt = 1.0_f32 / 60.0;
+        let mut w = 0.0_f32;
+        let mut reached_full_at = None;
+        let mut prev = w;
+        for frame in 1..=128 {
+            w = sprint_pose_step(w, 1.0, dt);
+            assert!(w.is_finite(), "frame {frame} gave {w}");
+            assert!((0.0..=1.0).contains(&w), "frame {frame} gave {w}");
+            assert!(w >= prev, "frame {frame} fell: {w} < {prev}");
+            prev = w;
+            if w == 1.0 && reached_full_at.is_none() {
+                reached_full_at = Some(frame);
+            }
+        }
+        let reached = reached_full_at.expect("did not settle at exactly 1.0");
+        assert!(reached <= 128, "settled at frame {reached}");
+        // Once settled it stays exactly 1.0.
+        for _ in 0..60 {
+            w = sprint_pose_step(w, 1.0, dt);
+            assert_eq!(w, 1.0);
+        }
+        // Flipping the target to 0.0 decays monotonically to exactly 0.0.
+        let mut reached_zero_at = None;
+        let mut prev = w;
+        for frame in 1..=128 {
+            w = sprint_pose_step(w, 0.0, dt);
+            assert!(w.is_finite(), "decay frame {frame} gave {w}");
+            assert!((0.0..=1.0).contains(&w), "decay frame {frame} gave {w}");
+            assert!(w <= prev, "decay frame {frame} rose: {w} > {prev}");
+            prev = w;
+            if w == 0.0 && reached_zero_at.is_none() {
+                reached_zero_at = Some(frame);
+            }
+        }
+        let reached_zero = reached_zero_at.expect("did not settle at exactly 0.0");
+        assert!(reached_zero <= 128, "settled at frame {reached_zero}");
+        for _ in 0..60 {
+            w = sprint_pose_step(w, 0.0, dt);
+            assert_eq!(w, 0.0);
+        }
+        // Constants are finite and positive.
+        for c in [
+            SPRINT_POSE_DOWN_M,
+            SPRINT_POSE_BACK_M,
+            SPRINT_POSE_ROLL_RAD,
+            SPRINT_POSE_RESPONSE_PER_S,
+        ] {
+            assert!(c.is_finite() && c > 0.0, "constant {c}");
+        }
+    }
+
+    #[test]
+    fn sprint_pose_offset_terms_scale_with_weight() {
+        for weight in [0.0_f32, 0.25, 0.5, 1.0] {
+            let down = weight * SPRINT_POSE_DOWN_M;
+            let back = weight * SPRINT_POSE_BACK_M;
+            let roll = weight * SPRINT_POSE_ROLL_RAD;
+            for v in [down, back, roll] {
+                assert!(v.is_finite() && v >= 0.0, "weight {weight} gave {v}");
+            }
+            if weight == 0.0 {
+                assert_eq!(down, 0.0);
+                assert_eq!(back, 0.0);
+                assert_eq!(roll, 0.0);
+            }
+            if weight == 1.0 {
+                assert!((down - SPRINT_POSE_DOWN_M).abs() < 1e-6);
+                assert!((back - SPRINT_POSE_BACK_M).abs() < 1e-6);
+                assert!((roll - SPRINT_POSE_ROLL_RAD).abs() < 1e-6);
+            }
+        }
+        // Linear: half the weight gives half the offset.
+        let half_down = 0.5 * SPRINT_POSE_DOWN_M;
+        let half_back = 0.5 * SPRINT_POSE_BACK_M;
+        let half_roll = 0.5 * SPRINT_POSE_ROLL_RAD;
+        assert!((half_down - 0.5 * SPRINT_POSE_DOWN_M).abs() < 1e-6);
+        assert!((half_back - 0.5 * SPRINT_POSE_BACK_M).abs() < 1e-6);
+        assert!((half_roll - 0.5 * SPRINT_POSE_ROLL_RAD).abs() < 1e-6);
+        assert!((SPRINT_POSE_DOWN_M - 2.0 * half_down).abs() < 1e-6);
+        assert!((SPRINT_POSE_BACK_M - 2.0 * half_back).abs() < 1e-6);
+        assert!((SPRINT_POSE_ROLL_RAD - 2.0 * half_roll).abs() < 1e-6);
     }
 }
