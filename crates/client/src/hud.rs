@@ -34,7 +34,8 @@
 //!   transitions (protocol carries no killer/victim ids for others).
 //!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
 //!   each colour-coded by [`FeedKind`] via [`feed_color`] (own kills gold,
-//!   remote eliminations muted red).
+//!   remote eliminations muted red) and faded out over its final
+//!   [`FEED_FADE_S`] seconds via [`feed_fade_alpha`] / [`feed_row_color`].
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -69,6 +70,10 @@ const GHOST_DELAY_S: f32 = 0.6;
 const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
+/// Kill-feed fade-out window (seconds): each pooled row stays fully opaque
+/// until `FEED_TTL_S - FEED_FADE_S`, then its alpha falls linearly to 0 at
+/// `FEED_TTL_S` (when the entry is popped).
+pub const FEED_FADE_S: f32 = 1.0;
 /// Health fraction strictly below which the HUD shows its low-health
 /// vignette/colour warning. Public so `game.rs` can pin its low-health audio
 /// cue threshold (`LOW_HEALTH_FRAC`) to the same value.
@@ -899,6 +904,36 @@ pub fn feed_color(kind: FeedKind) -> Color {
     }
 }
 
+/// Opacity of a kill-feed row at `age` seconds old out of a total `ttl`.
+///
+/// Returns 0 when `age` or `ttl` is non-finite or `ttl <= 0`. Otherwise the
+/// row is fully opaque (`1.0`) while `age <= (ttl - FEED_FADE_S).max(0.0)`
+/// and fades linearly to 0 across the remaining window:
+/// `((ttl - age) / (ttl - start)).clamp(0.0, 1.0)`. With [`FEED_TTL_S`]
+/// (6.0 s) that means opaque through age 5.0 s, 0.5 at 5.5 s, 0.0 at 6.0 s
+/// and clamped 0 beyond. A short `ttl` (at most [`FEED_FADE_S`]) fades from
+/// age 0 instead of jumping. Always within `0.0..=1.0` and non-increasing
+/// in `age`. Pure, no alloc.
+pub fn feed_fade_alpha(age: f32, ttl: f32) -> f32 {
+    if !age.is_finite() || !ttl.is_finite() || ttl <= 0.0 {
+        return 0.0;
+    }
+    let start = (ttl - FEED_FADE_S).max(0.0);
+    if age <= start {
+        1.0
+    } else {
+        ((ttl - age) / (ttl - start)).clamp(0.0, 1.0)
+    }
+}
+
+/// Kill-feed row colour at `age` seconds old: the kind's hue from
+/// [`feed_color`] with alpha from [`feed_fade_alpha`] at [`FEED_TTL_S`].
+/// Channels are preserved exactly by age; only alpha animates. Pure.
+pub fn feed_row_color(kind: FeedKind, age: f32) -> Color {
+    let c = feed_color(kind).to_srgba();
+    Color::srgba(c.red, c.green, c.blue, feed_fade_alpha(age, FEED_TTL_S))
+}
+
 /// Colour for the big ammo counter (pure, unit-tested).
 ///
 /// - `reloading`: warm amber [`AMMO_RELOAD_COLOR`], regardless of the other
@@ -1461,7 +1496,7 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert(DebugText);
     // Kill feed: a fixed pool of `FEED_MAX` stacked row nodes (row 0 topmost
     // = newest entry). Each row starts hidden and its colour is overwritten
-    // every frame from `feed_color(entry.kind)`; tagged `FeedRow` so the
+    // every frame from `feed_row_color(entry.kind, entry.age)`; tagged `FeedRow` so the
     // `HudTextRow` query skips them (driven separately in update_hud).
     for i in 0..FEED_MAX {
         let e = text_node(
@@ -1784,15 +1819,17 @@ fn update_hud(
 
     // Pooled kill-feed rows (every frame, cheap): row `i` mirrors deque
     // index `i` (newest first at row 0). Text is only rewritten when the
-    // entry changed; colour follows the entry kind. Hidden while the HUD is
-    // hidden (menu open or F10 toggle) or when the row has no live entry.
+    // entry changed; colour follows the entry kind and fades its alpha over
+    // the entry's final `FEED_FADE_S` seconds (still opaque through age 5 s
+    // at the 6 s TTL). Hidden while the HUD is hidden (menu open or F10
+    // toggle) or when the row has no live entry.
     for (row, mut text, mut color, mut vis) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
-        if let Some((kind, msg, _)) = entry {
+        if let Some((kind, msg, age)) = entry {
             if **text != *msg {
                 **text = msg.clone();
             }
-            color.0 = feed_color(*kind);
+            color.0 = feed_row_color(*kind, *age);
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
@@ -3663,5 +3700,65 @@ mod tests {
         // duration (game.rs) so the pop ends exactly as the hitmarker clears;
         // drift would desync HUD feedback from the hitmarker/audio cue.
         assert_eq!(CROSS_HIT_POP_S, crate::game::HITMARKER_S);
+    }
+
+    #[test]
+    fn feed_fade_alpha_full_then_linear_to_zero() {
+        // Opaque through age 5 s at the 6 s TTL, then linear over 1 s.
+        assert_eq!(feed_fade_alpha(0.0, FEED_TTL_S), 1.0);
+        assert_eq!(feed_fade_alpha(5.0, FEED_TTL_S), 1.0);
+        assert!((feed_fade_alpha(5.5, FEED_TTL_S) - 0.5).abs() < 1e-4);
+        assert_eq!(feed_fade_alpha(6.0, FEED_TTL_S), 0.0);
+        assert_eq!(feed_fade_alpha(7.0, FEED_TTL_S), 0.0);
+        // Monotonic non-increasing across the whole lifetime and beyond.
+        let mut prev = f32::INFINITY;
+        for i in 0..=650 {
+            let age = i as f32 * 0.01;
+            let a = feed_fade_alpha(age, FEED_TTL_S);
+            assert!(a.is_finite() && (0.0..=1.0).contains(&a), "age={age} a={a}");
+            assert!(a <= prev, "age={age}: {a} rose above {prev}");
+            prev = a;
+        }
+        // Short TTL (at most FEED_FADE_S) fades from age 0.
+        assert_eq!(feed_fade_alpha(0.0, 0.5), 1.0);
+        assert!((feed_fade_alpha(0.25, 0.5) - 0.5).abs() < 1e-4);
+        assert_eq!(feed_fade_alpha(0.5, 0.5), 0.0);
+        // Non-finite age and invalid TTL stay zero.
+        assert_eq!(feed_fade_alpha(f32::NAN, FEED_TTL_S), 0.0);
+        for ttl in [0.0f32, -1.0, f32::NAN] {
+            assert_eq!(feed_fade_alpha(1.0, ttl), 0.0, "ttl={ttl}");
+        }
+    }
+
+    #[test]
+    fn feed_row_color_applies_fade_and_keeps_kind_hue() {
+        let kinds = [FeedKind::OwnKill, FeedKind::Elimination];
+        for kind in kinds {
+            let base = feed_color(kind).to_srgba();
+            let fresh = feed_row_color(kind, 0.0).to_srgba();
+            assert!((fresh.alpha - 1.0).abs() < 1e-4, "{kind:?}: {fresh:?}");
+            assert!((fresh.red - base.red).abs() < 1e-4, "{kind:?}");
+            assert!((fresh.green - base.green).abs() < 1e-4, "{kind:?}");
+            assert!((fresh.blue - base.blue).abs() < 1e-4, "{kind:?}");
+            let mid = feed_row_color(kind, 5.5).to_srgba();
+            assert!((mid.alpha - 0.5).abs() < 1e-4, "{kind:?}: {mid:?}");
+            let dead = feed_row_color(kind, 6.0).to_srgba();
+            assert_eq!(dead.alpha, 0.0, "{kind:?}: {dead:?}");
+            // Hue channels do not drift with age.
+            for c in [mid, dead] {
+                assert!((c.red - base.red).abs() < 1e-4, "{kind:?}");
+                assert!((c.green - base.green).abs() < 1e-4, "{kind:?}");
+                assert!((c.blue - base.blue).abs() < 1e-4, "{kind:?}");
+            }
+        }
+        // The two kinds remain visually distinct both fresh and mid-fade.
+        for age in [0.0f32, 5.5] {
+            let own = feed_row_color(FeedKind::OwnKill, age).to_srgba();
+            let elim = feed_row_color(FeedKind::Elimination, age).to_srgba();
+            assert!(
+                own.red != elim.red || own.green != elim.green || own.blue != elim.blue,
+                "age={age}: {own:?} vs {elim:?}"
+            );
+        }
     }
 }
