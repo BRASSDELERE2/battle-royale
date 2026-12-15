@@ -1,6 +1,7 @@
 //! HUD: health/shield bars (ghost trail + damage flash), ammo counter +
-//! reload bar, hitmarker, kill feed, compass, zone/alive status, token
-//! line, countdown, low-HP vignette, death screen, F1 debug, H help.
+//! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
+//! zone/alive status, token line, countdown, low-HP vignette, death
+//! screen, F1 debug, H help.
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation.
@@ -42,6 +43,25 @@ const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
 const LOW_HP_FRAC: f32 = 0.30;
+
+// Crosshair geometry (HUD pixels). Rest gap plus the per-frame spread
+// sources; `CROSS_CAP_PX` is the documented upper bound of
+// `crosshair_gap`. Reloading adds `CROSS_RELOAD_PX` on top of the
+// current spread (so an idle reload sits at 6 + 8 = 14 px).
+const CROSS_TICK_LEN: f32 = 7.0;
+const CROSS_TICK_W: f32 = 2.0;
+const CROSS_BASE_PX: f32 = 6.0;
+const CROSS_MOVE_PX: f32 = 7.0;
+const CROSS_RECOIL_PX: f32 = 6.0;
+const CROSS_MUZZLE_PX: f32 = 3.0;
+const CROSS_AIR_PX: f32 = 4.0;
+const CROSS_RELOAD_PX: f32 = 8.0;
+/// Muzzle flash heat duration used by game.rs (`muzzle_timer` start).
+const CROSS_MUZZLE_HOT_S: f32 = 0.08;
+const CROSS_CAP_PX: f32 =
+    CROSS_BASE_PX + CROSS_MOVE_PX + CROSS_RECOIL_PX + CROSS_MUZZLE_PX + CROSS_AIR_PX;
+const CROSS_COLOR: Color = Color::srgba(0.95, 0.97, 1.0, 0.90);
+const CROSS_RELOAD_COLOR: Color = Color::srgba(0.80, 0.70, 0.45, 0.55);
 
 #[derive(Resource)]
 pub struct HudState {
@@ -223,6 +243,67 @@ fn countdown_num(elapsed: f32, total: f32) -> u32 {
     remain.clamp(1, total.ceil() as i64).max(1) as u32
 }
 
+/// Crosshair tick gap: distance in HUD px from the screen centre to each
+/// of the four tick marks.
+///
+/// Pure and allocation-free. Starts at [`CROSS_BASE_PX`] at rest and
+/// widens with horizontal movement (up to [`CROSS_MOVE_PX`] at
+/// `sprint_speed`), firing recoil (up to [`CROSS_RECOIL_PX`]), a hot
+/// muzzle (`muzzle_timer` over [`CROSS_MUZZLE_HOT_S`], up to
+/// [`CROSS_MUZZLE_PX`]) and airtime ([`CROSS_AIR_PX`]). Reloading adds
+/// the flat [`CROSS_RELOAD_PX`] on top of whatever is already there, so
+/// an idle reload sits at a fixed 14 px (base + reload) and a reload
+/// while airborne stays wider than the same airborne state without it.
+///
+/// Every input is guarded: non-finite or out-of-range values fall back
+/// to the neutral contribution, and the result is always clamped to
+/// `CROSS_BASE_PX..=CROSS_CAP_PX` (`CROSS_CAP_PX` = 26 px, the sum of
+/// all spread terms; reload also clamps to this cap) so the ticks never
+/// fly off-screen.
+pub fn crosshair_gap(
+    speed: f32,
+    sprint_speed: f32,
+    recoil: f32,
+    muzzle_timer: f32,
+    airborne: bool,
+    reloading: bool,
+) -> f32 {
+    let move01 = if speed.is_finite() && sprint_speed.is_finite() && sprint_speed > 0.0 {
+        (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let recoil01 = if recoil.is_finite() {
+        recoil.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let muzzle01 = if muzzle_timer.is_finite() {
+        (muzzle_timer / CROSS_MUZZLE_HOT_S).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let air = if airborne { CROSS_AIR_PX } else { 0.0 };
+    let reload = if reloading { CROSS_RELOAD_PX } else { 0.0 };
+    let gap = CROSS_BASE_PX
+        + CROSS_MOVE_PX * move01
+        + CROSS_RECOIL_PX * recoil01
+        + CROSS_MUZZLE_PX * muzzle01
+        + air
+        + reload;
+    gap.clamp(CROSS_BASE_PX, CROSS_CAP_PX)
+}
+
+/// Top-left pixel offset `(left, top)` of one crosshair tick relative to
+/// the centre anchor, for the current `gap`. Pure; shared by `spawn_hud`
+/// (rest pose) and `update_hud` so the first rendered frame already
+/// matches the driven layout.
+fn crosshair_tick_offset(vertical: bool, positive: bool, gap: f32) -> (f32, f32) {
+    let axis = if positive { gap } else { -gap - CROSS_TICK_LEN };
+    let half = -CROSS_TICK_W * 0.5;
+    if vertical { (half, axis) } else { (axis, half) }
+}
+
 /// Zone/alive status line (top-centre). Pure (unit-tested).
 fn format_status(
     lobby_state: u8,
@@ -267,8 +348,13 @@ struct HealthText;
 struct AmmoText;
 #[derive(Component)]
 struct AmmoSubText;
+/// One of the four centre crosshair ticks. `vertical` picks a tall thin
+/// bar (top/bottom), `positive` picks the +side of the axis.
 #[derive(Component)]
-struct CrosshairText;
+struct CrosshairTick {
+    vertical: bool,
+    positive: bool,
+}
 #[derive(Component)]
 struct HitmarkerText;
 #[derive(Component)]
@@ -332,6 +418,16 @@ struct HudTextRow<'w> {
     countdown: Option<&'w CountdownText>,
     feed: Option<&'w KillFeedText>,
     vis: Option<&'w mut Visibility>,
+}
+
+/// The four crosshair ticks: one query rewrite of node offsets + tint.
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+struct CrosshairTickRow<'w> {
+    node: &'w mut Node,
+    bg: &'w mut BackgroundColor,
+    tick: &'w CrosshairTick,
+    vis: &'w mut Visibility,
 }
 
 pub fn install(app: &mut App) {
@@ -545,15 +641,59 @@ fn spawn_hud(mut commands: Commands) {
     );
     commands.entity(r).insert(ReloadFill);
 
-    // Centre crosshair (absolute % offsets).
-    let e = text_node(
-        &mut commands,
-        "+",
-        abs(Val::Percent(49.3), Val::Percent(47.0), Val::Auto, Val::Auto),
-        20.0,
-        Color::WHITE,
-    );
-    commands.entity(e).insert(CrosshairText);
+    // Centre crosshair: a zero-size anchor at screen centre (its top-left
+    // corner is the centre point) holding four ticks. update_hud spreads
+    // them from `crosshair_gap` each frame; the centre stays dot-free.
+    let cross = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(0.0),
+                height: Val::Px(0.0),
+                ..default()
+            },
+            Visibility::Inherited,
+            Name::new("HudCrosshair"),
+        ))
+        .id();
+    for (vertical, positive) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (left, top) = crosshair_tick_offset(vertical, positive, CROSS_BASE_PX);
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(left),
+                top: Val::Px(top),
+                width: Val::Px(if vertical {
+                    CROSS_TICK_W
+                } else {
+                    CROSS_TICK_LEN
+                }),
+                height: Val::Px(if vertical {
+                    CROSS_TICK_LEN
+                } else {
+                    CROSS_TICK_W
+                }),
+                ..default()
+            },
+            BackgroundColor(CROSS_COLOR),
+            CrosshairTick { vertical, positive },
+            Visibility::Inherited,
+            ChildOf(cross),
+            Name::new(if vertical {
+                if positive {
+                    "CrosshairBottom"
+                } else {
+                    "CrosshairTop"
+                }
+            } else if positive {
+                "CrosshairRight"
+            } else {
+                "CrosshairLeft"
+            }),
+        ));
+    }
     // Hitmarker + damage/kill subline.
     let e = text_node(
         &mut commands,
@@ -678,7 +818,17 @@ fn update_hud(
     mut hud: ResMut<HudState>,
     menu: Option<Res<crate::menu::MenuState>>,
     // Panels + text rows both fetch Visibility mutably -> ParamSet.
-    mut panels_texts: ParamSet<'_, '_, (Query<&mut Visibility, With<HudPanel>>, Query<HudTextRow>)>,
+    // The crosshair ticks join in for the same reason (Node/BackgroundColor
+    // are also touched by `fills`, so they need disjoint access).
+    mut panels_texts: ParamSet<
+        '_,
+        '_,
+        (
+            Query<&mut Visibility, With<HudPanel>>,
+            Query<HudTextRow>,
+            Query<CrosshairTickRow>,
+        ),
+    >,
     mut fills: Query<
         (
             &mut Node,
@@ -823,6 +973,47 @@ fn update_hud(
     }
 
     let show_hit = local.hitmarker_timer > 0.0;
+
+    // Dynamic crosshair: spread from horizontal speed, recoil/muzzle heat
+    // and airtime; wider + dimmed while reloading, hidden with a menu open
+    // or while dead. Only Val/Color writes, no allocation.
+    let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
+        local.state.vel.x.hypot(local.state.vel.z)
+    } else {
+        0.0
+    };
+    let gap = crosshair_gap(
+        hs,
+        cfg.sprint_speed,
+        local.recoil,
+        local.muzzle_timer,
+        !local.state.grounded,
+        local.reloading > 0.0,
+    );
+    let cross_show = !menu_open && local.state.alive;
+    let cross_color = if local.reloading > 0.0 {
+        CROSS_RELOAD_COLOR
+    } else {
+        CROSS_COLOR
+    };
+    for row in panels_texts.p2().iter_mut() {
+        let CrosshairTickRowItem {
+            mut node,
+            mut bg,
+            tick,
+            mut vis,
+        } = row;
+        let (left, top) = crosshair_tick_offset(tick.vertical, tick.positive, gap);
+        node.left = Val::Px(left);
+        node.top = Val::Px(top);
+        bg.0 = cross_color;
+        *vis = if cross_show {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+
     let death_line: Option<String> = if local.state.alive {
         None
     } else {
@@ -1187,5 +1378,155 @@ mod tests {
         }
         assert_eq!(feed.len(), FEED_MAX);
         assert_eq!(feed.front().unwrap().0, format!("m{}", FEED_MAX + 2));
+    }
+
+    #[test]
+    fn crosshair_gap_rest_is_base() {
+        for sprint in [0.0f32, 7.0, 12.5] {
+            let g = crosshair_gap(0.0, sprint, 0.0, 0.0, false, false);
+            assert!((g - CROSS_BASE_PX).abs() < 1e-6, "gap={g}");
+        }
+        // A cold muzzle timer adds nothing.
+        let cold = crosshair_gap(0.0, 7.0, 0.0, 0.0, false, false);
+        assert!((cold - CROSS_BASE_PX).abs() < 1e-6, "gap={cold}");
+    }
+
+    #[test]
+    fn crosshair_gap_movement_monotonic_to_sprint() {
+        let sprint = 7.0;
+        let mut prev = crosshair_gap(0.0, sprint, 0.0, 0.0, false, false);
+        for i in 1..=8 {
+            let speed = sprint * i as f32 / 8.0;
+            let g = crosshair_gap(speed, sprint, 0.0, 0.0, false, false);
+            assert!(g > prev, "speed {speed}: {g} not above {prev}");
+            prev = g;
+        }
+        let at_sprint = crosshair_gap(sprint, sprint, 0.0, 0.0, false, false);
+        assert!((at_sprint - (CROSS_BASE_PX + CROSS_MOVE_PX)).abs() < 1e-6);
+        // Clamped at the sprint cap: extra speed cannot widen further.
+        let over = crosshair_gap(sprint * 4.0, sprint, 0.0, 0.0, false, false);
+        assert!((over - at_sprint).abs() < 1e-6, "{over} vs {at_sprint}");
+    }
+
+    #[test]
+    fn crosshair_gap_recoil_and_muzzle_widen() {
+        let rest = crosshair_gap(0.0, 7.0, 0.0, 0.0, false, false);
+        let half_recoil = crosshair_gap(0.0, 7.0, 0.5, 0.0, false, false);
+        let full_recoil = crosshair_gap(0.0, 7.0, 1.0, 0.0, false, false);
+        assert!(half_recoil > rest, "{half_recoil} vs {rest}");
+        assert!(full_recoil > half_recoil);
+        assert!((full_recoil - (CROSS_BASE_PX + CROSS_RECOIL_PX)).abs() < 1e-6);
+
+        let warm = crosshair_gap(0.0, 7.0, 0.0, CROSS_MUZZLE_HOT_S * 0.5, false, false);
+        let hot = crosshair_gap(0.0, 7.0, 0.0, CROSS_MUZZLE_HOT_S, false, false);
+        assert!(warm > rest && hot > warm);
+        assert!((hot - (CROSS_BASE_PX + CROSS_MUZZLE_PX)).abs() < 1e-6);
+
+        // Out-of-range heat sources clamp to their full contribution.
+        let maxed = crosshair_gap(0.0, 7.0, 9.0, 9.0, false, false);
+        assert!(
+            (maxed - (CROSS_BASE_PX + CROSS_RECOIL_PX + CROSS_MUZZLE_PX)).abs() < 1e-6,
+            "maxed={maxed}"
+        );
+    }
+
+    #[test]
+    fn crosshair_gap_airborne_and_reload() {
+        let ground = crosshair_gap(2.0, 7.0, 0.3, 0.04, false, false);
+        let air = crosshair_gap(2.0, 7.0, 0.3, 0.04, true, false);
+        assert!(air > ground, "air={air} ground={ground}");
+        assert!((air - ground - CROSS_AIR_PX).abs() < 1e-6);
+
+        // Reload adds a flat widening on top of the current gap, so an
+        // idle reload is the fixed base + reload (14 px) and a reload while
+        // airborne stays strictly wider than the same airborne gap.
+        let reload_air = crosshair_gap(2.0, 7.0, 0.3, 0.04, true, true);
+        let reload_idle = crosshair_gap(0.0, 7.0, 0.0, 0.0, false, true);
+        assert!(
+            (reload_air - (air + CROSS_RELOAD_PX)).abs() < 1e-6,
+            "reload_air={reload_air} air={air}"
+        );
+        assert!((reload_idle - CROSS_BASE_PX - CROSS_RELOAD_PX).abs() < 1e-6);
+        assert!(
+            (reload_idle - 14.0).abs() < 1e-6,
+            "idle reload={reload_idle}"
+        );
+        assert!(reload_air > air, "reload_air={reload_air} air={air}");
+        assert!(reload_idle > crosshair_gap(0.0, 7.0, 0.0, 0.0, false, false));
+        // At the cap the reload term clamps instead of overflowing it.
+        let capped = crosshair_gap(7.0, 7.0, 1.0, CROSS_MUZZLE_HOT_S, true, true);
+        assert!((capped - CROSS_CAP_PX).abs() < 1e-6, "capped={capped}");
+    }
+
+    #[test]
+    fn crosshair_gap_bounded_and_deterministic() {
+        let inputs = [
+            (0.0, 0.0, 0.0, 0.0, false, false),
+            (-5.0, 7.0, -1.0, -1.0, false, false),
+            (f32::NAN, 7.0, 0.0, 0.0, false, false),
+            (f32::INFINITY, 7.0, f32::NAN, f32::INFINITY, true, false),
+            (
+                f32::NEG_INFINITY,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NAN,
+                true,
+                false,
+            ),
+            (f32::MAX, 7.0, f32::MAX, f32::MAX, true, false),
+            (f32::MAX, 0.0, 1.0, 1.0, true, true),
+            (f32::MIN, f32::MIN, f32::MIN, f32::MIN, true, false),
+        ];
+        for (speed, sprint, recoil, muzzle, air, reload) in inputs {
+            let g = crosshair_gap(speed, sprint, recoil, muzzle, air, reload);
+            assert!(
+                g.is_finite(),
+                "non-finite gap {g} for {speed},{sprint},{recoil},{muzzle}"
+            );
+            assert!(
+                (CROSS_BASE_PX..=CROSS_CAP_PX).contains(&g),
+                "gap {g} outside {CROSS_BASE_PX}..={CROSS_CAP_PX}"
+            );
+            let again = crosshair_gap(speed, sprint, recoil, muzzle, air, reload);
+            assert_eq!(g.to_bits(), again.to_bits());
+        }
+        // The documented cap covers every spread source at once.
+        let all = crosshair_gap(
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            1.0,
+            CROSS_MUZZLE_HOT_S,
+            true,
+            false,
+        );
+        assert!((all - CROSS_CAP_PX).abs() < 1e-6, "all={all}");
+    }
+
+    #[test]
+    fn crosshair_tick_offsets_symmetric() {
+        let gap = CROSS_BASE_PX;
+        let (tl, tt) = crosshair_tick_offset(true, false, gap);
+        let (bl, bt) = crosshair_tick_offset(true, true, gap);
+        let (ll, lt) = crosshair_tick_offset(false, false, gap);
+        let (rl, rt) = crosshair_tick_offset(false, true, gap);
+        // Ticks straddle the centre line on their thin axis.
+        assert_eq!(tl, bl);
+        assert_eq!(lt, rt);
+        assert!((tl + CROSS_TICK_W * 0.5).abs() < 1e-6);
+        assert!((lt + CROSS_TICK_W * 0.5).abs() < 1e-6);
+        // Positive ticks start `gap` past centre; negative ones end `gap`
+        // before it, so the spread is symmetric.
+        assert!((bt - gap).abs() < 1e-6);
+        assert!((tt + gap + CROSS_TICK_LEN).abs() < 1e-6);
+        assert!((rl - gap).abs() < 1e-6);
+        assert!((ll + gap + CROSS_TICK_LEN).abs() < 1e-6);
+        // Centre stays dot-free: no tick overlaps the origin at rest.
+        assert!(tt + CROSS_TICK_LEN < 0.0 && bt > 0.0);
+        assert!(ll + CROSS_TICK_LEN < 0.0 && rl > 0.0);
+        // Widening the gap moves ticks outward by the same amount.
+        let (_, tt2) = crosshair_tick_offset(true, false, gap + 5.0);
+        let (rl2, _) = crosshair_tick_offset(false, true, gap + 5.0);
+        assert!((tt - tt2 - 5.0).abs() < 1e-6);
+        assert!((rl2 - rl - 5.0).abs() < 1e-6);
     }
 }
