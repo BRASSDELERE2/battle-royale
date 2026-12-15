@@ -57,7 +57,11 @@
 //! marker and the warm-orange rope, it uses a cool cyan/ice-blue glow
 //! ([`grapple_anchor_glow`]) with a slower, calmer size pulse
 //! ([`grapple_anchor_marker_scale`], larger at rest via
-//! [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y.
+//! [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y. When it
+//! first appears for a new anchor it pops in larger (1.35x via
+//! [`grapple_anchor_attach_pop`]) and decays linearly back to rest over
+//! [`GRAPPLE_ANCHOR_ATTACH_POP_S`], multiplied into the pulse scale, so a
+//! fresh attach reads clearly even mid-pulse.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -103,6 +107,13 @@ pub const GRAPPLE_ANCHOR_PULSE_RATE: f32 = 3.2;
 /// Fractional pulse amplitude of the attached-anchor marker: scale swings
 /// between `GRAPPLE_ANCHOR_MARKER_SIZE_M * (1 - AMP)` and `* (1 + AMP)`.
 pub const GRAPPLE_ANCHOR_PULSE_AMP: f32 = 0.12;
+/// Duration (seconds) of the fresh-attach scale pop on the attached-anchor
+/// marker: the pop factor starts at `1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP` and
+/// decays linearly back to `1.0` over this window.
+pub const GRAPPLE_ANCHOR_ATTACH_POP_S: f32 = 0.22;
+/// Fractional extra scale at the instant the attached-anchor marker appears
+/// for a new anchor: peak pop factor is `1.0 + AMP` (1.35).
+pub const GRAPPLE_ANCHOR_ATTACH_POP_AMP: f32 = 0.35;
 /// Y-axis spin rate (rad/s) of the attached-anchor marker: slow reverse spin
 /// to distinguish it from [`GRAPPLE_AIM_SPIN_RATE`].
 const GRAPPLE_ANCHOR_SPIN_RATE: f32 = -1.2;
@@ -206,6 +217,23 @@ pub fn grapple_anchor_marker_scale(t: f32) -> f32 {
     }
     GRAPPLE_ANCHOR_MARKER_SIZE_M
         * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin())
+}
+
+/// Fresh-attach scale factor for the attached-anchor marker at `age`
+/// seconds since the current anchor appeared: `1.0` for non-finite `age`
+/// or once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`; `1.0 +
+/// GRAPPLE_ANCHOR_ATTACH_POP_AMP` (1.35) at `age <= 0.0`; otherwise
+/// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly
+/// back to rest. Bounded `1.0..=1.35`, finite and deterministic. Pure.
+pub fn grapple_anchor_attach_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP * (1.0 - t)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
@@ -408,11 +436,17 @@ pub fn spawn_grapple_anchor_marker(
 /// [`grapple_aim_marker_pos`] lifted toward the camera eye by
 /// [`GRAPPLE_AIM_OFFSET_M`] so it never z-fights the anchor surface, spins
 /// slowly in reverse about Y, and pulses its scale ([`grapple_anchor_marker_scale`])
-/// and cyan/ice-blue glow ([`grapple_anchor_glow`]). Uses optional resources
-/// so headless/test Apps without game resources or an asset plugin never
-/// panic, and does no per-frame allocation.
+/// and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
+/// frame for a new anchor) it also plays a one-shot scale pop: the scale is
+/// multiplied by [`grapple_anchor_attach_pop`], starting at 1.35x and decaying
+/// linearly back to 1.0 over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); changing
+/// the anchor or re-attaching after being hidden restarts the pop. Uses
+/// optional resources so headless/test Apps without game resources or an asset
+/// plugin never panic, and does no per-frame allocation.
 pub fn update_grapple_anchor(
     time: Res<Time>,
+    mut last_anchor: Local<Option<Vec3>>,
+    mut attach_age: Local<f32>,
     local: Option<Res<LocalPlayer>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     camera: Query<&Transform, With<WorldCamera>>,
@@ -431,12 +465,22 @@ pub fn update_grapple_anchor(
     });
     let eye = camera.iter().next().map(|t| t.translation);
     if let (Some(anchor), Some(eye)) = (target, eye) {
+        if *last_anchor != Some(anchor) {
+            *last_anchor = Some(anchor);
+            *attach_age = 0.0;
+        } else {
+            let dt = time.delta_secs();
+            if dt.is_finite() && dt > 0.0 {
+                *attach_age = (*attach_age + dt).min(GRAPPLE_ANCHOR_ATTACH_POP_S);
+            }
+        }
+        let pop = grapple_anchor_attach_pop(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE);
-            tf.scale = Vec3::splat(grapple_anchor_marker_scale(t));
+            tf.scale = Vec3::splat(grapple_anchor_marker_scale(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
@@ -446,6 +490,8 @@ pub fn update_grapple_anchor(
             }
         }
     } else {
+        *last_anchor = None;
+        *attach_age = 0.0;
         for (_, mut vis, _) in &mut markers {
             *vis = Visibility::Hidden;
         }
@@ -776,6 +822,90 @@ mod tests {
             grapple_anchor_marker_scale(1.234),
             grapple_anchor_marker_scale(1.234)
         );
+    }
+
+    #[test]
+    fn grapple_anchor_attach_pop_decays_to_rest() {
+        let window = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let amp = GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+        assert!(window.is_finite() && window > 0.0, "window {window}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0, "amp {amp}");
+        let peak_factor = 1.0 + amp;
+        let size = GRAPPLE_ANCHOR_MARKER_SIZE_M;
+        let pulse_amp = GRAPPLE_ANCHOR_PULSE_AMP;
+        let peak_size = size * (1.0 + pulse_amp) * peak_factor;
+        assert!(
+            peak_size.is_finite() && peak_size > 0.0 && peak_size < 0.5,
+            "peak marker size {peak_size} out of bounds"
+        );
+
+        // Non-finite age rests at exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_anchor_attach_pop(bad), 1.0);
+        }
+        // Fresh attach and negative age clamp to the peak factor (1.35).
+        assert!((grapple_anchor_attach_pop(0.0) - peak_factor).abs() < 1e-5);
+        assert!((grapple_anchor_attach_pop(0.0) - 1.35).abs() < 1e-5);
+        assert!((grapple_anchor_attach_pop(-0.05) - 1.35).abs() < 1e-5);
+        assert!((grapple_anchor_attach_pop(-0.05) - peak_factor).abs() < 1e-5);
+        // End of the window and beyond rest at 1.0.
+        assert!((grapple_anchor_attach_pop(window) - 1.0).abs() < 1e-5);
+        assert_eq!(grapple_anchor_attach_pop(window * 2.0), 1.0);
+        // Halfway through the window: linear midpoint (1.175).
+        let mid = grapple_anchor_attach_pop(window * 0.5);
+        assert!((mid - 1.175).abs() < 1e-5, "mid {mid}");
+        assert!((mid - (1.0 + 0.5 * amp)).abs() < 1e-5, "mid {mid}");
+
+        // Sweep: finite, bounded, non-increasing in age, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = window * i as f32 / 100.0;
+            let p = grapple_anchor_attach_pop(age);
+            assert!(p.is_finite(), "non-finite pop at age {age}");
+            assert!(
+                p >= 1.0 - 1e-5 && p <= peak_factor + 1e-5,
+                "pop {p} out of bounds at age {age}"
+            );
+            assert!(
+                p <= prev + 1e-6,
+                "pop increased at age {age}: {p} vs {prev}"
+            );
+            assert_eq!(p, grapple_anchor_attach_pop(age));
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn grapple_anchor_attach_pop_multiplies_marker_scale() {
+        let window = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let fresh = grapple_anchor_attach_pop(0.0);
+        assert!((fresh - 1.35).abs() < 1e-5);
+        for t in [0.0f32, 0.4, 1.234] {
+            let rest = grapple_anchor_marker_scale(t);
+            let popped = rest * fresh;
+            let expected = rest * 1.35;
+            assert!(
+                (popped - expected).abs() < 1e-5,
+                "t={t} popped {popped} vs expected {expected}"
+            );
+            assert!(popped > rest, "t={t} pop {popped} not above rest {rest}");
+            // At the end of the window the pop factor is exactly 1.0, so the
+            // product equals the resting pulse scale bit-for-bit.
+            let settled = rest * grapple_anchor_attach_pop(window);
+            assert_eq!(settled, rest, "t={t} settled {settled} vs rest {rest}");
+            // Halfway through the window the product sits strictly between
+            // the resting pulse scale and the fresh-attach peak.
+            let half = rest * grapple_anchor_attach_pop(window * 0.5);
+            assert!(
+                half > rest && half < popped,
+                "t={t} half {half} not strictly between {rest} and {popped}"
+            );
+            // Deterministic.
+            assert_eq!(
+                rest * grapple_anchor_attach_pop(0.0),
+                rest * grapple_anchor_attach_pop(0.0)
+            );
+        }
     }
 
     #[test]
