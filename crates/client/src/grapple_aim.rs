@@ -44,6 +44,21 @@
 //! the shared material's base/emissive colour, so the entity count is
 //! constant and cannot leak.
 //!
+//! Attached anchor marker: while the grapple is actually attached (rope out,
+//! player being pulled) the aim marker is hidden, so a second pooled
+//! octahedron ([`GrappleAnchorMarker`], spawned once at Startup hidden) marks
+//! `local.state.grapple.anchor` in the world. It is visible only during a
+//! live match (`lobby_state == 2`) with an alive local player, while
+//! `local.state.grapple.phase == GrapplePhase::Attached` and the anchor is
+//! finite (see [`grapple_anchor_visible`]), and hidden otherwise. It reuses
+//! the same unit octahedron mesh and is lifted toward the eye by
+//! [`GRAPPLE_AIM_OFFSET_M`] with [`grapple_aim_marker_pos`] so it never
+//! z-fights the anchor surface. To read distinctly from the warm-gold aim
+//! marker and the warm-orange rope, it uses a cool cyan/ice-blue glow
+//! ([`grapple_anchor_glow`]) with a slower, calmer size pulse
+//! ([`grapple_anchor_marker_scale`], larger at rest via
+//! [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y.
+//!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -55,6 +70,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 
 use crate::game::{LocalPlayer, WorldCamera};
+use shared::movement::GrapplePhase;
 
 /// Uniform marker size in metres at zero pulse.
 pub const GRAPPLE_AIM_MARKER_SIZE_M: f32 = 0.11;
@@ -78,9 +94,38 @@ const GRAPPLE_AIM_BASE_EMISSIVE: [f32; 3] = [1.6, 1.2, 0.4];
 /// Bright warm-white emissive sRGB peak colour at the crest.
 const GRAPPLE_AIM_GLOW_EMISSIVE: [f32; 3] = [2.2, 1.75, 0.8];
 
+/// Uniform attached-anchor marker size in metres at zero pulse (slightly
+/// larger than the aim marker).
+pub const GRAPPLE_ANCHOR_MARKER_SIZE_M: f32 = 0.15;
+/// Angular pulse rate (rad/s) of the attached-anchor marker scale: slower and
+/// calmer than [`GRAPPLE_AIM_PULSE_RATE`].
+pub const GRAPPLE_ANCHOR_PULSE_RATE: f32 = 3.2;
+/// Fractional pulse amplitude of the attached-anchor marker: scale swings
+/// between `GRAPPLE_ANCHOR_MARKER_SIZE_M * (1 - AMP)` and `* (1 + AMP)`.
+pub const GRAPPLE_ANCHOR_PULSE_AMP: f32 = 0.12;
+/// Y-axis spin rate (rad/s) of the attached-anchor marker: slow reverse spin
+/// to distinguish it from [`GRAPPLE_AIM_SPIN_RATE`].
+const GRAPPLE_ANCHOR_SPIN_RATE: f32 = -1.2;
+/// Base sRGB colour of the attached-anchor marker at the trough: cool cyan.
+/// Contrasts with the warm-gold aim marker and the warm-orange rope.
+const GRAPPLE_ANCHOR_BASE_RGB: [f32; 3] = [0.45, 0.85, 1.0];
+/// Bright ice-blue sRGB peak colour of the attached-anchor marker at the
+/// crest of the glow pulse.
+const GRAPPLE_ANCHOR_GLOW_RGB: [f32; 3] = [0.78, 0.96, 1.0];
+/// Base emissive sRGB colour of the attached-anchor marker at the trough:
+/// cool cyan/ice-blue glow so the anchor reads distinctly from the warm
+/// effects.
+const GRAPPLE_ANCHOR_BASE_EMISSIVE: [f32; 3] = [0.45, 1.1, 1.6];
+/// Bright ice-blue emissive sRGB peak colour at the crest.
+const GRAPPLE_ANCHOR_GLOW_EMISSIVE: [f32; 3] = [0.9, 1.7, 2.3];
+
 /// Marker component on the single grapple aim marker entity.
 #[derive(Component)]
 pub struct GrappleAimMarker;
+
+/// Marker component on the single pooled attached-anchor marker entity.
+#[derive(Component)]
+pub struct GrappleAnchorMarker;
 
 /// World position of the marker for a surface `anchor` viewed from `eye`:
 /// the anchor lifted toward the eye by `offset` metres. Non-finite anchor or
@@ -136,6 +181,53 @@ pub fn grapple_aim_glow(t: f32) -> ([f32; 3], [f32; 3]) {
     (
         lerp(GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_GLOW_RGB),
         lerp(GRAPPLE_AIM_BASE_EMISSIVE, GRAPPLE_AIM_GLOW_EMISSIVE),
+    )
+}
+
+/// Whether the attached-anchor marker may be shown: only during a live
+/// match (`lobby_state == 2`), while the local player is `alive`, the
+/// grapple `phase` is `GrapplePhase::Attached`, and `anchor` is finite.
+pub fn grapple_anchor_visible(
+    lobby_state: u8,
+    alive: bool,
+    phase: GrapplePhase,
+    anchor: Vec3,
+) -> bool {
+    lobby_state == 2 && alive && phase == GrapplePhase::Attached && anchor.is_finite()
+}
+
+/// Attached-anchor marker uniform scale at time `t` seconds: a sine pulse
+/// around [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] with amplitude
+/// [`GRAPPLE_ANCHOR_PULSE_AMP`] at [`GRAPPLE_ANCHOR_PULSE_RATE`].
+/// Non-finite `t` returns the base size. Always finite and positive.
+pub fn grapple_anchor_marker_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return GRAPPLE_ANCHOR_MARKER_SIZE_M;
+    }
+    GRAPPLE_ANCHOR_MARKER_SIZE_M
+        * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin())
+}
+
+/// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
+/// marker at time `t`: `s = 0.5 + 0.5 * sin(t * GRAPPLE_ANCHOR_PULSE_RATE)`
+/// interpolates each channel from `GRAPPLE_ANCHOR_BASE_*` (s=0) to
+/// `GRAPPLE_ANCHOR_GLOW_*` (s=1). Non-finite `t` returns the base colours.
+/// Always finite; base and glow components are positive.
+pub fn grapple_anchor_glow(t: f32) -> ([f32; 3], [f32; 3]) {
+    if !t.is_finite() {
+        return (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE);
+    }
+    let s = 0.5 + 0.5 * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin();
+    let lerp = |base: [f32; 3], glow: [f32; 3]| {
+        [
+            base[0] + (glow[0] - base[0]) * s,
+            base[1] + (glow[1] - base[1]) * s,
+            base[2] + (glow[2] - base[2]) * s,
+        ]
+    };
+    (
+        lerp(GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_GLOW_RGB),
+        lerp(GRAPPLE_ANCHOR_BASE_EMISSIVE, GRAPPLE_ANCHOR_GLOW_EMISSIVE),
     )
 }
 
@@ -270,9 +362,102 @@ pub fn update_grapple_aim(
     }
 }
 
+/// Startup system: spawn the single attached-anchor marker entity hidden at
+/// the origin, with the same octahedron mesh and a cool cyan additive unlit
+/// material.
+pub fn spawn_grapple_anchor_marker(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(
+            GRAPPLE_ANCHOR_BASE_RGB[0],
+            GRAPPLE_ANCHOR_BASE_RGB[1],
+            GRAPPLE_ANCHOR_BASE_RGB[2],
+        ),
+        emissive: Color::srgb(
+            GRAPPLE_ANCHOR_BASE_EMISSIVE[0],
+            GRAPPLE_ANCHOR_BASE_EMISSIVE[1],
+            GRAPPLE_ANCHOR_BASE_EMISSIVE[2],
+        )
+        .into(),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        fog_enabled: false,
+        ..default()
+    });
+    commands.spawn((
+        GrappleAnchorMarker,
+        Mesh3d(meshes.add(build_grapple_aim_marker_mesh())),
+        MeshMaterial3d(material),
+        Transform::default(),
+        Visibility::Hidden,
+        NotShadowCaster,
+        NotShadowReceiver,
+        NoFrustumCulling,
+        Name::new("GrappleAnchorMarker"),
+    ));
+}
+
+/// Update system: place, pulse and show the attached-anchor marker at
+/// `local.state.grapple.anchor` while the grapple is `Attached` in a live
+/// match with an alive local player and a finite anchor
+/// ([`grapple_anchor_visible`]), or hide it otherwise. The marker sits at
+/// [`grapple_aim_marker_pos`] lifted toward the camera eye by
+/// [`GRAPPLE_AIM_OFFSET_M`] so it never z-fights the anchor surface, spins
+/// slowly in reverse about Y, and pulses its scale ([`grapple_anchor_marker_scale`])
+/// and cyan/ice-blue glow ([`grapple_anchor_glow`]). Uses optional resources
+/// so headless/test Apps without game resources or an asset plugin never
+/// panic, and does no per-frame allocation.
+pub fn update_grapple_anchor(
+    time: Res<Time>,
+    local: Option<Res<LocalPlayer>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    camera: Query<&Transform, With<WorldCamera>>,
+    mut markers: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        With<GrappleAnchorMarker>,
+    >,
+) {
+    let target = local.as_deref().and_then(|l| {
+        let g = &l.state.grapple;
+        grapple_anchor_visible(l.lobby_state, l.state.alive, g.phase, g.anchor).then_some(g.anchor)
+    });
+    let eye = camera.iter().next().map(|t| t.translation);
+    if let (Some(anchor), Some(eye)) = (target, eye) {
+        let t = time.elapsed_secs();
+        let (rgb, em) = grapple_anchor_glow(t);
+        for (mut tf, mut vis, mat_handle) in &mut markers {
+            tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
+            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE);
+            tf.scale = Vec3::splat(grapple_anchor_marker_scale(t));
+            *vis = Visibility::Inherited;
+            if let Some(mats) = materials.as_deref_mut()
+                && let Some(mut mat) = mats.get_mut(&mat_handle.0)
+            {
+                mat.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
+                mat.emissive = Color::srgb(em[0], em[1], em[2]).into();
+            }
+        }
+    } else {
+        for (_, mut vis, _) in &mut markers {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
-    app.add_systems(Startup, spawn_grapple_aim_marker);
-    app.add_systems(Update, update_grapple_aim);
+    app.add_systems(
+        Startup,
+        (spawn_grapple_aim_marker, spawn_grapple_anchor_marker),
+    );
+    app.add_systems(Update, (update_grapple_aim, update_grapple_anchor));
 }
 
 #[cfg(test)]
@@ -501,5 +686,175 @@ mod tests {
 
         // Deterministic.
         assert_eq!(grapple_aim_glow(1.234), grapple_aim_glow(1.234));
+    }
+
+    #[test]
+    fn grapple_anchor_visible_only_live_alive_attached_finite() {
+        assert!(grapple_anchor_visible(
+            2,
+            true,
+            GrapplePhase::Attached,
+            Vec3::ONE
+        ));
+        for lobby in [0u8, 1, 3, 4, 255] {
+            assert!(!grapple_anchor_visible(
+                lobby,
+                true,
+                GrapplePhase::Attached,
+                Vec3::ONE
+            ));
+        }
+        assert!(!grapple_anchor_visible(
+            2,
+            false,
+            GrapplePhase::Attached,
+            Vec3::ONE
+        ));
+        for phase in [GrapplePhase::Ready, GrapplePhase::Cooldown] {
+            assert!(!grapple_anchor_visible(2, true, phase, Vec3::ONE));
+        }
+        for bad in [
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, 0.0, f32::NEG_INFINITY),
+            Vec3::splat(f32::NAN),
+        ] {
+            assert!(!grapple_anchor_visible(
+                2,
+                true,
+                GrapplePhase::Attached,
+                bad
+            ));
+        }
+        // Deterministic.
+        assert_eq!(
+            grapple_anchor_visible(2, true, GrapplePhase::Attached, Vec3::ONE),
+            grapple_anchor_visible(2, true, GrapplePhase::Attached, Vec3::ONE)
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_marker_scale_pulses_bounded_and_guards() {
+        let lo = GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 - GRAPPLE_ANCHOR_PULSE_AMP);
+        let hi = GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP);
+        assert!((grapple_anchor_marker_scale(0.0) - GRAPPLE_ANCHOR_MARKER_SIZE_M).abs() < 1e-6);
+        let peak_t = FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE;
+        let peak = grapple_anchor_marker_scale(peak_t);
+        assert!((peak - hi).abs() < 1e-5, "peak {peak} vs {hi}");
+        let trough_t = 3.0 * FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE;
+        let trough = grapple_anchor_marker_scale(trough_t);
+        assert!((trough - lo).abs() < 1e-5, "trough {trough} vs {lo}");
+        // Periodic with period TAU / GRAPPLE_ANCHOR_PULSE_RATE.
+        let period = TAU / GRAPPLE_ANCHOR_PULSE_RATE;
+        let a = grapple_anchor_marker_scale(0.73);
+        let b = grapple_anchor_marker_scale(0.73 + period);
+        assert!((a - b).abs() < 1e-4, "a {a} vs b {b}");
+        for i in 0..=2000 {
+            let t = i as f32 * 0.013;
+            let s = grapple_anchor_marker_scale(t);
+            assert!(s.is_finite());
+            assert!(s > 0.0, "non-positive scale {s} at t={t}");
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "scale {s} out of bounds at t={t}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_anchor_marker_scale(bad),
+                GRAPPLE_ANCHOR_MARKER_SIZE_M
+            );
+        }
+        // Calmer and larger than the warm-gold aim marker.
+        const {
+            assert!(GRAPPLE_ANCHOR_PULSE_RATE < GRAPPLE_AIM_PULSE_RATE);
+            assert!(GRAPPLE_ANCHOR_MARKER_SIZE_M > GRAPPLE_AIM_MARKER_SIZE_M);
+            assert!(GRAPPLE_ANCHOR_SPIN_RATE < 0.0);
+        }
+        // Deterministic.
+        assert_eq!(
+            grapple_anchor_marker_scale(1.234),
+            grapple_anchor_marker_scale(1.234)
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_glow_pulses_cyan_and_guards() {
+        // Crest of sin at pi/2: equals the glow arrays.
+        let crest_t = FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE;
+        let (rgb_hi, em_hi) = grapple_anchor_glow(crest_t);
+        for i in 0..3 {
+            assert!((rgb_hi[i] - GRAPPLE_ANCHOR_GLOW_RGB[i]).abs() < 1e-4);
+            assert!((em_hi[i] - GRAPPLE_ANCHOR_GLOW_EMISSIVE[i]).abs() < 1e-4);
+        }
+        // Trough of sin at 3*pi/2: equals the base arrays.
+        let trough_t = 3.0 * FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE;
+        let (rgb_lo, em_lo) = grapple_anchor_glow(trough_t);
+        for i in 0..3 {
+            assert!((rgb_lo[i] - GRAPPLE_ANCHOR_BASE_RGB[i]).abs() < 1e-4);
+            assert!((em_lo[i] - GRAPPLE_ANCHOR_BASE_EMISSIVE[i]).abs() < 1e-4);
+            assert!(GRAPPLE_ANCHOR_BASE_RGB[i] > 0.0);
+            assert!(GRAPPLE_ANCHOR_GLOW_RGB[i] > 0.0);
+            assert!(GRAPPLE_ANCHOR_BASE_EMISSIVE[i] > 0.0);
+            assert!(GRAPPLE_ANCHOR_GLOW_EMISSIVE[i] > 0.0);
+        }
+        // Non-finite time returns the base arrays exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (rgb, em) = grapple_anchor_glow(bad);
+            assert_eq!(rgb, GRAPPLE_ANCHOR_BASE_RGB);
+            assert_eq!(em, GRAPPLE_ANCHOR_BASE_EMISSIVE);
+        }
+        // Sweep: every component is finite and stays within the base/glow
+        // bounds; emissive stays positive.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let (rgb, em) = grapple_anchor_glow(t);
+            let mut all = [0.0f32; 6];
+            all[..3].copy_from_slice(&rgb);
+            all[3..].copy_from_slice(&em);
+            for (c, v) in all.into_iter().enumerate() {
+                let (base, glow) = if c < 3 {
+                    (GRAPPLE_ANCHOR_BASE_RGB[c], GRAPPLE_ANCHOR_GLOW_RGB[c])
+                } else {
+                    (
+                        GRAPPLE_ANCHOR_BASE_EMISSIVE[c - 3],
+                        GRAPPLE_ANCHOR_GLOW_EMISSIVE[c - 3],
+                    )
+                };
+                let lo = base.min(glow) - 1e-5;
+                let hi = base.max(glow) + 1e-5;
+                assert!(v.is_finite(), "non-finite component at t={t}");
+                assert!(v >= lo && v <= hi, "component {c}={v} out of [{lo}, {hi}]");
+                if c >= 3 {
+                    assert!(v > 0.0, "emissive component {c}={v} not positive");
+                }
+            }
+        }
+        // Cyan hue: blue >= green > red at both ends of the pulse.
+        for c in [GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_GLOW_RGB] {
+            assert!(c[2] >= c[1] && c[1] > c[0], "not cyan: {c:?}");
+        }
+        // Distinct from the warm-gold aim marker palette.
+        assert_ne!(GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_AIM_BASE_RGB);
+        assert_ne!(GRAPPLE_ANCHOR_GLOW_RGB, GRAPPLE_AIM_GLOW_RGB);
+        const {
+            assert!(GRAPPLE_ANCHOR_BASE_RGB[2] > GRAPPLE_ANCHOR_BASE_RGB[0]);
+            assert!(GRAPPLE_AIM_BASE_RGB[0] > GRAPPLE_AIM_BASE_RGB[2]);
+        }
+        // Deterministic.
+        assert_eq!(grapple_anchor_glow(1.234), grapple_anchor_glow(1.234));
+    }
+
+    #[test]
+    fn grapple_aim_marker_pos_reused_for_anchor_lift() {
+        let anchor = Vec3::new(-4.0, 7.0, 2.5);
+        let eye = anchor + Vec3::new(3.0, 1.5, 0.0);
+        let p = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
+        assert!(p.is_finite());
+        let dir = Vec3::new(3.0, 1.5, 0.0).normalize();
+        assert!((p - (anchor + dir * GRAPPLE_AIM_OFFSET_M)).length() < 1e-5);
+        assert!((p - anchor).length() > 0.0);
+        // Lifted toward the eye: strictly closer to it than the raw anchor.
+        assert!((eye - p).length() < (eye - anchor).length());
     }
 }
