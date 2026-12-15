@@ -10,6 +10,10 @@
 //! between a warm base orange and a brighter gold glow via
 //! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
 //!
+//! Floor-loot prompt: while a loot item is in pickup range the HUD interact
+//! line is built by [`loot_pickup_prompt`], which shows the weapon's name
+//! plus its magazine size and total damage per shot (`damage * pellets`).
+//!
 //! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
 //! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
 //! intensity from [`muzzle_light_scale`] via [`muzzle_light_intensity`], so
@@ -456,6 +460,25 @@ impl LocalPlayer {
             }
         }
     }
+}
+
+/// Local pickup prompt for a floor-loot weapon: `[E] Pick up {name} ({mag}
+/// mag, {dmg:.0} dmg)` where total damage per shot is `damage * pellets`
+/// (pellets treated as at least 1, non-finite/negative damage -> 0). The
+/// name is trimmed; if empty, falls back to the trimmed weapon id. Always
+/// single-line deterministic text. Pure.
+pub fn loot_pickup_prompt(def: &shared::data::WeaponDef) -> String {
+    let name = def.name.trim();
+    let fallback = def.id.trim();
+    let label = if name.is_empty() { fallback } else { name };
+    let per_pellet = if def.damage.is_finite() && def.damage > 0.0 {
+        def.damage
+    } else {
+        0.0
+    };
+    let raw = per_pellet * def.pellets.max(1) as f32;
+    let dmg = if raw.is_finite() { raw } else { 0.0 };
+    format!("[E] Pick up {label} ({} mag, {dmg:.0} dmg)", def.mag_size)
 }
 
 /// Display name for a floor-loot weapon id: the matching [`weapon_catalog`]
@@ -1830,7 +1853,7 @@ fn fixed_tick(
         local.interact_prompt = if can_interact {
             match &nearest_loot {
                 Some((_, wid, d)) if *d <= LOOT_PICKUP_RANGE_M => {
-                    format!("[E] Pick up {}", local.weapon_def(wid).name)
+                    loot_pickup_prompt(&local.weapon_def(wid))
                 }
                 _ => String::new(),
             }
@@ -8394,5 +8417,111 @@ mod tests {
             assert!(c.green >= min_g - 1e-5 && c.green <= max_g + 1e-5);
             assert!(c.blue >= min_b - 1e-5 && c.blue <= max_b + 1e-5);
         }
+    }
+
+    #[test]
+    fn loot_pickup_prompt_formats_mag_and_total_damage() {
+        let gun = |id: &str, name: &str, damage: f32, pellets: u32, mag_size: u32| WeaponDef {
+            id: id.to_string(),
+            name: name.to_string(),
+            damage,
+            headshot_mult: 2.0,
+            fire_interval_s: 0.1,
+            mag_size,
+            reload_s: 1.5,
+            range_m: 100.0,
+            pellets,
+            automatic: true,
+        };
+        let checks = [
+            (
+                gun("test", "Test Gun", 12.5, 2, 24),
+                "[E] Pick up Test Gun (24 mag, 25 dmg)",
+            ),
+            (
+                gun("rifle", "Rifle", 25.0, 1, 30),
+                "[E] Pick up Rifle (30 mag, 25 dmg)",
+            ),
+            (
+                gun("sniper", "  Sniper  ", 80.0, 1, 5),
+                "[E] Pick up Sniper (5 mag, 80 dmg)",
+            ),
+            (
+                gun("smg", "  ", 10.0, 1, 40),
+                "[E] Pick up smg (40 mag, 10 dmg)",
+            ),
+            (
+                gun("round", "Round", 7.6, 1, 10),
+                "[E] Pick up Round (10 mag, 8 dmg)",
+            ),
+            (
+                gun("nopellet", "NoPellets", 10.0, 0, 8),
+                "[E] Pick up NoPellets (8 mag, 10 dmg)",
+            ),
+            (
+                gun("neg", "Neg", -5.0, 3, 12),
+                "[E] Pick up Neg (12 mag, 0 dmg)",
+            ),
+            (
+                gun("nz", "NegZero", -0.0, 1, 30),
+                "[E] Pick up NegZero (30 mag, 0 dmg)",
+            ),
+            (
+                gun("nan", "NaN", f32::NAN, 1, 12),
+                "[E] Pick up NaN (12 mag, 0 dmg)",
+            ),
+            (
+                gun("inf", "Inf", f32::INFINITY, 2, 12),
+                "[E] Pick up Inf (12 mag, 0 dmg)",
+            ),
+            (
+                gun("ninf", "NegInf", f32::NEG_INFINITY, 2, 12),
+                "[E] Pick up NegInf (12 mag, 0 dmg)",
+            ),
+        ];
+        for (def, want) in &checks {
+            let got = loot_pickup_prompt(def);
+            assert_eq!(got, *want, "def id {}", def.id);
+            // Deterministic, single-line ASCII.
+            assert_eq!(got, loot_pickup_prompt(def));
+            assert!(!got.contains('\n') && !got.contains('\r'));
+            assert!(got.is_ascii(), "non-ascii prompt {got:?}");
+        }
+        // Huge damage whose product overflows to infinity falls back to 0 dmg
+        // so the prompt never shows "inf"/"NaN".
+        let huge = loot_pickup_prompt(&gun("huge", "Huge", f32::MAX, 2, 10));
+        assert_eq!(huge, "[E] Pick up Huge (10 mag, 0 dmg)");
+        assert!(!huge.contains("inf") && !huge.contains("NaN"));
+        // Large but finite products still format as finite decimals.
+        let big = loot_pickup_prompt(&gun("big", "Big", 1e20, 1, 10));
+        let digits = big
+            .strip_prefix("[E] Pick up Big (10 mag, ")
+            .and_then(|s| s.strip_suffix(" dmg)"))
+            .unwrap_or_else(|| panic!("unexpected prompt shape: {big:?}"));
+        assert!(!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+        // Catalog weapons all render the documented prompt shape.
+        let catalog = weapon_catalog();
+        assert!(!catalog.is_empty());
+        for w in &catalog {
+            let prompt = loot_pickup_prompt(w);
+            assert!(prompt.starts_with(&format!("[E] Pick up {} (", w.name.trim())));
+            assert!(
+                prompt.contains(&format!("({} mag, ", w.mag_size)),
+                "missing mag in {prompt:?}"
+            );
+            assert!(prompt.ends_with(" dmg)"), "bad suffix {prompt:?}");
+            assert!(!prompt.contains('\n') && !prompt.contains('\r'));
+            assert_eq!(prompt, loot_pickup_prompt(w));
+        }
+        let rifle = catalog
+            .iter()
+            .find(|w| w.id == "rifle")
+            .expect("rifle in catalog");
+        let rifle_prompt = loot_pickup_prompt(rifle);
+        assert!(rifle_prompt.starts_with(&format!(
+            "[E] Pick up {} ({} mag, ",
+            rifle.name, rifle.mag_size
+        )));
+        assert!(rifle_prompt.ends_with(" dmg)"));
     }
 }
