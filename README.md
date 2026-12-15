@@ -180,7 +180,12 @@ Working, in the current build:
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
-  screenshot toast (bottom 104 px vs 72 px). Pressing F2 quality, F3 AA,
+  screenshot toast (bottom 104 px vs 72 px). While visible, this audio
+  toast's fade envelope is modulated by a gentle breathing alpha pulse
+  (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero
+  when hidden or expired so the fade tail and hide gate are respected),
+  keeping its line text, colour, stacking position and pooling unchanged.
+  Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
   `FOG DENSE`, etc.) for 1.2 s, fading out over its final 0.4 s,
