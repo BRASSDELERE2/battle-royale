@@ -34,7 +34,10 @@
 //! ([`MOTE_TWINKLE_MIN`] to 1.0) oscillating at [`MOTE_TWINKLE_RATE`] rad/s
 //! with a fixed per-index phase ([`mote_twinkle`]), so neighbouring motes
 //! brighten and dim out of step and the sunlit air subtly shimmers instead of
-//! reading as a static field of dots.
+//! reading as a static field of dots. In step with that alpha twinkle, each
+//! mote's cube edge also twinkles gently between [`MOTE_SIZE_TWINKLE_MIN`]
+//! (80% of [`MOTE_SIZE_M`] at the twinkle trough) and 100% at the crest
+//! ([`mote_size_scale`]), so dimmer motes read as slightly smaller specks.
 //!
 //! Colour-temperature variation: each mote also gets a fixed per-index tint
 //! from [`mote_color`], interpolated between [`MOTE_COOL_RGB`] (pale
@@ -100,6 +103,11 @@ pub const MOTE_TWINKLE_RATE: f32 = 1.7;
 /// Minimum twinkle opacity factor. A mote's fade alpha is scaled between this
 /// floor and 1.0 (peak), so it dims subtly without ever vanishing.
 pub const MOTE_TWINKLE_MIN: f32 = 0.65;
+/// Minimum cube-edge scale of the subtle size twinkle: a mote's cube shrinks
+/// to 80% of [`MOTE_SIZE_M`] at the twinkle trough and returns to full size
+/// (1.0) at the crest, in step with its alpha twinkle. Deliberately gentler
+/// than the alpha range so the motes still read as dust, not pulsing sprites.
+pub const MOTE_SIZE_TWINKLE_MIN: f32 = 0.8;
 
 /// Vertices per cube in the merged mesh.
 const VERTS_PER_MOTE: usize = 8;
@@ -236,6 +244,24 @@ pub fn mote_twinkle(index: usize, t: f32) -> f32 {
     MOTE_TWINKLE_MIN + (1.0 - MOTE_TWINKLE_MIN) * s
 }
 
+/// Per-mote cube-edge scale at time `t`: maps the alpha twinkle
+/// [`mote_twinkle`]`(index, t)` linearly from its trough
+/// (`MOTE_TWINKLE_MIN`) to its crest (1.0) onto
+/// [`MOTE_SIZE_TWINKLE_MIN`, 1.0], so dimmer motes are also slightly
+/// smaller cubes (80% edge at trough, 100% at crest) in step with their
+/// brightness. Non-finite `t` returns 1.0 (rest size, matching
+/// `mote_twinkle`). Always finite, in
+/// `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, deterministic. Pure.
+pub fn mote_size_scale(index: usize, t: f32) -> f32 {
+    let w = mote_twinkle(index, t);
+    let span = 1.0 - MOTE_TWINKLE_MIN;
+    if span <= 0.0 {
+        return 1.0;
+    }
+    let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
+    MOTE_SIZE_TWINKLE_MIN + (1.0 - MOTE_SIZE_TWINKLE_MIN) * s
+}
+
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`.
 ///
@@ -270,9 +296,11 @@ pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
 /// distance from the camera origin. Deterministic: two calls produce identical
 /// buffers.
 ///
-/// The Update system overwrites every position and colour each frame; this
-/// build only needs to be a valid, correctly sized starting point so the mesh
-/// exists (and is testable) before the first live frame.
+/// The Update system overwrites every position (including the per-mote
+/// twinkling cube size from [`mote_size_scale`]) and colour each frame; this
+/// build only needs to be a valid starting point of rest full-size
+/// ([`MOTE_SIZE_M`]) cubes so the mesh exists (and is testable) before the
+/// first live frame.
 pub fn build_motes_mesh() -> Mesh {
     let half = MOTE_SIZE_M * 0.5;
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(MOTE_COUNT * VERTS_PER_MOTE);
@@ -342,7 +370,10 @@ fn spawn_motes(
 /// [`mote_color`] (warm gold to pale cool, precomputed once per frame as it is
 /// constant per index), and its alpha is the distance fade multiplied by its
 /// gentle per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
-/// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). Hidden in the
+/// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). In step with
+/// that alpha, each cube's half-edge is scaled by [`mote_size_scale`]
+/// (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is also a slightly
+/// smaller speck. Hidden in the
 /// lobby/countdown/match-over, before the game resources exist, and before
 /// the world camera spawns.
 ///
@@ -377,13 +408,20 @@ fn update_motes(
     let t = time.elapsed_secs();
     let mut centres = [Vec3::ZERO; MOTE_COUNT];
     let mut alphas = [0.0f32; MOTE_COUNT];
-    for (index, (centre, alpha)) in centres.iter_mut().zip(alphas.iter_mut()).enumerate() {
+    let mut sizes = [1.0f32; MOTE_COUNT];
+    for (index, ((centre, alpha), size)) in centres
+        .iter_mut()
+        .zip(alphas.iter_mut())
+        .zip(sizes.iter_mut())
+        .enumerate()
+    {
         let (pos, a) = mote_position(index, camera, t);
         *centre = pos;
         *alpha = a * mote_twinkle(index, t);
+        *size = mote_size_scale(index, t);
     }
 
-    let half = MOTE_SIZE_M * 0.5;
+    let base_half = MOTE_SIZE_M * 0.5;
     let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(mote_color);
     for (mesh3d, mut vis) in &mut motes {
         *vis = Visibility::Inherited;
@@ -394,6 +432,7 @@ fn update_motes(
             mesh.try_attribute_mut(Mesh::ATTRIBUTE_POSITION)
         {
             for (index, centre) in centres.iter().enumerate() {
+                let half = base_half * sizes[index];
                 let base = index * VERTS_PER_MOTE;
                 for (corner, sign) in CUBE_CORNER_SIGNS.iter().enumerate() {
                     if let Some(slot) = positions.get_mut(base + corner) {
@@ -887,5 +926,84 @@ mod tests {
             mote_twinkle(1, 0.0),
             "neighbouring motes share a phase at t=0"
         );
+    }
+
+    #[test]
+    fn mote_size_scale_twinkles_with_brightness() {
+        // Non-finite time falls back to rest size (1.0) exactly.
+        for index in [0usize, 7, MOTE_COUNT - 1] {
+            assert_eq!(mote_size_scale(index, f32::NAN), 1.0);
+            assert_eq!(mote_size_scale(index, f32::INFINITY), 1.0);
+            assert_eq!(mote_size_scale(index, f32::NEG_INFINITY), 1.0);
+        }
+
+        // Crest and trough align with the alpha twinkle's crest and trough.
+        for index in [0usize, 7, 35] {
+            let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+            let crest_t = (std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let trough_t = (3.0 * std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let crest = mote_size_scale(index, crest_t);
+            let trough = mote_size_scale(index, trough_t);
+            assert!(
+                (crest - 1.0).abs() < 1e-4,
+                "mote {index} crest scale {crest} should be 1.0"
+            );
+            assert!(
+                (trough - MOTE_SIZE_TWINKLE_MIN).abs() < 1e-4,
+                "mote {index} trough scale {trough} should be {MOTE_SIZE_TWINKLE_MIN}"
+            );
+        }
+
+        // Sweep: finite, bounded, deterministic, and an exact linear remap of
+        // the alpha twinkle onto [MOTE_SIZE_TWINKLE_MIN, 1.0].
+        for i in 0..=100 {
+            let t = i as f32 * 0.137;
+            let scale = mote_size_scale(0, t);
+            assert!(scale.is_finite(), "size scale not finite at t={t}");
+            assert!(
+                (MOTE_SIZE_TWINKLE_MIN - 1e-5..=1.0 + 1e-5).contains(&scale),
+                "size scale {scale} out of range at t={t}"
+            );
+            let expected = MOTE_SIZE_TWINKLE_MIN
+                + (1.0 - MOTE_SIZE_TWINKLE_MIN)
+                    * ((mote_twinkle(0, t) - MOTE_TWINKLE_MIN) / (1.0 - MOTE_TWINKLE_MIN));
+            assert!(
+                (scale - expected).abs() < 1e-5,
+                "size scale {scale} != expected {expected} at t={t}"
+            );
+            assert_eq!(scale, mote_size_scale(0, t), "size scale not deterministic");
+        }
+
+        // Monotone in brightness: a brighter sample gets a larger cube.
+        let phase0 = hash_unit(0, 0x54_00) * std::f32::consts::TAU;
+        let t_lo = (3.0 * std::f32::consts::FRAC_PI_2 - phase0) / MOTE_TWINKLE_RATE;
+        let t_hi = (std::f32::consts::FRAC_PI_2 - phase0) / MOTE_TWINKLE_RATE;
+        assert!(mote_twinkle(0, t_lo) < mote_twinkle(0, t_hi));
+        assert!(mote_size_scale(0, t_lo) < mote_size_scale(0, t_hi));
+    }
+
+    #[test]
+    fn mote_size_scale_constants_and_periodicity() {
+        let size_min = MOTE_SIZE_TWINKLE_MIN;
+        let twinkle_min = MOTE_TWINKLE_MIN;
+        assert!(size_min.is_finite());
+        assert!(size_min > 0.0 && size_min < 1.0);
+        assert!(
+            size_min > twinkle_min,
+            "size floor {size_min} should be gentler than alpha floor {twinkle_min}"
+        );
+
+        let period = std::f32::consts::TAU / MOTE_TWINKLE_RATE;
+        for index in [0usize, 5, MOTE_COUNT - 1] {
+            for t in [0.0f32, 0.4, 1.7] {
+                let s = mote_size_scale(index, t);
+                let shifted = mote_size_scale(index, t + period);
+                assert!(
+                    (shifted - s).abs() < 1e-4,
+                    "size scale {index} not periodic at t={t}: {s} vs {shifted}"
+                );
+                assert_eq!(s, mote_size_scale(index, t));
+            }
+        }
     }
 }
