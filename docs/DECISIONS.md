@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#593)
+## Client feature/graphics pass (2026-12-15, PRs #394-#595)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1667,6 +1667,25 @@
   `settings_header_line` doc comment updated; tests
   `settings_live_hotkey_line_reflects_toggles_and_fog_wrap` and
   `settings_header_line_live_branch_includes_hotkey_state`.
+- **Loot highlight hover lift (#595)**: `loot_visual.rs` gains
+  `pub const LOOT_HIGHLIGHT_LIFT_M: f32 = 0.04` and pure
+  `pub fn loot_highlight_lift(highlighted: bool, t: f32) -> f32`:
+  non-highlighted slots return exactly 0.0; the highlighted slot returns
+  `LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse(t) / LOOT_HIGHLIGHT_PULSE_AMP)`
+  (0..=2 * LIFT, i.e. 0..0.08 m, same sine phase as the highlight scale
+  pulse); non-finite `t` drops the pulse and yields the static
+  `LOOT_HIGHLIGHT_LIFT_M` (always finite, non-negative, deterministic).
+  `update_loot_visuals` derives a shared `highlighted = nearest == Some(i)`
+  and `lift = loot_highlight_lift(highlighted, t)` per slot, adds `lift`
+  to the crate translation Y and to the beam centre Y from
+  `loot_beam_center_y_for(...)`, and passes `highlighted` to
+  `loot_highlight_scale_at` and `loot_beam_scale_for`. Non-highlighted
+  slots keep lift 0.0 (translations bit-identical); the beam still
+  ignores the crate's `loot_bob` (only the shared highlight lift moves
+  both together). Module docs and the `loot_beam_center_y_for` /
+  `loot_highlight_scale_at` doc comments updated; tests
+  `loot_highlight_lift_rises_only_for_highlighted_slot` and
+  `loot_highlight_lift_syncs_with_scale_pulse`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
