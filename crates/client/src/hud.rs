@@ -52,12 +52,17 @@
 //!   whole metres (e.g. `GRAPPLE READY 16m`) so players can judge the pull
 //!   before firing.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
-//!   dynamic crosshair ticks also turn red-orange while the local aim ray
-//!   intersects a live remote player's target cylinder (same 0.55 m
-//!   cylinder and weapon range as the fire path, occluded by closer world
-//!   geometry; [`aim_direction`], [`crosshair_hits_target`]); tick tint
-//!   precedence is reload dim > hit (white) / kill (red-orange) flash >
-//!   enemy-target red-orange > normal white ([`crosshair_color`]).
+//!   centre `X` turns red-orange on a confirmed kill and white on a body
+//!   hit, while the small subline below it (`ELIMINATED` / `-{damage}`) is
+//!   tinted gold on kills ([`HIT_SUB_KILL_COLOR`], matching the kill-feed
+//!   own-kill tone) and pale warm gold on damage numbers
+//!   ([`HIT_SUB_HIT_COLOR`]) via [`hit_sub_color`]. The dynamic crosshair
+//!   ticks also turn red-orange while the local aim ray intersects a live
+//!   remote player's target cylinder (same 0.55 m cylinder and weapon range
+//!   as the fire path, occluded by closer world geometry; [`aim_direction`],
+//!   [`crosshair_hits_target`]); tick tint precedence is reload dim > hit
+//!   (white) / kill (red-orange) flash > enemy-target red-orange > normal
+//!   white ([`crosshair_color`]).
 //! - Compass: `CameraState.yaw` (local camera heading). In a live match,
 //!   while the local player is outside the zone and the zone centre lies
 //!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
@@ -316,6 +321,12 @@ const CROSS_TARGET_COLOR: Color = Color::srgba(1.0, 0.28, 0.22, 0.95);
 /// (interpolated feet + 0.9 m). Matches the local fire path in `game.rs`
 /// so the red crosshair cue lines up with what a shot would hit.
 pub const CROSSHAIR_TARGET_RADIUS_M: f32 = 0.55;
+/// Hit-confirm subline colour for a body hit's damage number: pale warm
+/// gold matching the original spawn colour ([`hit_sub_color`]).
+pub const HIT_SUB_HIT_COLOR: Color = Color::srgb(1.0, 0.85, 0.5);
+/// Hit-confirm subline colour for a confirmed kill (`ELIMINATED`): warm
+/// own-kill gold matching the kill-feed own-kill tone ([`hit_sub_color`]).
+pub const HIT_SUB_KILL_COLOR: Color = Color::srgb(1.0, 0.84, 0.35);
 
 // Reload progress bar under the crosshair: one pooled root (dark translucent
 // backdrop) + one amber fill child, hidden unless reloading in a live match.
@@ -1227,6 +1238,17 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
         CROSS_TARGET_COLOR
     } else {
         CROSS_COLOR
+    }
+}
+
+/// Text colour for the hit-confirm subline: own-kill gold
+/// [`HIT_SUB_KILL_COLOR`] when `killed`, else the pale warm gold
+/// [`HIT_SUB_HIT_COLOR`] for damage numbers. Pure and deterministic.
+pub fn hit_sub_color(killed: bool) -> Color {
+    if killed {
+        HIT_SUB_KILL_COLOR
+    } else {
+        HIT_SUB_HIT_COLOR
     }
 }
 
@@ -2575,7 +2597,7 @@ fn spawn_hud(mut commands: Commands) {
         "",
         abs(Val::Percent(48.6), Val::Percent(40.0), Val::Auto, Val::Auto),
         16.0,
-        Color::srgb(1.0, 0.85, 0.5),
+        hit_sub_color(false),
     );
     commands.entity(e).insert(HitSubText);
     commands.entity(e).insert(Visibility::Hidden);
@@ -3516,6 +3538,9 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            if let Some(mut c) = color {
+                c.0 = hit_sub_color(local.last_hit_killed);
             }
         } else if countdown_m.is_some() {
             let cd_show = countdown.is_some();
@@ -5199,6 +5224,97 @@ mod tests {
         let s = CROSS_TARGET_COLOR.to_srgba();
         assert!(s.red > s.green && s.red > s.blue, "not red-dominant: {s:?}");
         assert!(s.alpha > 0.0, "alpha must be positive: {s:?}");
+    }
+
+    #[test]
+    fn hit_sub_color_splits_kill_and_hit() {
+        let kill = hit_sub_color(true);
+        let hit = hit_sub_color(false);
+        assert_eq!(kill, HIT_SUB_KILL_COLOR);
+        assert_eq!(hit, HIT_SUB_HIT_COLOR);
+        assert_ne!(kill, hit, "kill and body-hit sublines must differ");
+        let k = kill.to_srgba();
+        let h = hit.to_srgba();
+        assert!(
+            k.red != h.red || k.green != h.green || k.blue != h.blue,
+            "expected distinct sRGB channels: kill {k:?} vs hit {h:?}"
+        );
+        for (label, c) in [("kill", k), ("hit", h)] {
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(
+                    ch.is_finite() && (0.0..=1.0).contains(&ch),
+                    "{label} channel out of range: {c:?}"
+                );
+            }
+            // Both are warm gold: red leads, then green, then blue.
+            assert!(
+                c.red > c.green && c.green > c.blue,
+                "{label} should be warm gold (R > G > B): {c:?}"
+            );
+            assert!(
+                (c.alpha - 1.0).abs() < 1e-6,
+                "{label} must be fully opaque: {c:?}"
+            );
+        }
+        // Kill subline matches the kill-feed own-kill gold tone.
+        let feed_own = feed_color(FeedKind::OwnKill).to_srgba();
+        for (got, want, name) in [
+            (k.red, 1.0, "red"),
+            (k.green, 0.84, "green"),
+            (k.blue, 0.35, "blue"),
+        ] {
+            assert!(
+                (got - want).abs() < 1e-5,
+                "kill {name} {got} != own-kill feed {want}"
+            );
+        }
+        assert!(
+            (k.red - feed_own.red).abs() < 1e-5
+                && (k.green - feed_own.green).abs() < 1e-5
+                && (k.blue - feed_own.blue).abs() < 1e-5,
+            "kill subline {k:?} should match own-kill feed tone {feed_own:?}"
+        );
+        // Deterministic: repeated calls return identical colours.
+        assert_eq!(hit_sub_color(true), hit_sub_color(true));
+        assert_eq!(hit_sub_color(false), hit_sub_color(false));
+    }
+
+    #[test]
+    fn hit_sub_constants_are_distinct_and_finite() {
+        let kill = HIT_SUB_KILL_COLOR.to_srgba();
+        let hit = HIT_SUB_HIT_COLOR.to_srgba();
+        for (label, c) in [("kill", kill), ("hit", hit)] {
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(
+                    ch.is_finite() && (0.0..=1.0).contains(&ch),
+                    "{label} channel out of range: {c:?}"
+                );
+            }
+            assert!(
+                (c.alpha - 1.0).abs() < 1e-6,
+                "{label} constant must be fully opaque: {c:?}"
+            );
+            assert!(
+                (c.red - 1.0).abs() < 1e-6,
+                "{label} constant red should be 1.0: {c:?}"
+            );
+        }
+        assert_ne!(HIT_SUB_KILL_COLOR, HIT_SUB_HIT_COLOR);
+        assert!(
+            kill.green < hit.green,
+            "kill gold should be deeper (less green) than hit pale gold: kill {kill:?} vs hit {hit:?}"
+        );
+        // Deterministic: converting the constants again yields the same values.
+        let kill_again = HIT_SUB_KILL_COLOR.to_srgba();
+        let hit_again = HIT_SUB_HIT_COLOR.to_srgba();
+        assert_eq!(kill.red, kill_again.red);
+        assert_eq!(kill.green, kill_again.green);
+        assert_eq!(kill.blue, kill_again.blue);
+        assert_eq!(kill.alpha, kill_again.alpha);
+        assert_eq!(hit.red, hit_again.red);
+        assert_eq!(hit.green, hit_again.green);
+        assert_eq!(hit.blue, hit_again.blue);
+        assert_eq!(hit.alpha, hit_again.alpha);
     }
 
     #[test]
