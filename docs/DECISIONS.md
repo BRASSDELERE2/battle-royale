@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#518)
+## Client feature/graphics pass (2026-12-15, PRs #394-#521)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -667,6 +667,22 @@
   always opaque and finite. `update_hud` calls it for `hp_color` every
   frame; tests `health_fill_color_flash_wins_and_normal_cases`,
   `health_fill_color_low_health_pulses_bounded_and_safe`.
+- **HUD low-zone-timer status pulse (#520)**: `pub const
+  ZONE_TIMER_WARN_S: f32 = 10.0`, `ZONE_TIMER_WARN_COLOR =
+  srgb(1.0, 0.72, 0.25)`, `ZONE_TIMER_WARN_PULSE_COLOR = srgb(1.0, 0.42,
+  0.20)`, `ZONE_TIMER_PULSE_RAD_PER_S = 6.0`. Pure `status_color_at(outside,
+  live, zone_remain, t) -> Color`: `outside` wins with `status_color(true)`
+  red-orange; otherwise only live matches with finite `zone_remain` in
+  `(0.0, 10.0]` pulse per sRGB channel between warn amber and pulse orange
+  with `s = 0.5 + 0.5 * sin(t * 6.0)` (non-finite `t` -> 0.0, starting at
+  the midpoint); everything else returns `status_color(false)` pale blue.
+  Always opaque and finite; `status_color` and its test are unchanged.
+  `update_hud` hoists `zone_remain = zone_remaining(hud.live_elapsed,
+  cfg.zone_shrink_interval_s)` above the status line, keeps using it for
+  the `format_status` text, and writes `c.0 = status_color_at(outside_zone,
+  local.lobby_state == 2, zone_remain, t)` every frame. Module docs
+  updated; tests `status_color_at_precedence_and_plain_cases`,
+  `status_color_at_warns_amber_in_last_ten_seconds`.
 - **Viewmodel strafe inertia lag (#512)**:
   `VIEWMODEL_STRAFE_LAG_MAX_M = 0.012`,
   `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S = 10.0`. Pure
@@ -876,7 +892,7 @@
   inactive and hiding the entity once scale reaches 0. Tests
   `decal_fade_scale_holds_fades_and_guards`,
   `decal_fade_scale_linear_over_fade_window`.
-- **Grapple aim marker (#459)**: `LocalPlayer.grapple_aim: Option<Vec3>`
+- **Grapple aim marker (#459, #474, #521)**: `LocalPlayer.grapple_aim: Option<Vec3>`
   is recomputed each fixed tick when no menu is open and
   `state.grapple.phase == GrapplePhase::Ready` via
   `shared::movement::validate_grapple(&local.state, &input, &*world.grid,
@@ -901,7 +917,21 @@
   through it, so the marker stays hidden in the lobby (0), countdown (1)
   and ended (3) states, while dead, and for a non-finite anchor even
   when `LocalPlayer.grapple_aim` is populated; test
-  `grapple_aim_visible_only_live_with_finite_anchor`.
+  `grapple_aim_visible_only_live_with_finite_anchor`. Glow pulse (#521):
+  `GRAPPLE_AIM_BASE_RGB = [1.0, 0.85, 0.35]`, `GRAPPLE_AIM_GLOW_RGB =
+  [1.0, 0.96, 0.68]`, `GRAPPLE_AIM_BASE_EMISSIVE = [1.6, 1.2, 0.4]`,
+  `GRAPPLE_AIM_GLOW_EMISSIVE = [2.2, 1.75, 0.8]`; pure
+  `grapple_aim_glow(t) -> ([f32; 3], [f32; 3])` interpolates each channel
+  from base to glow with `s = 0.5 + 0.5 * sin(t * GRAPPLE_AIM_PULSE_RATE)`
+  (same 6.0 rad/s phase as the scale pulse), with non-finite `t` returning
+  the base colours. `spawn_grapple_aim_marker` builds its initial material
+  from the base constants; `update_grapple_aim` takes
+  `Option<ResMut<Assets<StandardMaterial>>>`, queries
+  `&MeshMaterial3d<StandardMaterial>`, and each visible frame writes
+  `base_color`/`emissive` from `grapple_aim_glow(t)` in sync with scale
+  and spin (the hidden branch destructures `(_, mut vis, _)`, and hidden
+  gating is unchanged). Module and system docs updated; test
+  `grapple_aim_glow_is_bounded_periodic_and_safe`.
 - **Stale scaffolding comment cleanup (#463)**: removed the unreachable
   reliable-event wildcard arm in `game::net_recv` so the match on
   `ReliableServerEvent` is exhaustive again, and replaced pre-merge integrator
