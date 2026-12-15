@@ -1800,6 +1800,22 @@ mod tests {
     }
 
     #[test]
+    fn pong_nonzero_exact_bytes() {
+        // Pong t 2.5, server_time -0.5: server tag + Pong variant
+        // (3) + two f32 LE payloads = ten bytes.
+        let msg = ServerMsg::Pong {
+            t: 2.5,
+            server_time: -0.5,
+        };
+        let bytes = encode_server(&msg);
+        assert_eq!(
+            bytes,
+            [2, 3, 0, 0, 0x20, 0x40, 0, 0, 0, 0xBF]
+        );
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
