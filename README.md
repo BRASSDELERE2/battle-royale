@@ -348,7 +348,10 @@ Working, in the current build:
   9/s and exactly zero when grounded or dead), and dry firing on
   an empty magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
-  ~143 ms) without kicking the camera, while the viewmodel recoil kick is
+  ~143 ms) without kicking the camera; the click nudge scales per equipped
+  weapon too (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x
+  shallowest, rifle/unknown 1.0x), preserving the kick clamp to 0.0..=1.0
+  and exact zero at rest, while the viewmodel recoil kick is
   scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
   smg 0.55; still decays at 5/s), the viewmodel walk-bob amplitude scales per
   weapon (sniper 0.75x steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x

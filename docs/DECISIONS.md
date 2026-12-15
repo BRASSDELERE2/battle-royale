@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#616)
+## Client feature/graphics pass (2026-12-15, PRs #394-#618)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1891,6 +1891,23 @@
   comment and module docs updated; tests
   `viewmodel_sprint_scale_per_weapon_and_catalog` and
   `viewmodel_sprint_pose_scales_weight_per_weapon`.
+- **Per-weapon viewmodel dry-fire kick scale (#618)**: `game.rs` gains pure
+  `pub fn viewmodel_dry_fire_scale(weapon_id: &str) -> f32`: sniper 1.25
+  (deepest), lmg 1.15, shotgun 1.1, smg 0.85 (shallowest), rifle/unknown/
+  empty 1.0 (finite, in `[0.5, 1.5]`). Pure
+  `pub fn viewmodel_dry_fire_offset(kick: f32, weapon_id: &str) -> (f32,
+  f32)` returns `dry_fire_kick_offset(kick)` multiplied componentwise by
+  `viewmodel_dry_fire_scale(weapon_id)`
+  and preserves every guard: non-finite `kick` gives `(0.0, 0.0)`, `kick <=
+  0` gives `(0.0, 0.0)`, `kick` clamps to `0.0..=1.0` (exact zero at rest),
+  else bounded `down_m <= DRY_FIRE_DIP_M * 1.5` and `back_m <=
+  DRY_FIRE_BACK_M * 1.5`. `update_viewmodel` now calls
+  `viewmodel_dry_fire_offset(local.dry_fire_kick, &local.weapon.id)`
+  replacing `dry_fire_kick_offset(local.dry_fire_kick)`; downstream dip/back
+  terms and constants (`DRY_FIRE_DIP_M`, `DRY_FIRE_BACK_M`,
+  `DRY_FIRE_KICK_DECAY_PER_S`) are unchanged. Call-site comment and module
+  docs updated; tests `viewmodel_dry_fire_scale_per_weapon_and_catalog` and
+  `viewmodel_dry_fire_offset_scales_per_weapon_and_guards`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
