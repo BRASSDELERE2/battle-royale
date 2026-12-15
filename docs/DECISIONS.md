@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#491)
+## Client feature/graphics pass (2026-12-15, PRs #394-#493)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -294,13 +294,20 @@
   `QualitySettings::table().vfx_density` > 1.0, clamped 0..=1 with
   non-finite values ignored at every layer. One-casing-per-shot and the
   per-shot dust counts use base counts scaled only where documented.
-- **Sky (#395, #403)**: the additive HDR sun disc sits at 0.94 x
+- **Sky (#395, #403, #493)**: the additive HDR sun disc sits at 0.94 x
   `DOME_RADIUS_M` in the plane perpendicular to `render::SUN_POSITION`
   (the same anchor the directional light uses), with linear HDR RGBA
   vertex colours fading to alpha 0 at the rim. Low clouds shade their
   vertical faces by `normal.dot(SUN_POSITION.normalize())` and a second
   high translucent wispy layer drifts at its own speed; both are merged
-  unlit meshes with `fog_enabled: false`.
+  unlit meshes with `fog_enabled: false`. Sun pulse (#493): the disc
+  entity carries the `SunDisc` marker and is scaled uniformly every frame
+  by `pulse_sun_disc` (registered in `sky::install` alongside
+  `drift_clouds`) using pure `sun_pulse_scale(t)` =
+  `1.0 + SUN_PULSE_AMP * sin(t * SUN_PULSE_RATE)` with
+  `SUN_PULSE_AMP = 0.015` and `SUN_PULSE_RATE = 0.8`; bounded
+  0.985..=1.015, non-finite `t` -> 1.0, translation and rotation
+  untouched. Test `sun_pulse_scale_is_bounded_periodic_and_safe`.
 - **Zone boundary wall (#406, #411, #491)**: one unit cylinder scaled to the
   authoritative `LocalPlayer.zone_radius` at the client mirror of the
   server's `zone_centre_for(grid)`. The two formulas must stay in
