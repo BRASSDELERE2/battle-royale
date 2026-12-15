@@ -384,7 +384,17 @@ Working, in the current build:
   while the gap clamp is scaled by the same factor
   (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and `crosshair_hit_pop`,
   `crosshair_gap`, `crosshair_color`, the base hitmarker/subline font
-  pop helpers and the reload bar stay unchanged; the ticks also turn red-orange when the
+  pop helpers and the reload bar stay unchanged; the resting gap itself
+  also scales per weapon via `crosshair_rest_scale` / `crosshair_gap_for`
+  (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px, lmg 1.1 = 6.6 px, smg
+  0.85 = 5.1 px, rifle/unknown/empty 1.0 = 6 px), keeping the same
+  guarded spread terms (move, recoil, muzzle heat, airtime) and reload
+  add and clamping the result to `rest..=CROSS_CAP_PX` (26 px), so idle
+  reload gaps become 15.2 px (sniper), 14.0 px (rifle) and 13.1 px
+  (smg); rifle/unknown/empty reproduce `crosshair_gap` exactly and
+  `update_hud` uses `crosshair_gap_for` inside the existing per-weapon
+  hit-pop clamp while `crosshair_gap` itself, the tick offsets/colours
+  and the per-weapon hit-pop/tick pop stay unchanged; the ticks also turn red-orange when the
   aim ray is on a live enemy
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with

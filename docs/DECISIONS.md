@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#752)
+## Client feature/graphics pass (2026-12-15, PRs #394-#754)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -437,6 +437,27 @@
   `dry_fire_recovery_scale_per_weapon_and_catalog` and
   `dry_fire_kick_decay_for_scales_rate_and_guards` added (existing tests
   unchanged). 673 tests at merge.
+- **Per-weapon crosshair rest gap (#754)**: pure
+  `crosshair_rest_scale(weapon_id: &str) -> f32` — sniper 1.2, shotgun 1.15,
+  lmg 1.1, smg 0.85, rifle and unknown/empty ids 1.0 (bounded [0.8, 1.3],
+  finite and positive). Pure `crosshair_gap_for(speed, sprint_speed, recoil,
+  muzzle_timer, airborne, reloading, weapon_id) -> f32` uses the same
+  guarded spread terms (move, recoil, muzzle heat, airtime) and reload add
+  as `crosshair_gap` but scales the resting base to
+  `rest = CROSS_BASE_PX * crosshair_rest_scale(weapon_id)` (idle: sniper
+  7.2 px, shotgun 6.9 px, lmg 6.6 px, rifle 6.0 px, smg 5.1 px) and clamps
+  to `rest..=CROSS_CAP_PX` (26.0 px), so idle reload gaps become 15.2 px
+  (sniper), 14.0 px (rifle) and 13.1 px (smg). When the rest scale is 1.0
+  (rifle/unknown/empty ids) it delegates directly to `crosshair_gap`,
+  preserving exact parity and keeping the base helper live at runtime.
+  `update_hud` now computes `gap` via `crosshair_gap_for(..., &local.weapon.id)`
+  inside the existing per-weapon hit-pop clamp
+  (`.min(CROSS_CAP_PX + CROSS_HIT_POP_PX * hit_pop_scale)`); `crosshair_gap`,
+  `hit_pop_scale`/`hit_pop`, tick placement/colour and the per-weapon
+  hit-pop/tick pop stay unchanged. Module docs crosshair bullet and nearby
+  comment updated. Tests `crosshair_rest_scale_per_weapon_and_catalog` and
+  `crosshair_gap_for_scales_rest_gap_and_matches_base` added (existing tests
+  unchanged). 675 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
