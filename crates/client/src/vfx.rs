@@ -29,7 +29,11 @@
 //! scale). Scorch decals hold full
 //! size for [`DECAL_HOLD_S`] (10 s), then shrink linearly to zero over
 //! [`DECAL_FADE_S`] (2 s) and hide, so quiet battlefields clean themselves up
-//! via pooled transforms alone (no per-decal materials). Emission sites
+//! via pooled transforms alone (no per-decal materials). The hold and fade
+//! windows scale together with the per-weapon lifetime multiplier
+//! [`decal_life_scale`] carried in [`VfxEvent::ImpactDecal`]
+//! (see [`decal_fade_scale_scaled`]), so heavy guns' scorch marks linger a
+//! little longer and the SMG's clear faster. Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
 //! local and remote shot world hits); this module owns all entities.
@@ -184,6 +188,7 @@ pub fn decal_next_slot(next: usize) -> usize {
 /// `DECAL_LIFETIME_S`. Non-finite age returns 0.0 (hide); negative age
 /// returns 1.0. Scale is the fade proxy because the decal material is
 /// shared across the pool.
+#[allow(dead_code)] // kept for back-compat and tests; runtime uses `decal_fade_scale_scaled`
 pub fn decal_fade_scale(age: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
@@ -195,6 +200,31 @@ pub fn decal_fade_scale(age: f32) -> f32 {
         return 0.0;
     }
     1.0 - (age - DECAL_HOLD_S) / DECAL_FADE_S
+}
+
+/// Fade scale of a pooled scorch decal at `age` seconds since placement
+/// for lifetime scale `life_scale` (sanitized through
+/// [`sanitize_impact_scale`]: non-finite -> 1.0, finite clamp `[0.5, 1.5]`).
+/// The hold window is `DECAL_HOLD_S * scale` and the fade window is
+/// `DECAL_FADE_S * scale`, so at `life_scale == 1.0` this equals
+/// [`decal_fade_scale`]`(age)` exactly. Non-finite `age` returns 0.0;
+/// `age <= hold` returns 1.0; `age >= hold + fade` returns 0.0; otherwise
+/// `1.0 - (age - hold) / fade`. Always finite in `0.0..=1.0`, deterministic.
+/// Pure.
+pub fn decal_fade_scale_scaled(age: f32, life_scale: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let b = sanitize_impact_scale(life_scale);
+    let hold = DECAL_HOLD_S * b;
+    let fade = DECAL_FADE_S * b;
+    if age <= hold {
+        return 1.0;
+    }
+    if age >= hold + fade {
+        return 0.0;
+    }
+    1.0 - (age - hold) / fade
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,13 +324,17 @@ pub struct VfxPool {
 /// Per-slot state for a pooled scorch decal: its pre-spawned entity, the
 /// jittered full-size edge length, age since last placement and whether the
 /// slot is currently showing. Scale is faded from `base_scale` via
-/// [`decal_fade_scale`] because all decals share one material.
+/// [`decal_fade_scale_scaled`] because all decals share one material.
 #[derive(Clone, Copy)]
 pub struct Decal {
     pub entity: Entity,
     pub base_scale: f32,
     pub age: f32,
     pub active: bool,
+    /// Per-weapon lifetime multiplier stored sanitized (non-finite falls back
+    /// to 1.0, finite values clamp to `[0.5, 1.5]`; see [`decal_life_scale`]
+    /// and [`sanitize_impact_scale`]). 1.0 is the legacy neutral lifetime.
+    pub life_scale: f32,
 }
 
 /// Per-slot state for a pooled hit-confirm pop.
@@ -406,11 +440,17 @@ pub enum VfxEvent {
     /// [`decal_weapon_scale`]): it multiplies the jittered [`decal_size`]
     /// base edge length and is sanitized at emit (non-finite falls back to
     /// 1.0, finite values clamp to `[0.5, 1.5]`). 1.0 is the legacy neutral
-    /// decal; [`VfxQueue::impact_decal`] always sends 1.0.
+    /// decal; [`VfxQueue::impact_decal`] always sends 1.0. `life_scale` is the
+    /// per-weapon scorch lifetime multiplier (see [`decal_life_scale`]): it
+    /// scales both the hold and fade windows together and is sanitized at
+    /// placement (non-finite falls back to 1.0, finite values clamp to
+    /// `[0.5, 1.5]`). 1.0 is the legacy neutral lifetime;
+    /// [`VfxQueue::impact_decal`] always sends 1.0.
     ImpactDecal {
         pos: Vec3,
         normal: Vec3,
         size_scale: f32,
+        life_scale: f32,
     },
     /// One warm rising muzzle-smoke wisp spawned at `pos` (one per local
     /// shot, independent of `vfx_density`). `size_scale` is the per-weapon
@@ -544,25 +584,29 @@ impl VfxQueue {
         });
     }
     /// Queue one scorch decal at a world-surface hit `pos` with outward
-    /// surface `normal` using the legacy neutral `size_scale` of 1.0 (one
-    /// per world hit, independent of `vfx_density`). Prefer
-    /// [`VfxQueue::impact_decal_for`] when the shooter's weapon id is known
-    /// so heavy guns leave bigger scorch marks and the SMG smaller ones.
+    /// surface `normal` using the legacy neutral `size_scale` and
+    /// `life_scale` of 1.0 (one per world hit, independent of `vfx_density`).
+    /// Prefer [`VfxQueue::impact_decal_for`] when the shooter's weapon id is
+    /// known so heavy guns leave bigger scorch marks that linger a little
+    /// longer and the SMG smaller, quicker-clearing ones.
     pub fn impact_decal(&mut self, pos: Vec3, normal: Vec3) {
         self.events.push(VfxEvent::ImpactDecal {
             pos,
             normal,
             size_scale: 1.0,
+            life_scale: 1.0,
         });
     }
     /// Queue one scorch decal at a world-surface hit `pos` with outward
     /// surface `normal` for `weapon_id`, carrying its [`decal_weapon_scale`]
-    /// in the event (one per world hit, independent of `vfx_density`).
+    /// (size) and [`decal_life_scale`] (hold+fade lifetime) in the event (one
+    /// per world hit, independent of `vfx_density`).
     pub fn impact_decal_for(&mut self, pos: Vec3, normal: Vec3, weapon_id: &str) {
         self.events.push(VfxEvent::ImpactDecal {
             pos,
             normal,
             size_scale: decal_weapon_scale(weapon_id),
+            life_scale: decal_life_scale(weapon_id),
         });
     }
     /// Queue one warm rising muzzle-smoke wisp at `pos` with the legacy
@@ -757,12 +801,28 @@ pub fn hit_pop_life_weapon_scale(weapon_id: &str) -> f32 {
 /// lmg 1.15, smg 0.85, rifle 1.0 and fallback for unknown/empty ids.
 /// Multiplies the jittered [`decal_size`] base edge length of a pooled scorch
 /// decal (`place_decal` sanitizes it through [`sanitize_impact_scale`]).
-/// Always finite and in [0.5, 1.5].
+/// Always finite and in [0.5, 1.5]. The one-decal-per-hit count is unchanged;
+/// the decal's hold and fade lifetime scale per weapon via [`decal_life_scale`].
 pub fn decal_weapon_scale(weapon_id: &str) -> f32 {
     match weapon_id {
         "sniper" => 1.35,
         "shotgun" => 1.3,
         "lmg" => 1.15,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon lifespan scale for a scorch decal: sniper 1.25, lmg 1.15,
+/// shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0. Heavy weapons'
+/// scorch marks linger a little longer while the SMG's clear faster. Both
+/// the hold and fade windows scale with this multiplier. Always finite and
+/// positive, bounded in [0.8, 1.3].
+pub fn decal_life_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
         "smg" => 0.85,
         _ => 1.0,
     }
@@ -1360,6 +1420,7 @@ fn setup_vfx_pool(
             base_scale: DECAL_SIZE_M,
             age: 0.0,
             active: false,
+            life_scale: 1.0,
         });
     }
 
@@ -1613,7 +1674,7 @@ fn update_vfx(
             continue;
         }
         d.age += dt;
-        let s = decal_fade_scale(d.age);
+        let s = decal_fade_scale_scaled(d.age, d.life_scale);
         if s <= 0.0 {
             d.active = false;
             if let Ok(mut v) = visibility.get_mut(d.entity) {
@@ -1832,17 +1893,20 @@ fn emit_event(
             pos,
             normal,
             size_scale,
+            life_scale,
         } => {
             // Exactly ONE decal per world hit at every quality preset:
             // scorch marks are deliberately NOT scaled by `vfx_density`.
             // One RNG draw pair per decal: random in-plane spin (0..TAU) and
             // size jitter 0..1 (mapped by `decal_size` to 0.85x..1.15x), so
             // repeated hits on the same wall do not look stamped. The
-            // per-weapon scale multiplies that jittered base size.
+            // per-weapon size scale multiplies that jittered base size, and
+            // the per-weapon life scale stretches/shrinks its hold and fade
+            // windows together.
             let spin = state.range(0.0, std::f32::consts::TAU);
             let jitter = state.rand();
             place_decal(
-                pool, transforms, visibility, pos, normal, spin, jitter, size_scale,
+                pool, transforms, visibility, pos, normal, spin, jitter, size_scale, life_scale,
             );
         }
         VfxEvent::MuzzleSmoke {
@@ -1866,9 +1930,12 @@ fn emit_event(
 /// never density-scaled; the per-weapon `size_scale` is sanitized at entry
 /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`; see
 /// [`sanitize_impact_scale`]) so direct callers cannot inject NaN into the
-/// pooled slot's transform scale, and multiplies the jittered base size. Fade
-/// still shrinks from the stored `base_scale`. No spawn/despawn: only mutates
-/// the pooled entity's Transform and Visibility.
+/// pooled slot's transform scale, and multiplies the jittered base size.
+/// `life_scale` is the per-weapon lifetime multiplier, sanitized the same way
+/// (see [`decal_life_scale`] / [`sanitize_impact_scale`]) and stored on the
+/// slot so [`decal_fade_scale_scaled`] stretches both the hold and fade
+/// windows together. Fade still shrinks from the stored `base_scale`. No
+/// spawn/despawn: only mutates the pooled entity's Transform and Visibility.
 #[allow(clippy::too_many_arguments)]
 fn place_decal(
     pool: &mut VfxPool,
@@ -1879,11 +1946,13 @@ fn place_decal(
     spin: f32,
     jitter01: f32,
     size_scale: f32,
+    life_scale: f32,
 ) {
     if pool.decals.is_empty() {
         return;
     }
     let scale = sanitize_impact_scale(size_scale);
+    let life_scale = sanitize_impact_scale(life_scale);
     let slot = pool.next_decal % pool.decals.len();
     pool.next_decal = decal_next_slot(slot);
     let Some(slot_decal) = pool.decals.get(slot).copied() else {
@@ -1906,6 +1975,7 @@ fn place_decal(
         base_scale: size,
         age: 0.0,
         active: true,
+        life_scale,
     };
 }
 
@@ -3072,10 +3142,12 @@ mod tests {
                 pos: p,
                 normal: n,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(n, normal);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
         }
@@ -3129,15 +3201,18 @@ mod tests {
                 pos: p,
                 normal: n,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(n, normal);
                 assert!((size_scale - 1.35).abs() < 1e-6);
                 assert!(size_scale.is_finite());
+                assert!((life_scale - 1.25).abs() < 1e-6);
+                assert!(life_scale.is_finite());
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
         }
-        // Legacy API keeps the neutral 1.0 scale.
+        // Legacy API keeps the neutral 1.0 size and life scales.
         q.impact_decal(Vec3::ZERO, Vec3::Y);
         assert_eq!(q.events.len(), 2);
         match q.events[1] {
@@ -3145,27 +3220,50 @@ mod tests {
                 pos: p,
                 normal: n,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, Vec3::ZERO);
                 assert_eq!(n, Vec3::Y);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
         }
-        // Unknown ids fall back to the rifle baseline.
-        q.impact_decal_for(pos, normal, "plasma-launcher");
+        // SMG shrinks both scorch size and lifetime.
+        q.impact_decal_for(pos, normal, "smg");
         assert_eq!(q.events.len(), 3);
         match q.events[2] {
             VfxEvent::ImpactDecal {
                 pos: p,
                 normal: n,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(n, normal);
-                assert_eq!(size_scale, 1.0);
+                assert!((size_scale - 0.85).abs() < 1e-6);
+                assert!((life_scale - 0.85).abs() < 1e-6);
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+        // Unknown and empty ids fall back to the rifle baseline.
+        for (i, id) in ["plasma-launcher", ""].into_iter().enumerate() {
+            q.impact_decal_for(pos, normal, id);
+            assert_eq!(q.events.len(), 4 + i);
+            match q.events[3 + i] {
+                VfxEvent::ImpactDecal {
+                    pos: p,
+                    normal: n,
+                    size_scale,
+                    life_scale,
+                } => {
+                    assert_eq!(p, pos);
+                    assert_eq!(n, normal);
+                    assert_eq!(size_scale, 1.0);
+                    assert_eq!(life_scale, 1.0);
+                }
+                other => panic!("expected ImpactDecal, got {other:?}"),
+            }
         }
         // Deterministic: identical queues produce identical events.
         let mut a = VfxQueue::default();
@@ -3180,17 +3278,21 @@ mod tests {
                     pos: pa,
                     normal: na,
                     size_scale: sa,
+                    life_scale: la,
                 },
                 VfxEvent::ImpactDecal {
                     pos: pb,
                     normal: nb,
                     size_scale: sb,
+                    life_scale: lb,
                 },
             ) => {
                 assert_eq!(pa, pb);
                 assert_eq!(na, nb);
                 assert_eq!(sa, sb);
+                assert_eq!(la, lb);
                 assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+                assert!((*la - 1.15).abs() < 1e-6 && la.is_finite());
             }
             other => panic!("expected two ImpactDecal events, got {other:?}"),
         }
@@ -3387,6 +3489,145 @@ mod tests {
         }
         assert_eq!(decal_fade_scale(DECAL_HOLD_S), 1.0);
         assert_eq!(decal_fade_scale(DECAL_LIFETIME_S), 0.0);
+    }
+
+    #[test]
+    fn decal_life_scale_biases_heavy_and_smg() {
+        let sniper = decal_life_scale("sniper");
+        let lmg = decal_life_scale("lmg");
+        let shotgun = decal_life_scale("shotgun");
+        let smg = decal_life_scale("smg");
+        let rifle = decal_life_scale("rifle");
+        let empty = decal_life_scale("");
+        let unknown = decal_life_scale("railgun");
+        // Exact per-weapon multipliers.
+        assert!((sniper - 1.25).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        // Heavy weapons linger longer; the SMG clears faster.
+        assert!(
+            sniper > lmg && lmg > shotgun && shotgun > rifle && rifle > smg,
+            "ordering sniper={sniper} lmg={lmg} shotgun={shotgun} rifle={rifle} smg={smg}"
+        );
+        // Every result is finite, positive and within the documented bounds.
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = decal_life_scale(id);
+            assert!(s.is_finite(), "non-finite life scale for {id}");
+            assert!(s > 0.0, "non-positive life scale for {id}");
+            assert!(
+                (0.8..=1.3).contains(&s),
+                "life scale {s} out of range for {id}"
+            );
+            assert_eq!(s, decal_life_scale(id), "not deterministic for {id}");
+        }
+        // Every catalog weapon maps to a finite, positive in-range multiplier.
+        for w in crate::game::weapon_catalog() {
+            let s = decal_life_scale(&w.id);
+            assert!(s.is_finite(), "non-finite life scale for {}", w.id);
+            assert!(s > 0.0, "non-positive life scale for {}", w.id);
+            assert!(
+                (0.8..=1.3).contains(&s),
+                "life scale {s} out of range for {}",
+                w.id
+            );
+        }
+    }
+
+    #[test]
+    fn decal_fade_scale_scaled_matches_base_at_one() {
+        let ages = [
+            0.0,
+            2.5,
+            10.0,
+            10.5,
+            11.0,
+            11.5,
+            12.0,
+            15.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for age in ages {
+            let base = decal_fade_scale(age);
+            let unit = decal_fade_scale_scaled(age, 1.0);
+            assert!(
+                (unit - base).abs() < 1e-6,
+                "age {age}: scaled {unit} vs base {base}"
+            );
+            let nan_scale = decal_fade_scale_scaled(age, f32::NAN);
+            assert!(
+                (nan_scale - base).abs() < 1e-6,
+                "age {age}: NaN scale {nan_scale} vs base {base}"
+            );
+            let inf_scale = decal_fade_scale_scaled(age, f32::INFINITY);
+            assert!(
+                (inf_scale - base).abs() < 1e-6,
+                "age {age}: inf scale {inf_scale} vs base {base}"
+            );
+        }
+        // NaN/infinity ages always hide regardless of scale.
+        for scale in [0.5, 1.0, 1.25, 1.5] {
+            assert_eq!(decal_fade_scale_scaled(f32::NAN, scale), 0.0);
+            assert_eq!(decal_fade_scale_scaled(f32::INFINITY, scale), 0.0);
+            assert_eq!(decal_fade_scale_scaled(f32::NEG_INFINITY, scale), 0.0);
+        }
+    }
+
+    #[test]
+    fn decal_fade_scale_scaled_scales_hold_and_fade() {
+        let sniper = decal_life_scale("sniper");
+        let smg = decal_life_scale("smg");
+        let rifle = decal_life_scale("rifle");
+        // Sniper: hold 12.5 s, fade 2.5 s, lifetime 15.0 s.
+        let sniper_hold = DECAL_HOLD_S * sniper;
+        let sniper_life = DECAL_LIFETIME_S * sniper;
+        assert!((sniper_hold - 12.5).abs() < 1e-5);
+        assert!((sniper_life - 15.0).abs() < 1e-5);
+        assert_eq!(decal_fade_scale_scaled(12.5, sniper), 1.0);
+        assert!((decal_fade_scale_scaled(13.75, sniper) - 0.5).abs() < 1e-4);
+        assert_eq!(decal_fade_scale_scaled(15.0, sniper), 0.0);
+        assert_eq!(decal_fade_scale_scaled(16.0, sniper), 0.0);
+        // SMG: hold 8.5 s, fade 1.7 s, lifetime 10.2 s.
+        let smg_hold = DECAL_HOLD_S * smg;
+        let smg_life = DECAL_LIFETIME_S * smg;
+        assert!((smg_hold - 8.5).abs() < 1e-5);
+        assert!((smg_life - 10.2).abs() < 1e-5);
+        assert_eq!(decal_fade_scale_scaled(8.5, smg), 1.0);
+        assert!((decal_fade_scale_scaled(9.35, smg) - 0.5).abs() < 1e-4);
+        assert_eq!(decal_fade_scale_scaled(10.2, smg), 0.0);
+        // Clamp: 0.1 behaves like 0.5 (hold 5.0 s, lifetime 6.0 s).
+        assert!((decal_fade_scale_scaled(5.0, 0.1) - 1.0).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(5.5, 0.1) - 0.5).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(6.0, 0.1) - 0.0).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(5.5, 0.5) - 0.5).abs() < 1e-5);
+        // Clamp: 5.0 behaves like 1.5 (hold 15.0 s, lifetime 18.0 s).
+        assert!((decal_fade_scale_scaled(15.0, 5.0) - 1.0).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(16.5, 5.0) - 0.5).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(18.0, 5.0) - 0.0).abs() < 1e-5);
+        assert!((decal_fade_scale_scaled(16.5, 1.5) - 0.5).abs() < 1e-5);
+        // Positive scale lengthens the hold: sniper > rifle > smg.
+        let rifle_hold = DECAL_HOLD_S * rifle;
+        let sniper_hold_at = sniper_hold;
+        let smg_hold_at = smg_hold;
+        assert!(sniper_hold_at > rifle_hold && rifle_hold > smg_hold_at);
+        assert_eq!(decal_fade_scale_scaled(rifle_hold, rifle), 1.0);
+        // Sweep 200 samples for the sniper: finite, in range, monotone,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..200 {
+            let age = i as f32 * 0.1;
+            let s = decal_fade_scale_scaled(age, sniper);
+            assert!(s.is_finite(), "not finite at {age}: {s}");
+            assert!((0.0..=1.0).contains(&s), "out of range at {age}: {s}");
+            assert!(s <= prev + 1e-6, "increased at {age}: {prev} -> {s}");
+            assert_eq!(s, decal_fade_scale_scaled(age, sniper), "nondeterministic");
+            prev = s;
+        }
     }
 
     #[test]
