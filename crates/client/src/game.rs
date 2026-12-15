@@ -1293,6 +1293,16 @@ fn surface_at(grid: &VoxelGrid, pos: Vec3) -> Surface {
     }
 }
 
+/// Edge detector for the empty-magazine auto reload: true only when the
+/// player is alive, the magazine is empty and no reload is running.
+/// A positive `reloading` timer (or NaN, since `NaN <= 0.0` is false)
+/// means a reload is considered in progress or unknown, so this returns
+/// false and the caller's transition to a positive timer makes it fire
+/// at most once per empty magazine.
+pub fn should_auto_reload(ammo: u32, reloading: f32, alive: bool) -> bool {
+    alive && ammo == 0 && reloading <= 0.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fixed_tick(
     keys: Res<ButtonInput<KeyCode>>,
@@ -1328,16 +1338,24 @@ fn fixed_tick(
             local.ammo = local.weapon.mag_size;
         }
     }
-    if local.ammo == 0 && local.reloading <= 0.0 && local.state.alive {
+    if should_auto_reload(local.ammo, local.reloading, local.state.alive) {
         local.reloading = local.weapon.reload_s;
+        // Mirror the empty-magazine auto reload on the server: the server
+        // starts the same reload window on an empty trigger pull and
+        // `handle_reload` accepts any ammo < mag with no reload running,
+        // replying AmmoUpdate { ammo_left, reloading: true }. Requesting it
+        // at the same edge keeps the authoritative reload window aligned
+        // with this local prediction instead of waiting for the next
+        // trigger pull. Fires exactly once per empty magazine because
+        // `reloading` becomes > 0.0 immediately.
+        net.send(&ClientMsg::Reliable(ReliableClientEvent::Reload));
     }
-    // Local-only reload (cosmetic prediction): the timer above refills
-    // ammo after weapon.reload_s (1.6 s for the default rifle) and the
-    // HUD shows RELOADING meanwhile.
-    // INTEGRATOR (post-merge, when ReliableClientEvent::Reload exists in
-    // the shared protocol): also send it here, once per press:
-    //   net.send(&ClientMsg::Reliable(ReliableClientEvent::Reload));
-    // The server then owns the authoritative timer/ammo via AmmoUpdate.
+    // Reload (cosmetic local prediction): the timer above refills ammo
+    // after weapon.reload_s (1.6 s for the default rifle) and the HUD shows
+    // RELOADING meanwhile. The manual R press below also sends
+    // ReliableClientEvent::Reload once per press; the local timer is only
+    // prediction and the server owns the authoritative timer/ammo via
+    // AmmoUpdate.
     if keys.just_pressed(bindings.reload)
         && !menu_open
         && local.ammo < local.weapon.mag_size
@@ -4532,5 +4550,17 @@ mod tests {
             landing_dip_offset(landing_dip_scale(-8.0)),
             LAND_DIP_MAX_M * 0.5
         );
+    }
+
+    #[test]
+    fn should_auto_reload_truth_table() {
+        assert!(should_auto_reload(0, 0.0, true));
+        assert!(should_auto_reload(0, -0.1, true));
+        assert!(!should_auto_reload(0, 0.2, true));
+        assert!(!should_auto_reload(0, 0.0, false));
+        assert!(!should_auto_reload(1, 0.0, true));
+        assert!(!should_auto_reload(30, 0.0, true));
+        assert!(!should_auto_reload(0, f32::NAN, true));
+        assert!(!should_auto_reload(0, f32::INFINITY, true));
     }
 }
