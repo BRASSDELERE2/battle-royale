@@ -7,7 +7,10 @@
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
 //! a random in-plane spin (0..TAU) and a +-15% size jitter from the VFX RNG so
-//! repeated hits on the same wall do not look stamped. Emission sites
+//! repeated hits on the same wall do not look stamped. Scorch decals hold full
+//! size for [`DECAL_HOLD_S`] (10 s), then shrink linearly to zero over
+//! [`DECAL_FADE_S`] (2 s) and hide, so quiet battlefields clean themselves up
+//! via pooled transforms alone (no per-decal materials). Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
 //! local and remote shot world hits); this module owns all entities.
@@ -58,6 +61,12 @@ pub const DECAL_SIZE_M: f32 = 0.14;
 /// Lift (m) along the surface normal to keep the decal off the voxel face
 /// and avoid z-fighting.
 pub const DECAL_SURFACE_OFFSET_M: f32 = 0.012;
+/// Full-size hold time (s) of a pooled scorch decal before it starts to shrink.
+pub const DECAL_HOLD_S: f32 = 10.0;
+/// Linear shrink-out duration (s) of a pooled scorch decal after the hold.
+pub const DECAL_FADE_S: f32 = 2.0;
+/// Total pooled scorch decal lifetime (s): hold plus fade.
+pub const DECAL_LIFETIME_S: f32 = DECAL_HOLD_S + DECAL_FADE_S;
 
 /// World placement for a scorch decal stuck to a surface hit at `point`
 /// with outward `normal`.
@@ -123,6 +132,24 @@ pub fn decal_size(jitter01: f32) -> f32 {
 /// from the last slot back to 0 so the fixed pool is recycled forever.
 pub fn decal_next_slot(next: usize) -> usize {
     (next + 1) % DECAL_POOL
+}
+
+/// Scale multiplier over a scorch decal's life: 1.0 up to `DECAL_HOLD_S`,
+/// then linearly to 0.0 across `DECAL_FADE_S`, and 0.0 at/after
+/// `DECAL_LIFETIME_S`. Non-finite age returns 0.0 (hide); negative age
+/// returns 1.0. Scale is the fade proxy because the decal material is
+/// shared across the pool.
+pub fn decal_fade_scale(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    if age <= DECAL_HOLD_S {
+        return 1.0;
+    }
+    if age >= DECAL_LIFETIME_S {
+        return 0.0;
+    }
+    1.0 - (age - DECAL_HOLD_S) / DECAL_FADE_S
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,11 +239,23 @@ pub struct VfxPool {
     /// recolored in place on weapon change.
     pub core_mat: Option<Handle<StandardMaterial>>,
     pub hit_pops: Vec<HitPop>,
-    /// Pre-spawned scorch decal entities (fixed `DECAL_POOL` size).
-    pub decals: Vec<Entity>,
+    /// Pre-spawned scorch decal slots (fixed `DECAL_POOL` size).
+    pub decals: Vec<Decal>,
     /// Round-robin cursor into `decals`.
     pub next_decal: usize,
     pub spawned_totals: Vec<u32>,
+}
+
+/// Per-slot state for a pooled scorch decal: its pre-spawned entity, the
+/// jittered full-size edge length, age since last placement and whether the
+/// slot is currently showing. Scale is faded from `base_scale` via
+/// [`decal_fade_scale`] because all decals share one material.
+#[derive(Clone, Copy)]
+pub struct Decal {
+    pub entity: Entity,
+    pub base_scale: f32,
+    pub age: f32,
+    pub active: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -792,7 +831,12 @@ fn setup_vfx_pool(
                 Name::new(format!("Decal{i}")),
             ))
             .id();
-        pool.decals.push(e);
+        pool.decals.push(Decal {
+            entity: e,
+            base_scale: DECAL_SIZE_M,
+            age: 0.0,
+            active: false,
+        });
     }
 
     eprintln!(
@@ -1029,6 +1073,25 @@ fn update_vfx(
         }
     }
 
+    // --- scorch decals: hold full size, then shrink linearly and hide ---
+    for d in pool.decals.iter_mut() {
+        if !d.active {
+            continue;
+        }
+        d.age += dt;
+        let s = decal_fade_scale(d.age);
+        if s <= 0.0 {
+            d.active = false;
+            if let Ok(mut v) = visibility.get_mut(d.entity) {
+                *v = Visibility::Hidden;
+            }
+            continue;
+        }
+        if let Ok((mut tf, _)) = transforms.get_mut(d.entity) {
+            tf.scale = Vec3::splat(d.base_scale * s);
+        }
+    }
+
     // --- muzzle flash quads on the viewmodel layer ---
     update_muzzle(
         &pool,
@@ -1206,9 +1269,10 @@ fn place_decal(
     }
     let slot = pool.next_decal % pool.decals.len();
     pool.next_decal = decal_next_slot(slot);
-    let Some(&entity) = pool.decals.get(slot) else {
+    let Some(slot_decal) = pool.decals.get(slot).copied() else {
         return;
     };
+    let entity = slot_decal.entity;
     let (translation, _) = decal_placement(pos, normal);
     let rotation = decal_orientation(normal, spin);
     let size = decal_size(jitter01);
@@ -1220,6 +1284,12 @@ fn place_decal(
     if let Ok(mut v) = visibility.get_mut(entity) {
         *v = Visibility::Visible;
     }
+    pool.decals[slot] = Decal {
+        entity,
+        base_scale: size,
+        age: 0.0,
+        active: true,
+    };
 }
 
 fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool) {
@@ -1824,6 +1894,56 @@ mod tests {
             let s = decal_size(raw);
             assert!(s.is_finite() && s >= lo - 1e-6 && s <= hi + 1e-6);
         }
+    }
+
+    #[test]
+    fn decal_fade_scale_holds_fades_and_guards() {
+        assert_eq!(DECAL_HOLD_S, 10.0);
+        assert_eq!(DECAL_FADE_S, 2.0);
+        assert_eq!(DECAL_LIFETIME_S, 12.0);
+        assert_eq!(DECAL_LIFETIME_S, DECAL_HOLD_S + DECAL_FADE_S);
+        assert_eq!(decal_fade_scale(0.0), 1.0);
+        assert_eq!(decal_fade_scale(5.0), 1.0);
+        assert_eq!(decal_fade_scale(DECAL_HOLD_S), 1.0);
+        assert!((decal_fade_scale(10.5) - 0.75).abs() < 1e-5);
+        assert!((decal_fade_scale(11.0) - 0.5).abs() < 1e-5);
+        assert!((decal_fade_scale(11.9) - 0.05).abs() < 1e-5);
+        assert_eq!(decal_fade_scale(DECAL_LIFETIME_S), 0.0);
+        assert_eq!(decal_fade_scale(13.0), 0.0);
+        for neg in [-0.5, -1e6] {
+            assert_eq!(decal_fade_scale(neg), 1.0, "negative age {neg}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(decal_fade_scale(bad), 0.0, "non-finite age {bad}");
+        }
+        let mut prev = f32::INFINITY;
+        for i in 0..=185 {
+            let t = i as f32 * 0.07;
+            if t > 13.0 {
+                break;
+            }
+            let s = decal_fade_scale(t);
+            assert!(s.is_finite(), "scale not finite at {t}: {s}");
+            assert!((0.0..=1.0).contains(&s), "scale {s} out of range at {t}");
+            assert!(s <= prev + 1e-6, "scale increased at {t}: {prev} -> {s}");
+            assert_eq!(s, decal_fade_scale(t), "not deterministic at {t}");
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn decal_fade_scale_linear_over_fade_window() {
+        for k in 0..=10 {
+            let age = DECAL_HOLD_S + DECAL_FADE_S * k as f32 / 10.0;
+            let expected = 1.0 - k as f32 / 10.0;
+            let s = decal_fade_scale(age);
+            assert!(
+                (s - expected).abs() < 1e-5,
+                "k={k} age={age}: got {s}, expected {expected}"
+            );
+        }
+        assert_eq!(decal_fade_scale(DECAL_HOLD_S), 1.0);
+        assert_eq!(decal_fade_scale(DECAL_LIFETIME_S), 0.0);
     }
 
     #[test]
