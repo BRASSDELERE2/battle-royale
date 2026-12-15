@@ -5,7 +5,7 @@
 //! volume of drifting motes catches the sun, so the space between the player
 //! and the geometry reads as air rather than a vacuum, and small camera
 //! movements produce parallax that sells depth. The motes are deliberately
-//! small (a couple of centimetres), warm-tinted and low-alpha: they should be
+//! small (a couple of centimetres), warm-biased and low-alpha: they should be
 //! noticed only in aggregate, never read as particles or gameplay cues.
 //!
 //! One entity, one mesh, one draw call: all [`MOTE_COUNT`] cubes live in a
@@ -35,6 +35,15 @@
 //! with a fixed per-index phase ([`mote_twinkle`]), so neighbouring motes
 //! brighten and dim out of step and the sunlit air subtly shimmers instead of
 //! reading as a static field of dots.
+//!
+//! Colour-temperature variation: each mote also gets a fixed per-index tint
+//! from [`mote_color`], interpolated between [`MOTE_COOL_RGB`] (pale
+//! blue-white) and [`MOTE_WARM_RGB`] (sunlit gold, close to the [`MOTE_RGB`]
+//! reference). Some motes read slightly cooler like pale dust, others warmer
+//! and more golden, so the cloud gains depth and variety while staying
+//! subtle and warm-biased overall. Both the initial [`build_motes_mesh`] and
+//! the per-frame rewrite in `update_motes` write these per-mote RGB values;
+//! only the alpha channel fades and twinkles.
 //!
 //! Visibility: hidden outside a live match (`LocalPlayer::lobby_state != 2`,
 //! i.e. lobby, countdown, match over), so menus and the lobby stay clean and
@@ -72,9 +81,19 @@ pub const MOTE_FADE_NEAR_M: f32 = 1.0;
 /// Distance (metres) from the camera at which a mote is fully transparent.
 /// Shorter than the wrap-box diagonal so motes vanish before wrapping.
 pub const MOTE_FADE_FAR_M: f32 = 7.0;
-/// Base mote colour (linear RGB): warm white, the tint of a sunlit dust
-/// speck. Multiplied by the per-vertex alpha in the additive material.
+/// Reference mote colour (linear RGB): warm white, the tint of a sunlit dust
+/// speck and close to the warm end of the per-mote variation. Multiplied by
+/// the per-vertex alpha in the additive material; the actual per-mote RGB is
+/// [`mote_color`], which varies between [`MOTE_COOL_RGB`] and
+/// [`MOTE_WARM_RGB`].
+#[allow(dead_code)] // warm reference anchor checked by tests; per-mote RGB comes from mote_color
 pub const MOTE_RGB: [f32; 3] = [1.0, 0.95, 0.80];
+/// Cool end of the per-mote colour-temperature variation (pale blue-white)
+/// for [`mote_color`].
+pub const MOTE_COOL_RGB: [f32; 3] = [0.82, 0.93, 1.0];
+/// Warm end of the per-mote colour-temperature variation (sunlit gold);
+/// close to [`MOTE_RGB`] so the cloud stays warm-biased overall.
+pub const MOTE_WARM_RGB: [f32; 3] = [1.0, 0.95, 0.78];
 /// Angular rate (rad/s) of the gentle per-mote twinkle, about one cycle every
 /// 3.7 seconds. Slow enough to read as a shimmer, never as a flicker.
 pub const MOTE_TWINKLE_RATE: f32 = 1.7;
@@ -187,6 +206,22 @@ pub fn mote_alpha(dist: f32) -> f32 {
     1.0 - smoothstep01(t)
 }
 
+/// Deterministic per-mote colour temperature in `[MOTE_COOL_RGB,
+/// MOTE_WARM_RGB]`: `s = hash_unit(index, 0xC0_1D_7A_11)` interpolates each
+/// channel linearly from cool (`s = 0`, pale blue-white) to warm (`s = 1`,
+/// sunlit gold). Fixed per index, always finite, every channel bounded by the
+/// two endpoint colours, and pure in `index`. The warm endpoint dominates the
+/// cloud's overall warmth while a spread of cooler motes adds depth.
+pub fn mote_color(index: usize) -> [f32; 3] {
+    const MOTE_TINT_SALT: u64 = 0xC0_1D_7A_11;
+    let s = hash_unit(index, MOTE_TINT_SALT);
+    [
+        MOTE_COOL_RGB[0] + (MOTE_WARM_RGB[0] - MOTE_COOL_RGB[0]) * s,
+        MOTE_COOL_RGB[1] + (MOTE_WARM_RGB[1] - MOTE_COOL_RGB[1]) * s,
+        MOTE_COOL_RGB[2] + (MOTE_WARM_RGB[2] - MOTE_COOL_RGB[2]) * s,
+    ]
+}
+
 /// Deterministic per-mote twinkle factor in `[MOTE_TWINKLE_MIN, 1.0]` at time
 /// `t` (seconds): `MOTE_TWINKLE_MIN + (1 - MOTE_TWINKLE_MIN) * (0.5 + 0.5 *
 /// sin(t * MOTE_TWINKLE_RATE + phase))`, where `phase = hash_unit(index,
@@ -229,9 +264,11 @@ pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
 
 /// Build the initial merged mote mesh: [`MOTE_COUNT`] axis-aligned cubes of
 /// edge [`MOTE_SIZE_M`] centred at their [`mote_offset`], with upward normals
-/// (the material is unlit, so they are inert) and RGBA vertex colours
-/// ([`MOTE_RGB`] with [`mote_alpha`] of the offset's distance from the
-/// camera origin). Deterministic: two calls produce identical buffers.
+/// (the material is unlit, so they are inert) and RGBA vertex colours: RGB is
+/// the mote's fixed colour temperature from [`mote_color`] (warm gold to pale
+/// cool, varying per mote) and alpha is [`mote_alpha`] of the offset's
+/// distance from the camera origin. Deterministic: two calls produce identical
+/// buffers.
 ///
 /// The Update system overwrites every position and colour each frame; this
 /// build only needs to be a valid, correctly sized starting point so the mesh
@@ -245,10 +282,11 @@ pub fn build_motes_mesh() -> Mesh {
     for index in 0..MOTE_COUNT {
         let centre = mote_offset(index);
         let alpha = mote_alpha(centre.length());
+        let c = mote_color(index);
         for sign in CUBE_CORNER_SIGNS {
             positions.push((centre + Vec3::new(sign[0], sign[1], sign[2]) * half).to_array());
             normals.push([0.0, 1.0, 0.0]);
-            colors.push([MOTE_RGB[0], MOTE_RGB[1], MOTE_RGB[2], alpha]);
+            colors.push([c[0], c[1], c[2], alpha]);
         }
         let base = (index * VERTS_PER_MOTE) as u32;
         indices.extend(CUBE_INDICES.iter().map(|v| base + v));
@@ -300,8 +338,10 @@ fn spawn_motes(
 
 /// Update system: while a live match is running, rewrite the merged mesh's
 /// world-space corner positions and per-vertex colours so the cloud drifts
-/// with the camera and each mote's fade alpha is multiplied by its gentle
-/// per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
+/// with the camera. Each mote's RGB is its fixed colour temperature from
+/// [`mote_color`] (warm gold to pale cool, precomputed once per frame as it is
+/// constant per index), and its alpha is the distance fade multiplied by its
+/// gentle per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
 /// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). Hidden in the
 /// lobby/countdown/match-over, before the game resources exist, and before
 /// the world camera spawns.
@@ -344,6 +384,7 @@ fn update_motes(
     }
 
     let half = MOTE_SIZE_M * 0.5;
+    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(mote_color);
     for (mesh3d, mut vis) in &mut motes {
         *vis = Visibility::Inherited;
         let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
@@ -368,7 +409,7 @@ fn update_motes(
                 let base = index * VERTS_PER_MOTE;
                 for corner in 0..VERTS_PER_MOTE {
                     if let Some(slot) = colors.get_mut(base + corner) {
-                        *slot = [MOTE_RGB[0], MOTE_RGB[1], MOTE_RGB[2], *alpha];
+                        *slot = [tints[index][0], tints[index][1], tints[index][2], *alpha];
                     }
                 }
             }
@@ -624,11 +665,135 @@ mod tests {
         for n in normals(&a) {
             assert_eq!(*n, [0.0, 1.0, 0.0]);
         }
-        for c in colors(&a) {
-            assert!(c.iter().all(|v| v.is_finite()), "colour {c:?} not finite");
-            assert!((0.0..=1.0).contains(&c[3]), "alpha {} out of range", c[3]);
-            assert_eq!([c[0], c[1], c[2]], MOTE_RGB);
+        let cols = colors(&a);
+        for index in 0..MOTE_COUNT {
+            let tint = mote_color(index);
+            let expected_alpha = mote_alpha(mote_offset(index).length());
+            let verts = &cols[index * VERTS_PER_MOTE..(index + 1) * VERTS_PER_MOTE];
+            for c in verts {
+                assert!(c.iter().all(|v| v.is_finite()), "colour {c:?} not finite");
+                assert!((0.0..=1.0).contains(&c[3]), "alpha {} out of range", c[3]);
+                assert_eq!(
+                    [c[0], c[1], c[2]],
+                    tint,
+                    "mote {index} rgb does not match mote_color"
+                );
+                assert!(
+                    (c[3] - expected_alpha).abs() < 1e-6,
+                    "mote {index} alpha {} != expected {expected_alpha}",
+                    c[3]
+                );
+            }
         }
+    }
+
+    #[test]
+    fn mote_color_is_bounded_varied_and_deterministic() {
+        let indices = (0..MOTE_COUNT).chain([1000usize, 12_345, usize::MAX]);
+        let mut min_r = f32::INFINITY;
+        let mut max_r = f32::NEG_INFINITY;
+        let mut below_mid = 0usize;
+        let mut above_mid = 0usize;
+        for i in indices {
+            let c = mote_color(i);
+            assert!(
+                c.iter().all(|v| v.is_finite()),
+                "mote {i} colour {c:?} not finite"
+            );
+            let expected = [
+                (MOTE_COOL_RGB[0].min(MOTE_WARM_RGB[0]) - 1e-6)
+                    ..=(MOTE_COOL_RGB[0].max(MOTE_WARM_RGB[0]) + 1e-6),
+                (MOTE_COOL_RGB[1].min(MOTE_WARM_RGB[1]) - 1e-6)
+                    ..=(MOTE_COOL_RGB[1].max(MOTE_WARM_RGB[1]) + 1e-6),
+                (MOTE_COOL_RGB[2].min(MOTE_WARM_RGB[2]) - 1e-6)
+                    ..=(MOTE_COOL_RGB[2].max(MOTE_WARM_RGB[2]) + 1e-6),
+            ];
+            for ch in 0..3 {
+                assert!(
+                    expected[ch].contains(&c[ch]),
+                    "mote {i} channel {ch} = {} out of bounds",
+                    c[ch]
+                );
+            }
+            assert!(
+                (0.82 - 1e-6..=1.0 + 1e-6).contains(&c[0]),
+                "r out of range: {}",
+                c[0]
+            );
+            assert!(
+                (0.93 - 1e-6..=0.95 + 1e-6).contains(&c[1]),
+                "g out of range: {}",
+                c[1]
+            );
+            assert!(
+                (0.78 - 1e-6..=1.0 + 1e-6).contains(&c[2]),
+                "b out of range: {}",
+                c[2]
+            );
+            // Deterministic: same index gives bit-identical colour.
+            assert_eq!(c, mote_color(i), "mote {i} colour not deterministic");
+        }
+        for i in 0..MOTE_COUNT {
+            let c = mote_color(i);
+            min_r = min_r.min(c[0]);
+            max_r = max_r.max(c[0]);
+            let s = (c[0] - MOTE_COOL_RGB[0]) / (MOTE_WARM_RGB[0] - MOTE_COOL_RGB[0]);
+            if s < 0.5 {
+                below_mid += 1;
+            } else {
+                above_mid += 1;
+            }
+        }
+        assert!(
+            max_r - min_r > 0.02,
+            "mote colours barely vary: red span {}",
+            max_r - min_r
+        );
+        assert!(
+            below_mid > 0 && above_mid > 0,
+            "colour temperature not spread around the midpoint: {below_mid} below, {above_mid} above"
+        );
+        // At least two distinct colours across the cloud.
+        let first = mote_color(0);
+        assert!(
+            (1..MOTE_COUNT).any(|i| {
+                let c = mote_color(i);
+                (c[0] - first[0]).abs() > 1e-4
+                    || (c[1] - first[1]).abs() > 1e-4
+                    || (c[2] - first[2]).abs() > 1e-4
+            }),
+            "all motes share the same colour"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time tint endpoints is the test's intent
+    fn mote_color_endpoints_match_constants() {
+        for c in [MOTE_COOL_RGB, MOTE_WARM_RGB, MOTE_RGB] {
+            assert!(c.iter().all(|v| v.is_finite() && *v > 0.0), "{c:?}");
+            assert!(c.iter().all(|v| *v <= 1.0), "{c:?}");
+        }
+        // Cool end is pale blue-white: blue > green > red.
+        assert!(MOTE_COOL_RGB[2] > MOTE_COOL_RGB[1]);
+        assert!(MOTE_COOL_RGB[1] > MOTE_COOL_RGB[0]);
+        // Warm end is sunlit gold: red > green > blue.
+        assert!(MOTE_WARM_RGB[0] > MOTE_WARM_RGB[1]);
+        assert!(MOTE_WARM_RGB[1] > MOTE_WARM_RGB[2]);
+        // MOTE_RGB remains the warm reference colour.
+        assert!(MOTE_RGB[0] >= MOTE_RGB[1] && MOTE_RGB[1] > MOTE_RGB[2]);
+
+        // Across the cloud, the red channel spans a noticeable range.
+        let (mut min_r, mut max_r) = (f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..MOTE_COUNT {
+            let r = mote_color(i)[0];
+            min_r = min_r.min(r);
+            max_r = max_r.max(r);
+        }
+        assert!(
+            max_r - min_r > 0.05,
+            "red channel span {} too small",
+            max_r - min_r
+        );
     }
 
     #[test]
