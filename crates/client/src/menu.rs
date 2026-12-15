@@ -101,12 +101,13 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Grapple: RMB / {:?}", b.grapple_alt),
         "Fire: LMB".to_string(),
         format!("Reload: {:?}", b.reload),
-        "Weapons: 1 / 2 / 3  (Q: previous)".to_string(),
+        "Weapons: 1 / 2 / 3  (Q: previous, Wheel: cycle)".to_string(),
         "Pick up loot: E".to_string(),
         "Scoreboard: hold Tab".to_string(),
         format!("Debug: {:?}", b.debug),
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
+        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog".to_string(),
     ]
 }
 
@@ -1547,7 +1548,7 @@ fn dirt_texture(images: &mut Assets<BevyImage>) -> Handle<BevyImage> {
 
 /// Angled splash lines (original jokes in the classic yellow-splash
 /// slot). One is picked per menu open.
-const SPLASHES: [&str; 15] = [
+const SPLASHES: [&str; 18] = [
     "100% voxel!",
     "Also try grappling!",
     "Now with 20% more zone!",
@@ -1563,6 +1564,9 @@ const SPLASHES: [&str; 15] = [
     "Runs on Vulkan!",
     "No blocks were harmed!",
     "Splashes! Splashes everywhere!",
+    "Now with dust motes!",
+    "Sunbeams included!",
+    "Zone wall says hi!",
 ];
 
 fn pick_splash(seed: u64) -> &'static str {
@@ -3073,6 +3077,11 @@ mod tests {
             "LMB",
             "E",
             "1 / 2 / 3",
+            "Wheel",
+            "F2",
+            "F3",
+            "F4",
+            "F6",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
@@ -3084,6 +3093,15 @@ mod tests {
                 joined_default.contains(token),
                 "missing default {token} in:\n{joined_default}"
             );
+        }
+    }
+
+    #[test]
+    fn controls_lines_document_wheel_and_graphics_hotkeys() {
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        for token in ["Wheel: cycle", "F2 quality", "F3 AA", "F4 CAS", "F6 fog"] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
     }
 
@@ -3156,6 +3174,19 @@ mod tests {
         assert_eq!(pick_splash(42), pick_splash(42));
         for seed in [0u64, 1, 7, 123_456, u64::MAX] {
             assert!(SPLASHES.contains(&pick_splash(seed)));
+        }
+    }
+
+    #[test]
+    fn splash_list_has_eighteen_entries_with_originals_first() {
+        assert_eq!(SPLASHES.len(), 18);
+        assert_eq!(SPLASHES[0], "100% voxel!");
+        for line in [
+            "Now with dust motes!",
+            "Sunbeams included!",
+            "Zone wall says hi!",
+        ] {
+            assert!(SPLASHES.contains(&line), "missing splash {line}");
         }
     }
 
