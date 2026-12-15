@@ -484,7 +484,16 @@ Working, in the current build:
   puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
   above the stride position, driven from the existing `FootstepScheduler`
   stride cue with a shared `footstep_sprinting` > 6.0 m/s threshold helper;
-  footstep audio, landing dust and slide dust are unchanged), a pooled slide dust trail kicked up behind the
+  footstep audio, landing dust counts and slide dust are unchanged; landing
+  puffs now also scale their cube size with fall speed via
+  `landing_dust_scale`: 0.85 at the -4 m/s landing threshold, 0.925 at a
+  typical jump landing (~-5 m/s), rising linearly to 1.45 at -12 m/s and
+  faster where it saturates, while gentler, rising or non-finite contacts
+  return the neutral 1.0; the scale rides the new `DustPuff.size_scale`
+  field through `dust_puff_scaled` for both local and remote landings,
+  sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while
+  footstep/stride/slide dust and the loot-vanish puff stay on neutral
+  `dust_puff` at 1.0), a pooled slide dust trail kicked up behind the
   player while sliding on the ground (a 2-particle puff every ~0.08 s,
   spawned 0.25 m behind along horizontal velocity, still density-scaled),
   muzzle

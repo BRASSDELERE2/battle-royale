@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#643)
+## Client feature/graphics pass (2026-12-15, PRs #394-#645)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2150,6 +2150,37 @@
   updated; tests `loot_bob_weapon_scale_biases_heavy_and_smg`,
   `loot_bob_for_scales_rest_bob_by_weapon` and
   `loot_bob_weapon_scale_keeps_crate_clear_of_floor_and_beam`.
+- **Landing dust fall-speed size scale (#645)**: `vfx.rs` gains
+  `pub const LANDING_DUST_FULL_SPEED_MPS: f32 = 12.0`,
+  `pub const LANDING_DUST_MIN_SCALE: f32 = 0.85` and
+  `pub const LANDING_DUST_MAX_SCALE: f32 = 1.45` next to
+  `LANDING_DUST_MIN_VY` (-4.0) and `landing_dust_count`, plus pure
+  `pub fn landing_dust_scale(prev_vy: f32) -> f32` right after
+  `landing_dust_count`: non-finite input or `prev_vy > LANDING_DUST_MIN_VY`
+  returns the neutral 1.0 (no landing dust is emitted for gentler or
+  rising contacts); otherwise `speed = (-prev_vy).min(12.0)`,
+  `t = ((speed - 4.0) / (12.0 - 4.0)).clamp(0.0, 1.0)` and it returns
+  `0.85 + (1.45 - 0.85) * t` - 0.85 at -4 m/s, 0.925 at -5 m/s, 1.45 at
+  -12 m/s and faster (saturated), bounded in `[0.85, 1.45]` inside
+  `sanitize_impact_scale`'s 0.5..1.5 clamp. `VfxEvent::DustPuff` gained
+  `size_scale: f32`; `VfxQueue::dust_puff(pos, count)` is unchanged and
+  queues `size_scale: 1.0`, while the new
+  `VfxQueue::dust_puff_scaled(pos, count, size_scale)` queues the raw
+  scale. The `DustPuff` arm of `emit_event` passes `size_scale` to
+  `emit_burst`, which sanitizes via `sanitize_impact_scale` (non-finite
+  falls back to 1.0, finite clamps to 0.5..1.5) and scales cube size only
+  (counts, lifetimes and speed stay unchanged). `game.rs` imports
+  `landing_dust_scale`; the local landing edge in `fixed_tick` calls
+  `dust_puff_scaled(..., landing_dust_scale(local.prev_vy))`, and the
+  remote landing edge in `update_remotes` binds `prev_vy`, computes the
+  count from it and calls
+  `dust_puff_scaled(..., landing_dust_scale(prev_vy))`. Local strides,
+  remote footsteps, slide dust and loot-vanish dust keep the neutral
+  `dust_puff` API at 1.0. Module docs and event/method doc comments
+  updated; tests `landing_dust_scale_scales_from_fall_speed`,
+  `dust_puff_scaled_queues_size_scale_and_legacy_defaults_to_one` and the
+  updated `dust_puff_queues_one_event_with_pos_and_count` (547 tests
+  passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
