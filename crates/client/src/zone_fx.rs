@@ -62,6 +62,16 @@
 //! non-finite time stays steady at 1.0. The alpha multiplier composes with
 //! the baked vertex-alpha fade, so the top-to-ground gradient is preserved.
 //!
+//! Closing flash: when the zone radius shrinks while the wall is shown,
+//! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
+//! [`wall_close_flash`] returns a linearly decaying `0.0..=`
+//! [`ZONE_WALL_CLOSE_FLASH_AMP`] (0.45) brightness boost, and
+//! [`wall_tint_rgb_flash`] / [`wall_base_color_flash`] multiply the linear
+//! RGB tint by `1.0 + flash` (composing with the neutral/danger blend) while
+//! alpha stays the shimmer pulse. The flash stays at peak while the radius
+//! keeps shrinking and decays after it stops; hidden walls reset the
+//! tracking; all guards fall back to no flash.
+//!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -205,6 +215,18 @@ pub const ZONE_WALL_INSIDE_MIN_ALPHA: f32 = 0.88;
 /// Angular rate (rad/s) of the gentle inside-zone breath.
 pub const ZONE_WALL_INSIDE_RAD_PER_S: f32 = 0.9;
 
+/// Duration (seconds) of the zone-wall closing flash: while the zone
+/// radius shrinks, a countdown timer is topped up to this window and
+/// decays linearly back to zero once shrinking stops.
+pub const ZONE_WALL_CLOSE_FLASH_S: f32 = 0.6;
+/// Peak fractional RGB brightening of the zone-wall closing flash: at a
+/// fresh top-up the linear tint is multiplied by `1.0 + AMP` (1.45x).
+pub const ZONE_WALL_CLOSE_FLASH_AMP: f32 = 0.45;
+/// Minimum radius decrease (metres) between shown frames that counts as
+/// the zone shrinking and tops up the closing-flash timer (guards
+/// against sub-millimetre float jitter).
+pub const ZONE_WALL_CLOSE_EPS_M: f32 = 1e-4;
+
 /// True when `pos` lies outside the zone cylinder centred at `centre`
 /// with `radius`: horizontal XZ distance strictly greater than `radius`
 /// (vertical offset ignored — the zone is an infinite cylinder, matching
@@ -271,6 +293,21 @@ pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32 {
     inside + (outside - inside) * b
 }
 
+/// Brightness boost of the zone-wall closing flash for remaining
+/// `timer` seconds: `0.0` for non-positive or non-finite `timer`;
+/// otherwise `ZONE_WALL_CLOSE_FLASH_AMP * (timer /
+/// ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0)` - full peak
+/// [`ZONE_WALL_CLOSE_FLASH_AMP`] (0.45) at `timer >=
+/// ZONE_WALL_CLOSE_FLASH_S`, decaying linearly to 0 at `timer == 0`.
+/// Bounded `0.0..=AMP`, finite and deterministic. Pure.
+pub fn wall_close_flash(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0);
+    ZONE_WALL_CLOSE_FLASH_AMP * t
+}
+
 /// Composed wall alpha multiplier: 1.0 for non-finite time; while outside
 /// the zone, the strong [`wall_alpha_pulse`] danger pulse; inside the zone,
 /// the subtle [`wall_inside_pulse`] breath. Multiplies the baked vertex
@@ -331,6 +368,39 @@ pub fn wall_tint_rgb_blend(blend: f32) -> [f32; 3] {
 /// `0.0..=1.0`. Pure.
 pub fn wall_base_color_blend(blend: f32, alpha: f32) -> Color {
     let tint = wall_tint_rgb_blend(blend);
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+}
+
+/// Linear RGB tint multiplier for danger blend `blend` with closing
+/// flash strength `flash`: [`wall_tint_rgb_blend`]`(blend)` scaled
+/// per channel by `1.0 + flash.clamp(0.0, ZONE_WALL_CLOSE_FLASH_AMP)`
+/// (non-finite `flash` -> 0.0 so the result equals the unflashed
+/// blend). Composes the neutral/danger blend with the HDR closing
+/// brightening; always finite and deterministic. Pure.
+pub fn wall_tint_rgb_flash(blend: f32, flash: f32) -> [f32; 3] {
+    let tint = wall_tint_rgb_blend(blend);
+    let f = if flash.is_finite() {
+        flash.clamp(0.0, ZONE_WALL_CLOSE_FLASH_AMP)
+    } else {
+        0.0
+    };
+    let m = 1.0 + f;
+    [tint[0] * m, tint[1] * m, tint[2] * m]
+}
+
+/// Material `base_color` for danger blend `blend`, shimmer `alpha` and
+/// closing `flash`: linear RGBA `(tint.r, tint.g, tint.b, alpha)` using
+/// [`wall_tint_rgb_flash`]. Alpha guards match [`wall_base_color_blend`]
+/// (non-finite -> 1.0, finite clamped to `0.0..=1.0`), so alpha and the
+/// shimmer pulse are untouched by the flash; with `flash == 0.0` the
+/// result equals [`wall_base_color_blend`]`(blend, alpha)`. Pure.
+pub fn wall_base_color_flash(blend: f32, alpha: f32, flash: f32) -> Color {
+    let tint = wall_tint_rgb_flash(blend, flash);
     let a = if alpha.is_finite() {
         alpha.clamp(0.0, 1.0)
     } else {
@@ -406,15 +476,27 @@ pub fn spawn_zone_wall(
 /// non-finite/out-of-range state is clamped), and the eased tint and pulse
 /// are rendered through [`wall_base_color_blend`] and
 /// [`wall_shimmer_alpha_blend`] with that same blend, so entering and
-/// leaving the zone transitions tint and pulse in sync. Geometry, winding
-/// and visibility rules are unchanged.
+/// leaving the zone transitions tint and pulse in sync.
+/// While the wall is shown and the zone radius decreases between shown
+/// frames (by more than [`ZONE_WALL_CLOSE_EPS_M`]), a per-system countdown
+/// `Local<f32>` is topped up to [`ZONE_WALL_CLOSE_FLASH_S`] and decays
+/// linearly each frame; [`wall_close_flash`] turns it into a brightness
+/// boost applied with [`wall_base_color_flash`], so the linear RGB tint is
+/// multiplied by `1.0 + flash` on top of the neutral/danger blend while
+/// alpha stays the shimmer pulse. The flash stays at peak while the radius
+/// keeps shrinking and fades out over 0.6 s after it stops; hidden walls
+/// reset the radius tracking and timer. Geometry, winding and visibility
+/// rules are unchanged.
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
+#[allow(clippy::too_many_arguments)] // Bevy system params (resources, Locals, query)
 pub fn update_zone_wall(
     time: Res<Time>,
     world: Option<Res<LocalWorld>>,
     local: Option<Res<LocalPlayer>>,
     mut blend: Local<f32>,
+    mut last_radius: Local<Option<f32>>,
+    mut close_timer: Local<f32>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut walls: Query<
         (
@@ -444,13 +526,27 @@ pub fn update_zone_wall(
     // Ease the danger tint and pulse strength toward the current side of the boundary.
     let dt = time.delta_secs();
     *blend = wall_danger_blend_step(*blend, outside, dt);
+    // Top up the closing-flash timer while the shown zone keeps shrinking.
+    if scale.is_some() {
+        let shrinking = last_radius.is_some_and(|prev| radius < prev - ZONE_WALL_CLOSE_EPS_M);
+        if shrinking {
+            *close_timer = ZONE_WALL_CLOSE_FLASH_S;
+        } else if dt.is_finite() && dt > 0.0 {
+            *close_timer = (*close_timer - dt).max(0.0);
+        }
+        *last_radius = Some(radius);
+    } else {
+        *last_radius = None;
+        *close_timer = 0.0;
+    }
+    let close_flash = wall_close_flash(*close_timer);
     let alpha = if scale.is_some() {
         wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)
     } else {
         1.0
     };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
-    let want = scale.map(|_| wall_base_color_blend(*blend, alpha));
+    let want = scale.map(|_| wall_base_color_flash(*blend, alpha, close_flash));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -1271,5 +1367,220 @@ mod tests {
             wall_base_color_blend(0.5, 0.42),
             wall_base_color_blend(0.5, 0.42)
         );
+    }
+
+    #[test]
+    fn wall_close_flash_decays_from_peak_and_guards() {
+        let amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        let window = ZONE_WALL_CLOSE_FLASH_S;
+        let eps = ZONE_WALL_CLOSE_EPS_M;
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!((amp - 0.45).abs() < 1e-6);
+        assert!(window.is_finite() && window > 0.0);
+        assert!((window - 0.6).abs() < 1e-6);
+        assert!(eps.is_finite() && eps > 0.0);
+        // Non-finite and non-positive timers produce no flash.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 0.0, -0.0] {
+            assert_eq!(wall_close_flash(bad), 0.0);
+        }
+        // Peak at or above the window, half at half the window.
+        assert!((wall_close_flash(window) - amp).abs() < 1e-6);
+        assert!((wall_close_flash(window * 2.0) - amp).abs() < 1e-6);
+        assert!((wall_close_flash(window * 0.5) - amp * 0.5).abs() < 1e-6);
+        // Linear decay sweep from the window down to zero: finite, bounded,
+        // non-increasing as the timer decreases, and deterministic.
+        let mut prev = amp;
+        for i in 0..=100 {
+            let timer = window * (1.0 - i as f32 / 100.0);
+            let f = wall_close_flash(timer);
+            assert!(f.is_finite(), "non-finite flash at timer={timer}");
+            assert!(
+                (0.0..=amp + 1e-6).contains(&f),
+                "flash {f} out of range at timer={timer}"
+            );
+            assert!(
+                f <= prev + 1e-6,
+                "flash rose as timer decayed at timer={timer}: {prev} -> {f}"
+            );
+            assert_eq!(f, wall_close_flash(timer));
+            prev = f;
+        }
+        assert!(prev <= 1e-6, "flash did not decay to zero: {prev}");
+    }
+
+    #[test]
+    fn wall_tint_rgb_flash_brightens_tint_and_guards() {
+        let amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        for blend in [0.0f32, 0.35, 1.0] {
+            let base = wall_tint_rgb_blend(blend);
+            let unflashed = wall_tint_rgb_flash(blend, 0.0);
+            let flashed = wall_tint_rgb_flash(blend, amp);
+            for ch in 0..3 {
+                assert!(
+                    (unflashed[ch] - base[ch]).abs() < 1e-6,
+                    "zero flash changed channel {ch} at blend {blend}"
+                );
+                assert!(
+                    (flashed[ch] - base[ch] * (1.0 + amp)).abs() < 1e-5,
+                    "peak flash channel {ch} at blend {blend}: {} != {}",
+                    flashed[ch],
+                    base[ch] * (1.0 + amp)
+                );
+            }
+            // Non-finite flash falls back to the unflashed blend.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let t = wall_tint_rgb_flash(blend, bad);
+                for ch in 0..3 {
+                    assert!(
+                        (t[ch] - base[ch]).abs() < 1e-6,
+                        "non-finite flash {bad} changed channel {ch} at blend {blend}"
+                    );
+                }
+            }
+            // Negative flash clamps to zero.
+            let neg = wall_tint_rgb_flash(blend, -0.3);
+            for ch in 0..3 {
+                assert!(
+                    (neg[ch] - base[ch]).abs() < 1e-6,
+                    "negative flash changed channel {ch} at blend {blend}"
+                );
+            }
+            // Flash above the amplitude clamps to the peak.
+            let over = wall_tint_rgb_flash(blend, amp * 3.0);
+            for ch in 0..3 {
+                assert!(
+                    (over[ch] - flashed[ch]).abs() < 1e-6,
+                    "over-range flash channel {ch} at blend {blend}: {} != {}",
+                    over[ch],
+                    flashed[ch]
+                );
+            }
+        }
+        // Neutral tint at peak flash is 1.0 + amp on every channel.
+        let neutral = wall_tint_rgb_flash(0.0, amp);
+        for (ch, &c) in neutral.iter().enumerate() {
+            assert!(
+                (c - (1.0 + amp)).abs() < 1e-5,
+                "neutral flashed channel {ch} = {c}"
+            );
+        }
+        // Danger tint at peak flash is the documented HDR tint * (1 + amp).
+        let danger = wall_tint_rgb_flash(1.0, amp);
+        for ch in 0..3 {
+            let expect = ZONE_WALL_DANGER_TINT_RGB[ch] * (1.0 + amp);
+            assert!(
+                (danger[ch] - expect).abs() < 1e-4,
+                "danger flashed channel {ch} = {} != {expect}",
+                danger[ch]
+            );
+        }
+        // Non-finite blend with finite flash behaves like blend 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = wall_tint_rgb_flash(bad, amp * 0.5);
+            for (ch, &c) in t.iter().enumerate() {
+                assert!(
+                    (c - (1.0 + amp * 0.5)).abs() < 1e-5,
+                    "non-finite blend {bad} channel {ch} = {c}"
+                );
+            }
+        }
+        // Sweep blend and flash across their full ranges: finite and bounded
+        // between the unflashed tint and the peak-flashed tint.
+        for i in 0..=50 {
+            let blend = i as f32 / 50.0;
+            let base = wall_tint_rgb_blend(blend);
+            for j in 0..=50 {
+                let flash = amp * (j as f32 / 50.0);
+                let t = wall_tint_rgb_flash(blend, flash);
+                let again = wall_tint_rgb_flash(blend, flash);
+                for (ch, ((&c, &b), &a)) in t.iter().zip(base.iter()).zip(again.iter()).enumerate()
+                {
+                    assert!(c.is_finite(), "non-finite channel {ch} at blend {blend}");
+                    assert!(
+                        c >= b - 1e-6,
+                        "channel {ch} dimmed at blend {blend}, flash {flash}"
+                    );
+                    assert!(
+                        c <= b * (1.0 + amp) + 1e-5,
+                        "channel {ch} over-brightened at blend {blend}, flash {flash}"
+                    );
+                    assert_eq!(c, a);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wall_base_color_flash_matches_blend_at_zero_and_keeps_alpha() {
+        let amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        for blend in [0.0f32, 0.4, 1.0] {
+            for alpha in [0.0f32, 0.42, 0.9, 1.0] {
+                let unflashed = wall_base_color_blend(blend, alpha).to_linear();
+                let zero = wall_base_color_flash(blend, alpha, 0.0).to_linear();
+                for (a, b) in [
+                    (zero.red, unflashed.red),
+                    (zero.green, unflashed.green),
+                    (zero.blue, unflashed.blue),
+                    (zero.alpha, unflashed.alpha),
+                ] {
+                    assert!(
+                        (a - b).abs() < 1e-6,
+                        "zero flash mismatch {a} != {b} at blend {blend}, alpha {alpha}"
+                    );
+                }
+                let flashed = wall_base_color_flash(blend, alpha, amp).to_linear();
+                assert!(
+                    (flashed.alpha - unflashed.alpha).abs() < 1e-6,
+                    "flash changed alpha at blend {blend}, alpha {alpha}"
+                );
+                for (a, b) in [
+                    (flashed.red, unflashed.red * (1.0 + amp)),
+                    (flashed.green, unflashed.green * (1.0 + amp)),
+                    (flashed.blue, unflashed.blue * (1.0 + amp)),
+                ] {
+                    assert!(
+                        (a - b).abs() < 1e-5,
+                        "flashed rgb mismatch {a} != {b} at blend {blend}, alpha {alpha}"
+                    );
+                }
+                // Non-finite flash yields the unflashed colour.
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let lin = wall_base_color_flash(blend, alpha, bad).to_linear();
+                    for (a, b) in [
+                        (lin.red, unflashed.red),
+                        (lin.green, unflashed.green),
+                        (lin.blue, unflashed.blue),
+                        (lin.alpha, unflashed.alpha),
+                    ] {
+                        assert!(
+                            (a - b).abs() < 1e-6,
+                            "non-finite flash {bad} changed {a} != {b}"
+                        );
+                    }
+                }
+                // Deterministic.
+                assert_eq!(
+                    wall_base_color_flash(blend, alpha, amp),
+                    wall_base_color_flash(blend, alpha, amp)
+                );
+            }
+            // Alpha guards match wall_base_color_blend: non-finite -> 1.0.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let lin = wall_base_color_flash(blend, bad, amp).to_linear();
+                let reference = wall_base_color_blend(blend, bad).to_linear();
+                assert!(
+                    (lin.alpha - 1.0).abs() < 1e-5,
+                    "non-finite alpha {bad} -> {} (expected 1.0)",
+                    lin.alpha
+                );
+                assert!((lin.alpha - reference.alpha).abs() < 1e-6);
+                assert!(lin.red.is_finite() && lin.green.is_finite() && lin.blue.is_finite());
+            }
+            // Out-of-range alpha clamps the same way.
+            let neg = wall_base_color_flash(blend, -1.0, amp).to_linear();
+            assert_eq!(neg.alpha, 0.0);
+            let over = wall_base_color_flash(blend, 2.0, amp).to_linear();
+            assert!((over.alpha - 1.0).abs() < 1e-5);
+        }
     }
 }
