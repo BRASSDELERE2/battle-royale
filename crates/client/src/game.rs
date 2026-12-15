@@ -265,6 +265,9 @@ pub struct LocalPlayer {
     pub ammo: u32,
     /// Seconds of reload remaining; 0 = not reloading.
     pub reloading: f32,
+    /// Last fixed tick's reload state (`reloading > 0.0`), used by
+    /// [`reload_transition`] to emit `ReloadStart` / `ReloadEnd` once per edge.
+    pub was_reloading: bool,
     pub fire_cooldown: f32,
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
@@ -961,6 +964,7 @@ pub fn install(app: &mut App) {
             corrections_per_sec: 0.0,
             ammo,
             reloading: 0.0,
+            was_reloading: false,
             fire_cooldown: 0.0,
             recoil: 0.0,
             cam_punch: 0.0,
@@ -1330,6 +1334,37 @@ pub fn should_auto_reload(ammo: u32, reloading: f32, alive: bool) -> bool {
     alive && ammo == 0 && reloading <= 0.0
 }
 
+/// Edge detector for the dry-fire click cue: true only when a fresh trigger
+/// press (`fire_edge`, click-edge only so holding an automatic trigger emits
+/// nothing) cannot produce a shot because the magazine is empty (`ammo == 0`)
+/// or a reload is running (`reloading > 0.0`). Requires the camera to be
+/// locked (cursor captured, no menu open), the player alive and no fire
+/// cooldown pending. Mutually exclusive with the actual fire path, which
+/// requires `reloading <= 0.0` and `ammo > 0`: the two can never both hold on
+/// the same tick. A NaN `reloading` counts as "not reloading" (`NaN > 0.0` is
+/// false), so an empty magazine with a NaN timer still clicks and any ammo
+/// with a NaN timer stays silent.
+pub fn dry_fire_edge(
+    fire_edge: bool,
+    locked: bool,
+    alive: bool,
+    cooldown: f32,
+    reloading: f32,
+    ammo: u32,
+) -> bool {
+    fire_edge && locked && alive && cooldown <= 0.0 && (reloading > 0.0 || ammo == 0)
+}
+
+/// Edge detector for the local reload timer: compares the previous tick's
+/// reload flag with the current `reloading` timer. `Some(true)` means a reload
+/// just started (`reloading > 0.0`), `Some(false)` means it just ended, and
+/// `None` means no transition. A NaN timer counts as not reloading
+/// (`NaN > 0.0` is false).
+pub fn reload_transition(was_reloading: bool, reloading: f32) -> Option<bool> {
+    let now = reloading > 0.0;
+    (now != was_reloading).then_some(now)
+}
+
 /// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
 /// as one wheel notch. Bevy reports line-based mice in
 /// `MouseScrollUnit::Line` (one notch is +/-1.0) and touchpads / some
@@ -1446,6 +1481,18 @@ fn fixed_tick(
         local.reloading = local.weapon.reload_s;
         net.send(&ClientMsg::Reliable(ReliableClientEvent::Reload));
     }
+
+    // Reload audio cues: emit once per edge of the local reload timer. Runs
+    // after the auto-reload and manual-R blocks above so both starts are
+    // covered; a finished countdown, a weapon-switch cancel or a server
+    // AmmoUpdate / WeaponState sync that cleared the timer lands here on the
+    // next tick as a reloading -> not-reloading transition.
+    match reload_transition(local.was_reloading, local.reloading) {
+        Some(true) => audio_q.push_event(SfxEvent::ReloadStart),
+        Some(false) => audio_q.push_event(SfxEvent::ReloadEnd),
+        None => {}
+    }
+    local.was_reloading = local.reloading > 0.0;
 
     // Weapon switching (1/2/3 slots, Q = previous) and floor-loot
     // pickup (E). These are requests only: the server validates
@@ -1670,9 +1717,8 @@ fn fixed_tick(
     // Fire: click edge (mouse left / gamepad RT); automatic weapons also
     // fire while held. All stats (interval/ammo/range) come from the
     // equipped `local.weapon` def, synced by the server's WeaponState.
-    let want_fire = mouse.just_pressed(MouseButton::Left)
-        || pad_fire_edge
-        || (local.weapon.automatic && mouse.pressed(MouseButton::Left));
+    let fire_edge = mouse.just_pressed(MouseButton::Left) || pad_fire_edge;
+    let want_fire = fire_edge || (local.weapon.automatic && mouse.pressed(MouseButton::Left));
     if want_fire
         && cam.locked
         && local.state.alive
@@ -1772,6 +1818,21 @@ fn fixed_tick(
             dir,
             weapon_id: local.weapon.id.clone(),
         });
+    }
+
+    // Dry-fire click: a click-edge trigger press that cannot shoot because
+    // the magazine is empty or a reload is in progress. Mutually exclusive
+    // with the fire block above (which needs reloading <= 0.0 and ammo > 0),
+    // and edge-only so holding an automatic trigger stays silent.
+    if dry_fire_edge(
+        fire_edge,
+        cam.locked,
+        local.state.alive,
+        local.fire_cooldown,
+        local.reloading,
+        local.ammo,
+    ) {
+        audio_q.push_event(SfxEvent::DryFire);
     }
 
     // InputBatch every 2 ticks (30 Hz) carrying last 3 unacked inputs.
@@ -4821,6 +4882,41 @@ mod tests {
         assert!(!should_auto_reload(30, 0.0, true));
         assert!(!should_auto_reload(0, f32::NAN, true));
         assert!(!should_auto_reload(0, f32::INFINITY, true));
+    }
+
+    #[test]
+    fn dry_fire_edge_truth_table() {
+        // Empty magazine, idle: click.
+        assert!(dry_fire_edge(true, true, true, 0.0, 0.0, 0));
+        // Loaded magazine, idle: a real shot, never a dry click.
+        assert!(!dry_fire_edge(true, true, true, 0.0, 0.0, 5));
+        // Trigger pulled mid-reload with rounds still in the magazine.
+        assert!(dry_fire_edge(true, true, true, 0.0, 0.5, 5));
+        // Trigger pulled mid-reload on an empty magazine.
+        assert!(dry_fire_edge(true, true, true, 0.0, 1.2, 0));
+        // No click edge (holding an automatic trigger): silent.
+        assert!(!dry_fire_edge(false, true, true, 0.0, 0.0, 0));
+        // Camera unlocked (menu open): silent.
+        assert!(!dry_fire_edge(true, false, true, 0.0, 0.0, 0));
+        // Dead player: silent.
+        assert!(!dry_fire_edge(true, true, false, 0.0, 0.0, 0));
+        // Cooldown still ticking: silent.
+        assert!(!dry_fire_edge(true, true, true, 0.1, 0.0, 0));
+        // NaN reloading counts as not reloading: loaded magazine stays silent.
+        assert!(!dry_fire_edge(true, true, true, 0.0, f32::NAN, 5));
+        // NaN reloading counts as not reloading: empty magazine clicks.
+        assert!(dry_fire_edge(true, true, true, 0.0, f32::NAN, 0));
+    }
+
+    #[test]
+    fn reload_transition_edges() {
+        assert_eq!(reload_transition(false, 0.0), None);
+        assert_eq!(reload_transition(false, 1.6), Some(true));
+        assert_eq!(reload_transition(true, 1.6), None);
+        assert_eq!(reload_transition(true, 0.0), Some(false));
+        assert_eq!(reload_transition(true, -1.0), Some(false));
+        assert_eq!(reload_transition(false, f32::NAN), None);
+        assert_eq!(reload_transition(true, f32::NAN), Some(false));
     }
 
     #[test]
