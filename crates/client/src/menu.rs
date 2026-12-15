@@ -50,8 +50,9 @@
 //! re-rolled on every return to the main menu (`next_splash` /
 //! `reroll_splash_on_main_open`),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
-//! strips, blue-grey hover, inset pressed, UiClick sound, soft UiHover
-//! tick on pointer entry), corner footer (version bottom-left, hints
+//! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
+//! on hover/keyboard-selection and dip on press, UiClick sound, soft
+//! UiHover tick on pointer entry), corner footer (version bottom-left, hints
 //! bottom-right).
 //!
 //! Screenshot aid: `BR_MENU_SCREEN=settings|credits|controls` starts on
@@ -1271,6 +1272,12 @@ const BEVEL_DARK: Color = Color::srgb(0.22, 0.22, 0.22);
 /// Hard text drop-shadow colour (classic UI text shadow).
 const TEXT_SHADOW: Color = Color::srgb(0.16, 0.16, 0.16);
 
+/// Subtle `UiTransform` scale pop for a hovered or keyboard-selected
+/// menu button on the active screen.
+pub const MENU_BTN_SCALE_HOVER: f32 = 1.04;
+/// Subtle `UiTransform` dip for a pressed menu button on the active screen.
+pub const MENU_BTN_SCALE_PRESSED: f32 = 0.97;
+
 fn btn_color(_primary: bool, selected: bool, hovered: bool, pressed: bool) -> Color {
     if pressed {
         BTN_PRESSED
@@ -1278,6 +1285,24 @@ fn btn_color(_primary: bool, selected: bool, hovered: bool, pressed: bool) -> Co
         BTN_HOVER
     } else {
         BTN_NORMAL
+    }
+}
+
+/// Scale multiplier for a menu button: 1.0 for any button on an inactive
+/// screen or at rest; MENU_BTN_SCALE_PRESSED when pressed on the active
+/// screen; MENU_BTN_SCALE_HOVER when hovered or keyboard-selected on the
+/// active screen (pressed wins over hover/selection). Always finite, in
+/// [0.9, 1.1].
+pub fn menu_button_scale(active: bool, selected: bool, hovered: bool, pressed: bool) -> f32 {
+    if !active {
+        return 1.0;
+    }
+    if pressed {
+        MENU_BTN_SCALE_PRESSED
+    } else if hovered || selected {
+        MENU_BTN_SCALE_HOVER
+    } else {
+        1.0
     }
 }
 
@@ -1471,6 +1496,7 @@ fn menu_button_sized(
                 left: Color::BLACK,
             },
             BackgroundColor(btn_color(primary, false, false, false)),
+            UiTransform::IDENTITY,
             ChildOf(parent),
             Name::new(format!("MenuButton_{text}")),
         ))
@@ -2281,6 +2307,7 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 /// silent. [`HoverTracker`] is rebuilt each frame from the currently
 /// hovered active-screen buttons, so entities on hidden screens are
 /// dropped and cannot leave stale state behind when switching screens.
+#[allow(clippy::type_complexity)] // Bevy system Query tuple
 fn style_menu_buttons(
     menu: Res<MenuState>,
     mut tracker: ResMut<HoverTracker>,
@@ -2288,16 +2315,22 @@ fn style_menu_buttons(
     mut buttons: Query<(
         Entity,
         &mut BackgroundColor,
+        &mut UiTransform,
         &MenuBtn,
         &Hovered,
         Has<Pressed>,
     )>,
 ) {
     let mut next_hovered = std::collections::HashSet::new();
-    for (entity, mut bg, btn, hovered, pressed) in buttons.iter_mut() {
-        let selected = menu.screen == btn.screen && menu.selected == btn.idx;
-        *bg = BackgroundColor(btn_color(btn.primary, selected, hovered.0, pressed));
+    for (entity, mut bg, mut xf, btn, hovered, pressed) in buttons.iter_mut() {
         let active = menu.screen == btn.screen;
+        let selected = active && menu.selected == btn.idx;
+        *bg = BackgroundColor(btn_color(btn.primary, selected, hovered.0, pressed));
+        let scale = menu_button_scale(active, selected, hovered.0, pressed);
+        let target = Vec2::splat(scale);
+        if xf.scale != target {
+            xf.scale = target;
+        }
         let now_hovered = hovered.0 && active;
         let was = tracker.hovered.contains(&entity);
         if hover_sound_edge(was, now_hovered, active)
@@ -3594,5 +3627,59 @@ mod tests {
         assert_ne!(seed3, seed2);
         assert_eq!(seed3, next_splash(seed2).0);
         assert_eq!(splash_text(&app), pick_splash(seed3).to_string());
+    }
+
+    #[test]
+    fn menu_button_scale_tracks_active_pressed_and_hover() {
+        // Constants are well-formed and bracket 1.0 (read through the helper
+        // so clippy's assertions_on_constants lint does not fire).
+        let hover = menu_button_scale(true, true, false, false);
+        let pressed = menu_button_scale(true, false, false, true);
+        assert!((hover - MENU_BTN_SCALE_HOVER).abs() < 1e-6);
+        assert!((pressed - MENU_BTN_SCALE_PRESSED).abs() < 1e-6);
+        assert!((hover - 1.04).abs() < 1e-6);
+        assert!((pressed - 0.97).abs() < 1e-6);
+        assert!(hover.is_finite() && hover > 0.0);
+        assert!(pressed.is_finite() && pressed > 0.0);
+        assert!(pressed < 1.0 && 1.0 < hover);
+
+        // Full 16-row truth table over (active, selected, hovered, pressed).
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let got = menu_button_scale(active, selected, hovered, pressed);
+                        let want = if !active {
+                            1.0
+                        } else if pressed {
+                            MENU_BTN_SCALE_PRESSED
+                        } else if selected || hovered {
+                            MENU_BTN_SCALE_HOVER
+                        } else {
+                            1.0
+                        };
+                        assert!(
+                            (got - want).abs() < 1e-6,
+                            "active={active} selected={selected} hovered={hovered} \
+                             pressed={pressed}: got {got}, want {want}"
+                        );
+                        // Deterministic and always finite in the safe range.
+                        let again = menu_button_scale(active, selected, hovered, pressed);
+                        assert_eq!(got.to_bits(), again.to_bits());
+                        assert!(got.is_finite());
+                        assert!((0.9..=1.1).contains(&got));
+                        if !active {
+                            assert_eq!(got, 1.0);
+                        } else if pressed {
+                            assert!((got - MENU_BTN_SCALE_PRESSED).abs() < 1e-6);
+                        } else if selected || hovered {
+                            assert!((got - MENU_BTN_SCALE_HOVER).abs() < 1e-6);
+                        } else {
+                            assert_eq!(got, 1.0);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
