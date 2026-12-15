@@ -1829,6 +1829,15 @@ mod tests {
     }
 
     #[test]
+    fn ping_negative_exact_bytes() {
+        // Ping t -1.5: client tag + Ping variant (3) + f32 LE -1.5.
+        let msg = ClientMsg::Ping { t: -1.5 };
+        let bytes = encode_client(&msg);
+        assert_eq!(bytes, [1, 3, 0, 0, 0xC0, 0xBF]);
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
