@@ -76,7 +76,10 @@
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
 //!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
 //!   each colour-coded by [`FeedKind`] via [`feed_color`] (own kills gold,
-//!   remote eliminations muted red, local pickups cyan), faded in briefly
+//!   remote eliminations muted red, local pickups cyan). Own-kill rows name
+//!   the equipped weapon via [`own_kill_feed_line`] (`You > {WEAPON} > kill
+//!   confirmed`, falling back to `You > kill confirmed` for an empty or
+//!   whitespace-only weapon name), and rows are faded in briefly
 //!   over its first [`FEED_FADE_IN_S`] seconds via [`feed_fade_in_alpha`]
 //!   and faded out over its final [`FEED_FADE_S`] seconds via
 //!   [`feed_fade_alpha`] / [`feed_row_color`].
@@ -1591,10 +1594,25 @@ pub fn pickup_feed_line(notice: u32, last_seen: u32, name: &str) -> Option<(u32,
     }
 }
 
+/// Gold own-kill feed line: `You > {WEAPON} > kill confirmed` with the
+/// equipped weapon name trimmed and uppercased when non-empty; empty or
+/// whitespace-only names fall back to the historical `You > kill confirmed`.
+/// Pure, single-line printable text.
+pub fn own_kill_feed_line(weapon_name: &str) -> String {
+    let name = weapon_name.trim();
+    if name.is_empty() {
+        "You > kill confirmed".to_string()
+    } else {
+        format!("You > {} > kill confirmed", name.to_uppercase())
+    }
+}
+
 /// How the local kill count changed since the HUD last observed it.
 /// `Resync` marks a downward jump (a `MatchStart` reset of `local.kills` to
 /// zero), which updates the tracked counter silently; `Kill` marks an
-/// increase, which updates the counter and pushes the own-kill feed line.
+/// increase, which updates the counter and pushes the own-kill feed line
+/// naming the equipped weapon via [`own_kill_feed_line`] (plain `You > kill
+/// confirmed` fallback for an empty or whitespace-only weapon name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KillsDelta {
     None,
@@ -2460,7 +2478,8 @@ fn update_hud(
     }
     // `MatchStart` resets `local.kills` to 0 in game.rs, so a downward jump
     // resyncs `prev_kills` silently (no feed line) and the next match's first
-    // own kill feeds normally.
+    // own kill feeds normally. The own-kill line names the equipped weapon
+    // (`You > {WEAPON} > kill confirmed`, plain fallback when unnamed).
     match kills_delta(hud.prev_kills, local.kills) {
         KillsDelta::Resync => hud.prev_kills = local.kills,
         KillsDelta::Kill => {
@@ -2468,7 +2487,7 @@ fn update_hud(
             feed_push(
                 &mut hud.feed,
                 FeedKind::OwnKill,
-                "You > kill confirmed".to_string(),
+                own_kill_feed_line(&local.weapon.name),
             );
         }
         KillsDelta::None => {}
@@ -6287,5 +6306,45 @@ mod tests {
         let mut reversed = candidates.clone();
         reversed.reverse();
         assert_eq!(nearest_nameplate_ids(&reversed, NAMEPLATE_SLOTS), expected);
+    }
+
+    #[test]
+    fn own_kill_feed_line_formats_weapon_and_falls_back() {
+        assert_eq!(own_kill_feed_line("Rifle"), "You > RIFLE > kill confirmed");
+        assert_eq!(
+            own_kill_feed_line("Ripper SMG"),
+            "You > RIPPER SMG > kill confirmed"
+        );
+        assert_eq!(
+            own_kill_feed_line("  Sniper  "),
+            "You > SNIPER > kill confirmed"
+        );
+        assert_eq!(own_kill_feed_line(""), "You > kill confirmed");
+        assert_eq!(own_kill_feed_line("   "), "You > kill confirmed");
+        assert_eq!(own_kill_feed_line("\t\n"), "You > kill confirmed");
+        assert_eq!(own_kill_feed_line("smg"), "You > SMG > kill confirmed");
+        // Deterministic: repeated calls produce identical text.
+        assert_eq!(
+            own_kill_feed_line("Ripper SMG"),
+            own_kill_feed_line("Ripper SMG")
+        );
+        // Every result is single-line printable ASCII (no newlines).
+        for name in [
+            "Rifle",
+            "Ripper SMG",
+            "  Sniper  ",
+            "",
+            "   ",
+            "\t\n",
+            "smg",
+            "DMR\r\n",
+        ] {
+            let line = own_kill_feed_line(name);
+            assert!(!line.is_empty());
+            assert!(!line.contains('\n'));
+            assert!(!line.contains('\r'));
+            assert!(line.is_ascii());
+            assert!(line.chars().all(|c| c == ' ' || c.is_ascii_graphic()));
+        }
     }
 }
