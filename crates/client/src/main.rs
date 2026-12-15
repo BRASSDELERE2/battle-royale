@@ -17,6 +17,7 @@ mod audio;
 mod chunk_stream;
 mod fsr1;
 mod game;
+mod grapple_aim;
 mod hud;
 mod loot_visual;
 mod menu;
@@ -207,6 +208,7 @@ fn main() {
     render::install(&mut app);
     chunk_stream::install(&mut app);
     game::install(&mut app);
+    grapple_aim::install(&mut app);
     zone_fx::install(&mut app);
     vfx::install(&mut app);
     ambient_fx::install(&mut app);

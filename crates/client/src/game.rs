@@ -311,6 +311,12 @@ pub struct LocalPlayer {
     /// [`grapple_ready`] to play `GrappleRelease` and
     /// `GrappleCooldownReady` once per transition.
     pub prev_grapple_phase: GrapplePhase,
+    /// World-space surface point the grapple would attach to for the current
+    /// aim (from [`shared::movement::validate_grapple`], the same rule the
+    /// server runs), or `None` when no marker should be drawn (menu open,
+    /// dead, cooldown, attached, out of range, or non-grappleable surface).
+    /// Recomputed every fixed tick and rendered by `grapple_aim.rs`.
+    pub grapple_aim: Option<Vec3>,
     /// Whether the grapple input was held on the last fixed tick, used by
     /// [`grapple_fire_edge`] to play `GrappleFire` once per press.
     pub was_grapple_held: bool,
@@ -998,6 +1004,7 @@ pub fn install(app: &mut App) {
             prev_vy: 0.0,
             prev_move_state: shared::movement::MoveState::Walk,
             prev_grapple_phase: GrapplePhase::Ready,
+            grapple_aim: None,
             was_grapple_held: false,
             owned_weapons: vec![weapon.clone()],
             previous_weapon_id: String::new(),
@@ -1430,6 +1437,21 @@ pub fn grapple_ready(prev: GrapplePhase, now: GrapplePhase) -> bool {
     prev == GrapplePhase::Cooldown && now == GrapplePhase::Ready
 }
 
+/// Decide whether the grapple aim marker should be drawn from a
+/// [`shared::movement::validate_grapple`] result. Only an `Ok` verdict with a
+/// finite world-space anchor is shown; every rejection (out of range, blocked
+/// line of sight, non-grappleable surface, cooldown, dead) and any missing or
+/// non-finite anchor hides the marker.
+pub fn grapple_aim_anchor(
+    verdict: shared::movement::GrappleVerdict,
+    anchor: Option<Vec3>,
+) -> Option<Vec3> {
+    match (verdict, anchor) {
+        (shared::movement::GrappleVerdict::Ok, Some(a)) if a.is_finite() => Some(a),
+        _ => None,
+    }
+}
+
 /// Fraction of max health at or below which the local player counts as low
 /// health. Matches `hud.rs` `LOW_HP_FRAC` so the low-health warning cue lines
 /// up with the HUD vignette/color threshold.
@@ -1779,6 +1801,13 @@ fn fixed_tick(
     local.state.pitch = cam.pitch;
     let predicted = shared::movement::step(&local.state, &input, dt, &*world.grid, &world.cfg);
     local.state = predicted;
+    local.grapple_aim = if menu_open || local.state.grapple.phase != GrapplePhase::Ready {
+        None
+    } else {
+        let (verdict, anchor) =
+            shared::movement::validate_grapple(&local.state, &input, &*world.grid, &world.cfg);
+        grapple_aim_anchor(verdict, anchor)
+    };
     local.pending.push(PendingEntry {
         input,
         resulting: predicted,
@@ -5424,6 +5453,39 @@ mod tests {
         assert!(!grapple_fire_edge(false, false, GrapplePhase::Ready));
         assert!(!grapple_fire_edge(false, true, GrapplePhase::Cooldown));
         assert!(!grapple_fire_edge(false, true, GrapplePhase::Attached));
+    }
+
+    #[test]
+    fn grapple_aim_anchor_rules() {
+        use shared::movement::GrappleVerdict;
+        let hit = Vec3::new(3.0, 1.5, -2.0);
+        assert_eq!(grapple_aim_anchor(GrappleVerdict::Ok, Some(hit)), Some(hit));
+        assert_eq!(grapple_aim_anchor(GrappleVerdict::Ok, None), None);
+        assert_eq!(
+            grapple_aim_anchor(GrappleVerdict::Ok, Some(Vec3::new(f32::NAN, 0.0, 0.0))),
+            None
+        );
+        assert_eq!(
+            grapple_aim_anchor(GrappleVerdict::Ok, Some(Vec3::new(0.0, f32::INFINITY, 0.0))),
+            None
+        );
+        assert_eq!(
+            grapple_aim_anchor(
+                GrappleVerdict::Ok,
+                Some(Vec3::new(0.0, 0.0, f32::NEG_INFINITY))
+            ),
+            None
+        );
+        for verdict in [
+            GrappleVerdict::OutOfRange,
+            GrappleVerdict::BlockedLineOfSight,
+            GrappleVerdict::NoGrappleSurface,
+            GrappleVerdict::OnCooldown,
+            GrappleVerdict::Dead,
+        ] {
+            assert_eq!(grapple_aim_anchor(verdict, Some(hit)), None, "{verdict:?}");
+            assert_eq!(grapple_aim_anchor(verdict, None), None, "{verdict:?}");
+        }
     }
 
     #[test]
