@@ -1,17 +1,17 @@
 //! Client gameplay: FPS camera, fixed-tick prediction + reconciliation,
 //! UDP netcode, remote players, grapple rope, viewmodel, tracers, fire.
 //!
-//! Map ownership note: this module builds its OWN local map
-//! ([`build_game_map`], 160x32x160 voxels = 40x8x40 m) for collision and
-//! prediction. The render agent builds a `WorldGrid(Arc<VoxelGrid>)` in
-//! `render.rs` (parallel branch, not merged) and the server uses its own
-//! map too, so local prediction and the authoritative server world can
-//! diverge until post-merge all three converge on ONE shared
-//! `build_test_map()` (swap [`LocalWorld`]'s grid construction then).
+//! Map ownership: client collision/prediction, the renderer and the server
+//! all build from the shared active-map seam in `shared::voxel`, selected
+//! by `BR_MAP` (`build_active_map`, `build_active_map_with_spawns_and_loot`).
+//! This module's [`LocalWorld`] grid is loaded once in [`install`] from
+//! `build_active_map_with_spawns_and_loot()`; [`build_game_map`] is the
+//! grid-only form, pinned by tests to `build_test_map(TEST_MAP_SEED)`.
 //!
-//! Clock sync: the shared netcode `ClockSync` is not merged on this branch,
-//! so a minimal median-of-last-5 offset (from Ping/Pong) is implemented
-//! locally in [`NetClient`]; replace with shared ClockSync post-merge.
+//! Clock offset: [`NetClient`] keeps a local median-of-last-5 Ping/Pong
+//! estimate of RTT and server-clock offset (`rtt_samples_ms`,
+//! `clock_offsets_s`, see `server_now_estimate`). The shared
+//! `shared::netcode::ClockSync` exists but is not wired into the client.
 
 use crate::audio::{
     AmbienceArea, AudioCue, AudioEventQueue, FootstepScheduler, SfxEvent, Surface, WeaponKind,
@@ -200,14 +200,14 @@ pub struct WorldCamera;
 pub struct ViewmodelCamera;
 
 // ---------------------------------------------------------------------------
-// Local prediction map (see module doc: swap to shared map post-merge).
+// Shared active map (grid-only form; runtime install loads spawns + loot too).
 // ---------------------------------------------------------------------------
 
-/// Flat floor + boxes/stairs/tower for collision/prediction only.
+/// Grid-only form of the shared active map (same grid as server + renderer).
 #[allow(dead_code)] // install uses `build_active_map_with_spawns_and_loot` (single load); tests pin this grid-only form
 pub fn build_game_map() -> VoxelGrid {
-    // Unified at integration: identical grid to server + renderer.
-    // BR_MAP=procedural swaps in the remapped procedural map everywhere.
+    // BR_MAP selects the shared active map (fixed / procedural / large /
+    // BRMP file) identically for client prediction, renderer and server.
     shared::voxel::build_active_map()
 }
 
@@ -2022,7 +2022,7 @@ fn fixed_tick(
 // Update: networking
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments, unreachable_patterns)] // wildcard below is unreachable until the LobbyUpdate/MatchStart/AmmoUpdate protocol variants land (integrator patch point)
+#[allow(clippy::too_many_arguments)]
 fn net_recv(
     mut commands: Commands,
     world: Res<LocalWorld>,
@@ -2200,10 +2200,8 @@ fn net_recv(
                     killed,
                     ammo_left,
                 } => {
-                    // INTEGRATOR (post-merge): HitConfirm gains
-                    // `ammo_left: u32` — add it to the pattern above
-                    // (dropping `..`) and set `local.ammo = ammo_left;`
-                    // here. See the exact patch snippet in the PR body.
+                    // Authoritative ammo remaining after this hit: sync
+                    // both the active weapon and its per-weapon cache.
                     local.hitmarker_timer = HITMARKER_S;
                     local.tentative_hitmarker = false;
                     local.ammo = ammo_left;
@@ -2467,17 +2465,6 @@ fn net_recv(
                     }
                     eprintln!("client: LootPickupResult loot={loot_id} ok={ok} ({reason})");
                 }
-                // === INTEGRATOR PATCH POINT (one place, post-merge) ===
-                // The shared protocol gains LobbyUpdate / MatchStart /
-                // AmmoUpdate variants in the server PR; they do not exist
-                // on this branch yet, so they land here first. Add their
-                // arms directly above this wildcard (exact snippet in the
-                // PR body): LobbyUpdate -> MenuState counts/state,
-                // MatchStart -> log + seed, AmmoUpdate -> local.ammo +
-                // reloading. Until then they are logged and ignored.
-                _other => {
-                    eprintln!("client: unhandled reliable event (pre-merge protocol): {_other:?}");
-                }
             },
         }
     }
@@ -2485,7 +2472,7 @@ fn net_recv(
 
 /// One-shot lobby Ready: Play in menu.rs sets `play_pressed` (and clears
 /// `ready_sent`); send exactly one reliable Ready per Play press. The
-/// server's LobbyUpdate reply (integrator patch) fills in the counts.
+/// server's LobbyUpdate reply fills in the counts (handled in `net_recv`).
 fn menu_ready_tick(mut menu: ResMut<MenuState>, mut net: ResMut<NetClient>) {
     // BR_AUTO_READY=1 (smoke tests): behave as if Play was clicked, so a
     // headless client joins the lobby ready queue without UI input.
@@ -3120,8 +3107,8 @@ fn camera_input(
     cam.yaw = wrap_yaw(cam.yaw);
 }
 
-/// Tags the skeleton world camera (spawned by main.rs `spawn_scene`
-/// without markers) as [`WorldCamera`] and sets its FOV to
+/// Tags the world camera spawned by main.rs `spawn_scene` (no marker
+/// yet) as [`WorldCamera`] and sets its FOV to
 /// [`WORLD_FOV_RAD`] (75°), distinct from the viewmodel camera's 55°.
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)
 fn adopt_world_camera(
@@ -3144,8 +3131,8 @@ fn adopt_world_camera(
     }
 }
 
-/// Adopts the skeleton's static Camera3d (spawned in main.rs `spawn_scene`,
-/// tagged by [`adopt_world_camera`]) and drives it from the predicted
+/// Adopts the world Camera3d spawned in main.rs `spawn_scene` (tagged by
+/// [`adopt_world_camera`]) and drives it from the predicted
 /// state each frame. The viewmodel camera (same eye transform, own FOV)
 /// is synced to the identical transform.
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)

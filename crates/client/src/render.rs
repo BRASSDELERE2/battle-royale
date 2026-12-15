@@ -1,7 +1,7 @@
 //! Voxel world rendering: deterministic map, greedy meshing with baked
 //! per-vertex AO, quality presets, built-in AA modes (SMAA/TAA/FXAA/CAS).
 //!
-//! Wiring (see `main.rs` SUBAGENT WIRING region): `render::install(&mut app);`
+//! Wiring (see the module wiring block in `main.rs`): `render::install(&mut app);`
 //!
 //! Public surface for other client modules:
 //! - [`WorldGrid`] resource (`Arc<VoxelGrid>`) — inserted by [`install`],

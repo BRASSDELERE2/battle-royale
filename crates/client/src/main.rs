@@ -1,8 +1,7 @@
-//! Client binary (skeleton). Rendering/gameplay/audio subagents own
-//! `crates/client/src/{render,game,audio}.rs` modules wired from here.
-//!
-//! Milestone 0 test: app runs on Vulkan, prints adapter/backend intent,
-//! overlay shows frame time.
+//! Client binary: Bevy app/window/render setup, module wiring (the
+//! `*::install` calls in `main`), the performance overlay, and the
+//! `BR_SCREENSHOT` capture driver. Gameplay, rendering, audio and UI live
+//! in the sibling `crates/client/src/*.rs` modules installed from here.
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
@@ -12,7 +11,7 @@ use bevy::window::WindowResolution;
 use bevy_seedling::prelude::*;
 
 mod ambient_fx;
-#[allow(dead_code)] // pub API consumed by game/render agents post-merge
+#[allow(dead_code)] // module exposes a pub API of which the client consumes only part
 mod audio;
 mod chunk_stream;
 mod fsr1;
@@ -39,7 +38,8 @@ fn spawn_scene(mut commands: Commands) {
         DirectionalLight::default(),
         Transform::from_xyz(20.0, 40.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    // Camera (temporary static view; FPS camera owned by gameplay subagent)
+    // World camera: initial transform only; game.rs adopts it as `WorldCamera`
+    // and drives it from the predicted player state every frame.
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(8.0, 6.0, 12.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
@@ -204,7 +204,7 @@ fn main() {
         (spawn_scene, spawn_overlay, alloc_placeholder_mesh),
     )
     .add_systems(Update, update_overlay);
-    // === SUBAGENT WIRING (append your install() line here) ===
+    // Module wiring: each client module hooks its systems/resources in here.
     render::install(&mut app);
     chunk_stream::install(&mut app);
     game::install(&mut app);
