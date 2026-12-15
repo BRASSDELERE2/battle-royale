@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#638)
+## Client feature/graphics pass (2026-12-15, PRs #394-#641)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2089,6 +2089,47 @@
   `ammo_bar_low_color_pulses_in_sync_with_ammo_counter`,
   `ammo_bar_color_low_ammo_uses_pulse` and updated
   `ammo_bar_color_heats_during_reload_and_keeps_low_idle`.
+- **HUD hit-confirm subline font-size pop (#640)**: `hud.rs` gains
+  `pub const HIT_SUB_BASE_FONT_PX: f32 = 16.0` and
+  `pub const HIT_SUB_POP_SCALE_AMP: f32 = 0.35` right after
+  `HITMARKER_POP_SCALE_AMP`, plus pure
+  `pub fn hit_sub_font_size(hitmarker_timer: f32) -> f32` right after
+  `hit_sub_color`: non-finite or non-positive timers return
+  `HIT_SUB_BASE_FONT_PX` (16 px); otherwise
+  `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and it returns
+  `HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * t)` - peak
+  21.6 px right at hit confirm, decaying linearly back to 16 px over the
+  same 0.1 s `CROSS_HIT_POP_S` window (same normalised shape as
+  `hitmarker_font_size`). `update_hud`'s `hit_sub_m.is_some()` row branch
+  now updates `TextFont.font_size` to
+  `FontSize::Px(hit_sub_font_size(local.hitmarker_timer))` only when
+  changed, after the existing `hit_sub_color(local.last_hit_killed)`
+  colour update; visibility (`show = show && show_hit`), text refresh and
+  hit/kill colour logic are unchanged. `spawn_hud` spawns the pooled
+  `HitSubText` subline at `HIT_SUB_BASE_FONT_PX`; module docs hitmarker
+  bullet updated; tests `hit_sub_font_size_pops_and_decays` and
+  `hit_sub_font_size_matches_spawn_base`.
+- **Render hotkey toast alpha pulse (#641)**: `render.rs` gains
+  `pub const RENDER_TOAST_PULSE_MIN: f32 = 0.78` and
+  `pub const RENDER_TOAST_PULSE_RAD_PER_S: f32 = 6.0` after
+  `RENDER_TOAST_FADE_S`, plus pure
+  `pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32` right after
+  `render_toast_alpha`: it takes `base = render_toast_alpha(timer)`,
+  returns `0.0` when `base <= 0.0` (hidden/expired/invalid), treats
+  non-finite `t` as `0.0` (`tt`), computes
+  `s = 0.5 + 0.5 * sin(tt * RENDER_TOAST_PULSE_RAD_PER_S)` and returns
+  `base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)`,
+  i.e. a 0.78..=1.0 breathing multiplier that never exceeds the fade
+  envelope. `render_toast_alpha` itself is unchanged (1.0 until the last
+  0.4 s, linear fade to 0). `update_render_toast` now computes
+  `let t = time.elapsed_secs();` and
+  `let alpha = render_toast_pulse_alpha(toast.timer, t);`; the hide gate
+  (`alpha <= 0.0`) and `Color::srgba(1.0, 1.0, 1.0, alpha)` write are
+  unchanged, so the toast hides exactly when the fade envelope is zero.
+  Line text, colour RGB, stacking position (`RENDER_TOAST_BOTTOM_PX`) and
+  pooling are unchanged. Module docs and system doc comment updated; tests
+  `render_toast_pulse_alpha_breathes_within_fade_envelope` and
+  `render_toast_pulse_alpha_keeps_fade_envelope_bounds`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
