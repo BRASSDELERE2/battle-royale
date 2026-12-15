@@ -133,7 +133,8 @@ Working, in the current build:
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
-  F10 HUD toggle, and F12: screenshot); pressing F12 on any screen saves
+  F10 HUD toggle, and F12: screenshot), and the main-menu footer hint line
+  lists F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
@@ -142,8 +143,9 @@ Working, in the current build:
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
-  own kills gold, remote eliminations muted red, fading out over their
-  last second before popping at the 6 s TTL), lobby roster, a Tab-held
+  own kills gold, remote eliminations muted red, cyan "Picked up {weapon}"
+  lines for the local player's accepted floor-loot pickups, fading out
+  over their last second before popping at the 6 s TTL), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
   as NEXT mm:ss, local kills and per-player health/OUT rows), and
   projected nameplates over visible
