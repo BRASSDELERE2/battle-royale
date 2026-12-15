@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#507)
+## Client feature/graphics pass (2026-12-15, PRs #394-#509)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -659,6 +659,23 @@
   for live matches (`lobby_state == 2`), else `compass_line`; module docs
   updated. Tests `compass_line_marked_none_matches_compass_line`,
   `compass_line_with_zone_marks_in_view_and_handles_edges`.
+  HUD grapple anchor range (#509): `pub fn grapple_hud_line(phase,
+  rejected_timer, cooldown_timer, aim, eye) -> String` next to
+  `ammo_reload_hint`: a finite `rejected_timer > 0.0` returns
+  `GRAPPLE REJECTED` first (NaN, negative or non-finite timers are not
+  rejected), then `Attached` -> `GRAPPLE ATTACHED`, `Cooldown` ->
+  `GRAPPLE CD {cd:.1}s` (non-finite/negative cd clamped to 0.0), and
+  `Ready` -> `GRAPPLE READY {metres:.0}m` when `aim` is `Some` finite,
+  `eye` is finite and `|aim - eye|` is finite (whole metres via `{:.0}`),
+  else plain `GRAPPLE READY`. `update_hud` calls it with
+  `local.state.grapple.phase`, `local.grapple_rejected_timer`,
+  `local.state.grapple.cooldown_timer`, `local.grapple_aim` and
+  `local.state.eye_pos()`; refresh cadence and text apply are unchanged.
+  Module docs updated; test
+  `grapple_hud_line_reports_phase_rejection_and_range` covers rejection
+  precedence, non-rejected timers, Attached ignoring aim, cooldown
+  rounding/clamps, ready fallbacks (None/non-finite aim/eye/overflow),
+  range samples (16m/13m/15.6 -> 16m/0m), determinism and single-line ASCII.
   Scoreboard zone countdown (#456):
   `scoreboard_rows` gained `zone_next_s: f32` and its header is now
   `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}`;

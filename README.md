@@ -144,7 +144,11 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading), hitmarker, dynamic
+  live, alive and not already reloading), a bottom-right grapple status
+  line (while ready with a valid finite aim anchor it shows the approximate
+  anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
+  `GRAPPLE READY` without one, and keeping the `GRAPPLE REJECTED`,
+  `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states), hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
