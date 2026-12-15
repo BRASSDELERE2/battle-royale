@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#674)
+## Client feature/graphics pass (2026-12-15, PRs #394-#676)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2516,6 +2516,42 @@
   `impact_decal_for_records_weapon_scale` updated for `life_scale`
   (sniper 1.35/1.25, smg 0.85/0.85, legacy/unknown/empty 1.0/1.0,
   deterministic repeats) (583 tests passed at merge).
+- **Per-weapon muzzle flash window scaling (#676)**: `game.rs` gains
+  `pub const MUZZLE_FLASH_LIFE_S: f32 = 0.08;` (base flash window, the
+  historical fixed rifle timer), pure `pub fn muzzle_flash_life_scale(
+  weapon_id: &str) -> f32` (sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85,
+  rifle and unknown/empty 1.0; always finite and positive, bounded in
+  `[0.8, 1.3]`) and pure `pub fn muzzle_flash_life_s(weapon_id: &str) ->
+  f32` = `MUZZLE_FLASH_LIFE_S * muzzle_flash_life_scale(weapon_id)` (sniper
+  0.10 s, lmg 0.092 s, shotgun 0.088 s, smg 0.068 s, rifle 0.08 s), placed
+  right after `muzzle_light_intensity`. `muzzle_light_intensity(weapon_id,
+  timer)` now normalizes with `(timer / muzzle_flash_life_s(weapon_id))`
+  clamped to `[0.0, 1.0]` instead of a fixed `timer / 0.08`, so the
+  full-window peaks are unchanged (sniper 5600, shotgun 5000, lmg 4400,
+  rifle 4000, smg 3000) and the light decays linearly across the
+  per-weapon window; the local fire site sets `local.muzzle_timer` to
+  `muzzle_flash_life_s(&local.weapon.id)`. `vfx.rs` imports
+  `muzzle_flash_life_s` from `crate::game`, and `update_muzzle` normalizes
+  `t = (local.muzzle_timer / muzzle_flash_life_s(&local.weapon.id))`
+  clamped to `[0.0, 1.0]` so `muzzle_flash_size(t, weapon_id)` spans the
+  same per-weapon window while per-weapon peak quad sizes stay unchanged;
+  the VFX demo shot site also sets `local.muzzle_timer` to
+  `muzzle_flash_life_s(&local.weapon.id)`.
+  Per-weapon flash colours, quad size/scales, light scales/ranges, and
+  unrelated `0.08` constants (e.g. particle jitter) stay unchanged. Module
+  docs, the `MUZZLE_FLASH_GROW_SCALE` comment and `muzzle_flash_size` doc
+  updated (`t01` = 0 at fire, 1 at the end of the per-weapon window). Tests
+  `muzzle_flash_life_scale_biases_heavy_and_smg`,
+  `muzzle_flash_life_s_scales_base_window` and
+  `muzzle_light_intensity_tracks_per_weapon_window` added;
+  `muzzle_light_intensity_scales_with_timer_and_weapon` updated (rifle
+  fixed-timer assertions 0.04 -> 2000, 0.08 -> 4000, 0.2 -> 4000 and the
+  guard/sweep loops kept; per-weapon full-window peaks 5600/5000/4400/
+  3000, half-window halves 2800/2500/2200/1500, full-window peak ordering
+  sniper > shotgun > lmg > rifle > smg and past-window clamping added; old
+  fixed-0.04 s ordering removed) and
+  `muzzle_light_range_aligns_with_intensity_weights` now compares each
+  weapon's full-window peak (586 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
