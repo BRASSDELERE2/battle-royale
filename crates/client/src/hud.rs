@@ -109,7 +109,11 @@
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
 //!   seconds while gently breathing its alpha between 78% and 100% of that
-//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]).
+//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]). Its font size
+//!   also pops at shrink start, from the 26 px base
+//!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
+//!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying linearly back
+//!   to 26 px over [`ZONE_BANNER_POP_S`] ([`zone_banner_font_size`]).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG)` bottom-centre for
@@ -271,6 +275,16 @@ pub const ZONE_BANNER_DROP_M: f32 = 0.5;
 pub const ZONE_BANNER_PULSE_MIN: f32 = 0.78;
 /// Angular rate (radians per second) of the zone-banner breathing pulse.
 pub const ZONE_BANNER_PULSE_RAD_PER_S: f32 = 6.0;
+/// Resting font size (px) of the zone shrink warning banner; the spawn size
+/// and the floor the start-size pop decays back to.
+pub const ZONE_BANNER_BASE_FONT_PX: f32 = 26.0;
+/// Fractional start-size pop applied to [`ZONE_BANNER_BASE_FONT_PX`] right
+/// when the shrink banner arms: peak = 26 px * 1.22 = 31.72 px, decaying
+/// linearly to 26 px.
+pub const ZONE_BANNER_POP_SCALE_AMP: f32 = 0.22;
+/// Length of the zone-banner start font-size pop (seconds of banner age):
+/// the size decays linearly from its peak to the base over this window.
+pub const ZONE_BANNER_POP_S: f32 = 0.3;
 /// Weapon equip toast: total lifetime (seconds) of the bottom-centre
 /// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
 pub const EQUIP_TOAST_S: f32 = 1.8;
@@ -875,6 +889,24 @@ pub fn zone_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * ZONE_BANNER_PULSE_RAD_PER_S).sin();
     base * (ZONE_BANNER_PULSE_MIN + (1.0 - ZONE_BANNER_PULSE_MIN) * s)
+}
+
+/// Font size (px) for the zone shrink warning banner at remaining
+/// `timer` seconds out of `duration`: non-finite or non-positive inputs
+/// return [`ZONE_BANNER_BASE_FONT_PX`] (26 px). Otherwise the banner age is
+/// `elapsed = (duration - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`, returning
+/// `ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * t)` -
+/// peak 31.72 px right when the shrink banner arms (timer == duration),
+/// decaying linearly to 26 px over [`ZONE_BANNER_POP_S`] and resting there
+/// afterwards. Bounded `26.0..=31.72`, finite and deterministic. Pure.
+pub fn zone_banner_font_size(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return ZONE_BANNER_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
+    ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * t)
 }
 
 /// Whether the equipped weapon changed since the previous observed frame.
@@ -3039,7 +3071,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         "",
         abs(Val::Percent(37.0), Val::Percent(16.0), Val::Auto, Val::Auto),
-        26.0,
+        ZONE_BANNER_BASE_FONT_PX,
         Color::srgba(1.0, 0.55, 0.22, 1.0),
     );
     commands.entity(e).insert((
@@ -3294,8 +3326,11 @@ fn update_hud(
             Query<&mut Text, With<ScoreboardText>>,
             // Pooled kill-feed rows: each has its own colour + visibility.
             Query<(&FeedRow, &mut Text, &mut TextColor, &mut Visibility)>,
-            // Pooled zone shrink warning banner: text + fading colour + visibility.
-            Query<(&mut Text, &mut TextColor, &mut Visibility), With<ZoneBannerText>>,
+            // Pooled zone shrink warning banner: text + fading colour + visibility + font size.
+            Query<
+                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                With<ZoneBannerText>,
+            >,
             // Pooled weapon equip toast: text + fading colour + visibility.
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<EquipToastText>>,
             // Pooled match-start "FIGHT!" banner: text + fading colour + visibility + font size.
@@ -3515,8 +3550,10 @@ fn update_hud(
     // is hidden (menu open or F10 toggle) or the timer has expired; text is
     // rebuilt only when the radius line changes, and the orange tint fades
     // over the last ZONE_BANNER_FADE_S seconds while breathing between 78%
-    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S.
-    for (mut text, mut color, mut vis) in &mut panels_texts.p5() {
+    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S. Its font
+    // size also pops at shrink start (31.72 px down to 26 px) over
+    // ZONE_BANNER_POP_S of banner age.
+    for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -3530,6 +3567,12 @@ fn update_hud(
                 0.22,
                 zone_banner_pulse_alpha(hud.zone_banner_timer, ZONE_BANNER_S, t),
             );
+            // Shrink-start size pop: peaks when the banner arms and decays
+            // linearly back to the base size over the pop window.
+            let next = FontSize::Px(zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S));
+            if font.font_size != next {
+                font.font_size = next;
+            }
             *vis = Visibility::Visible;
         }
     }
@@ -6350,6 +6393,101 @@ mod tests {
         assert!((full - 1.0).abs() < 1e-6, "full={full}");
         let full_crest = zone_banner_pulse_alpha(ZONE_BANNER_S, ZONE_BANNER_S, crest_t);
         assert!((full_crest - 1.0).abs() < 1e-4, "full_crest={full_crest}");
+    }
+
+    #[test]
+    fn zone_banner_font_size_pops_and_decays() {
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let amp = ZONE_BANNER_POP_SCALE_AMP;
+        let pop_s = ZONE_BANNER_POP_S;
+        let duration = ZONE_BANNER_S;
+
+        // Constants are sane: finite, positive, within their windows.
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!(pop_s.is_finite() && pop_s > 0.0 && pop_s < duration);
+        let fade_s = ZONE_BANNER_FADE_S;
+        assert!(fade_s.is_finite() && fade_s > 0.0);
+
+        // Invalid timer inputs return the base size exactly.
+        for timer in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                zone_banner_font_size(timer, duration),
+                base,
+                "timer={timer}"
+            );
+        }
+        // Invalid duration inputs return the base size exactly.
+        for bad in [0.0f32, -0.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(zone_banner_font_size(0.5, bad), base, "duration={bad}");
+        }
+        assert_eq!(zone_banner_font_size(f32::NAN, f32::NAN), base);
+
+        // Banner start: peak 26 * 1.22 = 31.72 px.
+        let peak = zone_banner_font_size(duration, duration);
+        assert!((peak - 31.72).abs() < 1e-4, "shrink start peak={peak}");
+        assert!((peak - base * 1.22).abs() < 1e-4);
+
+        // Halfway through the pop window (elapsed 0.15): factor 1.11 -> 28.86.
+        let half = zone_banner_font_size(duration - 0.15, duration);
+        assert!((half - 28.86).abs() < 1e-4, "half={half}");
+        assert!((half - base * 1.11).abs() < 1e-4);
+
+        // End of the pop window (elapsed 0.3) and later (elapsed 0.6): base.
+        let done = zone_banner_font_size(duration - 0.3, duration);
+        assert!((done - base).abs() < 1e-4, "done={done}");
+        let later = zone_banner_font_size(duration - 0.6, duration);
+        assert!((later - base).abs() < 1e-4, "later={later}");
+
+        // timer > duration clamps elapsed to 0 -> peak.
+        let over = zone_banner_font_size(3.0, duration);
+        assert!((over - 31.72).abs() < 1e-4, "over={over}");
+
+        // Sweep: finite, bounded, non-increasing with elapsed, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = i as f32 * 0.025;
+            let timer = duration - elapsed;
+            let a = zone_banner_font_size(timer, duration);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (base - 1e-5..=base * (1.0 + amp) + 1e-5).contains(&a),
+                "i={i} a={a}"
+            );
+            assert!(a <= prev + 1e-6, "i={i} prev={prev} a={a}");
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                zone_banner_font_size(timer, duration).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn zone_banner_font_size_matches_spawn_base() {
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let amp = ZONE_BANNER_POP_SCALE_AMP;
+        let pop_s = ZONE_BANNER_POP_S;
+        let duration = ZONE_BANNER_S;
+
+        assert_eq!(base, 26.0);
+        assert_eq!(pop_s, 0.3);
+        assert_eq!(zone_banner_font_size(0.0, duration), base);
+        assert_eq!(zone_banner_font_size(f32::NAN, duration), base);
+
+        let at_start = zone_banner_font_size(duration, duration);
+        let mid = zone_banner_font_size(duration - 0.15, duration);
+        let end = zone_banner_font_size(duration - 0.3, duration);
+        assert!(
+            at_start > mid && mid > end,
+            "at_start={at_start} mid={mid} end={end}"
+        );
+        assert!((at_start - 31.72).abs() < 1e-4, "peak={at_start}");
+        assert!(
+            (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
+            "peak={at_start}"
+        );
     }
 
     #[test]
