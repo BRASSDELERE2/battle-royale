@@ -178,6 +178,12 @@ pub const NAMEPLATE_SLOTS: usize = 8;
 pub const NAMEPLATE_HEIGHT_M: f32 = 2.2;
 /// Beyond this camera-to-anchor distance (m) a nameplate is hidden.
 pub const NAMEPLATE_MAX_DIST_M: f32 = 80.0;
+/// Distance (m) within which a nameplate keeps full alpha; farther labels
+/// fade linearly down to [`NAMEPLATE_FAR_MIN_ALPHA`] at [`NAMEPLATE_MAX_DIST_M`].
+pub const NAMEPLATE_FADE_NEAR_M: f32 = 40.0;
+/// Alpha floor a nameplate reaches at [`NAMEPLATE_MAX_DIST_M`] (and keeps
+/// beyond it), so distant labels recede without popping.
+pub const NAMEPLATE_FAR_MIN_ALPHA: f32 = 0.55;
 /// Line-of-sight slack (m): a raycast hit within this distance of the
 /// nameplate anchor still counts as visible, so the target's own head
 /// voxels right at the ray end cannot hide the plate.
@@ -828,6 +834,38 @@ pub fn nameplate_color(hp_frac: f32) -> Color {
     } else {
         NAMEPLATE_LOW_COLOR
     }
+}
+
+/// Alpha multiplier for a nameplate at camera-to-anchor distance `dist`
+/// (metres).
+///
+/// Non-finite distances fall back to full alpha (1.0). At or inside
+/// [`NAMEPLATE_FADE_NEAR_M`] (40 m) alpha is 1.0; from there it eases
+/// linearly down to [`NAMEPLATE_FAR_MIN_ALPHA`] (0.55) at
+/// [`NAMEPLATE_MAX_DIST_M`] (80 m) and is capped there for any farther
+/// distance, so labels recede gently without popping. Pure, no alloc.
+pub fn nameplate_far_alpha(dist: f32) -> f32 {
+    if !dist.is_finite() || dist <= NAMEPLATE_FADE_NEAR_M {
+        return 1.0;
+    }
+    let t = ((dist - NAMEPLATE_FADE_NEAR_M) / (NAMEPLATE_MAX_DIST_M - NAMEPLATE_FADE_NEAR_M))
+        .clamp(0.0, 1.0);
+    1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * t
+}
+
+/// Copy `color` with its sRGB alpha replaced by `alpha`.
+///
+/// RGB channels are preserved unchanged (converted through `to_srgba`).
+/// Finite alpha is clamped to `0.0..=1.0`; non-finite alpha (NaN/inf)
+/// falls back to fully opaque 1.0. Pure, no alloc.
+pub fn nameplate_with_alpha(color: Color, alpha: f32) -> Color {
+    let c = color.to_srgba();
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::srgba(c.red, c.green, c.blue, a)
 }
 
 /// Top-left UI position `(left, top)` of a nameplate label whose anchor
@@ -2422,7 +2460,8 @@ fn update_hud(
 /// and assign the first [`NAMEPLATE_SLOTS`] survivors to slots in id order.
 /// Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
-/// `cfg.max_health`), visibility, and rebuilds the `#id  hp  NNm` string via
+/// `cfg.max_health`, with alpha faded by [`nameplate_far_alpha`] through
+/// [`nameplate_with_alpha`]), visibility, and rebuilds the `#id  hp  NNm` string via
 /// [`nameplate_label`] only when the slot's id, health or rounded distance
 /// bucket changed. The whole pass hides the pool while a menu
 /// is open (same gate as the rest of the HUD). No runtime spawn/despawn and
@@ -2520,7 +2559,7 @@ fn update_nameplates(
                 bucket: nameplate_distance_bucket(dist),
                 left,
                 top,
-                color: nameplate_color(hp_frac),
+                color: nameplate_with_alpha(nameplate_color(hp_frac), nameplate_far_alpha(dist)),
             });
             next_slot += 1;
         }
@@ -4017,6 +4056,60 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn nameplate_far_alpha_fades_from_40_to_80() {
+        // Full alpha at and inside the near threshold.
+        for d in [0.0f32, 10.0, 40.0] {
+            assert_eq!(nameplate_far_alpha(d), 1.0, "d={d}");
+        }
+        // Halfway through the fade band is halfway between 1.0 and 0.55.
+        assert!((nameplate_far_alpha(60.0) - 0.775).abs() < 1e-5);
+        assert!((nameplate_far_alpha(80.0) - 0.55).abs() < 1e-5);
+        // Capped at the floor beyond the visibility limit.
+        assert!((nameplate_far_alpha(120.0) - 0.55).abs() < 1e-5);
+        // Non-finite distances keep full alpha.
+        assert_eq!(nameplate_far_alpha(f32::NAN), 1.0);
+        assert_eq!(nameplate_far_alpha(f32::INFINITY), 1.0);
+        assert_eq!(nameplate_far_alpha(f32::NEG_INFINITY), 1.0);
+        // Monotonic non-increasing and bounded across a sweep of 40..80 m.
+        let mut prev = nameplate_far_alpha(40.0);
+        for i in 0..=400 {
+            let d = 40.0 + (i as f32) * 0.1;
+            let a = nameplate_far_alpha(d);
+            assert!(
+                (NAMEPLATE_FAR_MIN_ALPHA..=1.0).contains(&a),
+                "d={d} a={a} out of bounds"
+            );
+            assert!(a <= prev + 1e-7, "d={d} a={a} prev={prev} not monotonic");
+            prev = a;
+        }
+    }
+
+    #[test]
+    fn nameplate_with_alpha_keeps_rgb_and_clamps_alpha() {
+        let base = Color::srgb(1.0, 0.5, 0.25);
+        let faded = nameplate_with_alpha(base, 0.55).to_srgba();
+        assert!((faded.red - 1.0).abs() < 1e-4, "{faded:?}");
+        assert!((faded.green - 0.5).abs() < 1e-4, "{faded:?}");
+        assert!((faded.blue - 0.25).abs() < 1e-4, "{faded:?}");
+        assert!((faded.alpha - 0.55).abs() < 1e-4, "{faded:?}");
+        // Alpha above 1 clamps to opaque.
+        let hi = nameplate_with_alpha(base, 1.5).to_srgba();
+        assert!((hi.alpha - 1.0).abs() < 1e-6, "{hi:?}");
+        // Negative alpha clamps to fully transparent.
+        let lo = nameplate_with_alpha(base, -1.0).to_srgba();
+        assert!(lo.alpha.abs() < 1e-6, "{lo:?}");
+        // Non-finite alpha falls back to opaque.
+        let nan = nameplate_with_alpha(base, f32::NAN).to_srgba();
+        assert!((nan.alpha - 1.0).abs() < 1e-6, "{nan:?}");
+        // RGB stays put under every alpha clamp.
+        for c in [hi, lo, nan] {
+            assert!((c.red - 1.0).abs() < 1e-4, "{c:?}");
+            assert!((c.green - 0.5).abs() < 1e-4, "{c:?}");
+            assert!((c.blue - 0.25).abs() < 1e-4, "{c:?}");
         }
     }
 }
