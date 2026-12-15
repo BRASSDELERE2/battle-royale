@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#580)
+## Client feature/graphics pass (2026-12-15, PRs #394-#583)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1506,6 +1506,46 @@
   progress bar bullet; tests `reload_progress_reports_fraction_and_guards`,
   `reload_bar_visible_gates_and_guards` and
   `reload_bar_constants_and_colors`.
+- **Per-mote ambient colour temperature (#582)**: `ambient_fx.rs` gains
+  `pub const MOTE_COOL_RGB: [f32; 3] = [0.82, 0.93, 1.0]` (pale
+  blue-white) and `pub const MOTE_WARM_RGB: [f32; 3] = [1.0, 0.95, 0.78]`
+  (sunlit gold); `MOTE_RGB = [1.0, 0.95, 0.80]` is unchanged as the warm
+  reference anchor (annotated `#[allow(dead_code)]`, checked by tests).
+  Pure `pub fn mote_color(index: usize) -> [f32; 3]` computes
+  `s = hash_unit(index, 0xC0_1D_7A_11)` (salt const inside the fn) and
+  linearly interpolates each channel from cool to warm, so every mote has
+  a fixed, deterministic, finite tint bounded by the endpoints.
+  `build_motes_mesh` writes `mote_color(index)` RGB per cube vertex with
+  the existing `mote_alpha`; `update_motes` precomputes
+  `let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(mote_color);`
+  once per frame and writes per-mote RGB with the existing fade x twinkle
+  alpha (position/alpha/twinkle logic unchanged). Module docs and
+  build/update comments updated; tests
+  `mote_color_is_bounded_varied_and_deterministic`,
+  `mote_color_endpoints_match_constants` and the updated
+  `build_motes_mesh_is_finite_and_deterministic`.
+- **Per-weapon hit-pop scale (#583)**: `vfx.rs` gains pure
+  `pub fn hit_pop_weapon_scale(weapon_id: &str) -> f32` (sniper 1.35,
+  shotgun 1.25, lmg 1.15, smg 0.85, rifle/unknown/empty 1.0; always
+  finite in `[0.5, 1.5]`). `HitPop` gains `pub size_scale: f32`, and
+  `VfxEvent::HitPop { pos, killed, size_scale }` carries it. The legacy
+  `VfxQueue::hit_pop(killed)` now pushes `size_scale: 1.0` (kept with
+  `#[allow(dead_code)]`); new `VfxQueue::hit_pop_for(killed, weapon_id)`
+  pushes `hit_pop_weapon_scale(weapon_id)`, both still reading
+  `last_impact`. The scale is sanitized through the existing
+  `sanitize_impact_scale` (non-finite -> 1.0, clamp `0.5..=1.5`) in
+  `emit_event`, stored sanitized by `fire_hit_pop(pool, pos, killed,
+  size_scale)` into the 4-slot pool (setup seeds 1.0), and the update loop
+  multiplies `hit_pop_scale(killed, t)` by the sanitized pool scale; the
+  emit arm scales spark speed to `hit_pop_spark_speed(killed) * scale` and
+  spark size through `emit_burst`'s trailing `size_scale` parameter.
+  Hit/kill curve helpers, lifetimes, spin rates and density-scaled counts
+  are unchanged; `game.rs` HitConfirm handling calls
+  `vfx_q.hit_pop_for(killed, &local.weapon.id)`. Module header and
+  `fire_hit_pop` docs updated; tests
+  `hit_pop_weapon_scale_per_weapon_and_catalog`,
+  `hit_pop_for_records_weapon_scale` and
+  `hit_pop_scaled_curve_stays_finite_and_bounded_for_bad_scales`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
