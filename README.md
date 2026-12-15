@@ -251,7 +251,11 @@ Working, in the current build:
   zone shrink while live and inside the zone the status line pulses
   amber/orange (the red-orange outside-zone warning takes precedence, and
   non-live states stay pale blue), and the debug overlay (F1) adds a live
-  graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
+  graphics line (preset, AA mode, CAS on/off, render scale, fog mode) plus
+  an audio state line `audio mute on/off gizmos on/off` reflecting the F7
+  master mute and F8 audio-debug gizmo state whenever the audio resources
+  are present (a missing flag defaults off, and the line is omitted when
+  neither resource exists).
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
   occlusion, one shared material, distance culling. Quality presets
   (Low/Medium/High) pick render scale, shadow size/distance, view

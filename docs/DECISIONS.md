@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#567)
+## Client feature/graphics pass (2026-12-15, PRs #394-#569)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1342,6 +1342,22 @@
   `muzzle_smoke_scale_per_weapon_and_catalog`,
   `muzzle_smoke_for_records_weapon_scale` and updated
   `muzzle_smoke_event_queues_one_wisp_with_pos`.
+- **Debug overlay audio state line (#569)**: `hud.rs` gains pure
+  `pub fn debug_audio_line(muted: bool, debug_gizmos: bool) -> String`
+  returning `audio mute {on|off} gizmos {on|off}` (`mute on` = F7 master
+  mute active/all buses silent, `gizmos on` = F8 audio debug rings drawn),
+  and pure
+  `pub fn debug_audio_status(muted: Option<bool>, debug_gizmos: Option<bool>) -> Option<String>`
+  returning `None` when both are `None`, otherwise
+  `Some(debug_audio_line(muted.unwrap_or(false), debug_gizmos.unwrap_or(false)))`.
+  `update_hud` gains optional `Res<audio::AudioSettings>` /
+  `Res<audio::AudioStats>` params (existing `allow` for too many
+  arguments/type complexity covers them) and appends the status line after
+  the gfx line in the debug text builder; all existing debug lines are
+  unchanged. Module docs updated; tests
+  `debug_audio_line_formats_all_fields`,
+  `debug_audio_status_handles_missing_resources` and
+  `debug_overlay_lines_are_single_line_and_non_empty`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
