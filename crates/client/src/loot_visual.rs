@@ -2,6 +2,11 @@
 //! every floor-loot item the server has spawned (`LocalPlayer::loot_items`,
 //! fed by `LootSpawn` / `LootDespawn`). Before this module the loot was only
 //! reachable through the proximity prompt — nothing was drawn in the world.
+//! Each hovering crate spins around Y ([`LOOT_SPIN_RATE`] rad/s), bobs
+//! vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s) and wobbles
+//! gently on two phase-shifted local axes (up to ~4 degrees per axis,
+//! [`LOOT_WOBBLE_AMP_RAD`] at [`LOOT_WOBBLE_RATE`] rad/s) so it feels
+//! buoyant instead of rigidly spinning.
 //!
 //! Pooling contract (same as vfx.rs): every crate entity is spawned once at
 //! Startup into a fixed [`LOOT_VISUAL_SLOTS`] pool and recycled by slot
@@ -57,6 +62,12 @@ pub const LOOT_BOB_AMP_M: f32 = 0.06;
 pub const LOOT_BOB_RATE: f32 = 2.4;
 /// Y-axis spin rate (rad/s).
 pub const LOOT_SPIN_RATE: f32 = 1.6;
+/// Max hover tilt per local axis (radians, ~4 degrees) for the gentle
+/// two-axis wobble layered on top of the Y spin.
+pub const LOOT_WOBBLE_AMP_RAD: f32 = 0.07;
+/// Base angular rate (rad/s) of the hover wobble; the Z tilt axis runs at
+/// 1.7x this rate so the two axes drift out of phase.
+pub const LOOT_WOBBLE_RATE: f32 = 1.3;
 /// Loot-marker beam height and cross-section width (metres).
 pub const LOOT_BEAM_HEIGHT_M: f32 = 2.6;
 pub const LOOT_BEAM_WIDTH_M: f32 = 0.035;
@@ -140,6 +151,20 @@ pub fn loot_spin_y(t: f32, phase: f32) -> f32 {
         return 0.0;
     }
     t * LOOT_SPIN_RATE + phase
+}
+
+/// Small hover tilt `(tilt_x, tilt_z)` in radians for a slot at time `t`,
+/// phase-shifted per slot. `tilt_x = sin(t * RATE + phase) * AMP`,
+/// `tilt_z = sin(t * RATE * 1.7 + phase * 1.3 + 0.9) * AMP * 0.7`, so the
+/// two axes are out of phase and the crate never tips the same way twice.
+/// Non-finite `t` or `phase` returns `(0.0, 0.0)`.
+pub fn loot_wobble(t: f32, phase: f32) -> (f32, f32) {
+    if !t.is_finite() || !phase.is_finite() {
+        return (0.0, 0.0);
+    }
+    let tilt_x = (t * LOOT_WOBBLE_RATE + phase).sin() * LOOT_WOBBLE_AMP_RAD;
+    let tilt_z = (t * LOOT_WOBBLE_RATE * 1.7 + phase * 1.3 + 0.9).sin() * LOOT_WOBBLE_AMP_RAD * 0.7;
+    (tilt_x, tilt_z)
 }
 
 /// Y centre of the marker beam box placed above a loot anchor at `anchor_y`.
@@ -370,7 +395,10 @@ fn update_loot_visuals(
             let phase = i as f32 * 0.9;
             let anchor = loot_world_pos(item.pos_cm);
             tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase));
-            tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase));
+            let (tilt_x, tilt_z) = loot_wobble(t, phase);
+            tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase))
+                * Quat::from_rotation_x(tilt_x)
+                * Quat::from_rotation_z(tilt_z);
             tf.scale = Vec3::splat(loot_highlight_scale_at(nearest == Some(i), t));
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
@@ -685,5 +713,83 @@ mod tests {
             loot_highlight_beam_scale_at(false, f32::INFINITY),
             Vec3::ONE
         );
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time wobble bounds is the test's intent
+    fn loot_wobble_is_bounded_deterministic_and_safe() {
+        let amp = LOOT_WOBBLE_AMP_RAD;
+        let z_amp = LOOT_WOBBLE_AMP_RAD * 0.7;
+        // Bounded, finite and deterministic across phases and a time sweep.
+        for phase in [0.0, 0.9, 2.3, 5.1] {
+            for i in 0..200 {
+                let t = i as f32 * 0.037;
+                let (x, z) = loot_wobble(t, phase);
+                assert!(x.is_finite() && z.is_finite(), "non-finite wobble at t={t}");
+                assert!(x.abs() <= amp + 1e-5, "tilt_x {x} out of range at t={t}");
+                assert!(z.abs() <= z_amp + 1e-5, "tilt_z {z} out of range at t={t}");
+                assert_eq!(loot_wobble(t, phase), (x, z));
+            }
+        }
+        // Non-constant: both axes actually swing across a sweep (phase 0).
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let (x, z) = loot_wobble(t, 0.0);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
+        }
+        assert!(max_x - min_x > 0.5 * amp, "tilt_x sweep too flat");
+        assert!(max_z - min_z > 0.3 * amp, "tilt_z sweep too flat");
+        // The X axis repeats after TAU / LOOT_WOBBLE_RATE.
+        let period = std::f32::consts::TAU / LOOT_WOBBLE_RATE;
+        let a = loot_wobble(0.4, 1.3);
+        let b = loot_wobble(0.4 + period, 1.3);
+        assert!(
+            (a.0 - b.0).abs() < 1e-4,
+            "tilt_x not periodic: {a:?} vs {b:?}"
+        );
+        // Non-finite time or phase falls back to no tilt.
+        assert_eq!(loot_wobble(f32::NAN, 0.0), (0.0, 0.0));
+        assert_eq!(loot_wobble(f32::INFINITY, 0.0), (0.0, 0.0));
+        assert_eq!(loot_wobble(f32::NEG_INFINITY, 0.0), (0.0, 0.0));
+        assert_eq!(loot_wobble(1.0, f32::NAN), (0.0, 0.0));
+        assert_eq!(loot_wobble(1.0, f32::INFINITY), (0.0, 0.0));
+        assert_eq!(loot_wobble(1.0, f32::NEG_INFINITY), (0.0, 0.0));
+        // Exact values at the origin.
+        let (x0, z0) = loot_wobble(0.0, 0.0);
+        assert_eq!(x0, 0.0);
+        assert!((z0 - 0.9_f32.sin() * amp * 0.7).abs() < 1e-5);
+        // Phase shift actually changes the output.
+        assert_ne!(loot_wobble(1.0, 0.0), loot_wobble(1.0, 0.9));
+    }
+
+    #[test]
+    fn loot_wobble_quaternion_is_finite_unit_length() {
+        for (t, phase) in [(0.0, 0.0), (0.4, 0.9), (1.7, 2.3), (5.2, 5.1), (12.5, 3.6)] {
+            let (x, z) = loot_wobble(t, phase);
+            let q = Quat::from_rotation_y(loot_spin_y(t, phase))
+                * Quat::from_rotation_x(x)
+                * Quat::from_rotation_z(z);
+            for c in [q.x, q.y, q.z, q.w] {
+                assert!(c.is_finite(), "non-finite quaternion component at t={t}");
+            }
+            assert!(
+                (q.length() - 1.0).abs() < 1e-4,
+                "quaternion length {} at t={t}",
+                q.length()
+            );
+        }
+        // Non-finite time collapses to spin 0 and zero tilt => identity.
+        let t = f32::NAN;
+        let (x, z) = loot_wobble(t, 0.0);
+        let q = Quat::from_rotation_y(loot_spin_y(t, 0.0))
+            * Quat::from_rotation_x(x)
+            * Quat::from_rotation_z(z);
+        assert!((q.length() - 1.0).abs() < 1e-4);
+        assert!(q.is_near_identity(), "expected identity, got {q:?}");
     }
 }
