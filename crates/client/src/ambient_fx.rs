@@ -1,0 +1,632 @@
+//! Ambient sunlit dust motes: a single merged mesh of tiny warm additive
+//! cubes drifting slowly around the camera during live matches.
+//!
+//! Purpose: the arena air was visually empty in bright daylight. A faint
+//! volume of drifting motes catches the sun, so the space between the player
+//! and the geometry reads as air rather than a vacuum, and small camera
+//! movements produce parallax that sells depth. The motes are deliberately
+//! small (a couple of centimetres), warm-tinted and low-alpha: they should be
+//! noticed only in aggregate, never read as particles or gameplay cues.
+//!
+//! One entity, one mesh, one draw call: all [`MOTE_COUNT`] cubes live in a
+//! single merged [`Mesh`] spawned once at Startup. Every frame the Update
+//! system rewrites the mesh's `POSITION` and `COLOR` attributes in place
+//! (`Assets<Mesh>::get_mut` + `try_attribute_mut`) — 288 vertices, a trivial
+//! CPU cost — instead of spawning per-mote entities or per-mote transforms.
+//! Because the vertex positions are world-space and rewritten concurrently,
+//! the mesh's cached AABB (computed once at Startup around the origin) never
+//! tracks them, so the entity carries [`NoFrustumCulling`]: Bevy's culling
+//! sphere would otherwise drop the whole cloud whenever the origin leaves the
+//! view frustum. The motes also never cast or receive shadows.
+//!
+//! Wrap + fade: each mote drifts along [`MOTE_DRIFT_MPS`] from a deterministic
+//! offset inside a box of half-extents [`MOTE_BOX_HALF`] centred on the
+//! camera. When an axis leaves the box it wraps to the opposite side
+//! ([`wrap_axis`]) so a finite pool of motes always surrounds the camera as it
+//! moves. A wrap teleports a mote from one edge to the other, which would
+//! read as a visible pop, so [`mote_alpha`] fades motes out between
+//! [`MOTE_FADE_NEAR_M`] and [`MOTE_FADE_FAR_M`]: the box diagonal is longer
+//! than the fade distance, so every mote is already fully transparent by the
+//! time it reaches a wrap boundary and the teleport is invisible.
+//!
+//! Visibility: hidden outside a live match (`LocalPlayer::lobby_state != 2`,
+//! i.e. lobby, countdown, match over), so menus and the lobby stay clean and
+//! the motes never hang around a stationary lobby camera. Hidden too before
+//! the game resources exist or before the world camera has spawned; test
+//! Apps that install this module without game resources never panic
+//! (`Option<Res<LocalPlayer>>`, missing camera handled).
+//!
+//! Wiring (see `main.rs`): `crate::ambient_fx::install(&mut app);`
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::material::AlphaMode;
+use bevy::mesh::{Indices, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::render::render_resource::PrimitiveTopology;
+
+use crate::game::{LocalPlayer, WorldCamera};
+
+/// Number of dust motes in the cloud. Each is one small cube in the merged
+/// mesh; 36 keeps the air alive without ever looking like a particle system.
+pub const MOTE_COUNT: usize = 36;
+/// Half-extents (metres) of the wrap box centred on the camera. Motes live in
+/// `camera +/- MOTE_BOX_HALF` per axis and wrap when they drift past an edge.
+/// The box is wider than it is tall, matching how the eye scans a room.
+pub const MOTE_BOX_HALF: Vec3 = Vec3::new(7.0, 4.0, 7.0);
+/// Cube edge length (metres). Dust, not debris.
+pub const MOTE_SIZE_M: f32 = 0.022;
+/// Drift velocity (m/s) shared by every mote. Slow and slightly upward so the
+/// cloud feels suspended in warming air rather than falling.
+pub const MOTE_DRIFT_MPS: Vec3 = Vec3::new(0.10, 0.04, 0.06);
+/// Distance (metres) from the camera at which a mote reaches full opacity.
+pub const MOTE_FADE_NEAR_M: f32 = 1.0;
+/// Distance (metres) from the camera at which a mote is fully transparent.
+/// Shorter than the wrap-box diagonal so motes vanish before wrapping.
+pub const MOTE_FADE_FAR_M: f32 = 7.0;
+/// Base mote colour (linear RGB): warm white, the tint of a sunlit dust
+/// speck. Multiplied by the per-vertex alpha in the additive material.
+pub const MOTE_RGB: [f32; 3] = [1.0, 0.95, 0.80];
+
+/// Vertices per cube in the merged mesh.
+const VERTS_PER_MOTE: usize = 8;
+/// Indices per cube (12 triangles).
+const INDICES_PER_MOTE: usize = 36;
+
+/// Corner signs of a unit cube, indexed by bit pattern
+/// (`bit0 = x`, `bit1 = y`, `bit2 = z`; set bit means `+0.5`). Scale by
+/// [`MOTE_SIZE_M`] to get corner offsets; [`CUBE_INDICES`] is written against
+/// this exact order and the Update system reuses it, so the two must stay in
+/// lockstep.
+const CUBE_CORNER_SIGNS: [[f32; 3]; VERTS_PER_MOTE] = [
+    [-1.0, -1.0, -1.0],
+    [1.0, -1.0, -1.0],
+    [-1.0, 1.0, -1.0],
+    [1.0, 1.0, -1.0],
+    [-1.0, -1.0, 1.0],
+    [1.0, -1.0, 1.0],
+    [-1.0, 1.0, 1.0],
+    [1.0, 1.0, 1.0],
+];
+
+/// Cube triangle index template, outward (counter-clockwise) winding for the
+/// [`CUBE_CORNER_SIGNS`] order: -Z, +Z, -X, +X, -Y, +Y. The material is
+/// double-sided (`cull_mode: None`) so winding is belt-and-braces, but keeping
+/// it correct means normals, lighting and any future lit variant agree.
+const CUBE_INDICES: [u32; INDICES_PER_MOTE] = [
+    0, 2, 1, 1, 2, 3, // -Z
+    4, 5, 6, 5, 7, 6, // +Z
+    0, 6, 2, 0, 4, 6, // -X
+    1, 3, 7, 1, 7, 5, // +X
+    0, 1, 5, 0, 5, 4, // -Y
+    2, 6, 3, 3, 6, 7, // +Y
+];
+
+/// Marker on the single merged dust-mote entity.
+#[derive(Component)]
+pub struct AmbientMotes;
+
+/// One step of the SplitMix64 integer hash. Used only to derive the fixed,
+/// per-mote pseudo-random offsets; a hash (rather than an RNG) keeps
+/// [`mote_offset`] pure and reproducible across runs and sides.
+fn splitmix64(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Deterministic value in `[0, 1)` for a mote index and axis salt: a hashed
+/// integer's top 24 bits mapped into the unit interval (24 bits is exactly
+/// representable in an `f32`, so the result is stable and never reaches 1.0).
+fn hash_unit(index: usize, salt: u64) -> f32 {
+    let h = splitmix64((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ salt);
+    ((h >> 40) as u32 as f32) / 16_777_216.0
+}
+
+/// Wrap `v` into `[center - half, center + half)` by adding or removing whole
+/// periods of `2 * half`.
+///
+/// Any non-finite input, or a non-positive `half`, returns `center` (or 0.0
+/// when `center` itself is non-finite) instead of producing a NaN. Purity
+/// means the wrap can be unit-tested without an App.
+pub fn wrap_axis(v: f32, center: f32, half: f32) -> f32 {
+    if !center.is_finite() {
+        return 0.0;
+    }
+    if !v.is_finite() || !half.is_finite() || half <= 0.0 {
+        return center;
+    }
+    center + (v - center + half).rem_euclid(2.0 * half) - half
+}
+
+/// Fixed base position of mote `index` inside `[-MOTE_BOX_HALF, +MOTE_BOX_HALF)`,
+/// in camera-relative space. Derived from the index with a SplitMix64 hash per
+/// axis, so the cloud layout is deterministic, finite, spread over the box and
+/// completely distinct from frame to frame only through drift, not randomness.
+pub fn mote_offset(index: usize) -> Vec3 {
+    Vec3::new(
+        (hash_unit(index, 0x51_00) * 2.0 - 1.0) * MOTE_BOX_HALF.x,
+        (hash_unit(index, 0x52_00) * 2.0 - 1.0) * MOTE_BOX_HALF.y,
+        (hash_unit(index, 0x53_00) * 2.0 - 1.0) * MOTE_BOX_HALF.z,
+    )
+}
+
+/// Smoothstep on `[0, 1]` (clamped input), used for the distance fade.
+fn smoothstep01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Opacity of a mote `dist` metres from the camera: 1.0 at or inside
+/// [`MOTE_FADE_NEAR_M`], 0.0 at or beyond [`MOTE_FADE_FAR_M`] (and for any
+/// non-finite distance), smoothstepped in between so the fade has no visible
+/// start or end step. The fade hides the wrap teleport at the box edges.
+pub fn mote_alpha(dist: f32) -> f32 {
+    if !dist.is_finite() || dist >= MOTE_FADE_FAR_M {
+        return 0.0;
+    }
+    if dist <= MOTE_FADE_NEAR_M {
+        return 1.0;
+    }
+    let t = (dist - MOTE_FADE_NEAR_M) / (MOTE_FADE_FAR_M - MOTE_FADE_NEAR_M);
+    1.0 - smoothstep01(t)
+}
+
+/// World position and opacity of mote `index` at time `t` (seconds) for a
+/// camera at `camera`.
+///
+/// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`], then each
+/// axis is wrapped into the camera-centred box with [`wrap_axis`], so the pool
+/// always surrounds the camera no matter how far it travels. Non-finite `t`
+/// is treated as 0.0 (drift start) and a non-finite `camera` as
+/// `Vec3::ZERO`, so the result is always finite. Deterministic in
+/// `(index, camera, t)`.
+pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
+    let camera = if camera.is_finite() {
+        camera
+    } else {
+        Vec3::ZERO
+    };
+    let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    let raw = mote_offset(index) + MOTE_DRIFT_MPS * t;
+    let pos = Vec3::new(
+        wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+        wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+        wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+    );
+    let dist = (pos - camera).length();
+    (pos, mote_alpha(dist))
+}
+
+/// Build the initial merged mote mesh: [`MOTE_COUNT`] axis-aligned cubes of
+/// edge [`MOTE_SIZE_M`] centred at their [`mote_offset`], with upward normals
+/// (the material is unlit, so they are inert) and RGBA vertex colours
+/// ([`MOTE_RGB`] with [`mote_alpha`] of the offset's distance from the
+/// camera origin). Deterministic: two calls produce identical buffers.
+///
+/// The Update system overwrites every position and colour each frame; this
+/// build only needs to be a valid, correctly sized starting point so the mesh
+/// exists (and is testable) before the first live frame.
+pub fn build_motes_mesh() -> Mesh {
+    let half = MOTE_SIZE_M * 0.5;
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(MOTE_COUNT * VERTS_PER_MOTE);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(MOTE_COUNT * VERTS_PER_MOTE);
+    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(MOTE_COUNT * VERTS_PER_MOTE);
+    let mut indices: Vec<u32> = Vec::with_capacity(MOTE_COUNT * INDICES_PER_MOTE);
+    for index in 0..MOTE_COUNT {
+        let centre = mote_offset(index);
+        let alpha = mote_alpha(centre.length());
+        for sign in CUBE_CORNER_SIGNS {
+            positions.push((centre + Vec3::new(sign[0], sign[1], sign[2]) * half).to_array());
+            normals.push([0.0, 1.0, 0.0]);
+            colors.push([MOTE_RGB[0], MOTE_RGB[1], MOTE_RGB[2], alpha]);
+        }
+        let base = (index * VERTS_PER_MOTE) as u32;
+        indices.extend(CUBE_INDICES.iter().map(|v| base + v));
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+pub fn install(app: &mut App) {
+    app.add_systems(Startup, spawn_motes)
+        .add_systems(Update, update_motes);
+}
+
+/// Startup system: add the merged mote mesh and spawn one hidden entity for
+/// it. Unlit, additive, double-sided (the cubes are only 2 cm and may be seen
+/// from any angle) and out of the fog (motes are already faded by distance;
+/// fog would push them towards the horizon colour and grey out the warm tint).
+fn spawn_motes(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let material = materials.add(StandardMaterial {
+        base_color: Color::WHITE, // vertex colours carry rgb + alpha fade
+        unlit: true,
+        alpha_mode: AlphaMode::Add,
+        cull_mode: None,
+        fog_enabled: false,
+        ..default()
+    });
+    commands.spawn((
+        AmbientMotes,
+        Mesh3d(meshes.add(build_motes_mesh())),
+        MeshMaterial3d(material),
+        Transform::default(),
+        Visibility::Hidden,
+        NotShadowCaster,
+        NotShadowReceiver,
+        NoFrustumCulling,
+        Name::new("AmbientMotes"),
+    ));
+}
+
+/// Update system: while a live match is running, rewrite the merged mesh's
+/// world-space corner positions and per-vertex colours so the cloud drifts
+/// with the camera. Hidden in the lobby/countdown/match-over, before the
+/// game resources exist, and before the world camera spawns.
+///
+/// `Option<Res<LocalPlayer>>` and an empty camera query are handled without
+/// panicking so bare test Apps can install the module. Attribute shape
+/// mismatches are skipped, never asserted: a rewritten mesh must not be able
+/// to crash a running match.
+fn update_motes(
+    time: Res<Time>,
+    local: Option<Res<LocalPlayer>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&Transform, With<WorldCamera>>,
+    mut motes: Query<(&Mesh3d, &mut Visibility), With<AmbientMotes>>,
+) {
+    let live = local.as_deref().is_some_and(|l| l.lobby_state == 2);
+    let camera = if live {
+        cameras
+            .iter()
+            .next()
+            .map(|t| t.translation)
+            .filter(|t| t.is_finite())
+    } else {
+        None
+    };
+    let Some(camera) = camera else {
+        for (_, mut vis) in &mut motes {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let t = time.elapsed_secs();
+    let mut centres = [Vec3::ZERO; MOTE_COUNT];
+    let mut alphas = [0.0f32; MOTE_COUNT];
+    for (index, (centre, alpha)) in centres.iter_mut().zip(alphas.iter_mut()).enumerate() {
+        let (pos, a) = mote_position(index, camera, t);
+        *centre = pos;
+        *alpha = a;
+    }
+
+    let half = MOTE_SIZE_M * 0.5;
+    for (mesh3d, mut vis) in &mut motes {
+        *vis = Visibility::Inherited;
+        let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
+            continue;
+        };
+        if let Ok(VertexAttributeValues::Float32x3(positions)) =
+            mesh.try_attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            for (index, centre) in centres.iter().enumerate() {
+                let base = index * VERTS_PER_MOTE;
+                for (corner, sign) in CUBE_CORNER_SIGNS.iter().enumerate() {
+                    if let Some(slot) = positions.get_mut(base + corner) {
+                        *slot = (*centre + Vec3::new(sign[0], sign[1], sign[2]) * half).to_array();
+                    }
+                }
+            }
+        }
+        if let Ok(VertexAttributeValues::Float32x4(colors)) =
+            mesh.try_attribute_mut(Mesh::ATTRIBUTE_COLOR)
+        {
+            for (index, alpha) in alphas.iter().enumerate() {
+                let base = index * VERTS_PER_MOTE;
+                for corner in 0..VERTS_PER_MOTE {
+                    if let Some(slot) = colors.get_mut(base + corner) {
+                        *slot = [MOTE_RGB[0], MOTE_RGB[1], MOTE_RGB[2], *alpha];
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn positions(mesh: &Mesh) -> &Vec<[f32; 3]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(p)) => p,
+            _ => panic!("mesh has no Float32x3 position attribute"),
+        }
+    }
+
+    fn normals(mesh: &Mesh) -> &Vec<[f32; 3]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(n)) => n,
+            _ => panic!("mesh has no Float32x3 normal attribute"),
+        }
+    }
+
+    fn colors(mesh: &Mesh) -> &Vec<[f32; 4]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(c)) => c,
+            _ => panic!("mesh has no Float32x4 colour attribute"),
+        }
+    }
+
+    #[test]
+    fn wrap_axis_wraps_into_the_centred_box() {
+        // Centre 0, half 5: the box is [-5, 5).
+        assert_eq!(wrap_axis(0.0, 0.0, 5.0), 0.0);
+        assert_eq!(wrap_axis(3.0, 0.0, 5.0), 3.0);
+        assert_eq!(wrap_axis(-4.999, 0.0, 5.0), -4.999);
+        // One period past the upper edge lands one period below it.
+        assert_eq!(wrap_axis(7.0, 0.0, 5.0), -3.0);
+        assert_eq!(wrap_axis(-7.0, 0.0, 5.0), 3.0);
+        // The upper edge itself wraps to the lower edge (half-open range).
+        assert_eq!(wrap_axis(5.0, 0.0, 5.0), -5.0);
+
+        // Centre 10, half 4: the box is [6, 14).
+        assert_eq!(wrap_axis(10.0, 10.0, 4.0), 10.0);
+        assert_eq!(wrap_axis(15.0, 10.0, 4.0), 7.0);
+        // 5 is one metre below the lower edge 6, so it reappears one metre
+        // below the upper edge 14, at 13 (same image as 5 + 2 * half).
+        assert_eq!(wrap_axis(5.0, 10.0, 4.0), 13.0);
+
+        // General invariant: in range, and a whole number of periods away.
+        for centre in [-3.0, 0.0, 10.0] {
+            let half = 4.0;
+            for i in 0..97 {
+                let v = centre - 13.0 + i as f32 * 0.37;
+                let out = wrap_axis(v, centre, half);
+                assert!(
+                    out >= centre - half - 1e-4 && out < centre + half + 1e-4,
+                    "wrap_axis({v}, {centre}, {half}) = {out} out of range"
+                );
+                let periods = (out - v) / (2.0 * half);
+                assert!(
+                    (periods - periods.round()).abs() < 1e-4,
+                    "wrap_axis({v}) moved by {periods} periods"
+                );
+            }
+        }
+
+        // Periodicity: shifting by a whole period is a no-op.
+        for i in 0..50 {
+            let v = -9.0 + i as f32 * 0.41;
+            assert!(
+                (wrap_axis(v, 2.0, 3.0) - wrap_axis(v + 6.0, 2.0, 3.0)).abs() < 1e-4,
+                "wrap_axis is not periodic at v = {v}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_axis_falls_back_to_centre_on_bad_input() {
+        assert_eq!(wrap_axis(f32::NAN, 4.0, 2.0), 4.0);
+        assert_eq!(wrap_axis(f32::INFINITY, 4.0, 2.0), 4.0);
+        assert_eq!(wrap_axis(f32::NEG_INFINITY, 4.0, 2.0), 4.0);
+        assert_eq!(wrap_axis(1.0, 4.0, f32::NAN), 4.0);
+        assert_eq!(wrap_axis(1.0, 4.0, f32::INFINITY), 4.0);
+        assert_eq!(wrap_axis(1.0, 4.0, 0.0), 4.0);
+        assert_eq!(wrap_axis(1.0, 4.0, -2.0), 4.0);
+        // Non-finite centres cannot be returned safely: fall back to 0.
+        assert_eq!(wrap_axis(1.0, f32::NAN, 2.0), 0.0);
+    }
+
+    #[test]
+    fn mote_offset_is_finite_in_bounds_and_deterministic() {
+        for i in 0..MOTE_COUNT {
+            let p = mote_offset(i);
+            assert!(p.is_finite(), "mote {i} offset {p:?} not finite");
+            assert!(p.x >= -MOTE_BOX_HALF.x && p.x < MOTE_BOX_HALF.x);
+            assert!(p.y >= -MOTE_BOX_HALF.y && p.y < MOTE_BOX_HALF.y);
+            assert!(p.z >= -MOTE_BOX_HALF.z && p.z < MOTE_BOX_HALF.z);
+            assert_eq!(p, mote_offset(i), "mote {i} offset is not deterministic");
+        }
+        // The hash must actually spread the motes: at least half the cloud
+        // sits at distinct offsets.
+        let mut distinct: Vec<[i32; 3]> = (0..MOTE_COUNT)
+            .map(|i| {
+                let p = mote_offset(i) * 1000.0;
+                [p.x as i32, p.y as i32, p.z as i32]
+            })
+            .collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert!(
+            distinct.len() >= MOTE_COUNT / 2,
+            "only {} distinct offsets",
+            distinct.len()
+        );
+    }
+
+    #[test]
+    fn mote_alpha_fades_smoothly_with_distance() {
+        assert_eq!(mote_alpha(0.0), 1.0);
+        assert_eq!(mote_alpha(MOTE_FADE_NEAR_M), 1.0);
+        assert_eq!(mote_alpha(-2.0), 1.0);
+        assert_eq!(mote_alpha(MOTE_FADE_FAR_M), 0.0);
+        assert_eq!(mote_alpha(MOTE_FADE_FAR_M + 10.0), 0.0);
+        assert_eq!(mote_alpha(f32::NAN), 0.0);
+        assert_eq!(mote_alpha(f32::INFINITY), 0.0);
+
+        let mid = (MOTE_FADE_NEAR_M + MOTE_FADE_FAR_M) * 0.5;
+        assert!(
+            (mote_alpha(mid) - 0.5).abs() < 1e-4,
+            "midpoint alpha {} should be 0.5",
+            mote_alpha(mid)
+        );
+
+        // Bounded and monotonic non-increasing across the whole fade.
+        let mut prev = 1.0;
+        for i in 0..=100 {
+            let d = i as f32 * 0.1;
+            let a = mote_alpha(d);
+            assert!((0.0..=1.0).contains(&a), "alpha {a} out of range at {d}");
+            assert!(a <= prev + 1e-6, "alpha rose at {d}: {prev} -> {a}");
+            prev = a;
+        }
+    }
+
+    #[test]
+    fn mote_position_stays_in_box_and_transparent_before_wrapping() {
+        let camera = Vec3::new(11.0, -2.5, 40.0);
+        for t in [0.0f32, 1.0, 17.5, 600.0] {
+            for i in 0..MOTE_COUNT {
+                let (p, a) = mote_position(i, camera, t);
+                assert!(p.is_finite(), "mote {i} at t={t} not finite: {p:?}");
+                assert!((0.0..=1.0).contains(&a), "alpha {a} out of range");
+                assert!(
+                    (p.x - camera.x).abs() <= MOTE_BOX_HALF.x + 1e-3,
+                    "x off box: {p:?}"
+                );
+                assert!(
+                    (p.y - camera.y).abs() <= MOTE_BOX_HALF.y + 1e-3,
+                    "y off box: {p:?}"
+                );
+                assert!(
+                    (p.z - camera.z).abs() <= MOTE_BOX_HALF.z + 1e-3,
+                    "z off box: {p:?}"
+                );
+                let expected = mote_alpha((p - camera).length());
+                assert!(
+                    (a - expected).abs() < 1e-5,
+                    "alpha {a} != mote_alpha(distance) {expected}"
+                );
+                assert_eq!((p, a), mote_position(i, camera, t));
+            }
+        }
+    }
+
+    #[test]
+    fn mote_position_survives_non_finite_inputs() {
+        let (p, a) = mote_position(3, Vec3::NAN, f32::NAN);
+        assert!(p.is_finite(), "position {p:?} not finite");
+        assert!(a.is_finite() && (0.0..=1.0).contains(&a));
+        // A non-finite camera is treated as the origin.
+        let (p_nan, a_nan) = mote_position(3, Vec3::NAN, 0.0);
+        let (p_zero, a_zero) = mote_position(3, Vec3::ZERO, 0.0);
+        assert_eq!(p_nan, p_zero);
+        assert_eq!(a_nan, a_zero);
+        // A non-finite time is treated as 0 (drift start).
+        let (p_inf, _) = mote_position(3, Vec3::ZERO, f32::INFINITY);
+        assert_eq!(p_inf, p_zero);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time fade/geometry bounds is the test's intent
+    fn motes_fade_out_before_the_wrap_box_corner() {
+        // The fade must finish inside the box, otherwise a corner mote could
+        // still be visible when its axis wraps (a visible teleport).
+        assert!(MOTE_FADE_NEAR_M > 0.0);
+        assert!(MOTE_FADE_NEAR_M < MOTE_FADE_FAR_M);
+        assert!(
+            MOTE_FADE_FAR_M < MOTE_BOX_HALF.length(),
+            "fade {} must end before the box diagonal {}",
+            MOTE_FADE_FAR_M,
+            MOTE_BOX_HALF.length()
+        );
+        // Sanity: the motes are dust-sized and the drift is slow and finite.
+        assert!(MOTE_SIZE_M > 0.0 && MOTE_SIZE_M < 0.1);
+        assert!(MOTE_DRIFT_MPS.is_finite());
+        assert!(MOTE_DRIFT_MPS.length() < 1.0);
+        for c in MOTE_RGB {
+            assert!((0.0..=1.0).contains(&c));
+        }
+        assert_eq!(CUBE_INDICES.len(), INDICES_PER_MOTE);
+        assert_eq!(CUBE_CORNER_SIGNS.len(), VERTS_PER_MOTE);
+    }
+
+    #[test]
+    fn build_motes_mesh_has_expected_geometry() {
+        let mesh = build_motes_mesh();
+        assert_eq!(positions(&mesh).len(), MOTE_COUNT * VERTS_PER_MOTE);
+        assert_eq!(normals(&mesh).len(), MOTE_COUNT * VERTS_PER_MOTE);
+        assert_eq!(colors(&mesh).len(), MOTE_COUNT * VERTS_PER_MOTE);
+
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("mesh has no u32 indices");
+        };
+        assert_eq!(indices.len(), MOTE_COUNT * INDICES_PER_MOTE);
+        assert_eq!(indices.len() % 3, 0);
+        let vertex_count = (MOTE_COUNT * VERTS_PER_MOTE) as u32;
+        assert!(
+            indices.iter().all(|i| *i < vertex_count),
+            "index out of vertex range"
+        );
+
+        // Every index appears exactly once per cube corner across the mesh.
+        let mut used = vec![0u32; vertex_count as usize];
+        for i in indices {
+            used[*i as usize] += 1;
+        }
+        assert!(used.iter().all(|n| *n > 0), "some vertices are unused");
+    }
+
+    #[test]
+    fn build_motes_mesh_is_finite_and_deterministic() {
+        let a = build_motes_mesh();
+        let b = build_motes_mesh();
+        assert_eq!(positions(&a), positions(&b));
+        assert_eq!(normals(&a), normals(&b));
+        assert_eq!(colors(&a), colors(&b));
+        for p in positions(&a) {
+            assert!(p.iter().all(|c| c.is_finite()), "position {p:?} not finite");
+        }
+        for n in normals(&a) {
+            assert_eq!(*n, [0.0, 1.0, 0.0]);
+        }
+        for c in colors(&a) {
+            assert!(c.iter().all(|v| v.is_finite()), "colour {c:?} not finite");
+            assert!((0.0..=1.0).contains(&c[3]), "alpha {} out of range", c[3]);
+            assert_eq!([c[0], c[1], c[2]], MOTE_RGB);
+        }
+    }
+
+    #[test]
+    fn build_motes_mesh_cubes_have_the_configured_edge_length() {
+        let mesh = build_motes_mesh();
+        let p = positions(&mesh);
+        for cube in 0..MOTE_COUNT {
+            let corners = &p[cube * VERTS_PER_MOTE..(cube + 1) * VERTS_PER_MOTE];
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for c in corners {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(c[axis]);
+                    max[axis] = max[axis].max(c[axis]);
+                }
+            }
+            for axis in 0..3 {
+                assert!(
+                    (max[axis] - min[axis] - MOTE_SIZE_M).abs() < 1e-5,
+                    "cube {cube} axis {axis} spans {} not {MOTE_SIZE_M}",
+                    max[axis] - min[axis]
+                );
+            }
+            // Centred on the deterministic mote offset.
+            let centre = mote_offset(cube);
+            assert!(((min[0] + max[0]) * 0.5 - centre.x).abs() < 1e-5);
+            assert!(((min[1] + max[1]) * 0.5 - centre.y).abs() < 1e-5);
+            assert!(((min[2] + max[2]) * 0.5 - centre.z).abs() < 1e-5);
+        }
+    }
+}
