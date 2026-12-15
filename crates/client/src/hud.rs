@@ -15,6 +15,9 @@
 //! change), shown only during a live match while the local player is
 //! alive ([`nameplate_live_visible`]), and are line-of-sight gated: a voxel
 //! DDA ray from the camera to the anchor hides labels behind world cover.
+//! Every remote is checked each frame and the nearest [`NAMEPLATE_SLOTS`]
+//! visible candidates fill the pool (`nearest_nameplate_ids`), so low-id
+//! far/off-screen/occluded remotes cannot starve nearer high-id players.
 //!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
@@ -254,6 +257,9 @@ const CROSS_KILL_COLOR: Color = Color::srgba(1.0, 0.55, 0.45, 1.0);
 // despawn): every slot is spawned once in `spawn_hud` with
 // `Visibility::Hidden` and driven by `update_nameplates`.
 /// Number of pooled nameplate labels (max remotes labelled at once).
+/// When more than this many remote candidates are visible, the nearest
+/// `NAMEPLATE_SLOTS` by distance (ties broken by lower id) fill the slots
+/// via [`nearest_nameplate_ids`]; lower ids never crowd out nearer players.
 pub const NAMEPLATE_SLOTS: usize = 8;
 /// Nameplate anchor height above a remote player's interpolated feet (m):
 /// clears the ~1.8 m torso/head cuboids.
@@ -963,6 +969,22 @@ pub fn nameplate_label(id: u16, hp: u8, bucket: u32) -> String {
     format!("#{id}  {hp}  {bucket}m")
 }
 
+/// Select up to `limit` nameplate candidate ids to display: candidates
+/// with a finite non-negative distance are sorted nearest-first, ties
+/// broken by ascending player id, and truncated to `limit`. Non-finite or
+/// negative distances are ignored. `limit == 0` or no valid candidates
+/// returns an empty Vec. Pure and deterministic.
+pub fn nearest_nameplate_ids(candidates: &[(u16, f32)], limit: usize) -> Vec<u16> {
+    let mut valid: Vec<(u16, f32)> = candidates
+        .iter()
+        .copied()
+        .filter(|(_, dist)| dist.is_finite() && *dist >= 0.0)
+        .collect();
+    valid.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    valid.truncate(limit.min(valid.len()));
+    valid.into_iter().map(|(id, _)| id).collect()
+}
+
 /// Whether a projected remote player deserves a nameplate this frame.
 ///
 /// `screen_x`/`screen_y` are the projected anchor in logical viewport
@@ -1082,6 +1104,17 @@ pub fn nameplate_with_alpha(color: Color, alpha: f32) -> Color {
 /// text sits above the anchor. Pure.
 fn nameplate_top_left(px: f32, py: f32) -> (f32, f32) {
     (px - NAMEPLATE_WIDTH_PX * 0.5, py - NAMEPLATE_LIFT_PX)
+}
+
+/// One remote player that passed the alive/sample/projection/LOS checks
+/// this frame, before the [`NAMEPLATE_SLOTS`] cap is applied.
+#[derive(Clone, Copy)]
+struct NameplateCandidate {
+    id: u16,
+    hp: u8,
+    dist: f32,
+    left: f32,
+    top: f32,
 }
 
 /// What a nameplate pool slot should show this frame.
@@ -2934,15 +2967,18 @@ fn update_hud(
 
 /// Remote-player nameplates: a fixed-size pure helper output per frame.
 ///
-/// Each frame: sample `render_t = net.server_now_estimate()`, iterate
-/// remote ids ascending (deterministic, stable slot order) that have
-/// `health > 0`, a snapshot buffer and an interpolated feet position, anchor
-/// [`NAMEPLATE_HEIGHT_M`] above the feet, project through the `WorldCamera`
-/// (logical viewport px in Bevy 0.20), reject out-of-bounds/dead/far/behind-
-/// camera anchors via [`nameplate_visible`], reject anchors whose camera ray
-/// hits world cover via `world.grid.raycast` + [`nameplate_line_blocked`],
-/// and assign the first [`NAMEPLATE_SLOTS`] survivors to slots in id order.
-/// Then one pass over the
+/// Each frame: sample `render_t = net.server_now_estimate()`, walk every
+/// remote that has `health > 0`, a snapshot buffer and an interpolated feet
+/// position (no early cap), anchor [`NAMEPLATE_HEIGHT_M`] above the feet,
+/// project through the `WorldCamera` (logical viewport px in Bevy 0.20),
+/// reject out-of-bounds/dead/far/behind-camera anchors via
+/// [`nameplate_visible`], reject anchors whose camera ray hits world cover
+/// via `world.grid.raycast` + [`nameplate_line_blocked`], and collect the
+/// survivors as candidates. The pooled slots are then filled with the
+/// nearest [`NAMEPLATE_SLOTS`] visible candidates via
+/// [`nearest_nameplate_ids`] (distance ascending, ties by lower id), so
+/// low-id remotes that are far, off-screen or occluded can no longer starve
+/// nearer high-id players of a nameplate. Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
 /// `cfg.max_health`, with alpha faded by [`nameplate_far_alpha`] through
 /// [`nameplate_with_alpha`]), visibility, and rebuilds the `#id  hp  NNm` string via
@@ -3028,19 +3064,18 @@ fn update_nameplates(
         let h = window.height();
         let cam_pos = cam_xf.translation();
         let render_t = net.server_now_estimate();
-        let mut ids: Vec<u16> = remotes
+        let ids: Vec<u16> = remotes
             .health
             .iter()
             .filter(|(_, hp)| **hp > 0)
             .map(|(id, _)| *id)
             .filter(|id| remotes.buffers.contains_key(id))
             .collect();
-        ids.sort_unstable();
-        let mut next_slot = 0usize;
+        // Check every qualifying remote (no early slot cap here): far,
+        // off-screen or occluded low-id remotes must not starve nearer
+        // high-id players. The slot cap is applied after visibility/LOS.
+        let mut candidates: Vec<NameplateCandidate> = Vec::new();
         for id in ids {
-            if next_slot >= NAMEPLATE_SLOTS {
-                break;
-            }
             let Some(&hp) = remotes.health.get(&id) else {
                 continue;
             };
@@ -3073,16 +3108,29 @@ fn update_nameplates(
                 continue;
             }
             let (left, top) = nameplate_top_left(screen.x, screen.y);
-            let hp_frac = frac(hp as f32, world.cfg.max_health);
-            placed[next_slot] = Some(NameplatePlacement {
+            candidates.push(NameplateCandidate {
                 id,
                 hp,
-                bucket: nameplate_distance_bucket(dist),
+                dist,
                 left,
                 top,
-                color: nameplate_with_alpha(nameplate_color(hp_frac), nameplate_far_alpha(dist)),
             });
-            next_slot += 1;
+        }
+        let pairs: Vec<(u16, f32)> = candidates.iter().map(|c| (c.id, c.dist)).collect();
+        let chosen = nearest_nameplate_ids(&pairs, NAMEPLATE_SLOTS);
+        for (slot, id) in chosen.iter().enumerate() {
+            let Some(c) = candidates.iter().find(|c| c.id == *id) else {
+                continue;
+            };
+            let hp_frac = frac(c.hp as f32, world.cfg.max_health);
+            placed[slot] = Some(NameplatePlacement {
+                id: c.id,
+                hp: c.hp,
+                bucket: nameplate_distance_bucket(c.dist),
+                left: c.left,
+                top: c.top,
+                color: nameplate_with_alpha(nameplate_color(hp_frac), nameplate_far_alpha(c.dist)),
+            });
         }
     }
     for (slot, mut text, mut color, mut node, mut vis) in &mut slots {
@@ -5943,5 +5991,47 @@ mod tests {
         assert!(!resume_hint_visible(false, false, true, true, true));
         assert!(!resume_hint_visible(false, false, false, false, true));
         assert!(!resume_hint_visible(false, false, false, true, false));
+    }
+
+    #[test]
+    fn nearest_nameplate_ids_sorts_caps_and_tiebreaks() {
+        assert!(nearest_nameplate_ids(&[], 8).is_empty());
+        assert!(nearest_nameplate_ids(&[], 0).is_empty());
+        let mixed = [(1, 50.0), (2, 10.0), (3, 20.0), (4, 5.0)];
+        assert_eq!(nearest_nameplate_ids(&mixed, 2), vec![4, 2]);
+        assert_eq!(nearest_nameplate_ids(&mixed, 8), vec![4, 2, 3, 1]);
+        assert!(nearest_nameplate_ids(&mixed, 0).is_empty());
+        assert_eq!(nearest_nameplate_ids(&mixed, 100), vec![4, 2, 3, 1]);
+        let ties = [(5, 10.0), (2, 10.0), (1, 10.0)];
+        assert_eq!(nearest_nameplate_ids(&ties, 2), vec![1, 2]);
+        assert_eq!(nearest_nameplate_ids(&ties, 8), vec![1, 2, 5]);
+        let invalid = [
+            (1, f32::NAN),
+            (2, f32::INFINITY),
+            (3, f32::NEG_INFINITY),
+            (4, -2.0),
+            (5, 7.0),
+        ];
+        assert_eq!(nearest_nameplate_ids(&invalid, 8), vec![5]);
+        let zero = [(9, 0.0), (3, 1.0)];
+        assert_eq!(nearest_nameplate_ids(&zero, 8), vec![9, 3]);
+        let a = nearest_nameplate_ids(&mixed, 3);
+        let b = nearest_nameplate_ids(&mixed, 3);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn nearest_nameplate_ids_prefers_near_high_ids_over_slots() {
+        let candidates: Vec<(u16, f32)> = (1u16..=10)
+            .map(|id| (id, (11 - id) as f32 * 10.0))
+            .collect();
+        let expected: Vec<u16> = vec![10, 9, 8, 7, 6, 5, 4, 3];
+        assert_eq!(
+            nearest_nameplate_ids(&candidates, NAMEPLATE_SLOTS),
+            expected
+        );
+        let mut reversed = candidates.clone();
+        reversed.reverse();
+        assert_eq!(nearest_nameplate_ids(&reversed, NAMEPLATE_SLOTS), expected);
     }
 }
