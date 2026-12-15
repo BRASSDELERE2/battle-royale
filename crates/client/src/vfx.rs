@@ -12,7 +12,11 @@
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
 //! a random in-plane spin (0..TAU) and a +-15% size jitter from the VFX RNG so
-//! repeated hits on the same wall do not look stamped. Scorch decals hold full
+//! repeated hits on the same wall do not look stamped, and its jittered base
+//! size is multiplied by the per-weapon [`decal_weapon_scale`] carried in
+//! [`VfxEvent::ImpactDecal`] so heavy guns leave bigger scorch marks and the
+//! SMG smaller ones (legacy [`VfxQueue::impact_decal`] sends a neutral 1.0
+//! scale). Scorch decals hold full
 //! size for [`DECAL_HOLD_S`] (10 s), then shrink linearly to zero over
 //! [`DECAL_FADE_S`] (2 s) and hide, so quiet battlefields clean themselves up
 //! via pooled transforms alone (no per-decal materials). Emission sites
@@ -348,9 +352,15 @@ pub enum VfxEvent {
     },
     /// One scorch decal aligned to the world surface hit at `pos` with
     /// outward `normal` (see [`decal_placement`]). Not density-scaled.
+    /// `size_scale` is the per-weapon scorch size multiplier (see
+    /// [`decal_weapon_scale`]): it multiplies the jittered [`decal_size`]
+    /// base edge length and is sanitized at emit (non-finite falls back to
+    /// 1.0, finite values clamp to `[0.5, 1.5]`). 1.0 is the legacy neutral
+    /// decal; [`VfxQueue::impact_decal`] always sends 1.0.
     ImpactDecal {
         pos: Vec3,
         normal: Vec3,
+        size_scale: f32,
     },
     /// One warm rising muzzle-smoke wisp spawned at `pos` (one per local
     /// shot, independent of `vfx_density`). `size_scale` is the per-weapon
@@ -430,9 +440,26 @@ impl VfxQueue {
         self.events.push(VfxEvent::Casing { pos, vel });
     }
     /// Queue one scorch decal at a world-surface hit `pos` with outward
-    /// surface `normal` (one per world hit, independent of `vfx_density`).
+    /// surface `normal` using the legacy neutral `size_scale` of 1.0 (one
+    /// per world hit, independent of `vfx_density`). Prefer
+    /// [`VfxQueue::impact_decal_for`] when the shooter's weapon id is known
+    /// so heavy guns leave bigger scorch marks and the SMG smaller ones.
     pub fn impact_decal(&mut self, pos: Vec3, normal: Vec3) {
-        self.events.push(VfxEvent::ImpactDecal { pos, normal });
+        self.events.push(VfxEvent::ImpactDecal {
+            pos,
+            normal,
+            size_scale: 1.0,
+        });
+    }
+    /// Queue one scorch decal at a world-surface hit `pos` with outward
+    /// surface `normal` for `weapon_id`, carrying its [`decal_weapon_scale`]
+    /// in the event (one per world hit, independent of `vfx_density`).
+    pub fn impact_decal_for(&mut self, pos: Vec3, normal: Vec3, weapon_id: &str) {
+        self.events.push(VfxEvent::ImpactDecal {
+            pos,
+            normal,
+            size_scale: decal_weapon_scale(weapon_id),
+        });
     }
     /// Queue one warm rising muzzle-smoke wisp at `pos` with the legacy
     /// neutral `size_scale` of 1.0 (one per local shot, independent of
@@ -584,6 +611,21 @@ pub fn hit_pop_weapon_scale(weapon_id: &str) -> f32 {
     match weapon_id {
         "sniper" => 1.35,
         "shotgun" => 1.25,
+        "lmg" => 1.15,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon scorch decal size multiplier: sniper 1.35, shotgun 1.3,
+/// lmg 1.15, smg 0.85, rifle 1.0 and fallback for unknown/empty ids.
+/// Multiplies the jittered [`decal_size`] base edge length of a pooled scorch
+/// decal (`place_decal` sanitizes it through [`sanitize_impact_scale`]).
+/// Always finite and in [0.5, 1.5].
+pub fn decal_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.3,
         "lmg" => 1.15,
         "smg" => 0.85,
         _ => 1.0,
@@ -1497,15 +1539,22 @@ fn emit_event(
             // on Low would read as a bug, not as reduced juice).
             emit_casing(pool, mesh_mats, pos, vel);
         }
-        VfxEvent::ImpactDecal { pos, normal } => {
+        VfxEvent::ImpactDecal {
+            pos,
+            normal,
+            size_scale,
+        } => {
             // Exactly ONE decal per world hit at every quality preset:
             // scorch marks are deliberately NOT scaled by `vfx_density`.
             // One RNG draw pair per decal: random in-plane spin (0..TAU) and
             // size jitter 0..1 (mapped by `decal_size` to 0.85x..1.15x), so
-            // repeated hits on the same wall do not look stamped.
+            // repeated hits on the same wall do not look stamped. The
+            // per-weapon scale multiplies that jittered base size.
             let spin = state.range(0.0, std::f32::consts::TAU);
             let jitter = state.rand();
-            place_decal(pool, transforms, visibility, pos, normal, spin, jitter);
+            place_decal(
+                pool, transforms, visibility, pos, normal, spin, jitter, size_scale,
+            );
         }
         VfxEvent::MuzzleSmoke { pos, size_scale } => {
             // Exactly ONE wisp per local shot at every quality preset, like
@@ -1519,8 +1568,14 @@ fn emit_event(
 
 /// Claim the next round-robin decal slot and place its pre-spawned entity
 /// on the surface hit `(pos, normal)`, spun by `spin` radians in-plane and
-/// sized by `decal_size(jitter01)`. No spawn/despawn: only mutates the
-/// pooled entity's Transform and Visibility.
+/// sized by `decal_size(jitter01) * size_scale`. One decal per world hit,
+/// never density-scaled; the per-weapon `size_scale` is sanitized at entry
+/// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`; see
+/// [`sanitize_impact_scale`]) so direct callers cannot inject NaN into the
+/// pooled slot's transform scale, and multiplies the jittered base size. Fade
+/// still shrinks from the stored `base_scale`. No spawn/despawn: only mutates
+/// the pooled entity's Transform and Visibility.
+#[allow(clippy::too_many_arguments)]
 fn place_decal(
     pool: &mut VfxPool,
     transforms: &mut Query<(&mut Transform, Option<&WorldCamera>)>,
@@ -1529,10 +1584,12 @@ fn place_decal(
     normal: Vec3,
     spin: f32,
     jitter01: f32,
+    size_scale: f32,
 ) {
     if pool.decals.is_empty() {
         return;
     }
+    let scale = sanitize_impact_scale(size_scale);
     let slot = pool.next_decal % pool.decals.len();
     pool.next_decal = decal_next_slot(slot);
     let Some(slot_decal) = pool.decals.get(slot).copied() else {
@@ -1541,7 +1598,7 @@ fn place_decal(
     let entity = slot_decal.entity;
     let (translation, _) = decal_placement(pos, normal);
     let rotation = decal_orientation(normal, spin);
-    let size = decal_size(jitter01);
+    let size = decal_size(jitter01) * scale;
     if let Ok((mut tf, _)) = transforms.get_mut(entity) {
         tf.translation = translation;
         tf.rotation = rotation;
@@ -2173,11 +2230,181 @@ mod tests {
         q.impact_decal(pos, normal);
         assert_eq!(q.events.len(), 1);
         match q.events[0] {
-            VfxEvent::ImpactDecal { pos: p, normal: n } => {
+            VfxEvent::ImpactDecal {
+                pos: p,
+                normal: n,
+                size_scale,
+            } => {
                 assert_eq!(p, pos);
                 assert_eq!(n, normal);
+                assert_eq!(size_scale, 1.0);
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_weapon_scale_per_weapon_and_catalog() {
+        // Rifle baseline and unknown/empty fallbacks.
+        assert_eq!(decal_weapon_scale("rifle"), 1.0);
+        assert_eq!(decal_weapon_scale(""), 1.0);
+        assert_eq!(decal_weapon_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers.
+        assert!((decal_weapon_scale("sniper") - 1.35).abs() < 1e-6);
+        assert!((decal_weapon_scale("shotgun") - 1.3).abs() < 1e-6);
+        assert!((decal_weapon_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((decal_weapon_scale("smg") - 0.85).abs() < 1e-6);
+        // Heavy guns leave bigger scorch marks, SMG smaller ones.
+        assert!(
+            decal_weapon_scale("smg") < decal_weapon_scale("rifle")
+                && decal_weapon_scale("rifle") < decal_weapon_scale("lmg")
+                && decal_weapon_scale("lmg") < decal_weapon_scale("shotgun")
+                && decal_weapon_scale("shotgun") < decal_weapon_scale("sniper")
+        );
+        // Every catalog weapon maps to a finite, positive in-range multiplier.
+        for w in crate::game::weapon_catalog() {
+            let s = decal_weapon_scale(&w.id);
+            assert!(s.is_finite(), "non-finite scale for {}", w.id);
+            assert!(s > 0.0, "non-positive scale for {}", w.id);
+            assert!(
+                (0.5..=1.5).contains(&s),
+                "scale {} out of range for {}",
+                s,
+                w.id
+            );
+        }
+        // Deterministic.
+        for id in ["smg", "rifle", "lmg", "shotgun", "sniper", "", "unknown"] {
+            assert_eq!(decal_weapon_scale(id), decal_weapon_scale(id));
+        }
+    }
+
+    #[test]
+    fn impact_decal_for_records_weapon_scale() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.0, 2.0, 3.0);
+        let normal = Vec3::new(0.0, 0.0, -1.0);
+        q.impact_decal_for(pos, normal, "sniper");
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::ImpactDecal {
+                pos: p,
+                normal: n,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(n, normal);
+                assert!((size_scale - 1.35).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+        // Legacy API keeps the neutral 1.0 scale.
+        q.impact_decal(Vec3::ZERO, Vec3::Y);
+        assert_eq!(q.events.len(), 2);
+        match q.events[1] {
+            VfxEvent::ImpactDecal {
+                pos: p,
+                normal: n,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::ZERO);
+                assert_eq!(n, Vec3::Y);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+        // Unknown ids fall back to the rifle baseline.
+        q.impact_decal_for(pos, normal, "plasma-launcher");
+        assert_eq!(q.events.len(), 3);
+        match q.events[2] {
+            VfxEvent::ImpactDecal {
+                pos: p,
+                normal: n,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(n, normal);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected ImpactDecal, got {other:?}"),
+        }
+        // Deterministic: identical queues produce identical events.
+        let mut a = VfxQueue::default();
+        let mut b = VfxQueue::default();
+        a.impact_decal_for(pos, normal, "lmg");
+        b.impact_decal_for(pos, normal, "lmg");
+        assert_eq!(a.events.len(), 1);
+        assert_eq!(b.events.len(), 1);
+        match (&a.events[0], &b.events[0]) {
+            (
+                VfxEvent::ImpactDecal {
+                    pos: pa,
+                    normal: na,
+                    size_scale: sa,
+                },
+                VfxEvent::ImpactDecal {
+                    pos: pb,
+                    normal: nb,
+                    size_scale: sb,
+                },
+            ) => {
+                assert_eq!(pa, pb);
+                assert_eq!(na, nb);
+                assert_eq!(sa, sb);
+                assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+            }
+            other => panic!("expected two ImpactDecal events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_weapon_scale_keeps_scaled_size_bounded() {
+        let lo = DECAL_SIZE_M * 0.85 * 0.5;
+        let hi = DECAL_SIZE_M * 1.15 * 1.5;
+        let jitters = [0.0f32, 0.25, 0.5, 0.75, 1.0];
+        for j in jitters {
+            for w in crate::game::weapon_catalog() {
+                let s = decal_size(j) * sanitize_impact_scale(decal_weapon_scale(&w.id));
+                assert!(s.is_finite() && s > 0.0, "bad size {s} for {}", w.id);
+                assert!(
+                    s >= lo - 1e-6 && s <= hi + 1e-6,
+                    "size {s} out of range [{lo}, {hi}] for {} j={j}",
+                    w.id
+                );
+            }
+            // Same jitter: snipers leave larger decals than the SMG.
+            let sniper = decal_size(j) * sanitize_impact_scale(decal_weapon_scale("sniper"));
+            let smg = decal_size(j) * sanitize_impact_scale(decal_weapon_scale("smg"));
+            assert!(
+                sniper > smg,
+                "j={j}: sniper {sniper} should exceed smg {smg}"
+            );
+        }
+        // Bad stored scales sanitize into range and still produce sane sizes.
+        let bad_scales = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -4.0, 99.0];
+        for bad in bad_scales {
+            let scale = sanitize_impact_scale(bad);
+            assert!(scale.is_finite(), "sanitized scale not finite for {bad}");
+            assert!(
+                (0.5..=1.5).contains(&scale),
+                "sanitized scale {scale} out of range for {bad}"
+            );
+            for j in jitters {
+                let s = decal_size(j) * scale;
+                assert!(
+                    s.is_finite() && s > 0.0 && s >= lo - 1e-6 && s <= hi + 1e-6,
+                    "bad size {s} for bad scale {bad} j={j}"
+                );
+            }
+        }
+        // Deterministic.
+        for j in jitters {
+            for id in ["smg", "rifle", "lmg", "shotgun", "sniper", "", "unknown"] {
+                let a = decal_size(j) * sanitize_impact_scale(decal_weapon_scale(id));
+                let b = decal_size(j) * sanitize_impact_scale(decal_weapon_scale(id));
+                assert_eq!(a, b);
+            }
         }
     }
 

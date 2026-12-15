@@ -2205,11 +2205,14 @@ fn fixed_tick(
             vfx_q.impact_burst_for(end, remote_hit, &local.weapon.id);
         }
         // Scorch decal only when the shot actually struck world geometry
-        // and no remote player intercepted it first.
+        // and no remote player intercepted it first; its size carries the
+        // shooter's per-weapon `decal_weapon_scale` (heavier guns leave bigger
+        // scorch marks, the SMG smaller ones), still one decal per world hit
+        // and never density-scaled.
         if let Some(hit) = world_hit
             && !remote_hit
         {
-            vfx_q.impact_decal(hit.point, hit.normal);
+            vfx_q.impact_decal_for(hit.point, hit.normal, &local.weapon.id);
         }
         audio_q.push_event(SfxEvent::WeaponFire {
             weapon: WeaponKind::from_weapon_id(&local.weapon.id),
