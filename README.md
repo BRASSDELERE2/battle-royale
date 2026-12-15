@@ -667,7 +667,18 @@ Working, in the current build:
   8 mm vertical eye offset at full sprint, scaled by horizontal speed and
   using the matching viewmodel bob phase; zero at rest or when dead, shared
   by the world and viewmodel cameras), and both cameras get a
-  brief per-weapon recoil punch on each shot and a landing dip on hard
+  brief per-weapon recoil punch on each shot (now recovering at a per-weapon
+  rate: `cam_punch_decay(punch, dt, weapon_id)` scales positive finite `dt`
+  by `cam_punch_recovery_scale` (sniper 0.85, shotgun 0.9, lmg 0.95,
+  smg 1.25, rifle/unknown/empty 1.0; bounded [0.8, 1.3]) and delegates to
+  `punch_decay`, so the `CAM_PUNCH_DECAY_PER_S = 7.5` decay rate runs slower
+  for heavy weapons and quicker for the SMG while all `punch_decay` guards
+  are preserved (non-finite punch -> 0.0, clamp 0.0..=1.0, non-finite or
+  non-positive `dt` returns the clamped punch unchanged, floored at 0.0),
+  wired into `update_viewmodel` as `local.cam_punch = cam_punch_decay(local.cam_punch,
+  dt, &local.weapon.id)`, with the initial punch weight `cam_punch_scale`,
+  the pitch/roll amplitudes and the shared two-camera rotation unchanged)
+  and a landing dip on hard
   landings; the shared camera landing dip stays unchanged
   (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m, ramping between
   `LAND_DIP_MIN_VY = -4.0` and `LAND_DIP_FULL_VY = -12.0` m/s, decaying at
