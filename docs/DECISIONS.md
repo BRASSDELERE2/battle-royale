@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#535)
+## Client feature/graphics pass (2026-12-15, PRs #394-#540)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1096,6 +1096,54 @@
   update_resume_hint.after(update_hud))`. Module docs updated; test
   `resume_hint_visible_only_unlocked_live_alive_with_hud_shown` covers all
   32 combinations plus single-blocker negatives.
+- **Keyboard menu navigation tick (#537)**: pure
+  `pub fn menu_nav_tick_needed(before, after) -> bool` in `menu.rs`
+  returns `before != after`. `menu_keyboard` takes
+  `mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>`, records
+  `let before = menu.selected;` after the screen-change reset and the
+  `count == 0` guard, and after the ArrowUp/ArrowDown handling pushes one
+  `SfxEvent::UiHover` when `menu_nav_tick_needed(before, menu.selected)`
+  and the queue exists. Silent on Hidden, single-row screens, screen-change
+  resets, cancelling arrows (both pressed netting out) and
+  Enter/Space/Escape/Left/Right. Module docs updated; tests
+  `menu_keyboard_nav_ticks_on_selection_change` and
+  `menu_nav_tick_needed_only_when_selection_changes`.
+- **Per-weapon muzzle light range (#538)**: `MUZZLE_LIGHT_BASE_RANGE_M =
+  8.0` in `game.rs` and pure `pub fn muzzle_light_range(weapon_id) -> f32`
+  (sniper 10.0, shotgun 9.0, lmg 8.8, smg 6.5, rifle 8.0 and fallback for
+  unknown/empty ids). The muzzle `PointLight` spawn uses
+  `range: MUZZLE_LIGHT_BASE_RANGE_M`, and the `update_viewmodel`
+  weapon-change block sets `pl.range = muzzle_light_range(&local.weapon.id);`
+  right after `pl.color`. Module docs updated; tests
+  `muzzle_light_range_per_weapon_and_catalog` and
+  `muzzle_light_range_aligns_with_intensity_weights`.
+- **Keyboard menu activation click (#539)**: `menu_keyboard` tracks
+  `let mut clicked = false;` across the Enter/Space, ArrowRight and
+  ArrowLeft branches; each computes `action_for(...)`, sets `clicked = true`
+  only when the result is `Some`, and assigns `pending.0 = action` exactly
+  as before (including `None`). After the branches, at most one
+  `SfxEvent::UiClick` is pushed via `audio_q` when `clicked`. ArrowUp/Down
+  stay UiHover-only, Escape/Back early-returns silently, and Hidden,
+  screen-change resets and `None` actions stay silent; several activation
+  keys in one frame still yield one click. Module docs updated; tests
+  `menu_keyboard_activation_plays_ui_click` and the updated
+  `menu_keyboard_nav_ticks_on_selection_change` (Enter now expects a
+  single UiClick while Escape still asserts an empty queue).
+- **Nearest visible remote nameplates (#540)**: pure
+  `pub fn nearest_nameplate_ids(candidates: &[(u16, f32)], limit: usize) ->
+  Vec<u16>` in `hud.rs` filters finite non-negative distances, sorts by
+  distance ascending (`total_cmp`) then id ascending, and truncates to
+  `limit` (empty for `limit == 0` or no valid candidates). `update_nameplates`
+  now collects every remote that passes the alive, sample, finite-distance,
+  projection, `nameplate_visible` and LOS checks into `NameplateCandidate
+  { id, hp, dist, left, top }` (no early id-sorted break at
+  `NAMEPLATE_SLOTS`), picks the nearest up to 8 with the helper, and fills
+  the pooled slots nearest-first. Rationale: previously the lowest-id
+  visible candidates filled the pool, so far / occluded low-id remotes could
+  starve nearer high-id players; the cap is applied only after
+  visibility/LOS. Module docs updated; tests
+  `nearest_nameplate_ids_sorts_caps_and_tiebreaks` and
+  `nearest_nameplate_ids_prefers_near_high_ids_over_slots`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
