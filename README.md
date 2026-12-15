@@ -347,11 +347,19 @@ Working, in the current build:
   two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
-  with a fixed per-index phase). Combat VFX are pooled with a
+  with a fixed per-index phase, and each mote carrying a fixed
+  deterministic colour temperature interpolated from pale cool blue-white
+  `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
+  per-index hash `mote_color`, still combined with fade + twinkle and
+  live-match-only visibility). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
   0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs
-  5 sparks (still scaled by effects density), local and remote
+  5 sparks (still scaled by effects density), and hit-pop size and spark
+  burst also scale per weapon (sniper 1.35x, shotgun 1.25x, LMG 1.15x,
+  SMG 0.85x, rifle/unknown 1.0x), clamped to 0.5..1.5 with a non-finite
+  fallback of 1.0 while the kill/hit base curve, lifetimes and spin stay
+  unchanged, local and remote
   landing/footstep dust, a pooled slide dust trail kicked up behind the
   player while sliding on the ground (a 2-particle puff every ~0.08 s,
   spawned 0.25 m behind along horizontal velocity, still density-scaled),
