@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#610)
+## Client feature/graphics pass (2026-12-15, PRs #394-#612)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1843,6 +1843,22 @@
   docs; tests `casing_spin_scaled_matches_base_and_per_weapon_scale`
   (per-axis ordering smg < rifle < lmg < shotgun < sniper) and
   `casing_spin_scaled_sanitizes_bad_scales`.
+- **Equip toast weapon stats (#612)**: `hud.rs` gains pure
+  `pub fn equip_toast_stats_line(def: &shared::data::WeaponDef) -> String`
+  right after `equip_toast_line`: it formats
+  `EQUIPPED  {NAME}  ({mag} MAG, {dmg:.0} DMG)`, e.g. for the catalog
+  Rifle `EQUIPPED  RIFLE  (30 MAG, 25 DMG)`. The name is trimmed with the
+  trimmed weapon id as fallback when blank, then upper-cased through
+  `equip_toast_line`; total damage per shot is `damage * pellets.max(1)`,
+  non-finite or non-positive damage becomes 0, and an overflowing product
+  collapses to 0 so the line never prints NaN/inf. Single-line ASCII,
+  deterministic. `update_hud`'s pooled equip-toast loop now calls
+  `equip_toast_stats_line(&local.weapon)` instead of
+  `equip_toast_line(&local.weapon.name)`; `equip_toast_line`,
+  `equip_toast_color`, `equip_toast_alpha`, the fade timer and the
+  hide/visibility logic are unchanged. Loop comment and module docs
+  updated; tests `equip_toast_stats_line_formats_mag_and_total_damage` and
+  `equip_toast_stats_line_matches_catalog_weapons`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
