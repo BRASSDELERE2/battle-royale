@@ -17,7 +17,10 @@
 //! from the pale terrain dust, with its initial size scaled per weapon via
 //! [`muzzle_smoke_scale`] and its lifetime scaled per weapon via
 //! [`muzzle_smoke_life_scale`] so heavy guns leave a bigger puff that lingers
-//! longer and the SMG a smaller, quicker-clearing one), and pooled scorch
+//! longer and the SMG a smaller, quicker-clearing one; the plume's upward
+//! rise and lateral drift also scale per weapon with the same smoke size
+//! multiplier via [`muzzle_smoke_plume_velocity`], while spin stays identical
+//! across weapons), and pooled scorch
 //! decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
@@ -479,7 +482,10 @@ pub enum VfxEvent {
     /// One warm rising muzzle-smoke wisp spawned at `pos` (one per local
     /// shot, independent of `vfx_density`). `size_scale` is the per-weapon
     /// initial size multiplier (see [`muzzle_smoke_scale`]); it is clamped
-    /// to `[0.5, 1.5]` at emit and non-finite values fall back to 1.0.
+    /// to `[0.5, 1.5]` at emit and non-finite values fall back to 1.0. It
+    /// also scales the plume's sampled rise and lateral drift velocity via
+    /// [`muzzle_smoke_plume_velocity`] (sanitised the same way), while the
+    /// wisp's tumble spin stays identical across weapons.
     /// `life_scale` is the per-weapon lifetime multiplier (see
     /// [`muzzle_smoke_life_scale`]) that multiplies [`MUZZLE_SMOKE_LIFE_S`];
     /// it is sanitized the same way at emit (non-finite falls back to 1.0,
@@ -656,8 +662,9 @@ impl VfxQueue {
     /// Queue one warm rising muzzle-smoke wisp at `pos` for `weapon_id`,
     /// carrying its [`muzzle_smoke_scale`] and [`muzzle_smoke_life_scale`] in
     /// the event (one per local shot, independent of `vfx_density`) so heavy
-    /// guns leave a bigger puff that lingers longer and the SMG a smaller,
-    /// quicker-clearing one.
+    /// guns leave a bigger puff that lingers longer and billows higher and
+    /// wider (via [`muzzle_smoke_plume_velocity`]) while the SMG's smaller
+    /// wisp clears quicker and rises more gently.
     pub fn muzzle_smoke_for(&mut self, pos: Vec3, weapon_id: &str) {
         self.events.push(VfxEvent::MuzzleSmoke {
             pos,
@@ -1158,6 +1165,21 @@ pub const MUZZLE_SMOKE_LIFE_S: f32 = 0.7;
 #[allow(dead_code)] // documents the per-weapon lifetime; the emit path uses the stored sanitized scale
 pub fn muzzle_smoke_life_s(weapon_id: &str) -> f32 {
     MUZZLE_SMOKE_LIFE_S * muzzle_smoke_life_scale(weapon_id)
+}
+
+/// Scale a sampled muzzle-smoke plume velocity by the per-weapon
+/// `size_scale`: sanitised via [`sanitize_impact_scale`] (non-finite ->
+/// 1.0, finite clamped `[0.5, 1.5]`), multiplying all three components
+/// (upward rise plus lateral drift/depth) so heavy guns' bigger puffs
+/// billow higher and wider while the SMG's tighter wisp rises more
+/// gently; scale 1.0 (rifle/unknown ids) returns `vel` exactly. Any
+/// non-finite velocity component yields `Vec3::ZERO` so the result is
+/// always finite. Pure and deterministic.
+pub fn muzzle_smoke_plume_velocity(vel: Vec3, size_scale: f32) -> Vec3 {
+    if !vel.is_finite() {
+        return Vec3::ZERO;
+    }
+    vel * sanitize_impact_scale(size_scale)
 }
 
 /// Initial upward speed (m/s) of a muzzle-smoke wisp, plus the magnitude of
@@ -2005,8 +2027,8 @@ fn emit_event(
             // Exactly ONE wisp per local shot at every quality preset, like
             // casings: the gun smoke is deliberately NOT scaled by
             // `vfx_density` (a missing wisp on Low would read as a bug).
-            // Only its initial size and lifetime follow the per-weapon
-            // multipliers.
+            // Only its initial size, plume velocity (rise/drift) and
+            // lifetime follow the per-weapon multipliers; spin stays uniform.
             emit_muzzle_smoke(pool, state, mesh_mats, pos, size_scale, life_scale);
         }
     }
@@ -2200,11 +2222,11 @@ fn emit_casing(
 /// lateral drift, a short per-weapon life and a slightly oversized start so
 /// it swells and clears faster than terrain dust. `size_scale` is the
 /// per-weapon size multiplier (sanitized: non-finite falls back to 1.0 and
-/// finite values clamp to `[0.5, 1.5]`) applied only to the initial size;
-/// `life_scale` is the per-weapon lifetime multiplier (sanitized the same
-/// way through [`sanitize_impact_scale`]) applied only to
-/// [`MUZZLE_SMOKE_LIFE_S`]. Rise, drift and spin stay identical across
-/// weapons.
+/// finite values clamp to `[0.5, 1.5]`) applied to the initial size and,
+/// through [`muzzle_smoke_plume_velocity`], to the sampled rise and lateral
+/// drift velocity; `life_scale` is the per-weapon lifetime multiplier
+/// (sanitized the same way through [`sanitize_impact_scale`]) applied only
+/// to [`MUZZLE_SMOKE_LIFE_S`]. Spin stays identical across weapons.
 fn emit_muzzle_smoke(
     pool: &mut VfxPool,
     state: &mut VfxState,
@@ -2225,6 +2247,7 @@ fn emit_muzzle_smoke(
         MUZZLE_SMOKE_RISE,
         state.range(-MUZZLE_SMOKE_DRIFT, MUZZLE_SMOKE_DRIFT),
     );
+    let vel = muzzle_smoke_plume_velocity(vel, size_scale);
     let spin = Vec3::new(
         state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
         state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
@@ -4181,6 +4204,142 @@ mod tests {
             }
             other => panic!("expected two MuzzleSmoke events, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn muzzle_smoke_plume_velocity_scales_rise_and_drift() {
+        let vels = [
+            Vec3::new(0.25, 0.55, -0.25),
+            Vec3::new(0.0, 0.55, 0.0),
+            Vec3::new(-0.1, 0.55, 0.2),
+        ];
+        let scales = [0.5_f32, 0.8, 1.0, 1.15, 1.35, 1.5];
+        for vel in vels {
+            for s in scales {
+                let got = muzzle_smoke_plume_velocity(vel, s);
+                let expected = vel * s;
+                for axis in 0..3 {
+                    assert!(
+                        (got[axis] - expected[axis]).abs() < 1e-6,
+                        "vel={vel:?} scale={s} axis={axis} got={got:?} expected={expected:?}"
+                    );
+                }
+            }
+            // Scale 1.0 returns the sample bit-for-bit.
+            assert_eq!(muzzle_smoke_plume_velocity(vel, 1.0), vel);
+            // Non-finite scales sanitise to 1.0 and return the sample exactly.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(muzzle_smoke_plume_velocity(vel, bad), vel);
+            }
+            // Low scales clamp to 0.5.
+            for low in [0.0_f32, -3.0] {
+                let got = muzzle_smoke_plume_velocity(vel, low);
+                let expected = vel * 0.5;
+                for axis in 0..3 {
+                    assert!(
+                        (got[axis] - expected[axis]).abs() < 1e-6,
+                        "vel={vel:?} low scale={low} axis={axis} got={got:?}"
+                    );
+                }
+            }
+            // High scales clamp to 1.5.
+            let high = muzzle_smoke_plume_velocity(vel, 9.0);
+            let expected_high = vel * 1.5;
+            for axis in 0..3 {
+                assert!(
+                    (high[axis] - expected_high[axis]).abs() < 1e-6,
+                    "vel={vel:?} high scale axis={axis} got={high:?}"
+                );
+            }
+            assert_eq!(
+                muzzle_smoke_plume_velocity(vel, 1.35),
+                muzzle_smoke_plume_velocity(vel, 1.35),
+                "deterministic"
+            );
+        }
+        // Any non-finite velocity component yields Vec3::ZERO exactly.
+        for bad_vel in [
+            Vec3::new(f32::NAN, 0.55, 0.0),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, 0.55, f32::NEG_INFINITY),
+            Vec3::new(f32::NAN, f32::NAN, f32::NAN),
+        ] {
+            for s in [0.5_f32, 1.0, 1.35] {
+                assert_eq!(muzzle_smoke_plume_velocity(bad_vel, s), Vec3::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_plume_velocity_biases_heavy_and_smg() {
+        let base = Vec3::new(0.25, 0.55, -0.25);
+        let rise = MUZZLE_SMOKE_RISE;
+        let drift = MUZZLE_SMOKE_DRIFT;
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"] {
+            let s = muzzle_smoke_scale(id);
+            let got = muzzle_smoke_plume_velocity(base, s);
+            let expected = base * s;
+            for axis in 0..3 {
+                assert!(
+                    (got[axis] - expected[axis]).abs() < 1e-6,
+                    "id={id} axis={axis} got={got:?} expected={expected:?}"
+                );
+            }
+            assert!(got.is_finite(), "id={id} produced non-finite {got:?}");
+            assert!(
+                got.y.abs() <= rise * 1.5 + 1e-5,
+                "id={id} rise {} out of bounds",
+                got.y
+            );
+            assert!(
+                got.x.abs() <= drift * 1.5 + 1e-5,
+                "id={id} x drift {} out of bounds",
+                got.x
+            );
+            assert!(
+                got.z.abs() <= drift * 1.5 + 1e-5,
+                "id={id} z drift {} out of bounds",
+                got.z
+            );
+            assert_eq!(
+                got,
+                muzzle_smoke_plume_velocity(base, s),
+                "id={id} deterministic"
+            );
+        }
+        for id in ["rifle", "", "railgun"] {
+            let got = muzzle_smoke_plume_velocity(base, muzzle_smoke_scale(id));
+            for axis in 0..3 {
+                assert!(
+                    (got[axis] - base[axis]).abs() < 1e-6,
+                    "id={id} axis={axis} must equal base, got {got:?}"
+                );
+            }
+        }
+        let sniper = muzzle_smoke_plume_velocity(base, muzzle_smoke_scale("sniper"));
+        let rifle = muzzle_smoke_plume_velocity(base, muzzle_smoke_scale("rifle"));
+        let smg = muzzle_smoke_plume_velocity(base, muzzle_smoke_scale("smg"));
+        assert!(
+            sniper.y > rifle.y && rifle.y > smg.y,
+            "expected sniper {} > rifle {} > smg {} rise",
+            sniper.y,
+            rifle.y,
+            smg.y
+        );
+        assert!(
+            sniper.x.abs() > rifle.x.abs() && rifle.x.abs() > smg.x.abs(),
+            "expected sniper {} > rifle {} > smg {} x drift",
+            sniper.x.abs(),
+            rifle.x.abs(),
+            smg.x.abs()
+        );
+        assert!(
+            sniper.z.abs() > rifle.z.abs() && rifle.z.abs() > smg.z.abs(),
+            "expected sniper {} > rifle {} > smg {} z drift",
+            sniper.z.abs(),
+            rifle.z.abs(),
+            smg.z.abs()
+        );
     }
 
     #[test]
