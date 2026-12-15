@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#576)
+## Client feature/graphics pass (2026-12-15, PRs #394-#578)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1449,6 +1449,39 @@
   `crosshair_hits_target_guards_non_finite_and_degenerate`,
   `aim_direction_matches_fire_path_and_guards` and
   `crosshair_color_priority_reload_hit_target_normal`.
+- **Attached grapple anchor marker (#578)**: `grapple_aim.rs` gains a
+  second pooled entity `pub struct GrappleAnchorMarker` (named
+  `GrappleAnchorMarker`) shown while the grapple is attached.
+  `pub const GRAPPLE_ANCHOR_MARKER_SIZE_M: f32 = 0.15`,
+  `pub const GRAPPLE_ANCHOR_PULSE_RATE: f32 = 3.2`, `pub const
+  GRAPPLE_ANCHOR_PULSE_AMP: f32 = 0.12`, private
+  `GRAPPLE_ANCHOR_SPIN_RATE = -1.2`, and cyan/ice-blue palette
+  `GRAPPLE_ANCHOR_BASE_RGB = [0.45, 0.85, 1.0]`, `GRAPPLE_ANCHOR_GLOW_RGB
+  = [0.78, 0.96, 1.0]`, `GRAPPLE_ANCHOR_BASE_EMISSIVE = [0.45, 1.1, 1.6]`,
+  `GRAPPLE_ANCHOR_GLOW_EMISSIVE = [0.9, 1.7, 2.3]`. Pure helpers:
+  `grapple_anchor_visible(lobby_state, alive, phase, anchor)` (live
+  `lobby_state == 2`, alive, `GrapplePhase::Attached`, finite anchor),
+  `grapple_anchor_marker_scale(t)` (sine pulse around the base size at the
+  anchor rate/amp; non-finite `t` -> base size), and
+  `grapple_anchor_glow(t)` (per-channel lerp base -> glow with
+  `s = 0.5 + 0.5 * sin(t * GRAPPLE_ANCHOR_PULSE_RATE)`; non-finite `t` ->
+  base colours). `spawn_grapple_anchor_marker` spawns one hidden
+  octahedron using `build_grapple_aim_marker_mesh()`, with an additive
+  unlit material from the base colours (`cull_mode: None`,
+  `fog_enabled: false`, `NotShadowCaster`, `NotShadowReceiver`,
+  `NoFrustumCulling`). `update_grapple_anchor` shows it at
+  `grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M)` when
+  `grapple_anchor_visible` holds and a camera exists, with reverse Y spin
+  (`t * GRAPPLE_ANCHOR_SPIN_RATE`), scale pulse and cyan glow material
+  interpolation, and hides it otherwise; it takes optional
+  `LocalPlayer` and `Assets<StandardMaterial>`. `install` adds Startup
+  `(spawn_grapple_aim_marker, spawn_grapple_anchor_marker)` and Update
+  `(update_grapple_aim, update_grapple_anchor)`; existing aim marker
+  behaviour is unchanged. Module header gains an "Attached anchor marker"
+  paragraph; tests `grapple_anchor_visible_only_live_alive_attached_finite`,
+  `grapple_anchor_marker_scale_pulses_bounded_and_guards`,
+  `grapple_anchor_glow_pulses_cyan_and_guards` and
+  `grapple_aim_marker_pos_reused_for_anchor_lift`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
