@@ -255,7 +255,16 @@ Working, in the current build:
   line (while ready with a valid finite aim anchor it shows the approximate
   anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
   `GRAPPLE READY` without one, and keeping the `GRAPPLE REJECTED`,
-  `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states), hitmarker (the centre
+  `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states; the line is now coloured
+  by state via `grapple_line_color`: gold `[1.0, 0.8, 0.4]` for
+  `GRAPPLE READY` (the original spawn colour), cyan `[0.55, 0.9, 1.0]` for
+  `GRAPPLE ATTACHED` (matching the attached-anchor marker), dim slate
+  `[0.62, 0.68, 0.76]` for `GRAPPLE CD`, and while rejected (finite
+  `rejected_timer > 0`, winning regardless of phase) it pulses per sRGB
+  channel between deep red-orange `[1.0, 0.32, 0.24]` and bright
+  `[1.0, 0.56, 0.42]` at 9.0 rad/s (`s = 0.5 + 0.5 * sin(t * 9.0)`,
+  non-finite time treated as 0.0 -> midpoint), with the line text
+  (`grapple_hud_line`), position, 15 px size and visibility unchanged), hitmarker (the centre
   `X` keeps its white body-hit / red-orange kill colours and also pops
   its font size from the 34 px base up to ~46 px (`34 * 1.35 = 45.9 px`)
   at hit confirm, decaying linearly back to 34 px with the 0.1 s

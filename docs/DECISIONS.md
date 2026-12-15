@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#682)
+## Client feature/graphics pass (2026-12-15, PRs #394-#684)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2618,6 +2618,32 @@
   `hit_pop_spin_rates_for_scales_base_rates` added, and
   `hit_pop_for_records_weapon_scale` updated for `spin_scale` (legacy 1.0,
   sniper 0.75, smg 1.25, lmg 0.85, unknown 1.0) (592 tests passed at merge).
+- **HUD grapple status line state colours (#684)**: `hud.rs` gains palette
+  constants right after `grapple_hud_line`: `GRAPPLE_READY_COLOR =
+  Color::srgb(1.0, 0.8, 0.4)` (gold, original spawn colour),
+  `GRAPPLE_ATTACHED_COLOR = Color::srgb(0.55, 0.9, 1.0)` (cyan matching the
+  attached-anchor marker), `GRAPPLE_COOLDOWN_COLOR = Color::srgb(0.62, 0.68,
+  0.76)` (dim slate), `GRAPPLE_REJECT_COLOR = Color::srgb(1.0, 0.32, 0.24)`
+  (deep red-orange trough), `GRAPPLE_REJECT_PULSE_COLOR = Color::srgb(1.0,
+  0.56, 0.42)` (bright crest) and `GRAPPLE_REJECT_PULSE_RAD_PER_S = 9.0`.
+  Pure `pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32,
+  t: f32) -> Color`: while a rejection is active (`rejected_timer` finite
+  and positive, regardless of phase) pulses per sRGB channel between
+  `GRAPPLE_REJECT_COLOR` and `GRAPPLE_REJECT_PULSE_COLOR` with
+  `s = 0.5 + 0.5 * sin(t * GRAPPLE_REJECT_PULSE_RAD_PER_S)` (non-finite `t`
+  treated as 0.0 -> midpoint); otherwise `Attached` ->
+  `GRAPPLE_ATTACHED_COLOR`, `Cooldown` -> `GRAPPLE_COOLDOWN_COLOR`, `Ready`
+  -> `GRAPPLE_READY_COLOR`; always opaque, finite and deterministic.
+  `spawn_hud` spawns `GrappleText` with `GRAPPLE_READY_COLOR`, and the
+  `grapple.is_some()` row branch in `update_hud` writes `c.0 =
+  grapple_line_color(local.state.grapple.phase, local.grapple_rejected_timer,
+  t)` every frame after the unchanged text refresh (not gated on the ~0.1 s
+  text refresh so the rejection pulse animates while the text stays cached).
+  The `grapple_hud_line` text format, position, 15 px size and visibility
+  rule stay unchanged. Module docs grapple bullet updated; tests
+  `grapple_line_color_matches_state_palette` and
+  `grapple_line_color_pulses_when_rejected` added (594 tests passed at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
