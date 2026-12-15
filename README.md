@@ -320,9 +320,16 @@ Working, in the current build:
   and 100% opacity at 0.9 rad/s while you are inside it and pulsing more
   strongly between 65% and 100% at 5 rad/s while you are outside it),
   floating weapon crates over floor loot tinted per weapon with
-  glowing additive marker beams above them (the nearest crate inside
+  glowing additive marker beams above them (each weapon's beam now
+  scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /
+  1.1x wide, shotgun 1.1x tall / 1.15x wide, rifle/unknown 1.0x baseline,
+  SMG 0.85x tall / 0.9x wide, with the beam centre raised so its base
+  stays just above the crate, and beams still never bob; the
+  nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
-  highlight it, and both pulse gently by +-8% at 4 rad/s; hovering crates
+  highlight it, with that highlight widening and breathe multiplied on
+  top of the weapon's base beam scale, and both pulse gently by +-8% at
+  4 rad/s; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten

@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#570)
+## Client feature/graphics pass (2026-12-15, PRs #394-#573)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1383,6 +1383,28 @@
   tests `impact_burst_scale_per_weapon_and_catalog`,
   `impact_burst_for_records_weapon_scale` and
   `sanitize_impact_scale_clamps_and_falls_back`.
+- **Per-weapon loot beacon beam scaling (#573)**: `loot_visual.rs` gains
+  pure `pub fn loot_beam_weapon_scale(weapon_id: &str) -> Vec3`: sniper
+  (1.15, 1.35, 1.15), lmg (1.1, 1.2, 1.1), shotgun (1.15, 1.1, 1.15),
+  smg (0.9, 0.85, 0.9), rifle/unknown/empty `Vec3::ONE`; x/z widen the
+  beam cross-section and y stretches height, each component finite in
+  [0.8, 1.4]. `pub fn loot_beam_center_y_for(anchor_y, weapon_id)` treats
+  a non-finite anchor as 0.0 and returns `anchor + LOOT_HOVER_Y +
+  LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5 *
+  scale.y`, keeping the beam base just above the crate; legacy
+  `loot_beam_center_y(anchor_y)` delegates with "rifle" and is marked
+  `#[allow(dead_code)]` (kept for compatibility/tests).
+  `pub fn loot_beam_scale_for(weapon_id, highlighted, t)` returns
+  `loot_highlight_beam_scale_at(highlighted, t) *
+  loot_beam_weapon_scale(weapon_id)`, so the highlight widening (1.6x)
+  and breathe multiply on top of the weapon base scale.
+  `update_loot_visuals` uses `loot_beam_center_y_for(anchor.y,
+  &item.weapon_id)` for beam translation and `loot_beam_scale_for(
+  &item.weapon_id, nearest == Some(i), t)` for beam scale; rotation and
+  material swap are unchanged. Module docs and `loot_beam_center_y` docs
+  updated; tests `loot_beam_weapon_scale_per_weapon_and_catalog`,
+  `loot_beam_center_y_for_scales_with_weapon_height`,
+  `loot_beam_scale_for_combines_weapon_and_highlight`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
