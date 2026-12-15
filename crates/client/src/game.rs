@@ -1,6 +1,11 @@
 //! Client gameplay: FPS camera, fixed-tick prediction + reconciliation,
 //! UDP netcode, remote players, grapple rope, viewmodel, tracers, fire.
 //!
+//! Tracers share one additive material and a fixed 32-slot pool; per-shot
+//! variety comes from [`tracer_tint`] (colour, recoloured in place on weapon
+//! switch) and [`tracer_width_scale`] (thickness multiplier stored with each
+//! queued tracer so remote shots use the shooter's weapon width too).
+//!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
 //! by `BR_MAP` (`build_active_map`, `build_active_map_with_spawns_and_loot`).
@@ -160,6 +165,9 @@ pub fn validation_spawns_on_grid(
 const MOUSE_SENS: f32 = 0.0022;
 const TRACER_POOL: usize = 32;
 const TRACER_LIFE_S: f32 = 0.12;
+/// Base tracer thickness in metres at width scale 1.0 (the rifle baseline),
+/// before the taper curve and any per-weapon [`tracer_width_scale`] factor.
+pub const TRACER_BASE_WIDTH_M: f32 = 0.05;
 /// Hitmarker lifetime (seconds) after a confirmed hit. Public so `hud.rs`
 /// can pin its crosshair hit-pop decay window (`CROSS_HIT_POP_S`) to this
 /// value: the pop must end exactly as the hitmarker clears.
@@ -329,7 +337,10 @@ pub struct LocalPlayer {
     pub match_seed: u32,
     pub need_snap: bool,
     pub last_ack_pos: Vec3,
-    pub pending_tracers: Vec<(Vec3, Vec3)>,
+    /// Shots queued for the next `update_tracers` tick: `(from, to, width_scale)`
+    /// where `width_scale` is [`tracer_width_scale`] for the shooter's weapon
+    /// (so remote tracers keep their own thickness, not the local gun's).
+    pub pending_tracers: Vec<(Vec3, Vec3, f32)>,
     /// Accumulated walk-bob phase (radians): advanced in `fixed_tick` by
     /// horizontal speed * dt * 1.6. The viewmodel uses `(bob_phase * 2.0).sin()`
     /// for its vertical bob, and [`camera_bob_offset`] uses the same phase so
@@ -665,6 +676,9 @@ pub struct Tracer {
     pub to: Vec3,
     pub age: f32,
     pub active: bool,
+    /// Per-weapon thickness multiplier captured when the shot was queued
+    /// (sanitised to `0.5..=2.0`, 1.0 for non-finite input).
+    pub width_scale: f32,
 }
 
 #[derive(Resource, Default)]
@@ -791,6 +805,20 @@ pub fn tracer_tint(weapon_id: &str) -> TracerTint {
             base: [1.0, 0.85, 0.40],
             emissive: [1.60, 1.05, 0.35],
         },
+    }
+}
+
+/// Per-weapon thickness multiplier for the shared tracer pool, keyed by
+/// weapon id: sniper 1.5 (heavy bolt streak), lmg 1.2, rifle 1.0 baseline
+/// (also fallback for unknown/empty ids), shotgun 0.85, smg 0.75 so rapid
+/// fire stays light. Always finite and in [0.5, 2.0].
+pub fn tracer_width_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.5,
+        "lmg" => 1.2,
+        "shotgun" => 0.85,
+        "smg" => 0.75,
+        _ => 1.0,
     }
 }
 
@@ -1261,6 +1289,7 @@ fn setup_visuals(
             to: Vec3::ZERO,
             age: 0.0,
             active: false,
+            width_scale: 1.0,
         });
     }
 
@@ -2038,7 +2067,10 @@ fn fixed_tick(
             local.tentative_hitmarker = true;
             local.hitmarker_timer = HITMARKER_S;
         }
-        local.pending_tracers.push((origin + dir * 0.6, end));
+        let width_scale = tracer_width_scale(&local.weapon.id);
+        local
+            .pending_tracers
+            .push((origin + dir * 0.6, end, width_scale));
         if world_end.is_some() || remote_hit {
             vfx_q.impact_burst(end, remote_hit);
         }
@@ -2355,7 +2387,10 @@ fn net_recv(
                         let end = world_hit
                             .map(|h| origin + dir * h.dist)
                             .unwrap_or(origin + dir * range);
-                        local.pending_tracers.push((origin + dir * 0.6, end));
+                        let width_scale = tracer_width_scale(&weapon_id);
+                        local
+                            .pending_tracers
+                            .push((origin + dir * 0.6, end, width_scale));
                         let dist_to_me = origin.distance(local.state.pos);
                         audio_q.push(AudioCue::at(
                             SfxEvent::WeaponFire {
@@ -3996,8 +4031,8 @@ fn update_tracers(
 ) {
     let dt = time.delta_secs();
     // Activate queued shots round-robin from the pool.
-    let queued: Vec<(Vec3, Vec3)> = std::mem::take(&mut local.pending_tracers);
-    for (from, to) in queued {
+    let queued: Vec<(Vec3, Vec3, f32)> = std::mem::take(&mut local.pending_tracers);
+    for (from, to, width_scale) in queued {
         if pool.items.is_empty() {
             break;
         }
@@ -4007,6 +4042,11 @@ fn update_tracers(
         pool.items[idx].to = to;
         pool.items[idx].age = 0.0;
         pool.items[idx].active = true;
+        pool.items[idx].width_scale = if width_scale.is_finite() {
+            width_scale.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
     }
     for tr in pool.items.iter_mut() {
         if !tr.active {
@@ -4021,9 +4061,10 @@ fn update_tracers(
             }
             continue;
         }
-        // Fade curve: thickness tapers 0.05 -> ~0.006 and the tail end
-        // recedes toward the target (shared additive material, so scale
-        // is the fade proxy). Reads faster than the old 0.03/0.06s streak.
+        // Fade curve: thickness tapers from the base width scaled by the
+        // weapon's width scale down to ~0.12x, and the tail end recedes
+        // toward the target (shared additive material, so scale is the fade
+        // proxy). Reads faster than the old 0.03/0.06s streak.
         let t01 = (tr.age / TRACER_LIFE_S).clamp(0.0, 1.0);
         let from = tr.from.lerp(tr.to, t01 * 0.45);
         let dir = tr.to - from;
@@ -4035,7 +4076,7 @@ fn update_tracers(
         };
         let mid = (from + tr.to) * 0.5;
         let mut tf = Transform::from_translation(mid).looking_at(tr.to, up);
-        let thick = 0.05 * (1.0 - t01).powf(1.5).max(0.12);
+        let thick = TRACER_BASE_WIDTH_M * tr.width_scale * (1.0 - t01).powf(1.5).max(0.12);
         tf.scale = Vec3::new(thick, thick, len);
         if let Ok(mut t) = transforms.get_mut(e) {
             *t = tf;
@@ -6613,5 +6654,78 @@ mod tests {
         assert!(sniper_frames <= 20, "sniper took {sniper_frames} frames");
         // SMG settles strictly earlier than the sniper.
         assert!(smg_frames < sniper_frames);
+    }
+
+    #[test]
+    fn tracer_width_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown and empty ids fall back to it.
+        assert_eq!(tracer_width_scale("rifle"), 1.0);
+        assert_eq!(tracer_width_scale("plasma-launcher"), 1.0);
+        assert_eq!(tracer_width_scale(""), 1.0);
+        // Exact per-weapon multipliers.
+        let smg = tracer_width_scale("smg");
+        let shotgun = tracer_width_scale("shotgun");
+        let rifle = tracer_width_scale("rifle");
+        let lmg = tracer_width_scale("lmg");
+        let sniper = tracer_width_scale("sniper");
+        assert!((sniper - 1.5).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.2).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 0.85).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.75).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavy single-shot streaks read thicker than rapid fire.
+        assert!(smg < shotgun, "smg {smg} shotgun {shotgun}");
+        assert!(shotgun < rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle < lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = tracer_width_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=2.0).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(tracer_width_scale(id), tracer_width_scale(id));
+        }
+        // Base thickness constant preserves the historical rifle look.
+        assert_eq!(TRACER_BASE_WIDTH_M, 0.05);
+        assert!(TRACER_BASE_WIDTH_M.is_finite() && TRACER_BASE_WIDTH_M > 0.0);
+    }
+
+    #[test]
+    fn tracer_width_scale_keeps_widths_positive_across_life() {
+        let thickness =
+            |scale: f32, t01: f32| TRACER_BASE_WIDTH_M * scale * (1.0 - t01).powf(1.5).max(0.12);
+        let smg = tracer_width_scale("smg");
+        let sniper = tracer_width_scale("sniper");
+        let samples = [0.0_f32, 0.25, 0.5, 0.75, 1.0];
+        for t01 in samples {
+            // SMG stays thinner than the sniper bolt at every life sample.
+            let smg_t = thickness(smg, t01);
+            let sniper_t = thickness(sniper, t01);
+            assert!(smg_t.is_finite() && smg_t > 0.0, "smg t01={t01}: {smg_t}");
+            assert!(
+                sniper_t.is_finite() && sniper_t > 0.0,
+                "sniper t01={t01}: {sniper_t}"
+            );
+            assert!(smg_t < sniper_t, "t01={t01}: smg {smg_t} sniper {sniper_t}");
+            // Endpoints pin the taper curve: full base width at birth and
+            // the 0.12 floor at expiry, scaled by the weapon multiplier.
+            let base = TRACER_BASE_WIDTH_M * smg;
+            if t01 == 0.0 {
+                assert!((smg_t - base).abs() < 1e-6, "t01=0 smg {smg_t}");
+            }
+            if t01 == 1.0 {
+                assert!((smg_t - base * 0.12).abs() < 1e-6, "t01=1 smg {smg_t}");
+            }
+        }
+        // Every catalog weapon, at every sample, stays finite and positive.
+        for w in weapon_catalog() {
+            let scale = tracer_width_scale(&w.id);
+            for t01 in samples {
+                let t = thickness(scale, t01);
+                assert!(t.is_finite() && t > 0.0, "{} t01={t01} thickness {t}", w.id);
+            }
+        }
     }
 }
