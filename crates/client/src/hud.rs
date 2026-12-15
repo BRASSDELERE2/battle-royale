@@ -103,7 +103,14 @@
 //!   for the `X` and ~23.0 px for the subline, the SMG stays tighter at
 //!   ~44.1 px / ~20.8 px, rifle/unknown/empty ids reproduce the original
 //!   45.9 px / 21.6 px exactly, and non-positive or non-finite timers return
-//!   the 34 px / 16 px base for every weapon. The dynamic crosshair ticks also
+//!   the 34 px / 16 px base for every weapon. Kill confirms now boost the pop
+//!   amplitude by [`HIT_KILL_POP_BOOST`] = 1.25 via
+//!   [`hitmarker_font_size_event`] / [`hit_sub_font_size_event`] (killed hit
+//!   peaks: rifle X 48.875 px, sniper 52.59375 px, SMG 46.64375 px; subline
+//!   rifle 23.0 px, sniper 24.75 px, SMG 21.95 px; bounds X
+//!   34.0..=53.3375, subline 16.0..=25.1), while body hits still delegate to
+//!   the unchanged `*_for` helpers and invalid timers return the 34 px /
+//!   16 px bases. The dynamic crosshair ticks also
 //!   pop outward on a confirmed hit over the same [`CROSS_HIT_POP_S`] window,
 //!   scaled per weapon via [`crosshair_hit_pop_for`] /
 //!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
@@ -500,6 +507,10 @@ pub const HIT_SUB_BASE_FONT_PX: f32 = 16.0;
 /// decaying linearly to 0 over [`CROSS_HIT_POP_S`] ([`hit_sub_font_size`],
 /// same window and shape as [`hitmarker_font_size`]).
 pub const HIT_SUB_POP_SCALE_AMP: f32 = 0.35;
+/// Extra pop-amplitude multiplier on a kill confirm: an eliminating hit
+/// pops the hitmarker `X` and hit subline 1.25x harder than a body hit
+/// (applied on top of `crosshair_hit_pop_weapon_scale`).
+pub const HIT_KILL_POP_BOOST: f32 = 1.25;
 /// Brighter tick colours while the hitmarker is active: white flash on a
 /// body hit, red-orange flash when the hit confirmed a kill. Both have
 /// full alpha and take precedence over `CROSS_COLOR` (but not over the
@@ -1894,6 +1905,51 @@ pub fn hit_sub_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
     }
     let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
     HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * t)
+}
+
+/// Font size (px) for the centre hitmarker `X` at remaining
+/// `hitmarker_timer` seconds for a hit event: `killed == false` delegates
+/// to [`hitmarker_font_size_for`] exactly (body hits unchanged); a kill
+/// confirm (`killed == true`) boosts the pop amplitude by
+/// [`HIT_KILL_POP_BOOST`] (`1.25`): non-finite or non-positive timers
+/// return [`HITMARKER_BASE_FONT_PX`] (34 px); otherwise
+/// `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and size =
+/// `HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP *
+/// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST * t)`.
+/// Kill peaks: rifle 48.875 px, sniper 52.59375 px, SMG 46.64375 px.
+/// Bounded 34.0..=53.3375, finite and deterministic. Pure.
+pub fn hitmarker_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !killed {
+        return hitmarker_font_size_for(hitmarker_timer, weapon_id);
+    }
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HITMARKER_BASE_FONT_PX;
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * w * HIT_KILL_POP_BOOST * t)
+}
+
+/// Font size (px) for the hitmarker subline (`ELIMINATED` / `-{damage}`)
+/// at remaining `hitmarker_timer` seconds for a hit event: `killed ==
+/// false` delegates to [`hit_sub_font_size_for`] exactly; a kill confirm
+/// boosts the pop amplitude by [`HIT_KILL_POP_BOOST`] (`1.25`):
+/// non-finite or non-positive timers return [`HIT_SUB_BASE_FONT_PX`]
+/// (16 px); otherwise `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0,
+/// 1.0)` and size = `HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP *
+/// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST * t)`.
+/// Kill peaks: rifle 23.0 px, sniper 24.75 px, SMG 21.95 px. Bounded
+/// 16.0..=25.1, finite and deterministic. Pure.
+pub fn hit_sub_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !killed {
+        return hit_sub_font_size_for(hitmarker_timer, weapon_id);
+    }
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HIT_SUB_BASE_FONT_PX;
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * HIT_KILL_POP_BOOST * t)
 }
 
 /// Reload progress in `0.0..=1.0` from the seconds of reload remaining
@@ -4525,11 +4581,13 @@ fn update_hud(
             }
             // Weapon-punch style size pop: peak at hit confirm, decaying
             // linearly back to the base size over the hitmarker window; the
-            // amplitude scales per weapon like the crosshair tick pop.
+            // amplitude scales per weapon like the crosshair tick pop, with
+            // kill confirms boosted by `HIT_KILL_POP_BOOST`.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hitmarker_font_size_for(
+                let next = FontSize::Px(hitmarker_font_size_event(
                     local.hitmarker_timer,
                     &local.weapon.id,
+                    local.last_hit_killed,
                 ));
                 if f.font_size != next {
                     f.font_size = next;
@@ -4547,11 +4605,13 @@ fn update_hud(
             }
             // Matching weapon-punch size pop: the subline peaks with the
             // hitmarker, decays linearly back to its base over the same
-            // window and scales its amplitude per weapon the same way.
+            // window, scales its amplitude per weapon the same way and gets
+            // the same kill-confirm boost.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hit_sub_font_size_for(
+                let next = FontSize::Px(hit_sub_font_size_event(
                     local.hitmarker_timer,
                     &local.weapon.id,
+                    local.last_hit_killed,
                 ));
                 if f.font_size != next {
                     f.font_size = next;
@@ -7058,6 +7118,208 @@ mod tests {
                 assert_eq!(
                     s,
                     hit_sub_font_size_for(t, id),
+                    "id={id} timer={t} not deterministic"
+                );
+                prev = s;
+            }
+        }
+    }
+
+    #[test]
+    fn hit_kill_pop_boost_constant_and_body_parity() {
+        let boost = HIT_KILL_POP_BOOST;
+        assert!(boost.is_finite(), "boost={boost}");
+        assert!(boost > 1.0, "boost={boost}");
+        assert!(boost < 2.0, "boost={boost}");
+        assert!((boost - 1.25).abs() < 1e-6, "boost={boost}");
+        let window = CROSS_HIT_POP_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        let timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            window * 0.25,
+            window,
+            window * 2.0,
+        ];
+        for id in ids {
+            for t in timers {
+                let mark_event = hitmarker_font_size_event(t, id, false);
+                let mark_for = hitmarker_font_size_for(t, id);
+                assert_eq!(
+                    mark_event.to_bits(),
+                    mark_for.to_bits(),
+                    "id={id} timer={t}: body hit {mark_event} != {mark_for}"
+                );
+                let sub_event = hit_sub_font_size_event(t, id, false);
+                let sub_for = hit_sub_font_size_for(t, id);
+                assert_eq!(
+                    sub_event.to_bits(),
+                    sub_for.to_bits(),
+                    "id={id} timer={t}: body subline {sub_event} != {sub_for}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hitmarker_font_size_event_boosts_kill_confirms() {
+        let base = HITMARKER_BASE_FONT_PX;
+        let amp = HITMARKER_POP_SCALE_AMP;
+        let boost = HIT_KILL_POP_BOOST;
+        let window = CROSS_HIT_POP_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        // Non-positive and non-finite timers rest at the 34 px base even on
+        // a kill confirm.
+        for id in ids {
+            for t in [
+                0.0f32,
+                -0.0,
+                -0.1,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let s = hitmarker_font_size_event(t, id, true);
+                assert_eq!(s, 34.0, "id={id} timer={t} size={s}");
+                assert_eq!(s, base, "id={id} timer={t} size={s}");
+            }
+        }
+        // Full-window kill peaks: rifle 34 * 1.4375 = 48.875 px, sniper
+        // 34 * 1.546875 = 52.59375 px, SMG 34 * 1.371875 = 46.64375 px.
+        let rifle_full = hitmarker_font_size_event(window, "rifle", true);
+        assert!(
+            (rifle_full - 34.0 * 1.4375).abs() < 1e-4,
+            "rifle_full={rifle_full}"
+        );
+        let sniper_full = hitmarker_font_size_event(window, "sniper", true);
+        assert!(
+            (sniper_full - 34.0 * 1.546875).abs() < 1e-4,
+            "sniper_full={sniper_full}"
+        );
+        let smg_full = hitmarker_font_size_event(window, "smg", true);
+        assert!(
+            (smg_full - 34.0 * 1.371875).abs() < 1e-4,
+            "smg_full={smg_full}"
+        );
+        // Finite timers follow the boosted per-weapon curve.
+        for id in ids {
+            let w = crosshair_hit_pop_weapon_scale(id);
+            for t in [window, window * 0.5, window * 2.0] {
+                let frac = (t / window).clamp(0.0, 1.0);
+                let expected = 34.0 * (1.0 + 0.35 * w * 1.25 * frac);
+                let s = hitmarker_font_size_event(t, id, true);
+                assert!(
+                    (s - expected).abs() < 1e-5,
+                    "id={id} timer={t}: {s} != {expected} (amp={amp}, boost={boost})"
+                );
+            }
+        }
+        // Kill confirms pop noticeably bigger than body hits at full timer.
+        for id in ["sniper", "rifle", "smg"] {
+            let kill = hitmarker_font_size_event(window, id, true);
+            let body = hitmarker_font_size_event(window, id, false);
+            assert!(kill > body, "id={id}: kill {kill} <= body {body}");
+        }
+        // Sweep past the full pop window: finite, bounded, non-decreasing
+        // up to the window and deterministic.
+        let upper = 34.0 * (1.0 + 0.35 * 1.25 * 1.3) + 1e-4;
+        for id in ["sniper", "smg"] {
+            let mut prev = hitmarker_font_size_event(0.0, id, true);
+            for i in 0..100 {
+                let t = window * 1.5 * i as f32 / 99.0;
+                let s = hitmarker_font_size_event(t, id, true);
+                assert!(s.is_finite(), "id={id} timer={t} size={s}");
+                assert!(
+                    (base - 1e-5..=upper).contains(&s),
+                    "id={id} timer={t} size={s} out of bounds"
+                );
+                if t <= window {
+                    assert!(s >= prev, "id={id} timer={t}: {s} below {prev}");
+                }
+                assert_eq!(
+                    s,
+                    hitmarker_font_size_event(t, id, true),
+                    "id={id} timer={t} not deterministic"
+                );
+                prev = s;
+            }
+        }
+    }
+
+    #[test]
+    fn hit_sub_font_size_event_boosts_kill_confirms() {
+        let base = HIT_SUB_BASE_FONT_PX;
+        let amp = HIT_SUB_POP_SCALE_AMP;
+        let boost = HIT_KILL_POP_BOOST;
+        let window = CROSS_HIT_POP_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        // Non-positive and non-finite timers rest at the 16 px base even on
+        // a kill confirm.
+        for id in ids {
+            for t in [
+                0.0f32,
+                -0.0,
+                -0.1,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let s = hit_sub_font_size_event(t, id, true);
+                assert_eq!(s, 16.0, "id={id} timer={t} size={s}");
+                assert_eq!(s, base, "id={id} timer={t} size={s}");
+            }
+        }
+        // Full-window kill peaks: rifle 23.0 px, sniper 24.75 px, SMG
+        // 21.95 px.
+        let rifle_full = hit_sub_font_size_event(window, "rifle", true);
+        assert!((rifle_full - 23.0).abs() < 1e-4, "rifle_full={rifle_full}");
+        let sniper_full = hit_sub_font_size_event(window, "sniper", true);
+        assert!(
+            (sniper_full - 24.75).abs() < 1e-4,
+            "sniper_full={sniper_full}"
+        );
+        let smg_full = hit_sub_font_size_event(window, "smg", true);
+        assert!((smg_full - 21.95).abs() < 1e-4, "smg_full={smg_full}");
+        // Finite timers follow the boosted per-weapon curve.
+        for id in ids {
+            let w = crosshair_hit_pop_weapon_scale(id);
+            for t in [window, window * 0.5, window * 2.0] {
+                let frac = (t / window).clamp(0.0, 1.0);
+                let expected = 16.0 * (1.0 + 0.35 * w * 1.25 * frac);
+                let s = hit_sub_font_size_event(t, id, true);
+                assert!(
+                    (s - expected).abs() < 1e-5,
+                    "id={id} timer={t}: {s} != {expected} (amp={amp}, boost={boost})"
+                );
+            }
+        }
+        // Kill confirms pop noticeably bigger than body hits at full timer.
+        for id in ["sniper", "rifle", "smg"] {
+            let kill = hit_sub_font_size_event(window, id, true);
+            let body = hit_sub_font_size_event(window, id, false);
+            assert!(kill > body, "id={id}: kill {kill} <= body {body}");
+        }
+        // Sweep past the full pop window: finite, bounded, non-decreasing
+        // up to the window and deterministic.
+        let upper = 16.0 * (1.0 + 0.35 * 1.25 * 1.3) + 1e-4;
+        for id in ["sniper", "smg"] {
+            let mut prev = hit_sub_font_size_event(0.0, id, true);
+            for i in 0..100 {
+                let t = window * 1.5 * i as f32 / 99.0;
+                let s = hit_sub_font_size_event(t, id, true);
+                assert!(s.is_finite(), "id={id} timer={t} size={s}");
+                assert!(
+                    (base - 1e-5..=upper).contains(&s),
+                    "id={id} timer={t} size={s} out of bounds"
+                );
+                if t <= window {
+                    assert!(s >= prev, "id={id} timer={t}: {s} below {prev}");
+                }
+                assert_eq!(
+                    s,
+                    hit_sub_font_size_event(t, id, true),
                     "id={id} timer={t} not deterministic"
                 );
                 prev = s;
