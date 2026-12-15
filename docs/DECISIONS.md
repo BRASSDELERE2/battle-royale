@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#546)
+## Client feature/graphics pass (2026-12-15, PRs #394-#552)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1193,6 +1193,37 @@
   `remote_players_default_has_empty_shield_map` and
   `scoreboard_rows_remote_shield_formats_and_sanitizes` plus updated
   existing scoreboard tests.
+- **Per-weapon casing ejection energy scaling (#551)**: `vfx.rs` gains
+  pure `pub fn casing_eject_scale(weapon_id: &str) -> f32` mapping sniper
+  1.35, shotgun 1.25, lmg 1.1, smg 0.8, and rifle 1.0 (also the fallback
+  for unknown/empty ids), always finite in [0.5, 1.5]; and
+  `pub fn casing_eject_for(weapon_id: &str, aim_dir: Vec3) -> (Vec3, Vec3)`
+  calls the unchanged `casing_eject(aim_dir)` and returns `(offset,
+  velocity * casing_eject_scale(weapon_id))`, so only the ejection
+  velocity scales and the spawn offset stays identical. The local fire
+  path in `game.rs` now calls `casing_eject_for(&local.weapon.id, dir)`
+  (import switched from `casing_eject` to `casing_eject_for`);
+  `casing_off` still feeds both `vfx_q.casing(origin + casing_off,
+  casing_vel)` and `muzzle_smoke_pos(origin, casing_off, dir)`.
+  `casing_eject` and its tests are untouched; module docs and the
+  `VfxEvent::Casing` doc updated. Tests
+  `casing_eject_scale_per_weapon_and_catalog` and
+  `casing_eject_for_scales_velocity_only`.
+- **Nameplate remote shield pool (#552)**: pure
+  `pub fn nameplate_label_with_shield(id: u16, hp: u8, shield: u8, bucket:
+  u32) -> String` in `hud.rs` returns `#{id}  {hp}+{shield}  {bucket}m`
+  (e.g. `#3  87+50  25m`) when `shield > 0`, and with shield 0 returns the
+  exact existing `nameplate_label(id, hp, bucket)` string
+  (`#{id}  {hp}  {bucket}m`); `nameplate_label` and its tests are
+  unchanged. `NAMEPLATE_WIDTH_PX` widened 120 -> 136 so the longer
+  shielded label still fits on one line. `NameplateCandidate`,
+  `NameplatePlacement` and `NameplateTextCache` gained `shield: u8`;
+  `update_nameplates` reads `remotes.shield.get(&id).copied().unwrap_or(0)`,
+  adds `shield != p.shield` to the text-cache invalidation (no per-frame
+  `format!` unless id/health/shield/bucket changed), renders via
+  `nameplate_label_with_shield`, and stores `shield` back into the cache.
+  Module and function docs updated; test
+  `nameplate_label_with_shield_formats_sum_only_when_positive`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

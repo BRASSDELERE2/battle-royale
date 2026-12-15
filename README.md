@@ -187,8 +187,11 @@ Working, in the current build:
   tracked in `RemotePlayers`, dead remotes stay `#{id}  OUT`, and the
   header is unchanged), and
   projected nameplates over visible
-  remote players (id + health + rounded distance, nearest 5 m capped at
-  80 m, colour-coded green/amber/red, pooled; labels fade gently toward
+  remote players (id + health + rounded distance, plus a remote's shield
+  pool as `hp+shield` when shield is positive, e.g. `#3  87+50  25m`, while
+  shield 0 keeps the plain `#id  hp  distm` label; the label pool is
+  136 px wide; nearest 5 m capped at 80 m, colour-coded
+  green/amber/red, pooled; labels fade gently toward
   55% alpha between 40 m and 80 m; when more than 8 remote candidates are
   visible, the nearest 8 by distance fill the slots with ties going to the
   lower id, so low ids never starve nearer players),
@@ -306,7 +309,9 @@ Working, in the current build:
   muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
-  brass shell casings on local fire, and bullet-impact scorch decals
+  brass shell casings on local fire (ejection velocity scales per weapon:
+  sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
+  while the spawn offset stays the same), and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
   stamped; scorch decals hold full size for 10 s, then shrink out
