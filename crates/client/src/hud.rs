@@ -52,7 +52,11 @@
 //!   while outside the zone ([`status_color`]); in a live match with the
 //!   timer counting down through its last [`ZONE_TIMER_WARN_S`] seconds
 //!   inside the zone it pulses warm amber to bright warning orange
-//!   ([`status_color_at`]), unless the outside-zone red already wins.
+//!   ([`status_color_at`]), unless the outside-zone red already wins. After
+//!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
+//!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
+//!   seconds while gently breathing its alpha between 78% and 100% of that
+//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
@@ -130,6 +134,12 @@ pub const ZONE_BANNER_FADE_S: f32 = 0.6;
 /// Minimum radius decrease (metres) that counts as a shrink step; smaller
 /// changes (noise, float rounding) and rises/resets are ignored.
 pub const ZONE_BANNER_DROP_M: f32 = 0.5;
+/// Minimum alpha factor of the zone-banner breathing envelope: while the
+/// banner is active its alpha oscillates between this fraction and 100% of
+/// the [`zone_banner_alpha`] fade envelope.
+pub const ZONE_BANNER_PULSE_MIN: f32 = 0.78;
+/// Angular rate (radians per second) of the zone-banner breathing pulse.
+pub const ZONE_BANNER_PULSE_RAD_PER_S: f32 = 6.0;
 /// Weapon equip toast: total lifetime (seconds) of the bottom-centre
 /// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
 pub const EQUIP_TOAST_S: f32 = 1.8;
@@ -589,6 +599,22 @@ pub fn zone_banner_alpha(timer: f32, duration: f32) -> f32 {
     let fade = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
     let cap = (duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
     fade.min(cap)
+}
+
+/// Animated alpha for the zone-shrink warning banner: the fade envelope
+/// `zone_banner_alpha(timer, duration)` (0.0 when hidden/expired/invalid)
+/// multiplied by a breathing factor in [ZONE_BANNER_PULSE_MIN, 1.0] driven
+/// by `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)` (non-finite
+/// `t` treated as 0.0, starting at the midpoint). Never exceeds the fade
+/// envelope; always finite in [0.0, 1.0]. Pure (unit-tested).
+pub fn zone_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = zone_banner_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * ZONE_BANNER_PULSE_RAD_PER_S).sin();
+    base * (ZONE_BANNER_PULSE_MIN + (1.0 - ZONE_BANNER_PULSE_MIN) * s)
 }
 
 /// Whether the equipped weapon changed since the previous observed frame.
@@ -2374,7 +2400,8 @@ fn update_hud(
     // Pooled zone shrink warning banner (upper-centre): hidden while the HUD
     // is hidden (menu open or F10 toggle) or the timer has expired; text is
     // rebuilt only when the radius line changes, and the orange tint fades
-    // over the last ZONE_BANNER_FADE_S seconds.
+    // over the last ZONE_BANNER_FADE_S seconds while breathing between 78%
+    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S.
     for (mut text, mut color, mut vis) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -2387,7 +2414,7 @@ fn update_hud(
                 1.0,
                 0.55,
                 0.22,
-                zone_banner_alpha(hud.zone_banner_timer, ZONE_BANNER_S),
+                zone_banner_pulse_alpha(hud.zone_banner_timer, ZONE_BANNER_S, t),
             );
             *vis = Visibility::Visible;
         }
@@ -3970,6 +3997,141 @@ mod tests {
         // Short duration caps opacity by duration / FADE.
         let capped = zone_banner_alpha(10.0, ZONE_BANNER_FADE_S * 0.5);
         assert!((capped - 0.5).abs() < 1e-6, "capped={capped}");
+    }
+
+    #[test]
+    fn zone_banner_pulse_alpha_breathes_within_fade_envelope() {
+        assert_eq!(ZONE_BANNER_PULSE_MIN, 0.78);
+        assert_eq!(ZONE_BANNER_PULSE_RAD_PER_S, 6.0);
+        const {
+            assert!(ZONE_BANNER_PULSE_RAD_PER_S > 0.0);
+            assert!(ZONE_BANNER_PULSE_MIN > 0.5 && ZONE_BANNER_PULSE_MIN < 1.0);
+        }
+
+        // Hidden/expired/invalid timers or durations stay exactly 0 regardless
+        // of the pulse phase.
+        for phase in [0.0f32, 0.2, 1.0, -1.0, f32::NAN, f32::INFINITY] {
+            for bad_timer in [0.0f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    zone_banner_pulse_alpha(bad_timer, ZONE_BANNER_S, phase),
+                    0.0,
+                    "timer={bad_timer} phase={phase}"
+                );
+            }
+            for bad_dur in [0.0f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    zone_banner_pulse_alpha(1.0, bad_dur, phase),
+                    0.0,
+                    "duration={bad_dur} phase={phase}"
+                );
+            }
+        }
+
+        // Steady phase (timer above the fade tail): base envelope is 1.0.
+        let timer = 2.0f32;
+        let duration = ZONE_BANNER_S;
+        let base = zone_banner_alpha(timer, duration);
+        assert!((base - 1.0).abs() < 1e-6, "base={base}");
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.031;
+            let a = zone_banner_pulse_alpha(timer, duration, t);
+            assert!(a.is_finite(), "t={t} alpha={a}");
+            assert!(
+                (ZONE_BANNER_PULSE_MIN - 1e-5..=1.0 + 1e-5).contains(&a),
+                "t={t} alpha={a} outside breathed envelope"
+            );
+            assert!(
+                a <= zone_banner_alpha(timer, duration) + 1e-6,
+                "t={t} alpha={a} exceeded fade envelope"
+            );
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        // Non-constant: the sweep covers both extremes of the sine.
+        assert!(hi - lo > 0.2, "lo={lo} hi={hi}");
+        assert!((hi - 1.0).abs() < 1e-3, "hi={hi}");
+        assert!((lo - ZONE_BANNER_PULSE_MIN).abs() < 1e-3, "lo={lo}");
+
+        // t = 0 sits at the envelope midpoint.
+        let midpoint = (ZONE_BANNER_PULSE_MIN + 1.0) * 0.5;
+        let at_zero = zone_banner_pulse_alpha(timer, duration, 0.0);
+        assert!((at_zero - midpoint).abs() < 1e-4, "at_zero={at_zero}");
+
+        // Crest and trough of the sine.
+        let rate = ZONE_BANNER_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let crest = zone_banner_pulse_alpha(timer, duration, crest_t);
+        assert!((crest - base).abs() < 1e-4, "crest={crest} base={base}");
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        let trough = zone_banner_pulse_alpha(timer, duration, trough_t);
+        assert!(
+            (trough - base * ZONE_BANNER_PULSE_MIN).abs() < 1e-4,
+            "trough={trough}"
+        );
+
+        // One full period later the same phase comes around again.
+        let period = std::f32::consts::TAU / rate;
+        let crest_again = zone_banner_pulse_alpha(timer, duration, crest_t + period);
+        assert!(
+            (crest_again - crest).abs() < 1e-4,
+            "crest_again={crest_again} crest={crest}"
+        );
+        let probe_t = 0.07f32;
+        let probe = zone_banner_pulse_alpha(timer, duration, probe_t);
+        let probe_again = zone_banner_pulse_alpha(timer, duration, probe_t + period);
+        assert!(
+            (probe_again - probe).abs() < 1e-4,
+            "probe_again={probe_again} probe={probe}"
+        );
+
+        // Non-finite time falls back to t = 0 (the midpoint phase).
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let a = zone_banner_pulse_alpha(timer, duration, bad_t);
+            assert!((a - midpoint).abs() < 1e-6, "t={bad_t} alpha={a}");
+        }
+
+        // Deterministic.
+        for t in [0.0f32, 0.13, 0.9, 3.7] {
+            assert_eq!(
+                zone_banner_pulse_alpha(timer, duration, t),
+                zone_banner_pulse_alpha(timer, duration, t),
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn zone_banner_pulse_alpha_respects_fade_tail() {
+        let timer = 0.3f32;
+        let duration = ZONE_BANNER_S;
+        let base = zone_banner_alpha(timer, duration);
+        assert!((base - 0.5).abs() < 1e-6, "base={base}");
+        for i in 0..200 {
+            let t = i as f32 * 0.031;
+            let a = zone_banner_pulse_alpha(timer, duration, t);
+            assert!(a.is_finite(), "t={t} alpha={a}");
+            assert!(
+                (base * ZONE_BANNER_PULSE_MIN - 1e-5..=base + 1e-5).contains(&a),
+                "t={t} alpha={a} base={base}"
+            );
+            assert!(a <= base + 1e-6, "t={t} alpha={a} base={base}");
+        }
+        let crest_t = std::f32::consts::FRAC_PI_2 / ZONE_BANNER_PULSE_RAD_PER_S;
+        let crest = zone_banner_pulse_alpha(timer, duration, crest_t);
+        assert!((crest - base).abs() < 1e-4, "crest={crest} base={base}");
+
+        // An expired timer is exactly hidden at every phase.
+        for t in [0.0f32, 0.3, crest_t, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(zone_banner_pulse_alpha(0.0, duration, t), 0.0, "t={t}");
+        }
+
+        // At full lifetime the envelope is back to 1.0.
+        let full = zone_banner_alpha(ZONE_BANNER_S, ZONE_BANNER_S);
+        assert!((full - 1.0).abs() < 1e-6, "full={full}");
+        let full_crest = zone_banner_pulse_alpha(ZONE_BANNER_S, ZONE_BANNER_S, crest_t);
+        assert!((full_crest - 1.0).abs() < 1e-4, "full_crest={full_crest}");
     }
 
     #[test]
