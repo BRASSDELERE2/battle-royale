@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#578)
+## Client feature/graphics pass (2026-12-15, PRs #394-#580)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1482,6 +1482,30 @@
   `grapple_anchor_marker_scale_pulses_bounded_and_guards`,
   `grapple_anchor_glow_pulses_cyan_and_guards` and
   `grapple_aim_marker_pos_reused_for_anchor_lift`.
+- **Crosshair reload progress bar (#580)**: `hud.rs` gains
+  `pub const RELOAD_BAR_WIDTH_PX: f32 = 46.0`, private
+  `RELOAD_BAR_HEIGHT_PX = 4.0`, private `RELOAD_BAR_OFFSET_Y_PX = 24.0`,
+  amber fill `pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78,
+  0.32, 0.95)` and private dark backdrop
+  `RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07,
+  0.55)`. Components `ReloadBarRoot`/`ReloadBarFill` back one pre-spawned
+  pooled bar: entity `HudReloadBar` (hidden root child of `HudCrosshair`,
+  dark backdrop) and entity `HudReloadBarFill` (amber fill child). Pure
+  `pub fn reload_progress(reloading, reload_s) -> f32` returns 0.0 when
+  `reloading <= 0` or non-finite, 1.0 when reloading with non-finite or
+  non-positive `reload_s`, else `(1.0 - reloading / reload_s).clamp(0.0,
+  1.0)`; pure `pub fn reload_bar_visible(live, alive, reloading, reload_s,
+  menu_open, hud_hidden) -> bool` requires live, alive, no open menu, HUD
+  not hidden and finite positive `reloading` and `reload_s`. The
+  `update_reload_bar` Update system (optional `Res<LocalPlayer>`,
+  `MenuState` and `HudState`; disjoint `With<ReloadBarRoot>,
+  Without<ReloadBarFill>` / inverse queries) toggles root visibility and
+  sets fill width to `Val::Percent(progress * 100.0)`; `install` registers
+  it as `update_reload_bar.after(update_hud)` alongside `update_hud`,
+  `update_nameplates` and `update_resume_hint`. Module docs gain a reload
+  progress bar bullet; tests `reload_progress_reports_fraction_and_guards`,
+  `reload_bar_visible_gates_and_guards` and
+  `reload_bar_constants_and_colors`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

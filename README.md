@@ -193,7 +193,11 @@ Working, in the current build:
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with
   colour priority reload dim, then hit/kill flash, then enemy-target red,
-  then the normal colour), compass, zone timer, a colour-coded kill feed (5 pooled rows:
+  then the normal colour; a pooled amber reload progress bar 46 px wide and
+  4 px tall on a dark translucent backdrop appears 24 px below the
+  crosshair while reloading, filling left-to-right by `1 - reloading /
+  reload_s` and hidden when not reloading, dead, behind a menu, or with the
+  F10 HUD hidden), compass, zone timer, a colour-coded kill feed (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
   an empty or whitespace-only name falls back to `You > kill confirmed`),
