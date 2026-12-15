@@ -888,10 +888,18 @@ Working, in the current build:
   one-wisp-per-shot rule and pooling; still one wisp per local shot and
   never density-scaled), pooled impact chip bursts scaling per weapon too
   (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales
-  chip size and throw speed (2.6 m/s baseline) while the dust puff stays
-  unchanged and chip/dust counts remain density-scaled (remote-fire bursts
-  keep the neutral 1.0x scale; scales clamp to 0.5..1.5x with non-finite
-  values falling back to 1.0x), a sparkle burst where picked-up loot vanishes, ejected
+  chip size and throw speed (2.6 m/s baseline) while the dust puff's 3-cube
+  size now also follows the per-weapon `size_scale` at half strength via
+  `impact_dust_scale` / `IMPACT_DUST_SCALE_DAMP = 0.5`: `1.0 +
+  (sanitize_impact_scale(size_scale) - 1.0) * 0.5`, bounded [0.75, 1.25]
+  (sniper 1.4 -> 1.2, shotgun 1.3 -> 1.15, lmg 1.15 -> 1.075, smg 0.8 ->
+  0.9), rifle/unknown/empty 1.0 stays exactly 1.0 and non-finite falls back
+  to 1.0 (always finite, positive, deterministic), while its dust count
+  (3, density-scaled) and dust speed (0.8) stay unchanged and chip
+  count/speed/size and all other VFX emitters stay unchanged; chip/dust
+  counts remain density-scaled (remote-fire bursts keep the neutral 1.0x
+  scale; scales clamp to 0.5..1.5x with non-finite values falling back to
+  1.0x), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire (ejection velocity scales per weapon:
   sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
   while the spawn offset stays the same; the ejected casing mesh size also
