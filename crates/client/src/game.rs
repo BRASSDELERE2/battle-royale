@@ -61,7 +61,9 @@
 //!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
-//! plus its magazine size and total damage per shot (`damage * pellets`).
+//! plus its magazine size, total damage per shot (`damage * pellets`), fire
+//! mode (`auto`/`semi` via [`fire_mode_label`]) and reload seconds
+//! (sanitised via [`pickup_prompt_reload_s`]).
 //!
 //! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
 //! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
@@ -526,11 +528,31 @@ impl LocalPlayer {
     }
 }
 
+/// Fire-mode label for the pickup prompt: `auto` when `automatic`,
+/// otherwise `semi`. ASCII, deterministic. Pure.
+pub fn fire_mode_label(automatic: bool) -> &'static str {
+    if automatic { "auto" } else { "semi" }
+}
+
+/// Sanitised reload time (seconds) for the pickup prompt: positive finite
+/// reload times pass through unchanged; zero, negative, non-finite or NaN
+/// values fall back to 0.0. Always finite and non-negative. Pure.
+pub fn pickup_prompt_reload_s(reload_s: f32) -> f32 {
+    if reload_s.is_finite() && reload_s > 0.0 {
+        reload_s
+    } else {
+        0.0
+    }
+}
+
 /// Local pickup prompt for a floor-loot weapon: `[E] Pick up {name} ({mag}
-/// mag, {dmg:.0} dmg)` where total damage per shot is `damage * pellets`
-/// (pellets treated as at least 1, non-finite/negative damage -> 0). The
-/// name is trimmed; if empty, falls back to the trimmed weapon id. Always
-/// single-line deterministic text. Pure.
+/// mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload)` where total damage per
+/// shot is `damage * pellets` (pellets treated as at least 1,
+/// non-finite/negative damage -> 0), `mode` is `auto`/`semi` from
+/// [`fire_mode_label`], and reload seconds come from
+/// [`pickup_prompt_reload_s`] (non-finite/negative -> 0.0). The name is
+/// trimmed; if empty, falls back to the trimmed weapon id. Always
+/// single-line deterministic ASCII text. Pure.
 pub fn loot_pickup_prompt(def: &shared::data::WeaponDef) -> String {
     let name = def.name.trim();
     let fallback = def.id.trim();
@@ -542,7 +564,12 @@ pub fn loot_pickup_prompt(def: &shared::data::WeaponDef) -> String {
     };
     let raw = per_pellet * def.pellets.max(1) as f32;
     let dmg = if raw.is_finite() { raw } else { 0.0 };
-    format!("[E] Pick up {label} ({} mag, {dmg:.0} dmg)", def.mag_size)
+    let reload = pickup_prompt_reload_s(def.reload_s);
+    format!(
+        "[E] Pick up {label} ({} mag, {dmg:.0} dmg, {}, {reload:.1}s reload)",
+        def.mag_size,
+        fire_mode_label(def.automatic),
+    )
 }
 
 /// Display name for a floor-loot weapon id: the matching [`weapon_catalog`]
@@ -10244,47 +10271,47 @@ mod tests {
         let checks = [
             (
                 gun("test", "Test Gun", 12.5, 2, 24),
-                "[E] Pick up Test Gun (24 mag, 25 dmg)",
+                "[E] Pick up Test Gun (24 mag, 25 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("rifle", "Rifle", 25.0, 1, 30),
-                "[E] Pick up Rifle (30 mag, 25 dmg)",
+                "[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("sniper", "  Sniper  ", 80.0, 1, 5),
-                "[E] Pick up Sniper (5 mag, 80 dmg)",
+                "[E] Pick up Sniper (5 mag, 80 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("smg", "  ", 10.0, 1, 40),
-                "[E] Pick up smg (40 mag, 10 dmg)",
+                "[E] Pick up smg (40 mag, 10 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("round", "Round", 7.6, 1, 10),
-                "[E] Pick up Round (10 mag, 8 dmg)",
+                "[E] Pick up Round (10 mag, 8 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("nopellet", "NoPellets", 10.0, 0, 8),
-                "[E] Pick up NoPellets (8 mag, 10 dmg)",
+                "[E] Pick up NoPellets (8 mag, 10 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("neg", "Neg", -5.0, 3, 12),
-                "[E] Pick up Neg (12 mag, 0 dmg)",
+                "[E] Pick up Neg (12 mag, 0 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("nz", "NegZero", -0.0, 1, 30),
-                "[E] Pick up NegZero (30 mag, 0 dmg)",
+                "[E] Pick up NegZero (30 mag, 0 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("nan", "NaN", f32::NAN, 1, 12),
-                "[E] Pick up NaN (12 mag, 0 dmg)",
+                "[E] Pick up NaN (12 mag, 0 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("inf", "Inf", f32::INFINITY, 2, 12),
-                "[E] Pick up Inf (12 mag, 0 dmg)",
+                "[E] Pick up Inf (12 mag, 0 dmg, auto, 1.5s reload)",
             ),
             (
                 gun("ninf", "NegInf", f32::NEG_INFINITY, 2, 12),
-                "[E] Pick up NegInf (12 mag, 0 dmg)",
+                "[E] Pick up NegInf (12 mag, 0 dmg, auto, 1.5s reload)",
             ),
         ];
         for (def, want) in &checks {
@@ -10298,13 +10325,13 @@ mod tests {
         // Huge damage whose product overflows to infinity falls back to 0 dmg
         // so the prompt never shows "inf"/"NaN".
         let huge = loot_pickup_prompt(&gun("huge", "Huge", f32::MAX, 2, 10));
-        assert_eq!(huge, "[E] Pick up Huge (10 mag, 0 dmg)");
+        assert_eq!(huge, "[E] Pick up Huge (10 mag, 0 dmg, auto, 1.5s reload)");
         assert!(!huge.contains("inf") && !huge.contains("NaN"));
         // Large but finite products still format as finite decimals.
         let big = loot_pickup_prompt(&gun("big", "Big", 1e20, 1, 10));
         let digits = big
             .strip_prefix("[E] Pick up Big (10 mag, ")
-            .and_then(|s| s.strip_suffix(" dmg)"))
+            .and_then(|s| s.strip_suffix(" dmg, auto, 1.5s reload)"))
             .unwrap_or_else(|| panic!("unexpected prompt shape: {big:?}"));
         assert!(!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
         // Catalog weapons all render the documented prompt shape.
@@ -10317,7 +10344,13 @@ mod tests {
                 prompt.contains(&format!("({} mag, ", w.mag_size)),
                 "missing mag in {prompt:?}"
             );
-            assert!(prompt.ends_with(" dmg)"), "bad suffix {prompt:?}");
+            assert!(prompt.contains(" dmg, "), "missing dmg in {prompt:?}");
+            let mode = if w.automatic { "auto" } else { "semi" };
+            assert!(
+                prompt.contains(&format!(", {mode}, ")),
+                "missing mode in {prompt:?}"
+            );
+            assert!(prompt.ends_with("s reload)"), "bad suffix {prompt:?}");
             assert!(!prompt.contains('\n') && !prompt.contains('\r'));
             assert_eq!(prompt, loot_pickup_prompt(w));
         }
@@ -10330,6 +10363,140 @@ mod tests {
             "[E] Pick up {} ({} mag, ",
             rifle.name, rifle.mag_size
         )));
-        assert!(rifle_prompt.ends_with(" dmg)"));
+        assert!(rifle_prompt.ends_with("s reload)"));
+    }
+
+    #[test]
+    fn fire_mode_label_and_pickup_reload_guards_and_values() {
+        assert_eq!(fire_mode_label(true), "auto");
+        assert_eq!(fire_mode_label(false), "semi");
+        assert_eq!(fire_mode_label(true), fire_mode_label(true));
+        assert_eq!(fire_mode_label(false), fire_mode_label(false));
+
+        // Positive finite reload times pass through exactly.
+        assert_eq!(pickup_prompt_reload_s(1.6), 1.6);
+        assert_eq!(pickup_prompt_reload_s(2.8), 2.8);
+        // Zero, negative, non-finite and NaN all fall back to 0.0.
+        assert_eq!(pickup_prompt_reload_s(0.0), 0.0);
+        assert_eq!(pickup_prompt_reload_s(-0.0), 0.0);
+        assert_eq!(pickup_prompt_reload_s(-2.0), 0.0);
+        assert_eq!(pickup_prompt_reload_s(f32::NAN), 0.0);
+        assert_eq!(pickup_prompt_reload_s(f32::INFINITY), 0.0);
+        assert_eq!(pickup_prompt_reload_s(f32::NEG_INFINITY), 0.0);
+        // Deterministic.
+        for v in [
+            1.6,
+            2.8,
+            0.0,
+            -0.0,
+            -2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let got = pickup_prompt_reload_s(v);
+            assert!(got.is_finite() && got >= 0.0);
+            assert_eq!(got, pickup_prompt_reload_s(v));
+        }
+    }
+
+    #[test]
+    fn loot_pickup_prompt_includes_fire_mode_and_reload() {
+        let gun = |id: &str,
+                   name: &str,
+                   damage: f32,
+                   pellets: u32,
+                   mag_size: u32,
+                   reload_s: f32,
+                   automatic: bool| WeaponDef {
+            id: id.to_string(),
+            name: name.to_string(),
+            damage,
+            headshot_mult: 2.0,
+            fire_interval_s: 0.1,
+            mag_size,
+            reload_s,
+            range_m: 100.0,
+            pellets,
+            automatic,
+        };
+        let scattergun = loot_pickup_prompt(&gun("shotgun", "Scattergun", 9.0, 8, 6, 2.2, false));
+        assert_eq!(
+            scattergun,
+            "[E] Pick up Scattergun (6 mag, 72 dmg, semi, 2.2s reload)"
+        );
+        let rifle = loot_pickup_prompt(&gun("rifle", "Rifle", 25.0, 1, 30, 1.6, true));
+        assert_eq!(
+            rifle,
+            "[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.6s reload)"
+        );
+        assert!(rifle.contains("(30 mag, 25 dmg, auto, 1.6s reload)"));
+        // Rounding to one decimal place.
+        let low = loot_pickup_prompt(&gun("low", "Low", 10.0, 1, 10, 0.34, true));
+        assert!(low.contains("0.3s reload)"), "unexpected rounding {low:?}");
+        let high = loot_pickup_prompt(&gun("high", "High", 10.0, 1, 10, 2.26, false));
+        assert!(
+            high.contains("2.3s reload)"),
+            "unexpected rounding {high:?}"
+        );
+        // Bad reload values render as 0.0s reload and never NaN/inf.
+        for (id, reload_s) in [
+            ("badzero", 0.0f32),
+            ("badneg", -2.0),
+            ("badnan", f32::NAN),
+            ("badinf", f32::INFINITY),
+            ("badninf", f32::NEG_INFINITY),
+        ] {
+            let def = gun(id, "Bad", 10.0, 1, 12, reload_s, true);
+            let prompt = loot_pickup_prompt(&def);
+            assert!(
+                prompt.contains("0.0s reload)"),
+                "bad reload for {id}: {prompt:?}"
+            );
+            assert!(
+                !prompt.contains("NaN") && !prompt.contains("inf"),
+                "leaked non-finite reload for {id}: {prompt:?}"
+            );
+            assert_eq!(prompt, loot_pickup_prompt(&def));
+            assert!(!prompt.contains('\n') && !prompt.contains('\r'));
+            assert!(prompt.is_ascii(), "non-ascii prompt {prompt:?}");
+        }
+    }
+
+    #[test]
+    fn loot_pickup_prompt_catalog_modes_match_defs() {
+        let catalog = weapon_catalog();
+        assert!(!catalog.is_empty());
+        assert!(
+            catalog.iter().any(|w| w.automatic),
+            "catalog needs an automatic weapon"
+        );
+        assert!(
+            catalog.iter().any(|w| !w.automatic),
+            "catalog needs a semi weapon"
+        );
+        for w in &catalog {
+            let prompt = loot_pickup_prompt(w);
+            assert!(
+                prompt.contains(&format!("({} mag, ", w.mag_size)),
+                "missing mag for {}: {prompt:?}",
+                w.id
+            );
+            let mode = if w.automatic { "auto" } else { "semi" };
+            let tail = format!(
+                ", {}, {:.1}s reload)",
+                mode,
+                pickup_prompt_reload_s(w.reload_s)
+            );
+            assert!(
+                prompt.contains(&tail),
+                "missing mode/reload {tail:?} for {}: {prompt:?}",
+                w.id
+            );
+            assert!(prompt.ends_with("s reload)"), "bad suffix {prompt:?}");
+            assert!(!prompt.contains('\n') && !prompt.contains('\r'));
+            assert!(prompt.is_ascii(), "non-ascii prompt {prompt:?}");
+            assert_eq!(prompt, loot_pickup_prompt(w));
+        }
     }
 }
