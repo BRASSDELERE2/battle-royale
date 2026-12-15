@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#468)
+## Client feature/graphics pass (2026-12-15, PRs #394-#472)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -304,6 +304,16 @@
   `target_dist - NAMEPLATE_LOS_MARGIN_M`, the 0.05 m
   `NAMEPLATE_LOS_MARGIN_M` slack keeping the target's own head voxels
   from hiding the plate; test `nameplate_line_blocked_cases`);
+  distance labels (#471): `nameplate_label(id, hp, bucket)` formats
+  "#id  hp  {bucket}m" from `nameplate_distance_bucket(dist)`, the
+  nearest 5 m via `((dist / 5).round() as u32) * 5` capped at 80 m
+  (`NAMEPLATE_MAX_DIST_M`), with non-finite or `<= 0` distances mapping
+  to 0; `NameplatePlacement` and `NameplateTextCache` carry `bucket` so
+  the label string only rewrites when the rounded bucket changes (no
+  per-frame `format!`); `NAMEPLATE_WIDTH_PX` widened 96 -> 120 so the
+  longer label fits on one line; tests
+  `nameplate_distance_bucket_rounds_to_five_and_caps` and
+  `nameplate_label_formats_distance`);
   Tab-held scoreboard (#413) built only while visible on the
   0.1 s refresh tick, rows sorted by ascending player id; colour-coded
   kill feed (#422, #462) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
@@ -394,7 +404,19 @@
   plays `GrappleRelease`, and `grapple_ready(prev, now)` = `Cooldown` ->
   `Ready` plays `GrappleCooldownReady`, driven through
   `LocalPlayer.prev_grapple_phase` and `LocalPlayer.was_grapple_held` in
-  `fixed_tick`. Damage cues (#450): `ShieldCue::{Damage, Break}` from
+  `fixed_tick`. Rope-travel cue (#470): `grapple_attached(prev, now)` =
+  `prev != Attached && now == Attached` plays `SfxEvent::GrappleRopeTravel`
+  once per attach transition in the same `fixed_tick` block (layers with
+  `GrappleAttach` from the server `GrappleConfirm` arm; test
+  `grapple_attached_cases`). Candidate asset mapping (#472):
+  `ProcessedCue::asset_path` resolves `SlideEnd` ->
+  `sfx/rpg_cloth{1..4}.ogg` (`v % 4 + 1`), `GrappleRopeTravel` ->
+  `sfx/rpg_knifeSlice{1..2}.ogg` (`v % 2 + 1`) and
+  `GrappleCooldownReady` -> `sfx/tick_001.ogg`, all audition pending and
+  removed from the `return None` arm; `SlideLoop`, `GrapplePullLoop`,
+  `ZoneShrinkLoop` and the unmapped small-room/large-hall ambience areas
+  still return `None`; test `newly_wired_cues_resolve_asset_paths`.
+  Damage cues (#450): `ShieldCue::{Damage, Break}` from
   `shield_drop_cue(prev, now)` (positive shield to zero or below is
   `Break`; any other drop larger than 0.5 is `Damage`; tiny drops and
   regen are ignored) play `ShieldBreak`/`ShieldDamage`;
