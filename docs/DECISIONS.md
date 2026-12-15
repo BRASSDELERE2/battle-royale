@@ -164,23 +164,40 @@
   look sway (#408), reload dip/roll (#397) and switch raise (#405) only
   offset the viewmodel `base`/rotation and sum additively. When every
   timer is zero the viewmodel pose is exactly the historical rest pose.
-- **Per-weapon viewmodel finishes (#401)**: three shared unlit
+- **Per-weapon viewmodel finishes (#401, #423)**: three shared unlit
   `StandardMaterial` handles (body, barrel, grip) recolored in place by
   `apply_weapon_finish` when the equipped weapon id changes (one string
   compare per frame, allocation only on change). `weapon_finish` keys on
   `data/weapons.ron` ids (rifle/shotgun/sniper/smg/lmg) with the rifle
   charcoal as fallback for unknown ids; no extra meshes or draw calls.
-  The same palette is reused by floor-loot crates (#407).
+  The same palette is reused by floor-loot crates (#407). The shared
+  additive tracer material is recolored in the same call via
+  `tracer_tint` / `tint_tracer`: rifle keeps the historical warm-amber
+  values (also the fallback), shotgun hot orange, sniper cold cyan-white,
+  smg pale lime, lmg red-orange, each with at least one emissive channel
+  above 1.0 so tracers still bloom on High; the startup material is
+  seeded from `tracer_tint("rifle")` so default colors are unchanged.
 - **Fixed pools, no runtime spawn/despawn**: every client world-visual
   entity is spawned once at Startup and mutated per frame — VFX
   particles/muzzle/hit-pop/tracer pools in `vfx.rs` plus the 48-slot
   bullet-impact decal pool (#416; `VFX_ENTITY_CAP` is 192 + 4 + 3 + 48
   + 32 = 279; decals are `RayHit.point/normal`-aligned unit quads lifted
   12 mm off the surface, emitted only when a world surface was hit and
-  no remote intercepted), loot crates (`LOOT_VISUAL_SLOTS = 64`, #407)
-  keyed to `LocalPlayer.loot_items` via `dequantize_cm`, nameplates
-  (`NAMEPLATE_SLOTS = 8`, #409) and the single Tab scoreboard panel
-  (#413) in `hud.rs`, one zone wall entity (#406).
+  no remote intercepted), loot crates and their glowing marker beams
+  (`LOOT_VISUAL_SLOTS = 64` each, #407/#418) keyed to
+  `LocalPlayer.loot_items` via `dequantize_cm` — crates hover at 0.30 m
+  with a phase-shifted sine bob and spin; beams are 0.035 x 2.6 m
+  additive unlit `fog_enabled: false` pillars coloured by the weapon's
+  barrel finish that start 0.22 m above the hover centre and do NOT
+  bob (steady beacon); crate i and beam i share slot order via disjoint
+  `With/Without` queries. VFX polish (#421) reuses only existing pooled
+  events: `LootDespawn` emits `grapple_spark` + `dust_puff(3)` at
+  `loot_vanish_pos` (dequantized anchor + 0.30 m, matching crate hover)
+  and each local shot emits one `dust_puff(1)` at `muzzle_smoke_pos` =
+  origin + casing offset + normalized aim * 0.35 m (zero/NaN aim falls
+  back to -Z). Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
+  Tab scoreboard panel (#413) live in `hud.rs`, plus one zone wall
+  entity (#406).
 - **Effects density layering (#404)**: `BR_VFX_DENSITY` env override
   (screenshots/benches) > user Settings "Effects density"
   (`FxDensityChoice`: Auto follows the quality preset, or 50/75/100%) >
@@ -214,12 +231,28 @@
   `Camera::world_to_viewport` already returns logical pixels in
   Bevy 0.20, so no scale-factor division; 8 pooled labels, hidden with
   menus); Tab-held scoreboard (#413) built only while visible on the
-  0.1 s refresh tick, rows sorted by ascending player id.
-- **Persisted settings backward compatibility**: `PersistedSettings`
-  uses struct-level serde defaults, so files written before the FOV
-  (#399) and effects density (#404) rows parse with the new fields at
-  their defaults; `describe()` logs include `fov=NNdeg fx=...`; row
-  maps keep Back as the last Settings row (12 rows total).
+  0.1 s refresh tick, rows sorted by ascending player id; colour-coded
+  kill feed (#422) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
+  nodes stacked top-right at 18 px steps (no single joined text node),
+  entries carry `FeedKind` (`OwnKill` gold srgb(1.0, 0.84, 0.35),
+  `Elimination` muted red srgb(0.90, 0.62, 0.58)) and are driven from
+  the ParamSet's fifth arm so the queries stay disjoint; the help
+  overlay text mentions "hold Tab: scoreboard" (#420).
+- **Persisted settings backward compatibility (#399, #404, #419)**:
+  `PersistedSettings` uses struct-level serde defaults, so files
+  written before the FOV and effects density rows parse with the new
+  fields at their defaults; `describe()` logs include
+  `fov=NNdeg fx=...`. Settings now has 13 rows: rows 11 is "Reset to
+  defaults" (#419) and Back is the last row at index 12. Reset restores
+  `PersistedSettings::default()`, applies live audio/window settings,
+  frees the quality probe (`adapter_resolved = false`,
+  `RuntimeSync.snapshot = None`, `settle_pending = true`) so Auto/AA
+  re-settle, and saves via the shared `changed` path.
+- **Main menu Controls screen (#424)**: `MenuScreen::Controls` is the
+  4th Main row (0 Play, 1 Settings, 2 Credits, 3 Controls), `controls_lines`
+  formats the live `KeyBindings` (falling back to defaults when the
+  resource is absent) with `{:?}` key names, Back row 0 and Esc both
+  return to Main; the screen parser hook also accepts `"controls"`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

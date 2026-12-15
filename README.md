@@ -127,18 +127,20 @@ Working, in the current build:
   render scale/resolution/fullscreen/volumes/sensitivity, field of view
   (60-110 deg, the world-camera base the sprint kick adds to), effects
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
-  `settings.ron`)
+  plus a Reset to defaults row, `settings.ron`)
   → Ready → server lobby countdown (inputs frozen) → match start.
-  Credits screen renders the generated `assets/CREDITS.md`. In-match HUD:
+  A Controls screen on the main menu lists the live key bindings;
+  Credits renders the generated `assets/CREDITS.md`. In-match HUD:
   health/shield with ghost bars, ammo + reload, hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
-  hits), compass, zone timer, kill feed, lobby roster, a Tab-held
-  scoreboard overlay (alive count, zone radius, local kills and
-  per-player health/OUT rows), and projected nameplates over visible
+  hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
+  own kills gold, remote eliminations muted red), lobby roster, a
+  Tab-held scoreboard overlay (alive count, zone radius, local kills
+  and per-player health/OUT rows), and projected nameplates over visible
   remote players (id + health, colour-coded green/amber/red, pooled).
   Shield hits flash the shield bar and add a blue vignette pulse beside
-  the red health vignette.
+  the red health vignette; the help overlay (H) lists the Tab scoreboard.
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
   occlusion, one shared material, distance culling. Quality presets
   (Low/Medium/High) pick render scale, shadow size/distance, view
@@ -149,22 +151,25 @@ Working, in the current build:
   Render scale is a real internal resolution override upscaled by the
   active resolve. The viewmodel gun renders on its own camera/FOV with
   per-weapon color finishes (rifle/shotgun/sniper/smg/lmg body, barrel
-  and grip materials recolored in place on switch), a reload dip/roll
-  animation, a weapon switch raise animation and a camera look sway,
-  while the world camera gets a +6 deg sprint FOV kick on top of the
-  user FOV and both cameras get a brief per-weapon recoil punch on each
-  shot. Shadows actually cast (plan-exact cascades per preset),
+  and grip materials recolored in place on switch, and the shared tracer
+  material tinted per weapon), a reload dip/roll animation, a weapon
+  switch raise animation and a camera look sway, while the world camera
+  gets a +6 deg sprint FOV kick on top of the user FOV and both cameras
+  get a brief per-weapon recoil punch on each shot. Shadows actually
+  cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
   additive sun disc (+2 draw calls), sun-shaded voxel clouds plus a high
   translucent wispy cloud layer drifting at its own speed, High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, pulsing while you are outside
-  it) and floating weapon crates over floor loot tinted per weapon.
-  Combat VFX are pooled with a hard entity cap and zero runtime spawn:
-  tracer/muzzle/impact/hit/death/grapple bursts, local and remote
-  landing/footstep dust, ejected brass shell casings on local fire, and
-  bullet-impact scorch decals aligned to the hit surface normal.
+  it), floating weapon crates over floor loot tinted per weapon with
+  glowing additive marker beams above them. Combat VFX are pooled with a
+  hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
+  death/grapple bursts, local and remote landing/footstep dust, muzzle
+  smoke wisps, a sparkle burst where picked-up loot vanishes, ejected
+  brass shell casings on local fire, and bullet-impact scorch decals
+  aligned to the hit surface normal.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
