@@ -2144,8 +2144,10 @@ fn fixed_tick(
         vfx_q.casing(origin + casing_off, casing_vel);
         // Muzzle smoke: one warm gun-smoke wisp per shot rising from the
         // muzzle via its own VfxEvent::MuzzleSmoke kind/material (not
-        // density-scaled, so it stays a single light wisp under auto fire).
-        vfx_q.muzzle_smoke(muzzle_smoke_pos(origin, casing_off, dir));
+        // density-scaled, so it stays a single light wisp under auto fire),
+        // with its initial size scaled per weapon so heavy guns leave a
+        // bigger puff and the SMG a smaller one.
+        vfx_q.muzzle_smoke_for(muzzle_smoke_pos(origin, casing_off, dir), &local.weapon.id);
         let world_hit = world.grid.raycast(origin, dir, local.weapon.range_m);
         let world_end = world_hit.map(|h| h.point);
         let mut end = world_end.unwrap_or(origin + dir * local.weapon.range_m);

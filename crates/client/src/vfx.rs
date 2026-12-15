@@ -6,7 +6,9 @@
 //! harder and the SMG kicks it out gentler, with the spawn offset unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
-//! from the pale terrain dust), and pooled scorch decals left where bullets strike
+//! from the pale terrain dust, with its initial size scaled per weapon via
+//! [`muzzle_smoke_scale`] so heavy guns leave a bigger puff and the SMG a
+//! smaller one), and pooled scorch decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Each new decal gets
 //! a random in-plane spin (0..TAU) and a +-15% size jitter from the VFX RNG so
@@ -317,9 +319,13 @@ pub enum VfxEvent {
         normal: Vec3,
     },
     /// One warm rising muzzle-smoke wisp spawned at `pos` (one per local
-    /// shot, independent of `vfx_density`).
+    /// shot, independent of `vfx_density`). `size_scale` is the per-weapon
+    /// initial size multiplier (see [`muzzle_smoke_scale`]); it is clamped
+    /// to `[0.5, 1.5]` at emit and non-finite values fall back to 1.0.
+    /// The legacy [`VfxQueue::muzzle_smoke`] API always sends 1.0.
     MuzzleSmoke {
         pos: Vec3,
+        size_scale: f32,
     },
 }
 
@@ -353,10 +359,26 @@ impl VfxQueue {
     pub fn impact_decal(&mut self, pos: Vec3, normal: Vec3) {
         self.events.push(VfxEvent::ImpactDecal { pos, normal });
     }
-    /// Queue one warm rising muzzle-smoke wisp at `pos` (one per local
-    /// shot, independent of `vfx_density`).
+    /// Queue one warm rising muzzle-smoke wisp at `pos` with the legacy
+    /// neutral `size_scale` of 1.0 (one per local shot, independent of
+    /// `vfx_density`). Prefer [`VfxQueue::muzzle_smoke_for`] when the weapon
+    /// id is known so heavy guns leave a bigger puff and the SMG a smaller
+    /// one.
+    #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn muzzle_smoke(&mut self, pos: Vec3) {
-        self.events.push(VfxEvent::MuzzleSmoke { pos });
+        self.events.push(VfxEvent::MuzzleSmoke {
+            pos,
+            size_scale: 1.0,
+        });
+    }
+    /// Queue one warm rising muzzle-smoke wisp at `pos` for `weapon_id`,
+    /// carrying its [`muzzle_smoke_scale`] in the event (one per local shot,
+    /// independent of `vfx_density`).
+    pub fn muzzle_smoke_for(&mut self, pos: Vec3, weapon_id: &str) {
+        self.events.push(VfxEvent::MuzzleSmoke {
+            pos,
+            size_scale: muzzle_smoke_scale(weapon_id),
+        });
     }
 }
 
@@ -448,6 +470,19 @@ pub fn muzzle_flash_scale(weapon_id: &str) -> f32 {
         "shotgun" => 1.3,
         "lmg" => 1.15,
         "smg" => 0.75,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon initial smoke-wisp size multiplier for the pooled muzzle
+/// smoke: sniper 1.35, shotgun 1.3, lmg 1.15, smg 0.8, rifle 1.0 and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5].
+pub fn muzzle_smoke_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.3,
+        "lmg" => 1.15,
+        "smg" => 0.8,
         _ => 1.0,
     }
 }
@@ -1312,11 +1347,12 @@ fn emit_event(
             let jitter = state.rand();
             place_decal(pool, transforms, visibility, pos, normal, spin, jitter);
         }
-        VfxEvent::MuzzleSmoke { pos } => {
+        VfxEvent::MuzzleSmoke { pos, size_scale } => {
             // Exactly ONE wisp per local shot at every quality preset, like
             // casings: the gun smoke is deliberately NOT scaled by
             // `vfx_density` (a missing wisp on Low would read as a bug).
-            emit_muzzle_smoke(pool, state, mesh_mats, pos);
+            // Only its initial size follows the per-weapon multiplier.
+            emit_muzzle_smoke(pool, state, mesh_mats, pos, size_scale);
         }
     }
 }
@@ -1456,14 +1492,23 @@ fn emit_casing(
 
 /// Emit one warm muzzle-smoke wisp with a gentle upward rise, slight random
 /// lateral drift, a short fixed life and a slightly oversized start so it
-/// swells and clears faster than terrain dust.
+/// swells and clears faster than terrain dust. `size_scale` is the
+/// per-weapon multiplier (sanitized: non-finite falls back to 1.0 and finite
+/// values clamp to `[0.5, 1.5]`), applied only to the initial size; life,
+/// rise, drift and spin stay identical across weapons.
 fn emit_muzzle_smoke(
     pool: &mut VfxPool,
     state: &mut VfxState,
     mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
     pos: Vec3,
+    size_scale: f32,
 ) {
     let (_, _, _, base_size) = ParticleKind::MuzzleSmoke.params();
+    let scale = if size_scale.is_finite() {
+        size_scale.clamp(0.5, 1.5)
+    } else {
+        1.0
+    };
     let vel = Vec3::new(
         state.range(-MUZZLE_SMOKE_DRIFT, MUZZLE_SMOKE_DRIFT),
         MUZZLE_SMOKE_RISE,
@@ -1481,7 +1526,7 @@ fn emit_muzzle_smoke(
         pos,
         vel,
         MUZZLE_SMOKE_LIFE_S,
-        base_size * MUZZLE_SMOKE_INITIAL_SIZE_SCALE,
+        base_size * MUZZLE_SMOKE_INITIAL_SIZE_SCALE * scale,
         spin,
     );
 }
@@ -2205,7 +2250,10 @@ mod tests {
         q.muzzle_smoke(pos);
         assert_eq!(q.events.len(), 1);
         match q.events[0] {
-            VfxEvent::MuzzleSmoke { pos: p } => assert_eq!(p, pos),
+            VfxEvent::MuzzleSmoke { pos: p, size_scale } => {
+                assert_eq!(p, pos);
+                assert_eq!(size_scale, 1.0);
+            }
             other => panic!("expected MuzzleSmoke, got {other:?}"),
         }
     }
@@ -2376,6 +2424,99 @@ mod tests {
                     "{id} t={t}: size {s} out of bounds"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_scale_per_weapon_and_catalog() {
+        assert_eq!(muzzle_smoke_scale("rifle"), 1.0);
+        assert_eq!(muzzle_smoke_scale(""), 1.0);
+        assert_eq!(muzzle_smoke_scale("plasma-launcher"), 1.0);
+        assert!((muzzle_smoke_scale("sniper") - 1.35).abs() < 1e-6);
+        assert!((muzzle_smoke_scale("shotgun") - 1.3).abs() < 1e-6);
+        assert!((muzzle_smoke_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((muzzle_smoke_scale("smg") - 0.8).abs() < 1e-6);
+        assert!(
+            muzzle_smoke_scale("smg") < muzzle_smoke_scale("rifle")
+                && muzzle_smoke_scale("rifle") < muzzle_smoke_scale("lmg")
+                && muzzle_smoke_scale("lmg") < muzzle_smoke_scale("shotgun")
+                && muzzle_smoke_scale("shotgun") < muzzle_smoke_scale("sniper"),
+            "expected smg < rifle < lmg < shotgun < sniper"
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = muzzle_smoke_scale(&w.id);
+            assert!(
+                s.is_finite() && (0.5..=1.5).contains(&s) && s > 0.0,
+                "weapon {} mapped to bad smoke scale {s}",
+                w.id
+            );
+            assert_eq!(
+                s,
+                muzzle_smoke_scale(&w.id),
+                "non-deterministic smoke scale for {}",
+                w.id
+            );
+        }
+        assert_eq!(
+            muzzle_smoke_scale("sniper"),
+            muzzle_smoke_scale("sniper"),
+            "deterministic"
+        );
+    }
+
+    #[test]
+    fn muzzle_smoke_for_records_weapon_scale() {
+        let mut q = VfxQueue::default();
+        q.muzzle_smoke_for(Vec3::new(1.0, 2.0, 3.0), "sniper");
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::MuzzleSmoke { pos, size_scale } => {
+                assert_eq!(pos, Vec3::new(1.0, 2.0, 3.0));
+                assert!((size_scale - 1.35).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected MuzzleSmoke, got {other:?}"),
+        }
+        q.muzzle_smoke(Vec3::ZERO);
+        assert_eq!(q.events.len(), 2);
+        match q.events[1] {
+            VfxEvent::MuzzleSmoke { pos, size_scale } => {
+                assert_eq!(pos, Vec3::ZERO);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected MuzzleSmoke, got {other:?}"),
+        }
+        q.muzzle_smoke_for(Vec3::new(0.5, 1.5, -2.0), "unknown-blaster");
+        assert_eq!(q.events.len(), 3);
+        match q.events[2] {
+            VfxEvent::MuzzleSmoke { pos, size_scale } => {
+                assert_eq!(pos, Vec3::new(0.5, 1.5, -2.0));
+                assert_eq!(size_scale, 1.0);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected MuzzleSmoke, got {other:?}"),
+        }
+        let mut a = VfxQueue::default();
+        let mut b = VfxQueue::default();
+        a.muzzle_smoke_for(Vec3::new(4.0, 5.0, 6.0), "smg");
+        b.muzzle_smoke_for(Vec3::new(4.0, 5.0, 6.0), "smg");
+        assert_eq!(a.events.len(), b.events.len());
+        match (&a.events[0], &b.events[0]) {
+            (
+                VfxEvent::MuzzleSmoke {
+                    pos: pa,
+                    size_scale: sa,
+                },
+                VfxEvent::MuzzleSmoke {
+                    pos: pb,
+                    size_scale: sb,
+                },
+            ) => {
+                assert_eq!(pa, pb);
+                assert_eq!(sa, sb);
+                assert!((*sa - 0.8).abs() < 1e-6 && sa.is_finite());
+            }
+            other => panic!("expected two MuzzleSmoke events, got {other:?}"),
         }
     }
 }
