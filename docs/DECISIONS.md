@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#734)
+## Client feature/graphics pass (2026-12-15, PRs #394-#737)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3215,6 +3215,41 @@
   `viewmodel_landing_scale_per_weapon_and_catalog` and
   `viewmodel_landing_offset_scales_extra_dip_and_guards` added (existing
   tests unchanged; 652 tests at merge).
+- **Per-weapon muzzle-smoke plume velocity (#736)**: `vfx.rs` adds pure
+  `pub fn muzzle_smoke_plume_velocity(vel: Vec3, size_scale: f32) -> Vec3`
+  right after `muzzle_smoke_life_s`: any non-finite velocity component
+  returns `Vec3::ZERO`, otherwise `vel * sanitize_impact_scale(size_scale)`
+  (non-finite scale -> 1.0, finite clamped 0.5..1.5; scale 1.0 returns `vel`
+  exactly, so results are always finite). `emit_muzzle_smoke` samples the
+  rise/drift velocity (`MUZZLE_SMOKE_RISE = 0.55`, `MUZZLE_SMOKE_DRIFT =
+  0.25`) and passes it through `muzzle_smoke_plume_velocity(vel, size_scale)`
+  so heavy guns' bigger puffs billow higher and wider while the SMG's tighter
+  wisp rises more gently; rifle/unknown ids (1.0) keep the original velocity
+  exactly. Spin (`MUZZLE_SMOKE_SPIN = 2.5`) stays identical across weapons;
+  initial size, lifetime (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`),
+  particle params, `muzzle_smoke_scale` (sniper 1.35, shotgun 1.3, lmg 1.15,
+  smg 0.8, rifle 1.0) and all other emitters are unchanged. Module docs
+  (muzzle-smoke paragraph), `VfxEvent::MuzzleSmoke`, `muzzle_smoke_for`,
+  the match-arm comment and `emit_muzzle_smoke` doc updated (spin only stays
+  identical; rise/drift scale via the helper). Tests
+  `muzzle_smoke_plume_velocity_scales_rise_and_drift` and
+  `muzzle_smoke_plume_velocity_biases_heavy_and_smg` added (no existing
+  tests changed; 654 tests at merge).
+- **Compass outside-zone warning tint (#737)**: `hud.rs` adds
+  `pub const COMPASS_COLOR: Color = Color::WHITE` and pure
+  `pub fn compass_color(outside: bool, live: bool) -> Color` just before
+  `status_color`: returns `status_color(true)` (the warning red-orange
+  `Color::srgb(1.0, 0.35, 0.25)`) while `outside && live`, otherwise
+  `COMPASS_COLOR` (white). `spawn_hud` spawns the compass `text_node` with
+  `COMPASS_COLOR` (position, 16 px font, label and `CompassText` unchanged).
+  The row loop's `compass_m.is_some()` branch now writes
+  `c.0 = compass_color(outside_zone, local.lobby_state == 2);` per frame
+  after the cached text refresh, matching the status line directly below
+  (`status_color_at(...)`); the status branch and everything else are
+  untouched. Module docs "Compass:" bullet updated; tests
+  `compass_color_warns_red_orange_outside_live_only` and
+  `compass_color_constants_match_compass_spawn` added (no existing tests
+  modified; 654 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

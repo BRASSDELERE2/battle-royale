@@ -525,6 +525,14 @@ Working, in the current build:
   shows a `Z` marker toward the safe-zone centre when you are outside the
   zone and the centre lies within +/-60 degrees of your heading (replacing
   the nearest 15-degree tick; plain strip inside the zone or out of view),
+  the compass strip's colour now syncs with the zone state via
+  `compass_color(outside, live)`: resting white `COMPASS_COLOR`
+  (`Color::WHITE`, matching spawn) inside the zone or outside a live match,
+  switching to the status line's red-orange outside-zone warning
+  `status_color(true)` while the local player is outside the zone in a live
+  match, written per frame in the compass row branch while the cached strip
+  text (including the `Z` marker) stays unchanged (`compass_line` /
+  `compass_line_with_zone`, status line and 16 px layout unchanged),
   the status line
   turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, in the last 10 seconds before the next
@@ -844,9 +852,20 @@ Working, in the current build:
   0.7 s base becomes 0.875 s for the sniper and 0.595 s for the SMG, carried
   via the new `VfxEvent::MuzzleSmoke.life_scale` field from `muzzle_smoke_for`
   and sanitized to 0.5..1.5 at emit (non-finite falls back to 1.0), while the
-  legacy `muzzle_smoke` stays neutral 1.0 and wisp size scale, rise/drift/spin,
-  the one-wisp-per-shot rule and pooling stay unchanged; still one wisp per
-  local shot and never density-scaled), pooled impact chip bursts scaling per weapon too
+  legacy `muzzle_smoke` stays neutral 1.0; the smoke plume velocity (upward
+  rise and lateral drift) now also scales per weapon via
+  `muzzle_smoke_plume_velocity(vel, size_scale)`: the sampled
+  `MUZZLE_SMOKE_RISE` (0.55) / `MUZZLE_SMOKE_DRIFT` (0.25) velocity is
+  multiplied component-wise by the sanitised per-weapon smoke size scale
+  (sniper 1.35, shotgun 1.3, LMG 1.15, SMG 0.8, rifle/unknown 1.0;
+  non-finite scale falls back to 1.0, clamped 0.5..1.5) so heavy guns' bigger
+  puffs billow higher and wider while the SMG's tighter wisp rises more
+  gently; scale 1.0 returns the sampled velocity exactly, non-finite velocity
+  components yield `Vec3::ZERO`, spin stays identical across weapons, and
+  smoke size, lifetime (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`),
+  particle params and the helper set remain unchanged, as do the
+  one-wisp-per-shot rule and pooling; still one wisp per local shot and
+  never density-scaled), pooled impact chip bursts scaling per weapon too
   (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales
   chip size and throw speed (2.6 m/s baseline) while the dust puff stays
   unchanged and chip/dust counts remain density-scaled (remote-fire bursts
