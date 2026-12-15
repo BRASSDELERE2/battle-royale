@@ -130,8 +130,10 @@ Working, in the current build:
   plus a Reset to defaults row, `settings.ron`)
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
-  mouse-wheel weapon cycling and the in-game F2/F3/F4/F6 graphics
-  hotkeys); Credits renders the generated `assets/CREDITS.md`. In-match HUD:
+  mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
+  and F12: screenshot); pressing F12 on any screen saves a numbered
+  screenshot to `screenshots/shot_NNNN.png` (the directory is
+  git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
   health/shield with ghost bars, ammo + reload, hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
