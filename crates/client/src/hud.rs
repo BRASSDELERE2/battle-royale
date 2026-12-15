@@ -9,7 +9,10 @@
 //! aim ray intersects a live enemy, see [`crosshair_color`]), hitmarker,
 //! kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
-//! vignette, weapon equip toast, death screen, F1 debug, H help (the overlay
+//! vignette (the low-HP pulse warms its red tint toward hot orange at the
+//! pulse crest while fresh health-hit flashes stay pure red, see
+//! [`vignette_red_tint`] / [`vignette_rgba`]), weapon equip toast, death
+//! screen, F1 debug, H help (the overlay
 //! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
 //! screenshot; the F1 debug block also reports live graphics state via
@@ -410,10 +413,17 @@ pub const AMMO_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// deep-red -> bright-red -> deep-red cycle takes `2*PI / 7.0` (~0.90 s).
 pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// Vignette palette. Health damage and the low-HP pulse stay red
-/// (`vignette_alpha`, up to 0.35 on a fresh hit); a shield-only hit tints
-/// the frame blue at up to 0.28 alpha, and red wins whenever its alpha is
-/// at least the blue one (so a health hit always dominates a shield hit).
-const VIGNETTE_RED_RGB: [f32; 3] = [1.0, 0.08, 0.04];
+/// (`vignette_alpha`, up to 0.35 on a fresh hit); the low-HP pulse warms
+/// its tint from [`VIGNETTE_RED_RGB`] toward [`VIGNETTE_LOW_PULSE_RGB`] at
+/// the pulse crest while fresh health-hit flashes stay pure red (see
+/// [`vignette_red_tint`]). A shield-only hit tints the frame blue at up to
+/// 0.28 alpha, and red wins whenever its alpha is at least the blue one
+/// (so a health hit always dominates a shield hit).
+pub const VIGNETTE_RED_RGB: [f32; 3] = [1.0, 0.08, 0.04];
+/// Warm orange crest of the low-HP vignette pulse: the red tint lerps from
+/// [`VIGNETTE_RED_RGB`] toward this at the pulse crest while low health
+/// drives the vignette.
+pub const VIGNETTE_LOW_PULSE_RGB: [f32; 3] = [1.0, 0.34, 0.12];
 const VIGNETTE_BLUE_RGB: [f32; 3] = [0.10, 0.42, 1.0];
 const VIGNETTE_SHIELD_ALPHA: f32 = 0.28;
 
@@ -1310,6 +1320,49 @@ fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
     flash_a.max(low_a).clamp(0.0, 0.5)
 }
 
+/// RGB tint of the red damage vignette.
+///
+/// Sanitises inputs like [`vignette_rgba`] (non-finite hp -> 1.0, flash ->
+/// 0.0, t -> 0.0; finite values clamped to 0..=1). Outside the low-HP range
+/// (`hp_frac < LOW_HP_FRAC && hp_frac > 0.0`) the tint is the flat
+/// [`VIGNETTE_RED_RGB`]. Inside it, the pulse phase
+/// `pulse = 0.5 + 0.5 * sin(t * 5.0)` (same 5.0 rad/s rate as
+/// [`vignette_alpha`]) warms the tint linearly toward
+/// [`VIGNETTE_LOW_PULSE_RGB`] with weight
+/// `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)` using the same
+/// `low_a` and `flash_a` as [`vignette_alpha`]: at a fresh hit flash that
+/// dominates the low pulse the weight is 0 (pure red), decaying to `pulse`
+/// once the flash is gone. Pure, finite, bounded 0..=1, deterministic.
+pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let flash = if flash.is_finite() {
+        flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
+    let mut tint = VIGNETTE_RED_RGB;
+    if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
+        let depth = 1.0 - (hp_frac / LOW_HP_FRAC).clamp(0.0, 1.0);
+        let pulse = 0.5 + 0.5 * (t * 5.0).sin();
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let flash_a = flash * 0.35;
+        let w = if low_a > 0.0 {
+            pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        for i in 0..3 {
+            tint[i] = VIGNETTE_RED_RGB[i] + (VIGNETTE_LOW_PULSE_RGB[i] - VIGNETTE_RED_RGB[i]) * w;
+        }
+    }
+    tint
+}
+
 /// Damage flash trigger: true when `cur` dropped by more than
 /// [`SHIELD_HIT_DROP`] relative to `prev`. NaN-safe (any NaN compares
 /// false, so it never fires on missing data). Pure (unit-tested).
@@ -1347,12 +1400,8 @@ fn vignette_rgba(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32
     let red_a = vignette_alpha(hp_frac, hp_flash, t);
     let blue_a = (shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5);
     if red_a >= blue_a {
-        [
-            VIGNETTE_RED_RGB[0],
-            VIGNETTE_RED_RGB[1],
-            VIGNETTE_RED_RGB[2],
-            red_a,
-        ]
+        let tint = vignette_red_tint(hp_frac, hp_flash, t);
+        [tint[0], tint[1], tint[2], red_a]
     } else {
         [
             VIGNETTE_BLUE_RGB[0],
@@ -3827,9 +3876,11 @@ fn update_hud(
         local.ammo,
         local.weapon.mag_size,
     );
-    // Frame vignette: red for health damage / low HP, blue for shield-only
-    // hits (see vignette_rgba for the palette and dominance rule). Zero
-    // alpha while the HUD is hidden (any menu open or F10 toggle).
+    // Frame vignette: red for health damage / low HP (the low-HP pulse warms
+    // toward orange at the crest while fresh health-hit flashes stay pure
+    // red), blue for shield-only hits (see vignette_rgba for the palette and
+    // dominance rule). Zero alpha while the HUD is hidden (any menu open or
+    // F10 toggle).
     let vig = if hide_hud {
         [
             VIGNETTE_RED_RGB[0],
@@ -5210,6 +5261,234 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn vignette_red_tint_warms_low_hp_crest_and_guards() {
+        let red = VIGNETTE_RED_RGB;
+        let warm = VIGNETTE_LOW_PULSE_RGB;
+        let crest_t = 0.5 * std::f32::consts::PI / 5.0;
+        let trough_t = 1.5 * std::f32::consts::PI / 5.0;
+        let approx = |a: f32, b: f32, eps: f32| (a - b).abs() <= eps;
+
+        // Full HP, dead, flash-only full HP, non-finite HP and the exact
+        // low-HP boundary all stay on the flat red base.
+        for t in [0.0f32, 0.4, 1.3] {
+            let c = vignette_red_tint(1.0, 0.0, t);
+            for i in 0..3 {
+                assert!(approx(c[i], red[i], 1e-6), "full hp t={t} c={c:?}");
+            }
+        }
+        let dead = vignette_red_tint(0.0, 0.0, crest_t);
+        let flash_only = vignette_red_tint(0.75, 1.0, 0.0);
+        let boundary = vignette_red_tint(LOW_HP_FRAC, 0.0, crest_t);
+        for c in [dead, flash_only, boundary] {
+            for i in 0..3 {
+                assert!(approx(c[i], red[i], 1e-6), "flat red c={c:?}");
+            }
+        }
+        for hp in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = vignette_red_tint(hp, 0.0, crest_t);
+            for i in 0..3 {
+                assert!(approx(c[i], red[i], 1e-6), "non-finite hp={hp} c={c:?}");
+            }
+        }
+
+        // Low HP, no flash: the crest reaches the warm orange, the trough
+        // returns to the red base, and t = 0 (or non-finite t) sits at the
+        // per-channel midpoint.
+        let crest = vignette_red_tint(0.1, 0.0, crest_t);
+        let trough = vignette_red_tint(0.1, 0.0, trough_t);
+        for i in 0..3 {
+            assert!(approx(crest[i], warm[i], 1e-4), "crest i={i} c={crest:?}");
+            assert!(approx(trough[i], red[i], 1e-4), "trough i={i} c={trough:?}");
+        }
+        let mid_expected = [
+            (red[0] + warm[0]) * 0.5,
+            (red[1] + warm[1]) * 0.5,
+            (red[2] + warm[2]) * 0.5,
+        ];
+        for t in [0.0f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = vignette_red_tint(0.1, 0.0, t);
+            for i in 0..3 {
+                assert!(
+                    approx(c[i], mid_expected[i], 1e-4),
+                    "midpoint t={t} i={i} c={c:?}"
+                );
+            }
+        }
+
+        // Monotonic warmth from trough to crest.
+        let start = -std::f32::consts::PI / 10.0;
+        let end = std::f32::consts::PI / 10.0;
+        let mut prev_g = f32::NEG_INFINITY;
+        for step in 0..=60 {
+            let t = start + (end - start) * (step as f32 / 60.0);
+            let c = vignette_red_tint(0.1, 0.0, t);
+            assert!(
+                c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                "step={step} c={c:?}"
+            );
+            assert!(
+                c[1] >= prev_g - 1e-5,
+                "green went backwards step={step} t={t} c={c:?} prev={prev_g}"
+            );
+            assert!(
+                c[1] >= red[1] - 1e-5 && c[1] <= warm[1] + 1e-5,
+                "green out of range step={step} c={c:?}"
+            );
+            prev_g = c[1];
+        }
+
+        // Flash dominance at the crest: a fresh full flash keeps pure red,
+        // and warmth rises as the flash decays; zero/negative/non-finite
+        // flashes behave like an unflashed crest.
+        let dominated = vignette_red_tint(0.1, 1.0, crest_t);
+        for i in 0..3 {
+            assert!(
+                approx(dominated[i], red[i], 1e-6),
+                "flash dominated i={i} c={dominated:?}"
+            );
+        }
+        let g_half = vignette_red_tint(0.1, 0.5, crest_t)[1];
+        let g_seven = vignette_red_tint(0.1, 0.7, crest_t)[1];
+        let g_full = dominated[1];
+        assert!(g_half >= g_seven && g_seven >= g_full);
+        assert!(g_half > g_full + 1e-4, "half={g_half} full={g_full}");
+        for flash in [
+            0.0f32,
+            -0.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let c = vignette_red_tint(0.1, flash, crest_t);
+            for i in 0..3 {
+                assert!(
+                    approx(c[i], crest[i], 1e-4),
+                    "unflashed flash={flash} c={c:?}"
+                );
+            }
+        }
+
+        // Deterministic: repeated calls are exactly equal.
+        for (hp, flash, t) in [
+            (0.1f32, 0.0f32, 0.37f32),
+            (0.23, 0.42, 1.9),
+            (0.05, 0.9, 2.4),
+        ] {
+            assert_eq!(
+                vignette_red_tint(hp, flash, t),
+                vignette_red_tint(hp, flash, t),
+                "hp={hp} flash={flash} t={t}"
+            );
+        }
+
+        // Sweep: all channels finite in 0..=1 and red >= green >= blue.
+        for i in 0..100 {
+            let f = i as f32 / 99.0;
+            let hp = 0.01 + 0.29 * f;
+            let flash = f;
+            let t = 3.0 * f;
+            let c = vignette_red_tint(hp, flash, t);
+            assert!(
+                c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                "sweep i={i} c={c:?}"
+            );
+            assert!(
+                c[0] >= c[1] && c[1] >= c[2],
+                "sweep not red-dominant i={i} c={c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vignette_rgba_low_hp_tint_warms_and_keeps_alpha() {
+        let red = VIGNETTE_RED_RGB;
+        let warm = VIGNETTE_LOW_PULSE_RGB;
+        let blue = VIGNETTE_BLUE_RGB;
+        let shield_alpha = VIGNETTE_SHIELD_ALPHA;
+        let crest_t = 0.5 * std::f32::consts::PI / 5.0;
+        let trough_t = 1.5 * std::f32::consts::PI / 5.0;
+        let approx = |a: f32, b: f32, eps: f32| (a - b).abs() <= eps;
+
+        // Low HP, no flash, no shield: RGB warms at crest, returns to red at
+        // trough, alpha matches vignette_alpha exactly, stays red-dominant.
+        for (t, expected_rgb, label) in [(crest_t, warm, "crest"), (trough_t, red, "trough")] {
+            let c = vignette_rgba(0.1, 0.0, 0.0, t);
+            for i in 0..3 {
+                assert!(
+                    approx(c[i], expected_rgb[i], 1e-4),
+                    "{label} i={i} c={c:?} expected={expected_rgb:?}"
+                );
+            }
+            let alpha = vignette_alpha(0.1, 0.0, t);
+            assert!(
+                approx(c[3], alpha, 1e-6),
+                "{label} alpha={} expected={alpha}",
+                c[3]
+            );
+            assert!(
+                c[0] > c[1] && c[1] > c[2],
+                "{label} not red-dominant: {c:?}"
+            );
+        }
+
+        // Fresh full-HP health flash stays pure red with the 0.35 alpha.
+        let hp_hit = vignette_rgba(1.0, 1.0, 0.0, 0.0);
+        for i in 0..3 {
+            assert!(
+                approx(hp_hit[i], red[i], 1e-6),
+                "hp_hit i={i} rgba={hp_hit:?}"
+            );
+        }
+        assert!(approx(hp_hit[3], 0.35, 1e-6), "hp_hit alpha={}", hp_hit[3]);
+
+        // Shield-only hit stays on the blue tint with the 0.28 alpha at full
+        // shield flash.
+        let sh_hit = vignette_rgba(1.0, 0.0, 1.0, 0.0);
+        for i in 0..3 {
+            assert!(
+                approx(sh_hit[i], blue[i], 1e-6),
+                "sh_hit i={i} rgba={sh_hit:?}"
+            );
+        }
+        assert!(
+            approx(sh_hit[3], shield_alpha, 1e-6),
+            "sh_hit alpha={}",
+            sh_hit[3]
+        );
+
+        // Both active at full HP: matches the hp-hit RGBA exactly.
+        let both = vignette_rgba(1.0, 1.0, 1.0, 0.0);
+        for i in 0..4 {
+            assert!(
+                approx(both[i], hp_hit[i], 1e-6),
+                "both i={i} both={both:?} hp_hit={hp_hit:?}"
+            );
+        }
+
+        // Low HP with a fresh dominating flash at the crest: pure red tint,
+        // unchanged flash alpha (0.35).
+        let low_flash = vignette_rgba(0.1, 1.0, 0.0, crest_t);
+        for i in 0..3 {
+            assert!(
+                approx(low_flash[i], red[i], 1e-6),
+                "low_flash i={i} rgba={low_flash:?}"
+            );
+        }
+        let expected_a = vignette_alpha(0.1, 1.0, crest_t);
+        assert!(
+            approx(low_flash[3], expected_a, 1e-6),
+            "low_flash alpha={} expected={expected_a}",
+            low_flash[3]
+        );
+        assert!(
+            approx(low_flash[3], 0.35, 1e-6),
+            "low_flash alpha={}",
+            low_flash[3]
+        );
     }
 
     #[test]
