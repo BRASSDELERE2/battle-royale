@@ -333,7 +333,10 @@ Working, in the current build:
   spawned 0.25 m behind along horizontal velocity, still density-scaled),
   muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
-  rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
+  rising and growing over 0.7 s, with the initial size also scaled per
+  weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown
+  1.0x default, sanitized and clamped to 0.5..1.5x; still one wisp per
+  local shot and never density-scaled), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire (ejection velocity scales per weapon:
   sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
   while the spawn offset stays the same), and bullet-impact scorch decals
