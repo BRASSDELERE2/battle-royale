@@ -113,6 +113,14 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     ]
 }
 
+/// Single-line hint shown in the main menu footer: navigation keys plus the
+/// F12 screenshot key, prefixed with the network protocol version.
+pub fn footer_hint_text(protocol: u16) -> String {
+    format!(
+        "protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F12 screenshot"
+    )
+}
+
 /// Menu + lobby state shared with `game.rs`.
 ///
 /// Lobby fields are written by the integrator's `LobbyUpdate` patch arm
@@ -1699,10 +1707,7 @@ fn spawn_menu(
     shadowed_label(
         &mut commands,
         footer,
-        &format!(
-            "protocol v{} | Up/Down navigate | Left/Right adjust | Enter select | Esc back",
-            shared::PROTOCOL_VERSION
-        ),
+        &footer_hint_text(shared::PROTOCOL_VERSION),
         14.0,
         Color::srgb(0.65, 0.65, 0.68),
         1.0,
@@ -3167,6 +3172,32 @@ mod tests {
         assert!(
             joined.contains("Screenshot: F12"),
             "missing Screenshot: F12 in:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn footer_hint_text_includes_navigation_and_screenshot() {
+        for (protocol, version_token) in [(1u16, "protocol v1"), (300u16, "protocol v300")] {
+            let hint = footer_hint_text(protocol);
+            for token in [
+                version_token,
+                "Up/Down navigate",
+                "Left/Right adjust",
+                "Enter select",
+                "Esc back",
+                "F12 screenshot",
+            ] {
+                assert!(hint.contains(token), "missing {token} in:\n{hint}");
+            }
+            assert_eq!(hint, footer_hint_text(protocol), "deterministic");
+            assert!(
+                !hint.contains('\n') && !hint.contains('\r'),
+                "footer hint must be a single line:\n{hint}"
+            );
+        }
+        assert_eq!(
+            footer_hint_text(1),
+            "protocol v1 | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F12 screenshot"
         );
     }
 
