@@ -21,6 +21,7 @@ mod hud;
 mod loot_visual;
 mod menu;
 mod render;
+mod screenshot_key;
 mod sky;
 mod vfx;
 mod zone_fx;
@@ -215,6 +216,7 @@ fn main() {
     app.add_plugins(fsr1::Fsr1Plugin);
     install_bench(&mut app);
     menu::install(&mut app);
+    screenshot_key::install(&mut app);
     if let Ok(path) = std::env::var("BR_SCREENSHOT")
         && !path.is_empty()
     {
