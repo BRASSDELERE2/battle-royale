@@ -15,7 +15,12 @@
 //! Viewmodel walk bob: the first-person weapon's horizontal and vertical bob
 //! offsets come from [`viewmodel_bob_offsets`], whose amplitude is scaled per
 //! weapon by [`viewmodel_bob_scale`] (sniper steadiest, SMG liveliest, rifle
-//! baseline); the shared camera bob and idle sway are independent of weapon.
+//! baseline); the shared camera bob stays independent of weapon.
+//!
+//! Viewmodel idle sway: the standing-still breathing drift comes from
+//! [`viewmodel_idle_sway`], i.e. [`idle_sway`]'s Lissajous offset scaled per
+//! weapon by [`viewmodel_idle_scale`] (sniper steadiest, SMG liveliest,
+//! rifle baseline), while still fading to exactly zero at sprint speed.
 //!
 //! Viewmodel reload animation: the mid-reload dip and view-axis roll weights
 //! come from [`viewmodel_reload_pose`], scaled per weapon by
@@ -4420,6 +4425,32 @@ pub fn idle_sway(t: f32, moving_amt: f32) -> (f32, f32) {
     (right_m, up_m)
 }
 
+/// Per-weapon viewmodel idle-sway amplitude multiplier: sniper 0.75
+/// (steadiest), lmg 0.85, shotgun 0.9, smg 1.15 (liveliest), rifle 1.0 and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_idle_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.75,
+        "lmg" => 0.85,
+        "shotgun" => 0.9,
+        "smg" => 1.15,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon idle breathing sway offsets `(right_m, up_m)` in metres:
+/// [`idle_sway`]`(t, moving_amt)` multiplied componentwise by
+/// [`viewmodel_idle_scale`]`(weapon_id)`. Preserves every guard of
+/// `idle_sway`: non-finite `t` or non-finite `moving_amt` -> `(0.0, 0.0)`,
+/// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; otherwise bounded
+/// `|right_m| <= IDLE_SWAY_AMP_M * 1.5`, `|up_m| <= IDLE_SWAY_AMP_M *
+/// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure.
+pub fn viewmodel_idle_sway(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
+    let (right_m, up_m) = idle_sway(t, moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_viewmodel(
     time: Res<Time>,
@@ -4558,14 +4589,15 @@ fn update_viewmodel(
     let speed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
     let bob_amt = (speed / 7.0).clamp(0.0, 1.0);
     // Walk-bob amplitude scales per weapon (heavy guns steadier, SMG
-    // livelier) while the shared camera bob and idle sway below stay
-    // unchanged.
+    // livelier) while the shared camera bob stays unchanged.
     let (bob_x, bob_y) = viewmodel_bob_offsets(local.bob_phase, speed, &local.weapon.id);
     // Idle breathing sway: a tiny slow Lissajous drift while standing
     // still, fading linearly to exactly zero as movement reaches sprint
-    // speed (where the walk bob above dominates). Zero at `bob_amt == 1.0`,
-    // so sprint poses are unchanged.
-    let (idle_r, idle_u) = idle_sway(time.elapsed_secs(), bob_amt);
+    // speed (where the walk bob above dominates). Amplitude scales per
+    // weapon too (heavy guns steadier, SMG livelier); still exactly zero
+    // at `bob_amt == 1.0` and `t == 0.0`, so sprint poses and the first
+    // frame are unchanged.
+    let (idle_r, idle_u) = viewmodel_idle_sway(time.elapsed_secs(), bob_amt, &local.weapon.id);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
     // window (see `reload_dip`) and `roll` is the matching view-axis cant
     // (see `reload_roll`). Both scale per weapon via `viewmodel_reload_pose`
@@ -6768,6 +6800,123 @@ mod tests {
         assert_eq!(idle_sway(t, -3.0), (r0, u0));
         // Deterministic.
         assert_eq!(idle_sway(t, 0.0), (r0, u0));
+    }
+
+    #[test]
+    fn viewmodel_idle_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_idle_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_idle_scale(""), 1.0);
+        assert_eq!(viewmodel_idle_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_idle_scale("sniper");
+        let lmg = viewmodel_idle_scale("lmg");
+        let shotgun = viewmodel_idle_scale("shotgun");
+        let smg = viewmodel_idle_scale("smg");
+        assert!((sniper - 0.75).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 0.85).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 1.15).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns sway the weapon less, the SMG more.
+        let rifle = viewmodel_idle_scale("rifle");
+        assert!(sniper < lmg, "sniper {sniper} lmg {lmg}");
+        assert!(lmg < shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun < rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle < smg, "rifle {rifle} smg {smg}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_idle_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(viewmodel_idle_scale(id), viewmodel_idle_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_idle_sway_scales_amplitude_per_weapon() {
+        // Each weapon scales idle_sway(t, m) componentwise by its multiplier.
+        for (t, moving) in [(1.0_f32, 0.0_f32), (2.5, 0.25), (5.0, 0.5)] {
+            let (base_r, base_u) = idle_sway(t, moving);
+            for w in weapon_catalog() {
+                let scale = viewmodel_idle_scale(&w.id);
+                let (r, u) = viewmodel_idle_sway(t, moving, &w.id);
+                assert!(
+                    (r - base_r * scale).abs() < 1e-6,
+                    "{} right {r} vs {}",
+                    w.id,
+                    base_r * scale
+                );
+                assert!(
+                    (u - base_u * scale).abs() < 1e-6,
+                    "{} up {u} vs {}",
+                    w.id,
+                    base_u * scale
+                );
+                // Rifle is the unscaled baseline.
+                if w.id == "rifle" {
+                    assert!((r - base_r).abs() < 1e-6);
+                    assert!((u - base_u).abs() < 1e-6);
+                }
+            }
+        }
+        // Exactly zero at t == 0 for every catalog weapon.
+        for w in weapon_catalog() {
+            assert_eq!(viewmodel_idle_sway(0.0, 0.0, &w.id), (0.0, 0.0), "{}", w.id);
+            // Exactly zero at full movement and above.
+            assert_eq!(viewmodel_idle_sway(2.5, 1.0, &w.id), (0.0, 0.0), "{}", w.id);
+            assert_eq!(viewmodel_idle_sway(2.5, 2.0, &w.id), (0.0, 0.0), "{}", w.id);
+            // Non-finite time or movement never produces sway or NaN.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_idle_sway(bad_t, 0.0, &w.id),
+                    (0.0, 0.0),
+                    "{} t {bad_t}",
+                    w.id
+                );
+            }
+            for bad_m in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_idle_sway(2.5, bad_m, &w.id),
+                    (0.0, 0.0),
+                    "{} m {bad_m}",
+                    w.id
+                );
+            }
+        }
+        // At a non-zero sway sample the sniper is smaller than the SMG by
+        // exactly 0.75 / 1.15 on both axes.
+        let t = 0.8_f32;
+        let (base_r, base_u) = idle_sway(t, 0.0);
+        assert!(base_r.abs() > 1e-6 && base_u.abs() > 1e-6, "sample at {t}");
+        let (sr, su) = viewmodel_idle_sway(t, 0.0, "sniper");
+        let (mr, mu) = viewmodel_idle_sway(t, 0.0, "smg");
+        let ratio = 0.75_f32 / 1.15_f32;
+        assert!((sr / mr - ratio).abs() < 1e-4, "right ratio {}", sr / mr);
+        assert!((su / mu - ratio).abs() < 1e-4, "up ratio {}", su / mu);
+        assert!(sr.abs() < mr.abs(), "sniper {sr} smg {mr}");
+        assert!(su.abs() < mu.abs(), "sniper {su} smg {mu}");
+        // Sweep 200 standing-still samples for both extremes: finite, bounded
+        // by the largest possible idle multiplier (1.5), deterministic.
+        let max_right = IDLE_SWAY_AMP_M * 1.5 + 1e-6;
+        let max_up = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * 1.5 + 1e-6;
+        for id in ["sniper", "smg"] {
+            for i in 0..200 {
+                let t = i as f32 * 0.037;
+                let (r, u) = viewmodel_idle_sway(t, 0.0, id);
+                assert!(r.is_finite() && u.is_finite(), "{id} t {t} ({r}, {u})");
+                assert!(r.abs() <= max_right, "{id} t {t} right {r}");
+                assert!(u.abs() <= max_up, "{id} t {t} up {u}");
+                assert_eq!(
+                    viewmodel_idle_sway(t, 0.0, id),
+                    (r, u),
+                    "{id} t {t} nondeterministic"
+                );
+            }
+        }
     }
 
     #[test]
