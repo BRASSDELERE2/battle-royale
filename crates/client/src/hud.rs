@@ -53,7 +53,11 @@
 //!   before firing.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
 //!   centre `X` turns red-orange on a confirmed kill and white on a body
-//!   hit, while the small subline below it (`ELIMINATED` / `-{damage}`) is
+//!   hit, and its font size pops from the 34 px base
+//!   ([`HITMARKER_BASE_FONT_PX`]) up to ~46 px at hit confirm, decaying
+//!   linearly back to 34 px with the hitmarker timer
+//!   ([`hitmarker_font_size`], same 0.1 s window as the crosshair tick
+//!   pop), while the small subline below it (`ELIMINATED` / `-{damage}`) is
 //!   tinted gold on kills ([`HIT_SUB_KILL_COLOR`], matching the kill-feed
 //!   own-kill tone) and pale warm gold on damage numbers
 //!   ([`HIT_SUB_HIT_COLOR`]) via [`hit_sub_color`]. The dynamic crosshair
@@ -322,6 +326,15 @@ pub const CROSS_HIT_POP_PX: f32 = 5.0;
 /// (0.1 s) so the pop ends exactly as the hitmarker clears; pinned by
 /// `cross_hit_pop_window_matches_hitmarker_duration`.
 pub const CROSS_HIT_POP_S: f32 = 0.1;
+/// Resting font size (px) of the pooled centre hitmarker `X`
+/// ([`HitmarkerText`]), matching its spawn size. The hitmarker pops above
+/// this on hit confirm and decays back down to it over the hitmarker window
+/// via [`hitmarker_font_size`].
+pub const HITMARKER_BASE_FONT_PX: f32 = 34.0;
+/// Fractional extra font size applied to the centre hitmarker `X` right at
+/// hit confirm (peak = `HITMARKER_BASE_FONT_PX * (1 + 0.35)` = 45.9 px),
+/// decaying linearly to 0 over [`CROSS_HIT_POP_S`] ([`hitmarker_font_size`]).
+pub const HITMARKER_POP_SCALE_AMP: f32 = 0.35;
 /// Brighter tick colours while the hitmarker is active: white flash on a
 /// body hit, red-orange flash when the hit confirmed a kill. Both have
 /// full alpha and take precedence over `CROSS_COLOR` (but not over the
@@ -1200,6 +1213,21 @@ pub fn crosshair_hit_pop(hitmarker_timer: f32) -> f32 {
     } else {
         (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0) * CROSS_HIT_POP_PX
     }
+}
+
+/// Font size (px) for the centre hitmarker `X` at remaining
+/// `hitmarker_timer` seconds: non-finite or non-positive timers return
+/// [`HITMARKER_BASE_FONT_PX`] (34 px); otherwise
+/// `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and the size
+/// is `HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * t)` —
+/// peak 45.9 px right at hit confirm, decaying linearly to 34 px as the
+/// timer expires. Bounded `34.0..=45.9`, finite and deterministic. Pure.
+pub fn hitmarker_font_size(hitmarker_timer: f32) -> f32 {
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HITMARKER_BASE_FONT_PX;
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * t)
 }
 
 /// Top-left pixel offset `(left, top)` of one crosshair tick relative to
@@ -2274,6 +2302,7 @@ struct VignettePiece;
 struct HudTextRow<'w> {
     text: &'w mut Text,
     color: Option<&'w mut TextColor>,
+    font: Option<&'w mut TextFont>,
     health: Option<&'w HealthText>,
     ammo: Option<&'w AmmoText>,
     ammo_sub: Option<&'w AmmoSubText>,
@@ -2637,7 +2666,7 @@ fn spawn_hud(mut commands: Commands) {
             Val::Auto,
             Val::Auto,
         ),
-        34.0,
+        HITMARKER_BASE_FONT_PX,
         Color::WHITE,
     );
     commands.entity(e).insert(HitmarkerText);
@@ -3525,6 +3554,7 @@ fn update_hud(
         let HudTextRowItem {
             mut text,
             color,
+            font,
             health,
             ammo,
             ammo_sub: ammo_sub_m,
@@ -3585,6 +3615,14 @@ fn update_hud(
                 } else {
                     Color::WHITE
                 };
+            }
+            // Weapon-punch style size pop: peak at hit confirm, decaying
+            // linearly back to the base size over the hitmarker window.
+            if let Some(mut f) = font {
+                let next = FontSize::Px(hitmarker_font_size(local.hitmarker_timer));
+                if f.font_size != next {
+                    f.font_size = next;
+                }
             }
         } else if hit_sub_m.is_some() {
             show = show && show_hit;
@@ -5019,6 +5057,69 @@ mod tests {
         );
         // No hit => gap is untouched.
         assert_eq!(crosshair_hit_pop(0.0), 0.0);
+    }
+
+    #[test]
+    fn hitmarker_font_size_pops_and_decays() {
+        // Non-positive and non-finite timers rest at the base 34 px size.
+        for t in [
+            0.0f32,
+            -0.0,
+            -0.1,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN,
+        ] {
+            let s = hitmarker_font_size(t);
+            assert_eq!(s, HITMARKER_BASE_FONT_PX, "timer={t} size={s}");
+            assert_eq!(s, 34.0, "timer={t} size={s}");
+        }
+        // Peak pop right at the full hitmarker window: 34 * 1.35 = 45.9 px.
+        let peak = 34.0 * 1.35;
+        let full = hitmarker_font_size(CROSS_HIT_POP_S);
+        assert!((full - peak).abs() < 1e-4, "full={full}");
+        // Halfway through the window: 34 * 1.175 = 39.95 px.
+        let half = hitmarker_font_size(CROSS_HIT_POP_S * 0.5);
+        assert!((half - 34.0 * 1.175).abs() < 1e-4, "half={half}");
+        // Timers beyond the window clamp to the same peak.
+        let long = hitmarker_font_size(CROSS_HIT_POP_S * 2.0);
+        assert!((long - peak).abs() < 1e-4, "long={long}");
+        // Sweep the whole decay window: finite, bounded, non-decreasing in
+        // the timer and deterministic.
+        let mut prev = hitmarker_font_size(0.0);
+        for i in 0..=100 {
+            let t = CROSS_HIT_POP_S * i as f32 / 100.0;
+            let s = hitmarker_font_size(t);
+            assert!(s.is_finite(), "timer={t} size={s}");
+            assert!(
+                (34.0 - 1e-5..=45.9 + 1e-5).contains(&s),
+                "timer={t} size={s} outside 34.0..=45.9"
+            );
+            assert!(s >= prev, "timer={t}: {s} below {prev}");
+            assert_eq!(s, hitmarker_font_size(t), "timer={t} not deterministic");
+            prev = s;
+        }
+        // Constants are sane.
+        let base = HITMARKER_BASE_FONT_PX;
+        let amp = HITMARKER_POP_SCALE_AMP;
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(amp < 1.0);
+    }
+
+    #[test]
+    fn hitmarker_font_size_matches_spawn_base() {
+        // Spawn size in `spawn_hud` is `HITMARKER_BASE_FONT_PX`.
+        assert_eq!(HITMARKER_BASE_FONT_PX, 34.0);
+        assert_eq!(hitmarker_font_size(0.0), HITMARKER_BASE_FONT_PX);
+        // Strictly larger at full hit strength than mid-window, and strictly
+        // larger mid-window than at rest.
+        assert!(hitmarker_font_size(CROSS_HIT_POP_S) > hitmarker_font_size(CROSS_HIT_POP_S * 0.5));
+        assert!(hitmarker_font_size(CROSS_HIT_POP_S * 0.5) > hitmarker_font_size(0.0));
+        // Shared 0.1 s window with the crosshair hit pop / hitmarker timer.
+        assert_eq!(CROSS_HIT_POP_S, 0.1);
     }
 
     #[test]
