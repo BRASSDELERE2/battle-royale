@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#614)
+## Client feature/graphics pass (2026-12-15, PRs #394-#616)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1875,6 +1875,22 @@
   constants are unchanged. Call-site comment and module docs updated; tests
   `viewmodel_idle_scale_per_weapon_and_catalog` and
   `viewmodel_idle_sway_scales_amplitude_per_weapon`.
+- **Per-weapon viewmodel sprint pose scale (#616)**: `game.rs` gains pure
+  `pub fn viewmodel_sprint_scale(weapon_id: &str) -> f32`: sniper 1.2
+  (deepest), lmg 1.15, shotgun 1.1, smg 0.85 (shallowest), rifle/unknown/
+  empty 1.0 (finite, in `[0.5, 1.5]`). Pure
+  `pub fn viewmodel_sprint_pose(weight: f32, weapon_id: &str) -> f32`
+  returns exactly 0.0 for non-finite `weight`, else
+  `weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)` (exact 0.0
+  at rest, bounded `0.0..=1.5`). `update_viewmodel` now calls
+  `viewmodel_sprint_pose(viewmodel.sprint_pose, &local.weapon.id)`
+  replacing `let sp = viewmodel.sprint_pose;`; the carry dip/pull-back/cant/
+  rotation branch, constants (`SPRINT_POSE_DOWN_M`, `SPRINT_POSE_BACK_M`,
+  `SPRINT_POSE_ROLL_RAD`, `SPRINT_POSE_RESPONSE_PER_S`) and easing
+  (`sprint_pose_target`/`sprint_pose_step`) are unchanged. Call-site
+  comment and module docs updated; tests
+  `viewmodel_sprint_scale_per_weapon_and_catalog` and
+  `viewmodel_sprint_pose_scales_weight_per_weapon`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
