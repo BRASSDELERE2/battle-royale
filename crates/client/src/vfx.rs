@@ -8,8 +8,10 @@
 //! [`casing_size_scale`] carried in [`VfxEvent::Casing`] so heavy guns eject
 //! bigger brass and the SMG smaller ones, with the initial tumble spin
 //! scaled by the same multiplier via [`casing_spin_scaled`] so heavy brass
-//! tumbles faster and the SMG's gentler, while life, ejection and the one
-//! casing per shot are unchanged),
+//! tumbles faster and the SMG's gentler, and the casing lifetime scaled per
+//! weapon via [`casing_life_scale`] carried in [`VfxEvent::Casing`] so heavy
+//! guns' brass lingers a little longer and the SMG's clears faster, while
+//! ejection and the one casing per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust, with its initial size scaled per weapon via
@@ -386,11 +388,17 @@ pub enum VfxEvent {
     /// multiplies [`ParticleKind::Casing`]'s base mesh size and is sanitized
     /// at emit (non-finite falls back to 1.0, finite values clamp to
     /// `[0.5, 1.5]`). 1.0 is the legacy neutral casing; [`VfxQueue::casing`]
+    /// always sends 1.0. `life_scale` is the per-weapon casing lifetime
+    /// multiplier (see [`casing_life_scale`]): it multiplies
+    /// [`CASING_LIFETIME_S`] and is sanitized at emit the same way as the
+    /// size scale (non-finite falls back to 1.0, finite values clamp to
+    /// `[0.5, 1.5]`). 1.0 is the legacy neutral lifetime; [`VfxQueue::casing`]
     /// always sends 1.0.
     Casing {
         pos: Vec3,
         vel: Vec3,
         size_scale: f32,
+        life_scale: f32,
     },
     /// One scorch decal aligned to the world surface hit at `pos` with
     /// outward `normal` (see [`decal_placement`]). Not density-scaled.
@@ -508,26 +516,31 @@ impl VfxQueue {
         self.events.push(VfxEvent::GrappleSpark { pos });
     }
     /// Queue one ejected brass casing at `pos` with world-space velocity
-    /// `vel` using the legacy neutral `size_scale` of 1.0 (one per trigger
-    /// pull, independent of `vfx_density`). Prefer [`VfxQueue::casing_for`]
-    /// when the shooter's weapon id is known so heavy guns eject bigger brass
-    /// and the SMG smaller ones.
+    /// `vel` using the legacy neutral `size_scale` of 1.0 and `life_scale` of
+    /// 1.0 (one per trigger pull, independent of `vfx_density`). Prefer
+    /// [`VfxQueue::casing_for`] when the shooter's weapon id is known so
+    /// heavy guns eject bigger brass that lingers a little longer and the
+    /// SMG smaller brass that clears faster.
     #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn casing(&mut self, pos: Vec3, vel: Vec3) {
         self.events.push(VfxEvent::Casing {
             pos,
             vel,
             size_scale: 1.0,
+            life_scale: 1.0,
         });
     }
     /// Queue one ejected brass casing at `pos` with world-space velocity
     /// `vel` (one per trigger pull, independent of `vfx_density`) for
-    /// `weapon_id`, carrying its [`casing_size_scale`] in the event.
+    /// `weapon_id`, carrying its [`casing_size_scale`] (which drives mesh
+    /// size and tumble spin) and its [`casing_life_scale`] (lifetime) in the
+    /// event.
     pub fn casing_for(&mut self, pos: Vec3, vel: Vec3, weapon_id: &str) {
         self.events.push(VfxEvent::Casing {
             pos,
             vel,
             size_scale: casing_size_scale(weapon_id),
+            life_scale: casing_life_scale(weapon_id),
         });
     }
     /// Queue one scorch decal at a world-surface hit `pos` with outward
@@ -987,6 +1000,13 @@ pub fn hit_pop_spark_speed(killed: bool) -> f32 {
 /// it quickly under sustained fire.
 pub const CASING_LIFETIME_S: f32 = 0.9;
 
+/// Total casing lifetime in seconds for `weapon_id`: [`CASING_LIFETIME_S`] *
+/// [`casing_life_scale`]`(weapon_id)`. Always finite and positive. Pure.
+#[allow(dead_code)] // documents the per-weapon lifetime; the emit path uses the stored sanitized scale
+pub fn casing_lifetime_for(weapon_id: &str) -> f32 {
+    CASING_LIFETIME_S * casing_life_scale(weapon_id)
+}
+
 /// Lifetime of one muzzle-smoke wisp in seconds. Shorter than terrain dust
 /// (0.45-0.9 s) so gun smoke reads as a quick warm puff that swells and
 /// clears between shots instead of lingering like a dust cloud.
@@ -1084,14 +1104,29 @@ pub fn casing_eject_for(weapon_id: &str, aim_dir: Vec3) -> (Vec3, Vec3) {
 /// ids). Multiplies [`ParticleKind::Casing`]'s base mesh size of 0.03 m so
 /// heavy guns eject visibly bigger brass and the SMG smaller shells, and the
 /// same multiplier also scales the initial tumble spin through
-/// [`casing_spin_scaled`]; the casing lifetime and one-casing-per-shot count
-/// are unchanged, and the emitted scale is sanitized through
-/// [`sanitize_impact_scale`]. Always finite and in [0.5, 1.5].
+/// [`casing_spin_scaled`]; the casing lifetime scales per weapon separately
+/// via [`casing_life_scale`] (one casing per shot is unchanged), and the
+/// emitted scale is sanitized through [`sanitize_impact_scale`]. Always
+/// finite and in [0.5, 1.5].
 pub fn casing_size_scale(weapon_id: &str) -> f32 {
     match weapon_id {
         "sniper" => 1.35,
         "shotgun" => 1.3,
         "lmg" => 1.15,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon lifespan scale for an ejected brass casing: sniper 1.25,
+/// lmg 1.15, shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0.
+/// Heavy guns' brass lingers a little longer while the SMG's clears
+/// faster. Always finite and positive, bounded in [0.8, 1.3].
+pub fn casing_life_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
         "smg" => 0.85,
         _ => 1.0,
     }
@@ -1783,13 +1818,15 @@ fn emit_event(
             pos,
             vel,
             size_scale,
+            life_scale,
         } => {
             // Exactly ONE casing per shot at every quality preset: casings
             // are deliberately NOT scaled by `vfx_density` (a missing shell
             // on Low would read as a bug, not as reduced juice). Only the
-            // initial mesh size follows the per-weapon multiplier.
+            // initial mesh size, tumble spin and lifetime follow the
+            // per-weapon multipliers.
             let scale = sanitize_impact_scale(size_scale);
-            emit_casing(pool, mesh_mats, pos, vel, scale);
+            emit_casing(pool, mesh_mats, pos, vel, scale, life_scale);
         }
         VfxEvent::ImpactDecal {
             pos,
@@ -1962,24 +1999,28 @@ fn emit_particle(
 /// back to 1.0, finite values clamp to `[0.5, 1.5]`) and scales both the
 /// initial casing mesh size (`base_size * scale`) and the initial tumble
 /// spin vector ([`casing_spin_scaled`]), so heavy brass is bigger and spins
-/// faster while the SMG's is smaller and gentler; life and ejection stay
-/// identical across weapons.
+/// faster while the SMG's is smaller and gentler; `life_scale` is the
+/// per-weapon lifetime multiplier (sanitized the same way) applied to
+/// [`CASING_LIFETIME_S`] so heavy guns' brass lingers a little longer and
+/// the SMG's clears faster, while ejection stays identical across weapons.
 fn emit_casing(
     pool: &mut VfxPool,
     mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
     pos: Vec3,
     vel: Vec3,
     size_scale: f32,
+    life_scale: f32,
 ) {
     let (_, _, _, base_size) = ParticleKind::Casing.params();
     let scale = sanitize_impact_scale(size_scale);
+    let life = CASING_LIFETIME_S * sanitize_impact_scale(life_scale);
     emit_particle(
         pool,
         mesh_mats,
         ParticleKind::Casing,
         pos,
         vel,
-        CASING_LIFETIME_S,
+        life,
         base_size * scale,
         casing_spin_scaled(scale),
     );
@@ -2571,10 +2612,12 @@ mod tests {
                 pos: p,
                 vel: v,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(v, vel);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected Casing, got {other:?}"),
         }
@@ -2621,14 +2664,16 @@ mod tests {
                 pos: p,
                 vel: v,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(v, vel);
                 assert!((size_scale - 1.35).abs() < 1e-6);
+                assert!((life_scale - 1.25).abs() < 1e-6);
             }
             other => panic!("expected Casing, got {other:?}"),
         }
-        // Legacy neutral API sends an exact 1.0 scale.
+        // Legacy neutral API sends exact 1.0 scales.
         q.casing(Vec3::ZERO, Vec3::Y);
         assert_eq!(q.events.len(), 2);
         match q.events[1] {
@@ -2636,14 +2681,16 @@ mod tests {
                 pos: p,
                 vel: v,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, Vec3::ZERO);
                 assert_eq!(v, Vec3::Y);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
             }
             other => panic!("expected Casing, got {other:?}"),
         }
-        // Unknown ids fall back to the rifle baseline.
+        // Unknown ids fall back to the rifle baseline for both scales.
         q.casing_for(pos, vel, "plasma-launcher");
         assert_eq!(q.events.len(), 3);
         match q.events[2] {
@@ -2651,10 +2698,46 @@ mod tests {
                 pos: p,
                 vel: v,
                 size_scale,
+                life_scale,
             } => {
                 assert_eq!(p, pos);
                 assert_eq!(v, vel);
                 assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
+            }
+            other => panic!("expected Casing, got {other:?}"),
+        }
+        // Empty ids also fall back to the neutral baseline.
+        q.casing_for(pos, vel, "");
+        assert_eq!(q.events.len(), 4);
+        match q.events[3] {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+                life_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(v, vel);
+                assert_eq!(size_scale, 1.0);
+                assert_eq!(life_scale, 1.0);
+            }
+            other => panic!("expected Casing, got {other:?}"),
+        }
+        // SMG brass is both smaller and shorter-lived.
+        q.casing_for(pos, vel, "smg");
+        assert_eq!(q.events.len(), 5);
+        match q.events[4] {
+            VfxEvent::Casing {
+                pos: p,
+                vel: v,
+                size_scale,
+                life_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(v, vel);
+                assert!((size_scale - 0.85).abs() < 1e-6);
+                assert!((life_scale - 0.85).abs() < 1e-6);
             }
             other => panic!("expected Casing, got {other:?}"),
         }
@@ -2671,20 +2754,78 @@ mod tests {
                     pos: pa,
                     vel: va,
                     size_scale: sa,
+                    life_scale: la,
                 },
                 VfxEvent::Casing {
                     pos: pb,
                     vel: vb,
                     size_scale: sb,
+                    life_scale: lb,
                 },
             ) => {
                 assert_eq!(pa, pb);
                 assert_eq!(va, vb);
                 assert_eq!(sa, sb);
+                assert_eq!(la, lb);
                 assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+                assert!((*la - 1.15).abs() < 1e-6 && la.is_finite());
             }
             other => panic!("expected two Casing events, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn casing_life_scale_biases_heavy_and_smg() {
+        let sniper = casing_life_scale("sniper");
+        let lmg = casing_life_scale("lmg");
+        let shotgun = casing_life_scale("shotgun");
+        let smg = casing_life_scale("smg");
+        let rifle = casing_life_scale("rifle");
+        let empty = casing_life_scale("");
+        let unknown = casing_life_scale("railgun");
+        assert!((sniper - 1.25).abs() < 1e-6);
+        assert!((lmg - 1.15).abs() < 1e-6);
+        assert!((shotgun - 1.1).abs() < 1e-6);
+        assert!((smg - 0.85).abs() < 1e-6);
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = casing_life_scale(id);
+            assert!(
+                s.is_finite() && s > 0.0 && (0.8..=1.3).contains(&s),
+                "weapon {id} mapped to bad casing life scale {s}"
+            );
+        }
+        assert!(
+            sniper > lmg && lmg > shotgun && shotgun > rifle && rifle > smg,
+            "expected sniper > lmg > shotgun > rifle > smg"
+        );
+        assert_eq!(sniper, casing_life_scale("sniper"), "deterministic");
+    }
+
+    #[test]
+    fn casing_lifetime_for_scales_base_lifetime() {
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle"] {
+            let total = casing_lifetime_for(id);
+            let expected = CASING_LIFETIME_S * casing_life_scale(id);
+            assert!(
+                (total - expected).abs() < 1e-6,
+                "id={id} total={total} expected={expected}"
+            );
+            assert!(total.is_finite() && total > 0.0);
+            let raw = casing_life_scale(id);
+            assert!(
+                (sanitize_impact_scale(raw) - raw).abs() < 1e-6,
+                "id={id} life scale {raw} must survive emit sanitization"
+            );
+        }
+        let sniper = casing_lifetime_for("sniper");
+        let smg = casing_lifetime_for("smg");
+        let rifle = casing_lifetime_for("rifle");
+        assert!((sniper - 1.125).abs() < 1e-5);
+        assert!((smg - 0.765).abs() < 1e-5);
+        assert!((rifle - CASING_LIFETIME_S).abs() < 1e-6);
     }
 
     #[test]
