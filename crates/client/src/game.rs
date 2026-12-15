@@ -2458,7 +2458,9 @@ fn net_recv(
                     } else {
                         SfxEvent::HitMarker
                     });
-                    vfx_q.hit_pop(killed);
+                    // Per-weapon hit-pop scale (sniper/shotgun/LMG pop larger
+                    // with faster sparks, SMG smaller/softer).
+                    vfx_q.hit_pop_for(killed, &local.weapon.id);
                     eprintln!("client: HitConfirm seq={seq} dmg={damage:.0} killed={killed}");
                 }
                 ReliableServerEvent::LobbyUpdate {

@@ -46,6 +46,13 @@
 //! [`VfxQueue::impact_burst_for`], so heavy guns throw larger, faster chips
 //! and the SMG a smaller, softer burst while counts stay `vfx_density`-scaled
 //! and the dust puff stays neutral.
+//!
+//! Hit pops: the pooled hit-confirm diamond pop and its spark burst also carry
+//! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]) through
+//! [`VfxQueue::hit_pop_for`]: sniper/shotgun/LMG pop a larger diamond and
+//! throw faster, larger sparks, while the SMG pops smaller and softer. Counts,
+//! pop lifetime, spin rates and the `hit_pop_scale` curve stay unchanged; the
+//! legacy [`VfxQueue::hit_pop`] sends a neutral 1.0 scale.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -272,6 +279,7 @@ pub struct Decal {
     pub active: bool,
 }
 
+/// Per-slot state for a pooled hit-confirm pop.
 #[derive(Clone, Copy)]
 pub struct HitPop {
     pub entity: Entity,
@@ -279,6 +287,11 @@ pub struct HitPop {
     pub age: f32,
     pub killed: bool,
     pub active: bool,
+    /// Per-weapon pop size multiplier stored sanitized (non-finite falls back
+    /// to 1.0, finite values clamp to `[0.5, 1.5]`; see
+    /// [`hit_pop_weapon_scale`] and [`sanitize_impact_scale`]). 1.0 is the
+    /// legacy neutral pop.
+    pub size_scale: f32,
 }
 
 /// Events queued by gameplay systems; drained once per frame by
@@ -304,9 +317,17 @@ pub enum VfxEvent {
         on_player: bool,
         size_scale: f32,
     },
+    /// Pooled hit-confirm pop at `pos` plus its spark burst. `size_scale` is
+    /// the per-weapon pop size/speed multiplier (see
+    /// [`hit_pop_weapon_scale`]): it multiplies the diamond's
+    /// [`hit_pop_scale`] curve, the spark burst speed and the spark size;
+    /// counts, pop lifetime and spin rates stay unchanged. It is sanitized at
+    /// emit (non-finite falls back to 1.0, finite values clamp to
+    /// `[0.5, 1.5]`). The legacy [`VfxQueue::hit_pop`] API always sends 1.0.
     HitPop {
         pos: Vec3,
         killed: bool,
+        size_scale: f32,
     },
     DeathPuff {
         pos: Vec3,
@@ -367,9 +388,30 @@ impl VfxQueue {
             size_scale: impact_burst_scale(weapon_id),
         });
     }
+    /// Queue a hit-confirm pop at the last local impact with the legacy
+    /// neutral `size_scale` of 1.0. Prefer [`VfxQueue::hit_pop_for`] when the
+    /// shooter's weapon id is known so heavy guns pop a larger diamond with
+    /// faster, larger sparks and the SMG a smaller, softer pop.
+    #[allow(dead_code)] // legacy neutral-scale API kept for compatibility and tests
     pub fn hit_pop(&mut self, killed: bool) {
         let pos = self.last_impact.unwrap_or(Vec3::ZERO);
-        self.events.push(VfxEvent::HitPop { pos, killed });
+        self.events.push(VfxEvent::HitPop {
+            pos,
+            killed,
+            size_scale: 1.0,
+        });
+    }
+    /// Queue a hit-confirm pop at the last local impact for `weapon_id`,
+    /// carrying its [`hit_pop_weapon_scale`] in the event. The scale drives
+    /// the pop diamond size, spark burst speed and spark size; counts,
+    /// lifetime and spin are unchanged.
+    pub fn hit_pop_for(&mut self, killed: bool, weapon_id: &str) {
+        let pos = self.last_impact.unwrap_or(Vec3::ZERO);
+        self.events.push(VfxEvent::HitPop {
+            pos,
+            killed,
+            size_scale: hit_pop_weapon_scale(weapon_id),
+        });
     }
     pub fn death_puff(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::DeathPuff { pos });
@@ -529,6 +571,21 @@ pub fn impact_burst_scale(weapon_id: &str) -> f32 {
         "shotgun" => 1.3,
         "lmg" => 1.15,
         "smg" => 0.8,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon hit-pop size/speed multiplier for the pooled hit-confirm pop
+/// and its spark burst: sniper 1.35, shotgun 1.25, lmg 1.15, smg 0.85,
+/// rifle 1.0 and fallback for unknown/empty ids. Always finite and in
+/// [0.5, 1.5]. Rifle is the 1.0 baseline; heavier guns pop a larger diamond
+/// with faster, larger sparks and the SMG pops smaller and softer.
+pub fn hit_pop_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.35,
+        "shotgun" => 1.25,
+        "lmg" => 1.15,
+        "smg" => 0.85,
         _ => 1.0,
     }
 }
@@ -950,6 +1007,7 @@ fn setup_vfx_pool(
             age: 0.0,
             killed: false,
             active: false,
+            size_scale: 1.0,
         });
     }
     // Scorch decals: unit quad lying in the XZ plane facing +Y (positions
@@ -1116,7 +1174,7 @@ fn update_vfx(
             );
         }
         if state.frame.is_multiple_of(54) {
-            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true);
+            fire_hit_pop(&mut pool, anchor + Vec3::Y * 0.4, true, 1.0);
         }
         // Keep the muzzle flash lit and stream tracers so a screenshot
         // at any frame catches muzzle + burst (+ usually a tracer).
@@ -1227,7 +1285,8 @@ fn update_vfx(
             continue;
         }
         let t = hp.age / life;
-        let s = hit_pop_scale(hp.killed, t);
+        let pop_scale = sanitize_impact_scale(hp.size_scale);
+        let s = hit_pop_scale(hp.killed, t) * pop_scale;
         if let Ok((mut tf, _)) = transforms.get_mut(hp.entity) {
             tf.translation = hp.pos;
             let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
@@ -1370,9 +1429,14 @@ fn emit_event(
                 1.0,
             );
         }
-        VfxEvent::HitPop { pos, killed } => {
+        VfxEvent::HitPop {
+            pos,
+            killed,
+            size_scale,
+        } => {
+            let scale = sanitize_impact_scale(size_scale);
             if pos != Vec3::ZERO {
-                fire_hit_pop(pool, pos, killed);
+                fire_hit_pop(pool, pos, killed, scale);
             }
             let sparks = scaled_count(hit_pop_spark_base(killed), density);
             emit_burst(
@@ -1382,8 +1446,8 @@ fn emit_event(
                 pos,
                 ParticleKind::Spark,
                 sparks,
-                hit_pop_spark_speed(killed),
-                1.0,
+                hit_pop_spark_speed(killed) * scale,
+                scale,
             );
         }
         VfxEvent::DeathPuff { pos } => {
@@ -1494,10 +1558,17 @@ fn place_decal(
     };
 }
 
-fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool) {
+/// Activate a pooled hit-confirm pop at `pos`. `size_scale` is the per-weapon
+/// pop multiplier and is sanitized here (non-finite falls back to 1.0, finite
+/// values clamp to `[0.5, 1.5]`; see [`sanitize_impact_scale`]) so direct
+/// callers cannot inject NaN into the pooled slot's transform scale. Lifetime,
+/// spin and the [`hit_pop_scale`] curve are unchanged; the stored scale
+/// multiplies the diamond's final size.
+fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool, size_scale: f32) {
     if pool.hit_pops.is_empty() {
         return;
     }
+    let size_scale = sanitize_impact_scale(size_scale);
     // Round-robin over the 4 slots: track via a static-ish scan for the
     // oldest inactive/first slot (cheap, 4 entries, no extra state).
     let idx = pool
@@ -1522,6 +1593,7 @@ fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool) {
         age: 0.0,
         killed,
         active: true,
+        size_scale,
     };
 }
 
@@ -2757,6 +2829,172 @@ mod tests {
             let s = sanitize_impact_scale(impact_burst_scale(id));
             assert_eq!(s, impact_burst_scale(id));
             assert!(s.is_finite() && (0.5..=1.5).contains(&s));
+        }
+    }
+
+    #[test]
+    fn hit_pop_weapon_scale_per_weapon_and_catalog() {
+        assert_eq!(hit_pop_weapon_scale("rifle"), 1.0);
+        assert_eq!(hit_pop_weapon_scale(""), 1.0);
+        assert_eq!(hit_pop_weapon_scale("plasma-launcher"), 1.0);
+        assert!((hit_pop_weapon_scale("sniper") - 1.35).abs() < 1e-6);
+        assert!((hit_pop_weapon_scale("shotgun") - 1.25).abs() < 1e-6);
+        assert!((hit_pop_weapon_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((hit_pop_weapon_scale("smg") - 0.85).abs() < 1e-6);
+        assert!(
+            hit_pop_weapon_scale("smg") < hit_pop_weapon_scale("rifle")
+                && hit_pop_weapon_scale("rifle") < hit_pop_weapon_scale("lmg")
+                && hit_pop_weapon_scale("lmg") < hit_pop_weapon_scale("shotgun")
+                && hit_pop_weapon_scale("shotgun") < hit_pop_weapon_scale("sniper"),
+            "expected smg < rifle < lmg < shotgun < sniper"
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = hit_pop_weapon_scale(&w.id);
+            assert!(
+                s.is_finite() && (0.5..=1.5).contains(&s) && s > 0.0,
+                "weapon {} mapped to bad hit pop scale {s}",
+                w.id
+            );
+            assert_eq!(
+                s,
+                hit_pop_weapon_scale(&w.id),
+                "non-deterministic hit pop scale for {}",
+                w.id
+            );
+        }
+        assert_eq!(
+            hit_pop_weapon_scale("sniper"),
+            hit_pop_weapon_scale("sniper"),
+            "deterministic"
+        );
+    }
+
+    #[test]
+    fn hit_pop_for_records_weapon_scale() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.0, 2.0, 3.0);
+        q.last_impact = Some(pos);
+        q.hit_pop_for(true, "sniper");
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::HitPop {
+                pos: p,
+                killed,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert!(killed);
+                assert!((size_scale - 1.35).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected HitPop, got {other:?}"),
+        }
+        // Legacy API keeps the neutral 1.0 scale and still reads last_impact.
+        q.hit_pop(false);
+        assert_eq!(q.events.len(), 2);
+        match q.events[1] {
+            VfxEvent::HitPop {
+                pos: p,
+                killed,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert!(!killed);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected HitPop, got {other:?}"),
+        }
+        // Fresh queue with no recorded impact falls back to the origin.
+        let mut fresh = VfxQueue::default();
+        assert_eq!(fresh.last_impact, None);
+        fresh.hit_pop_for(true, "smg");
+        assert_eq!(fresh.events.len(), 1);
+        match fresh.events[0] {
+            VfxEvent::HitPop {
+                pos: p,
+                killed,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::ZERO);
+                assert!(killed);
+                assert!((size_scale - 0.85).abs() < 1e-6);
+                assert!(size_scale.is_finite());
+            }
+            other => panic!("expected HitPop, got {other:?}"),
+        }
+        // Unknown ids fall back to the rifle baseline.
+        fresh.last_impact = Some(Vec3::new(0.5, 1.5, -2.0));
+        fresh.hit_pop_for(false, "unknown-blaster");
+        assert_eq!(fresh.events.len(), 2);
+        match fresh.events[1] {
+            VfxEvent::HitPop {
+                pos: p,
+                killed,
+                size_scale,
+            } => {
+                assert_eq!(p, Vec3::new(0.5, 1.5, -2.0));
+                assert!(!killed);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected HitPop, got {other:?}"),
+        }
+        // Deterministic: identical queues produce identical events.
+        let mut a = VfxQueue::default();
+        let mut b = VfxQueue::default();
+        a.last_impact = Some(pos);
+        b.last_impact = Some(pos);
+        a.hit_pop_for(true, "lmg");
+        b.hit_pop_for(true, "lmg");
+        assert_eq!(a.events.len(), b.events.len());
+        match (&a.events[0], &b.events[0]) {
+            (
+                VfxEvent::HitPop {
+                    pos: pa,
+                    killed: ka,
+                    size_scale: sa,
+                },
+                VfxEvent::HitPop {
+                    pos: pb,
+                    killed: kb,
+                    size_scale: sb,
+                },
+            ) => {
+                assert_eq!(pa, pb);
+                assert_eq!(ka, kb);
+                assert_eq!(sa, sb);
+                assert!((*sa - 1.15).abs() < 1e-6 && sa.is_finite());
+            }
+            other => panic!("expected two HitPop events, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hit_pop_scaled_curve_stays_finite_and_bounded_for_bad_scales() {
+        for killed in [false, true] {
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0, -0.5, 2.0, f32::NAN] {
+                let base = hit_pop_scale(killed, t);
+                for bad in [
+                    f32::NAN,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    -100.0,
+                    0.0,
+                    1e9,
+                    hit_pop_weapon_scale("sniper"),
+                ] {
+                    let s = base * sanitize_impact_scale(bad);
+                    assert!(
+                        s.is_finite() && s >= 0.0 && s <= hit_pop_base_scale(killed) * 1.4 * 1.5,
+                        "killed={killed} t={t} bad={bad} gave {s}"
+                    );
+                }
+            }
+            for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "unknown"] {
+                let raw = hit_pop_weapon_scale(id);
+                assert_eq!(sanitize_impact_scale(raw), raw);
+                let s = hit_pop_scale(killed, 0.5) * sanitize_impact_scale(raw);
+                assert!(s.is_finite() && s > 0.0);
+            }
         }
     }
 }
