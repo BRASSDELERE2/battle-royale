@@ -185,7 +185,13 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading), plus an owned-weapon slot strip
+  live, alive and not already reloading; the bottom-right ammo panel's
+  progress bar shares the crosshair reload helpers: while actively
+  reloading it fills by `reload_progress` and heats from warm amber to
+  bright pale gold via `reload_bar_fill_color`, and when not reloading or
+  with invalid/non-finite reload durations it keeps the magazine-fraction
+  fill in low-ammo red `[0.92, 0.28, 0.20]` or idle grey-blue
+  `[0.55, 0.62, 0.72]`), plus an owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
   1-based slot order with its trimmed upper-cased name (falling back to
