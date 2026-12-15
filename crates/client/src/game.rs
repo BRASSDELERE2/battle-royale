@@ -290,6 +290,14 @@ pub struct LocalPlayer {
     /// Rolled into the first-person camera by [`slide_camera_roll`] in
     /// `update_camera` so the world and viewmodel cameras lean together.
     pub slide_tilt: f32,
+    /// Smoothed strafe camera bank roll (radians, within
+    /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`): eased toward
+    /// `strafe_lean_target(strafe_lateral_speed(vel, yaw))` each frame in
+    /// `update_camera` via [`strafe_lean_step`] and added to the Z roll of the
+    /// first-person camera rotation so the world and viewmodel cameras lean
+    /// together into sideways movement. Defaults to `0.0` (resting camera
+    /// unchanged).
+    pub strafe_lean: f32,
     pub muzzle_timer: f32,
     pub hitmarker_timer: f32,
     pub tentative_hitmarker: bool,
@@ -1004,6 +1012,7 @@ pub fn install(app: &mut App) {
             cam_punch: 0.0,
             land_dip: 0.0,
             slide_tilt: 0.0,
+            strafe_lean: 0.0,
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
             tentative_hitmarker: false,
@@ -3040,6 +3049,74 @@ pub fn slide_camera_roll(tilt: f32) -> f32 {
     tilt.clamp(0.0, 1.0) * SLIDE_ROLL_RAD
 }
 
+// ---------------------------------------------------------------------------
+// Strafe camera bank: the first-person view leans slightly while strafing
+// ---------------------------------------------------------------------------
+
+/// Peak camera bank roll (radians, ~1.15 deg) reached at full lateral strafe
+/// speed (`STRAFE_REF_SPEED_MPS`). Small enough to read as weight/momentum
+/// without disturbing aim; at zero lateral speed the bank is exactly 0.0 so
+/// the resting camera is unchanged.
+pub const STRAFE_ROLL_RAD: f32 = 0.02;
+/// Lateral speed (m/s) relative to the camera yaw that produces the full
+/// [`STRAFE_ROLL_RAD`] bank. Above this speed the target clamps to the peak.
+pub const STRAFE_REF_SPEED_MPS: f32 = 5.0;
+/// Exponential smoothing rate (weight per second) of
+/// [`LocalPlayer::strafe_lean`]: at 9.0 /s the bank eases to ~90% of the way
+/// to its target in ~0.25 s and returns upright at the same pace when the
+/// strafe stops.
+pub const STRAFE_LEAN_RESPONSE_PER_S: f32 = 9.0;
+
+/// Signed lateral (rightward) speed of `vel` relative to camera `yaw`
+/// (radians), in m/s. At `yaw = 0` the camera looks down `-Z` and right is
+/// `+X`, so right is `(cos(yaw), 0, -sin(yaw))` and lateral speed is
+/// `vel.x * cos(yaw) - vel.z * sin(yaw)`: positive means moving right
+/// relative to the view, negative means moving left. Vertical velocity does
+/// not contribute. Non-finite velocity components or yaw yield `0.0`.
+pub fn strafe_lateral_speed(vel: Vec3, yaw: f32) -> f32 {
+    if !vel.is_finite() || !yaw.is_finite() {
+        return 0.0;
+    }
+    vel.x * yaw.cos() - vel.z * yaw.sin()
+}
+
+/// Target strafe bank roll (radians) for a signed lateral speed: scale by
+/// `1.0 / STRAFE_REF_SPEED_MPS`, clamp to `-1.0..=1.0`, and multiply by
+/// [`STRAFE_ROLL_RAD`]. Non-finite speeds yield `0.0`; the result is always
+/// finite and within `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`.
+pub fn strafe_lean_target(lateral_speed: f32) -> f32 {
+    if !lateral_speed.is_finite() {
+        return 0.0;
+    }
+    (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0) * STRAFE_ROLL_RAD
+}
+
+/// Advance the strafe bank roll one frame toward `target` over `dt` seconds:
+/// frame-rate-independent exponential smoothing at
+/// [`STRAFE_LEAN_RESPONSE_PER_S`], clamped to
+/// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`.
+///
+/// A non-finite `current` snaps to `target` clamped to the roll range when
+/// `target` is finite (and to `0.0` otherwise) so a bad value cannot stick.
+/// A non-finite `target` or `dt`, or `dt <= 0.0`, leaves `current` unchanged
+/// (clamped to the roll range). Otherwise the step factor is
+/// `(dt * STRAFE_LEAN_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large `dt`
+/// lands exactly on `target` without overshooting.
+pub fn strafe_lean_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return if target.is_finite() {
+            target.clamp(-STRAFE_ROLL_RAD, STRAFE_ROLL_RAD)
+        } else {
+            0.0
+        };
+    }
+    if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return current.clamp(-STRAFE_ROLL_RAD, STRAFE_ROLL_RAD);
+    }
+    let k = (dt * STRAFE_LEAN_RESPONSE_PER_S).clamp(0.0, 1.0);
+    (current + (target - current) * k).clamp(-STRAFE_ROLL_RAD, STRAFE_ROLL_RAD)
+}
+
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
 /// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
 /// the sparkle/dust pops where the crate visually floats.
@@ -3216,16 +3293,29 @@ fn update_camera(
     // land_dip 0.0 the offset is exactly 0.0 and the eye is unchanged.
     let eye =
         local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(local.land_dip);
-    // Camera recoil punch + slide tilt: add the decaying upward pitch kick,
-    // tiny punch roll, and the smoothed slide lean roll on top of the look
-    // angles. Both cameras get this rotation so the viewmodel stays aligned
-    // with the eye; at punch 0.0 and slide_tilt 0.0 the offsets are exactly
-    // 0.0 and the rotation matches the plain look rotation.
+    // Strafe bank: ease the camera roll slightly into sideways movement
+    // relative to the view yaw, relaxing back to upright when not strafing or
+    // when dead. At rest strafe_lean is exactly 0.0.
+    let lateral = strafe_lateral_speed(local.state.vel, cam.yaw);
+    let lean_target = if local.state.alive {
+        strafe_lean_target(lateral)
+    } else {
+        0.0
+    };
+    local.strafe_lean = strafe_lean_step(local.strafe_lean, lean_target, dt);
+    // Camera recoil punch + slide tilt + strafe bank: add the decaying upward
+    // pitch kick, tiny punch roll, the smoothed slide lean roll, and the
+    // subtle strafe bank roll on top of the look angles. Both cameras get
+    // this rotation so the viewmodel stays aligned with the eye; at punch 0.0,
+    // slide_tilt 0.0 and strafe_lean 0.0 the offsets are exactly 0.0 and the
+    // rotation matches the plain look rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
         cam.pitch + camera_punch_pitch(local.cam_punch),
-        camera_punch_roll(local.cam_punch) + slide_camera_roll(local.slide_tilt),
+        camera_punch_roll(local.cam_punch)
+            + slide_camera_roll(local.slide_tilt)
+            + local.strafe_lean,
     );
     let mut saw_world = false;
     for (mut tf, world, viewmodel_cam) in cameras.iter_mut() {
@@ -5696,5 +5786,205 @@ mod tests {
         }];
         assert_eq!(pickup_display_name(&small, "a"), "Alpha");
         assert_eq!(pickup_display_name(&small, "b"), "b");
+    }
+
+    #[test]
+    fn strafe_lateral_speed_uses_yaw_right_vector() {
+        let half_turn = std::f32::consts::FRAC_PI_2;
+        // At yaw 0 the camera looks down -Z, so right is +X and vertical
+        // velocity is ignored.
+        assert!((strafe_lateral_speed(Vec3::new(3.0, 9.0, -4.0), 0.0) - 3.0).abs() < 1e-6);
+        assert!((strafe_lateral_speed(Vec3::new(-2.0, 0.0, 5.0), 0.0) + 2.0).abs() < 1e-6);
+        // At yaw 90 deg the camera looks down -X, so right (cos yaw, 0,
+        // -sin yaw) is -Z: moving along -Z is full rightward, moving along
+        // -X is straight ahead (zero lateral), and +Z is full leftward.
+        assert!((strafe_lateral_speed(Vec3::new(0.0, 0.0, -4.0), half_turn) - 4.0).abs() < 1e-5);
+        assert!((strafe_lateral_speed(Vec3::new(-4.0, 0.0, 0.0), half_turn) - 0.0).abs() < 1e-5);
+        assert!((strafe_lateral_speed(Vec3::new(0.0, 0.0, 5.0), half_turn) + 5.0).abs() < 1e-5);
+        // The helper matches the camera's actual right axis for any yaw.
+        for yaw in [0.0_f32, 0.4, 1.1, -0.9, 2.7, std::f32::consts::PI] {
+            let right = Quat::from_rotation_y(yaw) * Vec3::X;
+            let vel = Vec3::new(1.5, 4.0, -2.5);
+            let expected = vel.dot(right);
+            let got = strafe_lateral_speed(vel, yaw);
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "yaw {yaw}: {got} vs {expected}"
+            );
+            assert!((right - Vec3::new(yaw.cos(), 0.0, -yaw.sin())).length() < 1e-5);
+        }
+        // Changing only the vertical component never changes lateral speed.
+        let base = strafe_lateral_speed(Vec3::new(3.0, 0.0, -4.0), 0.7);
+        assert!((base - strafe_lateral_speed(Vec3::new(3.0, 25.0, -4.0), 0.7)).abs() < 1e-6);
+        // Non-finite velocity components or yaw yield zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                strafe_lateral_speed(Vec3::new(bad, 0.0, 0.0), 0.0),
+                0.0,
+                "vx {bad}"
+            );
+            assert_eq!(
+                strafe_lateral_speed(Vec3::new(0.0, bad, 0.0), 0.0),
+                0.0,
+                "vy {bad}"
+            );
+            assert_eq!(
+                strafe_lateral_speed(Vec3::new(0.0, 0.0, bad), 0.0),
+                0.0,
+                "vz {bad}"
+            );
+            assert_eq!(
+                strafe_lateral_speed(Vec3::new(1.0, 2.0, 3.0), bad),
+                0.0,
+                "yaw {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn strafe_lean_target_clamps_and_scales() {
+        assert_eq!(strafe_lean_target(0.0), 0.0);
+        let half = strafe_lean_target(2.5);
+        assert!(half.is_finite());
+        assert!((half - 0.5 * STRAFE_ROLL_RAD).abs() < 1e-6);
+        assert_eq!(strafe_lean_target(5.0), STRAFE_ROLL_RAD);
+        assert_eq!(strafe_lean_target(50.0), STRAFE_ROLL_RAD);
+        let neg_half = strafe_lean_target(-2.5);
+        assert!(neg_half.is_finite());
+        assert!((neg_half + 0.5 * STRAFE_ROLL_RAD).abs() < 1e-6);
+        assert_eq!(strafe_lean_target(-5.0), -STRAFE_ROLL_RAD);
+        assert_eq!(strafe_lean_target(-50.0), -STRAFE_ROLL_RAD);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(strafe_lean_target(bad), 0.0, "speed {bad}");
+        }
+        for speed in [
+            -1e30_f32, -50.0, -5.0, -2.5, -0.1, 0.0, 0.1, 2.5, 5.0, 50.0, 1e30,
+        ] {
+            let r = strafe_lean_target(speed);
+            assert!(r.is_finite(), "speed {speed} gave {r}");
+            assert!(
+                (-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD).contains(&r),
+                "speed {speed} gave {r}"
+            );
+        }
+    }
+
+    #[test]
+    fn strafe_lean_step_eases_and_guards() {
+        let max = STRAFE_ROLL_RAD;
+        // dt 0 and negative dt hold the clamped current bank.
+        assert_eq!(strafe_lean_step(0.01, max, 0.0), 0.01);
+        assert_eq!(strafe_lean_step(0.01, -max, -1.0), 0.01);
+        assert_eq!(strafe_lean_step(0.01, 0.0, -0.0), 0.01);
+        assert_eq!(strafe_lean_step(max * 2.0, 0.0, 0.0), max);
+        assert_eq!(strafe_lean_step(-max * 2.0, 0.0, 0.0), -max);
+        // NaN / infinite dt holds the clamped current bank.
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(strafe_lean_step(0.01, max, bad_dt), 0.01, "dt {bad_dt}");
+            assert_eq!(strafe_lean_step(max * 2.0, 0.0, bad_dt), max, "dt {bad_dt}");
+            assert_eq!(
+                strafe_lean_step(-max * 2.0, 0.0, bad_dt),
+                -max,
+                "dt {bad_dt}"
+            );
+        }
+        // Non-finite current snaps to the clamped finite target, or 0.0 when
+        // the target is also non-finite.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                strafe_lean_step(bad, 0.5 * max, 1.0 / 60.0),
+                0.5 * max,
+                "current {bad}"
+            );
+            assert_eq!(
+                strafe_lean_step(bad, max * 3.0, 1.0 / 60.0),
+                max,
+                "current {bad}"
+            );
+            assert_eq!(
+                strafe_lean_step(bad, -max * 3.0, 1.0 / 60.0),
+                -max,
+                "current {bad}"
+            );
+            assert_eq!(
+                strafe_lean_step(bad, f32::NAN, 1.0 / 60.0),
+                0.0,
+                "current {bad}"
+            );
+            assert_eq!(
+                strafe_lean_step(bad, f32::INFINITY, 1.0 / 60.0),
+                0.0,
+                "current {bad}"
+            );
+        }
+        // Non-finite target returns the clamped current bank.
+        assert_eq!(strafe_lean_step(0.01, f32::NAN, 1.0 / 60.0), 0.01);
+        assert_eq!(strafe_lean_step(0.01, f32::INFINITY, 1.0 / 60.0), 0.01);
+        assert_eq!(strafe_lean_step(0.01, f32::NEG_INFINITY, 1.0 / 60.0), 0.01);
+        assert_eq!(strafe_lean_step(max * 2.0, f32::NAN, 1.0 / 60.0), max);
+        assert_eq!(strafe_lean_step(-max * 2.0, f32::NAN, 1.0 / 60.0), -max);
+        // dt = 1 / response gives k = 1.0 and lands exactly on the target.
+        let full_dt = 1.0 / STRAFE_LEAN_RESPONSE_PER_S;
+        assert_eq!(strafe_lean_step(0.0, max, full_dt), max);
+        assert_eq!(strafe_lean_step(0.0, -max, full_dt), -max);
+        assert_eq!(strafe_lean_step(max, 0.0, full_dt), 0.0);
+        // A smaller dt moves partway and stays within bounds.
+        let dt = 1.0 / 60.0;
+        let part = strafe_lean_step(0.0, max, dt);
+        assert!(part > 0.0 && part < max, "part was {part}");
+        let expected = max * (dt * STRAFE_LEAN_RESPONSE_PER_S);
+        assert!((part - expected).abs() < 1e-7, "part {part} vs {expected}");
+        // Repeated steps converge toward the target without overshoot.
+        let mut lean = 0.0_f32;
+        let mut prev = lean;
+        for i in 0..120 {
+            lean = strafe_lean_step(lean, max, dt);
+            assert!(lean.is_finite(), "frame {i} gave {lean}");
+            assert!(lean >= prev, "frame {i} fell: {lean} < {prev}");
+            assert!(
+                (-max..=max).contains(&lean),
+                "frame {i} left bounds: {lean}"
+            );
+            prev = lean;
+        }
+        assert!((lean - max).abs() < 1e-4, "lean after 2 s was {lean}");
+        // Zero target relaxes the bank back toward upright.
+        let mut prev = lean;
+        for i in 0..120 {
+            lean = strafe_lean_step(lean, 0.0, dt);
+            assert!(lean.is_finite(), "frame {i} gave {lean}");
+            assert!(lean <= prev, "frame {i} rose: {lean} > {prev}");
+            assert!(
+                (-max..=max).contains(&lean),
+                "frame {i} left bounds: {lean}"
+            );
+            prev = lean;
+        }
+        assert!(lean.abs() < 1e-4, "lean after relaxing was {lean}");
+        // Negative direction mirrors the positive easing without undershoot.
+        let mut lean = 0.0_f32;
+        let mut prev = lean;
+        for i in 0..120 {
+            lean = strafe_lean_step(lean, -max, dt);
+            assert!(lean.is_finite(), "frame {i} gave {lean}");
+            assert!(lean <= prev, "frame {i} rose: {lean} > {prev}");
+            assert!(
+                (-max..=max).contains(&lean),
+                "frame {i} left bounds: {lean}"
+            );
+            prev = lean;
+        }
+        assert!((lean + max).abs() < 1e-4, "lean after 2 s was {lean}");
+        // Out-of-range finite inputs always stay finite within bounds.
+        for &(cur, tgt) in &[(-1.0_f32, 1.0_f32), (1.0, -1.0), (-1.0, -1.0), (1.0, 1.0)] {
+            let mut v = cur;
+            for _ in 0..120 {
+                v = strafe_lean_step(v, tgt, dt);
+                assert!(
+                    v.is_finite() && (-max..=max).contains(&v),
+                    "{cur}->{tgt} gave {v}"
+                );
+            }
+        }
     }
 }
