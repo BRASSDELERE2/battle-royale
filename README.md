@@ -296,7 +296,11 @@ Working, in the current build:
   `equip_toast_line`), while its text stays tinted with the equipped
   weapon's tracer base colour (sniper pale cyan, shotgun orange, SMG
   yellow, LMG red-orange, rifle/unknown amber) instead of a fixed warm
-  gold, with the same fade timer; the live-match status line appends a
+  gold, and now composes that fade envelope with a gentle breathing alpha
+  pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time using the
+  midpoint factor and zero when hidden/expired so the fade tail is
+  respected), keeping the same fade timer, weapon tint and stats suffix;
+  the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
   " | ZONE IN" when inside, " | ZONE ?" on invalid data), the compass strip
