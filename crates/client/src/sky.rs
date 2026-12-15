@@ -53,6 +53,14 @@
 //! The baked halo in [`sky_color`] stays unchanged: the alpha-0 rim is
 //! what makes the crisp disc melt into it without a hard edge.
 //!
+//! Sun pulse: the sun-disc entity ([`SunDisc`]) is scaled uniformly by
+//! [`sun_pulse_scale`] every frame in [`pulse_sun_disc`] — a gentle
+//! +/-1.5% breathing at 0.8 rad/s ([`SUN_PULSE_AMP`],
+//! [`SUN_PULSE_RATE`]) around its resting scale of 1.0. Only the scale
+//! changes: the disc's translation and orientation (and the dome and
+//! cloud layers) stay untouched, so the glare subtly shimmers without
+//! visibly moving the sun.
+//!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
 //! settings. The low layer (~14 clusters at 28-38 m) is opaque and
@@ -103,6 +111,12 @@ pub const SUN_DISC_RADIUS_M: f32 = 4.0;
 /// Segments around the disc (32 -> 11.25 deg steps: reads as round
 /// at 4 m, and 7 * 32 = 224 triangles is one cheap additive draw).
 pub const SUN_DISC_SEGMENTS: usize = 32;
+/// Fractional amplitude of the sun disc's breathing pulse: uniform
+/// scale oscillates +/-1.5% around 1.0 ([`sun_pulse_scale`]).
+pub const SUN_PULSE_AMP: f32 = 0.015;
+/// Angular rate of the sun disc's breathing pulse in radians/second
+/// (one full cycle is `TAU / SUN_PULSE_RATE` ~ 7.85 s).
+pub const SUN_PULSE_RATE: f32 = 0.8;
 
 /// White-hot disc centre (linear HDR RGBA; channels above 1.0 tonemap
 /// to a white core like the rest of the scene).
@@ -408,6 +422,7 @@ fn spawn_sky_when_fog_ready(
         NotShadowCaster,
         NotShadowReceiver,
         NoFrustumCulling,
+        SunDisc,
         Name::new("SunDisc"),
     ));
     // Voxel clouds alongside the dome (one merged mesh, render-only).
@@ -470,6 +485,21 @@ pub struct CloudLayer;
 /// Marker for the drifting high (translucent, wispy) cloud layer mesh.
 #[derive(Component)]
 pub struct CloudLayerHigh;
+
+/// Marker on the single additive sun-disc entity (pulsed gently by
+/// [`pulse_sun_disc`]).
+#[derive(Component)]
+pub struct SunDisc;
+
+/// Uniform scale for the sun-disc entity at time `t` (seconds):
+/// `1.0 + SUN_PULSE_AMP * sin(t * SUN_PULSE_RATE)`, bounded
+/// `0.985..=1.015`. Non-finite `t` returns 1.0 (resting scale).
+pub fn sun_pulse_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + SUN_PULSE_AMP * (t * SUN_PULSE_RATE).sin()
+}
 
 /// Eastward drift speed of the low cloud layer in m/s.
 pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
@@ -769,9 +799,21 @@ fn drift_clouds(
     }
 }
 
+/// Gently breathe the sun disc: scale every [`SunDisc`] entity
+/// uniformly by [`sun_pulse_scale`] at the current elapsed time, so the
+/// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s). Translation
+/// and rotation are left untouched, so the sun never visibly moves; the
+/// computed scale is always finite even if the clock is degenerate.
+fn pulse_sun_disc(time: Res<Time>, mut suns: Query<&mut Transform, With<SunDisc>>) {
+    let scale = Vec3::splat(sun_pulse_scale(time.elapsed_secs()));
+    for mut transform in &mut suns {
+        transform.scale = scale;
+    }
+}
+
 pub fn install(app: &mut App) {
     app.add_systems(Update, spawn_sky_when_fog_ready);
-    app.add_systems(Update, drift_clouds);
+    app.add_systems(Update, (drift_clouds, pulse_sun_disc));
 }
 
 #[cfg(test)]
@@ -1281,5 +1323,41 @@ mod tests {
             let n = Vec3::from_array(*n);
             n.is_finite() && (n.length() - 1.0).abs() < 1e-5
         }));
+    }
+
+    #[test]
+    fn sun_pulse_scale_is_bounded_periodic_and_safe() {
+        assert_eq!(sun_pulse_scale(0.0), 1.0);
+        let lo = 1.0 - SUN_PULSE_AMP - 1e-5;
+        let hi = 1.0 + SUN_PULSE_AMP + 1e-5;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let s = sun_pulse_scale(t);
+            assert!(s.is_finite(), "non-finite scale {s} at t={t}");
+            assert!((lo..=hi).contains(&s), "scale {s} out of bounds at t={t}");
+            min = min.min(s);
+            max = max.max(s);
+            // Deterministic: repeated evaluation is bit-identical.
+            assert_eq!(s, sun_pulse_scale(t));
+        }
+        assert!(min < 1.0, "pulse never dips below rest: min={min}");
+        assert!(max > 1.0, "pulse never rises above rest: max={max}");
+        // One full period returns the same scale.
+        let period = std::f32::consts::TAU / SUN_PULSE_RATE;
+        assert!((sun_pulse_scale(period) - 1.0).abs() < 1e-4);
+        assert!(
+            (sun_pulse_scale(1.3 * period) - sun_pulse_scale(1.3 * period + period)).abs() < 1e-4
+        );
+        // Crest and trough of the sine.
+        let crest = 0.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        let trough = 1.5 * std::f32::consts::PI / SUN_PULSE_RATE;
+        assert!((sun_pulse_scale(crest) - (1.0 + SUN_PULSE_AMP)).abs() < 1e-4);
+        assert!((sun_pulse_scale(trough) - (1.0 - SUN_PULSE_AMP)).abs() < 1e-4);
+        // Non-finite time falls back to the resting scale exactly.
+        assert_eq!(sun_pulse_scale(f32::NAN), 1.0);
+        assert_eq!(sun_pulse_scale(f32::INFINITY), 1.0);
+        assert_eq!(sun_pulse_scale(f32::NEG_INFINITY), 1.0);
     }
 }
