@@ -152,7 +152,8 @@ Working, in the current build:
   as NEXT mm:ss, local kills and per-player health/OUT rows), and
   projected nameplates over visible
   remote players (id + health + rounded distance, nearest 5 m capped at
-  80 m, colour-coded green/amber/red, pooled),
+  80 m, colour-coded green/amber/red, pooled; labels fade gently toward
+  55% alpha between 40 m and 80 m),
   line-of-sight gated so walls and other voxel cover hide them.
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard
@@ -205,7 +206,8 @@ Working, in the current build:
   and +-15% size jitter so repeated hits on the same wall do not look
   stamped. While the grapple is ready, a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
-  server's `validate_grapple` rule.
+  server's `validate_grapple` rule; it only shows during a live match
+  (hidden while dead and in the lobby, countdown and ended states).
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
