@@ -130,10 +130,11 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
 }
 
 /// Single-line hint shown in the main menu footer: navigation keys plus the
-/// F12 screenshot key, prefixed with the network protocol version.
+/// F11 fullscreen toggle and the F12 screenshot key, prefixed with the network
+/// protocol version.
 pub fn footer_hint_text(protocol: u16) -> String {
     format!(
-        "protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F12 screenshot"
+        "protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot"
     )
 }
 
@@ -3533,6 +3534,7 @@ mod tests {
                 "Left/Right adjust",
                 "Enter select",
                 "Esc back",
+                "F11 fullscreen",
                 "F12 screenshot",
             ] {
                 assert!(hint.contains(token), "missing {token} in:\n{hint}");
@@ -3545,7 +3547,7 @@ mod tests {
         }
         assert_eq!(
             footer_hint_text(1),
-            "protocol v1 | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F12 screenshot"
+            "protocol v1 | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot"
         );
     }
 
