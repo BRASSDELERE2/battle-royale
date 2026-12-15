@@ -280,7 +280,10 @@ Working, in the current build:
   server drops the zone radius, its alpha gently breathing between 78% and
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
   a "FIGHT!" banner marks the transition
-  from countdown to live, an "EQUIPPED {weapon}" toast confirms weapon
+  from countdown to live, its alpha composing the fade envelope with a
+  gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite
+  time using the midpoint factor and zero when hidden/expired so the fade
+  tail is respected), an "EQUIPPED {weapon}" toast confirms weapon
   switches, now appending the weapon's magazine size and total damage per
   shot, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG)` (total damage is damage x
   pellets with pellets treated as at least 1, non-finite or non-positive
