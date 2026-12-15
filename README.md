@@ -218,8 +218,11 @@ Working, in the current build:
   and grip materials recolored in place on switch, and the shared tracer,
   muzzle flash materials and muzzle light tinted per weapon, with tracer
   thickness scaled per weapon: sniper 1.5x, LMG 1.2x, rifle 1.0x,
-  shotgun 0.85x, SMG 0.75x, and muzzle flash quad size scaled per weapon:
-  sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x;
+  shotgun 0.85x, SMG 0.75x, muzzle flash quad size scaled per weapon:
+  sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
+  and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
+  sniper 1.4x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.75x,
+  still decaying linearly over the 0.08 s flash;
   the base flash grows from 0.13 to 0.22 over its 0.08 s life before that
   multiplier), a reload
   dip/roll animation, a weapon switch raise animation, a camera look

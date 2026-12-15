@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#531)
+## Client feature/graphics pass (2026-12-15, PRs #394-#533)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1066,6 +1066,18 @@
   `gizmos.line` (early return, camera picking, tip and anchor math
   unchanged). Top module docs updated; test
   `grapple_rope_color_pulses_base_to_glow_and_guards`.
+- **Per-weapon muzzle light intensity (#533)**: `MUZZLE_LIGHT_BASE_INTENSITY =
+  4000.0` in `game.rs`, pure `pub fn muzzle_light_scale(weapon_id) -> f32`
+  (sniper 1.4, shotgun 1.25, lmg 1.1, smg 0.75, rifle 1.0 and fallback for
+  unknown/empty ids) and `pub fn muzzle_light_intensity(weapon_id, timer) ->
+  f32` returning 0.0 for non-finite or non-positive timers, else
+  `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) *
+  (timer / 0.08).clamp(0.0, 1.0)`. `update_viewmodel` replaces the inline
+  4000.0 block with
+  `pl.intensity = muzzle_light_intensity(&local.weapon.id,
+  local.muzzle_timer);`. Module docs updated; tests
+  `muzzle_light_scale_per_weapon_and_catalog` and
+  `muzzle_light_intensity_scales_with_timer_and_weapon`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
