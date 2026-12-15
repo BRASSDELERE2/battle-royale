@@ -44,7 +44,12 @@
 //!   `[1 RIFLE 30]  2 SMG 18`): the active slot (`LocalPlayer.weapon.id`,
 //!   exact id match) is bracketed, each slot is numbered from 1 in slot
 //!   order with its trimmed upper-cased weapon name (falling back to the id)
-//!   and cached magazine (falling back to the weapon's `mag_size`).
+//!   and cached magazine (falling back to the weapon's `mag_size`). On each
+//!   weapon change (same trigger as the equip toast, never the first observed
+//!   frame) the strip pops its font size from its 14 px base
+//!   ([`WEAPON_SLOTS_BASE_FONT_PX`]) up to 18.9 px
+//!   ([`WEAPON_SLOTS_POP_SCALE_AMP`]), decaying linearly back to 14 px over
+//!   [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]).
 //! - Grapple: the bottom-right grapple status line ([`grapple_hud_line`])
 //!   shows `GRAPPLE REJECTED`, `GRAPPLE ATTACHED`, `GRAPPLE CD {s}s`, or
 //!   `GRAPPLE READY`; when ready with a valid finite aim anchor
@@ -526,6 +531,11 @@ pub struct HudState {
     prev_weapon_id: Option<String>,
     /// Remaining lifetime (seconds) of the weapon equip toast.
     equip_toast_timer: f32,
+    /// Remaining switch-pop window (seconds) for the bottom-right owned-weapon
+    /// slot strip; re-armed to [`WEAPON_SLOTS_POP_S`] whenever
+    /// `weapon_changed` fires on the equipped weapon id (0.0 = resting at
+    /// [`WEAPON_SLOTS_BASE_FONT_PX`]).
+    weapon_slots_pop_timer: f32,
     /// Remaining lifetime (seconds) of the match-start "FIGHT!" banner
     /// (armed only on the countdown -> live transition 1 -> 2).
     fight_banner_timer: f32,
@@ -570,6 +580,7 @@ impl Default for HudState {
             zone_banner_timer: 0.0,
             prev_weapon_id: None,
             equip_toast_timer: 0.0,
+            weapon_slots_pop_timer: 0.0,
             fight_banner_timer: 0.0,
             reload_flash_timer: 0.0,
             reload_was_visible: false,
@@ -1219,6 +1230,38 @@ pub fn countdown_font_size(pop_timer: f32) -> f32 {
     }
     let t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0);
     COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)
+}
+
+/// Resting font size (px) of the bottom-right owned-weapon slot strip
+/// ([`WeaponSlotsText`]), matching its spawn size. The strip pops above this
+/// on each weapon change and decays back down to it over
+/// [`WEAPON_SLOTS_POP_S`] via [`weapon_slots_font_size`].
+pub const WEAPON_SLOTS_BASE_FONT_PX: f32 = 14.0;
+/// Fractional extra font size applied to the bottom-right weapon slot strip
+/// right when the equipped weapon changes (peak = `WEAPON_SLOTS_BASE_FONT_PX *
+/// (1 + 0.35)` = 18.9 px), decaying linearly to 0 over
+/// [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]).
+pub const WEAPON_SLOTS_POP_SCALE_AMP: f32 = 0.35;
+/// Weapon-switch pop window (seconds) for the bottom-right slot strip: the
+/// font-size pop decays linearly from its peak back to
+/// [`WEAPON_SLOTS_BASE_FONT_PX`] over this window
+/// ([`weapon_slots_font_size`]).
+pub const WEAPON_SLOTS_POP_S: f32 = 0.25;
+
+/// Font size (px) for the bottom-right owned-weapon slot strip at remaining
+/// pop-timer seconds: non-finite or non-positive timers return
+/// [`WEAPON_SLOTS_BASE_FONT_PX`] (14 px); otherwise
+/// `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` and the size is
+/// `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)` -
+/// peak 18.9 px right when the weapon changes, decaying linearly to
+/// 14 px over [`WEAPON_SLOTS_POP_S`]. Bounded `14.0..=18.9`, finite and
+/// deterministic. Pure.
+pub fn weapon_slots_font_size(pop_timer: f32) -> f32 {
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return WEAPON_SLOTS_BASE_FONT_PX;
+    }
+    let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
+    WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)
 }
 
 /// Centre death screen fade-in duration (seconds) after local death: the
@@ -2696,7 +2739,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         br,
         "",
-        14.0,
+        WEAPON_SLOTS_BASE_FONT_PX,
         Color::srgba(0.82, 0.88, 0.96, 0.92),
     );
     commands
@@ -3226,10 +3269,12 @@ fn update_hud(
     if hud.prev_weapon_id.as_deref() != Some(wid) {
         if weapon_changed(hud.prev_weapon_id.as_deref(), wid) {
             hud.equip_toast_timer = EQUIP_TOAST_S;
+            hud.weapon_slots_pop_timer = WEAPON_SLOTS_POP_S;
         }
         hud.prev_weapon_id = Some(wid.to_string());
     }
     hud.equip_toast_timer = (hud.equip_toast_timer - dt).max(0.0);
+    hud.weapon_slots_pop_timer = (hud.weapon_slots_pop_timer - dt).max(0.0);
 
     // Kill feed ageing + events (own kills, observed remote deaths).
     for (_, _, age) in hud.feed.iter_mut() {
@@ -3752,6 +3797,14 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Switch-punch size pop: peaks when the weapon changes and decays
+            // linearly back to the base size over the pop window.
+            if let Some(mut f) = font {
+                let next = FontSize::Px(weapon_slots_font_size(hud.weapon_slots_pop_timer));
+                if f.font_size != next {
+                    f.font_size = next;
+                }
             }
         } else if grapple.is_some() {
             if let Some(s) = &grapple_line
@@ -5446,6 +5499,91 @@ mod tests {
             sub_peak < mark_peak,
             "subline peak {sub_peak} should stay smaller than hitmarker peak {mark_peak}"
         );
+    }
+
+    #[test]
+    fn weapon_slots_font_size_pops_and_decays() {
+        // Non-positive and non-finite timers rest at the base 14 px size.
+        for t in [
+            0.0f32,
+            -0.0,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let s = weapon_slots_font_size(t);
+            assert_eq!(s, WEAPON_SLOTS_BASE_FONT_PX, "timer={t} size={s}");
+            assert_eq!(s, 14.0, "timer={t} size={s}");
+        }
+        // Peak pop right at the full pop window: 14 * 1.35 = 18.9 px.
+        let peak = 14.0 * 1.35;
+        let full = weapon_slots_font_size(WEAPON_SLOTS_POP_S);
+        assert!((full - peak).abs() < 1e-4, "full={full}");
+        // Halfway through the window: 14 * 1.175 = 16.45 px.
+        let half = weapon_slots_font_size(WEAPON_SLOTS_POP_S * 0.5);
+        assert!((half - 14.0 * 1.175).abs() < 1e-4, "half={half}");
+        // Timers beyond the window clamp to the same peak.
+        let long = weapon_slots_font_size(WEAPON_SLOTS_POP_S * 2.0);
+        assert!((long - peak).abs() < 1e-4, "long={long}");
+        // Sweep the whole decay window: finite, bounded, non-decreasing in
+        // the timer and deterministic.
+        let mut prev = weapon_slots_font_size(0.0);
+        for i in 0..=100 {
+            let t = WEAPON_SLOTS_POP_S * i as f32 / 100.0;
+            let s = weapon_slots_font_size(t);
+            assert!(s.is_finite(), "timer={t} size={s}");
+            assert!(
+                (14.0 - 1e-5..=18.9 + 1e-5).contains(&s),
+                "timer={t} size={s} outside 14.0..=18.9"
+            );
+            assert!(s >= prev, "timer={t}: {s} below {prev}");
+            assert_eq!(s, weapon_slots_font_size(t), "timer={t} not deterministic");
+            prev = s;
+        }
+        // Constants are sane.
+        let base = WEAPON_SLOTS_BASE_FONT_PX;
+        let amp = WEAPON_SLOTS_POP_SCALE_AMP;
+        let pop = WEAPON_SLOTS_POP_S;
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(amp < 1.0);
+        assert!(pop.is_finite() && pop > 0.0);
+        assert!(pop < 1.0, "pop window stays short");
+    }
+
+    #[test]
+    fn weapon_slots_font_size_matches_spawn_base() {
+        // Spawn size in `spawn_hud` is `WEAPON_SLOTS_BASE_FONT_PX`.
+        assert_eq!(WEAPON_SLOTS_BASE_FONT_PX, 14.0);
+        assert_eq!(weapon_slots_font_size(0.0), WEAPON_SLOTS_BASE_FONT_PX);
+        // Strictly larger at full pop strength than mid-window, and strictly
+        // larger mid-window than at rest.
+        assert!(
+            weapon_slots_font_size(WEAPON_SLOTS_POP_S)
+                > weapon_slots_font_size(WEAPON_SLOTS_POP_S * 0.5)
+        );
+        assert!(weapon_slots_font_size(WEAPON_SLOTS_POP_S * 0.5) > weapon_slots_font_size(0.0));
+        // 0.25 s pop window.
+        assert_eq!(WEAPON_SLOTS_POP_S, 0.25);
+        // Peak is bounded at 18.9 px: above the 16 px subline base, below the
+        // hitmarker peak (45.9 px) and the countdown peak (112.24 px).
+        let peak = weapon_slots_font_size(WEAPON_SLOTS_POP_S);
+        assert!((peak - 18.9).abs() < 1e-4, "peak={peak}");
+        assert!(
+            peak > 16.0,
+            "slots peak {peak} should exceed subline base 16"
+        );
+        assert!(
+            peak < hitmarker_font_size(CROSS_HIT_POP_S),
+            "slots peak {peak} should stay below hitmarker peak"
+        );
+        assert!(
+            peak < countdown_font_size(COUNTDOWN_POP_S),
+            "slots peak {peak} should stay below countdown peak"
+        );
+        // State default starts at rest (no pop on startup).
+        assert_eq!(HudState::default().weapon_slots_pop_timer, 0.0);
     }
 
     #[test]
