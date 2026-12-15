@@ -144,8 +144,9 @@ Working, in the current build:
   plus a Reset to defaults row, `settings.ron`)
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
-  mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
-  F10 HUD toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping (sticks
+  mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
+  (quality, AA, CAS, wireframe, fog), F10 HUD toggle, F11 fullscreen, and
+  F12: screenshot) plus the gamepad mapping (sticks
   move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
   main-menu footer hint line
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
@@ -210,7 +211,9 @@ Working, in the current build:
   and an empty bar is shown deep red. Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
-  and F10: HUD, F11: fullscreen and F12: screenshot; F10 hides and restores the entire HUD (panels, feed,
+  and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
+  `gfx:` line listing the F2-F8 graphics/audio hotkeys (quality, AA, CAS,
+  wireframe, fog, mute, audio debug); F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
