@@ -2075,6 +2075,30 @@ mod tests {
     }
 
     #[test]
+    fn weapon_state_two_nonzero_slots_exact_bytes() {
+        // Reliable(WeaponState) two identical nonzero slots
+        // (weapon "x", ammo 300, reloading): tags + empty
+        // equipped/previous + slots len 2 + five bytes per slot.
+        let slot = WeaponSlotState {
+            weapon_id: "x".to_string(),
+            ammo_left: 300,
+            reloading: true,
+        };
+        let msg = ServerMsg::Reliable(ReliableServerEvent::WeaponState {
+            equipped: String::new(),
+            previous: String::new(),
+            slots: vec![slot.clone(), slot],
+        });
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 4, 13, 0, 0, 2];
+        for _ in 0..2 {
+            expected.extend([1, 120, 0xAC, 0x02, 1]);
+        }
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
