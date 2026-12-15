@@ -718,6 +718,13 @@ pub fn tracer_tint(weapon_id: &str) -> TracerTint {
     }
 }
 
+/// Muzzle PointLight colour for a weapon: the tracer tint's base colour,
+/// so the flash lights nearby surfaces in the same hue as its tracer.
+pub fn muzzle_light_color(weapon_id: &str) -> Color {
+    let t = tracer_tint(weapon_id);
+    Color::srgb(t.base[0], t.base[1], t.base[2])
+}
+
 /// Apply a color triple to a shared viewmodel material in place.
 /// Returns true when the handle resolved (the material asset existed).
 fn tint_material(
@@ -1243,7 +1250,9 @@ fn setup_visuals(
         commands
             .spawn((
                 PointLight {
-                    color: Color::srgb(1.0, 0.75, 0.4),
+                    // Seeded with the rifle's tracer base; recolored in
+                    // place on weapon switches with the finish and tracer.
+                    color: muzzle_light_color("rifle"),
                     intensity: 0.0,
                     range: 8.0,
                     ..default()
@@ -3146,6 +3155,13 @@ fn update_viewmodel(
     // equipped weapon's finish. Steady state is one string compare.
     if viewmodel.applied_finish.as_deref() != Some(local.weapon.id.as_str()) {
         apply_weapon_finish(&mut viewmodel, &mut materials, &local.weapon.id);
+        // Keep the muzzle light in the same per-weapon hue as the tracer
+        // and muzzle-flash materials (seeded for the rifle in setup).
+        if let Some(light_e) = viewmodel.muzzle_light
+            && let Ok(mut pl) = lights.get_mut(light_e)
+        {
+            pl.color = muzzle_light_color(&local.weapon.id);
+        }
     }
     // Weapon switch / pickup: advance the dip/raise timer and restart it
     // whenever the equipped id changed (keys 1/2/3, Q, pickups, server
@@ -3844,6 +3860,29 @@ mod tests {
                     .all(|c| c.is_finite())
             );
         }
+    }
+
+    #[test]
+    fn muzzle_light_color_matches_tracer_base_per_weapon() {
+        let rifle = muzzle_light_color("rifle").to_srgba();
+        assert!((rifle.red - 1.0).abs() < 1e-3);
+        assert!((rifle.green - 0.85).abs() < 1e-3);
+        assert!((rifle.blue - 0.40).abs() < 1e-3);
+        // Unknown ids fall back to the rifle hue.
+        let unknown = muzzle_light_color("plasma-launcher").to_srgba();
+        assert!((unknown.red - rifle.red).abs() < 1e-4);
+        for w in weapon_catalog() {
+            let t = tracer_tint(&w.id);
+            let c = muzzle_light_color(&w.id).to_srgba();
+            assert!((c.red - t.base[0]).abs() < 1e-3, "{} red", w.id);
+            assert!((c.green - t.base[1]).abs() < 1e-3, "{} green", w.id);
+            assert!((c.blue - t.base[2]).abs() < 1e-3, "{} blue", w.id);
+        }
+        // Sniper light is cool (blue-dominant); shotgun is warm.
+        let sniper = muzzle_light_color("sniper").to_srgba();
+        assert!(sniper.blue > sniper.red);
+        let shotgun = muzzle_light_color("shotgun").to_srgba();
+        assert!(shotgun.red > shotgun.blue);
     }
 
     #[test]
