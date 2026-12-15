@@ -1873,6 +1873,18 @@ mod tests {
     }
 
     #[test]
+    fn shop_purchase_z_exact_bytes() {
+        // Reliable(ShopPurchase) skin "z": client tag + Reliable
+        // variant (4) + ShopPurchase variant (1) + len 1 + 'z'.
+        let msg = ClientMsg::Reliable(ReliableClientEvent::ShopPurchase {
+            skin_id: "z".to_string(),
+        });
+        let bytes = encode_client(&msg);
+        assert_eq!(bytes, [1, 4, 1, 1, 122]);
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
