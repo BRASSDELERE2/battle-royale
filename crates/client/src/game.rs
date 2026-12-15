@@ -10,6 +10,11 @@
 //! between a warm base orange and a brighter gold glow via
 //! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
 //!
+//! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
+//! [`muzzle_light_color`] and its peak intensity from [`muzzle_light_scale`]
+//! via [`muzzle_light_intensity`], so heavy guns (sniper, shotgun, lmg) flash
+//! brighter and the smg softer; intensity decays linearly over 0.08 s.
+//!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
 //! by `BR_MAP` (`build_active_map`, `build_active_map_with_spawns_and_loot`).
@@ -852,6 +857,37 @@ pub fn tracer_width_scale(weapon_id: &str) -> f32 {
 pub fn muzzle_light_color(weapon_id: &str) -> Color {
     let t = tracer_tint(weapon_id);
     Color::srgb(t.base[0], t.base[1], t.base[2])
+}
+
+/// Peak `PointLight` intensity of the muzzle flash at scale 1.0 (the rifle
+/// baseline), preserving the historical look for the default weapon.
+pub const MUZZLE_LIGHT_BASE_INTENSITY: f32 = 4000.0;
+
+/// Per-weapon intensity multiplier for the muzzle `PointLight`, keyed by
+/// weapon id: sniper 1.4 (heavy bolt flash), shotgun 1.25, lmg 1.1, rifle
+/// 1.0 baseline (also fallback for unknown/empty ids), smg 0.75 so rapid
+/// fire stays soft. Always finite and in [0.5, 1.5].
+pub fn muzzle_light_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.4,
+        "shotgun" => 1.25,
+        "lmg" => 1.1,
+        "smg" => 0.75,
+        _ => 1.0,
+    }
+}
+
+/// Muzzle `PointLight` intensity for a weapon at `timer` seconds remaining
+/// in the 0.08 s flash window: 0.0 when `timer` is non-finite or not
+/// positive, otherwise `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale`
+/// scaled linearly by `timer / 0.08` clamped to `[0.0, 1.0]`. Always finite
+/// and non-negative.
+pub fn muzzle_light_intensity(weapon_id: &str, timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / 0.08).clamp(0.0, 1.0);
+    MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t
 }
 
 /// Apply a color triple to a shared viewmodel material in place.
@@ -4371,11 +4407,7 @@ fn update_viewmodel(
             tf.rotation = view_rot;
         }
         if let Ok(mut pl) = lights.get_mut(light_e) {
-            pl.intensity = if local.muzzle_timer > 0.0 {
-                4000.0 * (local.muzzle_timer / 0.08).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer);
         }
     }
 }
@@ -5083,6 +5115,66 @@ mod tests {
         assert!(sniper.blue > sniper.red);
         let shotgun = muzzle_light_color("shotgun").to_srgba();
         assert!(shotgun.red > shotgun.blue);
+    }
+
+    #[test]
+    fn muzzle_light_scale_per_weapon_and_catalog() {
+        assert_eq!(muzzle_light_scale("rifle"), 1.0);
+        assert_eq!(muzzle_light_scale("plasma-launcher"), 1.0);
+        assert_eq!(muzzle_light_scale(""), 1.0);
+        assert!((muzzle_light_scale("sniper") - 1.4).abs() < 1e-6);
+        assert!((muzzle_light_scale("shotgun") - 1.25).abs() < 1e-6);
+        assert!((muzzle_light_scale("lmg") - 1.1).abs() < 1e-6);
+        assert!((muzzle_light_scale("smg") - 0.75).abs() < 1e-6);
+        // Heavier guns flash brighter; the smg is the softest.
+        let smg = muzzle_light_scale("smg");
+        let rifle = muzzle_light_scale("rifle");
+        let lmg = muzzle_light_scale("lmg");
+        let shotgun = muzzle_light_scale("shotgun");
+        let sniper = muzzle_light_scale("sniper");
+        assert!(smg < rifle && rifle < lmg && lmg < shotgun && shotgun < sniper);
+        for w in weapon_catalog() {
+            let s = muzzle_light_scale(&w.id);
+            assert!(s.is_finite(), "{} scale not finite", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s} out of range", w.id);
+            assert!(s > 0.0, "{} scale not positive", w.id);
+        }
+        // Deterministic across repeated calls.
+        for id in ["rifle", "smg", "lmg", "shotgun", "sniper", "unknown"] {
+            assert_eq!(muzzle_light_scale(id), muzzle_light_scale(id));
+        }
+        assert_eq!(MUZZLE_LIGHT_BASE_INTENSITY, 4000.0);
+        let base = std::hint::black_box(MUZZLE_LIGHT_BASE_INTENSITY);
+        assert!(base.is_finite());
+        assert!(base > 0.0);
+    }
+
+    #[test]
+    fn muzzle_light_intensity_scales_with_timer_and_weapon() {
+        for bad in [0.0, -0.01, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(muzzle_light_intensity("rifle", bad), 0.0, "timer {bad}");
+        }
+        assert!((muzzle_light_intensity("rifle", 0.04) - 2000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("rifle", 0.08) - 4000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("rifle", 0.2) - 4000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("sniper", 0.08) - 5600.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("shotgun", 0.08) - 5000.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("lmg", 0.08) - 4400.0).abs() < 1e-3);
+        assert!((muzzle_light_intensity("smg", 0.08) - 3000.0).abs() < 1e-3);
+        let sniper = muzzle_light_intensity("sniper", 0.04);
+        let shotgun = muzzle_light_intensity("shotgun", 0.04);
+        let lmg = muzzle_light_intensity("lmg", 0.04);
+        let rifle = muzzle_light_intensity("rifle", 0.04);
+        let smg = muzzle_light_intensity("smg", 0.04);
+        assert!(sniper > shotgun && shotgun > lmg && lmg > rifle && rifle > smg);
+        for id in ["rifle", "smg", "lmg", "shotgun", "sniper", "unknown", ""] {
+            for timer in [0.0, 0.01, 0.04, 0.08, 0.2, -0.1, f32::NAN, f32::INFINITY] {
+                let v = muzzle_light_intensity(id, timer);
+                assert!(v.is_finite(), "{id} @ {timer} not finite");
+                assert!(v >= 0.0, "{id} @ {timer} negative");
+                assert_eq!(v, muzzle_light_intensity(id, timer), "{id} @ {timer}");
+            }
+        }
     }
 
     #[test]
