@@ -55,7 +55,13 @@
 //!   `GRAPPLE READY`; when ready with a valid finite aim anchor
 //!   (`LocalPlayer.grapple_aim`) it appends the approximate anchor range in
 //!   whole metres (e.g. `GRAPPLE READY 16m`) so players can judge the pull
-//!   before firing.
+//!   before firing. Its colour is state-based ([`grapple_line_color`]):
+//!   gold when ready ([`GRAPPLE_READY_COLOR`]), cyan while attached
+//!   ([`GRAPPLE_ATTACHED_COLOR`]), dim slate on cooldown
+//!   ([`GRAPPLE_COOLDOWN_COLOR`]), and a pulsing red-orange rejection
+//!   warning between [`GRAPPLE_REJECT_COLOR`] and
+//!   [`GRAPPLE_REJECT_PULSE_COLOR`] at [`GRAPPLE_REJECT_PULSE_RAD_PER_S`]
+//!   rad/s while rejected.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
 //!   centre `X` turns red-orange on a confirmed kill and white on a body
 //!   hit, and its font size pops from the 34 px base
@@ -2344,6 +2350,52 @@ pub fn grapple_hud_line(
     }
 }
 
+/// Colour of the bottom-right grapple status line while ready (gold, the
+/// original spawn colour).
+pub const GRAPPLE_READY_COLOR: Color = Color::srgb(1.0, 0.8, 0.4);
+/// Colour of the bottom-right grapple status line while attached (cyan,
+/// matching the attached-anchor world marker).
+pub const GRAPPLE_ATTACHED_COLOR: Color = Color::srgb(0.55, 0.9, 1.0);
+/// Colour of the bottom-right grapple status line while on cooldown (dim
+/// slate).
+pub const GRAPPLE_COOLDOWN_COLOR: Color = Color::srgb(0.62, 0.68, 0.76);
+/// Deep red-orange trough of the pulsing rejection warning on the bottom-right
+/// grapple status line.
+pub const GRAPPLE_REJECT_COLOR: Color = Color::srgb(1.0, 0.32, 0.24);
+/// Bright red-orange crest of the pulsing rejection warning on the
+/// bottom-right grapple status line.
+pub const GRAPPLE_REJECT_PULSE_COLOR: Color = Color::srgb(1.0, 0.56, 0.42);
+/// Angular rate (rad/s) of the rejection warning pulse on the bottom-right
+/// grapple status line.
+pub const GRAPPLE_REJECT_PULSE_RAD_PER_S: f32 = 9.0;
+
+/// Colour of the bottom-right grapple status line: while a rejection is
+/// active (`rejected_timer` finite and positive) pulses per sRGB channel
+/// between [`GRAPPLE_REJECT_COLOR`] and [`GRAPPLE_REJECT_PULSE_COLOR`] with
+/// `s = 0.5 + 0.5 * sin(t * GRAPPLE_REJECT_PULSE_RAD_PER_S)` (non-finite
+/// `t` treated as 0.0 -> midpoint; matches `grapple_hud_line`'s rejection
+/// rule). Otherwise `Attached` -> [`GRAPPLE_ATTACHED_COLOR`], `Cooldown` ->
+/// [`GRAPPLE_COOLDOWN_COLOR`], `Ready` -> [`GRAPPLE_READY_COLOR`]. Always
+/// opaque, finite and deterministic. Pure.
+pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
+    if rejected_timer.is_finite() && rejected_timer > 0.0 {
+        let tt = if t.is_finite() { t } else { 0.0 };
+        let s = 0.5 + 0.5 * (tt * GRAPPLE_REJECT_PULSE_RAD_PER_S).sin();
+        let lo = GRAPPLE_REJECT_COLOR.to_srgba();
+        let hi = GRAPPLE_REJECT_PULSE_COLOR.to_srgba();
+        return Color::srgb(
+            lo.red + (hi.red - lo.red) * s,
+            lo.green + (hi.green - lo.green) * s,
+            lo.blue + (hi.blue - lo.blue) * s,
+        );
+    }
+    match phase {
+        GrapplePhase::Attached => GRAPPLE_ATTACHED_COLOR,
+        GrapplePhase::Cooldown => GRAPPLE_COOLDOWN_COLOR,
+        GrapplePhase::Ready => GRAPPLE_READY_COLOR,
+    }
+}
+
 /// Kill-feed line for a local floor-loot pickup.
 ///
 /// `notice` is `LocalPlayer.pickup_notice` (bumped once per accepted local
@@ -2957,7 +3009,7 @@ fn spawn_hud(mut commands: Commands) {
         "grapple",
         abs(Val::Auto, Val::Auto, Val::Px(16.0), Val::Px(96.0)),
         15.0,
-        Color::srgb(1.0, 0.8, 0.4),
+        GRAPPLE_READY_COLOR,
     );
     commands.entity(e).insert(GrappleText);
     // Top-left: token balance (last server-revealed) + kills. Below the
@@ -3854,6 +3906,12 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Per-frame (not gated on the ~0.1 s text refresh) so the
+            // rejection pulse animates smoothly while the text stays cached.
+            if let Some(mut c) = color {
+                c.0 =
+                    grapple_line_color(local.state.grapple.phase, local.grapple_rejected_timer, t);
             }
         } else if hit.is_some() {
             show = show && show_hit;
@@ -8396,6 +8454,199 @@ mod tests {
             assert!(
                 line.chars().all(|c| c.is_ascii_graphic() || c == ' '),
                 "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_line_color_matches_state_palette() {
+        let ready = GRAPPLE_READY_COLOR;
+        let attached = GRAPPLE_ATTACHED_COLOR;
+        let cooldown = GRAPPLE_COOLDOWN_COLOR;
+        let reject = GRAPPLE_REJECT_COLOR;
+        let reject_pulse = GRAPPLE_REJECT_PULSE_COLOR;
+        let rate = GRAPPLE_REJECT_PULSE_RAD_PER_S;
+        let phases = [
+            GrapplePhase::Ready,
+            GrapplePhase::Attached,
+            GrapplePhase::Cooldown,
+        ];
+
+        // State palette mapping.
+        assert_eq!(grapple_line_color(GrapplePhase::Ready, 0.0, 0.0), ready);
+        assert_eq!(
+            grapple_line_color(GrapplePhase::Attached, 0.0, 0.0),
+            attached
+        );
+        assert_eq!(
+            grapple_line_color(GrapplePhase::Cooldown, 0.0, 0.0),
+            cooldown
+        );
+        // Same rejection rule as grapple_hud_line: only finite positive timers
+        // count; zero, negative and non-finite timers fall through to the phase.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.2] {
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Ready, bad, 0.0),
+                ready,
+                "bad={bad}"
+            );
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Attached, bad, 0.0),
+                attached,
+                "bad={bad}"
+            );
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Cooldown, bad, 0.0),
+                cooldown,
+                "bad={bad}"
+            );
+        }
+        // Always opaque, finite, in range and deterministic.
+        for phase in phases {
+            for (rej, t) in [(0.0, 0.0), (0.5, 0.2), (0.5, f32::NAN)] {
+                let c = grapple_line_color(phase, rej, t).to_srgba();
+                for v in [c.red, c.green, c.blue, c.alpha] {
+                    assert!(v.is_finite(), "rej={rej} t={t} c={c:?}");
+                    assert!((0.0..=1.0).contains(&v), "rej={rej} t={t} c={c:?}");
+                }
+                assert!((c.alpha - 1.0).abs() <= 1e-6, "alpha={}", c.alpha);
+                assert_eq!(c, grapple_line_color(phase, rej, t).to_srgba());
+            }
+        }
+        // State colours are pairwise distinct.
+        let state_colors = [ready.to_srgba(), attached.to_srgba(), cooldown.to_srgba()];
+        for i in 0..state_colors.len() {
+            for j in (i + 1)..state_colors.len() {
+                let a = state_colors[i];
+                let b = state_colors[j];
+                let dist =
+                    (a.red - b.red).abs() + (a.green - b.green).abs() + (a.blue - b.blue).abs();
+                assert!(
+                    dist > 0.05,
+                    "state colours {i} and {j} too similar: {a:?} {b:?}"
+                );
+            }
+        }
+        // Raw channel ordering: ready is warm gold (r > g > b), attached is
+        // cyan (b > g > r), cooldown is cool slate (b > g > r).
+        let g = ready.to_srgba();
+        assert!(g.red > g.green && g.green > g.blue, "ready {g:?}");
+        let c = attached.to_srgba();
+        assert!(c.blue > c.green && c.green > c.red, "attached {c:?}");
+        let s = cooldown.to_srgba();
+        assert!(s.blue > s.green && s.green > s.red, "cooldown {s:?}");
+        // Rejection palette metadata.
+        assert!(rate.is_finite() && rate > 0.0, "rate={rate}");
+        let lo = reject.to_srgba();
+        let hi = reject_pulse.to_srgba();
+        assert!(
+            (lo.red - hi.red).abs() + (lo.green - hi.green).abs() + (lo.blue - hi.blue).abs()
+                > 0.05,
+            "trough {lo:?} should differ from crest {hi:?}"
+        );
+    }
+
+    #[test]
+    fn grapple_line_color_pulses_when_rejected() {
+        let lo = GRAPPLE_REJECT_COLOR.to_srgba();
+        let hi = GRAPPLE_REJECT_PULSE_COLOR.to_srgba();
+        let rate = GRAPPLE_REJECT_PULSE_RAD_PER_S;
+
+        // Every palette constant is finite and in range.
+        for c in [
+            GRAPPLE_READY_COLOR.to_srgba(),
+            GRAPPLE_ATTACHED_COLOR.to_srgba(),
+            GRAPPLE_COOLDOWN_COLOR.to_srgba(),
+            lo,
+            hi,
+        ] {
+            for v in [c.red, c.green, c.blue, c.alpha] {
+                assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{v} in {c:?}");
+            }
+        }
+
+        let mid = Color::srgb(
+            lo.red + (hi.red - lo.red) * 0.5,
+            lo.green + (hi.green - lo.green) * 0.5,
+            lo.blue + (hi.blue - lo.blue) * 0.5,
+        );
+        let rej = 0.2;
+
+        // t = 0 sits at the midpoint.
+        assert!(srgba_close(
+            grapple_line_color(GrapplePhase::Ready, rej, 0.0),
+            mid,
+            1e-4
+        ));
+        // Crest and trough of the sine.
+        let crest_t = 0.5 * std::f32::consts::PI / rate;
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        assert!(srgba_close(
+            grapple_line_color(GrapplePhase::Attached, rej, crest_t),
+            GRAPPLE_REJECT_PULSE_COLOR,
+            1e-4
+        ));
+        assert!(srgba_close(
+            grapple_line_color(GrapplePhase::Cooldown, rej, trough_t),
+            GRAPPLE_REJECT_COLOR,
+            1e-4
+        ));
+        // Non-finite t rests at the midpoint.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                srgba_close(
+                    grapple_line_color(GrapplePhase::Ready, rej, bad_t),
+                    mid,
+                    1e-4
+                ),
+                "bad_t={bad_t}"
+            );
+        }
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        assert!(srgba_close(
+            grapple_line_color(GrapplePhase::Ready, rej, 0.37),
+            grapple_line_color(GrapplePhase::Ready, rej, 0.37 + period),
+            1e-4
+        ));
+        // The rejection pulse overrides every phase, including Ready.
+        for phase in [
+            GrapplePhase::Ready,
+            GrapplePhase::Attached,
+            GrapplePhase::Cooldown,
+        ] {
+            assert!(srgba_close(
+                grapple_line_color(phase, rej, crest_t),
+                GRAPPLE_REJECT_PULSE_COLOR,
+                1e-4
+            ));
+        }
+        assert!(!srgba_close(
+            grapple_line_color(GrapplePhase::Ready, rej, 0.0),
+            GRAPPLE_READY_COLOR,
+            1e-4
+        ));
+        // Sweep across several periods: finite, opaque, in the trough..crest
+        // envelope per channel and deterministic.
+        let r_lo = lo.red.min(hi.red) - 1e-5;
+        let r_hi = lo.red.max(hi.red) + 1e-5;
+        let g_lo = lo.green.min(hi.green) - 1e-5;
+        let g_hi = lo.green.max(hi.green) + 1e-5;
+        let b_lo = lo.blue.min(hi.blue) - 1e-5;
+        let b_hi = lo.blue.max(hi.blue) + 1e-5;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let c = grapple_line_color(GrapplePhase::Cooldown, rej, t).to_srgba();
+            for v in [c.red, c.green, c.blue, c.alpha] {
+                assert!(v.is_finite(), "t={t} c={c:?}");
+            }
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "t={t} alpha={}", c.alpha);
+            assert!((r_lo..=r_hi).contains(&c.red), "t={t} c={c:?}");
+            assert!((g_lo..=g_hi).contains(&c.green), "t={t} c={c:?}");
+            assert!((b_lo..=b_hi).contains(&c.blue), "t={t} c={c:?}");
+            assert_eq!(
+                c,
+                grapple_line_color(GrapplePhase::Cooldown, rej, t).to_srgba()
             );
         }
     }
