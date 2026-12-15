@@ -233,7 +233,14 @@ Working, in the current build:
   at 7.0 rad/s in sync with the big ammo counter's pulse (same phase/rate,
   non-finite time settles at the midpoint), dead players never pulse and
   fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and valid reload
-  heating still wins over the pulse), plus an owned-weapon slot strip
+  heating still wins over the pulse; the big bottom-right ammo counter also
+  pops its font size from the 42 px base up to ~50 px (`42 * 1.18 = 49.56
+  px`) when a reload completes, driven by the same `reload_flash_timer` as
+  the reload-bar completion flash and decaying linearly back to 42 px over
+  0.18 s (`RELOAD_COMPLETE_FLASH_S`; a non-finite or non-positive timer
+  shows the base size), while the low-ammo colour pulse, reload state
+  text, ammo sub line and reload bar flash/fill stay unchanged), plus an
+  owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
   1-based slot order with its trimmed upper-cased name (falling back to
