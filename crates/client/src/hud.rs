@@ -119,7 +119,10 @@
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG)` bottom-centre for
 //!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
 //!   while gently breathing its alpha between 78% and 100% of that fade
-//!   envelope at 6 rad/s ([`equip_toast_pulse_alpha`]).
+//!   envelope at 6 rad/s ([`equip_toast_pulse_alpha`]). Its font size also
+//!   pops at arm time, from the 20 px base ([`EQUIP_TOAST_BASE_FONT_PX`]) up
+//!   to 24 px (factor 1.2, [`EQUIP_TOAST_POP_SCALE_AMP`]), decaying linearly
+//!   back to 20 px over [`EQUIP_TOAST_POP_S`] ([`equip_toast_font_size`]).
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]). Its colour is the equipped
 //!   weapon's tracer base tint ([`equip_toast_color`] over
@@ -308,6 +311,16 @@ pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
 pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
 /// Angular rate (radians per second) of the equip-toast breathing pulse.
 pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+/// Resting font size (px) of the weapon equip toast; the spawn size and the
+/// floor the start-size pop decays back to.
+pub const EQUIP_TOAST_BASE_FONT_PX: f32 = 20.0;
+/// Fractional start-size pop applied to [`EQUIP_TOAST_BASE_FONT_PX`] right
+/// when the equip toast arms: peak = 20 px * 1.2 = 24.0 px, decaying
+/// linearly to 20 px.
+pub const EQUIP_TOAST_POP_SCALE_AMP: f32 = 0.2;
+/// Length of the equip-toast start font-size pop (seconds of toast age):
+/// the size decays linearly from its peak to the base over this window.
+pub const EQUIP_TOAST_POP_S: f32 = 0.25;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
 /// centre label after the lobby countdown ends (lobby state 1 -> 2).
 pub const FIGHT_BANNER_S: f32 = 0.9;
@@ -964,6 +977,24 @@ pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin();
     base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Font size (px) for the weapon equip toast at remaining `timer` seconds
+/// out of `duration`: non-finite or non-positive inputs return
+/// [`EQUIP_TOAST_BASE_FONT_PX`] (20 px). Otherwise the toast age is
+/// `elapsed = (duration - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+/// `EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * t)` -
+/// peak 24 px right when the toast arms (timer == duration), decaying
+/// linearly to 20 px over [`EQUIP_TOAST_POP_S`] and resting there
+/// afterwards. Bounded `20.0..=24.0`, finite and deterministic. Pure.
+pub fn equip_toast_font_size(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return EQUIP_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
+    EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * t)
 }
 
 /// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
@@ -3112,7 +3143,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         "",
         abs(Val::Percent(43.0), Val::Percent(76.0), Val::Auto, Val::Auto),
-        20.0,
+        EQUIP_TOAST_BASE_FONT_PX,
         Color::srgba(1.0, 0.90, 0.60, 1.0),
     );
     commands.entity(e).insert((
@@ -3363,8 +3394,11 @@ fn update_hud(
                 (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
                 With<ZoneBannerText>,
             >,
-            // Pooled weapon equip toast: text + fading colour + visibility.
-            Query<(&mut Text, &mut TextColor, &mut Visibility), With<EquipToastText>>,
+            // Pooled weapon equip toast: text + fading colour + visibility + font size.
+            Query<
+                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                With<EquipToastText>,
+            >,
             // Pooled match-start "FIGHT!" banner: text + fading colour + visibility + font size.
             Query<
                 (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
@@ -3623,8 +3657,9 @@ fn update_hud(
     // equipped weapon's tracer base tint fades over the last
     // EQUIP_TOAST_FADE_S seconds while breathing between
     // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at
-    // EQUIP_TOAST_PULSE_RAD_PER_S.
-    for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
+    // EQUIP_TOAST_PULSE_RAD_PER_S. Its font size also pops at arm time
+    // (24 px down to 20 px) over EQUIP_TOAST_POP_S of toast age.
+    for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -3636,6 +3671,12 @@ fn update_hud(
                 &local.weapon.id,
                 equip_toast_pulse_alpha(hud.equip_toast_timer, EQUIP_TOAST_S, t),
             );
+            // Arming size pop: peaks when the toast arms and decays linearly
+            // back to the base size over the pop window.
+            let next = FontSize::Px(equip_toast_font_size(hud.equip_toast_timer, EQUIP_TOAST_S));
+            if font.font_size != next {
+                font.font_size = next;
+            }
             *vis = Visibility::Inherited;
         }
     }
@@ -6959,6 +7000,99 @@ mod tests {
                 assert_eq!(c.alpha, 0.0, "timer={timer}");
             }
         }
+    }
+
+    #[test]
+    fn equip_toast_font_size_pops_and_decays() {
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let amp = EQUIP_TOAST_POP_SCALE_AMP;
+        let pop_s = EQUIP_TOAST_POP_S;
+        let duration = EQUIP_TOAST_S;
+
+        // Constants are sane: finite, positive, within their windows.
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0);
+        assert!(pop_s.is_finite() && pop_s > 0.0 && pop_s < duration);
+
+        // Invalid timer inputs return the base size exactly.
+        for timer in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                equip_toast_font_size(timer, duration),
+                base,
+                "timer={timer}"
+            );
+        }
+        // Invalid duration inputs return the base size exactly.
+        for bad in [0.0f32, -0.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(equip_toast_font_size(0.5, bad), base, "duration={bad}");
+        }
+        assert_eq!(equip_toast_font_size(f32::NAN, f32::NAN), base);
+
+        // Arm: peak 20 * 1.2 = 24.0 px.
+        let peak = equip_toast_font_size(duration, duration);
+        assert!((peak - 24.0).abs() < 1e-4, "arm peak={peak}");
+        assert!((peak - base * 1.2).abs() < 1e-4);
+
+        // Halfway through the pop window (elapsed 0.125): factor 1.1 -> 22.0.
+        let half = equip_toast_font_size(duration - 0.125, duration);
+        assert!((half - 22.0).abs() < 1e-4, "half={half}");
+        assert!((half - base * 1.1).abs() < 1e-4);
+
+        // End of the pop window (elapsed 0.25) and later (elapsed 1.0): base.
+        let done = equip_toast_font_size(duration - 0.25, duration);
+        assert!((done - base).abs() < 1e-4, "done={done}");
+        let later = equip_toast_font_size(duration - 1.0, duration);
+        assert!((later - base).abs() < 1e-4, "later={later}");
+
+        // timer > duration clamps elapsed to 0 -> peak.
+        let over = equip_toast_font_size(3.0, duration);
+        assert!((over - 24.0).abs() < 1e-4, "over={over}");
+
+        // Sweep: finite, bounded, non-increasing with elapsed, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = i as f32 * 0.025;
+            let timer = duration - elapsed;
+            let a = equip_toast_font_size(timer, duration);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (base - 1e-5..=base * (1.0 + amp) + 1e-5).contains(&a),
+                "i={i} a={a}"
+            );
+            assert!(a <= prev + 1e-6, "i={i} prev={prev} a={a}");
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                equip_toast_font_size(timer, duration).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn equip_toast_font_size_matches_spawn_base() {
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let amp = EQUIP_TOAST_POP_SCALE_AMP;
+        let pop_s = EQUIP_TOAST_POP_S;
+        let duration = EQUIP_TOAST_S;
+
+        assert_eq!(base, 20.0);
+        assert_eq!(pop_s, 0.25);
+        assert_eq!(equip_toast_font_size(0.0, duration), base);
+        assert_eq!(equip_toast_font_size(f32::NAN, duration), base);
+
+        let at_start = equip_toast_font_size(duration, duration);
+        let mid = equip_toast_font_size(duration - 0.125, duration);
+        let end = equip_toast_font_size(duration - 0.25, duration);
+        assert!(
+            at_start > mid && mid > end,
+            "at_start={at_start} mid={mid} end={end}"
+        );
+        assert!((at_start - 24.0).abs() < 1e-4, "peak={at_start}");
+        assert!(
+            (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
+            "peak={at_start}"
+        );
     }
 
     #[test]
