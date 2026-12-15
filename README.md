@@ -124,11 +124,18 @@ Working, in the current build:
   bots/tests use an in-memory store. Joining grants 1000 tokens.
 - Lobby flow: Minecraft-style main menu (dirt backdrop, beveled stone
   buttons, yellow splash text) with persistent settings (quality/AA/
-  render scale/resolution/fullscreen/volumes/sensitivity, `settings.ron`)
+  render scale/resolution/fullscreen/volumes/sensitivity, field of view
+  (60-110 deg, the world-camera base the sprint kick adds to), effects
+  density (Auto/50%/75%/100% particle multiplier over the quality preset),
+  `settings.ron`)
   → Ready → server lobby countdown (inputs frozen) → match start.
   Credits screen renders the generated `assets/CREDITS.md`. In-match HUD:
-  health/shield with ghost bars, ammo + reload, hitmarker, compass, zone
-  timer, kill feed, lobby roster.
+  health/shield with ghost bars, ammo + reload, hitmarker, dynamic
+  4-tick spread crosshair (opens with speed, recoil, muzzle heat,
+  airborne and reload), compass, zone timer, kill feed, lobby roster,
+  and projected nameplates over visible remote players (id + health,
+  colour-coded green/amber/red, pooled). Shield hits flash the shield
+  bar and add a blue vignette pulse beside the red health vignette.
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
   occlusion, one shared material, distance culling. Quality presets
   (Low/Medium/High) pick render scale, shadow size/distance, view
@@ -137,13 +144,22 @@ Working, in the current build:
   (AMD MIT port, gated mode) and contrast-adaptive sharpening,
   switchable live with F3/F4. Only one temporal mode runs at a time.
   Render scale is a real internal resolution override upscaled by the
-  active resolve. The viewmodel gun renders on its own camera/FOV.
-  Shadows actually cast (plan-exact cascades per preset), per-preset
-  linear fog, gradient sky dome with baked sun glow and an additive sun
-  disc (+2 draw calls), High-only
+  active resolve. The viewmodel gun renders on its own camera/FOV with
+  per-weapon color finishes (rifle/shotgun/sniper/smg/lmg body, barrel
+  and grip materials recolored in place on switch), a reload dip/roll
+  animation, a weapon switch raise animation and a camera look sway,
+  while the world camera gets a +6 deg sprint FOV kick on top of the
+  user FOV. Shadows actually cast (plan-exact cascades per preset),
+  per-preset linear fog, gradient sky dome with baked sun glow and an
+  additive sun disc (+2 draw calls), sun-shaded voxel clouds plus a high
+  translucent wispy cloud layer drifting at its own speed, High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
-  variation, and pooled combat VFX (tracer/muzzle/impact/hit/death/
-  grapple bursts, hard entity cap, zero runtime spawn).
+  variation, a translucent cylindrical zone boundary wall that tracks
+  the shrinking radius (live matches only) and floating weapon crates
+  over floor loot tinted per weapon. Combat VFX are pooled with a hard
+  entity cap and zero runtime spawn: tracer/muzzle/impact/hit/death/
+  grapple bursts, local and remote landing/footstep dust, and ejected
+  brass shell casings on local fire.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
@@ -191,7 +207,9 @@ Not there yet, honestly:
   (water fill to y=8 voxels, sand banks/beds), snow caps on high spots,
   ground-texture patches, taller layered-canopy trees in the cover
   scatter, plus rocks/flowers/shrubs on dry grass. Render-side voxel
-  clouds (merged mesh, slow drift, +1 draw call) hang over both maps.
+  clouds (two merged meshes: sun-shaded low layer + thin high wispy
+  layer, each drifting at its own speed, +2 draw calls) hang over both
+  maps.
   Water is pass-through: you swim (sink slowly, jump to rise), with no
   drowning in v1.
 
