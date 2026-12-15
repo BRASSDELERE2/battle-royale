@@ -17,6 +17,7 @@ mod chunk_stream;
 mod fsr1;
 mod game;
 mod hud;
+mod loot_visual;
 mod menu;
 mod render;
 mod sky;
@@ -206,6 +207,7 @@ fn main() {
     game::install(&mut app);
     zone_fx::install(&mut app);
     vfx::install(&mut app);
+    loot_visual::install(&mut app);
     hud::install(&mut app);
     audio::install(&mut app);
     app.add_plugins(fsr1::Fsr1Plugin);
