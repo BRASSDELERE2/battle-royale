@@ -240,14 +240,18 @@
 //!   [`RELOAD_BAR_COLOR`] toward bright pale gold [`RELOAD_BAR_DONE_COLOR`]
 //!   via [`reload_bar_fill_color`] as the reload nears completion. When a
 //!   visible reload finishes, the bar flashes full in
-//!   [`RELOAD_BAR_DONE_COLOR`] for [`RELOAD_COMPLETE_FLASH_S`] seconds and
+//!   [`RELOAD_BAR_DONE_COLOR`] for a per-weapon flash window
+//!   ([`reload_flash_duration_scale`] / [`reload_flash_duration_for`]) and
 //!   its alpha fades linearly to zero ([`reload_completed_edge`],
-//!   [`reload_flash_alpha`], [`reload_flash_color`]). The big bottom-right
-//!   ammo counter ([`AmmoText`]) pops its font size in sync with that
-//!   flash: [`ammo_font_size`] drives it from 49.56 px
-//!   ([`AMMO_BASE_FONT_PX`] * (1 + [`AMMO_RELOAD_POP_SCALE_AMP`])) at the
-//!   completion frame linearly back down to the 42 px resting size over
-//!   [`RELOAD_COMPLETE_FLASH_S`]. The bottom-right ammo
+//!   [`reload_flash_alpha_for`], [`reload_flash_color_for`]). The base
+//!   [`RELOAD_COMPLETE_FLASH_S`] window (0.18 s) applies to rifle and
+//!   unknown/empty weapon ids; sniper 0.225 s, shotgun 0.207 s, lmg
+//!   0.198 s, smg 0.153 s. The big bottom-right ammo counter ([`AmmoText`])
+//!   pops its font size in sync with that flash: [`ammo_font_size_for`]
+//!   drives it from 49.56 px ([`AMMO_BASE_FONT_PX`] * (1 +
+//!   [`AMMO_RELOAD_POP_SCALE_AMP`])) at the completion frame linearly back
+//!   down to the 42 px resting size over the same per-weapon flash window.
+//!   The bottom-right ammo
 //!   panel's reload fill bar ([`ammo_bar_progress`] / [`ammo_bar_color`])
 //!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
 //!   actively reloading, so it heats in sync from warm amber toward bright
@@ -564,19 +568,27 @@ pub const AMMO_BAR_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// Idle fill colour for the bottom-right ammo-panel bar: muted grey-blue
 /// when not reloading and not in the low-ammo red state ([`ammo_bar_color`]).
 pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
-/// Lifetime (seconds) of the full-bar completion flash shown when a
+/// Base lifetime (seconds) of the full-bar completion flash shown when a
 /// visible reload finishes: the fill snaps to 100% in
 /// [`RELOAD_BAR_DONE_COLOR`] and fades linearly to zero alpha over this
-/// window ([`reload_flash_alpha`] / [`reload_flash_color`]).
+/// window, scaled per weapon via [`reload_flash_duration_scale`] /
+/// [`reload_flash_duration_for`] (rifle and unknown/empty ids stay at
+/// exactly this 0.18 s; sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s,
+/// smg 0.153 s). The base fade helpers are [`reload_flash_alpha`] /
+/// [`reload_flash_color`], the per-weapon ones [`reload_flash_alpha_for`] /
+/// [`reload_flash_color_for`].
 pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18;
 /// Resting font size (px) of the big bottom-right ammo counter
 /// (`AmmoText`), and the base from which the reload-complete punch scales.
-/// Used by [`ammo_font_size`] and the `spawn_hud` ammo label.
+/// Used by [`ammo_font_size`] / [`ammo_font_size_for`] and the `spawn_hud`
+/// ammo label.
 pub const AMMO_BASE_FONT_PX: f32 = 42.0;
 /// Fractional size boost applied to the big ammo counter at its reload-complete
 /// peak: `AMMO_BASE_FONT_PX * (1 + AMMO_RELOAD_POP_SCALE_AMP)` = 49.56 px at
 /// the completion frame, decaying linearly back to [`AMMO_BASE_FONT_PX`] over
-/// [`RELOAD_COMPLETE_FLASH_S`] via [`ammo_font_size`].
+/// the per-weapon flash window ([`reload_flash_duration_for`], base
+/// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids) via
+/// [`ammo_font_size`] / [`ammo_font_size_for`].
 pub const AMMO_RELOAD_POP_SCALE_AMP: f32 = 0.18;
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
@@ -2090,6 +2102,63 @@ pub fn reload_flash_color(timer: f32) -> Color {
     Color::srgba(done.red, done.green, done.blue, a)
 }
 
+/// Per-weapon duration multiplier for the reload-complete flash window:
+/// sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle and unknown/empty
+/// ids 1.0 (same mapping as [`crosshair_hit_pop_weapon_scale`]). Heavy
+/// weapons keep the pale-gold completion flash and ammo-counter punch a
+/// little longer while the SMG snaps past quicker. Always finite and
+/// positive, bounded [0.8, 1.3]. Pure.
+pub fn reload_flash_duration_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "shotgun" => 1.15,
+        "lmg" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Reload-complete flash lifetime (seconds) for `weapon_id`:
+/// `RELOAD_COMPLETE_FLASH_S * reload_flash_duration_scale(weapon_id)`.
+/// Rifle and unknown/empty ids return exactly `RELOAD_COMPLETE_FLASH_S`
+/// (0.18 s); sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s, smg 0.153 s.
+/// Bounded [0.153, 0.225], finite and positive. Pure.
+pub fn reload_flash_duration_for(weapon_id: &str) -> f32 {
+    RELOAD_COMPLETE_FLASH_S * reload_flash_duration_scale(weapon_id)
+}
+
+/// Opacity in `0.0..=1.0` of the reload-complete bar flash at remaining
+/// `timer` seconds for `weapon_id`: delegates exactly to
+/// [`reload_flash_alpha`] when `reload_flash_duration_scale(weapon_id) ==
+/// 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
+/// timers yield `0.0` and finite timers yield `(timer /
+/// reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`. Pure.
+pub fn reload_flash_alpha_for(timer: f32, weapon_id: &str) -> f32 {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return reload_flash_alpha(timer);
+    }
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    (timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)
+}
+
+/// Fill colour for the reload-complete flash at remaining `timer` seconds
+/// for `weapon_id`: delegates exactly to [`reload_flash_color`] when
+/// `reload_flash_duration_scale(weapon_id) == 1.0`; otherwise
+/// [`RELOAD_BAR_DONE_COLOR`]'s RGB with alpha scaled by
+/// [`reload_flash_alpha_for`]`(timer, weapon_id)` (so the full pale-gold
+/// bar fades out over the per-weapon window). Always finite; alpha is 0.0
+/// when the flash is expired/non-finite. Pure.
+pub fn reload_flash_color_for(timer: f32, weapon_id: &str) -> Color {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return reload_flash_color(timer);
+    }
+    let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+    let a = done.alpha * reload_flash_alpha_for(timer, weapon_id);
+    Color::srgba(done.red, done.green, done.blue, a)
+}
+
 /// Font size (px) for the big bottom-right ammo counter at remaining
 /// reload-complete flash timer seconds: non-finite or non-positive timers
 /// return [`AMMO_BASE_FONT_PX`] (42 px); otherwise
@@ -2103,6 +2172,27 @@ pub fn ammo_font_size(reload_flash_timer: f32) -> f32 {
         return AMMO_BASE_FONT_PX;
     }
     let t = (reload_flash_timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0);
+    AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)
+}
+
+/// Font size (px) for the big bottom-right ammo counter at remaining
+/// reload-complete flash timer seconds for `weapon_id`: delegates exactly
+/// to [`ammo_font_size`] when `reload_flash_duration_scale(weapon_id) ==
+/// 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
+/// timers return [`AMMO_BASE_FONT_PX`] (42 px) and finite timers use
+/// `t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`
+/// with size `AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)` -
+/// peak 49.56 px right when the reload finishes, decaying to 42 px over the
+/// per-weapon flash window. Bounded `42.0..=49.56`, finite and
+/// deterministic. Pure.
+pub fn ammo_font_size_for(reload_flash_timer: f32, weapon_id: &str) -> f32 {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return ammo_font_size(reload_flash_timer);
+    }
+    if !reload_flash_timer.is_finite() || reload_flash_timer <= 0.0 {
+        return AMMO_BASE_FONT_PX;
+    }
+    let t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0);
     AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)
 }
 
@@ -4519,9 +4609,11 @@ fn update_hud(
                 c.0 = ammo_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
             }
             // Reload-complete punch: the big ammo digits pop with the
-            // reload-bar completion flash and decay back to the base size.
+            // reload-bar completion flash and decay back to the base size
+            // over the shared per-weapon flash window.
             if let Some(mut f) = font {
-                let next = FontSize::Px(ammo_font_size(hud.reload_flash_timer));
+                let next =
+                    FontSize::Px(ammo_font_size_for(hud.reload_flash_timer, &local.weapon.id));
                 if f.font_size != next {
                     f.font_size = next;
                 }
@@ -4796,13 +4888,15 @@ type ReloadBarFillQuery<'w, 's> = Query<
 /// fill colour lerped from [`RELOAD_BAR_COLOR`] toward
 /// [`RELOAD_BAR_DONE_COLOR`] via [`reload_bar_fill_color`] as progress
 /// approaches 1. When a visible reload finishes ([`reload_completed_edge`])
-/// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for
-/// [`RELOAD_COMPLETE_FLASH_S`] seconds, alpha fading linearly to zero via
-/// [`reload_flash_color`]; the flash is armed only from the previous frame's
-/// bar visibility (`HudState.reload_was_visible`), so opening a menu, the F10
-/// HUD toggle, death or leaving the live match hides the bar and clears the
-/// flash. Hides and resets the fill to 0% / start colour otherwise. Uses
-/// `Option` resources so bare test Apps never panic.
+/// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for a
+/// per-weapon window ([`reload_flash_duration_for`], base
+/// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids), alpha fading
+/// linearly to zero via [`reload_flash_alpha_for`] /
+/// [`reload_flash_color_for`]; the flash is armed only from the previous
+/// frame's bar visibility (`HudState.reload_was_visible`), so opening a menu,
+/// the F10 HUD toggle, death or leaving the live match hides the bar and
+/// clears the flash. Hides and resets the fill to 0% / start colour
+/// otherwise. Uses `Option` resources so bare test Apps never panic.
 fn update_reload_bar(
     time: Res<Time>,
     local: Option<Res<LocalPlayer>>,
@@ -4824,13 +4918,14 @@ fn update_reload_bar(
                 l.weapon.reload_s,
             )
         });
+    let weapon_id = local.as_deref().map_or("", |l| l.weapon.id.as_str());
     let visible = reload_bar_visible(live, alive, reloading, reload_s, menu_open, hud_hidden);
     let dt = time.delta_secs();
     let mut flash_timer = 0.0;
     if let Some(h) = hud.as_deref_mut() {
         let prev_visible = h.reload_was_visible;
         if reload_completed_edge(prev_visible, live, alive, reloading, menu_open, hud_hidden) {
-            h.reload_flash_timer = RELOAD_COMPLETE_FLASH_S;
+            h.reload_flash_timer = reload_flash_duration_for(weapon_id);
         }
         if dt.is_finite() && dt > 0.0 {
             h.reload_flash_timer = (h.reload_flash_timer - dt).max(0.0);
@@ -4840,7 +4935,7 @@ fn update_reload_bar(
         h.reload_was_visible = visible;
         flash_timer = h.reload_flash_timer;
     }
-    let flash = reload_flash_alpha(flash_timer);
+    let flash = reload_flash_alpha_for(flash_timer, weapon_id);
     let show = visible || flash > 0.0;
     let progress = if visible {
         reload_progress(reloading, reload_s)
@@ -4867,7 +4962,7 @@ fn update_reload_bar(
         // flash-only frames show the faded done colour at 100%; fully hidden
         // frames reset progress to 0.0 (warm start amber).
         bg.0 = if !visible && flash > 0.0 {
-            reload_flash_color(flash_timer)
+            reload_flash_color_for(flash_timer, weapon_id)
         } else {
             reload_bar_fill_color(progress)
         };
@@ -12720,5 +12815,217 @@ mod tests {
         for timer in [0.0f32, 0.03, 0.09, s] {
             assert_eq!(ammo_font_size(timer), ammo_font_size(timer));
         }
+    }
+
+    #[test]
+    fn reload_flash_duration_scale_per_weapon_and_bounds() {
+        assert!((reload_flash_duration_scale("sniper") - 1.25).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("shotgun") - 1.15).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("lmg") - 1.1).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("smg") - 0.85).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("rifle") - 1.0).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("") - 1.0).abs() < 1e-6);
+        assert!((reload_flash_duration_scale("railgun") - 1.0).abs() < 1e-6);
+        let ids = [
+            "sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown", "railgun",
+        ];
+        for id in ids {
+            let s = reload_flash_duration_scale(id);
+            assert!(s.is_finite() && s > 0.0, "id={id} s={s}");
+            assert!((0.8..=1.3).contains(&s), "id={id} s={s}");
+            assert_eq!(s, reload_flash_duration_scale(id), "id={id}");
+        }
+        let sniper = reload_flash_duration_scale("sniper");
+        let shotgun = reload_flash_duration_scale("shotgun");
+        let lmg = reload_flash_duration_scale("lmg");
+        let rifle = reload_flash_duration_scale("rifle");
+        let smg = reload_flash_duration_scale("smg");
+        assert!(sniper > shotgun);
+        assert!(shotgun > lmg);
+        assert!(lmg > rifle);
+        assert!(rifle > smg);
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"] {
+            let diff = reload_flash_duration_scale(id) - crosshair_hit_pop_weapon_scale(id);
+            assert!(diff.abs() < 1e-6, "id={id} diff={diff}");
+        }
+    }
+
+    #[test]
+    fn reload_flash_duration_for_values_and_bounds() {
+        let s = RELOAD_COMPLETE_FLASH_S;
+        assert_eq!(reload_flash_duration_for("rifle"), s);
+        assert_eq!(reload_flash_duration_for(""), s);
+        assert_eq!(reload_flash_duration_for("unknown"), s);
+        assert!((reload_flash_duration_for("sniper") - 0.225).abs() < 1e-6);
+        assert!((reload_flash_duration_for("shotgun") - 0.207).abs() < 1e-6);
+        assert!((reload_flash_duration_for("lmg") - 0.198).abs() < 1e-6);
+        assert!((reload_flash_duration_for("smg") - 0.153).abs() < 1e-6);
+        let ids = [
+            "sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown", "railgun",
+        ];
+        for id in ids {
+            let d = reload_flash_duration_for(id);
+            let expected = s * reload_flash_duration_scale(id);
+            assert!((d - expected).abs() < 1e-6, "id={id} d={d}");
+            assert!(d.is_finite() && d > 0.0, "id={id} d={d}");
+            assert!((0.153 - 1e-6..=0.225 + 1e-6).contains(&d), "id={id} d={d}");
+            assert_eq!(d, reload_flash_duration_for(id), "id={id}");
+        }
+    }
+
+    #[test]
+    fn reload_flash_alpha_for_and_color_for_parity_and_scaling() {
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        let timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.03,
+            0.09,
+            0.18,
+            0.36,
+        ];
+        // Rifle / empty / unknown ids are bit-identical to the base helpers.
+        for id in ["rifle", "", "railgun"] {
+            for t in timers {
+                assert_eq!(reload_flash_alpha_for(t, id), reload_flash_alpha(t));
+                let got = reload_flash_color_for(t, id).to_srgba();
+                let base = reload_flash_color(t).to_srgba();
+                assert_eq!(got.red, base.red, "id={id} t={t}");
+                assert_eq!(got.green, base.green, "id={id} t={t}");
+                assert_eq!(got.blue, base.blue, "id={id} t={t}");
+                assert_eq!(got.alpha, base.alpha, "id={id} t={t}");
+            }
+        }
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let dur = reload_flash_duration_for(id);
+            for t in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(reload_flash_alpha_for(t, id), 0.0, "id={id} t={t}");
+                let c = reload_flash_color_for(t, id).to_srgba();
+                assert_eq!(c.alpha, 0.0, "id={id} t={t}");
+                assert!((c.red - done.red).abs() < 1e-5, "id={id} t={t}");
+                assert!((c.green - done.green).abs() < 1e-5, "id={id} t={t}");
+                assert!((c.blue - done.blue).abs() < 1e-5, "id={id} t={t}");
+            }
+            assert!((reload_flash_alpha_for(dur, id) - 1.0).abs() < 1e-5);
+            assert!((reload_flash_alpha_for(dur * 0.5, id) - 0.5).abs() < 1e-5);
+            assert!((reload_flash_alpha_for(dur * 2.0, id) - 1.0).abs() < 1e-5);
+            for t in [dur * 0.5, dur, dur * 1.25] {
+                let a = reload_flash_alpha_for(t, id);
+                let c = reload_flash_color_for(t, id).to_srgba();
+                assert!((c.red - done.red).abs() < 1e-5, "id={id} t={t}");
+                assert!((c.green - done.green).abs() < 1e-5, "id={id} t={t}");
+                assert!((c.blue - done.blue).abs() < 1e-5, "id={id} t={t}");
+                assert!(
+                    (c.alpha - done.alpha * a).abs() < 1e-5,
+                    "id={id} t={t} c={} expected={}",
+                    c.alpha,
+                    done.alpha * a
+                );
+            }
+            // Sweep: finite, in [0, 1], non-decreasing in remaining timer,
+            // deterministic.
+            let mut prev = 0.0f32;
+            for i in 0..=100u32 {
+                let t = dur * 1.5 * i as f32 / 100.0;
+                let a = reload_flash_alpha_for(t, id);
+                assert!(a.is_finite() && (0.0..=1.0).contains(&a), "id={id} t={t}");
+                assert!(a >= prev, "id={id} t={t} a={a} prev={prev}");
+                assert_eq!(a, reload_flash_alpha_for(t, id), "id={id} t={t}");
+                prev = a;
+            }
+        }
+        // At 0.15 s remaining, the shorter SMG window is closest to full and
+        // the sniper window is the most faded; rifle matches the base helper.
+        let a_sniper = reload_flash_alpha_for(0.15, "sniper");
+        let a_lmg = reload_flash_alpha_for(0.15, "lmg");
+        let a_rifle = reload_flash_alpha_for(0.15, "rifle");
+        let a_smg = reload_flash_alpha_for(0.15, "smg");
+        assert!(a_smg > a_rifle && a_rifle > a_lmg && a_lmg > a_sniper);
+        assert!((a_smg - 0.15 / 0.153).abs() < 1e-5);
+        assert!((a_rifle - reload_flash_alpha(0.15)).abs() < 1e-6);
+        // The shorter SMG window saturates at full opacity earlier while the
+        // sniper is still partway through its longer fade, and both reach zero
+        // at timer 0.0.
+        assert!((reload_flash_alpha_for(0.153, "smg") - 1.0).abs() < 1e-5);
+        assert!(
+            reload_flash_alpha_for(0.16, "smg") - reload_flash_alpha_for(0.16, "sniper") > 0.25
+        );
+        assert_eq!(reload_flash_alpha_for(0.0, "smg"), 0.0);
+        assert_eq!(reload_flash_alpha_for(0.0, "sniper"), 0.0);
+    }
+
+    #[test]
+    fn ammo_font_size_for_scales_punch_window() {
+        let timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.03,
+            0.09,
+            0.18,
+            0.36,
+        ];
+        // Rifle / empty / unknown ids are bit-identical to the base helper.
+        for id in ["rifle", "", "railgun"] {
+            for t in timers {
+                assert_eq!(
+                    ammo_font_size_for(t, id),
+                    ammo_font_size(t),
+                    "id={id} t={t}"
+                );
+            }
+        }
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let dur = reload_flash_duration_for(id);
+            for t in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(ammo_font_size_for(t, id), 42.0, "id={id} t={t}");
+            }
+            assert!(
+                (ammo_font_size_for(dur, id) - 49.56).abs() < 1e-4,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for(dur * 0.5, id) - 45.78).abs() < 1e-4,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for(dur * 2.0, id) - 49.56).abs() < 1e-4,
+                "id={id}"
+            );
+            for t in [0.0f32, 0.02, dur * 0.25, dur * 0.5, dur * 0.75, dur, 0.36] {
+                let expected = 42.0 * (1.0 + 0.18 * (t / dur).clamp(0.0, 1.0));
+                let got = ammo_font_size_for(t, id);
+                assert!(
+                    (got - expected).abs() < 1e-5,
+                    "id={id} t={t} got={got} expected={expected}"
+                );
+            }
+            // Sweep: finite, bounded, non-decreasing in remaining timer,
+            // deterministic.
+            let mut prev = 0.0f32;
+            for i in 0..=100u32 {
+                let t = dur * 1.5 * i as f32 / 100.0;
+                let size = ammo_font_size_for(t, id);
+                assert!(size.is_finite(), "id={id} t={t}");
+                assert!(
+                    (42.0 - 1e-5..=49.56 + 1e-4).contains(&size),
+                    "id={id} t={t} size={size}"
+                );
+                assert!(size >= prev, "id={id} t={t} size={size} prev={prev}");
+                assert_eq!(size, ammo_font_size_for(t, id), "id={id} t={t}");
+                prev = size;
+            }
+        }
+        // SMG rests at 42.0 px once expired; at the SMG's full window it is at
+        // peak while the sniper's longer window has only partly decayed.
+        assert_eq!(ammo_font_size_for(0.0, "smg"), 42.0);
+        assert!((ammo_font_size_for(0.153, "smg") - 49.56).abs() < 1e-4);
+        assert!(ammo_font_size_for(0.153, "sniper") > 47.0);
+        assert!(ammo_font_size_for(0.15, "smg") > ammo_font_size_for(0.15, "sniper"));
     }
 }
