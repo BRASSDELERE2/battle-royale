@@ -8,6 +8,11 @@
 //! It is hidden whenever nothing is in range, the aim hits a non-grappleable
 //! surface, the grapple is attached or on cooldown, the player is dead, or a
 //! menu is open (`LocalPlayer::grapple_aim` is `None` in all of those cases).
+//! It is also hidden outside a live match: the marker only shows during a live
+//! match (`lobby_state == 2`) while the local player is alive and the aim
+//! anchor is finite (see [`grapple_aim_visible`]), even though
+//! `LocalPlayer::grapple_aim` can still be `Some` in the lobby, countdown or
+//! ended states while inputs are frozen.
 //!
 //! Why it reuses `validate_grapple`: `game::fixed_tick` fills
 //! `LocalPlayer::grapple_aim` from `shared::movement::validate_grapple` with
@@ -76,6 +81,14 @@ pub fn grapple_aim_marker_pos(anchor: Vec3, eye: Vec3, offset: f32) -> Vec3 {
         return anchor;
     }
     anchor + (eye - anchor).normalize_or_zero() * offset
+}
+
+/// Whether the grapple aim marker may be shown: only during a live match
+/// (`lobby_state == 2`) while the local player is `alive` and `marker` holds a
+/// finite aim anchor. Lobby (0), countdown (1) and ended (3) states keep the
+/// marker hidden.
+pub fn grapple_aim_visible(lobby_state: u8, alive: bool, marker: Option<Vec3>) -> bool {
+    lobby_state == 2 && alive && marker.is_some_and(|a| a.is_finite())
 }
 
 /// Marker uniform scale at time `t` seconds: a sine pulse around
@@ -159,17 +172,23 @@ pub fn spawn_grapple_aim_marker(
 
 /// Update system: place, pulse and show the marker at the world grapple
 /// anchor for the current aim, or hide it when there is no valid target.
-/// Uses `Option<Res<LocalPlayer>>` so headless/test Apps without game
-/// resources never panic, and does no per-frame allocation.
+/// The marker only shows during a live match with an alive local player and a
+/// finite aim anchor ([`grapple_aim_visible`]), so it stays hidden in the
+/// lobby, countdown and ended states. Uses `Option<Res<LocalPlayer>>` so
+/// headless/test Apps without game resources never panic, and does no
+/// per-frame allocation.
 pub fn update_grapple_aim(
     time: Res<Time>,
     local: Option<Res<LocalPlayer>>,
     camera: Query<&Transform, With<WorldCamera>>,
     mut marker: Query<(&mut Transform, &mut Visibility), With<GrappleAimMarker>>,
 ) {
-    let target = local
-        .as_deref()
-        .and_then(|l| l.grapple_aim.filter(|a| a.is_finite()));
+    let target = local.as_deref().and_then(|l| {
+        let marker = l.grapple_aim.filter(|a| a.is_finite());
+        grapple_aim_visible(l.lobby_state, l.state.alive, marker)
+            .then_some(marker)
+            .flatten()
+    });
     let eye = camera.iter().next().map(|t| t.translation);
     if let (Some(anchor), Some(eye)) = (target, eye) {
         let t = time.elapsed_secs();
@@ -195,6 +214,26 @@ pub fn install(app: &mut App) {
 mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn grapple_aim_visible_only_live_with_finite_anchor() {
+        assert!(grapple_aim_visible(2, true, Some(Vec3::ONE)));
+        assert!(!grapple_aim_visible(2, false, Some(Vec3::ONE)));
+        assert!(!grapple_aim_visible(1, true, Some(Vec3::ONE)));
+        assert!(!grapple_aim_visible(0, true, Some(Vec3::ONE)));
+        assert!(!grapple_aim_visible(3, true, Some(Vec3::ONE)));
+        assert!(!grapple_aim_visible(2, true, None));
+        assert!(!grapple_aim_visible(
+            2,
+            true,
+            Some(Vec3::new(f32::NAN, 0.0, 0.0))
+        ));
+        assert!(!grapple_aim_visible(
+            2,
+            true,
+            Some(Vec3::splat(f32::INFINITY))
+        ));
+    }
 
     #[test]
     fn marker_pos_lifts_anchor_toward_eye() {
