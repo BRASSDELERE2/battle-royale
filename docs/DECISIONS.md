@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#694)
+## Client feature/graphics pass (2026-12-15, PRs #394-#696)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2743,6 +2743,30 @@
   row stacking, visibility and pooling stay unchanged. Module docs and the
   feed loop comment updated; tests `feed_font_size_pops_and_decays` and
   `feed_font_size_matches_spawn_base` added (604 tests passed at merge).
+- **Equip toast arming font pop (#696)**: `hud.rs` gains
+  `EQUIP_TOAST_BASE_FONT_PX = 20.0`, `EQUIP_TOAST_POP_SCALE_AMP = 0.2`
+  (peak `20 * 1.2 = 24.0 px`) and `EQUIP_TOAST_POP_S = 0.25` right after
+  `EQUIP_TOAST_PULSE_RAD_PER_S`, plus pure
+  `pub fn equip_toast_font_size(timer: f32, duration: f32) -> f32` right
+  after `equip_toast_pulse_alpha`: non-finite inputs or `timer <= 0.0` or
+  `duration <= 0.0` return 20.0 px; otherwise `elapsed = (duration -
+  timer).max(0.0)`, `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0,
+  1.0)` and it returns `20.0 * (1.0 + 0.2 * t)` - peak 24.0 px right when
+  the toast arms (`timer == duration`, and `timer > duration` clamps
+  `elapsed` to 0 so it stays at the peak), decaying linearly to 20 px
+  over 0.25 s of toast age, then resting at 20 px; bounded
+  `20.0..=24.0`, finite and deterministic. The `panels_texts.p6()` equip
+  toast query gained `&mut TextFont`, and the visible branch of the p6
+  loop writes `TextFont.font_size = FontSize::Px(equip_toast_font_size(
+  hud.equip_toast_timer, EQUIP_TOAST_S))` only when changed, after the
+  colour write; `spawn_hud` spawns `EquipToastText` with
+  `EQUIP_TOAST_BASE_FONT_PX` instead of the literal 20.0. The alpha pulse
+  (`equip_toast_pulse_alpha`), fade envelope, weapon-tinted colour
+  (`equip_toast_color`), stats text (`equip_toast_stats_line`), position
+  and visibility stay unchanged. Module docs and the query/loop comments
+  updated; tests `equip_toast_font_size_pops_and_decays` and
+  `equip_toast_font_size_matches_spawn_base` added (606 tests passed at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
