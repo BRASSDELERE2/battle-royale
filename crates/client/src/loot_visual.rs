@@ -27,11 +27,14 @@
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
 //! to the loot anchor that the `[E]` pickup prompt uses) is scaled up by
 //! [`LOOT_HIGHLIGHT_SCALE`] so the player can see at a glance which crate the
-//! prompt refers to. Every other crate stays at scale 1.0. Beams are
-//! unit-scale stretches of their mesh and stay at 1.0 except the highlighted
-//! slot, whose beam widens to 1.6x in X/Z (and is 1.05x taller) so the beacon
-//! points at the focused crate. The highlighted slot is picked per frame with
-//! an allocation-free iterator.
+//! prompt refers to, and gently breathes around that size
+//! (+/- [`LOOT_HIGHLIGHT_PULSE_AMP`] at [`LOOT_HIGHLIGHT_PULSE_RATE`] rad/s,
+//! a 0.92x..1.08x multiplier) to draw the eye to the focused pickup. Every
+//! other crate stays at scale 1.0. Beams are unit-scale stretches of their
+//! mesh and stay at 1.0 except the highlighted slot, whose beam widens to
+//! 1.6x in X/Z (and is 1.05x taller) and pulses with the same gentle breath,
+//! so the beacon points at the focused crate. The highlighted slot is picked
+//! per frame with an allocation-free iterator.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -70,6 +73,11 @@ pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
 /// Scale applied to the highlighted slot's marker beam: 1.6x wider in X/Z
 /// around the beam centre and 1.05x taller in Y.
 pub const LOOT_HIGHLIGHT_BEAM_SCALE: Vec3 = Vec3::new(1.6, 1.05, 1.6);
+/// Angular rate (rad/s) of the highlighted crate/beam highlight breath.
+pub const LOOT_HIGHLIGHT_PULSE_RATE: f32 = 4.0;
+/// Fractional +/- amplitude of the highlight breath: the highlighted scale
+/// oscillates between 0.92x and 1.08x of its static base value.
+pub const LOOT_HIGHLIGHT_PULSE_AMP: f32 = 0.08;
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -185,6 +193,42 @@ pub fn loot_highlight_beam_scale(highlighted: bool) -> Vec3 {
     } else {
         Vec3::ONE
     }
+}
+
+/// Smooth highlight breath at time `t`: a sine of angular rate
+/// [`LOOT_HIGHLIGHT_PULSE_RATE`] scaled to `+/-` [`LOOT_HIGHLIGHT_PULSE_AMP`],
+/// so the result is bounded in `[-AMP, AMP]`. Non-finite `t` returns 0.0
+/// (no pulse, caller falls back to the static highlight scale).
+pub fn loot_highlight_pulse(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    (t * LOOT_HIGHLIGHT_PULSE_RATE).sin() * LOOT_HIGHLIGHT_PULSE_AMP
+}
+
+/// Time-varying crate scale for a slot: non-highlighted slots stay at exactly
+/// `1.0`; the highlighted slot breathes around [`LOOT_HIGHLIGHT_SCALE`] by
+/// `1.0 + loot_highlight_pulse(t)` (0.92x..1.08x, always positive). Non-finite
+/// `t` drops the pulse and yields the static highlighted base.
+pub fn loot_highlight_scale_at(highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 1.0;
+    }
+    loot_highlight_scale(true) * (1.0 + loot_highlight_pulse(t))
+}
+
+/// Time-varying marker-beam scale for a slot: non-highlighted slots stay at
+/// exactly `Vec3::ONE`; the highlighted slot's whole scale vector
+/// ([`LOOT_HIGHLIGHT_BEAM_SCALE`]) breathes by `1.0 + loot_highlight_pulse(t)`.
+/// Because the multiply applies to all components, the beam's Y (base 1.05)
+/// also modulates slightly in height along with its X/Z width; this keeps
+/// the pulse uniform and simple. Non-finite `t` drops the pulse and yields
+/// the static highlighted base.
+pub fn loot_highlight_beam_scale_at(highlighted: bool, t: f32) -> Vec3 {
+    if !highlighted {
+        return Vec3::ONE;
+    }
+    loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse(t))
 }
 
 pub fn install(app: &mut App) {
@@ -327,11 +371,11 @@ fn update_loot_visuals(
             let anchor = loot_world_pos(item.pos_cm);
             tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase));
             tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase));
-            tf.scale = Vec3::splat(loot_highlight_scale(nearest == Some(i)));
+            tf.scale = Vec3::splat(loot_highlight_scale_at(nearest == Some(i), t));
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
             btf.rotation = Quat::IDENTITY;
-            btf.scale = loot_highlight_beam_scale(nearest == Some(i));
+            btf.scale = loot_highlight_beam_scale_at(nearest == Some(i), t);
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -559,5 +603,87 @@ mod tests {
         assert!(boosted.y <= 1.2);
         assert!(boosted.x > normal.x);
         assert!(boosted.z > normal.z);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time pulse bounds is the test's intent
+    fn loot_highlight_pulse_is_bounded_periodic_and_safe() {
+        assert_eq!(loot_highlight_pulse(0.0), 0.0);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let p = loot_highlight_pulse(t);
+            assert!(p.is_finite(), "pulse {p} at t={t} not finite");
+            assert!(
+                p.abs() <= LOOT_HIGHLIGHT_PULSE_AMP + 1e-5,
+                "pulse {p} out of range at t={t}"
+            );
+        }
+        // One full period returns to the same pulse (within float tolerance).
+        let period = std::f32::consts::TAU / LOOT_HIGHLIGHT_PULSE_RATE;
+        let a = loot_highlight_pulse(0.4);
+        let b = loot_highlight_pulse(0.4 + period);
+        assert!((a - b).abs() < 1e-4);
+        // Peak amplitude is actually reachable (not a constant zero).
+        let peak = loot_highlight_pulse(std::f32::consts::FRAC_PI_2 / LOOT_HIGHLIGHT_PULSE_RATE);
+        assert!((peak - LOOT_HIGHLIGHT_PULSE_AMP).abs() < 1e-5);
+        // Non-finite inputs yield no pulse.
+        assert_eq!(loot_highlight_pulse(f32::NAN), 0.0);
+        assert_eq!(loot_highlight_pulse(f32::INFINITY), 0.0);
+        assert_eq!(loot_highlight_pulse(f32::NEG_INFINITY), 0.0);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time pulse amplitude is the test's intent
+    fn loot_highlight_pulse_scales_only_highlighted_slot() {
+        let peak_t = std::f32::consts::FRAC_PI_2 / LOOT_HIGHLIGHT_PULSE_RATE;
+        let min_mult = 1.0 - LOOT_HIGHLIGHT_PULSE_AMP;
+        let max_mult = 1.0 + LOOT_HIGHLIGHT_PULSE_AMP;
+        let beam_min = LOOT_HIGHLIGHT_BEAM_SCALE * min_mult;
+        let beam_max = LOOT_HIGHLIGHT_BEAM_SCALE * max_mult;
+        for t in [0.0, 0.2, 0.7, 1.3, 2.6] {
+            assert_eq!(loot_highlight_scale_at(false, t), 1.0);
+            assert_eq!(loot_highlight_beam_scale_at(false, t), Vec3::ONE);
+            let s = loot_highlight_scale_at(true, t);
+            assert!(s.is_finite() && s > 0.0, "scale {s} invalid at t={t}");
+            assert!(
+                s >= LOOT_HIGHLIGHT_SCALE * min_mult - 1e-4
+                    && s <= LOOT_HIGHLIGHT_SCALE * max_mult + 1e-4,
+                "scale {s} out of bounds at t={t}"
+            );
+            let b = loot_highlight_beam_scale_at(true, t);
+            for (c, lo, hi) in [
+                (b.x, beam_min.x, beam_max.x),
+                (b.y, beam_min.y, beam_max.y),
+                (b.z, beam_min.z, beam_max.z),
+            ] {
+                assert!(c.is_finite(), "beam component {c} not finite at t={t}");
+                assert!(
+                    c >= lo - 1e-4 && c <= hi + 1e-4,
+                    "beam component {c} out of [{lo}, {hi}] at t={t}"
+                );
+            }
+        }
+        // At the pulse peak both highlighted scales equal base * 1.08.
+        let peak_scale = loot_highlight_scale_at(true, peak_t);
+        assert!((peak_scale - LOOT_HIGHLIGHT_SCALE * max_mult).abs() < 1e-4);
+        let peak_beam = loot_highlight_beam_scale_at(true, peak_t);
+        let expected_beam = LOOT_HIGHLIGHT_BEAM_SCALE * max_mult;
+        assert!((peak_beam - expected_beam).length() < 1e-4);
+        // Non-finite time drops the pulse but keeps the static highlight base.
+        assert_eq!(
+            loot_highlight_scale_at(true, f32::NAN),
+            loot_highlight_scale(true)
+        );
+        assert_eq!(
+            loot_highlight_beam_scale_at(true, f32::NAN),
+            loot_highlight_beam_scale(true)
+        );
+        assert_eq!(loot_highlight_scale_at(false, f32::NAN), 1.0);
+        assert_eq!(loot_highlight_beam_scale_at(false, f32::NAN), Vec3::ONE);
+        assert_eq!(loot_highlight_scale_at(false, f32::INFINITY), 1.0);
+        assert_eq!(
+            loot_highlight_beam_scale_at(false, f32::INFINITY),
+            Vec3::ONE
+        );
     }
 }
