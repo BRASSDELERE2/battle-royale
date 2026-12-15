@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#540)
+## Client feature/graphics pass (2026-12-15, PRs #394-#542)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1144,6 +1144,19 @@
   visibility/LOS. Module docs updated; tests
   `nearest_nameplate_ids_sorts_caps_and_tiebreaks` and
   `nearest_nameplate_ids_prefers_near_high_ids_over_slots`.
+- **Scoreboard local shield readout (#542)**: `scoreboard_rows` in `hud.rs`
+  signature is now `(remotes, local_hp, local_shield, local_alive,
+  local_kills, max_health, max_shield, zone_radius, zone_next_s, alive,
+  total)`, with `local_shield` after `local_hp` and `max_shield` after
+  `max_health`. The alive local row formats as
+  `YOU  HP {hp:.0}/{max_hp:.0}  SH {sh:.0}/{max_sh:.0}  KILLS {local_kills}`
+  where `hp`, `sh`, `max_hp` and `max_sh` are all sanitized/rounded via
+  `safe_nonneg(...).round()`; the dead local row stays `YOU  OUT`, and the
+  header and remote rows are unchanged. `update_hud` passes
+  `local.state.shield` after `local.state.health` and `cfg.max_shield`
+  after `cfg.max_health`. Module docs updated; new test
+  `scoreboard_rows_local_shield_rounds_and_sanitizes` plus updated existing
+  scoreboard tests.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
