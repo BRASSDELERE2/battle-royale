@@ -34,6 +34,11 @@
 //! `build_active_map_with_spawns_and_loot()`; [`build_game_map`] is the
 //! grid-only form, pinned by tests to `build_test_map(TEST_MAP_SEED)`.
 //!
+//! Footstep dust parity: local strides from `FootstepScheduler` emit the same
+//! ground dust puff as remote footsteps (`predicted.pos + Vec3::Y * 0.05`,
+//! [`footstep_dust_count`] 4 sprint / 2 walk) and share the sprint-speed
+//! threshold via [`FOOTSTEP_SPRINT_SPEED_MPS`] and [`footstep_sprinting`].
+//!
 //! Clock offset: [`NetClient`] keeps a local median-of-last-5 Ping/Pong
 //! estimate of RTT and server-clock offset (`rtt_samples_ms`,
 //! `clock_offsets_s`, see `server_now_estimate`). The shared
@@ -2073,6 +2078,12 @@ fn fixed_tick(
         {
             cue.pos = None;
             audio_q.push(cue);
+            // Local footstep dust: mirrors the remote footstep dust on the
+            // same stride cue so local and remote players kick up matching
+            // puffs (local landing/slide dust below is unchanged).
+            let stride_speed = Vec3::new(predicted.vel.x, 0.0, predicted.vel.z).length();
+            let sprint = footstep_sprinting(stride_speed);
+            vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05, footstep_dust_count(sprint));
         }
         if !was_grounded && predicted.grounded && was_vy < -2.0 {
             let ev = if was_vy < -6.0 {
@@ -2990,7 +3001,7 @@ fn update_remotes(
         // Remote footsteps derived locally from replicated state (plan
         // AUDIO network rules), aligned to the interpolated position.
         let grounded = vel.y.abs() < 1.0;
-        let sprint = Vec3::new(vel.x, 0.0, vel.z).length() > 6.0;
+        let sprint = footstep_sprinting(Vec3::new(vel.x, 0.0, vel.z).length());
         {
             let sched = remotes.step_scheds.entry(id).or_default();
             if let Some(cue) = sched.update(
@@ -3558,6 +3569,22 @@ pub fn slide_dust_step(timer: f32, dt: f32, sliding: bool) -> (f32, bool) {
     } else {
         (next, false)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Footstep dust sprint threshold: shared by local and remote stride cues
+// ---------------------------------------------------------------------------
+
+/// Horizontal speed threshold (m/s) above which a stride counts as a
+/// sprint for footstep dust: matches the remote-footstep heuristic
+/// (`speed > 6.0` m/s).
+pub const FOOTSTEP_SPRINT_SPEED_MPS: f32 = 6.0;
+
+/// True when a horizontal speed (m/s) counts as sprinting for footstep
+/// dust: finite speed strictly greater than [`FOOTSTEP_SPRINT_SPEED_MPS`].
+/// Non-finite or negative speeds return false. Pure and deterministic.
+pub fn footstep_sprinting(horizontal_speed: f32) -> bool {
+    horizontal_speed.is_finite() && horizontal_speed > FOOTSTEP_SPRINT_SPEED_MPS
 }
 
 // ---------------------------------------------------------------------------
@@ -8657,6 +8684,49 @@ mod tests {
         assert_eq!(
             restart_emits, 1,
             "restart did not emit once within 6 frames"
+        );
+    }
+
+    #[test]
+    fn footstep_sprinting_threshold_and_guards() {
+        assert_eq!(FOOTSTEP_SPRINT_SPEED_MPS, 6.0);
+        assert!(!footstep_sprinting(0.0));
+        assert!(!footstep_sprinting(5.99));
+        assert!(!footstep_sprinting(6.0), "threshold is strictly greater");
+        assert!(footstep_sprinting(6.001));
+        assert!(footstep_sprinting(7.0));
+        assert!(footstep_sprinting(100.0));
+        assert!(!footstep_sprinting(-7.0));
+        assert!(!footstep_sprinting(f32::NAN));
+        assert!(!footstep_sprinting(f32::INFINITY));
+        assert!(!footstep_sprinting(f32::NEG_INFINITY));
+        assert_eq!(
+            footstep_sprinting(7.0),
+            footstep_sprinting(7.0),
+            "deterministic"
+        );
+        assert_eq!(
+            footstep_sprinting(5.99),
+            footstep_sprinting(5.99),
+            "deterministic"
+        );
+    }
+
+    #[test]
+    fn footstep_dust_matches_sprint_state() {
+        use crate::vfx::footstep_dust_count;
+        assert_eq!(footstep_dust_count(footstep_sprinting(7.0)), 4);
+        assert_eq!(footstep_dust_count(footstep_sprinting(5.0)), 2);
+        assert_eq!(footstep_dust_count(footstep_sprinting(f32::NAN)), 2);
+        assert_eq!(
+            footstep_dust_count(footstep_sprinting(7.0)),
+            footstep_dust_count(footstep_sprinting(7.0)),
+            "deterministic"
+        );
+        assert_eq!(
+            footstep_dust_count(footstep_sprinting(5.0)),
+            footstep_dust_count(footstep_sprinting(5.0)),
+            "deterministic"
         );
     }
 
