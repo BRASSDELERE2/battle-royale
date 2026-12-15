@@ -119,7 +119,11 @@
 //!   [`reload_progress`] * 100% (`1 - reloading / reload_s` clamped to
 //!   `0..=1`) and whose fill colour lerps from warm amber
 //!   [`RELOAD_BAR_COLOR`] toward bright pale gold [`RELOAD_BAR_DONE_COLOR`]
-//!   via [`reload_bar_fill_color`] as the reload nears completion.
+//!   via [`reload_bar_fill_color`] as the reload nears completion. When a
+//!   visible reload finishes, the bar flashes full in
+//!   [`RELOAD_BAR_DONE_COLOR`] for [`RELOAD_COMPLETE_FLASH_S`] seconds and
+//!   its alpha fades linearly to zero ([`reload_completed_edge`],
+//!   [`reload_flash_alpha`], [`reload_flash_color`]).
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -314,6 +318,11 @@ pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
 pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 /// Dark translucent track behind the reload progress bar fill.
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
+/// Lifetime (seconds) of the full-bar completion flash shown when a
+/// visible reload finishes: the fill snaps to 100% in
+/// [`RELOAD_BAR_DONE_COLOR`] and fades linearly to zero alpha over this
+/// window ([`reload_flash_alpha`] / [`reload_flash_color`]).
+pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18;
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
 // despawn): every slot is spawned once in `spawn_hud` with
@@ -405,6 +414,11 @@ pub struct HudState {
     /// Remaining lifetime (seconds) of the match-start "FIGHT!" banner
     /// (armed only on the countdown -> live transition 1 -> 2).
     fight_banner_timer: f32,
+    /// Remaining lifetime (seconds) of the reload-complete bar flash.
+    reload_flash_timer: f32,
+    /// Whether the reload progress bar was visible on the previous frame
+    /// (arms the completion flash on the visible -> hidden edge).
+    reload_was_visible: bool,
 }
 
 impl Default for HudState {
@@ -437,6 +451,8 @@ impl Default for HudState {
             prev_weapon_id: None,
             equip_toast_timer: 0.0,
             fight_banner_timer: 0.0,
+            reload_flash_timer: 0.0,
+            reload_was_visible: false,
         }
     }
 }
@@ -1163,6 +1179,48 @@ pub fn reload_bar_fill_color(progress: f32) -> Color {
         lo.blue + (hi.blue - lo.blue) * p,
         lo.alpha + (hi.alpha - lo.alpha) * p,
     )
+}
+
+/// True on the frame a previously visible reload bar stops being visible
+/// because the reload ended: `was_visible` (the bar was shown on the
+/// previous frame), still live and alive, no menu open, HUD not F10-hidden,
+/// and the remaining `reloading` time has reached zero (non-finite treated
+/// as ended). Pure and deterministic.
+pub fn reload_completed_edge(
+    was_visible: bool,
+    live: bool,
+    alive: bool,
+    reloading: f32,
+    menu_open: bool,
+    hud_hidden: bool,
+) -> bool {
+    was_visible
+        && live
+        && alive
+        && !menu_open
+        && !hud_hidden
+        && (!reloading.is_finite() || reloading <= 0.0)
+}
+
+/// Opacity in `0.0..=1.0` of the reload-complete bar flash for the remaining
+/// `timer` seconds: non-finite or `<= 0.0` yields `0.0`, otherwise
+/// `(timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` (full at the start,
+/// linear fade to zero at expiry). Pure.
+pub fn reload_flash_alpha(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)
+}
+
+/// Fill colour for the reload-complete flash at remaining `timer` seconds:
+/// [`RELOAD_BAR_DONE_COLOR`]'s RGB with alpha scaled by
+/// [`reload_flash_alpha`] (so the full pale-gold bar fades out). Always
+/// finite; alpha is 0.0 when the flash is expired/non-finite. Pure.
+pub fn reload_flash_color(timer: f32) -> Color {
+    let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+    let a = done.alpha * reload_flash_alpha(timer);
+    Color::srgba(done.red, done.green, done.blue, a)
 }
 
 /// Whether the pooled reload progress bar should be shown: live match,
@@ -3410,12 +3468,19 @@ type ReloadBarFillQuery<'w, 's> = Query<
 /// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%` and
 /// fill colour lerped from [`RELOAD_BAR_COLOR`] toward
 /// [`RELOAD_BAR_DONE_COLOR`] via [`reload_bar_fill_color`] as progress
-/// approaches 1. Hides and resets the fill to 0% / start colour otherwise.
-/// Uses `Option` resources so bare test Apps never panic.
+/// approaches 1. When a visible reload finishes ([`reload_completed_edge`])
+/// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for
+/// [`RELOAD_COMPLETE_FLASH_S`] seconds, alpha fading linearly to zero via
+/// [`reload_flash_color`]; the flash is armed only from the previous frame's
+/// bar visibility (`HudState.reload_was_visible`), so opening a menu, the F10
+/// HUD toggle, death or leaving the live match hides the bar and clears the
+/// flash. Hides and resets the fill to 0% / start colour otherwise. Uses
+/// `Option` resources so bare test Apps never panic.
 fn update_reload_bar(
+    time: Res<Time>,
     local: Option<Res<LocalPlayer>>,
     menu: Option<Res<crate::menu::MenuState>>,
-    hud: Option<Res<HudState>>,
+    mut hud: Option<ResMut<HudState>>,
     mut roots: Query<&mut Visibility, (With<ReloadBarRoot>, Without<ReloadBarFill>)>,
     mut fills: ReloadBarFillQuery,
 ) {
@@ -3433,13 +3498,32 @@ fn update_reload_bar(
             )
         });
     let visible = reload_bar_visible(live, alive, reloading, reload_s, menu_open, hud_hidden);
+    let dt = time.delta_secs();
+    let mut flash_timer = 0.0;
+    if let Some(h) = hud.as_deref_mut() {
+        let prev_visible = h.reload_was_visible;
+        if reload_completed_edge(prev_visible, live, alive, reloading, menu_open, hud_hidden) {
+            h.reload_flash_timer = RELOAD_COMPLETE_FLASH_S;
+        }
+        if dt.is_finite() && dt > 0.0 {
+            h.reload_flash_timer = (h.reload_flash_timer - dt).max(0.0);
+        } else if !h.reload_flash_timer.is_finite() {
+            h.reload_flash_timer = 0.0;
+        }
+        h.reload_was_visible = visible;
+        flash_timer = h.reload_flash_timer;
+    }
+    let flash = reload_flash_alpha(flash_timer);
+    let show = visible || flash > 0.0;
     let progress = if visible {
         reload_progress(reloading, reload_s)
+    } else if flash > 0.0 {
+        1.0
     } else {
         0.0
     };
     for mut vis in &mut roots {
-        *vis = if visible {
+        *vis = if show {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -3452,9 +3536,14 @@ fn update_reload_bar(
             0.0
         };
         node.width = Val::Percent(pct);
-        // Hidden frames reset progress to 0.0, which resets the fill to the
-        // warm start amber; live frames heat it up toward bright pale gold.
-        bg.0 = reload_bar_fill_color(progress);
+        // Visible reload frames heat the fill up toward bright pale gold;
+        // flash-only frames show the faded done colour at 100%; fully hidden
+        // frames reset progress to 0.0 (warm start amber).
+        bg.0 = if !visible && flash > 0.0 {
+            reload_flash_color(flash_timer)
+        } else {
+            reload_bar_fill_color(progress)
+        };
     }
 }
 
@@ -7409,5 +7498,128 @@ mod tests {
         assert!(done.red > done.green && done.green > done.blue);
         assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_COLOR);
         assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_BACKDROP_COLOR);
+    }
+
+    #[test]
+    fn reload_completed_edge_gates_and_guards() {
+        // Baseline: visible on the previous frame, live and alive, no menu,
+        // HUD shown, reload timer reached zero.
+        assert!(reload_completed_edge(true, true, true, 0.0, false, false));
+        // Negative, NaN and infinite remaining time all count as ended.
+        assert!(reload_completed_edge(true, true, true, -0.5, false, false));
+        assert!(reload_completed_edge(
+            true,
+            true,
+            true,
+            f32::NAN,
+            false,
+            false
+        ));
+        assert!(reload_completed_edge(
+            true,
+            true,
+            true,
+            f32::INFINITY,
+            false,
+            false
+        ));
+        assert!(reload_completed_edge(
+            true,
+            true,
+            true,
+            f32::NEG_INFINITY,
+            false,
+            false
+        ));
+        // Still reloading: no edge.
+        assert!(!reload_completed_edge(true, true, true, 0.01, false, false));
+        // Not previously visible: no edge even when reloading is 0.
+        assert!(!reload_completed_edge(false, true, true, 0.0, false, false));
+        // Each visibility gate suppresses the edge.
+        assert!(!reload_completed_edge(true, false, true, 0.0, false, false));
+        assert!(!reload_completed_edge(true, true, false, 0.0, false, false));
+        assert!(!reload_completed_edge(true, true, true, 0.0, true, false));
+        assert!(!reload_completed_edge(true, true, true, 0.0, false, true));
+        // Deterministic.
+        for _ in 0..3 {
+            assert!(reload_completed_edge(true, true, true, 0.0, false, false));
+            assert!(!reload_completed_edge(true, true, true, 0.5, false, false));
+        }
+    }
+
+    #[test]
+    fn reload_flash_alpha_fades_and_guards() {
+        let s = RELOAD_COMPLETE_FLASH_S;
+        assert!(s.is_finite() && s > 0.0 && s < 0.5);
+        assert!((reload_flash_alpha(s) - 1.0).abs() < 1e-6);
+        assert!((reload_flash_alpha(s * 0.5) - 0.5).abs() < 1e-5);
+        assert!((reload_flash_alpha(s * 0.1) - 0.1).abs() < 1e-4);
+        assert_eq!(reload_flash_alpha(0.0), 0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_flash_alpha(bad), 0.0);
+        }
+        assert_eq!(reload_flash_alpha(-0.5), 0.0);
+        // Sweep: finite in [0, 1], non-decreasing in timer.
+        let mut prev = 0.0f32;
+        for i in 0..=100u32 {
+            let timer = s * i as f32 / 100.0;
+            let a = reload_flash_alpha(timer);
+            assert!(a.is_finite() && (0.0..=1.0).contains(&a), "timer={timer}");
+            assert!(a >= prev, "timer={timer} a={a} prev={prev}");
+            prev = a;
+        }
+        // Deterministic.
+        for timer in [0.0f32, 0.02, 0.09, 0.18] {
+            assert_eq!(reload_flash_alpha(timer), reload_flash_alpha(timer));
+        }
+    }
+
+    #[test]
+    fn reload_flash_color_uses_done_colour_and_fades() {
+        let s = RELOAD_COMPLETE_FLASH_S;
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        let full = reload_flash_color(s).to_srgba();
+        assert!((full.red - done.red).abs() < 1e-5);
+        assert!((full.green - done.green).abs() < 1e-5);
+        assert!((full.blue - done.blue).abs() < 1e-5);
+        assert!((full.alpha - done.alpha).abs() < 1e-5);
+        let half = reload_flash_color(s * 0.5).to_srgba();
+        assert!((half.red - done.red).abs() < 1e-5);
+        assert!((half.green - done.green).abs() < 1e-5);
+        assert!((half.blue - done.blue).abs() < 1e-5);
+        assert!((half.alpha - done.alpha * 0.5).abs() < 1e-5);
+        for (timer, c) in [
+            (0.0f32, reload_flash_color(0.0).to_srgba()),
+            (-0.5, reload_flash_color(-0.5).to_srgba()),
+            (f32::NAN, reload_flash_color(f32::NAN).to_srgba()),
+            (f32::INFINITY, reload_flash_color(f32::INFINITY).to_srgba()),
+            (
+                f32::NEG_INFINITY,
+                reload_flash_color(f32::NEG_INFINITY).to_srgba(),
+            ),
+        ] {
+            assert_eq!(c.alpha, 0.0, "timer={timer}");
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+        }
+        for i in 0..=100u32 {
+            let c = reload_flash_color(s * i as f32 / 100.0).to_srgba();
+            assert!(
+                c.red.is_finite()
+                    && c.green.is_finite()
+                    && c.blue.is_finite()
+                    && c.alpha.is_finite(),
+                "i={i}"
+            );
+            assert!((0.0..=1.0).contains(&c.alpha), "i={i}");
+        }
+        // Deterministic.
+        for timer in [0.0f32, 0.05, 0.09, s] {
+            let a = reload_flash_color(timer).to_srgba();
+            let b = reload_flash_color(timer).to_srgba();
+            assert_eq!(
+                (a.red, a.green, a.blue, a.alpha),
+                (b.red, b.green, b.blue, b.alpha)
+            );
+        }
     }
 }
