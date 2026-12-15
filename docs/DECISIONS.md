@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#764)
+## Client feature/graphics pass (2026-12-15, PRs #394-#766)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3541,6 +3541,46 @@
   `sprint_pose_step_for_scales_response_and_guards` added (60 Hz ease-in
   settle frames: smg 76, rifle 97, sniper 116; ease-out: sniper 115,
   shotgun 109, lmg 103, rifle/empty/unknown 97, smg 76; 686 tests at merge).
+- **Per-weapon reload-complete flash window (#766)**: `hud.rs` adds pure
+  `pub fn reload_flash_duration_scale(weapon_id: &str) -> f32`: sniper 1.25,
+  shotgun 1.15, lmg 1.1, smg 0.85, rifle and unknown/empty ids 1.0 (same
+  mapping as `crosshair_hit_pop_weapon_scale`, bounded [0.8, 1.3]), and
+  `pub fn reload_flash_duration_for(weapon_id: &str) -> f32` =
+  `RELOAD_COMPLETE_FLASH_S * reload_flash_duration_scale(weapon_id)` (rifle
+  and unknown/empty ids exactly 0.18 s; sniper 0.225 s, shotgun 0.207 s,
+  lmg 0.198 s, smg 0.153 s; bounded [0.153, 0.225]). `pub fn
+  reload_flash_alpha_for(timer, weapon_id) -> f32` delegates exactly to
+  `reload_flash_alpha(timer)` when the scale is 1.0; otherwise non-finite
+  or non-positive timers give 0.0 and finite timers give `(timer /
+  reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`.
+  `pub fn reload_flash_color_for(timer, weapon_id) -> Color` delegates
+  exactly to `reload_flash_color(timer)` at scale 1.0; otherwise
+  `RELOAD_BAR_DONE_COLOR` RGB with alpha
+  `done.alpha * reload_flash_alpha_for(timer, weapon_id)`. `pub fn
+  ammo_font_size_for(reload_flash_timer, weapon_id) -> f32` right after
+  `ammo_font_size` delegates exactly to `ammo_font_size` at scale 1.0;
+  otherwise non-finite or non-positive timers return `AMMO_BASE_FONT_PX`
+  (42 px) and finite timers give `AMMO_BASE_FONT_PX * (1.0 +
+  AMMO_RELOAD_POP_SCALE_AMP * (timer /
+  reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0))` (peak 49.56 px,
+  base 42 px, bounds 42..=49.56). Each weapon's flash decays linearly from
+  full to zero over its own window, so heavier weapons keep the pale-gold
+  bar flash and ammo-digit punch on screen longer while the SMG's
+  confirmation snaps past quicker. `update_reload_bar` derives `weapon_id`
+  from `LocalPlayer.weapon.id`, arms `h.reload_flash_timer =
+  reload_flash_duration_for(weapon_id)`, computes `flash =
+  reload_flash_alpha_for(flash_timer, weapon_id)` and uses
+  `reload_flash_color_for(flash_timer, weapon_id)` for flash-only frames;
+  `update_hud`'s ammo-digit punch uses
+  `ammo_font_size_for(hud.reload_flash_timer, &local.weapon.id)`. Existing
+  `reload_flash_alpha`, `reload_flash_color`, `ammo_font_size` and
+  `RELOAD_COMPLETE_FLASH_S = 0.18` stay unchanged. Module reload-bar
+  bullet and `RELOAD_COMPLETE_FLASH_S` / `AMMO_BASE_FONT_PX` /
+  `AMMO_RELOAD_POP_SCALE_AMP` / `update_reload_bar` docs updated; tests
+  `reload_flash_duration_scale_per_weapon_and_bounds`,
+  `reload_flash_duration_for_values_and_bounds`,
+  `reload_flash_alpha_for_and_color_for_parity_and_scaling` and
+  `ammo_font_size_for_scales_punch_window` added (690 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

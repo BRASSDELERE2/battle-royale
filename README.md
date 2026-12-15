@@ -306,9 +306,23 @@ Working, in the current build:
   pops its font size from the 42 px base up to ~50 px (`42 * 1.18 = 49.56
   px`) when a reload completes, driven by the same `reload_flash_timer` as
   the reload-bar completion flash and decaying linearly back to 42 px over
-  0.18 s (`RELOAD_COMPLETE_FLASH_S`; a non-finite or non-positive timer
-  shows the base size), while the low-ammo colour pulse, reload state
-  text, ammo subline text and reload bar flash/fill stay unchanged), plus an
+  its flash window (a non-finite or non-positive timer shows the base
+  size), and that completion flash window is now per-weapon:
+  `reload_flash_duration_scale(weapon_id)` returns sniper 1.25, shotgun
+  1.15, lmg 1.1, smg 0.85 and rifle/unknown/empty 1.0, and
+  `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S * scale`
+  gives the flash lifetime (base 0.18 s; sniper 0.225 s, shotgun 0.207 s,
+  lmg 0.198 s, smg 0.153 s; bounds 0.153..=0.225), with
+  `reload_flash_alpha_for` / `reload_flash_color_for` handling the bar
+  flash opacity/colour and `ammo_font_size_for` giving the big ammo digits
+  the matching per-weapon punch window (peak 49.56 px, base 42 px) - each
+  delegates exactly to the unchanged base helper (`reload_flash_alpha`,
+  `reload_flash_color`, `ammo_font_size`) for rifle/unknown/empty ids -
+  wired in `update_reload_bar` (which arms `reload_flash_timer =
+  reload_flash_duration_for(weapon_id)` from `LocalPlayer.weapon.id`) and
+  `update_hud`'s ammo branch, while the low-ammo colour pulse, reload
+  state text, ammo subline text and existing base helpers/constants stay
+  unchanged), plus an
   owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
@@ -433,9 +447,18 @@ Working, in the current build:
   F10 HUD hidden; the amber fill brightens from warm amber toward pale gold
   `[1.0, 0.95, 0.72, 1.0]` as progress approaches 1.0, resetting to the
   start amber while hidden; when a visible reload completes, the bar briefly
-  flashes full (100%) in the pale-gold done colour for 0.18 s, fading its
-  alpha linearly to zero, while menus, the F10-hidden HUD and death clear
-  the completion edge so no flash is armed), compass, zone timer, a colour-coded kill feed
+  flashes full (100%) in the pale-gold done colour for a per-weapon window
+  `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S *
+  reload_flash_duration_scale(weapon_id)` (base 0.18 s for rifle/unknown/
+  empty, sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s, smg 0.153 s; bounds
+  0.153..=0.225; scale sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85,
+  rifle/unknown/empty 1.0), fading its alpha linearly to zero via
+  `reload_flash_alpha_for` / `reload_flash_color_for` (exact parity with
+  `reload_flash_alpha` / `reload_flash_color` at scale 1.0, so heavier
+  weapons keep the pale-gold confirmation on screen longer while the SMG's
+  snaps past quicker), while menus, the F10-hidden HUD and death clear
+  the completion edge so no flash is armed; the ammo-digit punch uses the
+  same window via `ammo_font_size_for`), compass, zone timer, a colour-coded kill feed
   (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
