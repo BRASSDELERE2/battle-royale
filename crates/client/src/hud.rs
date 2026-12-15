@@ -20,6 +20,12 @@
 //!   the authoritative counts; reload duration from the weapon def).
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed).
 //! - Compass: `CameraState.yaw` (local camera heading).
+//! - Zone bearing hint: in a live match the status line appends a short
+//!   camera-relative direction + distance-to-safety hint ([`zone_bearing_hint`],
+//!   e.g. `ZONE AHEAD-R 34m` when outside, `ZONE IN` when inside) computed
+//!   from `CameraState.yaw`, `LocalPlayer.state.pos`, the zone centre for the
+//!   world grid and `LocalPlayer.zone_radius`; non-live states keep the plain
+//!   `format_status` text.
 //! - Zone/alive: ZoneWarning radius (`LocalPlayer.zone_radius`) + cfg
 //!   shrink interval counted from the local Live transition; alive =
 //!   snapshot remotes with health > 0 plus self (interest-managed
@@ -389,6 +395,54 @@ fn compass_line(yaw: f32) -> String {
         heading.round() as u32 % 360,
         strip
     )
+}
+
+/// Camera-relative direction label from the player toward a world offset
+/// `(dx, dz)` (target minus player), given the camera yaw.
+///
+/// Forward is `(-sin yaw, -cos yaw)` and right is `(cos yaw, -sin yaw)`
+/// (at yaw 0 the camera faces -Z/North and right is +X). The offset is
+/// projected onto those axes and quantised into eight 45-degree sectors:
+/// `AHEAD`, `AHEAD-R`, `RIGHT`, `BACK-R`, `BEHIND`, `BACK-L`, `LEFT`,
+/// `AHEAD-L`. Any non-finite input falls back to `AHEAD`. Pure.
+pub fn relative_zone_direction(yaw: f32, dx: f32, dz: f32) -> &'static str {
+    if !yaw.is_finite() || !dx.is_finite() || !dz.is_finite() {
+        return "AHEAD";
+    }
+    let fwd = -dx * yaw.sin() - dz * yaw.cos();
+    let right = dx * yaw.cos() - dz * yaw.sin();
+    let rel = right.atan2(fwd).to_degrees().rem_euclid(360.0);
+    let sector = ((rel + 22.5) / 45.0).floor() as usize % 8;
+    const LABELS: [&str; 8] = [
+        "AHEAD", "AHEAD-R", "RIGHT", "BACK-R", "BEHIND", "BACK-L", "LEFT", "AHEAD-L",
+    ];
+    LABELS[sector]
+}
+
+/// Safe-zone bearing/distance hint for the HUD status line: `ZONE IN` when
+/// the player's horizontal position is inside (or on) the zone, otherwise
+/// `ZONE <direction> <metres>m` where `metres` is the horizontal overshoot
+/// past the zone edge, rounded up, at least 1 and capped at 9999. Vertical
+/// offset is ignored, matching [`crate::zone_fx::is_outside_zone`]. Any
+/// non-finite input or a non-positive radius yields `ZONE ?`. Pure and
+/// deterministic.
+pub fn zone_bearing_hint(yaw: f32, pos: Vec3, centre: Vec3, radius: f32) -> String {
+    if !yaw.is_finite()
+        || !pos.is_finite()
+        || !centre.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return "ZONE ?".to_string();
+    }
+    let dx = centre.x - pos.x;
+    let dz = centre.z - pos.z;
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist <= radius {
+        return "ZONE IN".to_string();
+    }
+    let metres = (dist - radius).ceil().clamp(1.0, 9999.0) as u32;
+    format!("ZONE {} {metres}m", relative_zone_direction(yaw, dx, dz))
 }
 
 /// Seconds until the next zone shrink, counted locally from Live start
@@ -2332,22 +2386,28 @@ fn update_hud(
     let compass: Option<String> = refresh.then(|| compass_line(cam.yaw));
     // Outside-zone warning: only during a live match (`lobby_state == 2`),
     // using the exact same horizontal cylinder test as the zone wall/damage.
-    let outside_zone = local.lobby_state == 2 && {
-        let centre = crate::zone_fx::zone_center_for_grid(world.grid.dims);
-        crate::zone_fx::is_outside_zone(local.state.pos, centre, local.zone_radius)
-    };
+    let zone_centre = crate::zone_fx::zone_center_for_grid(world.grid.dims);
+    let outside_zone = local.lobby_state == 2
+        && crate::zone_fx::is_outside_zone(local.state.pos, zone_centre, local.zone_radius);
     let status: Option<String> = refresh.then(|| {
-        zone_status_warning(
-            &format_status(
-                local.lobby_state,
-                zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
+        let mut base = format_status(
+            local.lobby_state,
+            zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
+            local.zone_radius,
+            alive,
+            local.lobby_total,
+            local.lobby_ready.len(),
+        );
+        if local.lobby_state == 2 {
+            base.push_str(" | ");
+            base.push_str(&zone_bearing_hint(
+                cam.yaw,
+                local.state.pos,
+                zone_centre,
                 local.zone_radius,
-                alive,
-                local.lobby_total,
-                local.lobby_ready.len(),
-            ),
-            outside_zone,
-        )
+            ));
+        }
+        zone_status_warning(&base, outside_zone)
     });
     // Apply to rows in one pass. Text writes only on change.
     for row in panels_texts.p1().iter_mut() {
@@ -4226,5 +4286,119 @@ mod tests {
             assert_eq!(kills_delta(5, cur), KillsDelta::Resync);
             assert_ne!(kills_delta(5, cur), KillsDelta::Kill);
         }
+    }
+
+    #[test]
+    fn relative_zone_direction_sectors() {
+        let d = 10.0f32;
+        let diag = 7.07f32;
+        // Yaw 0: camera faces -Z (North), right is +X.
+        assert_eq!(relative_zone_direction(0.0, 0.0, -d), "AHEAD");
+        assert_eq!(relative_zone_direction(0.0, d, 0.0), "RIGHT");
+        assert_eq!(relative_zone_direction(0.0, 0.0, d), "BEHIND");
+        assert_eq!(relative_zone_direction(0.0, -d, 0.0), "LEFT");
+        assert_eq!(relative_zone_direction(0.0, diag, -diag), "AHEAD-R");
+        assert_eq!(relative_zone_direction(0.0, -diag, -diag), "AHEAD-L");
+        assert_eq!(relative_zone_direction(0.0, diag, diag), "BACK-R");
+        assert_eq!(relative_zone_direction(0.0, -diag, diag), "BACK-L");
+        // Yaw FRAC_PI_2: camera faces -X, right axis is -Z.
+        let yaw = std::f32::consts::FRAC_PI_2;
+        assert_eq!(relative_zone_direction(yaw, -d, 0.0), "AHEAD");
+        assert_eq!(relative_zone_direction(yaw, 0.0, -d), "RIGHT");
+        assert_eq!(relative_zone_direction(yaw, 0.0, d), "LEFT");
+        // Non-finite inputs fall back to AHEAD.
+        for (y, dx, dz) in [
+            (f32::NAN, 0.0f32, -d),
+            (f32::INFINITY, 0.0, -d),
+            (0.0, f32::NAN, 0.0),
+            (0.0, f32::INFINITY, 0.0),
+            (0.0, 0.0, f32::NAN),
+            (0.0, 0.0, f32::NEG_INFINITY),
+            (f32::NEG_INFINITY, f32::NAN, f32::INFINITY),
+        ] {
+            assert_eq!(relative_zone_direction(y, dx, dz), "AHEAD");
+        }
+    }
+
+    #[test]
+    fn zone_bearing_hint_inside_outside_and_safe() {
+        let centre = Vec3::ZERO;
+        let r = 10.0f32;
+        // Inside and exactly on the boundary.
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(0.0, 0.0, 0.0), centre, r),
+            "ZONE IN"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(10.0, 0.0, 0.0), centre, r),
+            "ZONE IN"
+        );
+        // Outside: direction is toward the centre (from player -20 -> +X is RIGHT).
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(-20.0, 0.0, 0.0), centre, r),
+            "ZONE RIGHT 10m"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(20.0, 0.0, 0.0), centre, r),
+            "ZONE LEFT 10m"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(0.0, 0.0, 20.0), centre, r),
+            "ZONE AHEAD 10m"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(0.0, 0.0, -20.0), centre, r),
+            "ZONE BEHIND 10m"
+        );
+        // Outside by 0.2 m rounds up to 1 m.
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(-10.2, 0.0, 0.0), centre, r),
+            "ZONE RIGHT 1m"
+        );
+        // Vertical offset is ignored (horizontal cylinder).
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(-20.0, 99.0, 0.0), centre, r),
+            "ZONE RIGHT 10m"
+        );
+        // Yaw FRAC_PI_2 faces -X: the centre at +X is then directly behind.
+        let yaw = std::f32::consts::FRAC_PI_2;
+        assert_eq!(
+            zone_bearing_hint(yaw, Vec3::new(-20.0, 0.0, 0.0), centre, r),
+            "ZONE BEHIND 10m"
+        );
+        let pos = Vec3::new(-20.0, 0.0, 0.0);
+        let expected_dir = relative_zone_direction(yaw, centre.x - pos.x, centre.z - pos.z);
+        assert_eq!(expected_dir, "BEHIND");
+        assert_eq!(
+            zone_bearing_hint(yaw, pos, centre, r),
+            format!("ZONE {expected_dir} 10m")
+        );
+        // Non-finite inputs and non-positive radius -> "ZONE ?".
+        assert_eq!(zone_bearing_hint(f32::NAN, pos, centre, r), "ZONE ?");
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(f32::NAN, 0.0, 0.0), centre, r),
+            "ZONE ?"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, Vec3::new(0.0, f32::INFINITY, 0.0), centre, r),
+            "ZONE ?"
+        );
+        assert_eq!(
+            zone_bearing_hint(0.0, pos, Vec3::new(0.0, 0.0, f32::NAN), r),
+            "ZONE ?"
+        );
+        assert_eq!(zone_bearing_hint(0.0, pos, centre, f32::NAN), "ZONE ?");
+        assert_eq!(zone_bearing_hint(0.0, pos, centre, f32::INFINITY), "ZONE ?");
+        assert_eq!(zone_bearing_hint(0.0, pos, centre, 0.0), "ZONE ?");
+        assert_eq!(zone_bearing_hint(0.0, pos, centre, -5.0), "ZONE ?");
+        // Huge overshoot is capped at 9999 m and stays finite/deterministic.
+        let huge = zone_bearing_hint(0.0, Vec3::new(-1e9, 0.0, 0.0), centre, r);
+        assert_eq!(huge, "ZONE RIGHT 9999m");
+        assert!(huge.contains("ZONE RIGHT 9999m"));
+        assert_eq!(
+            huge,
+            zone_bearing_hint(0.0, Vec3::new(-1e9, 0.0, 0.0), centre, r)
+        );
+        assert!(!huge.contains('\n') && !huge.contains('\r'));
     }
 }
