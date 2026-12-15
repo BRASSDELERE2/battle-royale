@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#496)
+## Client feature/graphics pass (2026-12-15, PRs #394-#497)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -203,6 +203,25 @@
   ammo <= (mag_size / 4).max(1)`) and `local.state.alive`. Test
   `ammo_reload_hint_only_live_alive_low_not_reloading` covers all 16 flag
   combinations plus explicit negatives.
+- **Camera hit flinch (#497)**: `HIT_FLINCH_PITCH_RAD = 0.012` rad
+  (~0.69 deg), `HIT_FLINCH_ROLL_RAD = 0.008` rad (~0.46 deg),
+  `HIT_FLINCH_DECAY_PER_S = 6.0` (full flinch settles in ~167 ms).
+  `hit_flinch_pitch(flinch)` returns `-flinch.clamp(0.0, 1.0) *
+  HIT_FLINCH_PITCH_RAD` (negative = downward kick) and `hit_flinch_roll`
+  returns `flinch.clamp(0.0, 1.0) * HIT_FLINCH_ROLL_RAD`, both exactly
+  0.0 for non-finite input and at flinch 0.0; `hit_flinch_decay(flinch,
+  dt)` mirrors `punch_decay` (non-finite flinch -> 0.0, clamped
+  0.0..=1.0, non-finite or non-positive dt returns the clamped weight,
+  else `(f - dt * 6.0).max(0.0)`). `LocalPlayer.hit_flinch: f32` (init
+  0.0) is set to 1.0 in the local ack block only inside the
+  `health_damage_drop(prev_hp, local.state.health)` branch next to
+  `SfxEvent::HealthDamage` and the HUD damage flash, so shield-only
+  damage does not flinch. `update_camera` decays `hit_flinch` right
+  after `dt` and adds `hit_flinch_pitch(...)` to pitch and
+  `hit_flinch_roll(...)` to the shared Z roll used by both the world and
+  viewmodel cameras (exactly the old rotation at 0.0). Tests
+  `hit_flinch_helpers_guard_and_sign` and
+  `hit_flinch_simulation_60hz_settles_to_zero`.
 - **Per-weapon viewmodel finishes (#401, #423)**: three shared unlit
   `StandardMaterial` handles (body, barrel, grip) recolored in place by
   `apply_weapon_finish` when the equipped weapon id changes (one string

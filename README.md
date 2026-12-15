@@ -163,7 +163,9 @@ Working, in the current build:
   lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
   Shield hits flash the shield bar and add a blue vignette pulse beside
-  the red health vignette; the help overlay (H) lists the Tab scoreboard
+  the red health vignette, while health damage also kicks the camera hit
+  flinch beside them (shield-only damage does not flinch); the help
+  overlay (H) lists the Tab scoreboard
   and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
@@ -197,7 +199,10 @@ Working, in the current build:
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding), a slight strafe bank (up to 0.02 rad /
   ~1.15 deg, eased in `update_camera` and shared by the world and
-  viewmodel cameras), and both cameras get a
+  viewmodel cameras), taking health damage briefly flinches both cameras
+  down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
+  rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
+  damage does not flinch), and both cameras get a
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
