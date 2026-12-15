@@ -17,7 +17,11 @@
 //! values; `game.rs` HUD-state feed feeds the counters):
 //! - HP/shield: `LocalPlayer.state` (Ack scalars) vs `LocalWorld.cfg` maxes.
 //! - Ammo: `LocalPlayer.ammo`/`reloading` (AmmoUpdate + HitConfirm carry
-//!   the authoritative counts; reload duration from the weapon def).
+//!   the authoritative counts; reload duration from the weapon def). In a
+//!   live match, while the local player is alive, not reloading, and the
+//!   magazine is low (at or below a quarter, at least 1), the ammo subline
+//!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
+//!   counter tells new players which key reloads.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed).
 //! - Compass: `CameraState.yaw` (local camera heading).
 //! - Zone bearing hint: in a live match the status line appends a short
@@ -1141,6 +1145,17 @@ pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color
         )
     } else {
         Color::WHITE
+    }
+}
+
+/// Suffix appended to the ammo subline when the reload reminder should
+/// show: only in a live match, while the local player is alive, when not
+/// already reloading, and the magazine is low (`low_ammo`). Otherwise empty.
+pub fn ammo_reload_hint(live: bool, reloading: bool, low_ammo: bool, alive: bool) -> &'static str {
+    if live && alive && !reloading && low_ammo {
+        " | R: RELOAD"
+    } else {
+        ""
     }
 }
 
@@ -2279,6 +2294,12 @@ fn update_hud(
                 local.weapon.name.to_uppercase()
             )
         };
+        sub.push_str(ammo_reload_hint(
+            local.lobby_state == 2,
+            local.reloading > 0.0,
+            low_ammo,
+            local.state.alive,
+        ));
         if !local.interact_prompt.is_empty() {
             sub.push('\n');
             sub.push_str(&local.interact_prompt);
@@ -4400,5 +4421,43 @@ mod tests {
             zone_bearing_hint(0.0, Vec3::new(-1e9, 0.0, 0.0), centre, r)
         );
         assert!(!huge.contains('\n') && !huge.contains('\r'));
+    }
+
+    #[test]
+    fn ammo_reload_hint_only_live_alive_low_not_reloading() {
+        const HINT: &str = " | R: RELOAD";
+        for bits in 0u8..16 {
+            let live = bits & 1 != 0;
+            let reloading = bits & 2 != 0;
+            let low_ammo = bits & 4 != 0;
+            let alive = bits & 8 != 0;
+            let expected = if live && alive && !reloading && low_ammo {
+                HINT
+            } else {
+                ""
+            };
+            let got = ammo_reload_hint(live, reloading, low_ammo, alive);
+            assert_eq!(
+                got, expected,
+                "live={live} reloading={reloading} low_ammo={low_ammo} alive={alive}"
+            );
+            // Deterministic: repeated calls return the same suffix.
+            assert_eq!(
+                got,
+                ammo_reload_hint(live, reloading, low_ammo, alive),
+                "non-deterministic for live={live} reloading={reloading} low={low_ammo} alive={alive}"
+            );
+            if live && alive && !reloading && low_ammo {
+                assert_eq!(got, " | R: RELOAD");
+            } else {
+                assert_eq!(got, "");
+            }
+        }
+        // Explicit key negatives.
+        assert_eq!(ammo_reload_hint(true, false, true, true), HINT);
+        assert_eq!(ammo_reload_hint(true, true, true, true), "");
+        assert_eq!(ammo_reload_hint(true, false, true, false), "");
+        assert_eq!(ammo_reload_hint(false, false, true, true), "");
+        assert_eq!(ammo_reload_hint(true, false, false, true), "");
     }
 }
