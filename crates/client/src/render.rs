@@ -21,10 +21,12 @@
 //! shows a brief pooled bottom-centre [`RenderToast`] confirmation line
 //! (e.g. `QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`, `FOG DENSE`)
 //! for [`RENDER_TOAST_S`] seconds, stacked above the audio and screenshot
-//! toasts. The toast fades linearly over its last [`RENDER_TOAST_FADE_S`]
-//! seconds with a gentle breathing alpha pulse
-//! ([`render_toast_pulse_alpha`], [`RENDER_TOAST_PULSE_MIN`] trough at
-//! [`RENDER_TOAST_PULSE_RAD_PER_S`]).
+//! toasts. Each setting kind has its own readable text tint
+//! ([`render_toast_tint_rgb`]: gold quality, cyan AA, green CAS, magenta
+//! wireframe, pale-blue fog; unknown/empty text stays white). The toast fades
+//! linearly over its last [`RENDER_TOAST_FADE_S`] seconds with a gentle
+//! breathing alpha pulse ([`render_toast_pulse_alpha`],
+//! [`RENDER_TOAST_PULSE_MIN`] trough at [`RENDER_TOAST_PULSE_RAD_PER_S`]).
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -437,6 +439,24 @@ pub const RENDER_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 /// toast (72 px) so the three never overlap.
 pub const RENDER_TOAST_BOTTOM_PX: f32 = 136.0;
 
+/// Gold text tint for the F2 quality-preset toast (`QUALITY ...` lines).
+pub const RENDER_TOAST_QUALITY_RGB: [f32; 3] = [1.0, 0.86, 0.45];
+
+/// Cyan text tint for the F3 anti-aliasing toast (`AA ...` lines).
+pub const RENDER_TOAST_AA_RGB: [f32; 3] = [0.55, 0.90, 1.0];
+
+/// Green text tint for the F4 CAS sharpening toast (`CAS ON|OFF` lines).
+pub const RENDER_TOAST_CAS_RGB: [f32; 3] = [0.62, 1.0, 0.68];
+
+/// Magenta text tint for the F5 wireframe toast (`WIREFRAME ON|OFF` lines).
+pub const RENDER_TOAST_WIREFRAME_RGB: [f32; 3] = [1.0, 0.62, 0.95];
+
+/// Pale-blue text tint for the F6 fog-density toast (`FOG ...` lines).
+pub const RENDER_TOAST_FOG_RGB: [f32; 3] = [0.78, 0.88, 1.0];
+
+/// White fallback text tint for unknown or empty render toast text.
+pub const RENDER_TOAST_DEFAULT_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+
 /// Text shown in the render toast after F2 changes the quality preset.
 pub fn quality_toast_line(preset: QualityPreset) -> String {
     format!("QUALITY {}", preset_name(preset).to_uppercase())
@@ -503,6 +523,29 @@ pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)
 }
 
+/// Text tint RGB for the graphics hotkey toast line `text`: picks the
+/// setting-kind colour from the line prefix - `QUALITY ` ->
+/// [`RENDER_TOAST_QUALITY_RGB`], `AA ` -> [`RENDER_TOAST_AA_RGB`], `CAS ` ->
+/// [`RENDER_TOAST_CAS_RGB`], `WIREFRAME ` -> [`RENDER_TOAST_WIREFRAME_RGB`],
+/// `FOG ` -> [`RENDER_TOAST_FOG_RGB`]; empty or unrecognised text falls
+/// back to white [`RENDER_TOAST_DEFAULT_RGB`]. Every component is finite
+/// and in `0.0..=1.0`; deterministic. Pure.
+pub fn render_toast_tint_rgb(text: &str) -> [f32; 3] {
+    if text.starts_with("QUALITY ") {
+        RENDER_TOAST_QUALITY_RGB
+    } else if text.starts_with("AA ") {
+        RENDER_TOAST_AA_RGB
+    } else if text.starts_with("CAS ") {
+        RENDER_TOAST_CAS_RGB
+    } else if text.starts_with("WIREFRAME ") {
+        RENDER_TOAST_WIREFRAME_RGB
+    } else if text.starts_with("FOG ") {
+        RENDER_TOAST_FOG_RGB
+    } else {
+        RENDER_TOAST_DEFAULT_RGB
+    }
+}
+
 /// State of the bottom-centre graphics hotkey confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -548,7 +591,8 @@ fn spawn_render_toast(mut commands: Commands) {
 }
 
 /// Update: count down the render toast timer, show the pooled text node with
-/// the armed line while visible, and fade its alpha out over the final
+/// the armed line while visible, tint it per setting kind
+/// ([`render_toast_tint_rgb`]), and fade its alpha out over the final
 /// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
 /// ([`render_toast_pulse_alpha`]) driven by elapsed time. Hidden whenever
 /// the timer is zero.
@@ -571,11 +615,12 @@ fn update_render_toast(
         }
         return;
     }
+    let tint = render_toast_tint_rgb(&toast.text);
     for (mut text, mut vis, mut color) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
-        color.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+        color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
         *vis = Visibility::Inherited;
     }
 }
@@ -2658,6 +2703,176 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning compile-time constants is the test's intent
+    fn render_toast_tint_maps_each_setting() {
+        // Every helper line maps to its setting-kind constant.
+        for preset in [
+            QualityPreset::Low,
+            QualityPreset::Medium,
+            QualityPreset::High,
+        ] {
+            assert_eq!(
+                render_toast_tint_rgb(&quality_toast_line(preset)),
+                RENDER_TOAST_QUALITY_RGB,
+                "quality preset {preset:?}"
+            );
+        }
+        for mode in [
+            AaMode::Off,
+            AaMode::Fsr1,
+            AaMode::Smaa,
+            AaMode::Taa,
+            AaMode::Fxaa,
+        ] {
+            assert_eq!(
+                render_toast_tint_rgb(&aa_toast_line(mode)),
+                RENDER_TOAST_AA_RGB,
+                "aa mode {mode:?}"
+            );
+        }
+        for on in [true, false] {
+            assert_eq!(
+                render_toast_tint_rgb(&cas_toast_line(on)),
+                RENDER_TOAST_CAS_RGB
+            );
+            assert_eq!(
+                render_toast_tint_rgb(&wireframe_toast_line(on)),
+                RENDER_TOAST_WIREFRAME_RGB
+            );
+        }
+        for idx in [0, 1, 2] {
+            assert_eq!(
+                render_toast_tint_rgb(&fog_toast_line(idx)),
+                RENDER_TOAST_FOG_RGB,
+                "fog idx {idx}"
+            );
+        }
+
+        // Unknown, empty, prefix-without-space and lowercase text stay white.
+        for text in [
+            "",
+            "SOMETHING",
+            "QUALITY",
+            "AA",
+            "CAS",
+            "WIREFRAME",
+            "FOG",
+            "aa low",
+            "quality low",
+            " QUALITY LOW",
+        ] {
+            assert_eq!(
+                render_toast_tint_rgb(text),
+                RENDER_TOAST_DEFAULT_RGB,
+                "fallback for {text:?}"
+            );
+        }
+
+        // All six constants are finite, in [0, 1], and deterministic.
+        let tints = [
+            RENDER_TOAST_QUALITY_RGB,
+            RENDER_TOAST_AA_RGB,
+            RENDER_TOAST_CAS_RGB,
+            RENDER_TOAST_WIREFRAME_RGB,
+            RENDER_TOAST_FOG_RGB,
+            RENDER_TOAST_DEFAULT_RGB,
+        ];
+        for tint in tints {
+            for c in tint {
+                assert!(c.is_finite(), "non-finite tint component {c}");
+                assert!((0.0..=1.0).contains(&c), "out-of-range tint component {c}");
+            }
+        }
+        assert_eq!(RENDER_TOAST_DEFAULT_RGB, [1.0, 1.0, 1.0]);
+
+        // Each setting tint is distinct from white and from every other tint.
+        let setting_tints = [
+            ("quality", RENDER_TOAST_QUALITY_RGB),
+            ("aa", RENDER_TOAST_AA_RGB),
+            ("cas", RENDER_TOAST_CAS_RGB),
+            ("wireframe", RENDER_TOAST_WIREFRAME_RGB),
+            ("fog", RENDER_TOAST_FOG_RGB),
+        ];
+        for (i, (name_a, a)) in setting_tints.iter().enumerate() {
+            assert_ne!(*a, RENDER_TOAST_DEFAULT_RGB, "{name_a} matches default");
+            for (name_b, b) in &setting_tints[i + 1..] {
+                assert_ne!(a, b, "{name_a} tint matches {name_b}");
+            }
+        }
+
+        // Pure and deterministic across repeated calls.
+        for line in [
+            quality_toast_line(QualityPreset::High),
+            aa_toast_line(AaMode::Taa),
+            cas_toast_line(true),
+            wireframe_toast_line(false),
+            fog_toast_line(2),
+            String::new(),
+        ] {
+            assert_eq!(render_toast_tint_rgb(&line), render_toast_tint_rgb(&line));
+        }
+    }
+
+    #[test]
+    fn render_toast_tint_keeps_pulse_alpha() {
+        let pulse_min = RENDER_TOAST_PULSE_MIN;
+        let pulse_rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        let timer = RENDER_TOAST_S;
+        let t = 0.3;
+
+        // Independent pulse factor at full opacity (timer >= fade tail).
+        let base = render_toast_alpha(timer);
+        assert!((base - 1.0).abs() < 1e-6);
+        let s = 0.5 + 0.5 * (t * pulse_rate).sin();
+        let expected = base * (pulse_min + (1.0 - pulse_min) * s);
+        let alpha = render_toast_pulse_alpha(timer, t);
+        assert!(
+            (alpha - expected).abs() < 1e-6,
+            "pulse alpha {alpha} vs expected {expected}"
+        );
+        assert!(alpha.is_finite() && (pulse_min - 1e-5..=1.0 + 1e-5).contains(&alpha));
+
+        // The tinted colour keeps the tint RGB and carries only the pulse
+        // alpha.
+        for tint in [RENDER_TOAST_QUALITY_RGB, RENDER_TOAST_FOG_RGB] {
+            let c = Color::srgba(tint[0], tint[1], tint[2], alpha).to_srgba();
+            assert!(
+                (c.red - tint[0]).abs() < 1e-5,
+                "red {} vs {}",
+                c.red,
+                tint[0]
+            );
+            assert!(
+                (c.green - tint[1]).abs() < 1e-5,
+                "green {} vs {}",
+                c.green,
+                tint[1]
+            );
+            assert!(
+                (c.blue - tint[2]).abs() < 1e-5,
+                "blue {} vs {}",
+                c.blue,
+                tint[2]
+            );
+            assert!(
+                (c.alpha - alpha).abs() < 1e-5,
+                "alpha {} vs {alpha}",
+                c.alpha
+            );
+        }
+
+        // In the fade tail the pulse stays within the faded envelope.
+        let fade_timer = RENDER_TOAST_FADE_S * 0.25;
+        for t in [0.0, 0.3, 1.0, 2.7] {
+            let fade_alpha = render_toast_pulse_alpha(fade_timer, t);
+            assert!(
+                fade_alpha <= 0.25 + 1e-5,
+                "fade alpha {fade_alpha} at t {t} exceeds 0.25 envelope"
+            );
+        }
     }
 
     fn handle_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
