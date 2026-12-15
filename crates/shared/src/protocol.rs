@@ -1968,6 +1968,28 @@ mod tests {
     }
 
     #[test]
+    fn weapon_state_two_zeroed_slots_exact_bytes() {
+        // Reliable(WeaponState) two zeroed slots: tags + empty
+        // equipped/previous lens + slots len 2 + three zero bytes
+        // per slot = twelve bytes.
+        let zeroed = WeaponSlotState {
+            weapon_id: String::new(),
+            ammo_left: 0,
+            reloading: false,
+        };
+        let msg = ServerMsg::Reliable(ReliableServerEvent::WeaponState {
+            equipped: String::new(),
+            previous: String::new(),
+            slots: vec![zeroed.clone(), zeroed],
+        });
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 4, 13, 0, 0, 2];
+        expected.extend([0_u8; 6]);
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
