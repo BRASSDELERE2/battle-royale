@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#758)
+## Client feature/graphics pass (2026-12-15, PRs #394-#760)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -501,6 +501,31 @@
   `muzzle_smoke_spin_scaled_follows_size_scale_and_guards` and
   `muzzle_smoke_spin_scaled_biases_heavy_and_smg` added (no existing tests
   changed; 679 tests at merge).
+- **Hitmarker kill-confirm pop boost (#760)**: `hud.rs` adds
+  `pub const HIT_KILL_POP_BOOST: f32 = 1.25` right after
+  `HIT_SUB_POP_SCALE_AMP`, plus pure
+  `hitmarker_font_size_event(hitmarker_timer, weapon_id, killed) -> f32`
+  and `hit_sub_font_size_event(hitmarker_timer, weapon_id, killed) -> f32`
+  right after `hit_sub_font_size_for`: `killed == false` delegates exactly
+  to `hitmarker_font_size_for` / `hit_sub_font_size_for` (body hits
+  unchanged); `killed == true` boosts the pop amplitude by
+  `HIT_KILL_POP_BOOST`, returning the bases (`HITMARKER_BASE_FONT_PX`
+  34 px / `HIT_SUB_BASE_FONT_PX` 16 px) for non-finite or non-positive
+  timers and otherwise `base * (1.0 + AMP * scale * 1.25 * t)` with
+  `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and
+  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35`. Kill-confirm
+  peaks: X rifle 48.875 px, sniper 52.59375 px, SMG 46.64375 px; subline
+  rifle 23.0 px, sniper 24.75 px, SMG 21.95 px; bounded 34.0..=53.3375 px
+  (X) and 16.0..=25.1 px (subline). `update_hud`'s hitmarker and hit-sub
+  row branches now call the event wrappers with `&local.weapon.id` and
+  `local.last_hit_killed`; hitmarker colours, crosshair tick pop, subline
+  text building and the existing `hitmarker_font_size_for` /
+  `hit_sub_font_size_for` / base helpers stay unchanged. Module docs
+  hitmarker bullet updated; tests
+  `hit_kill_pop_boost_constant_and_body_parity`,
+  `hitmarker_font_size_event_boosts_kill_confirms` and
+  `hit_sub_font_size_event_boosts_kill_confirms` added (existing tests
+  unchanged). 682 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
