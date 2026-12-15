@@ -169,7 +169,10 @@ Working, in the current build:
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
   server drops the zone radius, a "FIGHT!" banner marks the transition
   from countdown to live, a gold "EQUIPPED {weapon}" toast confirms weapon
-  switches, the status line turns red-orange with " | OUTSIDE ZONE" when
+  switches, the live-match status line appends a camera-relative safe-zone
+  bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
+  " | ZONE IN" when inside, " | ZONE ?" on invalid data), the status line
+  turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, and the debug overlay (F1) adds a live
   graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
