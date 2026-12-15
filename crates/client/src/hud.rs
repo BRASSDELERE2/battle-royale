@@ -130,7 +130,12 @@
 //!   visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for [`RELOAD_COMPLETE_FLASH_S`] seconds and
 //!   its alpha fades linearly to zero ([`reload_completed_edge`],
-//!   [`reload_flash_alpha`], [`reload_flash_color`]).
+//!   [`reload_flash_alpha`], [`reload_flash_color`]). The bottom-right ammo
+//!   panel's reload fill bar ([`ammo_bar_progress`] / [`ammo_bar_color`])
+//!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
+//!   actively reloading, so it heats in sync from warm amber toward bright
+//!   pale gold; when not reloading (or during an invalid reload duration)
+//!   it falls back to the magazine fraction in low-ammo red or idle grey-blue.
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -325,6 +330,13 @@ pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
 pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 /// Dark translucent track behind the reload progress bar fill.
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
+/// Low-ammo fill colour for the bottom-right ammo-panel bar: red when the
+/// magazine is at or below a quarter while the local player is alive and
+/// not reloading ([`ammo_bar_color`]).
+pub const AMMO_BAR_LOW_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
+/// Idle fill colour for the bottom-right ammo-panel bar: muted grey-blue
+/// when not reloading and not in the low-ammo red state ([`ammo_bar_color`]).
+pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
 /// Lifetime (seconds) of the full-bar completion flash shown when a
 /// visible reload finishes: the fill snaps to 100% in
 /// [`RELOAD_BAR_DONE_COLOR`] and fades linearly to zero alpha over this
@@ -1186,6 +1198,44 @@ pub fn reload_bar_fill_color(progress: f32) -> Color {
         lo.blue + (hi.blue - lo.blue) * p,
         lo.alpha + (hi.alpha - lo.alpha) * p,
     )
+}
+
+/// Fill fraction for the bottom-right ammo-panel bar: while actively
+/// reloading with valid finite positive durations (`reloading > 0.0` and
+/// `reload_s > 0.0`), this is [`reload_progress`] (so it matches the
+/// crosshair reload bar); otherwise (not reloading, or invalid reload
+/// duration) it is the current magazine fraction `ammo / mag_size` via
+/// [`frac`] (0.0 when `mag_size == 0`). Bounded to `0.0..=1.0`, finite
+/// and deterministic. Pure.
+pub fn ammo_bar_progress(reloading: f32, reload_s: f32, ammo: u32, mag_size: u32) -> f32 {
+    if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
+        reload_progress(reloading, reload_s)
+    } else {
+        frac(ammo as f32, mag_size as f32)
+    }
+}
+
+/// Fill colour for the bottom-right ammo-panel bar: while actively
+/// reloading with valid finite positive durations, [`reload_bar_fill_color`]
+/// for `progress` (warm amber heating to bright pale gold in sync with the
+/// crosshair bar); otherwise low-ammo red ([`AMMO_BAR_LOW_COLOR`]) when
+/// `low_ammo && alive`, else the idle grey-blue ([`AMMO_BAR_IDLE_COLOR`]).
+/// Non-finite/invalid reload durations take the low/idle branch. Always
+/// finite. Pure.
+pub fn ammo_bar_color(
+    reloading: f32,
+    reload_s: f32,
+    low_ammo: bool,
+    alive: bool,
+    progress: f32,
+) -> Color {
+    if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
+        reload_bar_fill_color(progress)
+    } else if low_ammo && alive {
+        AMMO_BAR_LOW_COLOR
+    } else {
+        AMMO_BAR_IDLE_COLOR
+    }
 }
 
 /// True on the frame a previously visible reload bar stops being visible
@@ -2998,12 +3048,15 @@ fn update_hud(
         }
     }
 
-    // Bar fills (per frame Val writes, no alloc).
-    let reload_frac = if local.reloading > 0.0 && local.weapon.reload_s > 0.0 {
-        (1.0 - local.reloading / local.weapon.reload_s).clamp(0.0, 1.0)
-    } else {
-        frac(local.ammo as f32, local.weapon.mag_size as f32)
-    };
+    // Bar fills (per frame Val writes, no alloc). The bottom-right ammo
+    // panel reload fill shares reload_progress / reload_bar_fill_color with
+    // the crosshair bar so both heat from warm amber to pale gold together.
+    let reload_frac = ammo_bar_progress(
+        local.reloading,
+        local.weapon.reload_s,
+        local.ammo,
+        local.weapon.mag_size,
+    );
     // Frame vignette: red for health damage / low HP, blue for shield-only
     // hits (see vignette_rgba for the palette and dominance rule). Zero
     // alpha while the HUD is hidden (any menu open or F10 toggle).
@@ -3026,13 +3079,13 @@ fn update_hud(
     // otherwise it pulses deep-blue to bright-cyan when shield is low and
     // settles back to the spawn colour SHIELD_COLOR.
     let shield_color = shield_fill_color(sh_frac, hud.shield_flash, t);
-    let reload_color = if local.reloading > 0.0 {
-        Color::srgb(0.95, 0.75, 0.30)
-    } else if low_ammo && local.state.alive {
-        Color::srgb(0.92, 0.28, 0.20)
-    } else {
-        Color::srgb(0.55, 0.62, 0.72)
-    };
+    let reload_color = ammo_bar_color(
+        local.reloading,
+        local.weapon.reload_s,
+        low_ammo,
+        local.state.alive,
+        reload_frac,
+    );
     for (mut node, mut bg, hp, ghost, sh, sh_ghost, rl, vig_piece) in fills.iter_mut() {
         if hp.is_some() {
             node.width = Val::Percent(hp_frac * 100.0);
@@ -7682,6 +7735,150 @@ mod tests {
         assert!(done.red > done.green && done.green > done.blue);
         assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_COLOR);
         assert_ne!(RELOAD_BAR_DONE_COLOR, RELOAD_BAR_BACKDROP_COLOR);
+    }
+
+    #[test]
+    fn ammo_bar_progress_uses_reload_or_mag_fraction() {
+        let approx = |a: f32, b: f32, eps: f32| (a - b).abs() <= eps;
+        // Valid reload durations: shares reload_progress with the crosshair bar.
+        assert_eq!(ammo_bar_progress(2.0, 2.0, 10, 30), 0.0);
+        assert!(approx(ammo_bar_progress(1.0, 2.0, 10, 30), 0.5, 1e-6));
+        assert!(approx(ammo_bar_progress(0.5, 2.0, 10, 30), 0.75, 1e-6));
+        // Not reloading: magazine fraction via frac.
+        assert!(approx(ammo_bar_progress(0.0, 2.0, 15, 30), 0.5, 1e-6));
+        assert!(approx(ammo_bar_progress(0.0, 2.0, 30, 30), 1.0, 1e-6));
+        assert!(approx(ammo_bar_progress(0.0, 2.0, 0, 30), 0.0, 1e-6));
+        // Invalid reload durations fall back to the magazine fraction.
+        for bad_s in [0.0f32, -2.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                approx(ammo_bar_progress(1.0, bad_s, 10, 30), 1.0 / 3.0, 1e-5),
+                "reload_s={bad_s}"
+            );
+        }
+        // Non-finite / negative reloading falls back to the magazine fraction.
+        for bad_r in [f32::NAN, f32::INFINITY, -1.0] {
+            assert!(
+                approx(ammo_bar_progress(bad_r, 2.0, 10, 30), 1.0 / 3.0, 1e-5),
+                "reloading={bad_r}"
+            );
+        }
+        // Zero magazine size yields 0.0 (via frac's max guard).
+        assert_eq!(ammo_bar_progress(0.0, 2.0, 0, 0), 0.0);
+        assert_eq!(ammo_bar_progress(0.0, 2.0, 10, 0), 0.0);
+        // Valid reload pairs match reload_progress exactly.
+        for (r, rs) in [(2.0f32, 2.0f32), (1.5, 2.0), (0.25, 1.0), (0.125, 1.0)] {
+            let got = ammo_bar_progress(r, rs, 10, 30);
+            let want = reload_progress(r, rs);
+            assert!(
+                approx(got, want, 1e-6),
+                "r={r} rs={rs} got={got} want={want}"
+            );
+        }
+        // Sweep 0..=100%: always finite and bounded.
+        for i in 0..=100u32 {
+            let r = i as f32 / 50.0;
+            let p = ammo_bar_progress(r, 2.0, i % 31, 30);
+            assert!(p.is_finite() && (0.0..=1.0).contains(&p), "r={r} p={p}");
+            let q = ammo_bar_progress(0.0, 2.0, i % 31, 30);
+            assert!(q.is_finite() && (0.0..=1.0).contains(&q), "q={q}");
+        }
+        // Deterministic.
+        for (r, rs, ammo, mag) in [
+            (1.0f32, 2.0f32, 10u32, 30u32),
+            (0.0, 2.0, 7, 30),
+            (1.0, 0.0, 10, 30),
+        ] {
+            assert_eq!(
+                ammo_bar_progress(r, rs, ammo, mag),
+                ammo_bar_progress(r, rs, ammo, mag)
+            );
+        }
+    }
+
+    #[test]
+    fn ammo_bar_color_heats_during_reload_and_keeps_low_idle() {
+        let approx = |a: f32, b: f32, eps: f32| (a - b).abs() <= eps;
+        let low = AMMO_BAR_LOW_COLOR.to_srgba();
+        let idle = AMMO_BAR_IDLE_COLOR.to_srgba();
+        let finite = |c: Color| {
+            let s = c.to_srgba();
+            s.red.is_finite() && s.green.is_finite() && s.blue.is_finite() && s.alpha.is_finite()
+        };
+        // Valid reload: matches reload_bar_fill_color at start, mid, and done.
+        for (progress, r) in [(0.0f32, 2.0f32), (0.5, 1.0), (1.0, 0.0001)] {
+            let got = ammo_bar_color(r, 2.0, false, true, progress).to_srgba();
+            let want = reload_bar_fill_color(progress).to_srgba();
+            assert!(approx(got.red, want.red, 1e-5), "progress={progress}");
+            assert!(approx(got.green, want.green, 1e-5), "progress={progress}");
+            assert!(approx(got.blue, want.blue, 1e-5), "progress={progress}");
+            assert!(approx(got.alpha, want.alpha, 1e-5), "progress={progress}");
+        }
+        // Reload colour wins over low-ammo/dead branches.
+        let dead_reload = ammo_bar_color(1.0, 2.0, true, false, 0.0).to_srgba();
+        let start = reload_bar_fill_color(0.0).to_srgba();
+        assert!(approx(dead_reload.red, start.red, 1e-5));
+        assert!(approx(dead_reload.green, start.green, 1e-5));
+        assert!(approx(dead_reload.blue, start.blue, 1e-5));
+        assert!(approx(dead_reload.alpha, start.alpha, 1e-5));
+        // Invalid reload durations take the low/idle branch.
+        for (r, rs) in [
+            (1.0f32, 0.0f32),
+            (1.0, f32::NAN),
+            (f32::NAN, 2.0),
+            (1.0, -1.0),
+            (1.0, f32::INFINITY),
+        ] {
+            let c = ammo_bar_color(r, rs, true, true, 0.5).to_srgba();
+            assert!(approx(c.red, low.red, 1e-5), "r={r} rs={rs}");
+            assert!(approx(c.green, low.green, 1e-5), "r={r} rs={rs}");
+            assert!(approx(c.blue, low.blue, 1e-5), "r={r} rs={rs}");
+            // Low ammo while dead -> idle.
+            let d = ammo_bar_color(r, rs, true, false, 0.5).to_srgba();
+            assert!(approx(d.red, idle.red, 1e-5), "r={r} rs={rs}");
+            assert!(approx(d.green, idle.green, 1e-5), "r={r} rs={rs}");
+            assert!(approx(d.blue, idle.blue, 1e-5), "r={r} rs={rs}");
+        }
+        // Low-ammo colour is the documented red.
+        assert!(approx(low.red, 0.92, 1e-5));
+        assert!(approx(low.green, 0.28, 1e-5));
+        assert!(approx(low.blue, 0.20, 1e-5));
+        // Idle colour is the documented grey-blue.
+        assert!(approx(idle.red, 0.55, 1e-5));
+        assert!(approx(idle.green, 0.62, 1e-5));
+        assert!(approx(idle.blue, 0.72, 1e-5));
+        // Not low ammo -> idle regardless of alive.
+        for alive in [false, true] {
+            let c = ammo_bar_color(0.0, 2.0, false, alive, 0.5).to_srgba();
+            assert!(approx(c.red, idle.red, 1e-5));
+            assert!(approx(c.green, idle.green, 1e-5));
+            assert!(approx(c.blue, idle.blue, 1e-5));
+        }
+        // Low ammo while alive -> red; while dead -> idle.
+        let red = ammo_bar_color(0.0, 2.0, true, true, 0.5).to_srgba();
+        assert!(approx(red.red, low.red, 1e-5));
+        assert!(approx(red.green, low.green, 1e-5));
+        assert!(approx(red.blue, low.blue, 1e-5));
+        let dead = ammo_bar_color(0.0, 2.0, true, false, 0.5).to_srgba();
+        assert!(approx(dead.red, idle.red, 1e-5));
+        assert!(approx(dead.green, idle.green, 1e-5));
+        assert!(approx(dead.blue, idle.blue, 1e-5));
+        // Not reloading uses idle for the progress argument pan.
+        let not_reloading = ammo_bar_color(0.0, 2.0, false, true, 0.5).to_srgba();
+        assert!(approx(not_reloading.red, idle.red, 1e-5));
+        assert!(approx(not_reloading.green, idle.green, 1e-5));
+        assert!(approx(not_reloading.blue, idle.blue, 1e-5));
+        // All outputs finite and deterministic across a sweep.
+        for i in 0..=100u32 {
+            let p = i as f32 / 100.0;
+            let c = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p);
+            assert!(finite(c), "p={p}");
+            let a = c.to_srgba();
+            let b = ammo_bar_color(p * 2.0, 2.0, i % 2 == 0, i % 3 == 0, p).to_srgba();
+            assert_eq!(
+                (a.red, a.green, a.blue, a.alpha),
+                (b.red, b.green, b.blue, b.alpha)
+            );
+        }
     }
 
     #[test]
