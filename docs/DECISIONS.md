@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#509)
+## Client feature/graphics pass (2026-12-15, PRs #394-#514)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -630,6 +630,58 @@
   the shield bar fill every frame; tests
   `shield_fill_color_flash_wins_and_normal_cases`,
   `shield_fill_color_low_shield_pulses_bounded_and_safe`.
+- **HUD low-health pulse (#511)**: `HEALTH_FLASH_TINT_MIN = 0.05`,
+  `HEALTH_FLASH_COLOR = srgb(0.92, 0.28, 0.20)`,
+  `HEALTH_LOW_COLOR = srgb(0.70, 0.14, 0.10)`,
+  `HEALTH_LOW_PULSE_COLOR = srgb(1.0, 0.45, 0.30)`,
+  `HEALTH_PULSE_RAD_PER_S = 6.0`, `HEALTH_NORMAL_COLOR =
+  srgb(0.25, 0.85, 0.35)`. Pure `health_fill_color(hp_frac, hp_flash, t)`
+  lets a fresh flash (`hp_flash > 0.05`, non-finite flash -> 0.0) win with
+  `HEALTH_FLASH_COLOR`; an empty or negative bar (`f <= 0`) returns
+  `HEALTH_LOW_COLOR`; low health (`0 < f < LOW_HP_FRAC` 0.30, non-finite
+  frac -> 1.0, finite clamped 0..=1) lerps per sRGB channel from
+  `HEALTH_LOW_COLOR` to `HEALTH_LOW_PULSE_COLOR` with `s = 0.5 + 0.5 *
+  sin(t * 6.0)` (non-finite `t` -> 0.0, starting at the midpoint); anything
+  else (including exactly 0.30) returns `HEALTH_NORMAL_COLOR`. Output is
+  always opaque and finite. `update_hud` calls it for `hp_color` every
+  frame; tests `health_fill_color_flash_wins_and_normal_cases`,
+  `health_fill_color_low_health_pulses_bounded_and_safe`.
+- **Viewmodel strafe inertia lag (#512)**:
+  `VIEWMODEL_STRAFE_LAG_MAX_M = 0.012`,
+  `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S = 10.0`. Pure
+  `viewmodel_strafe_lag_target(lateral_speed)` = `-(lateral_speed /
+  STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0) * MAX` (non-finite -> 0.0;
+  positive lateral = moving right, so the weapon lags left/negative).
+  `viewmodel_strafe_lag_step(current, target, dt)` mirrors
+  `strafe_lean_step` guards (bad `current` snaps to the clamped finite
+  target, else 0.0; bad `target`/`dt` or `dt <= 0` leaves clamped
+  `current`),
+  eases with `k = (dt * 10.0).clamp(0.0, 1.0)`, clamps to +-MAX, and snaps
+  to exact 0.0 within `1e-6 * MAX` when easing to zero so the resting pose
+  stays bit-identical. `Viewmodel.strafe_lag: f32` (derived Default 0.0);
+  `update_viewmodel` computes lateral via
+  `strafe_lateral_speed(local.state.vel, cam.yaw)`, targets 0.0 when dead,
+  steps `strafe_lag`, and adds `+ right * viewmodel.strafe_lag` to the
+  weapon base pose. Tests `viewmodel_strafe_lag_target_signs_and_guards`,
+  `viewmodel_strafe_lag_step_eases_and_guards`,
+  `viewmodel_strafe_lag_simulation_60hz`.
+- **Sprint viewmodel pose (#513)**: `SPRINT_POSE_DOWN_M = 0.025`,
+  `SPRINT_POSE_BACK_M = 0.010`, `SPRINT_POSE_ROLL_RAD = 0.08`,
+  `SPRINT_POSE_RESPONSE_PER_S = 8.0`. Pure `sprint_pose_target(move_state)`
+  is 1.0 only for `MoveState::Sprint`, else 0.0; pure
+  `sprint_pose_step(current, target, dt)` eases with `k = (dt *
+  8.0).clamp(0.0, 1.0)` (same guards as above, bad `current` snaps to the
+  clamped finite target, else 0.0), clamps 0..=1 and snaps to the clamped
+  goal within 1e-6 (at 60 Hz the 1e-6 band is reached after ~97 frames).
+  `Viewmodel.sprint_pose: f32` (derived Default 0.0); `update_viewmodel`
+  eases it from `sprint_pose_target(local.state.move_state)`, adds
+  `- up * sp * SPRINT_POSE_DOWN_M - fwd * sp * SPRINT_POSE_BACK_M` to the
+  base pose and `sp * SPRINT_POSE_ROLL_RAD` to `view_roll`, and gates the
+  rotation branch on `dip > 0.0 || sw > 0.0 || sp > 0.0` so zero weight
+  leaves the rest pose bit-identical. Tests
+  `sprint_pose_target_only_sprint_is_one`,
+  `sprint_pose_step_eases_clamps_and_snaps`,
+  `sprint_pose_offset_terms_scale_with_weight`.
 - **Per-weapon tracer width (#507)**: `TRACER_BASE_WIDTH_M = 0.05` (the
   old constant width before the taper curve and weapon factor); pure
   `tracer_width_scale(weapon_id)` = sniper 1.5, lmg 1.2, shotgun 0.85,
@@ -743,6 +795,23 @@
   `loot_vanish_lift_matches_crate_hover`), and
   `menu::WORLD_FOV_DEFAULT_DEG` (75) converting to `game::WORLD_FOV_RAD`
   within 1e-6 (`default_fov_matches_menu_setting`).
+- **Main-menu splash re-roll (#514)**: `MenuState` gains
+  `pub splash_seed: u64` (default fixed non-zero constant
+  `0x9E37_79B9_7F4A_7C15`; startup spawn keeps its own `SystemTime` seed
+  and leaves the startup splash unchanged) and `pub splash_screen:
+  MenuScreen` (default `Main`; `install`'s `BR_MENU_SCREEN` block syncs it
+  to the initial screen so startup never counts as a transition). Pure
+  `pub fn next_splash(seed: u64) -> (u64, &'static str)` advances the
+  shared LCG (`audio::lcg_next`) and returns `(next_seed,
+  pick_splash(next_seed))`. System `reroll_splash_on_main_open` runs in
+  the `menu::install` Update chain right after `handle_menu_action`: when
+  `menu.screen` differs from `splash_screen` it records the new screen
+  and, only if that is `MenuScreen::Main` entered from a non-Main screen,
+  advances `splash_seed` via `next_splash` and rewrites every
+  `SplashText` node with the new line; startup and intra-Main frames and
+  transitions between non-Main screens leave seed and text untouched.
+  Tests `next_splash_advances_seed_and_picks_in_list`,
+  `splash_rerolls_only_when_entering_main`.
 - **Decal variation (#458)**: `decal_orientation(normal, spin)` =
   `Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(spin)`
   with the same `+Y` fallback as `decal_placement` (zero, non-finite or
