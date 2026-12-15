@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#668)
+## Client feature/graphics pass (2026-12-15, PRs #394-#670)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2428,6 +2428,35 @@
   `screenshot_toast_pulse_alpha_breathes_within_fade_envelope` and
   `screenshot_toast_pulse_alpha_keeps_fade_envelope_bounds` (576 tests
   passed at merge).
+- **Per-weapon casing lifetime scaling (#670)**: `vfx.rs` gains pure
+  `pub fn casing_life_scale(weapon_id: &str) -> f32` near
+  `casing_size_scale`/`casing_spin_scaled`: sniper 1.25, lmg 1.15,
+  shotgun 1.1, smg 0.85, rifle/unknown/empty 1.0 (always finite and
+  positive, bounded in `[0.8, 1.3]`), plus pure
+  `pub fn casing_lifetime_for(weapon_id: &str) -> f32` near
+  `CASING_LIFETIME_S = 0.9`, returning
+  `CASING_LIFETIME_S * casing_life_scale(weapon_id)` (sniper 1.125 s,
+  smg 0.765 s, rifle 0.9 s; marked `#[allow(dead_code)]` since the emit
+  path uses the stored sanitized scale). `VfxEvent::Casing` gains
+  `life_scale: f32`; legacy `VfxQueue::casing(pos, vel)` still sends
+  `size_scale: 1.0, life_scale: 1.0`, while
+  `VfxQueue::casing_for(pos, vel, weapon_id)` sends
+  `size_scale: casing_size_scale(weapon_id), life_scale:
+  casing_life_scale(weapon_id)`. `emit_casing` takes a trailing
+  `life_scale: f32` and computes
+  `let life = CASING_LIFETIME_S * sanitize_impact_scale(life_scale);`
+  (non-finite falls back to 1.0, finite clamps to 0.5..1.5, so all
+  per-weapon scales 0.85..1.25 survive); `emit_event` destructures and
+  forwards `life_scale`. Base lifetime, size scale, tumble spin,
+  ejection velocity/offset, the unchanged one-casing-per-shot
+  non-density-scaled rule and pooling stay unchanged. Module, variant,
+  queue and `casing_size_scale`/`emit_casing` docs updated; tests
+  `casing_life_scale_biases_heavy_and_smg` and
+  `casing_lifetime_for_scales_base_lifetime` added, and
+  `casing_event_queues_one_event_with_pos_and_vel` and
+  `casing_for_records_weapon_size_scale` updated (legacy 1.0/1.0, sniper
+  1.35/1.25, lmg 1.15/1.15, smg 0.85/0.85, unknown/empty 1.0/1.0,
+  deterministic repeats) (578 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

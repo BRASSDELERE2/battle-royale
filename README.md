@@ -590,9 +590,15 @@ Working, in the current build:
   rifle/unknown 1.0x, clamped 0.5..1.5 with a non-finite fallback of 1.0;
   casing tumble spin also scales with that same per-weapon `size_scale`
   multiplier (base spin 5.5/3.0/7.5 rad/s per axis, clamped 0.5..1.5 with
-  a non-finite fallback of 1.0), while casing size, lifetime, ejection
-  velocity/offset and pool recycling stay unchanged; still one casing per
-  shot and never density-scaled), and bullet-impact scorch decals
+  a non-finite fallback of 1.0), and the ejected casing lifetime also
+  scales per weapon via `casing_life_scale` (sniper 1.25x, LMG 1.15x,
+  shotgun 1.1x, SMG 0.85x, rifle/unknown 1.0x, so the 0.9 s base lifetime
+  becomes 1.125 s for the sniper and 0.765 s for the SMG), carried in the
+  new `VfxEvent::Casing.life_scale` field from `casing_for` and sanitized
+  at emit to 0.5..1.5 with a non-finite fallback of 1.0, while the legacy
+  `casing` queue stays neutral 1.0 and casing size, tumble spin, ejection
+  velocity/offset, pool recycling and the one-casing-per-shot
+  non-density-scaled rule stay unchanged), and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
   stamped; scorch decal size also scales per weapon (sniper 1.35x,
