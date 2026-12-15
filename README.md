@@ -142,9 +142,11 @@ Working, in the current build:
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
-  own kills gold, remote eliminations muted red), lobby roster, a
-  Tab-held scoreboard overlay (alive count, zone radius, local kills
-  and per-player health/OUT rows), and projected nameplates over visible
+  own kills gold, remote eliminations muted red, fading out over their
+  last second before popping at the 6 s TTL), lobby roster, a Tab-held
+  scoreboard overlay (alive count, zone radius, next zone-shrink countdown
+  as NEXT mm:ss, local kills and per-player health/OUT rows), and
+  projected nameplates over visible
   remote players (id + health, colour-coded green/amber/red, pooled).
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard
@@ -203,7 +205,9 @@ Working, in the current build:
   switch plus authoritative sync without double-playing), zone warning
   when the zone shrinks, a countdown tick when the lobby enters
   countdown, victory/defeat stingers on match end, impacts, hitmarkers,
-  grapple attach, death and purchases; also mantle on entering a mantle,
+  grapple attach, death and purchases, a spatial loot-drop sound where a
+  picked-up crate vanishes (local and remote) and a confirmation pluck
+  when your own pickup succeeds; also mantle on entering a mantle,
   slide-end on leaving a slide, grapple fire on the ready input edge,
   grapple release and cooldown-ready edges, shield break/damage, health
   damage and a low-health warning at 30% max health, plus a soft hover
