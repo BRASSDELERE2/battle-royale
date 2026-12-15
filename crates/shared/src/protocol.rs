@@ -1990,6 +1990,20 @@ mod tests {
     }
 
     #[test]
+    fn lobby_update_two_zero_ready_exact_bytes() {
+        // Reliable(LobbyUpdate) ready [0,0], total 0, state 0:
+        // tags + vec len 2 + two zero elems + total + state.
+        let msg = ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
+            ready: vec![0, 0],
+            total: 0,
+            state: 0,
+        });
+        let bytes = encode_server(&msg);
+        assert_eq!(bytes, [2, 4, 10, 2, 0, 0, 0, 0]);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
