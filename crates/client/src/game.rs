@@ -355,6 +355,13 @@ pub struct LocalPlayer {
     pub loot_items: Vec<LootItem>,
     /// HUD interact prompt line ("" = none), recomputed each tick.
     pub interact_prompt: String,
+    /// Monotonic counter bumped once per server-accepted local floor-loot
+    /// pickup (`LootPickupResult ok: true`); the HUD observes changes to
+    /// push a cyan "Picked up ..." kill-feed row.
+    pub pickup_notice: u32,
+    /// Display name of the most recently accepted local pickup (from
+    /// [`pickup_display_name`]), shown in that kill-feed row.
+    pub pickup_notice_name: String,
 }
 
 impl LocalPlayer {
@@ -390,6 +397,17 @@ impl LocalPlayer {
             }
         }
     }
+}
+
+/// Display name for a floor-loot weapon id: the matching [`weapon_catalog`]
+/// entry's `name`, or the raw id when the catalog has no such weapon (never
+/// panics, never empty for a non-empty id).
+pub fn pickup_display_name(catalog: &[WeaponDef], weapon_id: &str) -> String {
+    catalog
+        .iter()
+        .find(|w| w.id == weapon_id)
+        .map(|w| w.name.clone())
+        .unwrap_or_else(|| weapon_id.to_string())
 }
 
 /// Weapon catalog for the client fire path: `data/weapons.ron` when a
@@ -1011,6 +1029,8 @@ pub fn install(app: &mut App) {
             ammo_by_weapon,
             loot_items: Vec::new(),
             interact_prompt: String::new(),
+            pickup_notice: 0,
+            pickup_notice_name: String::new(),
             weapon,
             kills: 0,
             last_hit_killed: false,
@@ -2464,6 +2484,21 @@ fn net_recv(
                         audio_q.push_event(SfxEvent::Pickup {
                             rarity: shared::data::Rarity::Common,
                         });
+                        // LootPickupResult is sent before LootDespawn, so on
+                        // success the picked item is normally still known
+                        // here: resolve its display name and bump the
+                        // monotonic counter the HUD observes (hud.rs pushes
+                        // one cyan "Picked up ..." feed row per bump).
+                        let weapon_id = local
+                            .loot_items
+                            .iter()
+                            .find(|i| i.loot_id == loot_id)
+                            .map(|i| i.weapon_id.clone());
+                        if let Some(weapon_id) = weapon_id {
+                            local.pickup_notice_name =
+                                pickup_display_name(&local.weapon_catalog, &weapon_id);
+                            local.pickup_notice = local.pickup_notice.wrapping_add(1);
+                        }
                     }
                     eprintln!("client: LootPickupResult loot={loot_id} ok={ok} ({reason})");
                 }
@@ -5611,5 +5646,23 @@ mod tests {
         // historical world camera FOV (game.rs, radians); drift would make a
         // fresh/default settings file change the view on first launch.
         assert!((crate::menu::WORLD_FOV_DEFAULT_DEG.to_radians() - WORLD_FOV_RAD).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pickup_display_name_uses_catalog_names() {
+        let catalog = weapon_catalog();
+        assert_eq!(pickup_display_name(&catalog, "smg"), "Ripper SMG");
+        assert_eq!(pickup_display_name(&catalog, "rifle"), "Rifle");
+        // Unknown ids fall back to the raw id; empty stays empty.
+        assert_eq!(pickup_display_name(&catalog, "x"), "x");
+        assert_eq!(pickup_display_name(&catalog, ""), "");
+        // Explicit small slice: catalog name when present, raw id otherwise.
+        let small = [WeaponDef {
+            id: "a".to_string(),
+            name: "Alpha".to_string(),
+            ..WeaponDef::default()
+        }];
+        assert_eq!(pickup_display_name(&small, "a"), "Alpha");
+        assert_eq!(pickup_display_name(&small, "b"), "b");
     }
 }
