@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#632)
+## Client feature/graphics pass (2026-12-15, PRs #394-#634)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2033,6 +2033,24 @@
   `settings_header_line` doc comment updated; tests
   `settings_live_fov_text_clamps_and_formats` and
   `settings_header_line_live_branch_includes_fov`.
+- **Equip toast alpha pulse (#634)**: `hud.rs` gains
+  `pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78` and
+  `pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0` right after
+  `EQUIP_TOAST_FADE_S`, plus pure
+  `pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32`
+  right after `equip_toast_alpha`: it takes
+  `base = equip_toast_alpha(timer, duration)`, returns `0.0` when
+  `base <= 0.0` (hidden/expired/invalid), treats non-finite `t` as 0.0
+  (`tt`), computes `s = 0.5 + 0.5 * sin(tt * EQUIP_TOAST_PULSE_RAD_PER_S)`
+  and returns `base * (EQUIP_TOAST_PULSE_MIN + (1.0 -
+  EQUIP_TOAST_PULSE_MIN) * s)`, i.e. a 0.78..=1.0 breathing multiplier
+  that never exceeds the fade envelope. `update_hud`'s p6 equip-toast loop
+  now passes `equip_toast_pulse_alpha(hud.equip_toast_timer, EQUIP_TOAST_S,
+  t)` to `equip_toast_color` in place of `equip_toast_alpha(...)`;
+  visibility, hide/expiry rules, fade envelope, weapon-tinted colour, stats
+  suffix text and pooling are unchanged. Module docs and loop comment
+  updated; tests `equip_toast_pulse_alpha_breathes_within_fade_envelope`
+  and `equip_toast_pulse_alpha_keeps_fade_envelope_bounds`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
