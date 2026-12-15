@@ -445,10 +445,17 @@ Working, in the current build:
   are outside it via an HDR linear RGB multiplier [3.6, 0.75, 0.28] on
   the material base colour, so `ZONE_WALL_RGB * tint` = (0.90, 0.41, 0.28)
   linear; neutral white inside keeps the electric-blue look unchanged;
-  the electric-blue <-> warm orange-red danger tint now eases linearly over
-  ~0.25 s (at 4.0 blend-units/s, no overshoot; non-finite/negative dt or
-  blend guarded) instead of snapping, while the boolean tint helpers and
-  the alpha pulse/breath, geometry and visibility are untouched),
+  the electric-blue <-> warm orange-red danger tint and the wall's shimmer
+  alpha pulse both now ease linearly over ~0.25 s (at 4.0 blend-units/s,
+  no overshoot; non-finite/negative dt or blend guarded) instead of
+  snapping: the pulse strength blends between the gentle inside breath
+  (min alpha 0.88 at 0.9 rad/s) and the stronger outside danger pulse
+  (min alpha 0.65 at 5.0 rad/s) via `wall_shimmer_alpha_blend` using the
+  same eased danger blend as the tint (out-of-range blend clamped,
+  non-finite blend falling back to the inside breath, non-finite time
+  constant 1.0), so tint and pulse transition together when crossing the
+  zone boundary, while geometry, visibility and the top-to-ground fade are
+  unchanged),
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (each weapon's beam now
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /
