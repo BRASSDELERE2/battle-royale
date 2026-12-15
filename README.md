@@ -81,8 +81,11 @@ positions hash. Two runs with the same seed print the same hash.
 Pressing `Esc` mid-match unlocks the cursor, and the next left click
 recaptures it. While the cursor is unlocked during a live match, with the
 local player alive and the HUD shown, a `CLICK TO CAPTURE MOUSE` HUD hint
-appears; it stays hidden when the cursor is captured, the player is dead,
-the match is not live, a menu is open, or the F10 HUD toggle is off.
+appears; while visible its warm amber `[1.0, 0.88, 0.45]` colour gently
+breathes its alpha between 0.65 and 1.0 at 3.0 rad/s (non-finite time rests
+at full opacity), and it stays hidden when the cursor is captured, the
+player is dead, the match is not live, a menu is open, or the F10 HUD
+toggle is off (visibility rules unchanged).
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is

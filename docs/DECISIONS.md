@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#622)
+## Client feature/graphics pass (2026-12-15, PRs #394-#624)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1947,6 +1947,23 @@
   `viewmodel_switch_duration_scales_base_and_stays_positive`,
   `next_switch_timer_uses_weapon_duration` and the updated
   `next_switch_timer_change_restarts_full_animation`.
+- **HUD resume hint alpha pulse (#624)**: `hud.rs` gains
+  `pub const RESUME_HINT_RGB: [f32; 3] = [1.0, 0.88, 0.45]`,
+  `pub const RESUME_HINT_PULSE_RATE: f32 = 3.0` and
+  `pub const RESUME_HINT_PULSE_MIN_ALPHA: f32 = 0.65` next to
+  `resume_hint_visible`, plus pure `pub fn resume_hint_alpha(t: f32) -> f32`
+  (non-finite `t` -> 1.0, else `MIN + (1 - MIN) * (0.5 + 0.5 * sin(t *
+  RATE))`, bounded 0.65..=1.0) and pure
+  `pub fn resume_hint_color(t: f32) -> Color` =
+  `Color::srgba(RESUME_HINT_RGB[0], [1], [2], resume_hint_alpha(t))`.
+  `spawn_hud` now colours the pooled `ResumeHint` text node
+  (`CLICK TO CAPTURE MOUSE`, 18 px) with `resume_hint_color(0.0)`.
+  `update_resume_hint` gained `time: Res<Time>` and
+  `Query<(&mut Visibility, &mut TextColor), With<ResumeHint>>`, computes
+  `resume_hint_color(time.elapsed_secs())` once and writes it alongside the
+  unchanged `resume_hint_visible` visibility rule. Module docs and the
+  function doc updated; tests `resume_hint_alpha_pulses_bounded_and_guards`
+  and `resume_hint_color_uses_pulse_alpha`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
