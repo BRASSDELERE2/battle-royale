@@ -545,7 +545,8 @@
   (scoreboard, the panels Visibility loop, feed rows, zone banner, equip
   toast, FIGHT banner, vignette alpha, crosshair show, HudTextRow show);
   `update_nameplates` takes `Option<Res<HudState>>` and hides with the
-  same rule; the help overlay lists "F12: screenshot  F10: HUD".
+  same rule; the help overlay lists "F12: screenshot  F10: HUD"
+  (#549: now "F10: HUD  F11: fullscreen  F12: screenshot").
   Zone bearing hint (#489): `relative_zone_direction(yaw, dx, dz)`
   projects the world offset toward the zone centre onto the camera
   forward `(-sin yaw, -cos yaw)` and right `(cos yaw, -sin yaw)` axes and
@@ -853,7 +854,8 @@
   select | Esc back | F12 screenshot`; `spawn_menu` calls it with
   `shared::PROTOCOL_VERSION`, so the main menu footer keeps the protocol
   version and now advertises the F12 screenshot key
-  (`footer_hint_text_includes_navigation_and_screenshot`).
+  (`footer_hint_text_includes_navigation_and_screenshot`); it also lists
+  `F11 fullscreen` before `F12 screenshot` since #548.
 - **Cross-module consistency pins (#452)**: five constant pairs shared
   across modules are pinned by tests so independent modules cannot drift:
   `hud::CROSS_HIT_POP_S` == `game::HITMARKER_S` (both `pub`, 0.1 s;
