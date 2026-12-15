@@ -151,6 +151,69 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
+## Client feature/graphics pass (2026-12-15, PRs #394-#413)
+
+- **Viewmodel vs. world camera stay separate**: the world camera FOV is
+  `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
+  #399) plus a smoothstep sprint kick of up to +6 deg between walk and
+  sprint speed, capped there so slide boosts do not widen further (#394).
+  The viewmodel camera keeps its fixed 55 deg FOV so the weapon never
+  distorts. Camera recoil punch (#412, per-weapon scale, 7.5/s decay)
+  and the punch rotation are applied to BOTH cameras from the single
+  shared `update_camera` rotation so the eye and gun stay aligned;
+  look sway (#408), reload dip/roll (#397) and switch raise (#405) only
+  offset the viewmodel `base`/rotation and sum additively. When every
+  timer is zero the viewmodel pose is exactly the historical rest pose.
+- **Per-weapon viewmodel finishes (#401)**: three shared unlit
+  `StandardMaterial` handles (body, barrel, grip) recolored in place by
+  `apply_weapon_finish` when the equipped weapon id changes (one string
+  compare per frame, allocation only on change). `weapon_finish` keys on
+  `data/weapons.ron` ids (rifle/shotgun/sniper/smg/lmg) with the rifle
+  charcoal as fallback for unknown ids; no extra meshes or draw calls.
+  The same palette is reused by floor-loot crates (#407).
+- **Fixed pools, no runtime spawn/despawn**: every client world-visual
+  entity is spawned once at Startup and mutated per frame — VFX
+  particles/muzzle/hit-pop/tracer pools in `vfx.rs`, loot crates
+  (`LOOT_VISUAL_SLOTS = 64`, #407) keyed to `LocalPlayer.loot_items`
+  via `dequantize_cm`, nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the
+  single Tab scoreboard panel (#413) in `hud.rs`, one zone wall entity
+  (#406).
+- **Effects density layering (#404)**: `BR_VFX_DENSITY` env override
+  (screenshots/benches) > user Settings "Effects density"
+  (`FxDensityChoice`: Auto follows the quality preset, or 50/75/100%) >
+  `QualitySettings::table().vfx_density` > 1.0, clamped 0..=1 with
+  non-finite values ignored at every layer. One-casing-per-shot and the
+  per-shot dust counts use base counts scaled only where documented.
+- **Sky (#395, #403)**: the additive HDR sun disc sits at 0.94 x
+  `DOME_RADIUS_M` in the plane perpendicular to `render::SUN_POSITION`
+  (the same anchor the directional light uses), with linear HDR RGBA
+  vertex colours fading to alpha 0 at the rim. Low clouds shade their
+  vertical faces by `normal.dot(SUN_POSITION.normalize())` and a second
+  high translucent wispy layer drifts at its own speed; both are merged
+  unlit meshes with `fog_enabled: false`.
+- **Zone boundary wall (#406, #411)**: one unit cylinder scaled to the
+  authoritative `LocalPlayer.zone_radius` at the client mirror of the
+  server's `zone_centre_for(grid)`. The two formulas must stay in
+  lockstep. Hidden unless `lobby_state == 2` with a finite positive
+  radius. While the local player is outside the cylinder
+  (`is_outside_zone`: horizontal XZ distance strictly past the radius,
+  matching `ZoneState::is_outside`), the material's base-colour alpha
+  pulses between 0.65 and 1.0 at 5 rad/s on top of the baked vertex
+  alpha fade.
+- **HUD additions**: 4-tick dynamic spread crosshair (#396: gap grows
+  with speed, recoil, muzzle heat, airborne and reload, capped at
+  26 px); shield hit feedback (#400: shield ghost trail, bright shield
+  bar tint and a blue vignette pulse that health-red outranks);
+  projected remote nameplates (#409: `Camera::world_to_viewport`
+  already returns logical pixels in Bevy 0.20, so no scale-factor
+  division; 8 pooled labels, hidden with menus); Tab-held scoreboard
+  (#413) built only while visible on the 0.1 s refresh tick.
+- **Persisted settings backward compatibility**: `PersistedSettings`
+  uses struct-level serde defaults, so files written before the FOV
+  (#399) and effects density (#404) rows parse with the new fields at
+  their defaults; `describe()` logs include `fov=NNdeg fx=...`; row
+  maps keep Back as the last Settings row (12 rows total).
+
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
 one-at-a-time gate). Milestone 0 = skeleton on `main`.
