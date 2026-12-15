@@ -15,7 +15,12 @@
 //! Look: vertex colours are linear RGBA with the wall rgb at every ring and
 //! alpha fading from [`ZONE_WALL_BASE_ALPHA`] at the ground to 0.0 at the
 //! top, so the wall reads as a bright ground-anchored glow that thins into
-//! the sky. The material is unlit (pure emissive look, independent of sun
+//! the sky. The material's `base_color` multiplies those vertex colours: it
+//! is neutral white (linear `[1.0, 1.0, 1.0]`, the same rendered colour the
+//! old sRGB white produced) inside the zone, and an HDR warm orange-red
+//! multiplier ([`ZONE_WALL_DANGER_TINT_RGB`]) outside the zone via
+//! [`wall_tint_rgb`] / [`wall_base_color`], turning the electric-blue wall
+//! into a danger glow. The material is unlit (pure emissive look, independent of sun
 //! and shadows), blended (`AlphaMode::Blend`) so the alpha fade works, and
 //! `fog_enabled: false` so scene fog does not wash out or brighten the far
 //! side of the wall. `cull_mode: None` because the whole match happens
@@ -30,15 +35,19 @@
 //! whenever the radius is missing or invalid; shown only during the live
 //! match (`lobby_state == 2`) with a finite positive radius.
 //!
-//! Danger pulse: while the local player is outside the zone cylinder
-//! ([`is_outside_zone`], horizontal XZ distance past the radius, matching
-//! the server), the wall material's base-colour alpha is modulated by
-//! [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at
-//! [`ZONE_WALL_PULSE_RAD_PER_S`]. Inside the zone the wall breathes gently
-//! via [`wall_inside_pulse`] between [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0
-//! at [`ZONE_WALL_INSIDE_RAD_PER_S`] (composed by [`wall_shimmer_alpha`]);
-//! non-finite time stays steady at 1.0. The multiplier composes with the
-//! baked vertex-alpha fade, so the top-to-ground gradient is preserved.
+//! Danger pulse and warm danger tint: while the local player is outside the
+//! zone cylinder ([`is_outside_zone`], horizontal XZ distance past the
+//! radius, matching the server), the wall material's base-colour alpha is
+//! modulated by [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`]
+//! and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`], and its base-colour rgb is
+//! multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so the electric-blue vertex
+//! colour shifts to a warm orange-red danger glow. Inside the zone the wall
+//! breathes gently via [`wall_inside_pulse`] between
+//! [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0 at
+//! [`ZONE_WALL_INSIDE_RAD_PER_S`] (composed by [`wall_shimmer_alpha`]) and
+//! stays electric blue; non-finite time stays steady at 1.0. The alpha
+//! multiplier composes with the baked vertex-alpha fade, so the
+//! top-to-ground gradient is preserved.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
@@ -63,6 +72,14 @@ pub const ZONE_WALL_SEGMENTS: usize = 64;
 /// Linear RGB wall colour (electric blue), constant across every ring;
 /// the fade to the top is carried purely by vertex alpha.
 pub const ZONE_WALL_RGB: [f32; 3] = [0.25, 0.55, 1.0];
+
+/// HDR linear RGB multiplier applied to the wall's white material
+/// `base_color` while the local player is outside the zone, so the baked
+/// electric-blue vertex colour [`ZONE_WALL_RGB`] renders as a warm
+/// orange-red danger glow: `ZONE_WALL_RGB * TINT` = (0.90, 0.41, 0.28)
+/// linear. Inside the zone the neutral multiplier `[1.0, 1.0, 1.0]` keeps
+/// the wall electric blue.
+pub const ZONE_WALL_DANGER_TINT_RGB: [f32; 3] = [3.6, 0.75, 0.28];
 
 /// Vertex alpha at the bottom ring of the wall.
 pub const ZONE_WALL_BASE_ALPHA: f32 = 0.42;
@@ -223,6 +240,36 @@ pub fn wall_shimmer_alpha(t: f32, outside: bool) -> f32 {
     }
 }
 
+/// Linear RGB tint multiplier for the zone wall material: warm danger
+/// tint [`ZONE_WALL_DANGER_TINT_RGB`] while `outside`, otherwise neutral
+/// white `[1.0, 1.0, 1.0]` (keeps the baked electric-blue vertex colour).
+/// Pure and deterministic.
+pub fn wall_tint_rgb(outside: bool) -> [f32; 3] {
+    if outside {
+        ZONE_WALL_DANGER_TINT_RGB
+    } else {
+        [1.0, 1.0, 1.0]
+    }
+}
+
+/// Material `base_color` for the zone wall: linear RGBA
+/// `(tint.r, tint.g, tint.b, alpha)` using [`wall_tint_rgb`]. Non-finite
+/// or out-of-range alpha is clamped to `0.0..=1.0` with non-finite falling
+/// back to `1.0`, so the material can never receive NaN/inf alpha. Pure.
+/// Uses `Color::linear_rgba`, so neutral white inside the zone renders
+/// identically to the previous `Color::srgba(1.0, 1.0, 1.0, alpha)` (sRGB
+/// 1.0 is linear 1.0, alpha unchanged) while allowing HDR rgb multipliers
+/// above 1.0 for the outside danger tint.
+pub fn wall_base_color(outside: bool, alpha: f32) -> Color {
+    let tint = wall_tint_rgb(outside);
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+}
+
 /// Startup system: spawn the single zone-wall entity hidden at the origin.
 /// `update_zone_wall` positions, scales and reveals it once a live match
 /// radius arrives.
@@ -254,8 +301,11 @@ pub fn spawn_zone_wall(
 
 /// Update system: follow the local player's zone radius and lobby state,
 /// positioning the wall at the grid-centred zone origin and modulating its
-/// alpha: it breathes gently while the local player is inside the zone and
-/// pulses strongly while they are outside (danger warning).
+/// material `base_color` via [`wall_base_color`]: while the local player is
+/// inside the zone the wall stays electric blue and breathes gently; while
+/// they are outside it pulses strongly in alpha and shifts to the warm
+/// orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). Geometry, winding
+/// and visibility rules are unchanged.
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
 pub fn update_zone_wall(
@@ -293,16 +343,17 @@ pub fn update_zone_wall(
     } else {
         1.0
     };
+    // Loop-invariant: only tint/alpha the material while the wall is shown.
+    let want = scale.map(|_| wall_base_color(outside, alpha));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
             transform.scale = scale;
             *visibility = Visibility::Inherited;
-            if let Some(mut mat) = materials.get_mut(&material.0) {
-                let want = Color::srgba(1.0, 1.0, 1.0, alpha);
-                if mat.base_color != want {
-                    mat.base_color = want;
-                }
+            if let (Some(want), Some(mut mat)) = (want, materials.get_mut(&material.0))
+                && mat.base_color != want
+            {
+                mat.base_color = want;
             }
         } else {
             *visibility = Visibility::Hidden;
@@ -654,5 +705,127 @@ mod tests {
         );
         assert!(outside_lo < ZONE_WALL_PULSE_MIN_ALPHA + 0.05);
         assert!(inside_lo < ZONE_WALL_INSIDE_MIN_ALPHA + 0.05);
+    }
+
+    #[test]
+    fn wall_tint_rgb_neutral_inside_and_warm_outside() {
+        // Inside: neutral white multiplier keeps the baked electric blue.
+        assert_eq!(wall_tint_rgb(false), [1.0, 1.0, 1.0]);
+        // Outside: the documented HDR danger multiplier.
+        assert_eq!(wall_tint_rgb(true), ZONE_WALL_DANGER_TINT_RGB);
+        assert_eq!(ZONE_WALL_DANGER_TINT_RGB, [3.6, 0.75, 0.28]);
+        for outside in [false, true] {
+            let tint = wall_tint_rgb(outside);
+            for &c in &tint {
+                assert!(c.is_finite(), "non-finite tint component {c}");
+                assert!(c > 0.0, "tint component {c} must be positive");
+            }
+            // Deterministic.
+            assert_eq!(tint, wall_tint_rgb(outside));
+        }
+        // Inside: product is exactly the original wall rgb.
+        let inside = wall_tint_rgb(false);
+        for ch in 0..3 {
+            let p = ZONE_WALL_RGB[ch] * inside[ch];
+            assert!(
+                (p - ZONE_WALL_RGB[ch]).abs() < 1e-6,
+                "inside product channel {ch} = {p} != {}",
+                ZONE_WALL_RGB[ch]
+            );
+        }
+        // Outside: finite product in range with warm r > g > b ordering.
+        let outside = wall_tint_rgb(true);
+        let product: Vec<f32> = (0..3).map(|ch| ZONE_WALL_RGB[ch] * outside[ch]).collect();
+        for &p in &product {
+            assert!(p.is_finite(), "non-finite tinted wall channel {p}");
+            assert!(
+                p > 0.0 && p < 1.5,
+                "tinted wall channel {p} outside (0.0, 1.5)"
+            );
+        }
+        assert!(
+            product[0] > product[1] && product[1] > product[2],
+            "outside product {product:?} not ordered r > g > b"
+        );
+        assert!(
+            (product[0] - 0.90).abs() < 1e-5
+                && (product[1] - 0.4125).abs() < 1e-5
+                && (product[2] - 0.28).abs() < 1e-5,
+            "unexpected outside product {product:?}"
+        );
+        // Danger hue shift: the outside product's red channel dominates its
+        // blue channel (unlike the electric-blue inside product).
+        assert!(product[0] > product[2]);
+        // Deterministic helpers.
+        for _ in 0..3 {
+            assert_eq!(wall_tint_rgb(false), [1.0, 1.0, 1.0]);
+            assert_eq!(wall_tint_rgb(true), ZONE_WALL_DANGER_TINT_RGB);
+        }
+    }
+
+    #[test]
+    fn wall_base_color_applies_tint_and_alpha_guards() {
+        // Inside, half alpha: linear white rgb, alpha 0.5 (same render as the
+        // previous sRGB white material).
+        let inside_half = wall_base_color(false, 0.5).to_linear();
+        for c in [inside_half.red, inside_half.green, inside_half.blue] {
+            assert!((c - 1.0).abs() < 1e-5, "inside rgb {c} != 1.0");
+            assert!(c.is_finite());
+        }
+        assert!((inside_half.alpha - 0.5).abs() < 1e-5);
+        assert!(inside_half.alpha.is_finite());
+
+        // Outside, full alpha: exact HDR danger tint in linear space.
+        let outside_full = wall_base_color(true, 1.0).to_linear();
+        assert!((outside_full.red - 3.6).abs() < 1e-4);
+        assert!((outside_full.green - 0.75).abs() < 1e-4);
+        assert!((outside_full.blue - 0.28).abs() < 1e-4);
+        assert!((outside_full.alpha - 1.0).abs() < 1e-5);
+
+        // Outside, quarter alpha: tint unchanged, alpha preserved.
+        let outside_quarter = wall_base_color(true, 0.25).to_linear();
+        assert!((outside_quarter.red - 3.6).abs() < 1e-4);
+        assert!((outside_quarter.green - 0.75).abs() < 1e-4);
+        assert!((outside_quarter.blue - 0.28).abs() < 1e-4);
+        assert!((outside_quarter.alpha - 0.25).abs() < 1e-5);
+
+        // Alpha guards: non-finite falls back to 1.0; out-of-range clamps.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for outside in [false, true] {
+                let lin = wall_base_color(outside, bad).to_linear();
+                assert!(
+                    (lin.alpha - 1.0).abs() < 1e-5,
+                    "non-finite alpha {bad} -> {} (expected 1.0)",
+                    lin.alpha
+                );
+                assert!(lin.alpha.is_finite());
+                assert!(lin.red.is_finite() && lin.green.is_finite() && lin.blue.is_finite());
+            }
+        }
+        let neg = wall_base_color(true, -1.0).to_linear();
+        assert_eq!(neg.alpha, 0.0);
+        let over = wall_base_color(true, 2.0).to_linear();
+        assert!((over.alpha - 1.0).abs() < 1e-5);
+        let exact = wall_base_color(false, 0.42).to_linear();
+        assert!((exact.alpha - 0.42).abs() < 1e-5);
+
+        // Inside linear rgb is always 1.0 across the alpha range.
+        for alpha in [0.0f32, 0.42, 1.0] {
+            let lin = wall_base_color(false, alpha).to_linear();
+            for c in [lin.red, lin.green, lin.blue] {
+                assert!((c - 1.0).abs() < 1e-5, "inside rgb {c} at alpha {alpha}");
+            }
+            assert!((lin.alpha - alpha).abs() < 1e-5);
+        }
+
+        // Deterministic.
+        for outside in [false, true] {
+            for alpha in [0.0f32, 0.42, 1.0] {
+                assert_eq!(
+                    wall_base_color(outside, alpha),
+                    wall_base_color(outside, alpha)
+                );
+            }
+        }
     }
 }
