@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#624)
+## Client feature/graphics pass (2026-12-15, PRs #394-#626)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1964,6 +1964,19 @@
   unchanged `resume_hint_visible` visibility rule. Module docs and the
   function doc updated; tests `resume_hint_alpha_pulses_bounded_and_guards`
   and `resume_hint_color_uses_pulse_alpha`.
+- **HUD hit-confirm subline outcome colour (#626)**: `hud.rs` gains
+  `pub const HIT_SUB_HIT_COLOR: Color = Color::srgb(1.0, 0.85, 0.5)` (pale
+  warm gold for body-hit damage numbers) and
+  `pub const HIT_SUB_KILL_COLOR: Color = Color::srgb(1.0, 0.84, 0.35)`
+  (own-kill gold matching `feed_color(FeedKind::OwnKill)`), plus pure
+  `pub fn hit_sub_color(killed: bool) -> Color` returning
+  `HIT_SUB_KILL_COLOR` when `killed`, else `HIT_SUB_HIT_COLOR`.
+  `spawn_hud` now colours the pooled `HitSubText` node with
+  `hit_sub_color(false)` and `update_hud`'s `hit_sub_m.is_some()` row
+  branch sets `c.0 = hit_sub_color(local.last_hit_killed)`; the centre `X`
+  hit/kill colours and all other HUD logic are unchanged. Module docs
+  hitmarker bullet updated; tests `hit_sub_color_splits_kill_and_hit` and
+  `hit_sub_constants_are_distinct_and_finite`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

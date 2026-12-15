@@ -210,7 +210,11 @@ Working, in the current build:
   line (while ready with a valid finite aim anchor it shows the approximate
   anchor range in whole metres, e.g. `GRAPPLE READY 16m`, staying plain
   `GRAPPLE READY` without one, and keeping the `GRAPPLE REJECTED`,
-  `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states), hitmarker, dynamic
+  `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states), hitmarker (the centre
+  `X` keeps its white body-hit / red-orange kill colours, while the small
+  hit-confirm subline is tinted by outcome: own-kill gold `[1.0, 0.84,
+  0.35]` for `ELIMINATED` and pale warm gold `[1.0, 0.85, 0.5]` for
+  body-hit damage numbers), dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits; the ticks also turn red-orange when the aim ray is on a live enemy
