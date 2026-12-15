@@ -151,11 +151,22 @@ Working, in the current build:
   brightest tint; the midpoint tint sits at `t = 0` / scale 1.0, period
   `TAU / SPLASH_PULSE_RAD_PER_S`), falling back to base yellow for
   non-finite time; `SPLASH_YELLOW` derives from `SPLASH_TINT_BASE_RGB` so
-  the spawn colour and trough tint are identical. `pulse_splash` writes
-  the tint to the splash `TextColor` only when it changed alongside the
-  existing scale write; splash text, re-roll logic
-  (`reroll_splash_on_main_open` / `next_splash`), rotation, font, shadow
-  and all buttons/screens are unchanged; rows:
+  the spawn colour and trough tint are identical. The splash tilt also
+  sways around its resting `SPLASH_BASE_ROT_DEG = -14` deg by
+  `SPLASH_ROT_AMP_DEG = 2.5` deg via pure guarded
+  `splash_pulse_rotation_deg(t)`: `SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG
+  * sin(t * SPLASH_PULSE_RAD_PER_S)` (same sine phase as the scale/tint
+  pulse, so the tilt is most upright at -11.5 deg on the scale crest and
+  flattest at -16.5 deg on the trough, sits at the -14 deg base at `t = 0`
+  / scale 1.0, stays bounded -16.5..=-11.5 deg, finite, deterministic with
+  period `TAU / SPLASH_PULSE_RAD_PER_S`; non-finite time falls back to the
+  resting -14 deg tilt). `pulse_splash` writes the rotation to the splash
+  `UiTransform.rotation` alongside the scale and tint writes, and the
+  splash spawn uses the same `SPLASH_BASE_ROT_DEG` resting constant;
+  `pulse_splash` writes the tint to the splash `TextColor` only when it
+  changed. Splash text, re-roll logic
+  (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
+  breath, font, shadow and all buttons/screens are unchanged; rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
