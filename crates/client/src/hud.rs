@@ -107,6 +107,11 @@
 //!   weapon's tracer base tint ([`equip_toast_color`] over
 //!   `crate::game::tracer_tint`), so the pickup confirmation matches the
 //!   weapon's tracer/muzzle-light palette instead of a fixed warm gold.
+//! - Countdown: the big gold centre number (lobby state 1 only) counts down
+//!   3 -> 2 -> 1 via [`countdown_num`] and pops its font size on every tick
+//!   change: from the 92 px base ([`COUNTDOWN_BASE_FONT_PX`]) up to ~112 px
+//!   (peak 112.24 px, [`COUNTDOWN_POP_SCALE_AMP`]), decaying linearly back
+//!   to 92 px over [`COUNTDOWN_POP_S`] ([`countdown_font_size`]).
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
@@ -194,6 +199,20 @@ use crate::game::{
 /// numbers count down locally from the state-1 broadcast and end when
 /// `MatchStart`/state 2 arrives.
 const COUNTDOWN_S: f32 = 3.0;
+/// Resting font size (px) of the big gold centre countdown number
+/// ([`CountdownText`]), matching its spawn size. The number pops above this
+/// on each tick change and decays back down to it over [`COUNTDOWN_POP_S`]
+/// via [`countdown_font_size`].
+pub const COUNTDOWN_BASE_FONT_PX: f32 = 92.0;
+/// Fractional extra font size applied to the big centre countdown number
+/// right when the displayed tick changes (peak = `COUNTDOWN_BASE_FONT_PX *
+/// (1 + 0.22)` = 112.24 px), decaying linearly to 0 over [`COUNTDOWN_POP_S`]
+/// ([`countdown_font_size`]).
+pub const COUNTDOWN_POP_SCALE_AMP: f32 = 0.22;
+/// Countdown tick pop window (seconds): the font-size pop decays linearly
+/// from its peak back to [`COUNTDOWN_BASE_FONT_PX`] over this window, ending
+/// well before the next one-second tick ([`countdown_font_size`]).
+pub const COUNTDOWN_POP_S: f32 = 0.25;
 const GHOST_DELAY_S: f32 = 0.6;
 const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
@@ -485,6 +504,10 @@ pub struct HudState {
     state_elapsed: f32,
     live_elapsed: f32,
     countdown_shown: u32,
+    /// Remaining tick-pop window (seconds) for the big centre countdown
+    /// number; re-armed to [`COUNTDOWN_POP_S`] whenever the displayed value
+    /// changes (0.0 = resting at [`COUNTDOWN_BASE_FONT_PX`]).
+    countdown_pop_timer: f32,
     /// Whether the Tab scoreboard was shown on the previous frame (drives
     /// an immediate text refresh the frame it opens, before the ~0.1 s tick).
     scoreboard_shown: bool,
@@ -532,6 +555,7 @@ impl Default for HudState {
             state_elapsed: 0.0,
             live_elapsed: 0.0,
             countdown_shown: u32::MAX,
+            countdown_pop_timer: 0.0,
             scoreboard_shown: false,
             prev_zone_radius: 0.0,
             zone_banner_timer: 0.0,
@@ -1169,6 +1193,22 @@ fn vignette_rgba(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32
 fn countdown_num(elapsed: f32, total: f32) -> u32 {
     let remain = (total - elapsed.max(0.0)).ceil() as i64;
     remain.clamp(1, total.ceil() as i64).max(1) as u32
+}
+
+/// Font size (px) for the big centre countdown number at remaining pop
+/// timer seconds: non-finite or non-positive timers return
+/// [`COUNTDOWN_BASE_FONT_PX`] (92 px); otherwise
+/// `t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0)` and the size is
+/// `COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)` -
+/// peak 112.24 px right when the tick changes, decaying linearly to
+/// 92 px over [`COUNTDOWN_POP_S`]. Bounded `92.0..=112.24`, finite and
+/// deterministic. Pure.
+pub fn countdown_font_size(pop_timer: f32) -> f32 {
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return COUNTDOWN_BASE_FONT_PX;
+    }
+    let t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0);
+    COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)
 }
 
 /// Crosshair tick gap: distance in HUD px from the screen centre to each
@@ -2743,7 +2783,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         "",
         abs(Val::Percent(46.5), Val::Percent(33.0), Val::Auto, Val::Auto),
-        92.0,
+        COUNTDOWN_BASE_FONT_PX,
         Color::srgb(0.95, 0.85, 0.40),
     );
     commands.entity(e).insert(CountdownText);
@@ -3110,6 +3150,7 @@ fn update_hud(
         }
     }
     hud.fight_banner_timer = (hud.fight_banner_timer - dt).max(0.0);
+    hud.countdown_pop_timer = (hud.countdown_pop_timer - dt).max(0.0);
     let countdown: Option<u32> = if local.lobby_state == 1 {
         Some(countdown_num(hud.state_elapsed, COUNTDOWN_S))
     } else {
@@ -3708,9 +3749,19 @@ fn update_hud(
             if cd_show && hud.countdown_shown != countdown.unwrap_or(0) {
                 hud.countdown_shown = countdown.unwrap_or(0);
                 **text = countdown.unwrap().to_string();
+                hud.countdown_pop_timer = COUNTDOWN_POP_S;
             }
             if !cd_show {
                 hud.countdown_shown = u32::MAX;
+                hud.countdown_pop_timer = 0.0;
+            }
+            // Tick-punch size pop: peaks when the displayed number changes
+            // and decays linearly back to the base size over the pop window.
+            if let Some(mut f) = font {
+                let next = FontSize::Px(countdown_font_size(hud.countdown_pop_timer));
+                if f.font_size != next {
+                    f.font_size = next;
+                }
             }
         } else if token.is_some() {
             if let Some(s) = &token_line
@@ -4162,6 +4213,79 @@ mod tests {
         assert_eq!(countdown_num(1.2, COUNTDOWN_S), 2);
         assert_eq!(countdown_num(2.9, COUNTDOWN_S), 1);
         assert_eq!(countdown_num(99.0, COUNTDOWN_S), 1);
+    }
+
+    #[test]
+    fn countdown_font_size_pops_and_decays() {
+        // Non-positive and non-finite timers rest at the base 92 px size.
+        for t in [
+            0.0f32,
+            -0.0,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let s = countdown_font_size(t);
+            assert_eq!(s, COUNTDOWN_BASE_FONT_PX, "timer={t} size={s}");
+            assert_eq!(s, 92.0, "timer={t} size={s}");
+        }
+        // Peak pop right at the full pop window: 92 * 1.22 = 112.24 px.
+        let peak = 92.0 * 1.22;
+        let full = countdown_font_size(COUNTDOWN_POP_S);
+        assert!((full - peak).abs() < 1e-4, "full={full}");
+        // Halfway through the window: 92 * 1.11 = 102.12 px.
+        let half = countdown_font_size(COUNTDOWN_POP_S * 0.5);
+        assert!((half - 92.0 * 1.11).abs() < 1e-4, "half={half}");
+        // Timers beyond the window clamp to the same peak.
+        let long = countdown_font_size(COUNTDOWN_POP_S * 2.0);
+        assert!((long - peak).abs() < 1e-4, "long={long}");
+        // Sweep the whole decay window: finite, bounded, non-decreasing in
+        // the timer and deterministic.
+        let mut prev = countdown_font_size(0.0);
+        for i in 0..=100 {
+            let t = COUNTDOWN_POP_S * i as f32 / 100.0;
+            let s = countdown_font_size(t);
+            assert!(s.is_finite(), "timer={t} size={s}");
+            assert!(
+                (92.0 - 1e-5..=112.24 + 1e-5).contains(&s),
+                "timer={t} size={s} outside 92.0..=112.24"
+            );
+            assert!(s >= prev, "timer={t}: {s} below {prev}");
+            assert_eq!(s, countdown_font_size(t), "timer={t} not deterministic");
+            prev = s;
+        }
+        // Constants are sane.
+        let base = COUNTDOWN_BASE_FONT_PX;
+        let amp = COUNTDOWN_POP_SCALE_AMP;
+        let pop = COUNTDOWN_POP_S;
+        let total = COUNTDOWN_S;
+        assert!(base.is_finite() && base > 0.0);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(amp < 1.0);
+        assert!(pop.is_finite() && pop > 0.0);
+        assert!(pop < 1.0, "pop ends before the next one-second tick");
+        assert_eq!(total, 3.0, "countdown length unchanged");
+    }
+
+    #[test]
+    fn countdown_font_size_matches_spawn_base() {
+        // Spawn size in `spawn_hud` is `COUNTDOWN_BASE_FONT_PX`.
+        assert_eq!(COUNTDOWN_BASE_FONT_PX, 92.0);
+        assert_eq!(countdown_font_size(0.0), COUNTDOWN_BASE_FONT_PX);
+        // Strictly larger at full pop strength than mid-window, and strictly
+        // larger mid-window than at rest.
+        assert!(countdown_font_size(COUNTDOWN_POP_S) > countdown_font_size(COUNTDOWN_POP_S * 0.5));
+        assert!(countdown_font_size(COUNTDOWN_POP_S * 0.5) > countdown_font_size(0.0));
+        // 0.25 s pop window: ends well before the next one-second tick.
+        assert_eq!(COUNTDOWN_POP_S, 0.25);
+        // The big centre countdown peak stays the largest pop in the HUD.
+        let peak = countdown_font_size(COUNTDOWN_POP_S);
+        assert!((peak - 112.24).abs() < 1e-4, "peak={peak}");
+        assert!(
+            peak > 45.9,
+            "countdown peak {peak} should exceed hitmarker 45.9"
+        );
     }
 
     #[test]
