@@ -197,7 +197,8 @@ Working, in the current build:
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
-  additive sun disc (dome + disc = 2 draw calls), sun-shaded voxel
+  additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
+  (dome + disc = 2 draw calls), sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed, High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
