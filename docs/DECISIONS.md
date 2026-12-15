@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#497)
+## Client feature/graphics pass (2026-12-15, PRs #394-#503)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -310,6 +310,30 @@
   camera roll next to `slide_camera_roll` (exact old rotation at rest).
   Tests `strafe_lateral_speed_uses_yaw_right_vector`,
   `strafe_lean_target_clamps_and_scales`, `strafe_lean_step_eases_and_guards`.
+- **Camera walk bob (#501)**: `CAMERA_BOB_AMP_M = 0.008` (8 mm); pure
+  `camera_bob_offset(bob_phase, speed, sprint_speed, alive)` returns 0.0
+  when not alive, for any non-finite input, or when `sprint_speed <= 0`,
+  else `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M *
+  (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)` (the same
+  `(bob_phase * 2.0).sin()` phase as the viewmodel bob, period PI in
+  `bob_phase`). `update_camera` computes `hspeed` before the eye, evaluates
+  the helper with `local.bob_phase`, `hspeed`, `world.cfg.sprint_speed` and
+  `local.state.alive`, and sets the shared eye to `eye_pos() +
+  visual_offset - Vec3::Y * landing_dip_offset(land_dip) + Vec3::Y * bob`;
+  both world and viewmodel cameras use that eye, rotation/FOV are unchanged,
+  and the offset is exactly 0.0 at rest or when dead. `LocalPlayer.bob_phase`
+  doc notes the camera bob. Tests `camera_bob_offset_bounds_guards_and_phase`,
+  `camera_bob_offset_scales_monotonically_with_speed`.
+- **Per-weapon viewmodel kick scale (#502)**: `pub fn
+  viewmodel_kick_scale(weapon_id: &str) -> f32` near `cam_punch_scale`:
+  sniper 1.35, shotgun 1.25, rifle 1.0 (also the fallback for unknown or
+  empty ids), lmg 0.8, smg 0.55. The shot block sets `local.recoil =
+  viewmodel_kick_scale(&local.weapon.id)` instead of 1.0; the
+  `LocalPlayer.recoil` field doc explains the per-weapon weight and
+  `update_viewmodel` keeps the existing 5/s decay and pose constants (0.06 m
+  fwd / 0.02 m up unchanged). Tests
+  `viewmodel_kick_scale_heavy_guns_kick_harder_than_light`,
+  `viewmodel_kick_scale_changes_decay_window`.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
@@ -581,7 +605,33 @@
   their static highlight scale. The static helpers are unchanged;
   `update_loot_visuals` calls the time-aware helpers; tests
   `loot_highlight_pulse_is_bounded_periodic_and_safe` and
-  `loot_highlight_pulse_scales_only_highlighted_slot`. Scoreboard zone countdown (#456):
+  `loot_highlight_pulse_scales_only_highlighted_slot`.
+- **Loot hover wobble (#500)**: `LOOT_WOBBLE_AMP_RAD = 0.07` rad (~4 deg),
+  `LOOT_WOBBLE_RATE = 1.3` rad/s; pure `loot_wobble(t, phase) ->
+  (tilt_x, tilt_z)` = `(sin(t * RATE + phase) * AMP, sin(t * RATE * 1.7 +
+  phase * 1.3 + 0.9) * AMP * 0.7)`, with non-finite `t` or `phase` ->
+  `(0.0, 0.0)`. `update_loot_visuals` sets crate rotation to
+  `Quat::from_rotation_y(loot_spin_y(t, phase)) *
+  Quat::from_rotation_x(tilt_x) * Quat::from_rotation_z(tilt_z)`; beam,
+  hover, highlight and materials are untouched. Tests
+  `loot_wobble_is_bounded_deterministic_and_safe`,
+  `loot_wobble_quaternion_is_finite_unit_length`.
+- **HUD compass safe-zone marker (#503)**: private
+  `compass_line_marked(yaw, marker_off: Option<i32>)` is byte-identical to
+  `compass_line(yaw)` for `None` and replaces the tick at signed offset
+  `marker_off` (-4..=4, 0 = centre) with `Z`. Pure `compass_line_with_zone(
+  yaw, pos, centre, radius)` returns plain `compass_line(yaw)` for
+  non-finite inputs, `radius <= 0`, inside/on the boundary or horizontal
+  distance `<= 1e-6`; otherwise target bearing `dx.atan2(-dz).to_degrees()
+  .rem_euclid(360.0)` against the heading gives signed shortest delta
+  `(target - heading + 540.0).rem_euclid(360.0) - 180.0`, `|delta| > 60.0`
+  returns the plain strip, else marker offset `(delta / 15.0).round()
+  .clamp(-4, 4)` replaces that tick symbol with `Z`. `update_hud` hoists
+  `zone_centre` above the compass and uses `compass_line_with_zone` only
+  for live matches (`lobby_state == 2`), else `compass_line`; module docs
+  updated. Tests `compass_line_marked_none_matches_compass_line`,
+  `compass_line_with_zone_marks_in_view_and_handles_edges`.
+  Scoreboard zone countdown (#456):
   `scoreboard_rows` gained `zone_next_s: f32` and its header is now
   `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}`;
   non-finite or negative input -> `0:00`, and seconds are truncated like
