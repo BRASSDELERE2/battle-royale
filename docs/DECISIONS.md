@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#462)
+## Client feature/graphics pass (2026-12-15, PRs #394-#466)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -214,7 +214,11 @@
   with a phase-shifted sine bob and spin; beams are 0.035 x 2.6 m
   additive unlit `fog_enabled: false` pillars coloured by the weapon's
   barrel finish that start 0.22 m above the hover centre and do NOT
-  bob (steady beacon); crate i and beam i share slot order via disjoint
+  bob (steady beacon); the highlighted slot also scales its beam via
+  `loot_highlight_beam_scale(highlighted)` (`LOOT_HIGHLIGHT_BEAM_SCALE =
+  Vec3::new(1.6, 1.05, 1.6)`: 1.6x wider in X/Z, 1.05x taller in Y; #465),
+  while every other beam stays at `Vec3::ONE` (1.0) and the crates
+  themselves are unchanged; crate i and beam i share slot order via disjoint
   `With/Without` queries. VFX polish (#421) reuses only existing pooled
   events: `LootDespawn` emits `grapple_spark` + `dust_puff(3)` at
   `loot_vanish_pos` (dequantized anchor + 0.30 m, matching crate hover)
@@ -407,9 +411,10 @@
   distances ignored, `None` for non-finite or non-positive range).
   `update_loot_visuals` finds the highlighted slot allocation-free from
   `local.state.pos.distance(loot_world_pos(...))` (the same rule and
-  distance as the pickup prompt) and scales only that crate; marker
-  beams are untouched. Scoreboard zone countdown (#456): `scoreboard_rows`
-  gained `zone_next_s: f32` and its header is now
+  distance as the pickup prompt) and scales only that crate; other
+  marker beams stay at 1.0 (the highlighted slot's beam now widens too,
+  #465 — see fixed pools above). Scoreboard zone countdown (#456):
+  `scoreboard_rows` gained `zone_next_s: f32` and its header is now
   `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}`;
   non-finite or negative input -> `0:00`, and seconds are truncated like
   `format_status` (75 -> 1:15, 59.9 -> 0:59). `update_hud` passes
@@ -433,7 +438,18 @@
   line and adds "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog"
   (#438), extended to "/ F10 HUD" so the F10 toggle is discoverable from
   the Controls screen; `SPLASHES` grew to 18 entries with the original
-  15 kept in order and `pick_splash` unchanged.
+  15 kept in order and `pick_splash` unchanged. A gamepad line after the
+  Mouse line (#466) reads `"Gamepad: LeftStick move / RightStick look /
+  RB fire (tap) / LB grapple / LT sprint / A jump / B slide"`. Bevy 0.20
+  `GamepadButton` naming (verified in bevy_input/bevy_gilrs): LeftTrigger
+  = LB, LeftTrigger2 = LT (analog, sprint when pressed or > 0.3),
+  RightTrigger = RB, RightTrigger2 = RT; `game.rs` maps fixed_tick move to
+  LeftStick, jump South (A), slide East (B), sprint LeftTrigger2 (LT),
+  grapple LeftTrigger (LB), fire edge RightTrigger (RB, `just_pressed`
+  only — a tap per shot, since held auto-fire checks mouse LMB only) and
+  camera look to RightStick. `controls_lines_lists_every_binding` now
+  checks the gamepad tokens and `controls_lines_document_gamepad_mapping`
+  pins the exact line.
 - **F12 screenshot key (#440)**: `screenshot_key.rs` captures the primary
   window to `screenshots/shot_NNNN.png` (four-digit minimum, wider for
   larger indices) on each F12 press; `just_pressed` limits it to one shot
@@ -495,6 +511,12 @@
   `GRAPPLE_AIM_PULSE_AMP = 0.18`) with a slow Y spin in
   `update_grapple_aim`. No extra gameplay authority: a purely predictive
   visual of the server's own rule.
+- **Stale scaffolding comment cleanup (#463)**: removed the unreachable
+  reliable-event wildcard arm in `game::net_recv` so the match on
+  `ReliableServerEvent` is exhaustive again, and replaced pre-merge integrator
+  notes with accurate docs in `game.rs`, `main.rs`, `menu.rs` and
+  `render.rs` (shared active map via `BR_MAP`, local median-of-5 clock
+  offset, handled `HitConfirm`/`LootPickupResult` arms).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

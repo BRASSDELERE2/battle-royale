@@ -133,7 +133,9 @@ Working, in the current build:
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F6 graphics hotkeys,
-  F10 HUD toggle, and F12: screenshot), and the main-menu footer hint line
+  F10 HUD toggle, and F12: screenshot) plus the gamepad mapping (sticks
+  move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
+  main-menu footer hint line
   lists F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
@@ -188,7 +190,8 @@ Working, in the current build:
   the shrinking radius (live matches only, pulsing while you are outside
   it), floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (the nearest crate inside
-  pickup range scales up 1.18x to highlight it), and drifting warm dust motes
+  pickup range scales up 1.18x and its beacon beam widens to 1.6x to
+  highlight it), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
