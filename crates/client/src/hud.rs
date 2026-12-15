@@ -188,6 +188,9 @@ const NAMEPLATE_Z_INDEX: i32 = 20;
 pub struct HudState {
     debug_visible: bool,
     help_visible: bool,
+    /// Whether the whole in-game HUD is hidden by the F10 toggle (for clean
+    /// screenshots). Reset to false on startup; toggled only by F10.
+    pub hud_hidden: bool,
     refresh_timer: f32,
     frames: u32,
     acc: f32,
@@ -228,6 +231,7 @@ impl Default for HudState {
         Self {
             debug_visible: true,
             help_visible: false,
+            hud_hidden: false,
             refresh_timer: 0.0,
             frames: 0,
             acc: 0.0,
@@ -472,6 +476,14 @@ pub fn fight_banner_alpha(timer: f32, duration: f32) -> f32 {
 /// (unit-tested).
 pub fn scoreboard_visible(tab_held: bool, match_live: bool) -> bool {
     tab_held && match_live
+}
+
+/// Combined HUD visibility rule: the in-game HUD (panels, texts, crosshair,
+/// kill feed, banners, vignette, debug/help overlays and nameplates) is shown
+/// only when no menu screen is open and the player has not toggled it off
+/// with F10. Pure (unit-tested).
+pub fn hud_visible(menu_open: bool, hud_hidden: bool) -> bool {
+    !(menu_open || hud_hidden)
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -1624,18 +1636,26 @@ fn update_hud(
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
+    // F10: hide/show the whole in-game HUD so players can take clean
+    // screenshots; pressing F10 again restores it.
+    if keys.just_pressed(KeyCode::F10) {
+        hud.hud_hidden = !hud.hud_hidden;
+    }
     // Menu gate: HUD panels + sibling texts hide while any menu screen
     // is open (in-game HUD must not render over the main/settings UI).
     let menu_open = menu
         .as_deref()
         .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    // Combined hide gate for every HUD element in this system: any menu open
+    // OR the player toggled the HUD off with F10.
+    let hide_hud = !hud_visible(menu_open, hud.hud_hidden);
     // Tab-held scoreboard: only while Tab is down, the match is live
-    // (`lobby_state == 2`) and no menu is open.
+    // (`lobby_state == 2`) and the HUD is not hidden (menu / F10 toggle).
     let show_board =
-        scoreboard_visible(keys.pressed(KeyCode::Tab), local.lobby_state == 2) && !menu_open;
+        scoreboard_visible(keys.pressed(KeyCode::Tab), local.lobby_state == 2) && !hide_hud;
     let board_just_opened = show_board && !hud.scoreboard_shown;
     for (mut v, board_panel) in &mut panels_texts.p0() {
-        *v = if menu_open || (board_panel.is_some() && !show_board) {
+        *v = if hide_hud || (board_panel.is_some() && !show_board) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -1761,10 +1781,10 @@ fn update_hud(
 
     // Pooled kill-feed rows (every frame, cheap): row `i` mirrors deque
     // index `i` (newest first at row 0). Text is only rewritten when the
-    // entry changed; colour follows the entry kind. Hidden while a menu is
-    // open or when the row has no live entry.
+    // entry changed; colour follows the entry kind. Hidden while the HUD is
+    // hidden (menu open or F10 toggle) or when the row has no live entry.
     for (row, mut text, mut color, mut vis) in panels_texts.p4().iter_mut() {
-        let entry = if menu_open { None } else { hud.feed.get(row.0) };
+        let entry = if hide_hud { None } else { hud.feed.get(row.0) };
         if let Some((kind, msg, _)) = entry {
             if **text != *msg {
                 **text = msg.clone();
@@ -1776,12 +1796,12 @@ fn update_hud(
         }
     }
 
-    // Pooled zone shrink warning banner (upper-centre): hidden while a menu
-    // is open or the timer has expired; text is rebuilt only when the
-    // radius line changes, and the orange tint fades over the last
-    // ZONE_BANNER_FADE_S seconds.
+    // Pooled zone shrink warning banner (upper-centre): hidden while the HUD
+    // is hidden (menu open or F10 toggle) or the timer has expired; text is
+    // rebuilt only when the radius line changes, and the orange tint fades
+    // over the last ZONE_BANNER_FADE_S seconds.
     for (mut text, mut color, mut vis) in &mut panels_texts.p5() {
-        if menu_open || hud.zone_banner_timer <= 0.0 {
+        if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
             let line = format!("ZONE SHRINKING  |  R{:.0}m", local.zone_radius);
@@ -1798,12 +1818,12 @@ fn update_hud(
         }
     }
 
-    // Pooled weapon equip toast (bottom-centre): hidden while a menu is
-    // open or the timer has expired; the label is rebuilt only when the
-    // weapon name changes, and the warm gold tint fades over the last
-    // EQUIP_TOAST_FADE_S seconds.
+    // Pooled weapon equip toast (bottom-centre): hidden while the HUD is
+    // hidden (menu open or F10 toggle) or the timer has expired; the label
+    // is rebuilt only when the weapon name changes, and the warm gold tint
+    // fades over the last EQUIP_TOAST_FADE_S seconds.
     for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
-        if menu_open || hud.equip_toast_timer <= 0.0 {
+        if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
             let line = equip_toast_line(&local.weapon.name);
@@ -1820,12 +1840,12 @@ fn update_hud(
         }
     }
 
-    // Pooled match-start "FIGHT!" banner (centre): hidden while a menu is
-    // open or the timer has expired; the text is preset to "FIGHT!" at
-    // spawn, and the gold tint fades over the last FIGHT_BANNER_FADE_S
-    // seconds.
+    // Pooled match-start "FIGHT!" banner (centre): hidden while the HUD is
+    // hidden (menu open or F10 toggle) or the timer has expired; the text is
+    // preset to "FIGHT!" at spawn, and the gold tint fades over the last
+    // FIGHT_BANNER_FADE_S seconds.
     for (_text, mut color, mut vis) in &mut panels_texts.p7() {
-        if menu_open || hud.fight_banner_timer <= 0.0 {
+        if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
             color.0 = Color::srgba(
@@ -1846,8 +1866,8 @@ fn update_hud(
     };
     // Frame vignette: red for health damage / low HP, blue for shield-only
     // hits (see vignette_rgba for the palette and dominance rule). Zero
-    // alpha while any menu is open.
-    let vig = if menu_open {
+    // alpha while the HUD is hidden (any menu open or F10 toggle).
+    let vig = if hide_hud {
         [
             VIGNETTE_RED_RGB[0],
             VIGNETTE_RED_RGB[1],
@@ -1900,8 +1920,9 @@ fn update_hud(
     let show_hit = local.hitmarker_timer > 0.0;
 
     // Dynamic crosshair: spread from horizontal speed, recoil/muzzle heat
-    // and airtime; wider + dimmed while reloading, hidden with a menu open
-    // or while dead. Only Val/Color writes, no allocation.
+    // and airtime; wider + dimmed while reloading, hidden while the HUD is
+    // hidden (menu open / F10 toggle) or while dead. Only Val/Color writes,
+    // no allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
@@ -1917,7 +1938,7 @@ fn update_hud(
         local.reloading > 0.0,
     ) + hit_pop)
         .min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
-    let cross_show = !menu_open && local.state.alive;
+    let cross_show = !hide_hud && local.state.alive;
     // Reload dim wins; otherwise an active hitmarker flashes the ticks
     // white (red-orange on a confirmed kill) over the normal colour.
     let cross_color = if local.reloading > 0.0 {
@@ -2044,7 +2065,7 @@ fn update_hud(
     });
     let help_line: Option<String> = if hud.help_visible && refresh {
         Some(format!(
-            "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F12: screenshot",
+            "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F12: screenshot  F10: HUD",
             bindings.forward,
             bindings.back,
             bindings.left,
@@ -2129,7 +2150,7 @@ fn update_hud(
             countdown: countdown_m,
             vis,
         } = row;
-        let mut show = !menu_open;
+        let mut show = !hide_hud;
         if health.is_some() {
             if let Some(s) = &health_line
                 && **text != *s
@@ -2276,6 +2297,7 @@ fn update_nameplates(
     remotes: Res<RemotePlayers>,
     world: Res<LocalWorld>,
     menu: Option<Res<crate::menu::MenuState>>,
+    hud: Option<Res<HudState>>,
     cameras: WorldCameraQuery,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut slots: Query<(
@@ -2290,8 +2312,11 @@ fn update_nameplates(
     let menu_open = menu
         .as_deref()
         .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    // Same combined gate as the rest of the HUD: nameplates also hide while
+    // the F10 toggle has the HUD off (HudState may be absent, so tolerate it).
+    let hud_hidden = hud.as_deref().is_some_and(|h| h.hud_hidden);
     let mut placed: [Option<NameplatePlacement>; NAMEPLATE_SLOTS] = [None; NAMEPLATE_SLOTS];
-    if !menu_open
+    if hud_visible(!menu_open, hud_hidden)
         && let Ok((camera, cam_xf)) = cameras.single()
         && let Ok(window) = windows.single()
     {
@@ -3616,5 +3641,16 @@ mod tests {
         assert!(mid.to_srgba().red > mid.to_srgba().green);
         assert!(AMMO_LOW_COLOR.to_srgba().red > AMMO_LOW_COLOR.to_srgba().green);
         assert!(AMMO_LOW_PULSE_COLOR.to_srgba().red > AMMO_LOW_PULSE_COLOR.to_srgba().green);
+    }
+
+    #[test]
+    fn hud_visible_truth_table() {
+        // Visible only when no menu is open AND the F10 toggle is off.
+        assert!(hud_visible(false, false));
+        assert!(!hud_visible(true, false));
+        assert!(!hud_visible(false, true));
+        assert!(!hud_visible(true, true));
+        // Default HudState starts with the HUD shown.
+        assert!(!HudState::default().hud_hidden);
     }
 }
