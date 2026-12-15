@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#718)
+## Client feature/graphics pass (2026-12-15, PRs #394-#720)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3040,6 +3040,26 @@
   Module/system docs updated; tests
   `screenshot_toast_font_size_matches_spawn_base` and
   `screenshot_toast_font_size_pops_and_decays` added (635 tests at merge).
+- **Equip toast weapon stats (#720)**: `hud.rs` gains pure
+  `pub fn equip_toast_mode_label(automatic: bool) -> &'static str` (`AUTO`
+  when automatic else `SEMI`, upper-case toast style, case-insensitive
+  parity with the lower-case `crate::game::fire_mode_label`) and
+  `pub fn equip_toast_reload_s(reload_s: f32) -> f32` (delegates to
+  `crate::game::pickup_prompt_reload_s`: positive finite pass-through;
+  zero, negative, non-finite or NaN -> 0.0) right before
+  `equip_toast_stats_line`. `equip_toast_stats_line(def)` now renders
+  `EQUIPPED  {NAME}  ({mag} MAG, {dmg:.0} DMG, {MODE}, {reload:.1}S
+  RELOAD)` (previously ending at `{dmg:.0} DMG)`), keeping the
+  trimmed/upper-cased name with trimmed-id fallback, total damage
+  `damage * pellets.max(1)` with non-finite/negative/overflow -> 0, and
+  single-line deterministic ASCII; the stats suffix now matches the
+  floor-loot pickup prompt's mode and reload stats. Module/function docs
+  updated; `equip_toast_stats_line_formats_mag_and_total_damage` and
+  `equip_toast_stats_line_matches_catalog_weapons` updated for the new
+  tail, and `equip_toast_mode_and_reload_helpers`,
+  `equip_toast_stats_line_includes_mode_and_reload` added (0.34 ->
+  `0.3S RELOAD`, 2.26 -> `2.3S RELOAD`, bad reloads -> `0.0S RELOAD`;
+  637 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
