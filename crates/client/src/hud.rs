@@ -1096,6 +1096,30 @@ pub fn pickup_feed_line(notice: u32, last_seen: u32, name: &str) -> Option<(u32,
     }
 }
 
+/// How the local kill count changed since the HUD last observed it.
+/// `Resync` marks a downward jump (a `MatchStart` reset of `local.kills` to
+/// zero), which updates the tracked counter silently; `Kill` marks an
+/// increase, which updates the counter and pushes the own-kill feed line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillsDelta {
+    None,
+    Resync,
+    Kill,
+}
+
+/// Classifies `cur` against the previously observed kill count `prev`.
+/// Pure; `Resync` on decreases so a match reset never emits a feed line and
+/// never leaves the tracked counter stale above the new match's kills.
+pub fn kills_delta(prev: u32, cur: u32) -> KillsDelta {
+    if cur < prev {
+        KillsDelta::Resync
+    } else if cur > prev {
+        KillsDelta::Kill
+    } else {
+        KillsDelta::None
+    }
+}
+
 fn feed_push(feed: &mut VecDeque<(FeedKind, String, f32)>, kind: FeedKind, msg: String) {
     feed.push_front((kind, msg, 0.0));
     while feed.len() > FEED_MAX {
@@ -1915,13 +1939,20 @@ fn update_hud(
     while hud.feed.back().is_some_and(|(_, _, a)| *a > FEED_TTL_S) {
         hud.feed.pop_back();
     }
-    if local.kills > hud.prev_kills {
-        hud.prev_kills = local.kills;
-        feed_push(
-            &mut hud.feed,
-            FeedKind::OwnKill,
-            "You > kill confirmed".to_string(),
-        );
+    // `MatchStart` resets `local.kills` to 0 in game.rs, so a downward jump
+    // resyncs `prev_kills` silently (no feed line) and the next match's first
+    // own kill feeds normally.
+    match kills_delta(hud.prev_kills, local.kills) {
+        KillsDelta::Resync => hud.prev_kills = local.kills,
+        KillsDelta::Kill => {
+            hud.prev_kills = local.kills;
+            feed_push(
+                &mut hud.feed,
+                FeedKind::OwnKill,
+                "You > kill confirmed".to_string(),
+            );
+        }
+        KillsDelta::None => {}
     }
     if let Some((seen, line)) = pickup_feed_line(
         local.pickup_notice,
@@ -4110,6 +4141,59 @@ mod tests {
             assert!((c.red - 1.0).abs() < 1e-4, "{c:?}");
             assert!((c.green - 0.5).abs() < 1e-4, "{c:?}");
             assert!((c.blue - 0.25).abs() < 1e-4, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn kills_delta_rules() {
+        assert_eq!(kills_delta(0, 0), KillsDelta::None);
+        assert_eq!(kills_delta(0, 1), KillsDelta::Kill);
+        assert_eq!(kills_delta(3, 4), KillsDelta::Kill);
+        assert_eq!(kills_delta(4, 0), KillsDelta::Resync);
+        assert_eq!(kills_delta(4, 3), KillsDelta::Resync);
+        assert_eq!(kills_delta(5, 5), KillsDelta::None);
+        assert_eq!(kills_delta(u32::MAX, 0), KillsDelta::Resync);
+        assert_eq!(kills_delta(0, u32::MAX), KillsDelta::Kill);
+    }
+
+    #[test]
+    fn kills_delta_resync_then_first_kill_feeds() {
+        // Mirrors update_hud's match arms: only Kill bumps prev_kills and
+        // pushes the own-kill feed line; Resync silently resyncs prev_kills
+        // downward (as on MatchStart resetting local.kills to 0).
+        fn step(prev: &mut u32, cur: u32, feed_len: &mut usize) {
+            match kills_delta(*prev, cur) {
+                KillsDelta::Resync => *prev = cur,
+                KillsDelta::Kill => {
+                    *prev = cur;
+                    *feed_len += 1;
+                }
+                KillsDelta::None => {}
+            }
+        }
+
+        let mut prev = 5u32;
+        let mut feed_len = 0usize;
+        // Match reset: 5 -> 0 resyncs without a feed line.
+        assert_eq!(kills_delta(prev, 0), KillsDelta::Resync);
+        assert_ne!(kills_delta(prev, 0), KillsDelta::Kill);
+        step(&mut prev, 0, &mut feed_len);
+        assert_eq!(prev, 0);
+        assert_eq!(feed_len, 0);
+        // First kill of the new match now feeds.
+        assert_eq!(kills_delta(prev, 1), KillsDelta::Kill);
+        step(&mut prev, 1, &mut feed_len);
+        assert_eq!(prev, 1);
+        assert_eq!(feed_len, 1);
+        // Steady state does not feed again.
+        assert_eq!(kills_delta(prev, 1), KillsDelta::None);
+        step(&mut prev, 1, &mut feed_len);
+        assert_eq!(prev, 1);
+        assert_eq!(feed_len, 1);
+        // Resync from any previous count never reports Kill.
+        for cur in 0..5u32 {
+            assert_eq!(kills_delta(5, cur), KillsDelta::Resync);
+            assert_ne!(kills_delta(5, cur), KillsDelta::Kill);
         }
     }
 }
