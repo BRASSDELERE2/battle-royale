@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#603)
+## Client feature/graphics pass (2026-12-15, PRs #394-#605)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1779,6 +1779,25 @@
   tests `weapon_slots_line_formats_slots_and_marks_active`,
   `weapon_slots_line_trims_names_and_falls_back_to_id` and
   `weapon_slots_line_handles_many_slots`.
+- **Ammo panel reload bar heating (#605)**: `hud.rs` gains
+  `AMMO_BAR_LOW_COLOR = Color::srgb(0.92, 0.28, 0.20)` and
+  `AMMO_BAR_IDLE_COLOR = Color::srgb(0.55, 0.62, 0.72)` next to the reload
+  bar constants, plus pure
+  `pub fn ammo_bar_progress(reloading: f32, reload_s: f32, ammo: u32,
+  mag_size: u32) -> f32`: when both reloading and reload_s are finite and
+  positive it returns `reload_progress(reloading, reload_s)`, else the
+  magazine fraction via `frac` (0.0 when `mag_size == 0`). Pure
+  `pub fn ammo_bar_color(reloading: f32, reload_s: f32, low_ammo: bool,
+  alive: bool, progress: f32) -> Color` returns
+  `reload_bar_fill_color(progress)` during a valid active reload (warm
+  amber heating to bright pale gold in sync with the crosshair bar), else
+  `AMMO_BAR_LOW_COLOR` when `low_ammo && alive`, else `AMMO_BAR_IDLE_COLOR`;
+  invalid/non-finite reload durations take the low/idle branch. `update_hud`
+  now calls `ammo_bar_progress(...)` and `ammo_bar_color(...)` instead of
+  the inline reload fraction and fixed amber colour; the fills loop and
+  `ReloadFill` spawn/marker stay untouched. Module docs updated; tests
+  `ammo_bar_progress_uses_reload_or_mag_fraction` and
+  `ammo_bar_color_heats_during_reload_and_keeps_low_idle`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
