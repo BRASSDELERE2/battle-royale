@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#705)
+## Client feature/graphics pass (2026-12-15, PRs #394-#708)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2871,6 +2871,47 @@
   and `settings_header_line_live_branch_includes_debug_gizmos_state` added;
   existing header tests updated for the fourth arg (`None` stats) and the
   ` | gizmos off` suffix (616 tests passed at merge).
+- **Low-cloud warm tint breath (#707)**: `sky.rs` gains
+  `LOW_CLOUD_TINT_NEUTRAL_RGB = [1.0, 1.0, 1.0]`,
+  `LOW_CLOUD_TINT_WARM_RGB = [1.05, 0.99, 0.90]` and
+  `LOW_CLOUD_TINT_RAD_PER_S = 0.45` right after the high-cloud tint
+  constants, plus pure `pub fn low_cloud_tint(t: f32) -> [f32; 3]` right
+  after `high_cloud_tint`: non-finite `t` returns neutral, otherwise
+  `s = 0.5 + 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)` interpolates each
+  channel from neutral (trough) to warm (crest), always finite, bounded
+  between neutral and warm with `r >= g >= b`. The ~13.96 s cycle is
+  slower than the high layer's 0.6 rad/s breath so the layers drift out of
+  phase; the warm crest is slightly warmer and stronger than the high
+  layer's `[1.06, 1.01, 0.94]`. New system `breathe_low_clouds` (after
+  `breathe_high_clouds`) reads time, computes `low_cloud_tint(t)` and
+  writes shared material `base_color = Color::srgba(tint[0], tint[1],
+  tint[2], 1.0)` (alpha fixed 1.0, opaque) for every `CloudLayer` entity
+  only when changed, via `Option<ResMut<Assets<StandardMaterial>>>` for
+  headless safety; `sky::install` tuple is now `(drift_clouds,
+  pulse_sun_disc, breathe_high_clouds, breathe_low_clouds)`. Module docs
+  updated; tests `low_cloud_tint_breathes_warm_bounded_and_safe` and
+  `low_cloud_tint_constants_and_periodicity` added (618 tests passed at
+  merge). High layer, dome, sun and drift are untouched.
+- **Low-HP vignette warm crest (#708)**: `hud.rs` makes
+  `VIGNETTE_RED_RGB = [1.0, 0.08, 0.04]` pub and adds
+  `VIGNETTE_LOW_PULSE_RGB = [1.0, 0.34, 0.12]` right after it. Pure
+  `pub fn vignette_red_tint(hp_frac, flash, t) -> [f32; 3]` (beside
+  `vignette_alpha`/`vignette_rgba`) sanitises inputs like `vignette_rgba`
+  (non-finite hp -> 1.0, flash -> 0.0, t -> 0.0; finite clamped 0..=1) and
+  returns flat `VIGNETTE_RED_RGB` outside `0.0 < hp_frac < LOW_HP_FRAC`
+  (full, mid, dead and NaN HP stay red). Inside that range
+  `pulse = 0.5 + 0.5 * sin(t * 5.0)` and `low_a`/`flash_a` match
+  `vignette_alpha` exactly, with weight `w = pulse * ((low_a - flash_a) /
+  low_a).clamp(0.0, 1.0)` lerping each channel from red to warm orange:
+  pulse alone warms fully at the crest, stays deep red at the trough and
+  sits at the midpoint at `t = 0`; a dominating fresh health flash keeps
+  pure red and warmth returns smoothly as the flash decays. The red branch
+  of `vignette_rgba` now returns `vignette_red_tint(hp_frac, hp_flash, t)`
+  RGB with unchanged `red_a` alpha; blue shield branch and all alpha/flash
+  math unchanged. Module/palette/frame comments updated; tests
+  `vignette_red_tint_warms_low_hp_crest_and_guards` and
+  `vignette_rgba_low_hp_tint_warms_and_keeps_alpha` added, existing
+  vignette tests pass unchanged (618 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

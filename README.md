@@ -382,7 +382,18 @@ Working, in the current build:
   and resets when alive again, keeping the `YOU DIED` text content, 28 px
   size, death red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
-  vignette pulse beside the red health vignette; while shield is low
+  vignette pulse beside the red health vignette; while low health drives
+  that red damage vignette its RGB now warms from deep red
+  `VIGNETTE_RED_RGB` `[1.0, 0.08, 0.04]` toward hot orange
+  `VIGNETTE_LOW_PULSE_RGB` `[1.0, 0.34, 0.12]` at the pulse crest via
+  `vignette_red_tint(hp_frac, flash, t)` (weight `pulse * ((low_a -
+  flash_a) / low_a).clamp(0.0, 1.0)` with `pulse = 0.5 + 0.5 *
+  sin(t * 5.0)` and `low_a`/`flash_a` matching `vignette_alpha`): troughs
+  stay deep red, fresh dominating health flashes keep pure red and warmth
+  returns smoothly as the flash decays, full/mid/dead/NaN HP stays flat
+  red, `t = 0` and non-finite time sit at the midpoint, while
+  `vignette_rgba` alphas, shield blue tint and flash timing stay
+  unchanged; while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
   with a fresh hit flash still taking precedence. While health is low
   (above 0 and below 30%) the health bar pulses between deep red and
@@ -579,7 +590,16 @@ Working, in the current build:
   neutral white `[1.0, 1.0, 1.0]` at the trough to subtle warm
   `[1.06, 1.01, 0.94]` at the crest, with non-finite time falling back to
   neutral white at full alpha, while the alpha breath, vertex
-  colours/palettes, drift, low clouds, sky dome and sun disc are untouched),
+  colours/palettes, drift, sky dome and sun disc are untouched; the opaque
+  low cloud layer now breathes a slow warm sunset tint via `low_cloud_tint`
+  (`breathe_low_clouds`), from neutral white `LOW_CLOUD_TINT_NEUTRAL_RGB`
+  `[1.0, 1.0, 1.0]` at the trough to warm `LOW_CLOUD_TINT_WARM_RGB`
+  `[1.05, 0.99, 0.90]` at the crest at
+  `LOW_CLOUD_TINT_RAD_PER_S = 0.45` rad/s (~13.96 s cycle, slower than the
+  high layer so the layers drift out of phase; non-finite time stays
+  neutral), with alpha fixed at 1.0 so the layer stays opaque and the
+  shared material written only when changed (drift, high layer, dome and
+  sun disc unchanged)),
   High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
