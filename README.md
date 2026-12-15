@@ -178,7 +178,10 @@ Working, in the current build:
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
-  as NEXT mm:ss, local kills and per-player health/OUT rows), and
+  as NEXT mm:ss, local kills and per-player health/OUT rows; the alive local
+  `YOU` row reads `YOU  HP h/max  SH s/max  KILLS n` with health, shield,
+  max health and max shield rounded and sanitized, dead players stay
+  `YOU  OUT`, and remote rows and the header are unchanged), and
   projected nameplates over visible
   remote players (id + health + rounded distance, nearest 5 m capped at
   80 m, colour-coded green/amber/red, pooled; labels fade gently toward
