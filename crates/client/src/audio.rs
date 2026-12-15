@@ -1266,10 +1266,11 @@ impl ProcessedCue {
     /// to the downloaded CC0/CC-BY files in `assets/sfx/` (see
     /// docs/ASSETS_DOWNLOADED.md). Events with no suitable downloaded
     /// sound return `None` and stay silent rather than faking audio:
-    /// jump/slide/mantle, grapple, bullet whiz, ambience/music loops.
+    /// looping slide/grapple/zone cues and unmapped ambience areas.
     /// Surface/weapon candidates are the nearest honest neighbours
     /// (stone/dirt footsteps = concrete pack files, metal = light metal
-    /// impacts); audition against the real thing when better packs land.
+    /// impacts, movement/grapple foley = RPG Audio cloth/knife/metal
+    /// clicks); audition against the real thing when better packs land.
     pub fn asset_path(&self) -> Option<String> {
         let v = self.variant;
         let n5 = |prefix: &str| format!("sfx/{}_{:03}.ogg", prefix, v % 5);
@@ -1292,10 +1293,18 @@ impl ProcessedCue {
             // click, slide/mantle = cloth. Audition pending.
             SfxEvent::Jump => "sfx/rpg_cloth3.ogg".into(),
             SfxEvent::SlideStart => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
+            // Slide-end cloth foley candidate (same cloth family as
+            // SlideStart; audition pending).
+            SfxEvent::SlideEnd => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
             SfxEvent::Mantle => "sfx/rpg_clothBelt.ogg".into(),
             SfxEvent::GrappleFire => format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1),
+            // Rope-travel whoosh candidate (same knife-slice pack as
+            // GrappleFire; audition pending).
+            SfxEvent::GrappleRopeTravel => format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1),
             SfxEvent::GrappleAttach => "sfx/rpg_metalClick.ogg".into(),
             SfxEvent::GrappleRelease => "sfx/rpg_dropLeather.ogg".into(),
+            // Subtle ready tick candidate (audition pending).
+            SfxEvent::GrappleCooldownReady => "sfx/tick_001.ogg".into(),
             SfxEvent::LandSoft => n5("impactSoft_medium"),
             SfxEvent::LandHard => n5("impactSoft_heavy"),
             // Round-3 whiz-by recordings (Freesound, per-page licenses in
@@ -1321,11 +1330,11 @@ impl ProcessedCue {
                 }
             }
             SfxEvent::MenuMusicLoop => "sfx/music_menu_loop.ogg".into(),
+            // Loops and unmapped ambience areas stay silent until suitable
+            // loop recordings land (SlideEnd, GrappleRopeTravel and
+            // GrappleCooldownReady map to candidates above).
             SfxEvent::SlideLoop
-            | SfxEvent::SlideEnd
-            | SfxEvent::GrappleRopeTravel
             | SfxEvent::GrapplePullLoop
-            | SfxEvent::GrappleCooldownReady
             | SfxEvent::ZoneShrinkLoop
             | SfxEvent::AmbienceLoop { .. } => return None,
             SfxEvent::WeaponFire { weapon, .. } => match weapon {
@@ -2431,5 +2440,68 @@ mod tests {
             footstep(Surface::Metal, true).slug(),
             "footstep_metal_sprint"
         );
+    }
+
+    #[test]
+    fn newly_wired_cues_resolve_asset_paths() {
+        let processed = |event: SfxEvent, variant: u8| ProcessedCue {
+            event,
+            pos: None,
+            gain: 1.0,
+            gain_db: 0.0,
+            distance_gain: 1.0,
+            pitch_mult: 1.0,
+            gain_offset_db: 0.0,
+            variant,
+            lowpass_norm: 1.0,
+            occluded: false,
+            dist: 0.0,
+            priority: Priority::Normal,
+            bus: AudioBus::Sfx,
+            group: event.group(),
+            voice_id: 0,
+        };
+        for v in 0..8u8 {
+            let slide = processed(SfxEvent::SlideEnd, v)
+                .asset_path()
+                .expect("SlideEnd maps to a candidate");
+            assert!(slide.contains("rpg_cloth"), "{slide}");
+            assert_eq!(slide, format!("sfx/rpg_cloth{}.ogg", v % 4 + 1));
+            let rope = processed(SfxEvent::GrappleRopeTravel, v)
+                .asset_path()
+                .expect("GrappleRopeTravel maps to a candidate");
+            assert!(rope.contains("rpg_knifeSlice"), "{rope}");
+            assert_eq!(rope, format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1));
+        }
+        assert_eq!(
+            processed(SfxEvent::GrappleCooldownReady, 0)
+                .asset_path()
+                .as_deref(),
+            Some("sfx/tick_001.ogg")
+        );
+        assert_eq!(
+            processed(SfxEvent::GrappleCooldownReady, 5)
+                .asset_path()
+                .as_deref(),
+            Some("sfx/tick_001.ogg")
+        );
+        // Loops and unmapped ambience areas remain silent.
+        for (event, variant) in [
+            (SfxEvent::SlideLoop, 0),
+            (SfxEvent::GrapplePullLoop, 0),
+            (SfxEvent::ZoneShrinkLoop, 0),
+            (
+                SfxEvent::AmbienceLoop {
+                    area: AmbienceArea::SmallRoom,
+                },
+                0,
+            ),
+        ] {
+            assert_eq!(
+                processed(event, variant).asset_path(),
+                None,
+                "{event:?} should stay silent"
+            );
+        }
     }
 }
