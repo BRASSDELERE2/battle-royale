@@ -1365,6 +1365,33 @@ pub fn reload_transition(was_reloading: bool, reloading: f32) -> Option<bool> {
     (now != was_reloading).then_some(now)
 }
 
+/// True when the authoritative `MatchEnd` winner is the local player:
+/// picks the victory stinger (true) vs the defeat stinger (false) in
+/// `net_recv`. An unknown local id (`None`, e.g. before Welcome) never
+/// counts as a victory.
+pub fn match_end_is_victory(local_player_id: Option<u16>, winner_id: u16) -> bool {
+    local_player_id == Some(winner_id)
+}
+
+/// True on the lobby-to-countdown edge that should play the countdown tick
+/// cue once: `new_state == 1` while `prev_state != 1` (lobby states:
+/// 0 lobby / 1 countdown / 2 live / 3 ended). Re-announcing countdown while
+/// already in state 1 is silent, and any non-countdown transition is silent.
+/// A fresh countdown after a live or ended state (e.g. 2 -> 1 or 3 -> 1)
+/// does fire, since the previous countdown is over.
+pub fn lobby_countdown_started(prev_state: u8, new_state: u8) -> bool {
+    prev_state != 1 && new_state == 1
+}
+
+/// True when the equipped weapon id actually changes, used by `net_recv`
+/// to play `SfxEvent::Equip` only for authoritative switches that differ
+/// from the locally predicted weapon (optimistic local switches already
+/// played the cue and updated `local.weapon.id`, so the confirming
+/// `WeaponState` does not double-play).
+pub fn weapon_equip_changed(prev_id: &str, new_id: &str) -> bool {
+    prev_id != new_id
+}
+
 /// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
 /// as one wheel notch. Bevy reports line-based mice in
 /// `MouseScrollUnit::Line` (one notch is +/-1.0) and touchpads / some
@@ -1532,6 +1559,7 @@ fn fixed_tick(
                     && target.id != local.weapon.id
                 {
                     equip_weapon_locally(&mut local, &target);
+                    audio_q.push_event(SfxEvent::Equip);
                     net.send(&ClientMsg::Reliable(ReliableClientEvent::SwitchWeapon {
                         weapon_id: target.id,
                     }));
@@ -1546,6 +1574,7 @@ fn fixed_tick(
                 && target.id != local.weapon.id
             {
                 equip_weapon_locally(&mut local, &target);
+                audio_q.push_event(SfxEvent::Equip);
                 net.send(&ClientMsg::Reliable(
                     ReliableClientEvent::SwitchWeaponPrevious,
                 ));
@@ -1580,6 +1609,7 @@ fn fixed_tick(
                 let target = local.owned_weapons[next].clone();
                 if target.id != local.weapon.id {
                     equip_weapon_locally(&mut local, &target);
+                    audio_q.push_event(SfxEvent::Equip);
                     net.send(&ClientMsg::Reliable(ReliableClientEvent::SwitchWeapon {
                         weapon_id: target.id,
                     }));
@@ -2033,12 +2063,16 @@ fn net_recv(
                     total,
                     state,
                 } => {
+                    let prev_state = local.lobby_state;
                     menu.lobby_ready_count = ready.len() as u32;
                     menu.lobby_total = total as u32;
                     menu.lobby_state = state;
                     local.lobby_ready = ready;
                     local.lobby_total = total;
                     local.lobby_state = state;
+                    if lobby_countdown_started(prev_state, state) {
+                        audio_q.push_event(SfxEvent::Countdown);
+                    }
                     eprintln!(
                         "client: LobbyUpdate ready={} total={total} state={state}",
                         local.lobby_ready.len()
@@ -2173,6 +2207,11 @@ fn net_recv(
                     if net.player_id == Some(winner_id) {
                         local.placement_est = Some(1);
                     }
+                    audio_q.push_event(if match_end_is_victory(net.player_id, winner_id) {
+                        SfxEvent::VictoryStinger
+                    } else {
+                        SfxEvent::DefeatStinger
+                    });
                     eprintln!("client: MatchEnd winner={winner_id}");
                     // Back to the main menu for the next Play/Ready cycle.
                     menu.screen = MenuScreen::Main;
@@ -2182,6 +2221,7 @@ fn net_recv(
                 }
                 ReliableServerEvent::ZoneWarning { new_radius } => {
                     local.zone_radius = new_radius;
+                    audio_q.push_event(SfxEvent::ZoneWarning);
                     eprintln!("client: ZoneWarning radius={new_radius:.1}");
                 }
                 ReliableServerEvent::ShopResult {
@@ -2215,7 +2255,11 @@ fn net_recv(
                     slots,
                 } => {
                     // Authoritative inventory: overrides optimistic switch.
+                    let equip_changed = weapon_equip_changed(&local.weapon.id, &equipped);
                     local.apply_weapon_state(&equipped, &previous, &slots);
+                    if equip_changed {
+                        audio_q.push_event(SfxEvent::Equip);
+                    }
                     eprintln!(
                         "client: WeaponState equipped={equipped} previous={previous} slots={}",
                         slots.len()
@@ -5154,5 +5198,42 @@ mod tests {
         }
         assert!(tilt < 0.1, "tilt after settling was {tilt}");
         assert!(tilt >= 0.0);
+    }
+
+    #[test]
+    fn match_end_is_victory_truth_table() {
+        assert!(match_end_is_victory(Some(5), 5));
+        assert!(!match_end_is_victory(Some(5), 6));
+        assert!(!match_end_is_victory(None, 5));
+        assert!(!match_end_is_victory(None, 0));
+        // Player id 0 is a real id, not a "none" sentinel.
+        assert!(match_end_is_victory(Some(0), 0));
+    }
+
+    #[test]
+    fn lobby_countdown_started_edges() {
+        // Lobby (0) -> countdown (1): start, play the tick.
+        assert!(lobby_countdown_started(0, 1));
+        // Repeated countdown updates while already in state 1: silent.
+        assert!(!lobby_countdown_started(1, 1));
+        // Fresh countdown after a live round (2): previous countdown is
+        // over, so this is a new start and plays the tick.
+        assert!(lobby_countdown_started(2, 1));
+        // No countdown state involved: silent.
+        assert!(!lobby_countdown_started(0, 0));
+        assert!(!lobby_countdown_started(1, 2));
+        assert!(!lobby_countdown_started(3, 0));
+        assert!(!lobby_countdown_started(0, 3));
+        // Fresh countdown after an ended round (3): also a new start.
+        assert!(lobby_countdown_started(3, 1));
+    }
+
+    #[test]
+    fn weapon_equip_changed_edges() {
+        assert!(weapon_equip_changed("rifle", "shotgun"));
+        assert!(!weapon_equip_changed("rifle", "rifle"));
+        assert!(weapon_equip_changed("", "rifle"));
+        assert!(weapon_equip_changed("rifle", ""));
+        assert!(!weapon_equip_changed("", ""));
     }
 }
