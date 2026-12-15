@@ -103,8 +103,10 @@ pub enum MenuScreen {
 
 /// Lines shown by the Controls screen, derived from the live
 /// [`KeyBindings`] resource so the panel always matches what the game
-/// actually reads. Fixed-order, deterministic, one entry per display
-/// line (never empty); read-only (no rebinding UI yet).
+/// actually reads, including the fixed in-game graphics/screenshot
+/// hotkeys (F2 quality, F3 AA, F4 CAS, F5 wireframe, F6 fog, F10 HUD,
+/// F11 fullscreen, F12 screenshot). Fixed-order, deterministic, one entry
+/// per display line (never empty); read-only (no rebinding UI yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     vec![
         format!(
@@ -124,7 +126,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
-        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD / F11 fullscreen".to_string(),
+        "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
 }
@@ -3324,6 +3326,8 @@ mod tests {
             "F2",
             "F3",
             "F4",
+            "F5",
+            "wireframe",
             "F6",
             "F10",
             "F11",
@@ -3359,17 +3363,31 @@ mod tests {
             "F2 quality",
             "F3 AA",
             "F4 CAS",
+            "F5 wireframe",
             "F6 fog",
             "F10 HUD",
             "F11 fullscreen",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
+        let in_game = "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F10 HUD / F11 fullscreen";
         assert!(
-            joined.contains(
-                "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD / F11 fullscreen"
-            ),
-            "in-game keys line must document F11 fullscreen:\n{joined}"
+            joined.contains(in_game),
+            "in-game keys line must document F5 wireframe and F11 fullscreen:\n{joined}"
+        );
+        let in_game_line = lines
+            .iter()
+            .find(|line| line.starts_with("In-game keys:"))
+            .expect("in-game keys line present");
+        assert_eq!(in_game_line, in_game);
+        let pos = |token: &str| {
+            in_game_line
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token} in: {in_game_line}"))
+        };
+        assert!(
+            pos("F4 CAS") < pos("F5 wireframe") && pos("F5 wireframe") < pos("F6 fog"),
+            "F5 wireframe must sit between F4 CAS and F6 fog: {in_game_line}"
         );
     }
 
