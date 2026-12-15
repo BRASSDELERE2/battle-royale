@@ -180,7 +180,11 @@ Working, in the current build:
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
   `FOG DENSE`, etc.) for 1.2 s, fading out over its final 0.4 s,
   positioned above both the audio toast and the screenshot toast (bottom
-  136 px vs 104 px and 72 px).
+  136 px vs 104 px and 72 px). While visible, that F2-F6 toast's fade
+  envelope is modulated by a gentle breathing alpha pulse (multiplier
+  0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero when hidden
+  or expired so the fade tail and hide gate are respected), while its line
+  text, colour, stacking position and pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
@@ -226,7 +230,12 @@ Working, in the current build:
   base size, while the `X`'s colour, visibility and the crosshair tick
   pop are unchanged and the small hit-confirm subline is tinted by
   outcome: own-kill gold `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale
-  warm gold `[1.0, 0.85, 0.5]` for body-hit damage numbers), dynamic
+  warm gold `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font
+  size also pops from the 16 px base up to ~22 px (`16 * 1.35 = 21.6 px`)
+  at hit confirm, decaying linearly back to 16 px over the same 0.1 s
+  hitmarker timer with a non-finite or non-positive timer showing the base
+  size — same window and shape as the `X` pop — while its colour,
+  visibility and text stay unchanged), dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits; the ticks also turn red-orange when the aim ray is on a live enemy
