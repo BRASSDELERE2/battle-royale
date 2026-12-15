@@ -472,12 +472,18 @@ Working, in the current build:
   clamping to the peak and non-finite or non-positive inputs resting at
   84 px), while its alpha pulse, fade envelope, gold colour, text, position
   and visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
-  switches, now appending the weapon's magazine size and total damage per
-  shot, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG)` (total damage is damage x
+  switches, now appending the weapon's magazine size, total damage per
+  shot, fire mode and reload time, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG,
+  AUTO, 1.6S RELOAD)` (total damage is damage x
   pellets with pellets treated as at least 1, non-finite or non-positive
-  damage and overflowing products collapse to 0, blank names fall back to
+  damage and overflowing products collapse to 0, the mode is `AUTO`/`SEMI`
+  via `equip_toast_mode_label`, reload seconds come from
+  `equip_toast_reload_s`, which delegates to
+  `crate::game::pickup_prompt_reload_s` so zero, negative, non-finite or NaN
+  reloads render as `0.0S RELOAD`, blank names fall back to
   the trimmed weapon id, and the name is upper-cased via
-  `equip_toast_line`), while its text stays tinted with the equipped
+  `equip_toast_line`; the stats now match the floor-loot pickup prompt's
+  mode and reload stats), while its text stays tinted with the equipped
   weapon's tracer base colour (sniper pale cyan, shotgun orange, SMG
   yellow, LMG red-orange, rifle/unknown amber) instead of a fixed warm
   gold, and now composes that fade envelope with a gentle breathing alpha
