@@ -961,9 +961,15 @@ Working, in the current build:
   non-finite scale falls back to 1.0, clamped 0.5..1.5) so heavy guns' bigger
   puffs billow higher and wider while the SMG's tighter wisp rises more
   gently; scale 1.0 returns the sampled velocity exactly, non-finite velocity
-  components yield `Vec3::ZERO`, spin stays identical across weapons, and
-  smoke size, lifetime (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`),
-  particle params and the helper set remain unchanged, as do the
+  components yield `Vec3::ZERO`, and the sampled tumble spin now also scales
+  per weapon via `muzzle_smoke_spin_scaled(spin, size_scale)` =
+  `spin * sanitize_impact_scale(size_scale)` (any non-finite spin component
+  yields `Vec3::ZERO`; non-finite scale falls back to 1.0 and finite scales
+  clamp to 0.5..1.5; scale 1.0 returns `spin` exactly), wired in
+  `emit_muzzle_smoke` so heavy guns' bigger puffs tumble a little more while
+  the SMG's tighter wisp rolls less, while smoke size, lifetime
+  (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`), plume velocity,
+  particle params and other emitters remain unchanged, as do the
   one-wisp-per-shot rule and pooling; still one wisp per local shot and
   never density-scaled), pooled impact chip bursts scaling per weapon too
   (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales

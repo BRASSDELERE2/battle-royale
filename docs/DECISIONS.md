@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#756)
+## Client feature/graphics pass (2026-12-15, PRs #394-#758)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -482,6 +482,25 @@
   `splash_pulse_rotation_deg_syncs_with_scale_pulse` and
   `splash_pulse_rotation_deg_constants_and_spawn_tilt` added (existing
   tests unchanged). 677 tests at merge.
+- **Per-weapon muzzle-smoke spin scaling (#758)**: `vfx.rs` adds pure
+  `pub fn muzzle_smoke_spin_scaled(spin: Vec3, size_scale: f32) -> Vec3`
+  right after `muzzle_smoke_plume_velocity`: any non-finite spin component
+  returns `Vec3::ZERO`, otherwise `spin * sanitize_impact_scale(size_scale)`
+  (non-finite scale -> 1.0, finite clamped 0.5..1.5; scale 1.0 returns `spin`
+  exactly, so results are always finite). `emit_muzzle_smoke` now passes the
+  sampled tumble spin through `muzzle_smoke_spin_scaled(spin, size_scale)`
+  before `emit_particle` so heavy guns' bigger puffs tumble a little more
+  while the SMG's tighter wisp rolls less; rifle/unknown ids (1.0) keep the
+  original spin exactly. Plume velocity (`muzzle_smoke_plume_velocity`),
+  lifetime, initial size formula, particle params, `muzzle_smoke_scale`
+  (sniper 1.35, shotgun 1.3, lmg 1.15, smg 0.8, rifle 1.0) and all other
+  emitters are unchanged. Module docs (muzzle-smoke paragraph),
+  `VfxEvent::MuzzleSmoke`, `VfxQueue::muzzle_smoke_for`, the match-arm
+  comment and `emit_muzzle_smoke` doc updated (the old "Spin stays identical
+  across weapons" wording removed). Tests
+  `muzzle_smoke_spin_scaled_follows_size_scale_and_guards` and
+  `muzzle_smoke_spin_scaled_biases_heavy_and_smg` added (no existing tests
+  changed; 679 tests at merge).
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
