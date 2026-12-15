@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#607)
+## Client feature/graphics pass (2026-12-15, PRs #394-#610)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1814,6 +1814,35 @@
   `RELOAD_PITCH_RAD`) are unchanged. Module docs gain a viewmodel reload
   animation section; tests `viewmodel_reload_scale_per_weapon_and_catalog`
   and `viewmodel_reload_pose_scales_dip_and_roll_per_weapon`.
+- **Per-weapon viewmodel switch dip/roll scale (#609)**: `game.rs` gains pure
+  `pub fn viewmodel_switch_scale(weapon_id: &str) -> f32`: sniper 1.2, lmg
+  1.15, shotgun 1.1, smg 0.85, rifle/unknown/empty 1.0 (finite, in
+  `[0.5, 1.5]`). Pure `pub fn viewmodel_switch_pose(switch_timer: f32,
+  duration: f32, weapon_id: &str) -> f32` returns `switch_dip(switch_timer,
+  duration) * viewmodel_switch_scale(weapon_id)`; it is exactly `0.0` at
+  rest or for invalid/non-finite timer/duration inputs, otherwise bounded
+  `0.0..=1.5`. `update_viewmodel` replaces the inline
+  `switch_dip(switch_timer, SWITCH_ANIM_S)` call with
+  `viewmodel_switch_pose(switch_timer, SWITCH_ANIM_S, &local.weapon.id)`
+  (newly equipped weapon id); downstream uses and constants
+  (`SWITCH_DIP_M`, `SWITCH_BACK_M`, `SWITCH_ROLL_RAD`) are unchanged.
+  Module docs gain a viewmodel switch-scaling paragraph; tests
+  `viewmodel_switch_scale_per_weapon_and_catalog` and
+  `viewmodel_switch_pose_scales_weight_per_weapon`.
+- **Per-weapon casing tumble spin scale (#610)**: `vfx.rs` keeps
+  `CASING_SPIN = Vec3::new(5.5, 3.0, 7.5)` (rad/s per axis) as the base for
+  pure `pub fn casing_spin_scaled(size_scale: f32) -> Vec3`, returning
+  `CASING_SPIN * sanitize_impact_scale(size_scale)` (non-finite falls back
+  to 1.0, finite clamps to 0.5..=1.5, so legacy scale 1.0 returns the exact
+  base spin). `emit_casing` now passes `casing_spin_scaled(scale)` as the
+  spin argument of `emit_particle` (`scale` is the sanitized per-weapon
+  casing `size_scale` from `casing_size_scale`: sniper 1.35, shotgun 1.3,
+  lmg 1.15, smg 0.85, rifle/fallback 1.0); casing mesh size scaling,
+  lifetime, ejection velocity/offset and pool recycling are unchanged. Docs
+  updated on `emit_casing`, `casing_size_scale`, `CASING_SPIN` and module
+  docs; tests `casing_spin_scaled_matches_base_and_per_weapon_scale`
+  (per-axis ordering smg < rifle < lmg < shotgun < sniper) and
+  `casing_spin_scaled_sanitizes_bad_scales`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

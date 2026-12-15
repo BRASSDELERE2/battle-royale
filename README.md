@@ -324,7 +324,11 @@ Working, in the current build:
   dip/roll animation whose dip and roll amplitude scale per weapon
   (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
   rifle/unknown 1.0x baseline, with both values exactly 0.0 at rest so the
-  resting pose and rotation stay unchanged), a weapon switch raise animation,
+  resting pose and rotation stay unchanged), a weapon switch raise animation
+  whose dip, pull-back and roll amplitude also scale per equipped weapon
+  (sniper 1.2x deepest swing, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
+  rifle/unknown 1.0x baseline, with the switch weight exactly 0.0 at rest so
+  the resting pose and rotation stay unchanged),
   a camera look sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead), a sprint pose (while
@@ -431,9 +435,12 @@ Working, in the current build:
   sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
   while the spawn offset stays the same; the ejected casing mesh size also
   scales per weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.85x,
-  rifle/unknown 1.0x, clamped 0.5..1.5 with a non-finite fallback of 1.0,
-  still one casing per shot and never density-scaled, with lifetime and
-  tumble unchanged), and bullet-impact scorch decals
+  rifle/unknown 1.0x, clamped 0.5..1.5 with a non-finite fallback of 1.0;
+  casing tumble spin also scales with that same per-weapon `size_scale`
+  multiplier (base spin 5.5/3.0/7.5 rad/s per axis, clamped 0.5..1.5 with
+  a non-finite fallback of 1.0), while casing size, lifetime, ejection
+  velocity/offset and pool recycling stay unchanged; still one casing per
+  shot and never density-scaled), and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
   stamped; scorch decal size also scales per weapon (sniper 1.35x,
