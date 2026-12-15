@@ -80,12 +80,16 @@
 //! layers slide past each other for a cheap parallax cue.
 //!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
-//! base-alpha is pulsed every frame by [`breathe_high_clouds`] using
+//! base colour is pulsed every frame by [`breathe_high_clouds`] using
 //! [`high_cloud_alpha`] — a subtle 72%..100% breathing at 0.6 rad/s
-//! ([`HIGH_CLOUD_BREATH_MIN_ALPHA`], [`HIGH_CLOUD_BREATH_RAD_PER_S`]).
+//! ([`HIGH_CLOUD_BREATH_MIN_ALPHA`], [`HIGH_CLOUD_BREATH_RAD_PER_S`]) —
+//! and [`high_cloud_tint`], which warms the RGB channels in sync from
+//! neutral white at the trough to a subtle sunlit tint at the crest
+//! ([`HIGH_CLOUD_TINT_NEUTRAL_RGB`], [`HIGH_CLOUD_TINT_WARM_RGB`]).
 //! Because the mesh vertex alpha (0.55-0.72) multiplies the material
 //! base alpha, the wispy layer's effective opacity gently waxes and
-//! wanes while the opaque low layer, dome and sun disc stay untouched.
+//! wanes while the opaque low layer, dome and sun disc stay untouched;
+//! the vertex colours themselves are not modified.
 //!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
@@ -553,6 +557,28 @@ pub fn high_cloud_alpha(t: f32) -> f32 {
     HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - HIGH_CLOUD_BREATH_MIN_ALPHA) * s
 }
 
+/// Linear RGB tint multiplier for the high wispy cloud layer at time `t`
+/// (seconds): `s = 0.5 + 0.5 * sin(t * HIGH_CLOUD_BREATH_RAD_PER_S)`
+/// interpolates each channel from [`HIGH_CLOUD_TINT_NEUTRAL_RGB`] (s = 0,
+/// trough) to [`HIGH_CLOUD_TINT_WARM_RGB`] (s = 1, crest), in sync with
+/// [`high_cloud_alpha`]'s breath. Non-finite `t` returns the neutral tint.
+/// Always finite, bounded between neutral and warm per channel, and
+/// `r >= g >= b`. Pure.
+pub fn high_cloud_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return HIGH_CLOUD_TINT_NEUTRAL_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * HIGH_CLOUD_BREATH_RAD_PER_S).sin();
+    [
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[0]
+            + (HIGH_CLOUD_TINT_WARM_RGB[0] - HIGH_CLOUD_TINT_NEUTRAL_RGB[0]) * s,
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[1]
+            + (HIGH_CLOUD_TINT_WARM_RGB[1] - HIGH_CLOUD_TINT_NEUTRAL_RGB[1]) * s,
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[2]
+            + (HIGH_CLOUD_TINT_WARM_RGB[2] - HIGH_CLOUD_TINT_NEUTRAL_RGB[2]) * s,
+    ]
+}
+
 /// Eastward drift speed of the low cloud layer in m/s.
 pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
 /// Eastward drift speed of the high wispy layer in m/s; faster than
@@ -566,6 +592,12 @@ pub const HIGH_CLOUD_BREATH_MIN_ALPHA: f32 = 0.72;
 /// radians/second (one full cycle is
 /// `TAU / HIGH_CLOUD_BREATH_RAD_PER_S` ~ 10.47 s).
 pub const HIGH_CLOUD_BREATH_RAD_PER_S: f32 = 0.6;
+/// High-cloud material RGB tint at the breath trough (s = 0): neutral
+/// white, so no tint is applied to the vertex colours.
+pub const HIGH_CLOUD_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+/// High-cloud material RGB tint at the breath crest (s = 1): a subtle
+/// warm sunlit tint (`r > g > b`) that brightens and warms the layer.
+pub const HIGH_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.06, 1.01, 0.94];
 /// Width of the drift wrap band around the arena centre in metres
 /// (the offset wraps into -160..160 m).
 pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
@@ -891,19 +923,25 @@ fn pulse_sun_disc(
 }
 
 /// Gently breathe the high wispy cloud layer: pulse the shared
-/// [`StandardMaterial`] base alpha of every [`CloudLayerHigh`] entity by
-/// [`high_cloud_alpha`] at the current elapsed time (72%..100% at
-/// 0.6 rad/s). The mesh vertex colours already carry alpha 0.55-0.72,
-/// so the effective opacity scales with this multiplier. Only the
-/// material base colour is written, and only when it actually changed;
-/// mesh data, the opaque low layer, dome and sun disc stay untouched.
+/// [`StandardMaterial`] base colour of every [`CloudLayerHigh`] entity
+/// by [`high_cloud_alpha`] at the current elapsed time (72%..100% at
+/// 0.6 rad/s), together with [`high_cloud_tint`], which warms the RGB
+/// channels in sync from neutral white at the trough to a subtle sunlit
+/// tint at the crest. Non-finite time yields the neutral white tint at
+/// alpha 1.0, identical to the previous behaviour for invalid time. The
+/// mesh vertex colours already carry alpha 0.55-0.72, so the effective
+/// opacity scales with this multiplier. Only the material base colour
+/// is written, and only when it actually changed; mesh data, the opaque
+/// low layer, dome and sun disc stay untouched.
 fn breathe_high_clouds(
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     high: Query<&MeshMaterial3d<StandardMaterial>, With<CloudLayerHigh>>,
 ) {
-    let alpha = high_cloud_alpha(time.elapsed_secs());
-    let want = Color::srgba(1.0, 1.0, 1.0, alpha);
+    let t = time.elapsed_secs();
+    let alpha = high_cloud_alpha(t);
+    let tint = high_cloud_tint(t);
+    let want = Color::srgba(tint[0], tint[1], tint[2], alpha);
     for mat_handle in &high {
         if let Some(mut mat) = materials.get_mut(&mat_handle.0)
             && mat.base_color != want
@@ -1616,5 +1654,90 @@ mod tests {
             "breath never dips: min={min}"
         );
         assert!(max > 0.99, "breath never rises to full opacity: max={max}");
+    }
+
+    #[test]
+    fn high_cloud_tint_breathes_warm_with_alpha() {
+        let neutral = HIGH_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = HIGH_CLOUD_TINT_WARM_RGB;
+        // Non-finite time returns the neutral tint exactly.
+        assert_eq!(high_cloud_tint(f32::NAN), neutral);
+        assert_eq!(high_cloud_tint(f32::INFINITY), neutral);
+        assert_eq!(high_cloud_tint(f32::NEG_INFINITY), neutral);
+        // Crest and trough of the sine.
+        let crest = std::f32::consts::FRAC_PI_2 / HIGH_CLOUD_BREATH_RAD_PER_S;
+        let trough = 3.0 * std::f32::consts::FRAC_PI_2 / HIGH_CLOUD_BREATH_RAD_PER_S;
+        for i in 0..3 {
+            assert!((high_cloud_tint(crest)[i] - warm[i]).abs() < 1e-4);
+            assert!((high_cloud_tint(trough)[i] - neutral[i]).abs() < 1e-4);
+        }
+        // Sweep: finite, bounded, warm-ordered, synced with the alpha
+        // breath, deterministic, and monotone in brightness with alpha.
+        let mut samples = Vec::with_capacity(200);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let tint = high_cloud_tint(t);
+            let s = (high_cloud_alpha(t) - HIGH_CLOUD_BREATH_MIN_ALPHA)
+                / (1.0 - HIGH_CLOUD_BREATH_MIN_ALPHA);
+            for c in 0..3 {
+                let lo = neutral[c].min(warm[c]) - 1e-5;
+                let hi = neutral[c].max(warm[c]) + 1e-5;
+                assert!(tint[c].is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&tint[c]),
+                    "tint channel {c} out of bounds at t={t}: {}",
+                    tint[c]
+                );
+                let expected = neutral[c] + (warm[c] - neutral[c]) * s;
+                assert!(
+                    (tint[c] - expected).abs() < 1e-4,
+                    "tint channel {c} out of sync with alpha at t={t}: {} vs {expected}",
+                    tint[c]
+                );
+            }
+            assert!(tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6);
+            assert_eq!(tint, high_cloud_tint(t));
+            samples.push((high_cloud_alpha(t), tint[0]));
+        }
+        let mut ordered_pairs = 0usize;
+        for &(a_alpha, a_red) in &samples {
+            for &(b_alpha, b_red) in &samples {
+                if a_alpha > b_alpha + 1e-4 {
+                    assert!(
+                        a_red > b_red,
+                        "red tint not monotone with alpha: {a_red} vs {b_red}"
+                    );
+                    ordered_pairs += 1;
+                }
+            }
+        }
+        assert!(ordered_pairs > 0, "sweep produced no ordered alpha pairs");
+    }
+
+    #[test]
+    fn high_cloud_tint_constants_and_periodicity() {
+        let neutral = HIGH_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = HIGH_CLOUD_TINT_WARM_RGB;
+        assert_eq!(neutral, [1.0, 1.0, 1.0]);
+        for c in warm {
+            assert!(c.is_finite() && c > 0.0);
+        }
+        assert!(warm[0] > warm[1] && warm[1] > warm[2]);
+        assert!(warm[0] > 1.0, "warm tint should brighten red");
+        assert!(warm[2] >= 0.9, "blue tint should stay subtle");
+        let period = std::f32::consts::TAU / HIGH_CLOUD_BREATH_RAD_PER_S;
+        for t in [0.0, 0.4, 1.7, 4.2] {
+            let a = high_cloud_tint(t);
+            let b = high_cloud_tint(t + period);
+            for i in 0..3 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-4,
+                    "tint not periodic at t={t}, channel {i}: {} vs {}",
+                    a[i],
+                    b[i]
+                );
+            }
+            assert_eq!(a, high_cloud_tint(t));
+        }
     }
 }
