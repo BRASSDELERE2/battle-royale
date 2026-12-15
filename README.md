@@ -660,7 +660,23 @@ Working, in the current build:
   same eased danger blend as the tint (out-of-range blend clamped,
   non-finite blend falling back to the inside breath, non-finite time
   constant 1.0), so tint and pulse transition together when crossing the
-  zone boundary, while geometry, visibility and the top-to-ground fade are
+  zone boundary;
+  while the wall is shown and the zone radius shrinks (a decrease beyond
+  `ZONE_WALL_CLOSE_EPS_M = 1e-4` m between shown frames),
+  `update_zone_wall` tops up a 0.6 s (`ZONE_WALL_CLOSE_FLASH_S`)
+  countdown and `wall_close_flash(timer)` drives a brightness boost
+  decaying linearly from `ZONE_WALL_CLOSE_FLASH_AMP = 0.45` to 0
+  (non-positive/non-finite timer -> 0.0), and `wall_tint_rgb_flash` /
+  `wall_base_color_flash` multiply the linear RGB tint by `1.0 + flash`
+  on top of the neutral/danger blend (HDR brightening composing with
+  both the electric-blue inside and the warm danger tint, flash clamped
+  to 0..=0.45, non-finite flash -> no flash) while alpha, the shimmer
+  pulse, the danger blend ease, visibility and wrap stay unchanged; the
+  flash stays at peak while the radius keeps shrinking and decays over
+  0.6 s after shrinking stops, hidden walls reset the radius tracking and
+  timer (the first shown frame never flashes), and at flash 0 the colour
+  equals `wall_base_color_blend`,
+  while geometry, visibility and the top-to-ground fade are
   unchanged),
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (each weapon's beam now

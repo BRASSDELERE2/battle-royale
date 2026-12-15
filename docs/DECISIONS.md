@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#726)
+## Client feature/graphics pass (2026-12-15, PRs #394-#727)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3117,6 +3117,37 @@
   helpers, materials and pooling are unchanged. Module docs updated; tests
   `loot_wobble_weapon_scale_biases_heavy_and_smg` and
   `loot_wobble_for_scales_tilt_by_weapon` added (643 tests at merge).
+- **Zone-wall closing flash (#727)**: `zone_fx.rs` adds constants after
+  `ZONE_WALL_INSIDE_RAD_PER_S`: `ZONE_WALL_CLOSE_FLASH_S = 0.6` s
+  (countdown window), `ZONE_WALL_CLOSE_FLASH_AMP = 0.45` (peak
+  fractional linear RGB brightening) and `ZONE_WALL_CLOSE_EPS_M = 1e-4`
+  m (minimum radius decrease counted as shrinking). Pure
+  `pub fn wall_close_flash(timer: f32) -> f32` right after
+  `wall_shimmer_alpha_blend` returns 0.0 for non-positive/non-finite
+  timer, else `ZONE_WALL_CLOSE_FLASH_AMP * (timer /
+  ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0)` (peak 0.45 at timer >= 0.6 s,
+  linear decay to 0 at timer 0). Pure
+  `pub fn wall_tint_rgb_flash(blend: f32, flash: f32) -> [f32; 3]` and
+  `pub fn wall_base_color_flash(blend: f32, alpha: f32, flash: f32) ->
+  Color` right after `wall_base_color_blend` scale each channel of
+  `wall_tint_rgb_blend(blend)` by `1.0 + flash.clamp(0.0, AMP)`
+  (non-finite flash -> 0, i.e. the unflashed tint) and wrap it in linear
+  RGBA with the same alpha guards as `wall_base_color_blend` (non-finite
+  -> 1.0, finite clamped 0..=1), matching `wall_base_color_blend` at
+  flash 0. `update_zone_wall` (now `#[allow(clippy::too_many_arguments)]`)
+  gains `Local<Option<f32>>` last-shown-radius and `Local<f32>` timer
+  tracking: while the wall is shown a radius decrease below the previous
+  shown radius minus `ZONE_WALL_CLOSE_EPS_M` tops the timer to
+  `ZONE_WALL_CLOSE_FLASH_S`, otherwise the timer decays by finite
+  positive `dt` clamped at 0; hidden frames reset both, so the first
+  shown frame never flashes. `close_flash = wall_close_flash(*close_timer)`
+  feeds `wall_base_color_flash(*blend, alpha, close_flash)`; danger
+  blend step, eased shimmer alpha, visibility, wrap and tint blend
+  formulas stay unchanged. Module/function docs updated; tests
+  `wall_close_flash_decays_from_peak_and_guards`,
+  `wall_tint_rgb_flash_brightens_tint_and_guards` and
+  `wall_base_color_flash_matches_blend_at_zero_and_keeps_alpha` added
+  (existing zone_fx tests untouched; 644 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
