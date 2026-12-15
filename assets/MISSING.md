@@ -142,7 +142,7 @@ then commercial-use with attribution (verify per site); reject NC/ND/unclear.
 | `PLACEHOLDER_sfx_jump` | Jump (takeoff) | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 jump whoosh takeoff`, `Kenney CC0 jump whoosh takeoff sound pack`, `site:pixabay.com sound effects jump whoosh takeoff` |
 | `PLACEHOLDER_sfx_slide_start` | Slide start | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 slide start whoosh`, `Kenney CC0 slide start whoosh sound pack`, `site:pixabay.com sound effects slide start whoosh` |
 | `PLACEHOLDER_sfx_slide_loop` | Slide loop (looping while sliding) | Seamless loop, 48 kHz -> OGG streamed; CC0 pref. | `site:freesound.org CC0 sliding loop friction`, `Kenney CC0 sliding loop friction sound pack`, `site:pixabay.com sound effects sliding loop friction` |
-| `PLACEHOLDER_sfx_slide_end` | Slide end | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 slide stop end`, `Kenney CC0 slide stop end sound pack`, `site:pixabay.com sound effects slide stop end` |
+| `PLACEHOLDER_sfx_slide_end` | Slide end | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 slide stop end`, `Kenney CC0 slide stop end sound pack`, `site:pixabay.com sound effects slide stop end` **Wired:** reuses RPG Audio cloth candidates `rpg_cloth1`–`4.ogg` (same family as slide start; audition pending) |
 | `PLACEHOLDER_sfx_mantle` | Mantle / climb ledge | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 mantle climb ledge`, `Kenney CC0 mantle climb ledge sound pack`, `site:pixabay.com sound effects mantle climb ledge` |
 
 ### Grapple
@@ -150,11 +150,11 @@ then commercial-use with attribution (verify per site); reject NC/ND/unclear.
 | Placeholder name | Event | Spec (format/license) | Search queries |
 |---|---|---|---|
 | `PLACEHOLDER_sfx_grapple_fire` | Grapple fire (x3-6) | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. (x3-6 variations) | `site:freesound.org CC0 grapple gun fire`, `Kenney CC0 grapple gun fire sound pack`, `site:pixabay.com sound effects grapple gun fire` |
-| `PLACEHOLDER_sfx_grapple_rope_travel` | Grapple rope travel | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 rope shoot travel`, `Kenney CC0 rope shoot travel sound pack`, `site:pixabay.com sound effects rope shoot travel` |
+| `PLACEHOLDER_sfx_grapple_rope_travel` | Grapple rope travel | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 rope shoot travel`, `Kenney CC0 rope shoot travel sound pack`, `site:pixabay.com sound effects rope shoot travel` **Wired:** reuses RPG Audio knife-slice candidates `rpg_knifeSlice1`–`2.ogg` (same whoosh pack as grapple fire; audition pending) |
 | `PLACEHOLDER_sfx_grapple_attach` | Grapple attach (hit surface) | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 grapple hook attach impact`, `Kenney CC0 grapple hook attach impact sound pack`, `site:pixabay.com sound effects grapple hook attach impact` |
 | `PLACEHOLDER_sfx_grapple_pull_loop` | Grapple pull loop (looping while pulled) | Seamless loop, 48 kHz -> OGG streamed; CC0 pref. | `site:freesound.org CC0 rope pull loop`, `Kenney CC0 rope pull loop sound pack`, `site:pixabay.com sound effects rope pull loop` |
 | `PLACEHOLDER_sfx_grapple_release` | Grapple release | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 grapple release`, `Kenney CC0 grapple release sound pack`, `site:pixabay.com sound effects grapple release` |
-| `PLACEHOLDER_sfx_grapple_cooldown_ready` | Grapple cooldown ready | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 cooldown ready click`, `Kenney CC0 cooldown ready click sound pack`, `site:pixabay.com sound effects cooldown ready click` |
+| `PLACEHOLDER_sfx_grapple_cooldown_ready` | Grapple cooldown ready | WAV 48 kHz mono -> OGG via convert_sfx.sh; CC0 pref. | `site:freesound.org CC0 cooldown ready click`, `Kenney CC0 cooldown ready click sound pack`, `site:pixabay.com sound effects cooldown ready click` **Wired:** reuses `tick_001.ogg` as a subtle ready tick candidate (audition pending) |
 
 ### Weapons
 
