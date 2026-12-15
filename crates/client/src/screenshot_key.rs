@@ -26,9 +26,13 @@
 //! Confirmation toast: a single pre-spawned UI text node ([`ScreenshotToastText`])
 //! sits bottom-centre, hidden until a capture is queued. [`screenshot_hotkey`]
 //! arms [`ScreenshotToast`] with `Screenshot saved: <file>` for
-//! [`SCREENSHOT_TOAST_S`] seconds, and [`update_screenshot_toast`] shows it at
-//! full opacity before fading linearly over the final [`SCREENSHOT_TOAST_FADE_S`]
-//! seconds and hiding it again (no runtime spawn/despawn).
+//! [`SCREENSHOT_TOAST_S`] seconds, and [`update_screenshot_toast`] shows it
+//! with a gentle breathing alpha pulse layered over the linear fade envelope
+//! ([`screenshot_toast_pulse_alpha`]): the pulse breathes between
+//! [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
+//! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast fades out over
+//! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
+//! spawn/despawn).
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -49,6 +53,16 @@ pub const SCREENSHOT_TOAST_S: f32 = 1.4;
 /// seconds.
 pub const SCREENSHOT_TOAST_FADE_S: f32 = 0.4;
 
+/// Trough opacity factor (of the fade envelope) of the screenshot toast
+/// breathing pulse: the animated alpha dips to this fraction of
+/// [`screenshot_toast_alpha`] at the bottom of each breath and returns to the
+/// full envelope at the crest.
+pub const SCREENSHOT_TOAST_PULSE_MIN: f32 = 0.78;
+
+/// Angular rate of the screenshot toast breathing pulse, in radians per
+/// second.
+pub const SCREENSHOT_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+
 /// Text shown in the screenshot toast for a capture file name, e.g.
 /// `shot_0001.png` -> `Screenshot saved: shot_0001.png`.
 pub fn screenshot_toast_line(file_name: &str) -> String {
@@ -64,6 +78,23 @@ pub fn screenshot_toast_alpha(timer: f32) -> f32 {
         return 0.0;
     }
     (timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)
+}
+
+/// Animated alpha for the screenshot confirmation toast: the fade
+/// envelope [`screenshot_toast_alpha`]`(timer)` multiplied by a breathing
+/// factor in [`SCREENSHOT_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the fade tail and is
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
+    let base = screenshot_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
+    base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)
 }
 
 /// State of the bottom-centre screenshot confirmation toast. `timer` is the
@@ -190,8 +221,10 @@ fn screenshot_hotkey(
 }
 
 /// Update: count down the toast timer, show the pooled text node with the
-/// armed line while visible, and fade its alpha out over the final
-/// [`SCREENSHOT_TOAST_FADE_S`] seconds. Hidden whenever the timer is zero.
+/// armed line while visible, and drive its alpha with the breathing pulse
+/// ([`screenshot_toast_pulse_alpha`]) over the linear fade envelope
+/// ([`screenshot_toast_alpha`]) during the final [`SCREENSHOT_TOAST_FADE_S`]
+/// seconds. Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
     mut toast: ResMut<ScreenshotToast>,
@@ -204,7 +237,8 @@ fn update_screenshot_toast(
     if !toast.timer.is_finite() {
         toast.timer = 0.0;
     }
-    let alpha = screenshot_toast_alpha(toast.timer);
+    let t = time.elapsed_secs();
+    let alpha = screenshot_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -367,6 +401,114 @@ mod tests {
             assert!(alpha >= previous, "alpha decreased at timer {timer}");
             assert_eq!(alpha, screenshot_toast_alpha(timer));
             previous = alpha;
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_pulse_alpha_breathes_within_fade_envelope() {
+        let min = SCREENSHOT_TOAST_PULSE_MIN;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        assert!(min > 0.0 && min < 1.0);
+        assert!(rate.is_finite() && rate > 0.0);
+
+        // Invalid or expired timers return exactly zero regardless of t.
+        for timer in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [
+                0.0_f32,
+                0.4,
+                1.3,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(screenshot_toast_pulse_alpha(timer, t), 0.0);
+            }
+        }
+
+        let timer = SCREENSHOT_TOAST_S;
+        let base = screenshot_toast_alpha(timer);
+        assert_eq!(base, 1.0);
+
+        // Crest: pulse factor reaches the full envelope.
+        let crest_t = 0.5 * std::f32::consts::PI / rate;
+        assert!((screenshot_toast_pulse_alpha(timer, crest_t) - base).abs() < 1e-5);
+
+        // Trough: pulse factor bottoms out at SCREENSHOT_TOAST_PULSE_MIN.
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        assert!(
+            (screenshot_toast_pulse_alpha(timer, trough_t) - base * min).abs() < 1e-5,
+            "trough mismatch"
+        );
+
+        // Non-finite t uses midpoint factor: MIN + (1 - MIN) * 0.5.
+        let mid = base * (min + (1.0 - min) * 0.5);
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = screenshot_toast_pulse_alpha(timer, t);
+            assert!((alpha - mid).abs() < 1e-5, "non-finite t {t} -> {alpha}");
+        }
+
+        // Periodic in t with period TAU / RATE.
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..=20 {
+            let t = i as f32 * 0.037;
+            let a = screenshot_toast_pulse_alpha(timer, t);
+            let b = screenshot_toast_pulse_alpha(timer, t + period);
+            assert!((a - b).abs() < 1e-4, "not periodic at t {t}: {a} vs {b}");
+        }
+
+        // Sweep: finite, bounded within the breathing envelope, deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = screenshot_toast_pulse_alpha(timer, t);
+            assert!(alpha.is_finite());
+            assert!(alpha >= base * min - 1e-5, "below trough at t {t}: {alpha}");
+            assert!(alpha <= base + 1e-5, "above crest at t {t}: {alpha}");
+            assert_eq!(alpha, screenshot_toast_pulse_alpha(timer, t));
+        }
+
+        // Fade tail respected: at half the fade length every sample is in
+        // [0.0, 0.5 + 1e-5].
+        let tail_timer = SCREENSHOT_TOAST_FADE_S * 0.5;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = screenshot_toast_pulse_alpha(tail_timer, t);
+            assert!(alpha.is_finite());
+            assert!(
+                (0.0..=0.5 + 1e-5).contains(&alpha),
+                "tail leak at t {t}: {alpha}"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_pulse_alpha_keeps_fade_envelope_bounds() {
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        let timers = [1.4_f32, 1.0, 0.4, 0.2, 0.05, 0.0, -0.1, f32::NAN];
+        let samples = [0.0_f32, 0.3, 1.0, 2.7];
+        for timer in timers {
+            let envelope = screenshot_toast_alpha(timer);
+            for t in samples {
+                let alpha = screenshot_toast_pulse_alpha(timer, t);
+                assert!(alpha.is_finite(), "non-finite at timer {timer}, t {t}");
+                assert!(alpha >= 0.0, "negative at timer {timer}, t {t}: {alpha}");
+                assert!(
+                    alpha <= envelope + 1e-5,
+                    "exceeds envelope at timer {timer}, t {t}: {alpha} > {envelope}"
+                );
+                assert_eq!(alpha, screenshot_toast_pulse_alpha(timer, t));
+            }
+        }
+
+        // At and above the fade tail the crest reaches the full envelope 1.0.
+        let crest_t = 0.5 * std::f32::consts::PI / rate;
+        for timer in [SCREENSHOT_TOAST_S, 1.0, SCREENSHOT_TOAST_FADE_S] {
+            assert!(timer >= SCREENSHOT_TOAST_FADE_S);
+            let crest = screenshot_toast_pulse_alpha(timer, crest_t);
+            assert!(
+                (crest - 1.0).abs() < 1e-5,
+                "crest at timer {timer}: {crest}"
+            );
+            assert!((crest - screenshot_toast_alpha(timer)).abs() < 1e-5);
         }
     }
 }
