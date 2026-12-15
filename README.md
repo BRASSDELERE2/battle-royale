@@ -704,9 +704,16 @@ Working, in the current build:
   with a fixed per-index phase, each mote's cube edge also twinkling in
   step with its alpha from 80% of its edge at the twinkle trough to 100%
   at the crest via `mote_size_scale` / `MOTE_SIZE_TWINKLE_MIN = 0.8`
-  (non-finite time rests at full size) while alpha twinkle, colour
-  temperature, drift, distance fade and pooling stay unchanged, and each
-  mote carrying a fixed
+  (non-finite time rests at full size), each mote also layering a gentle
+  per-mote Lissajous sway on top of the shared linear drift via
+  `mote_sway(index, t)` with amplitude `MOTE_SWAY_AMP_M = 0.12` m on X/Z
+  and 60% (`MOTE_SWAY_Y_SCALE = 0.6`) on Y at
+  `MOTE_SWAY_RATE_RAD_PER_S = 0.5` rad/s, per-index phases from SplitMix64
+  `hash_unit` (salts 0x55_00/0x56_00/0x57_00) and non-finite time
+  contributing zero, added in `mote_position` before the existing box
+  wrap/fade so the dust meanders instead of sliding in parallel lines
+  while wrap, fade, twinkle, size twinkle, colour and the single pooled
+  mesh stay unchanged, and each mote carrying a fixed
   deterministic colour temperature interpolated from pale cool blue-white
   `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
   per-index hash `mote_color`, still combined with fade + twinkle and
