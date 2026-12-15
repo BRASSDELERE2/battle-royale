@@ -151,7 +151,8 @@ Working, in the current build:
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
   as NEXT mm:ss, local kills and per-player health/OUT rows), and
   projected nameplates over visible
-  remote players (id + health, colour-coded green/amber/red, pooled),
+  remote players (id + health + rounded distance, nearest 5 m capped at
+  80 m, colour-coded green/amber/red, pooled),
   line-of-sight gated so walls and other voxel cover hide them.
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard
@@ -219,10 +220,18 @@ Working, in the current build:
   picked-up crate vanishes (local and remote) and a confirmation pluck
   when your own pickup succeeds; also mantle on entering a mantle,
   slide-end on leaving a slide, grapple fire on the ready input edge,
-  grapple release and cooldown-ready edges, shield break/damage, health
-  damage and a low-health warning at 30% max health, plus a soft hover
-  tick when the pointer enters a menu button on the active screen
-  (keyboard selection stays silent). Grapple sounds are generic RPG-audio candidates. Whiz-by recordings and outdoor ambience/menu loops are mapped in `audio.rs` (emission for ambience loops pending); stone/metal footsteps use genuine labelled CC0 sets.
+  grapple rope travel when the grapple transitions into attached (layering
+  with grapple attach), grapple release and cooldown-ready edges, shield
+  break/damage, health damage and a low-health warning at 30% max health,
+  plus a soft hover tick when the pointer enters a menu button on the
+  active screen (keyboard selection stays silent). Grapple sounds are
+  generic RPG-audio candidates; slide-end, rope-travel and cooldown-ready
+  cues now resolve to existing RPG-Audio candidate files in `audio.rs`
+  (audition pending) while looping slide/grapple/zone cues and
+  small-room/large-hall ambience stay silent. Whiz-by recordings and
+  outdoor ambience/menu loops are mapped in `audio.rs` (emission for
+  ambience loops pending); stone/metal footsteps use genuine labelled CC0
+  sets.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
