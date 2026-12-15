@@ -351,10 +351,14 @@ Working, in the current build:
   ~143 ms) without kicking the camera; the click nudge scales per equipped
   weapon too (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x
   shallowest, rifle/unknown 1.0x), preserving the kick clamp to 0.0..=1.0
-  and exact zero at rest, while the viewmodel recoil kick is
-  scaled per weapon (sniper 1.35, shotgun 1.25, rifle 1.0 default, lmg 0.8,
-  smg 0.55; still decays at 5/s), the viewmodel walk-bob amplitude scales per
-  weapon (sniper 0.75x steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x
+  and exact zero at rest, while the viewmodel look sway, strafe lag and
+  airborne lag offsets all scale per equipped weapon too (sniper 1.2x most
+  trailing, LMG 1.15x, shotgun 1.1x, SMG 0.85x snappiest, rifle/unknown 1.0x),
+  keeping every easing/target guard and the exact zero resting pose, and the
+  viewmodel recoil kick is scaled per weapon (sniper 1.35, shotgun 1.25,
+  rifle 1.0 default, lmg 0.8, smg 0.55; still decays at 5/s), the viewmodel
+  walk-bob amplitude scales per weapon (sniper 0.75x steadiest, LMG 0.85x,
+  shotgun 0.9x, SMG 1.15x
   liveliest, rifle/unknown 1.0x) while the camera bob stays unchanged, the
   idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
   steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x liveliest, rifle/unknown
