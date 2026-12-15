@@ -91,6 +91,16 @@
 //! wanes while the opaque low layer, dome and sun disc stay untouched;
 //! the vertex colours themselves are not modified.
 //!
+//! Low cloud breathing: the opaque low layer's shared `StandardMaterial`
+//! base colour is gently tinted every frame by [`breathe_low_clouds`] using
+//! [`low_cloud_tint`] — a slower, slightly stronger warm breath at 0.45
+//! rad/s ([`LOW_CLOUD_TINT_RAD_PER_S`], ~13.96 s per cycle) from neutral
+//! white at the trough to a subtle sunlit warm at the crest
+//! ([`LOW_CLOUD_TINT_NEUTRAL_RGB`], [`LOW_CLOUD_TINT_WARM_RGB`]) — so the
+//! previously flat-white opaque clouds read as sun-warmed at sunset while
+//! their material alpha stays at 1.0 (fully opaque). Drift, mesh data, the
+//! high layer, dome and sun disc stay untouched.
+//!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -579,6 +589,27 @@ pub fn high_cloud_tint(t: f32) -> [f32; 3] {
     ]
 }
 
+/// Linear RGB tint multiplier for the opaque low cloud layer at time `t`
+/// (seconds): `s = 0.5 + 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)`
+/// interpolates each channel from [`LOW_CLOUD_TINT_NEUTRAL_RGB`] (s = 0,
+/// trough) to [`LOW_CLOUD_TINT_WARM_RGB`] (s = 1, crest). Non-finite `t`
+/// returns the neutral tint. Always finite, with components bounded
+/// between neutral and warm and `r >= g >= b`. Pure.
+pub fn low_cloud_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return LOW_CLOUD_TINT_NEUTRAL_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * LOW_CLOUD_TINT_RAD_PER_S).sin();
+    [
+        LOW_CLOUD_TINT_NEUTRAL_RGB[0]
+            + (LOW_CLOUD_TINT_WARM_RGB[0] - LOW_CLOUD_TINT_NEUTRAL_RGB[0]) * s,
+        LOW_CLOUD_TINT_NEUTRAL_RGB[1]
+            + (LOW_CLOUD_TINT_WARM_RGB[1] - LOW_CLOUD_TINT_NEUTRAL_RGB[1]) * s,
+        LOW_CLOUD_TINT_NEUTRAL_RGB[2]
+            + (LOW_CLOUD_TINT_WARM_RGB[2] - LOW_CLOUD_TINT_NEUTRAL_RGB[2]) * s,
+    ]
+}
+
 /// Eastward drift speed of the low cloud layer in m/s.
 pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
 /// Eastward drift speed of the high wispy layer in m/s; faster than
@@ -598,6 +629,21 @@ pub const HIGH_CLOUD_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 /// High-cloud material RGB tint at the breath crest (s = 1): a subtle
 /// warm sunlit tint (`r > g > b`) that brightens and warms the layer.
 pub const HIGH_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.06, 1.01, 0.94];
+/// Linear RGB tint multiplier for the opaque low cloud layer at the
+/// trough of its slow warm breath (neutral white, the original flat
+/// spawn colour).
+pub const LOW_CLOUD_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+/// Linear RGB tint multiplier for the opaque low cloud layer at the
+/// crest of its slow warm breath: a slightly warmer, stronger sunlit
+/// tint than the high layer's ([`HIGH_CLOUD_TINT_WARM_RGB`]) so the
+/// solid low clouds read as sun-warmed at sunset while staying opaque.
+pub const LOW_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.05, 0.99, 0.90];
+/// Angular rate (radians per second) of the low cloud layer's warm tint
+/// breath: one full neutral -> warm -> neutral cycle takes
+/// `TAU / LOW_CLOUD_TINT_RAD_PER_S` (~13.96 s at 0.45 rad/s), slower
+/// than the high layer's 0.6 rad/s breath so the two layers drift out
+/// of phase.
+pub const LOW_CLOUD_TINT_RAD_PER_S: f32 = 0.45;
 /// Width of the drift wrap band around the arena centre in metres
 /// (the offset wraps into -160..160 m).
 pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
@@ -951,9 +997,46 @@ fn breathe_high_clouds(
     }
 }
 
+/// Gently breathe the opaque low cloud layer: tint the shared
+/// [`StandardMaterial`] base colour of every [`CloudLayer`] entity by
+/// [`low_cloud_tint`] at the current elapsed time (neutral white at the
+/// trough to a subtle sunlit warm at the crest, 0.45 rad/s), keeping
+/// alpha at 1.0 so the low layer stays fully opaque. Non-finite time
+/// yields the neutral white tint, identical to the previous behaviour
+/// for invalid time. Only the material base colour is written, and only
+/// when it actually changed; mesh data, drift, the high layer, dome and
+/// sun disc stay untouched. Uses `Option<ResMut<Assets<StandardMaterial>>>`
+/// so headless/test Apps without an asset plugin never panic.
+fn breathe_low_clouds(
+    time: Res<Time>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    low: Query<&MeshMaterial3d<StandardMaterial>, With<CloudLayer>>,
+) {
+    let t = time.elapsed_secs();
+    let tint = low_cloud_tint(t);
+    let want = Color::srgba(tint[0], tint[1], tint[2], 1.0);
+    if let Some(mats) = materials.as_deref_mut() {
+        for mat_handle in &low {
+            if let Some(mut mat) = mats.get_mut(&mat_handle.0)
+                && mat.base_color != want
+            {
+                mat.base_color = want;
+            }
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
     app.add_systems(Update, spawn_sky_when_fog_ready);
-    app.add_systems(Update, (drift_clouds, pulse_sun_disc, breathe_high_clouds));
+    app.add_systems(
+        Update,
+        (
+            drift_clouds,
+            pulse_sun_disc,
+            breathe_high_clouds,
+            breathe_low_clouds,
+        ),
+    );
 }
 
 #[cfg(test)]
@@ -1738,6 +1821,120 @@ mod tests {
                 );
             }
             assert_eq!(a, high_cloud_tint(t));
+        }
+    }
+
+    #[test]
+    fn low_cloud_tint_breathes_warm_bounded_and_safe() {
+        let neutral = LOW_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = LOW_CLOUD_TINT_WARM_RGB;
+        let high_warm = HIGH_CLOUD_TINT_WARM_RGB;
+        // Non-finite time returns the neutral tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = low_cloud_tint(bad);
+            for i in 0..3 {
+                assert!(
+                    (tint[i] - neutral[i]).abs() < 1e-6,
+                    "non-finite t={bad} should give neutral tint, got {tint:?}"
+                );
+            }
+        }
+        // Trough, crest and t = 0 of the sine.
+        let trough = 1.5 * std::f32::consts::PI / LOW_CLOUD_TINT_RAD_PER_S;
+        let crest = 0.5 * std::f32::consts::PI / LOW_CLOUD_TINT_RAD_PER_S;
+        for i in 0..3 {
+            assert!((low_cloud_tint(trough)[i] - neutral[i]).abs() < 1e-4);
+            assert!((low_cloud_tint(crest)[i] - warm[i]).abs() < 1e-4);
+            let mid = (neutral[i] + warm[i]) * 0.5;
+            assert!(
+                (low_cloud_tint(0.0)[i] - mid).abs() < 1e-4,
+                "t=0 should sit at the per-channel midpoint for channel {i}"
+            );
+        }
+        // Sweep two full cycles: finite, bounded, warm-ordered and
+        // deterministic.
+        for i in 0..120 {
+            let t = i as f32 * (4.0 * std::f32::consts::PI / LOW_CLOUD_TINT_RAD_PER_S) / 120.0;
+            let tint = low_cloud_tint(t);
+            for c in 0..3 {
+                let lo = neutral[c].min(warm[c]) - 1e-5;
+                let hi = neutral[c].max(warm[c]) + 1e-5;
+                assert!(tint[c].is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&tint[c]),
+                    "tint channel {c} out of bounds at t={t}: {}",
+                    tint[c]
+                );
+            }
+            assert!(
+                tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6,
+                "tint not r >= g >= b at t={t}: {tint:?}"
+            );
+            assert_eq!(tint, low_cloud_tint(t));
+        }
+        // Periodic with the low-layer breath period.
+        let period = std::f32::consts::TAU / LOW_CLOUD_TINT_RAD_PER_S;
+        for t in [0.0f32, 0.4, 1.7, 3.9] {
+            let a = low_cloud_tint(t);
+            let b = low_cloud_tint(t + period);
+            for i in 0..3 {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-3,
+                    "tint not periodic at t={t}, channel {i}: {} vs {}",
+                    a[i],
+                    b[i]
+                );
+            }
+        }
+        // The warm crest is warmer and stronger than neutral, and
+        // distinct from the high layer's warm tint.
+        assert!(warm[0] > neutral[0], "warm tint should brighten red");
+        assert!(warm[2] < neutral[2], "warm tint should cool blue");
+        assert!(
+            (warm[0] - high_warm[0]).abs() > 1e-6 || (warm[2] - high_warm[2]).abs() > 1e-6,
+            "low warm tint should differ from high warm tint"
+        );
+    }
+
+    #[test]
+    fn low_cloud_tint_constants_and_periodicity() {
+        let neutral = LOW_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = LOW_CLOUD_TINT_WARM_RGB;
+        let high_warm = HIGH_CLOUD_TINT_WARM_RGB;
+        let rate = LOW_CLOUD_TINT_RAD_PER_S;
+        for i in 0..3 {
+            assert!((neutral[i] - [1.0f32, 1.0, 1.0][i]).abs() < 1e-6);
+            assert!((warm[i] - [1.05f32, 0.99, 0.90][i]).abs() < 1e-6);
+        }
+        assert!(warm[0] > warm[1] && warm[1] > warm[2]);
+        assert!((rate - 0.45).abs() < 1e-6);
+        let low_period = std::f32::consts::TAU / rate;
+        let high_period = std::f32::consts::TAU / HIGH_CLOUD_BREATH_RAD_PER_S;
+        assert!(
+            low_period > high_period,
+            "low cloud breath should be slower than high clouds: {low_period} vs {high_period}"
+        );
+        assert!(warm[0] > neutral[0]);
+        assert!(warm[2] < neutral[2]);
+        assert!(
+            (warm[0] - high_warm[0]).abs() > 1e-6 || (warm[2] - high_warm[2]).abs() > 1e-6,
+            "low warm tint should differ from high warm tint"
+        );
+        // Sweep 1.5 periods: finite, bounded, warm-ordered.
+        for i in 0..90 {
+            let t = i as f32 * (1.5 * low_period) / 90.0;
+            let tint = low_cloud_tint(t);
+            for c in 0..3 {
+                let lo = neutral[c].min(warm[c]) - 1e-5;
+                let hi = neutral[c].max(warm[c]) + 1e-5;
+                assert!(tint[c].is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&tint[c]),
+                    "tint channel {c} out of bounds at t={t}: {}",
+                    tint[c]
+                );
+            }
+            assert!(tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6);
         }
     }
 }
