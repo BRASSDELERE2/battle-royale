@@ -344,9 +344,17 @@ pub enum VfxEvent {
     DeathPuff {
         pos: Vec3,
     },
+    /// Small ground-contact dust puff at `pos`. `count` is a base count
+    /// scaled by `vfx_density` at emit. `size_scale` multiplies the cube
+    /// size only (see [`landing_dust_scale`]): it is sanitized at emit
+    /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`).
+    /// The legacy [`VfxQueue::dust_puff`] API (footsteps, slides, strides)
+    /// always sends the neutral 1.0; fall-scaled landings use
+    /// [`VfxQueue::dust_puff_scaled`].
     DustPuff {
         pos: Vec3,
         count: u32,
+        size_scale: f32,
     },
     GrappleSpark {
         pos: Vec3,
@@ -440,10 +448,28 @@ impl VfxQueue {
     pub fn death_puff(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::DeathPuff { pos });
     }
-    /// Small ground-contact puff. `count` is a base count; `emit_event`
-    /// scales it by `vfx_density` like every other burst.
+    /// Small ground-contact puff with the legacy neutral cube size
+    /// (`size_scale` 1.0). `count` is a base count; `emit_event` scales it
+    /// by `vfx_density` like every other burst. Footsteps, slide dust and
+    /// stride puffs stay on this neutral API.
     pub fn dust_puff(&mut self, pos: Vec3, count: u32) {
-        self.events.push(VfxEvent::DustPuff { pos, count });
+        self.events.push(VfxEvent::DustPuff {
+            pos,
+            count,
+            size_scale: 1.0,
+        });
+    }
+    /// Small ground-contact puff with an explicit cube `size_scale`, used
+    /// for fall-speed-scaled landing puffs (see [`landing_dust_scale`]).
+    /// The scale is stored raw here and sanitized at emit time by
+    /// `emit_burst` via [`sanitize_impact_scale`] (non-finite falls back to
+    /// 1.0, finite values clamp to `[0.5, 1.5]`).
+    pub fn dust_puff_scaled(&mut self, pos: Vec3, count: u32, size_scale: f32) {
+        self.events.push(VfxEvent::DustPuff {
+            pos,
+            count,
+            size_scale,
+        });
     }
     pub fn grapple_spark(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::GrappleSpark { pos });
@@ -753,6 +779,19 @@ pub const LANDING_DUST_MIN_VY: f32 = -4.0;
 pub const LANDING_DUST_MIN_COUNT: u32 = 5;
 pub const LANDING_DUST_MAX_COUNT: u32 = 10;
 
+/// Fall speed (m/s) at which landing dust reaches its maximum cube size
+/// ([`LANDING_DUST_MAX_SCALE`]). Faster impacts keep the max size; they do
+/// not grow the cubes without bound.
+pub const LANDING_DUST_FULL_SPEED_MPS: f32 = 12.0;
+/// Cube size multiplier for landing dust right at [`LANDING_DUST_MIN_VY`]:
+/// slightly smaller than the neutral 1.0 footstep/stride puff so soft
+/// landings stay subtle.
+pub const LANDING_DUST_MIN_SCALE: f32 = 0.85;
+/// Cube size multiplier for landing dust at or above
+/// [`LANDING_DUST_FULL_SPEED_MPS`]. Stays below 1.5 so
+/// [`sanitize_impact_scale`] preserves the full range untouched.
+pub const LANDING_DUST_MAX_SCALE: f32 = 1.45;
+
 /// Base dust count for a landing from `prev_vy` (the previous tick/frame's
 /// vertical velocity, negative while falling). One cube per m/s of impact:
 /// a typical jump landing (~5 m/s) gives 5, a long fall saturates at 10.
@@ -764,6 +803,25 @@ pub fn landing_dust_count(prev_vy: f32) -> u32 {
         return 0;
     }
     ((-prev_vy).round() as u32).clamp(LANDING_DUST_MIN_COUNT, LANDING_DUST_MAX_COUNT)
+}
+
+/// Cube size multiplier for landing dust from `prev_vy` (same fall-speed
+/// semantics as [`landing_dust_count`]). Harder falls kick up visibly bigger
+/// cubes: linear from [`LANDING_DUST_MIN_SCALE`] (0.85) at
+/// [`LANDING_DUST_MIN_VY`] (-4 m/s) up to [`LANDING_DUST_MAX_SCALE`] (1.45)
+/// at [`LANDING_DUST_FULL_SPEED_MPS`] (12 m/s), then saturating. Returns the
+/// neutral 1.0 when gentler than [`LANDING_DUST_MIN_VY`] or for non-finite
+/// input, mirroring [`landing_dust_count`]'s gating so no landing dust is
+/// scaled when none is emitted. Always finite and within
+/// `[LANDING_DUST_MIN_SCALE, LANDING_DUST_MAX_SCALE]` for real landings.
+pub fn landing_dust_scale(prev_vy: f32) -> f32 {
+    if !prev_vy.is_finite() || prev_vy > LANDING_DUST_MIN_VY {
+        return 1.0;
+    }
+    let speed = (-prev_vy).min(LANDING_DUST_FULL_SPEED_MPS);
+    let lo = -LANDING_DUST_MIN_VY;
+    let t = ((speed - lo) / (LANDING_DUST_FULL_SPEED_MPS - lo)).clamp(0.0, 1.0);
+    LANDING_DUST_MIN_SCALE + (LANDING_DUST_MAX_SCALE - LANDING_DUST_MIN_SCALE) * t
 }
 
 /// Base dust count for one remote footstep. Two cubes read the contact
@@ -1580,9 +1638,22 @@ fn emit_event(
                 1.0,
             );
         }
-        VfxEvent::DustPuff { pos, count } => {
+        VfxEvent::DustPuff {
+            pos,
+            count,
+            size_scale,
+        } => {
             let n = scaled_count(count, density);
-            emit_burst(pool, state, mesh_mats, pos, ParticleKind::Dust, n, 0.6, 1.0);
+            emit_burst(
+                pool,
+                state,
+                mesh_mats,
+                pos,
+                ParticleKind::Dust,
+                n,
+                0.6,
+                size_scale,
+            );
         }
         VfxEvent::GrappleSpark { pos } => {
             let n = scaled_count(8, density);
@@ -1922,18 +1993,128 @@ mod tests {
     }
 
     #[test]
+    fn landing_dust_scale_scales_from_fall_speed() {
+        // Gentler than the threshold (walk-off steps, stairs, rising): the
+        // neutral 1.0, matching landing_dust_count's zero-dust gating.
+        assert_eq!(landing_dust_scale(0.0), 1.0);
+        assert_eq!(landing_dust_scale(3.0), 1.0);
+        assert_eq!(landing_dust_scale(-3.9), 1.0);
+        // Non-finite input falls back to the neutral 1.0.
+        assert_eq!(landing_dust_scale(f32::NAN), 1.0);
+        assert_eq!(landing_dust_scale(f32::INFINITY), 1.0);
+        assert_eq!(landing_dust_scale(f32::NEG_INFINITY), 1.0);
+        // At the threshold: the minimum size multiplier (0.85).
+        assert!((landing_dust_scale(-4.0) - LANDING_DUST_MIN_SCALE).abs() < 1e-5);
+        assert!((landing_dust_scale(-4.0) - 0.85).abs() < 1e-5);
+        // Typical jump landing (~-5 m/s): halfway from 0.85 to 1.45 = 0.925.
+        assert!((landing_dust_scale(-5.0) - 0.925).abs() < 1e-5);
+        // Full fall speed (12 m/s) reaches the max, faster falls saturate.
+        assert!((landing_dust_scale(-12.0) - LANDING_DUST_MAX_SCALE).abs() < 1e-5);
+        assert!((landing_dust_scale(-12.0) - 1.45).abs() < 1e-5);
+        assert!((landing_dust_scale(-40.0) - LANDING_DUST_MAX_SCALE).abs() < 1e-5);
+        // Sweep from gently falling to well past terminal speed: always
+        // finite and in range, monotonic (non-decreasing) as the fall gets
+        // harder, deterministic, and gated exactly like landing_dust_count.
+        let mut prev_scale: Option<f32> = None;
+        for i in 0..=120 {
+            let prev_vy = -3.0 - (i as f32) * 0.1;
+            let s = landing_dust_scale(prev_vy);
+            assert!(s.is_finite(), "non-finite scale at prev_vy={prev_vy}");
+            assert!(s >= LANDING_DUST_MIN_SCALE - 1e-5);
+            assert!(s <= LANDING_DUST_MAX_SCALE + 1e-5);
+            assert_eq!(s, landing_dust_scale(prev_vy), "not deterministic");
+            if landing_dust_count(prev_vy) == 0 {
+                assert_eq!(s, 1.0);
+                // The neutral 1.0 above the threshold steps down to
+                // LANDING_DUST_MIN_SCALE right at it; monotonicity applies
+                // once below the threshold.
+                prev_scale = None;
+            } else {
+                if let Some(prev) = prev_scale {
+                    assert!(s >= prev - 1e-7, "scale decreased at prev_vy={prev_vy}");
+                }
+                prev_scale = Some(s);
+            }
+        }
+        // The max/min stay inside sanitize_impact_scale's [0.5, 1.5] clamp
+        // with room to spare, so emit time preserves the full range.
+        let max_scale = LANDING_DUST_MAX_SCALE;
+        let min_scale = LANDING_DUST_MIN_SCALE;
+        assert!(min_scale > 0.5);
+        assert!(max_scale <= 1.5);
+    }
+
+    #[test]
     fn dust_puff_queues_one_event_with_pos_and_count() {
         let mut q = VfxQueue::default();
         let pos = Vec3::new(1.5, 2.0, -3.25);
         q.dust_puff(pos, 7);
         assert_eq!(q.events.len(), 1);
         match q.events[0] {
-            VfxEvent::DustPuff { pos: p, count } => {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
                 assert_eq!(p, pos);
                 assert_eq!(count, 7);
+                assert_eq!(size_scale, 1.0);
             }
             other => panic!("expected DustPuff, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn dust_puff_scaled_queues_size_scale_and_legacy_defaults_to_one() {
+        let pos = Vec3::new(-0.5, 4.0, 2.25);
+        let mut q = VfxQueue::default();
+        q.dust_puff(pos, 7);
+        q.dust_puff_scaled(pos, 5, 1.45);
+        q.dust_puff_scaled(pos, 5, f32::NAN);
+        assert_eq!(q.events.len(), 3);
+        match q.events[0] {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 7);
+                assert_eq!(size_scale, 1.0);
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
+        match q.events[1] {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 5);
+                assert_eq!(size_scale, 1.45);
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
+        // The queue stores the raw scale; sanitization happens at emit time
+        // in emit_burst via sanitize_impact_scale.
+        match q.events[2] {
+            VfxEvent::DustPuff {
+                pos: p,
+                count,
+                size_scale,
+            } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 5);
+                assert!(size_scale.is_nan());
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
+        // Max landing-dust scale survives emit-time sanitization untouched.
+        assert!(
+            (sanitize_impact_scale(landing_dust_scale(-12.0)) - landing_dust_scale(-12.0)).abs()
+                < 1e-6
+        );
     }
 
     #[test]

@@ -111,7 +111,7 @@ use shared::voxel::VoxelGrid;
 use shared::world::WorldQuery;
 
 use crate::menu::{MenuScreen, MenuState};
-use crate::vfx::{casing_eject_for, footstep_dust_count, landing_dust_count};
+use crate::vfx::{casing_eject_for, footstep_dust_count, landing_dust_count, landing_dust_scale};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -2177,12 +2177,18 @@ fn fixed_tick(
     }
     // Landing dust: same airborne -> grounded edge as the landing sound,
     // but only for impacts hard enough to kick anything up. prev_vy is
-    // last tick's descent speed (pre-contact), so the count tracks the
-    // impact. Counts are base values; vfx.rs scales them by density.
+    // last tick's descent speed (pre-contact), so both the cube count and
+    // the puff size track the impact (harder falls kick up more, bigger
+    // cubes; gentler landings keep the small near-threshold size). Counts
+    // are base values; vfx.rs scales them by density.
     if !local.prev_grounded && predicted.grounded && predicted.alive {
         let count = landing_dust_count(local.prev_vy);
         if count > 0 {
-            vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05, count);
+            vfx_q.dust_puff_scaled(
+                predicted.pos + Vec3::Y * 0.05,
+                count,
+                landing_dust_scale(local.prev_vy),
+            );
         }
         // Landing camera dip: kick the eye down proportional to the
         // pre-contact descent speed; gentle step-downs scale to 0.
@@ -3063,12 +3069,14 @@ fn update_remotes(
         }
         // Remote landing: airborne -> grounded edge. prev_vy is the last
         // frame's replicated vertical speed, i.e. the descent speed just
-        // before contact (same source semantics as local.prev_vy).
+        // before contact (same source semantics as local.prev_vy), driving
+        // both the dust count and the fall-speed-scaled puff size.
         let was_grounded = remotes.grounded.get(&id).copied().unwrap_or(false);
         if !was_grounded && grounded {
-            let count = landing_dust_count(remotes.prev_vy.get(&id).copied().unwrap_or(0.0));
+            let prev_vy = remotes.prev_vy.get(&id).copied().unwrap_or(0.0);
+            let count = landing_dust_count(prev_vy);
             if count > 0 {
-                vfx_q.dust_puff(pos + Vec3::Y * 0.05, count);
+                vfx_q.dust_puff_scaled(pos + Vec3::Y * 0.05, count, landing_dust_scale(prev_vy));
             }
         }
         remotes.grounded.insert(id, grounded);
