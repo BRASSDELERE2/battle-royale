@@ -27,7 +27,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use glam::{Vec2, Vec3};
 use shared::config::Config;
 use shared::data::WeaponDef;
-use shared::movement::{GrapplePhase, PlayerInput, PlayerState};
+use shared::movement::{GrapplePhase, MoveState, PlayerInput, PlayerState};
 use shared::netcode::{PendingBuffer, PendingEntry, ReconAction, SnapshotBuffer, reconcile};
 use shared::protocol::{
     ClientMsg, LOOT_PICKUP_RANGE_M, LootItem, PROTOCOL_VERSION, ReliableClientEvent,
@@ -278,6 +278,12 @@ pub struct LocalPlayer {
     /// the first-person eye by [`landing_dip_offset`] in `update_camera`
     /// (shared by the world and viewmodel cameras) so landings have weight.
     pub land_dip: f32,
+    /// Slide camera tilt weight (`0.0..=1.0`): eased toward `1.0` while the
+    /// local player is [`MoveState::Sliding`] and back toward `0.0` once
+    /// the slide ends, via [`slide_tilt_step`] in `update_viewmodel`.
+    /// Rolled into the first-person camera by [`slide_camera_roll`] in
+    /// `update_camera` so the world and viewmodel cameras lean together.
+    pub slide_tilt: f32,
     pub muzzle_timer: f32,
     pub hitmarker_timer: f32,
     pub tentative_hitmarker: bool,
@@ -959,6 +965,7 @@ pub fn install(app: &mut App) {
             recoil: 0.0,
             cam_punch: 0.0,
             land_dip: 0.0,
+            slide_tilt: 0.0,
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
             tentative_hitmarker: false,
@@ -2659,6 +2666,63 @@ pub fn land_dip_decay(dip: f32, dt: f32) -> f32 {
     (d - dt * LAND_DIP_DECAY_PER_S).max(0.0)
 }
 
+// ---------------------------------------------------------------------------
+// Slide camera tilt: the first-person view leans while the local player slides
+// ---------------------------------------------------------------------------
+
+/// Camera roll (radians, ~-3.4 deg) applied at full slide tilt weight 1.0.
+/// Negative rolls the view left (a clockwise camera lean in view, like
+/// leaning into the slide); it is small enough to read as momentum without
+/// throwing off aim. At tilt 0.0 the roll is exactly 0.0 so the resting
+/// camera is unchanged.
+pub const SLIDE_ROLL_RAD: f32 = -0.06;
+/// Exponential smoothing rate (weight per second) of
+/// [`LocalPlayer::slide_tilt`]: at 9.0 /s the tilt eases to ~90% of the
+/// way to its target in ~0.25 s and settles back upright at the same pace
+/// when the slide ends.
+pub const SLIDE_TILT_RESPONSE_PER_S: f32 = 9.0;
+
+/// Target slide tilt weight for a movement state: `1.0` while
+/// [`MoveState::Sliding`], `0.0` for every other state (Walk, Sprint,
+/// Airborne, Mantling, Dead).
+pub fn slide_tilt_target(move_state: MoveState) -> f32 {
+    match move_state {
+        MoveState::Sliding => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// Advance the slide tilt weight one frame toward `target` over `dt`
+/// seconds: frame-rate-independent exponential smoothing at
+/// [`SLIDE_TILT_RESPONSE_PER_S`], clamped to `0.0..=1.0`.
+///
+/// A non-finite `current` snaps to `target` clamped to `0.0..=1.0` so a bad
+/// value cannot stick. A non-finite `target` or `dt`, or `dt <= 0.0`,
+/// leaves `current` unchanged (clamped to `0.0..=1.0`). Otherwise the step
+/// factor is `(dt * SLIDE_TILT_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large
+/// `dt` lands exactly on `target` without overshooting.
+pub fn slide_tilt_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return target.clamp(0.0, 1.0);
+    }
+    if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return current.clamp(0.0, 1.0);
+    }
+    let k = (dt * SLIDE_TILT_RESPONSE_PER_S).clamp(0.0, 1.0);
+    (current + (target - current) * k).clamp(0.0, 1.0)
+}
+
+/// Camera roll (radians) for a slide tilt weight: clamp `tilt` to
+/// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`SLIDE_ROLL_RAD`].
+/// Returns exactly `0.0` at tilt 0.0 so the resting camera rotation is
+/// unchanged.
+pub fn slide_camera_roll(tilt: f32) -> f32 {
+    if !tilt.is_finite() {
+        return 0.0;
+    }
+    tilt.clamp(0.0, 1.0) * SLIDE_ROLL_RAD
+}
+
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
 /// Matches `loot_visual::LOOT_HOVER_Y = 0.30`, the crate hover height, so
 /// the sparkle/dust pops where the crate visually floats.
@@ -2835,15 +2899,16 @@ fn update_camera(
     // land_dip 0.0 the offset is exactly 0.0 and the eye is unchanged.
     let eye =
         local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(local.land_dip);
-    // Camera recoil punch: add the decaying upward pitch kick and tiny
-    // roll on top of the look angles. Both cameras get this rotation so
-    // the viewmodel stays aligned with the eye; at punch 0.0 the offsets
-    // are exactly 0.0 and the rotation matches the plain look rotation.
+    // Camera recoil punch + slide tilt: add the decaying upward pitch kick,
+    // tiny punch roll, and the smoothed slide lean roll on top of the look
+    // angles. Both cameras get this rotation so the viewmodel stays aligned
+    // with the eye; at punch 0.0 and slide_tilt 0.0 the offsets are exactly
+    // 0.0 and the rotation matches the plain look rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
         cam.pitch + camera_punch_pitch(local.cam_punch),
-        camera_punch_roll(local.cam_punch),
+        camera_punch_roll(local.cam_punch) + slide_camera_roll(local.slide_tilt),
     );
     let mut saw_world = false;
     for (mut tf, world, viewmodel_cam) in cameras.iter_mut() {
@@ -3145,6 +3210,11 @@ fn update_viewmodel(
     local.recoil = (local.recoil - dt * 5.0).max(0.0);
     local.cam_punch = punch_decay(local.cam_punch, dt);
     local.land_dip = land_dip_decay(local.land_dip, dt);
+    local.slide_tilt = slide_tilt_step(
+        local.slide_tilt,
+        slide_tilt_target(local.state.move_state),
+        dt,
+    );
     local.muzzle_timer = (local.muzzle_timer - dt).max(0.0);
     local.hitmarker_timer = (local.hitmarker_timer - dt).max(0.0);
     if local.hitmarker_timer <= 0.0 {
@@ -4853,5 +4923,141 @@ mod tests {
         assert_eq!(idle_sway(t, -3.0), (r0, u0));
         // Deterministic.
         assert_eq!(idle_sway(t, 0.0), (r0, u0));
+    }
+
+    #[test]
+    fn slide_tilt_target_only_sliding_is_one() {
+        assert_eq!(slide_tilt_target(MoveState::Sliding), 1.0);
+        for state in [
+            MoveState::Walk,
+            MoveState::Sprint,
+            MoveState::Airborne,
+            MoveState::Mantling,
+            MoveState::Dead,
+        ] {
+            assert_eq!(slide_tilt_target(state), 0.0, "state {state:?}");
+        }
+    }
+
+    #[test]
+    fn slide_tilt_step_holds_clamps_and_snaps() {
+        // dt 0 and negative dt hold the clamped current weight.
+        assert_eq!(slide_tilt_step(0.4, 1.0, 0.0), 0.4);
+        assert_eq!(slide_tilt_step(0.4, 0.0, 0.0), 0.4);
+        assert_eq!(slide_tilt_step(0.4, 1.0, -1.0), 0.4);
+        assert_eq!(slide_tilt_step(0.4, 0.0, -0.0), 0.4);
+        assert_eq!(slide_tilt_step(1.5, 0.0, 0.0), 1.0);
+        assert_eq!(slide_tilt_step(-0.5, 1.0, 0.0), 0.0);
+        // Non-finite dt holds the clamped current weight.
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(slide_tilt_step(0.4, 1.0, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(slide_tilt_step(0.4, 0.0, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(slide_tilt_step(1.5, 0.0, bad_dt), 1.0, "dt {bad_dt}");
+            assert_eq!(slide_tilt_step(-0.5, 1.0, bad_dt), 0.0, "dt {bad_dt}");
+        }
+        // A large dt lands exactly on the clamped target.
+        assert!((slide_tilt_step(0.0, 1.0, 10.0) - 1.0).abs() < 1e-6);
+        assert!(slide_tilt_step(0.0, 1.0, 10.0) == 1.0);
+        assert!((slide_tilt_step(1.0, 0.0, 10.0) - 0.0).abs() < 1e-6);
+        assert!(slide_tilt_step(1.0, 0.0, 10.0) == 0.0);
+        assert_eq!(slide_tilt_step(0.0, 2.0, 10.0), 1.0);
+        assert_eq!(slide_tilt_step(1.0, -1.0, 10.0), 0.0);
+        // NaN current snaps to the clamped target.
+        assert_eq!(slide_tilt_step(f32::NAN, 1.0, 1.0 / 60.0), 1.0);
+        assert_eq!(slide_tilt_step(f32::NAN, 0.0, 1.0 / 60.0), 0.0);
+        assert_eq!(slide_tilt_step(f32::NAN, 2.0, 1.0 / 60.0), 1.0);
+        assert_eq!(slide_tilt_step(f32::NAN, -2.0, 1.0 / 60.0), 0.0);
+        for bad in [f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                slide_tilt_step(bad, 0.25, 1.0 / 60.0),
+                0.25,
+                "current {bad}"
+            );
+        }
+        // NaN / non-finite target returns the clamped current.
+        assert_eq!(slide_tilt_step(0.4, f32::NAN, 1.0 / 60.0), 0.4);
+        assert_eq!(slide_tilt_step(1.5, f32::NAN, 1.0 / 60.0), 1.0);
+        assert_eq!(slide_tilt_step(-0.5, f32::NAN, 1.0 / 60.0), 0.0);
+        assert_eq!(slide_tilt_step(0.4, f32::INFINITY, 1.0 / 60.0), 0.4);
+        assert_eq!(slide_tilt_step(1.5, f32::NEG_INFINITY, 1.0 / 60.0), 1.0);
+        // Out-of-range finite inputs always stay within 0..=1.
+        for &(cur, tgt) in &[
+            (-1.0_f32, 1.0_f32),
+            (2.0, 0.0),
+            (-1.0, 2.0),
+            (2.0, 2.0),
+            (-1.0, -1.0),
+        ] {
+            let mut v = cur;
+            for _ in 0..120 {
+                v = slide_tilt_step(v, tgt, 1.0 / 60.0);
+                assert!(
+                    v.is_finite() && (0.0..=1.0).contains(&v),
+                    "{cur}->{tgt} gave {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slide_camera_roll_zero_peak_half_and_clamped() {
+        // Zero / negative tilt -> exactly zero roll (resting camera unchanged).
+        assert_eq!(slide_camera_roll(0.0), 0.0);
+        for &neg in &[-0.001_f32, -0.5, -10.0, -1e30] {
+            assert_eq!(slide_camera_roll(neg), 0.0, "tilt {neg}");
+        }
+        // Full and above-range tilt -> the configured peak.
+        assert_eq!(slide_camera_roll(1.0), SLIDE_ROLL_RAD);
+        for &big in &[1.001_f32, 1.5, 10.0, 1e30] {
+            assert_eq!(slide_camera_roll(big), SLIDE_ROLL_RAD, "tilt {big}");
+        }
+        // Half tilt -> half the peak (proportional).
+        let half = slide_camera_roll(0.5);
+        assert!(half.is_finite());
+        assert!((half - SLIDE_ROLL_RAD * 0.5).abs() < 1e-7);
+        for t in [0.1_f32, 0.25, 0.6, 0.9] {
+            let r = slide_camera_roll(t);
+            assert!((r - t * SLIDE_ROLL_RAD).abs() < 1e-7, "tilt {t} gave {r}");
+            assert!((SLIDE_ROLL_RAD..=0.0).contains(&r));
+        }
+        // Non-finite tilt never reaches the camera rotation.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(slide_camera_roll(bad), 0.0, "tilt {bad}");
+        }
+        // Documented negative (leftward / clockwise lean in view) ~3.4 deg.
+        assert!(slide_camera_roll(1.0) < 0.0);
+        assert!((SLIDE_ROLL_RAD - (-0.06)).abs() < 1e-7);
+        assert!((SLIDE_ROLL_RAD.to_degrees().abs() - 3.4).abs() < 0.1);
+        assert_eq!(SLIDE_TILT_RESPONSE_PER_S, 9.0);
+    }
+
+    #[test]
+    fn slide_tilt_simulation_60hz_eases_in_and_settles() {
+        let dt = 1.0 / 60.0;
+        // Target 1.0 from rest: monotonic rise without overshoot.
+        let mut tilt = 0.0_f32;
+        let mut prev = tilt;
+        for i in 0..60 {
+            tilt = slide_tilt_step(tilt, slide_tilt_target(MoveState::Sliding), dt);
+            assert!(tilt.is_finite(), "frame {i} gave {tilt}");
+            assert!(tilt >= prev, "frame {i} fell: {tilt} < {prev}");
+            assert!(tilt <= 1.0, "frame {i} overshot: {tilt}");
+            assert!(slide_camera_roll(tilt) <= 0.0);
+            assert!(slide_camera_roll(tilt) >= SLIDE_ROLL_RAD);
+            prev = tilt;
+        }
+        assert!(tilt > 0.8, "tilt after 1 s was {tilt}");
+        assert!(tilt <= 1.0);
+        // Slide ends: target 0.0 eases back toward upright (near zero in 1 s).
+        let mut prev = tilt;
+        for i in 0..60 {
+            tilt = slide_tilt_step(tilt, slide_tilt_target(MoveState::Walk), dt);
+            assert!(tilt.is_finite(), "frame {i} gave {tilt}");
+            assert!(tilt <= prev, "frame {i} rose: {tilt} > {prev}");
+            assert!(tilt >= 0.0, "frame {i} undershot: {tilt}");
+            prev = tilt;
+        }
+        assert!(tilt < 0.1, "tilt after settling was {tilt}");
+        assert!(tilt >= 0.0);
     }
 }
