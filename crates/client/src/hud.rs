@@ -91,7 +91,9 @@
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG)` bottom-centre for
-//!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`.
+//!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
+//!   while gently breathing its alpha between 78% and 100% of that fade
+//!   envelope at 6 rad/s ([`equip_toast_pulse_alpha`]).
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]). Its colour is the equipped
 //!   weapon's tracer base tint ([`equip_toast_color`] over
@@ -217,6 +219,12 @@ pub const EQUIP_TOAST_S: f32 = 1.8;
 /// Length of the equip toast's fade-out tail (seconds): full opacity while
 /// the timer is at or above this, then linear fade to 0 at timer 0.
 pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
+/// Minimum alpha factor of the equip-toast breathing envelope: while the
+/// toast is active its alpha oscillates between this fraction and 100% of
+/// the [`equip_toast_alpha`] fade envelope.
+pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
+/// Angular rate (radians per second) of the equip-toast breathing pulse.
+pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
 /// centre label after the lobby countdown ends (lobby state 1 -> 2).
 pub const FIGHT_BANNER_S: f32 = 0.9;
@@ -781,6 +789,23 @@ pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
     let fade = (timer / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
     let cap = (duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
     fade.min(cap)
+}
+
+/// Animated alpha for the weapon equip toast: the fade envelope
+/// [`equip_toast_alpha`]`(timer, duration)` multiplied by a breathing
+/// factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * EQUIP_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the fade tail and is
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = equip_toast_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin();
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
 }
 
 /// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
@@ -3129,7 +3154,9 @@ fn update_hud(
     // (weapon name plus magazine size and total damage per shot, see
     // equip_toast_stats_line) is rebuilt only when it changes, and the
     // equipped weapon's tracer base tint fades over the last
-    // EQUIP_TOAST_FADE_S seconds.
+    // EQUIP_TOAST_FADE_S seconds while breathing between
+    // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at
+    // EQUIP_TOAST_PULSE_RAD_PER_S.
     for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -3140,7 +3167,7 @@ fn update_hud(
             }
             color.0 = equip_toast_color(
                 &local.weapon.id,
-                equip_toast_alpha(hud.equip_toast_timer, EQUIP_TOAST_S),
+                equip_toast_pulse_alpha(hud.equip_toast_timer, EQUIP_TOAST_S, t),
             );
             *vis = Visibility::Inherited;
         }
@@ -5632,6 +5659,141 @@ mod tests {
             (equip_toast_alpha(0.1, EQUIP_TOAST_S) - 0.2).abs() < 1e-6,
             "one fifth into the fade window"
         );
+    }
+
+    #[test]
+    fn equip_toast_pulse_alpha_breathes_within_fade_envelope() {
+        // Constants stay in their documented domain.
+        assert_eq!(EQUIP_TOAST_PULSE_MIN, 0.78);
+        assert_eq!(EQUIP_TOAST_PULSE_RAD_PER_S, 6.0);
+        const {
+            assert!(EQUIP_TOAST_PULSE_RAD_PER_S > 0.0);
+            assert!(EQUIP_TOAST_PULSE_RAD_PER_S.is_finite());
+            assert!(EQUIP_TOAST_PULSE_MIN > 0.0 && EQUIP_TOAST_PULSE_MIN < 1.0);
+        }
+
+        // Hidden/expired/invalid timers or durations stay exactly 0 regardless
+        // of the pulse phase.
+        for phase in [0.0f32, 0.3, 1.0, 2.5, f32::NAN, f32::INFINITY] {
+            for bad_timer in [
+                0.0f32,
+                -0.0,
+                -0.1,
+                -5.0,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(
+                    equip_toast_pulse_alpha(bad_timer, EQUIP_TOAST_S, phase),
+                    0.0,
+                    "timer={bad_timer} phase={phase}"
+                );
+            }
+            for bad_dur in [
+                0.0f32,
+                -0.0,
+                -1.0,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(
+                    equip_toast_pulse_alpha(1.0, bad_dur, phase),
+                    0.0,
+                    "duration={bad_dur} phase={phase}"
+                );
+            }
+        }
+
+        let timer = EQUIP_TOAST_S;
+        let duration = EQUIP_TOAST_S;
+        let base = equip_toast_alpha(timer, duration);
+        assert!((base - 1.0).abs() < 1e-6, "base={base}");
+        let rate = EQUIP_TOAST_PULSE_RAD_PER_S;
+
+        // Crest: sin = +1 -> full fade envelope.
+        let crest_t = 0.5 * std::f32::consts::PI / rate;
+        let crest = equip_toast_pulse_alpha(timer, duration, crest_t);
+        assert!(
+            (crest - base * 1.0).abs() < 1e-5,
+            "crest={crest} base={base}"
+        );
+
+        // Trough: sin = -1 -> minimum breathing factor.
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        let trough = equip_toast_pulse_alpha(timer, duration, trough_t);
+        assert!(
+            (trough - base * EQUIP_TOAST_PULSE_MIN).abs() < 1e-5,
+            "trough={trough} want={}",
+            base * EQUIP_TOAST_PULSE_MIN
+        );
+
+        // Non-finite t falls back to phase 0.0 (midpoint factor).
+        let midpoint = base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * 0.5);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let a = equip_toast_pulse_alpha(timer, duration, bad);
+            assert!((a - midpoint).abs() < 1e-5, "t={bad} a={a} want={midpoint}");
+        }
+
+        // Periodic in t with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for probe in [0.0f32, 0.13, 0.4, 1.7, crest_t, trough_t] {
+            let a = equip_toast_pulse_alpha(timer, duration, probe);
+            let b = equip_toast_pulse_alpha(timer, duration, probe + period);
+            assert!((a - b).abs() < 1e-4, "t={probe} a={a} b={b}");
+        }
+
+        // Sweep: finite, within the breathing band, deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = equip_toast_pulse_alpha(timer, duration, t);
+            assert!(a.is_finite(), "t={t} a={a}");
+            assert!((0.0..=base + 1e-5).contains(&a), "t={t} a={a}");
+            assert!(
+                (base * EQUIP_TOAST_PULSE_MIN - 1e-5..=base + 1e-5).contains(&a),
+                "t={t} a={a}"
+            );
+            assert_eq!(
+                a.to_bits(),
+                equip_toast_pulse_alpha(timer, duration, t).to_bits()
+            );
+        }
+
+        // Fade tail respected halfway through the fade window: envelope 0.5.
+        let half_timer = EQUIP_TOAST_FADE_S * 0.5;
+        let half_base = equip_toast_alpha(half_timer, duration);
+        assert!((half_base - 0.5).abs() < 1e-6, "half_base={half_base}");
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = equip_toast_pulse_alpha(half_timer, duration, t);
+            assert!(a.is_finite(), "t={t} a={a}");
+            assert!((0.0..=0.5 + 1e-5).contains(&a), "t={t} a={a}");
+            assert!(
+                (half_base * EQUIP_TOAST_PULSE_MIN - 1e-5..=half_base + 1e-5).contains(&a),
+                "t={t} a={a}"
+            );
+        }
+    }
+
+    #[test]
+    fn equip_toast_pulse_alpha_keeps_fade_envelope_bounds() {
+        let timers = [1.8f32, 1.3, 0.5, 0.25, 0.05, 0.0, -0.1, f32::NAN];
+        let phases = [0.0f32, 0.3, 1.0, 2.7];
+        for timer in timers {
+            let base = equip_toast_alpha(timer, EQUIP_TOAST_S);
+            for t in phases {
+                let a = equip_toast_pulse_alpha(timer, EQUIP_TOAST_S, t);
+                assert!(a.is_finite(), "timer={timer} t={t} a={a}");
+                assert!(a >= 0.0, "timer={timer} t={t} a={a}");
+                assert!(a <= base + 1e-5, "timer={timer} t={t} a={a} base={base}");
+                assert_eq!(
+                    a.to_bits(),
+                    equip_toast_pulse_alpha(timer, EQUIP_TOAST_S, t).to_bits(),
+                    "timer={timer} t={t}"
+                );
+            }
+        }
     }
 
     #[test]
