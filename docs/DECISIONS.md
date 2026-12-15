@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#636)
+## Client feature/graphics pass (2026-12-15, PRs #394-#638)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2068,6 +2068,27 @@
   the pooled `HitmarkerText` `X` at `HITMARKER_BASE_FONT_PX`; module docs
   hitmarker bullet updated; tests `hitmarker_font_size_pops_and_decays`
   and `hitmarker_font_size_matches_spawn_base`.
+- **HUD ammo-panel low-ammo bar pulse (#638)**: `hud.rs` gains
+  `pub const AMMO_BAR_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36)`
+  (bright red-orange crest, matching `AMMO_LOW_PULSE_COLOR` on the counter)
+  next to `AMMO_BAR_LOW_COLOR` (deep red `[0.92, 0.28, 0.20]`, now the
+  resting end), `AMMO_BAR_IDLE_COLOR` (`[0.55, 0.62, 0.72]`) and the shared
+  `AMMO_PULSE_RAD_PER_S` (7.0), plus pure
+  `pub fn ammo_bar_low_color(t: f32) -> Color`: non-finite `t` is treated
+  as 0.0, `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)`, and it returns
+  a per-channel sRGB lerp from `AMMO_BAR_LOW_COLOR` to
+  `AMMO_BAR_LOW_PULSE_COLOR` (t = 0 sits at the channel midpoint; same
+  phase, rate and shape as `ammo_color` on the big ammo counter).
+  `ammo_bar_color` gained a trailing `t: f32` parameter: valid finite
+  positive reload durations still return `reload_bar_fill_color(progress)`
+  (reload wins over the pulse), else `low_ammo && alive` returns
+  `ammo_bar_low_color(t)`, else `AMMO_BAR_IDLE_COLOR`, so not-low and dead
+  low-ammo bars never pulse. `update_hud` passes the frame elapsed time
+  `t` to `ammo_bar_color`; module docs ammo-panel bullet and the constant
+  / function doc comments updated; tests
+  `ammo_bar_low_color_pulses_in_sync_with_ammo_counter`,
+  `ammo_bar_color_low_ammo_uses_pulse` and updated
+  `ammo_bar_color_heats_during_reload_and_keeps_low_idle`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
