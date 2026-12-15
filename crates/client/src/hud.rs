@@ -108,7 +108,12 @@
 //!   scaled per weapon via [`crosshair_hit_pop_for`] /
 //!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
 //!   smg 0.85, rifle and unknown/empty ids 1.0) so heavy weapons kick the
-//!   ticks out further while the SMG's pop stays tighter. They also turn
+//!   ticks out further while the SMG's pop stays tighter. The resting gap
+//!   itself now scales per weapon via [`crosshair_rest_scale`] /
+//!   [`crosshair_gap_for`] (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px,
+//!   lmg 1.1 = 6.6 px, smg 0.85 = 5.1 px, rifle and unknown/empty ids
+//!   1.0 = 6 px), while the spread terms (move, recoil, muzzle heat,
+//!   airtime), reload add, cap and per-weapon hit pop stay unchanged. They also turn
 //!   red-orange while the local aim ray intersects a live
 //!   remote player's target cylinder (same 0.55 m cylinder and weapon range
 //!   as the fire path, occluded by closer world geometry; [`aim_direction`],
@@ -1606,6 +1611,77 @@ pub fn crosshair_gap(
         + air
         + reload;
     gap.clamp(CROSS_BASE_PX, CROSS_CAP_PX)
+}
+
+/// Per-weapon resting crosshair gap multiplier: sniper 1.2, shotgun 1.15,
+/// lmg 1.1, smg 0.85, rifle and unknown/empty ids 1.0. Heavy weapons hold a
+/// slightly wider idle crosshair while the SMG sits a touch tighter. Always
+/// finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn crosshair_rest_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.2,
+        "shotgun" => 1.15,
+        "lmg" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon crosshair tick gap: the same guarded spread calculation as
+/// [`crosshair_gap`] but with the resting base scaled by
+/// [`crosshair_rest_scale`]`(weapon_id)` (`rest = CROSS_BASE_PX * scale`).
+/// All spread terms (move, recoil, muzzle heat, airtime, reload add) are
+/// unchanged and guarded identically; the result is clamped
+/// `rest..=CROSS_CAP_PX` so the ticks never fly off-screen and the tighter
+/// SMG rest (5.1 px) is never pulled back up to the unscaled base. Rifle
+/// and unknown/empty ids reproduce [`crosshair_gap`] exactly. Finite and
+/// deterministic. Pure.
+pub fn crosshair_gap_for(
+    speed: f32,
+    sprint_speed: f32,
+    recoil: f32,
+    muzzle_timer: f32,
+    airborne: bool,
+    reloading: bool,
+    weapon_id: &str,
+) -> f32 {
+    // Unscaled rest reproduces the base helper (and keeps it live on the
+    // default path) exactly.
+    if crosshair_rest_scale(weapon_id) == 1.0 {
+        return crosshair_gap(
+            speed,
+            sprint_speed,
+            recoil,
+            muzzle_timer,
+            airborne,
+            reloading,
+        );
+    }
+    let move01 = if speed.is_finite() && sprint_speed.is_finite() && sprint_speed > 0.0 {
+        (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let recoil01 = if recoil.is_finite() {
+        recoil.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let muzzle01 = if muzzle_timer.is_finite() {
+        (muzzle_timer / CROSS_MUZZLE_HOT_S).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let air = if airborne { CROSS_AIR_PX } else { 0.0 };
+    let reload = if reloading { CROSS_RELOAD_PX } else { 0.0 };
+    let rest = CROSS_BASE_PX * crosshair_rest_scale(weapon_id);
+    let gap = rest
+        + CROSS_MOVE_PX * move01
+        + CROSS_RECOIL_PX * recoil01
+        + CROSS_MUZZLE_PX * muzzle01
+        + air
+        + reload;
+    gap.clamp(rest, CROSS_CAP_PX)
 }
 
 /// Extra crosshair tick gap (HUD px) contributed by a confirmed hit.
@@ -4069,11 +4145,11 @@ fn update_hud(
 
     let show_hit = local.hitmarker_timer > 0.0;
 
-    // Dynamic crosshair: spread from horizontal speed, recoil/muzzle heat
-    // and airtime; wider + dimmed while reloading, hidden while the HUD is
-    // hidden (menu open / F10 toggle) or while dead. Confirmed hits add the
-    // weapon-scaled tick pop, clamped to the matching scaled cap. Only
-    // Val/Color writes, no allocation.
+    // Dynamic crosshair: weapon-scaled resting gap plus spread from
+    // horizontal speed, recoil/muzzle heat and airtime; wider + dimmed while
+    // reloading, hidden while the HUD is hidden (menu open / F10 toggle) or
+    // while dead. Confirmed hits add the weapon-scaled tick pop, clamped to
+    // the matching scaled cap. Only Val/Color writes, no allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
@@ -4081,13 +4157,14 @@ fn update_hud(
     };
     let hit_pop_scale = crosshair_hit_pop_weapon_scale(&local.weapon.id);
     let hit_pop = crosshair_hit_pop_for(local.hitmarker_timer, &local.weapon.id);
-    let gap = (crosshair_gap(
+    let gap = (crosshair_gap_for(
         hs,
         cfg.sprint_speed,
         local.recoil,
         local.muzzle_timer,
         !local.state.grounded,
         local.reloading > 0.0,
+        &local.weapon.id,
     ) + hit_pop)
         .min(CROSS_CAP_PX + CROSS_HIT_POP_PX * hit_pop_scale);
     let cross_show = !hide_hud && local.state.alive;
@@ -5312,6 +5389,179 @@ mod tests {
             false,
         );
         assert!((all - CROSS_CAP_PX).abs() < 1e-6, "all={all}");
+    }
+
+    #[test]
+    fn crosshair_rest_scale_per_weapon_and_catalog() {
+        let sniper = crosshair_rest_scale("sniper");
+        let shotgun = crosshair_rest_scale("shotgun");
+        let lmg = crosshair_rest_scale("lmg");
+        let smg = crosshair_rest_scale("smg");
+        let rifle = crosshair_rest_scale("rifle");
+        let empty = crosshair_rest_scale("");
+        let unknown = crosshair_rest_scale("railgun");
+        assert!((sniper - 1.2).abs() < 1e-6, "sniper={sniper}");
+        assert!((shotgun - 1.15).abs() < 1e-6, "shotgun={shotgun}");
+        assert!((lmg - 1.1).abs() < 1e-6, "lmg={lmg}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg={smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle={rifle}");
+        assert!((empty - 1.0).abs() < 1e-6, "empty={empty}");
+        assert!((unknown - 1.0).abs() < 1e-6, "unknown={unknown}");
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("smg", smg),
+            ("rifle", rifle),
+            ("", empty),
+            ("railgun", unknown),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "id={id} scale={s}");
+            assert!(
+                (0.8..=1.3).contains(&s),
+                "id={id} scale={s} outside 0.8..=1.3"
+            );
+            let again = crosshair_rest_scale(id);
+            assert_eq!(s, again, "id={id} not deterministic");
+        }
+        assert!(sniper > shotgun, "sniper={sniper} shotgun={shotgun}");
+        assert!(shotgun > lmg, "shotgun={shotgun} lmg={lmg}");
+        assert!(lmg > rifle, "lmg={lmg} rifle={rifle}");
+        assert!(rifle > smg, "rifle={rifle} smg={smg}");
+        for w in crate::game::weapon_catalog() {
+            let s = crosshair_rest_scale(&w.id);
+            assert!(
+                s.is_finite() && s > 0.0 && (0.8..=1.3).contains(&s),
+                "catalog id={} scale={s}",
+                w.id
+            );
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "rifle catalog scale={s}");
+            }
+        }
+    }
+
+    #[test]
+    fn crosshair_gap_for_scales_rest_gap_and_matches_base() {
+        let base = CROSS_BASE_PX;
+        let cap = CROSS_CAP_PX;
+        let samples = [
+            (0.0f32, 7.0f32, 0.0f32, 0.0f32, false, false),
+            (2.0, 7.0, 0.3, 0.04, false, false),
+            (7.0, 7.0, 1.0, 0.08, true, true),
+            (3.5, 7.0, 0.5, 0.02, true, false),
+        ];
+        for id in ["rifle", "", "railgun"] {
+            for (speed, sprint, recoil, muzzle, air, reload) in samples {
+                let base_gap = crosshair_gap(speed, sprint, recoil, muzzle, air, reload);
+                let got = crosshair_gap_for(speed, sprint, recoil, muzzle, air, reload, id);
+                assert!(
+                    (got - base_gap).abs() < 1e-6,
+                    "id={id:?} speed={speed} got={got} base={base_gap}"
+                );
+            }
+        }
+        // Resting gaps per weapon scale the 6 px baseline.
+        let rest = (0.0f32, 7.0f32, 0.0f32, 0.0f32, false, false);
+        let sniper_rest =
+            crosshair_gap_for(rest.0, rest.1, rest.2, rest.3, rest.4, rest.5, "sniper");
+        let shotgun_rest =
+            crosshair_gap_for(rest.0, rest.1, rest.2, rest.3, rest.4, rest.5, "shotgun");
+        let lmg_rest = crosshair_gap_for(rest.0, rest.1, rest.2, rest.3, rest.4, rest.5, "lmg");
+        let rifle_rest = crosshair_gap_for(rest.0, rest.1, rest.2, rest.3, rest.4, rest.5, "rifle");
+        let smg_rest = crosshair_gap_for(rest.0, rest.1, rest.2, rest.3, rest.4, rest.5, "smg");
+        assert!(
+            (sniper_rest - base * 1.2).abs() < 1e-5,
+            "sniper={sniper_rest}"
+        );
+        assert!((sniper_rest - 7.2).abs() < 1e-5, "sniper={sniper_rest}");
+        assert!((shotgun_rest - 6.9).abs() < 1e-5, "shotgun={shotgun_rest}");
+        assert!((lmg_rest - 6.6).abs() < 1e-5, "lmg={lmg_rest}");
+        assert!((rifle_rest - 6.0).abs() < 1e-5, "rifle={rifle_rest}");
+        assert!((smg_rest - base * 0.85).abs() < 1e-5, "smg={smg_rest}");
+        assert!((smg_rest - 5.1).abs() < 1e-5, "smg={smg_rest}");
+        assert!(sniper_rest > shotgun_rest);
+        assert!(shotgun_rest > lmg_rest);
+        assert!(lmg_rest > rifle_rest);
+        assert!(rifle_rest > smg_rest);
+        // Idle reload adds the flat 8 px on top of the scaled rest.
+        let rifle_reload = crosshair_gap_for(0.0, 7.0, 0.0, 0.0, false, true, "rifle");
+        let sniper_reload = crosshair_gap_for(0.0, 7.0, 0.0, 0.0, false, true, "sniper");
+        let smg_reload = crosshair_gap_for(0.0, 7.0, 0.0, 0.0, false, true, "smg");
+        assert!((rifle_reload - 14.0).abs() < 1e-5, "rifle={rifle_reload}");
+        assert!(
+            (sniper_reload - 15.2).abs() < 1e-5,
+            "sniper={sniper_reload}"
+        );
+        assert!((smg_reload - 13.1).abs() < 1e-5, "smg={smg_reload}");
+        // Every spread source maxed clamps every weapon to the shared cap.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let maxed = crosshair_gap_for(1e9, 7.0, 9.0, 9.0, true, true, id);
+            assert!(
+                (maxed - cap).abs() < 1e-5,
+                "id={id:?} maxed={maxed} cap={cap}"
+            );
+        }
+        // Non-finite inputs behave like neutral contributions.
+        let weird = [
+            (f32::NAN, 0.0, f32::NAN, f32::NAN, false, false),
+            (
+                f32::INFINITY,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                false,
+                false,
+            ),
+        ];
+        for (speed, sprint, recoil, muzzle, air, reload) in weird {
+            let g = crosshair_gap_for(speed, sprint, recoil, muzzle, air, reload, "sniper");
+            assert!(
+                (g - 7.2).abs() < 1e-5,
+                "weird speed={speed} sprint={sprint} recoil={recoil} muzzle={muzzle} g={g}"
+            );
+        }
+        // Speed sweep: finite, bounded, non-decreasing and deterministic.
+        for id in ["sniper", "smg"] {
+            let weapon_rest = base * crosshair_rest_scale(id);
+            let mut prev = crosshair_gap_for(0.0, 7.0, 0.0, 0.0, false, false, id);
+            assert!((prev - weapon_rest).abs() < 1e-5, "id={id} rest={prev}");
+            for i in 1..=100 {
+                let speed = 7.0 * i as f32 / 100.0;
+                let g = crosshair_gap_for(speed, 7.0, 0.0, 0.0, false, false, id);
+                assert!(g.is_finite(), "id={id} i={i} g={g}");
+                assert!(
+                    (weapon_rest..=cap).contains(&g),
+                    "id={id} i={i} g={g} outside {weapon_rest}..={cap}"
+                );
+                assert!(g >= prev, "id={id} i={i} g={g} below prev={prev}");
+                let again = crosshair_gap_for(speed, 7.0, 0.0, 0.0, false, false, id);
+                assert_eq!(
+                    g.to_bits(),
+                    again.to_bits(),
+                    "id={id} i={i} not deterministic"
+                );
+                prev = g;
+            }
+        }
+        // All-weird inputs stay finite and within each weapon's rest..=cap.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let weapon_rest = base * crosshair_rest_scale(id);
+            for (speed, sprint, recoil, muzzle) in [
+                (f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+                (f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::INFINITY),
+                (f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY, f32::NEG_INFINITY),
+                (f32::MAX, 7.0, f32::MAX, f32::MAX),
+                (f32::MIN, f32::MIN, f32::MIN, f32::MIN),
+            ] {
+                let g = crosshair_gap_for(speed, sprint, recoil, muzzle, true, true, id);
+                assert!(g.is_finite(), "id={id:?} non-finite g={g}");
+                assert!(
+                    (weapon_rest..=cap).contains(&g),
+                    "id={id:?} g={g} outside {weapon_rest}..={cap}"
+                );
+            }
+        }
     }
 
     #[test]
