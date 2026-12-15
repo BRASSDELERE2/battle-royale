@@ -40,11 +40,14 @@
   measured slower than SMAA on dev 780M, Low default stays SMAA).
   FSR2 temporal + CMAA2 ports: sized in FSR_SPIKE.md, not implemented.
   Frame generation: NO-GO (FRAME_GEN_FEASIBILITY.md).
-- Downloaded assets (plan ASSETS: download, never create): 324 files
+- Downloaded assets (plan ASSETS: download, never create): 395 files
   with manifest+hashes (Kenney CC0 packs; Tabasco gunshots CC-BY 3.0 per
-  in-zip license over the page's CC0 tag). Remaining gaps (grapple/
-  whiz/ambience sounds, skin archetypes, weapon viewmodel) stay
-  `PLACEHOLDER_*` in `assets/MISSING.md`. No fabricated URLs anywhere.
+  in-zip license over the page's CC0 tag; round-3 CC0/CC-BY ambience,
+  whiz-by, footstep, viewmodel and archetype candidates). Remaining gaps
+  (skin archetypes, weapon viewmodel, small-room/large-hall ambience) stay
+  `PLACEHOLDER_*` in `assets/MISSING.md`; whiz-by and outdoor
+  ambience/menu loops are mapped and emitted, and dedicated grapple
+  recordings are still RPG-Audio candidates. No fabricated URLs anywhere.
 - Performance targets (60 FPS @720p Low on UHD 620 class) are **targets to
   measure**, not claims. Each PR reports frame time before/after where it
   can measure; the 400×400 m map test needs real target hardware.
