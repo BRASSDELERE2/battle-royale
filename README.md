@@ -143,7 +143,9 @@ Working, in the current build:
   main-menu footer hint line
   lists F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
-  git-ignored). Credits renders the generated `assets/CREDITS.md`. Menu
+  git-ignored) and shows a brief bottom-centre `Screenshot saved:
+  shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s.
+  Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
@@ -289,7 +291,9 @@ Working, in the current build:
   server's `validate_grapple` rule; it only shows during a live match
   (hidden while dead and in the lobby, countdown and ended states), and
   its base and emissive glow pulse toward a brighter warm-white peak in
-  sync with its scale pulse and spin.
+  sync with its scale pulse and spin. While attached, the taut gizmo rope
+  line between the weapon tip and the anchor pulses between warm orange
+  (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
