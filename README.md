@@ -188,7 +188,9 @@ Working, in the current build:
   sway and a subtle idle breathing sway, while the world camera gets a
   +6 deg sprint FOV kick on top of the user FOV, a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
-  rotation when not sliding), and both cameras get a
+  rotation when not sliding), a slight strafe bank (up to 0.02 rad /
+  ~1.15 deg, eased in `update_camera` and shared by the world and
+  viewmodel cameras), and both cameras get a
   brief per-weapon recoil punch on each shot and a landing dip on hard
   landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
@@ -203,7 +205,8 @@ Working, in the current build:
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
   highlight it, and both pulse gently by +-8% at 4 rad/s), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
-  per frame). Combat VFX are pooled with a
+  per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
+  with a fixed per-index phase). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
   0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs
