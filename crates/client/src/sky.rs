@@ -73,6 +73,14 @@
 //! `AlphaMode::Blend`) and drifts faster (0.75 m/s vs 0.4 m/s), so the
 //! layers slide past each other for a cheap parallax cue.
 //!
+//! High cloud breathing: the high layer's shared `StandardMaterial`
+//! base-alpha is pulsed every frame by [`breathe_high_clouds`] using
+//! [`high_cloud_alpha`] — a subtle 72%..100% breathing at 0.6 rad/s
+//! ([`HIGH_CLOUD_BREATH_MIN_ALPHA`], [`HIGH_CLOUD_BREATH_RAD_PER_S`]).
+//! Because the mesh vertex alpha (0.55-0.72) multiplies the material
+//! base alpha, the wispy layer's effective opacity gently waxes and
+//! wanes while the opaque low layer, dome and sun disc stay untouched.
+//!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -501,11 +509,31 @@ pub fn sun_pulse_scale(t: f32) -> f32 {
     1.0 + SUN_PULSE_AMP * (t * SUN_PULSE_RATE).sin()
 }
 
+/// Base-alpha multiplier for the high wispy cloud layer at time `t`
+/// (seconds): `s = 0.5 + 0.5 * sin(t * HIGH_CLOUD_BREATH_RAD_PER_S)`,
+/// returned as `HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - MIN) * s` (bounded
+/// 0.72..=1.0). Non-finite `t` returns 1.0 (resting full opacity). Pure.
+pub fn high_cloud_alpha(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * HIGH_CLOUD_BREATH_RAD_PER_S).sin();
+    HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - HIGH_CLOUD_BREATH_MIN_ALPHA) * s
+}
+
 /// Eastward drift speed of the low cloud layer in m/s.
 pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
 /// Eastward drift speed of the high wispy layer in m/s; faster than
 /// the low layer so the two layers slide past each other.
 pub const HIGH_CLOUD_DRIFT_MPS: f32 = 0.75;
+/// Trough multiplier on the high wispy cloud layer's material base
+/// alpha: the breath pulses between this 72% and the 100% peak
+/// ([`high_cloud_alpha`]).
+pub const HIGH_CLOUD_BREATH_MIN_ALPHA: f32 = 0.72;
+/// Angular rate of the high wispy cloud layer's alpha breathing in
+/// radians/second (one full cycle is
+/// `TAU / HIGH_CLOUD_BREATH_RAD_PER_S` ~ 10.47 s).
+pub const HIGH_CLOUD_BREATH_RAD_PER_S: f32 = 0.6;
 /// Width of the drift wrap band around the arena centre in metres
 /// (the offset wraps into -160..160 m).
 pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
@@ -811,9 +839,32 @@ fn pulse_sun_disc(time: Res<Time>, mut suns: Query<&mut Transform, With<SunDisc>
     }
 }
 
+/// Gently breathe the high wispy cloud layer: pulse the shared
+/// [`StandardMaterial`] base alpha of every [`CloudLayerHigh`] entity by
+/// [`high_cloud_alpha`] at the current elapsed time (72%..100% at
+/// 0.6 rad/s). The mesh vertex colours already carry alpha 0.55-0.72,
+/// so the effective opacity scales with this multiplier. Only the
+/// material base colour is written, and only when it actually changed;
+/// mesh data, the opaque low layer, dome and sun disc stay untouched.
+fn breathe_high_clouds(
+    time: Res<Time>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    high: Query<&MeshMaterial3d<StandardMaterial>, With<CloudLayerHigh>>,
+) {
+    let alpha = high_cloud_alpha(time.elapsed_secs());
+    let want = Color::srgba(1.0, 1.0, 1.0, alpha);
+    for mat_handle in &high {
+        if let Some(mut mat) = materials.get_mut(&mat_handle.0)
+            && mat.base_color != want
+        {
+            mat.base_color = want;
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
     app.add_systems(Update, spawn_sky_when_fog_ready);
-    app.add_systems(Update, (drift_clouds, pulse_sun_disc));
+    app.add_systems(Update, (drift_clouds, pulse_sun_disc, breathe_high_clouds));
 }
 
 #[cfg(test)]
@@ -1359,5 +1410,49 @@ mod tests {
         assert_eq!(sun_pulse_scale(f32::NAN), 1.0);
         assert_eq!(sun_pulse_scale(f32::INFINITY), 1.0);
         assert_eq!(sun_pulse_scale(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn high_cloud_alpha_is_bounded_periodic_and_safe() {
+        assert_eq!(HIGH_CLOUD_BREATH_MIN_ALPHA, 0.72);
+        assert_eq!(HIGH_CLOUD_BREATH_RAD_PER_S, 0.6);
+        assert!(HIGH_CLOUD_BREATH_RAD_PER_S > 0.0 && HIGH_CLOUD_BREATH_RAD_PER_S.is_finite());
+        // Non-finite time falls back to resting full opacity exactly.
+        assert_eq!(high_cloud_alpha(f32::NAN), 1.0);
+        assert_eq!(high_cloud_alpha(f32::INFINITY), 1.0);
+        assert_eq!(high_cloud_alpha(f32::NEG_INFINITY), 1.0);
+        // Crest and trough of the sine.
+        let crest = std::f32::consts::FRAC_PI_2 / HIGH_CLOUD_BREATH_RAD_PER_S;
+        let trough = 1.5 * std::f32::consts::PI / HIGH_CLOUD_BREATH_RAD_PER_S;
+        assert!((high_cloud_alpha(crest) - 1.0).abs() < 1e-5);
+        assert!((high_cloud_alpha(trough) - HIGH_CLOUD_BREATH_MIN_ALPHA).abs() < 1e-5);
+        // t = 0 sits at the midpoint of the breath range.
+        let mid = (HIGH_CLOUD_BREATH_MIN_ALPHA + 1.0) * 0.5;
+        assert!((high_cloud_alpha(0.0) - mid).abs() < 1e-5);
+        // One full period returns the same alpha.
+        let period = std::f32::consts::TAU / HIGH_CLOUD_BREATH_RAD_PER_S;
+        assert!((high_cloud_alpha(period) - high_cloud_alpha(0.0)).abs() < 1e-4);
+        assert!(
+            (high_cloud_alpha(1.3 * period) - high_cloud_alpha(1.3 * period + period)).abs() < 1e-4
+        );
+        // Sweep: finite, bounded, deterministic, and actually varies.
+        let lo = HIGH_CLOUD_BREATH_MIN_ALPHA - 1e-5;
+        let hi = 1.0 + 1e-5;
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = high_cloud_alpha(t);
+            assert!(a.is_finite(), "non-finite alpha {a} at t={t}");
+            assert!((lo..=hi).contains(&a), "alpha {a} out of bounds at t={t}");
+            min = min.min(a);
+            max = max.max(a);
+            assert_eq!(a, high_cloud_alpha(t));
+        }
+        assert!(
+            min < HIGH_CLOUD_BREATH_MIN_ALPHA + 0.05,
+            "breath never dips: min={min}"
+        );
+        assert!(max > 0.99, "breath never rises to full opacity: max={max}");
     }
 }
