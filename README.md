@@ -158,6 +158,8 @@ Working, in the current build:
   remote players (id + health + rounded distance, nearest 5 m capped at
   80 m, colour-coded green/amber/red, pooled; labels fade gently toward
   55% alpha between 40 m and 80 m),
+  shown only during a live match while the local player is alive (hidden in
+  lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard
