@@ -188,8 +188,14 @@ Working, in the current build:
   screenshot toast (bottom 104 px vs 72 px). While visible, this audio
   toast's fade envelope is modulated by a gentle breathing alpha pulse
   (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero
-  when hidden or expired so the fade tail and hide gate are respected),
-  keeping its line text, colour, stacking position and pooling unchanged.
+  when hidden or expired so the fade tail and hide gate are respected), and
+  its text is now tinted per state via `audio_toast_tint_rgb` (exact-line,
+  case-sensitive match: warm coral `[1.0, 0.62, 0.5]` for `AUDIO MUTED`,
+  green `[0.62, 1.0, 0.72]` for `AUDIO ON`, cyan `[0.55, 0.9, 1.0]` for
+  `AUDIO DEBUG ON`, cool grey `[0.82, 0.86, 0.92]` for `AUDIO DEBUG OFF`,
+  and white `[1.0, 1.0, 1.0]` fallback for empty/unrecognised lines),
+  composed with that breathing pulse alpha, while its line text, fade
+  envelope, hide gate, stacking position (104 px) and pooling are unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
