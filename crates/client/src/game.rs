@@ -17,6 +17,12 @@
 //! weapon by [`viewmodel_bob_scale`] (sniper steadiest, SMG liveliest, rifle
 //! baseline); the shared camera bob and idle sway are independent of weapon.
 //!
+//! Viewmodel reload animation: the mid-reload dip and view-axis roll weights
+//! come from [`viewmodel_reload_pose`], scaled per weapon by
+//! [`viewmodel_reload_scale`] (sniper deepest dip/cant, SMG shallowest, rifle
+//! baseline). Both weights are exactly `0.0` at rest, leaving the resting
+//! viewmodel pose and rotation unchanged.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -4179,6 +4185,36 @@ fn reload_roll(reloading: f32, reload_s: f32) -> f32 {
     reload_dip(reloading, reload_s) * RELOAD_ROLL_RAD
 }
 
+/// Per-weapon viewmodel reload animation amplitude multiplier (dip and
+/// roll scale together): sniper 1.25 (deepest dip/cant), lmg 1.15,
+/// shotgun 1.1, smg 0.85 (shallowest), rifle 1.0 baseline and fallback
+/// for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_reload_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon viewmodel reload pose `(dip, roll)` weights at the current
+/// reload state: `dip = reload_dip(reloading, reload_s) *
+/// viewmodel_reload_scale(weapon_id)` and `roll =
+/// reload_roll(reloading, reload_s) * viewmodel_reload_scale(weapon_id)`.
+/// Both are exactly `(0.0, 0.0)` when not reloading or for invalid/
+/// non-finite reload values (rest pose unchanged); otherwise dip is in
+/// `0.0..=1.5` and roll in `0.0..=1.5 * RELOAD_ROLL_RAD`. Finite and
+/// deterministic. Pure.
+pub fn viewmodel_reload_pose(reloading: f32, reload_s: f32, weapon_id: &str) -> (f32, f32) {
+    let scale = viewmodel_reload_scale(weapon_id);
+    (
+        reload_dip(reloading, reload_s) * scale,
+        reload_roll(reloading, reload_s) * scale,
+    )
+}
+
 /// Total duration (seconds) of the weapon switch dip/raise: the old gun
 /// drops away and the new one comes back up over roughly a fifth of a
 /// second. Short enough to feel snappy between shots, long enough to be
@@ -4499,11 +4535,14 @@ fn update_viewmodel(
     // so sprint poses are unchanged.
     let (idle_r, idle_u) = idle_sway(time.elapsed_secs(), bob_amt);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
-    // window (see `reload_dip`). It is exactly 0.0 when idle, so every
-    // term below vanishes and the weapon sits at its unmodified rest
+    // window (see `reload_dip`) and `roll` is the matching view-axis cant
+    // (see `reload_roll`). Both scale per weapon via `viewmodel_reload_pose`
+    // so heavy guns (sniper/lmg/shotgun) dip and cant deeper while the SMG
+    // stays shallower (rifle baseline). Both are exactly 0.0 when idle, so
+    // every term below vanishes and the weapon sits at its unmodified rest
     // pose; the rotation branch keeps the quaternion untouched too.
-    let dip = reload_dip(local.reloading, local.weapon.reload_s);
-    let roll = reload_roll(local.reloading, local.weapon.reload_s);
+    let (dip, roll) =
+        viewmodel_reload_pose(local.reloading, local.weapon.reload_s, &local.weapon.id);
     // Dry-fire dip: viewmodel-only down/back nudge (no camera or rotation
     // change). Both terms are exactly 0.0 at rest, leaving `base`
     // bit-identical when the player is not dry-firing.
@@ -5591,6 +5630,138 @@ mod tests {
             assert_eq!(
                 Quat::from_axis_angle(Vec3::NEG_Z, dip * RELOAD_ROLL_RAD),
                 Quat::IDENTITY
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_reload_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_reload_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_reload_scale(""), 1.0);
+        assert_eq!(viewmodel_reload_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon amplitude multipliers.
+        let sniper = viewmodel_reload_scale("sniper");
+        let lmg = viewmodel_reload_scale("lmg");
+        let shotgun = viewmodel_reload_scale("shotgun");
+        let smg = viewmodel_reload_scale("smg");
+        let rifle = viewmodel_reload_scale("rifle");
+        assert!((sniper - 1.25).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns dip/cant deeper, the SMG stays shallower.
+        assert!(smg < rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle < shotgun, "rifle {rifle} shotgun {shotgun}");
+        assert!(shotgun < lmg, "shotgun {shotgun} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_reload_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(viewmodel_reload_scale(id), viewmodel_reload_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_reload_pose_scales_dip_and_roll_per_weapon() {
+        let reload_s = 2.0;
+        let mid = 1.0; // half the window: reload_dip peaks at 1.0
+        let invalid_timers = [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let invalid_durations = [0.0, -1.0, f32::NAN, f32::INFINITY];
+        // Rest pose is bit-exact zero for every catalog weapon and every
+        // invalid timer/duration pair.
+        for w in weapon_catalog() {
+            assert_eq!(viewmodel_reload_pose(0.0, reload_s, &w.id), (0.0, 0.0));
+            for &r in &invalid_timers {
+                for s in [reload_s, 0.0, -1.0, f32::NAN] {
+                    assert_eq!(
+                        viewmodel_reload_pose(r, s, &w.id),
+                        (0.0, 0.0),
+                        "{} r={r} s={s}",
+                        w.id
+                    );
+                }
+            }
+            for &s in &invalid_durations {
+                assert_eq!(
+                    viewmodel_reload_pose(mid, s, &w.id),
+                    (0.0, 0.0),
+                    "{} s={s}",
+                    w.id
+                );
+            }
+        }
+        // Mid reload: dip peaks at the per-weapon scale, roll at scale *
+        // RELOAD_ROLL_RAD.
+        for w in weapon_catalog() {
+            let scale = viewmodel_reload_scale(&w.id);
+            let (dip, roll) = viewmodel_reload_pose(mid, reload_s, &w.id);
+            assert!(
+                (dip - scale).abs() < 1e-5,
+                "{} mid dip {dip} != {scale}",
+                w.id
+            );
+            assert!(
+                (roll - scale * RELOAD_ROLL_RAD).abs() < 1e-5,
+                "{} mid roll {roll} != {}",
+                w.id,
+                scale * RELOAD_ROLL_RAD
+            );
+        }
+        // Heavy guns dip/cant deeper than the rifle, which beats the SMG.
+        let (sniper_dip, sniper_roll) = viewmodel_reload_pose(mid, reload_s, "sniper");
+        let (rifle_dip, rifle_roll) = viewmodel_reload_pose(mid, reload_s, "rifle");
+        let (smg_dip, smg_roll) = viewmodel_reload_pose(mid, reload_s, "smg");
+        assert!(sniper_dip > rifle_dip && rifle_dip > smg_dip);
+        assert!(sniper_roll > rifle_roll && rifle_roll > smg_roll);
+        // Ratio of sniper to smg amplitude equals 1.25 / 0.85.
+        let ratio = sniper_dip / smg_dip;
+        assert!(
+            (ratio - 1.25 / 0.85).abs() < 1e-4,
+            "sniper/smg ratio {ratio}"
+        );
+        // Sweep the reload window for the heaviest and lightest guns.
+        for id in ["sniper", "smg"] {
+            let scale = viewmodel_reload_scale(id);
+            for i in 0..100 {
+                let reloading = reload_s - (reload_s - 0.01) * (i as f32) / 99.0;
+                let (dip, roll) = viewmodel_reload_pose(reloading, reload_s, id);
+                assert!(dip.is_finite() && roll.is_finite(), "{id} step {i}");
+                assert!((0.0..=1.5 + 1e-5).contains(&dip), "{id} step {i} dip {dip}");
+                assert!(
+                    (0.0..=1.5 * RELOAD_ROLL_RAD + 1e-5).contains(&roll),
+                    "{id} step {i} roll {roll}"
+                );
+                let expected_dip = reload_dip(reloading, reload_s) * scale;
+                let expected_roll = reload_roll(reloading, reload_s) * scale;
+                assert!((dip - expected_dip).abs() < 1e-6, "{id} step {i} dip {dip}");
+                assert!(
+                    (roll - expected_roll).abs() < 1e-6,
+                    "{id} step {i} roll {roll}"
+                );
+                assert_eq!(
+                    viewmodel_reload_pose(reloading, reload_s, id),
+                    (dip, roll),
+                    "{id} step {i} not deterministic"
+                );
+            }
+        }
+        // Rifle is the 1.0 baseline, so its pose matches the unscaled pair.
+        for &r in &[reload_s, 1.5, mid, 0.5, 0.01] {
+            let (dip, roll) = viewmodel_reload_pose(r, reload_s, "rifle");
+            assert!(
+                (dip - reload_dip(r, reload_s)).abs() < 1e-6,
+                "r={r} dip {dip}"
+            );
+            assert!(
+                (roll - reload_roll(r, reload_s)).abs() < 1e-6,
+                "r={r} roll {roll}"
             );
         }
     }
