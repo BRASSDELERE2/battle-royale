@@ -396,11 +396,21 @@ Working, in the current build:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
   sniper 1.4x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.75x,
-  still decaying linearly over the 0.08 s flash; the muzzle PointLight
+  still decaying linearly over the per-weapon flash window: base
+  `MUZZLE_FLASH_LIFE_S = 0.08` s scaled by `muzzle_flash_life_scale`
+  (sniper 1.25, LMG 1.15, shotgun 1.1, SMG 0.85, rifle/unknown 1.0) via
+  `muzzle_flash_life_s` (sniper 0.10 s, LMG 0.092 s, shotgun 0.088 s,
+  rifle 0.08 s, SMG 0.068 s); the fire site arms
+  `local.muzzle_timer = muzzle_flash_life_s(&local.weapon.id)` and both the
+  muzzle PointLight (`muzzle_light_intensity`) and the viewmodel flash quad
+  (`update_muzzle` / `muzzle_flash_size`) normalize by that window, so the
+  full-window peak intensity and quad base size per weapon are unchanged
+  (sniper 5600, shotgun 5000, LMG 4400, rifle 4000, SMG 3000) and the flash
+  simply decays over its own window; the muzzle PointLight
   range also scales per weapon from an 8.0 m base constant: sniper 10.0 m,
   shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
-  the base flash grows from 0.13 to 0.22 over its 0.08 s life before that
-  multiplier), a reload
+  the base flash grows from 0.13 to 0.22 over its per-weapon flash window
+  before that multiplier), a reload
   dip/roll animation whose dip and roll amplitude scale per weapon
   (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
   rifle/unknown 1.0x baseline, with both values exactly 0.0 at rest so the
