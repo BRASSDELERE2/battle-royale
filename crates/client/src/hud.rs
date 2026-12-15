@@ -96,9 +96,16 @@
 //!   weapon-punch size pop: from its 16 px base ([`HIT_SUB_BASE_FONT_PX`]) up
 //!   to ~22 px at hit confirm (peak 21.6 px, [`HIT_SUB_POP_SCALE_AMP`]),
 //!   decaying linearly back to 16 px with the hitmarker timer
-//!   ([`hit_sub_font_size`]). The dynamic crosshair ticks also pop outward
-//!   on a confirmed hit over the same [`CROSS_HIT_POP_S`] window, scaled
-//!   per weapon via [`crosshair_hit_pop_for`] /
+//!   ([`hit_sub_font_size`]). Both pops now scale their amplitude per weapon
+//!   via [`hitmarker_font_size_for`] / [`hit_sub_font_size_for`] using
+//!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
+//!   smg 0.85, rifle and unknown/empty ids 1.0): the sniper peaks at ~48.9 px
+//!   for the `X` and ~23.0 px for the subline, the SMG stays tighter at
+//!   ~44.1 px / ~20.8 px, rifle/unknown/empty ids reproduce the original
+//!   45.9 px / 21.6 px exactly, and non-positive or non-finite timers return
+//!   the 34 px / 16 px base for every weapon. The dynamic crosshair ticks also
+//!   pop outward on a confirmed hit over the same [`CROSS_HIT_POP_S`] window,
+//!   scaled per weapon via [`crosshair_hit_pop_for`] /
 //!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
 //!   smg 0.85, rifle and unknown/empty ids 1.0) so heavy weapons kick the
 //!   ticks out further while the SMG's pop stays tighter. They also turn
@@ -1768,6 +1775,49 @@ pub fn hit_sub_font_size(hitmarker_timer: f32) -> f32 {
     }
     let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
     HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * t)
+}
+
+/// Font size (px) for the centre hitmarker `X` at remaining
+/// `hitmarker_timer` seconds, scaled per weapon: non-finite or
+/// non-positive timers return [`HITMARKER_BASE_FONT_PX`] (34 px) for every
+/// weapon; otherwise `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0,
+/// 1.0)` and the size is `HITMARKER_BASE_FONT_PX * (1.0 +
+/// HITMARKER_POP_SCALE_AMP * crosshair_hit_pop_weapon_scale(weapon_id) *
+/// t)` — heavy weapons punch the X bigger (sniper peak ~48.9 px), the SMG
+/// stays tighter (~44.1 px), and rifle/unknown/empty ids reproduce
+/// [`hitmarker_font_size`] exactly (45.9 px peak). Bounded
+/// `34.0..=48.875`, finite and deterministic. Pure.
+pub fn hitmarker_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    if w == 1.0 {
+        return hitmarker_font_size(hitmarker_timer);
+    }
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HITMARKER_BASE_FONT_PX;
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * w * t)
+}
+
+/// Font size (px) for the hitmarker subline (`ELIMINATED` / `-{damage}`)
+/// at remaining `hitmarker_timer` seconds, scaled per weapon: non-finite
+/// or non-positive timers return [`HIT_SUB_BASE_FONT_PX`] (16 px) for
+/// every weapon; otherwise `t = (hitmarker_timer / CROSS_HIT_POP_S).
+/// clamp(0.0, 1.0)` and the size is `HIT_SUB_BASE_FONT_PX * (1.0 +
+/// HIT_SUB_POP_SCALE_AMP * crosshair_hit_pop_weapon_scale(weapon_id) * t)`
+/// giving a sniper peak of ~23.0 px, SMG ~20.8 px, and rifle/unknown/empty
+/// ids reproducing [`hit_sub_font_size`] exactly (21.6 px peak). Bounded
+/// `16.0..=23.0`, finite and deterministic. Pure.
+pub fn hit_sub_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    if w == 1.0 {
+        return hit_sub_font_size(hitmarker_timer);
+    }
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HIT_SUB_BASE_FONT_PX;
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * t)
 }
 
 /// Reload progress in `0.0..=1.0` from the seconds of reload remaining
@@ -4397,9 +4447,13 @@ fn update_hud(
                 };
             }
             // Weapon-punch style size pop: peak at hit confirm, decaying
-            // linearly back to the base size over the hitmarker window.
+            // linearly back to the base size over the hitmarker window; the
+            // amplitude scales per weapon like the crosshair tick pop.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hitmarker_font_size(local.hitmarker_timer));
+                let next = FontSize::Px(hitmarker_font_size_for(
+                    local.hitmarker_timer,
+                    &local.weapon.id,
+                ));
                 if f.font_size != next {
                     f.font_size = next;
                 }
@@ -4415,10 +4469,13 @@ fn update_hud(
                 c.0 = hit_sub_color(local.last_hit_killed);
             }
             // Matching weapon-punch size pop: the subline peaks with the
-            // hitmarker and decays linearly back to its base over the same
-            // window.
+            // hitmarker, decays linearly back to its base over the same
+            // window and scales its amplitude per weapon the same way.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hit_sub_font_size(local.hitmarker_timer));
+                let next = FontSize::Px(hit_sub_font_size_for(
+                    local.hitmarker_timer,
+                    &local.weapon.id,
+                ));
                 if f.font_size != next {
                     f.font_size = next;
                 }
@@ -6572,6 +6629,190 @@ mod tests {
             sub_peak < mark_peak,
             "subline peak {sub_peak} should stay smaller than hitmarker peak {mark_peak}"
         );
+    }
+
+    #[test]
+    fn hitmarker_font_size_for_scales_pop_amplitude_by_weapon() {
+        let base = HITMARKER_BASE_FONT_PX;
+        let amp = HITMARKER_POP_SCALE_AMP;
+        let window = CROSS_HIT_POP_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        // Non-positive and non-finite timers rest at the 34 px base for
+        // every weapon.
+        for id in ids {
+            for t in [
+                0.0f32,
+                -0.0,
+                -0.1,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let s = hitmarker_font_size_for(t, id);
+                assert_eq!(s, base, "id={id} timer={t} size={s}");
+                assert_eq!(s, 34.0, "id={id} timer={t} size={s}");
+            }
+        }
+        // Finite timers follow the shared curve scaled by the per-weapon
+        // pop amplitude.
+        for id in ids {
+            let w = crosshair_hit_pop_weapon_scale(id);
+            for t in [window, window * 0.5, window * 2.0] {
+                let frac = (t / window).clamp(0.0, 1.0);
+                let expected = base * (1.0 + amp * w * frac);
+                let s = hitmarker_font_size_for(t, id);
+                assert!(
+                    (s - expected).abs() < 1e-5,
+                    "id={id} timer={t}: {s} != {expected}"
+                );
+            }
+        }
+        // Rifle, empty and unknown ids reproduce the original pop exactly.
+        for id in ["rifle", "", "railgun"] {
+            for t in [0.0f32, window * 0.25, window * 0.5, window, window * 2.0] {
+                let s = hitmarker_font_size_for(t, id);
+                let orig = hitmarker_font_size(t);
+                assert!((s - orig).abs() < 1e-6, "id={id} timer={t}: {s} != {orig}");
+            }
+        }
+        // Full-window peaks: sniper 34 * 1.4375 = 48.875 px, SMG
+        // 34 * 1.2975 = 44.115 px.
+        let sniper_full = hitmarker_font_size_for(window, "sniper");
+        assert!(
+            (sniper_full - 34.0 * (1.0 + 0.35 * 1.25)).abs() < 1e-4,
+            "sniper_full={sniper_full}"
+        );
+        let smg_full = hitmarker_font_size_for(window, "smg");
+        assert!(
+            (smg_full - 34.0 * (1.0 + 0.35 * 0.85)).abs() < 1e-4,
+            "smg_full={smg_full}"
+        );
+        // Heavy weapons punch bigger; the SMG stays tighter than the rifle.
+        let rifle_peak = hitmarker_font_size_for(window, "rifle");
+        assert!(
+            sniper_full > rifle_peak,
+            "sniper {sniper_full} <= rifle {rifle_peak}"
+        );
+        assert!(
+            rifle_peak > smg_full,
+            "rifle {rifle_peak} <= smg {smg_full}"
+        );
+        // Sweep past the full pop window: finite, bounded, non-decreasing
+        // up to the window and deterministic.
+        let upper = base * (1.0 + amp * 1.3) + 1e-4;
+        for id in ["sniper", "smg"] {
+            let mut prev = hitmarker_font_size_for(0.0, id);
+            for i in 0..100 {
+                let t = window * 1.5 * i as f32 / 99.0;
+                let s = hitmarker_font_size_for(t, id);
+                assert!(s.is_finite(), "id={id} timer={t} size={s}");
+                assert!(
+                    (base - 1e-5..=upper).contains(&s),
+                    "id={id} timer={t} size={s} out of bounds"
+                );
+                if t <= window {
+                    assert!(s >= prev, "id={id} timer={t}: {s} below {prev}");
+                }
+                assert_eq!(
+                    s,
+                    hitmarker_font_size_for(t, id),
+                    "id={id} timer={t} not deterministic"
+                );
+                prev = s;
+            }
+        }
+    }
+
+    #[test]
+    fn hit_sub_font_size_for_scales_pop_amplitude_by_weapon() {
+        let base = HIT_SUB_BASE_FONT_PX;
+        let amp = HIT_SUB_POP_SCALE_AMP;
+        let window = CROSS_HIT_POP_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        // Non-positive and non-finite timers rest at the 16 px base for
+        // every weapon.
+        for id in ids {
+            for t in [
+                0.0f32,
+                -0.0,
+                -0.1,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let s = hit_sub_font_size_for(t, id);
+                assert_eq!(s, base, "id={id} timer={t} size={s}");
+                assert_eq!(s, 16.0, "id={id} timer={t} size={s}");
+            }
+        }
+        // Finite timers follow the shared curve scaled by the per-weapon
+        // pop amplitude.
+        for id in ids {
+            let w = crosshair_hit_pop_weapon_scale(id);
+            for t in [window, window * 0.5, window * 2.0] {
+                let frac = (t / window).clamp(0.0, 1.0);
+                let expected = base * (1.0 + amp * w * frac);
+                let s = hit_sub_font_size_for(t, id);
+                assert!(
+                    (s - expected).abs() < 1e-5,
+                    "id={id} timer={t}: {s} != {expected}"
+                );
+            }
+        }
+        // Rifle, empty and unknown ids reproduce the original pop exactly.
+        for id in ["rifle", "", "railgun"] {
+            for t in [0.0f32, window * 0.25, window * 0.5, window, window * 2.0] {
+                let s = hit_sub_font_size_for(t, id);
+                let orig = hit_sub_font_size(t);
+                assert!((s - orig).abs() < 1e-6, "id={id} timer={t}: {s} != {orig}");
+            }
+        }
+        // Full-window peaks: sniper 16 * 1.4375 = 23.0 px, SMG
+        // 16 * 1.2975 = 20.76 px.
+        let sniper_full = hit_sub_font_size_for(window, "sniper");
+        assert!(
+            (sniper_full - 16.0 * 1.4375).abs() < 1e-4,
+            "sniper_full={sniper_full}"
+        );
+        let smg_full = hit_sub_font_size_for(window, "smg");
+        assert!(
+            (smg_full - 16.0 * 1.2975).abs() < 1e-4,
+            "smg_full={smg_full}"
+        );
+        // Heavy weapons punch bigger; the SMG stays tighter than the rifle.
+        let rifle_peak = hit_sub_font_size_for(window, "rifle");
+        assert!(
+            sniper_full > rifle_peak,
+            "sniper {sniper_full} <= rifle {rifle_peak}"
+        );
+        assert!(
+            rifle_peak > smg_full,
+            "rifle {rifle_peak} <= smg {smg_full}"
+        );
+        // Sweep past the full pop window: finite, bounded, non-decreasing
+        // up to the window and deterministic.
+        let upper = base * (1.0 + amp * 1.3) + 1e-4;
+        for id in ["sniper", "smg"] {
+            let mut prev = hit_sub_font_size_for(0.0, id);
+            for i in 0..100 {
+                let t = window * 1.5 * i as f32 / 99.0;
+                let s = hit_sub_font_size_for(t, id);
+                assert!(s.is_finite(), "id={id} timer={t} size={s}");
+                assert!(
+                    (base - 1e-5..=upper).contains(&s),
+                    "id={id} timer={t} size={s} out of bounds"
+                );
+                if t <= window {
+                    assert!(s >= prev, "id={id} timer={t}: {s} below {prev}");
+                }
+                assert_eq!(
+                    s,
+                    hit_sub_font_size_for(t, id),
+                    "id={id} timer={t} not deterministic"
+                );
+                prev = s;
+            }
+        }
     }
 
     #[test]
