@@ -85,8 +85,13 @@
 //!   weapon-punch size pop: from its 16 px base ([`HIT_SUB_BASE_FONT_PX`]) up
 //!   to ~22 px at hit confirm (peak 21.6 px, [`HIT_SUB_POP_SCALE_AMP`]),
 //!   decaying linearly back to 16 px with the hitmarker timer
-//!   ([`hit_sub_font_size`]). The dynamic crosshair
-//!   ticks also turn red-orange while the local aim ray intersects a live
+//!   ([`hit_sub_font_size`]). The dynamic crosshair ticks also pop outward
+//!   on a confirmed hit over the same [`CROSS_HIT_POP_S`] window, scaled
+//!   per weapon via [`crosshair_hit_pop_for`] /
+//!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
+//!   smg 0.85, rifle and unknown/empty ids 1.0) so heavy weapons kick the
+//!   ticks out further while the SMG's pop stays tighter. They also turn
+//!   red-orange while the local aim ray intersects a live
 //!   remote player's target cylinder (same 0.55 m cylinder and weapon range
 //!   as the fire path, occluded by closer world geometry; [`aim_direction`],
 //!   [`crosshair_hits_target`]); tick tint precedence is reload dim > hit
@@ -427,8 +432,9 @@ const CROSS_CAP_PX: f32 =
 const CROSS_COLOR: Color = Color::srgba(0.95, 0.97, 1.0, 0.90);
 const CROSS_RELOAD_COLOR: Color = Color::srgba(0.80, 0.70, 0.45, 0.55);
 /// Crosshair hit pop: extra outward tick gap added at full hitmarker
-/// strength (linearly decaying to 0 over the hitmarker window). The final
-/// driven gap is clamped to `CROSS_CAP_PX + CROSS_HIT_POP_PX`.
+/// strength (linearly decaying to 0 over the hitmarker window), scaled per
+/// weapon by [`crosshair_hit_pop_weapon_scale`]. The final driven gap is
+/// clamped to `CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`.
 pub const CROSS_HIT_POP_PX: f32 = 5.0;
 /// Hit-confirm pop window (seconds). Matches `HITMARKER_S` in `game.rs`
 /// (0.1 s) so the pop ends exactly as the hitmarker clears; pinned by
@@ -483,7 +489,8 @@ pub const RELOAD_BAR_WIDTH_PX: f32 = 46.0;
 const RELOAD_BAR_HEIGHT_PX: f32 = 4.0;
 /// Vertical offset of the reload progress bar's top edge below the screen
 /// centre (HUD px). Clears the base crosshair plus hit pop (ticks extend
-/// about `CROSS_BASE_PX + CROSS_CAP_PX` ~ 16 px, plus 5 px hit pop).
+/// about `CROSS_BASE_PX + CROSS_CAP_PX` ~ 16 px, plus the weapon-scaled hit
+/// pop of up to `CROSS_HIT_POP_PX * 1.25` = 6.25 px).
 const RELOAD_BAR_OFFSET_Y_PX: f32 = 24.0;
 /// Warm amber fill of the reload progress bar, matching the ammo reload hue.
 pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
@@ -1504,6 +1511,29 @@ pub fn crosshair_hit_pop(hitmarker_timer: f32) -> f32 {
     } else {
         (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0) * CROSS_HIT_POP_PX
     }
+}
+
+/// Per-weapon amplitude scale for the crosshair hit-confirm tick pop:
+/// sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle and unknown/empty
+/// ids 1.0. Heavy weapons kick the ticks out further while the SMG's pop
+/// stays tighter. Always finite and positive, bounded in `[0.8, 1.3]`.
+pub fn crosshair_hit_pop_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "shotgun" => 1.15,
+        "lmg" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Crosshair hit-confirm tick pop (px) for `weapon_id`:
+/// [`crosshair_hit_pop`]`(hitmarker_timer)` scaled by
+/// [`crosshair_hit_pop_weapon_scale`]`(weapon_id)`. Non-positive or
+/// non-finite timers still return 0.0; bounded `[0.0, CROSS_HIT_POP_PX *
+/// scale]`. Finite and deterministic. Pure.
+pub fn crosshair_hit_pop_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
+    crosshair_hit_pop(hitmarker_timer) * crosshair_hit_pop_weapon_scale(weapon_id)
 }
 
 /// Font size (px) for the centre hitmarker `X` at remaining
@@ -3816,14 +3846,16 @@ fn update_hud(
 
     // Dynamic crosshair: spread from horizontal speed, recoil/muzzle heat
     // and airtime; wider + dimmed while reloading, hidden while the HUD is
-    // hidden (menu open / F10 toggle) or while dead. Only Val/Color writes,
-    // no allocation.
+    // hidden (menu open / F10 toggle) or while dead. Confirmed hits add the
+    // weapon-scaled tick pop, clamped to the matching scaled cap. Only
+    // Val/Color writes, no allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
         0.0
     };
-    let hit_pop = crosshair_hit_pop(local.hitmarker_timer);
+    let hit_pop_scale = crosshair_hit_pop_weapon_scale(&local.weapon.id);
+    let hit_pop = crosshair_hit_pop_for(local.hitmarker_timer, &local.weapon.id);
     let gap = (crosshair_gap(
         hs,
         cfg.sprint_speed,
@@ -3832,7 +3864,7 @@ fn update_hud(
         !local.state.grounded,
         local.reloading > 0.0,
     ) + hit_pop)
-        .min(CROSS_CAP_PX + CROSS_HIT_POP_PX);
+        .min(CROSS_CAP_PX + CROSS_HIT_POP_PX * hit_pop_scale);
     let cross_show = !hide_hud && local.state.alive;
     // Enemy-target cue (red-orange ticks) only when the tint can show:
     // crosshair visible, not reloading, no active hitmarker flash. Same
@@ -5876,6 +5908,110 @@ mod tests {
         );
         // No hit => gap is untouched.
         assert_eq!(crosshair_hit_pop(0.0), 0.0);
+    }
+
+    #[test]
+    fn crosshair_hit_pop_weapon_scale_biases_heavy_and_smg() {
+        let sniper = crosshair_hit_pop_weapon_scale("sniper");
+        let shotgun = crosshair_hit_pop_weapon_scale("shotgun");
+        let lmg = crosshair_hit_pop_weapon_scale("lmg");
+        let smg = crosshair_hit_pop_weapon_scale("smg");
+        let rifle = crosshair_hit_pop_weapon_scale("rifle");
+        let empty = crosshair_hit_pop_weapon_scale("");
+        let unknown = crosshair_hit_pop_weapon_scale("railgun");
+        assert!((sniper - 1.25).abs() < 1e-6, "sniper={sniper}");
+        assert!((shotgun - 1.15).abs() < 1e-6, "shotgun={shotgun}");
+        assert!((lmg - 1.1).abs() < 1e-6, "lmg={lmg}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg={smg}");
+        assert_eq!(rifle, 1.0);
+        assert_eq!(empty, 1.0);
+        assert_eq!(unknown, 1.0);
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("smg", smg),
+            ("rifle", rifle),
+            ("", empty),
+            ("railgun", unknown),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "id={id} scale={s}");
+            assert!(
+                (0.8..=1.3).contains(&s),
+                "id={id} scale={s} outside 0.8..=1.3"
+            );
+            let again = crosshair_hit_pop_weapon_scale(id);
+            assert_eq!(s, again, "id={id} not deterministic");
+        }
+        assert!(sniper > shotgun, "sniper={sniper} shotgun={shotgun}");
+        assert!(shotgun > lmg, "shotgun={shotgun} lmg={lmg}");
+        assert!(lmg > rifle, "lmg={lmg} rifle={rifle}");
+        assert!(rifle > smg, "rifle={rifle} smg={smg}");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_for_scales_base_pop() {
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle"];
+        let timers = [CROSS_HIT_POP_S, CROSS_HIT_POP_S * 0.5, 0.02];
+        for id in ids {
+            let scale = crosshair_hit_pop_weapon_scale(id);
+            for t in timers {
+                let got = crosshair_hit_pop_for(t, id);
+                let expected = crosshair_hit_pop(t) * scale;
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "id={id} t={t} got={got} expected={expected}"
+                );
+                if id == "rifle" {
+                    let base = crosshair_hit_pop(t);
+                    assert!(
+                        (got - base).abs() < 1e-6,
+                        "rifle t={t} got={got} base={base}"
+                    );
+                }
+            }
+        }
+        // Full pop at the hitmarker window is scaled per weapon.
+        let sniper_full = crosshair_hit_pop_for(CROSS_HIT_POP_S, "sniper");
+        let sniper_expected = CROSS_HIT_POP_PX * 1.25;
+        assert!(
+            (sniper_full - sniper_expected).abs() < 1e-4,
+            "sniper full={sniper_full} expected={sniper_expected}"
+        );
+        let smg_full = crosshair_hit_pop_for(CROSS_HIT_POP_S, "smg");
+        let smg_expected = CROSS_HIT_POP_PX * 0.85;
+        assert!(
+            (smg_full - smg_expected).abs() < 1e-4,
+            "smg full={smg_full} expected={smg_expected}"
+        );
+        // Inactive or non-finite timers still yield zero for every id.
+        let inactive = [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            for t in inactive {
+                let p = crosshair_hit_pop_for(t, id);
+                assert_eq!(p, 0.0, "id={id} t={t} pop={p}");
+            }
+        }
+        // Linear ramp sweep at the extremes of the weapon scale range.
+        for id in ["sniper", "smg"] {
+            let scale = crosshair_hit_pop_weapon_scale(id);
+            let upper = CROSS_HIT_POP_PX * scale + 1e-5;
+            let mut prev = crosshair_hit_pop_for(0.0, id);
+            assert_eq!(prev, 0.0);
+            for i in 1..=100 {
+                let t = CROSS_HIT_POP_S * i as f32 / 100.0;
+                let p = crosshair_hit_pop_for(t, id);
+                assert!(p.is_finite(), "id={id} i={i} p={p}");
+                assert!(
+                    (-1e-5..=upper).contains(&p),
+                    "id={id} i={i} p={p} upper={upper}"
+                );
+                assert!(p >= prev, "id={id} i={i} p={p} below prev={prev}");
+                let again = crosshair_hit_pop_for(t, id);
+                assert_eq!(p, again, "id={id} i={i} not deterministic");
+                prev = p;
+            }
+        }
     }
 
     #[test]
