@@ -274,10 +274,16 @@ Working, in the current build:
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
   a "FIGHT!" banner marks the transition
   from countdown to live, an "EQUIPPED {weapon}" toast confirms weapon
-  switches, its text tinted with the equipped weapon's tracer base colour
-  (sniper pale cyan, shotgun orange, SMG yellow, LMG red-orange,
-  rifle/unknown amber) instead of a fixed warm gold, with the same fade
-  timer; the live-match status line appends a camera-relative safe-zone
+  switches, now appending the weapon's magazine size and total damage per
+  shot, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG)` (total damage is damage x
+  pellets with pellets treated as at least 1, non-finite or non-positive
+  damage and overflowing products collapse to 0, blank names fall back to
+  the trimmed weapon id, and the name is upper-cased via
+  `equip_toast_line`), while its text stays tinted with the equipped
+  weapon's tracer base colour (sniper pale cyan, shotgun orange, SMG
+  yellow, LMG red-orange, rifle/unknown amber) instead of a fixed warm
+  gold, with the same fade timer; the live-match status line appends a
+  camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
   " | ZONE IN" when inside, " | ZONE ?" on invalid data), the compass strip
   shows a `Z` marker toward the safe-zone centre when you are outside the
