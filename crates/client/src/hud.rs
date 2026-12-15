@@ -4,7 +4,8 @@
 //! bright-cyan when shield is low, see [`shield_fill_color`]), ammo counter +
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
-//! vignette, weapon equip toast, death screen, F1 debug, H help, projected remote-player
+//! vignette, weapon equip toast, death screen, F1 debug, H help (the overlay
+//! lists F10 HUD, F11 fullscreen and F12 screenshot), projected remote-player
 //! nameplates, Tab-held scoreboard overlay (roster with per-player health,
 //! shield, alive count and zone radius; shown only while Tab is held in a
 //! live match).
@@ -723,6 +724,26 @@ pub fn resume_hint_visible(
     alive: bool,
 ) -> bool {
     !menu_open && !hud_hidden && !locked && live && alive
+}
+
+/// Text of the H toggled in-game help overlay, with the rebindable movement
+/// and action keys spliced in from `bindings`. The fixed utility-key line
+/// lists `F10: HUD  F11: fullscreen  F12: screenshot` in that order. Pure.
+pub fn help_overlay_text(bindings: &KeyBindings) -> String {
+    format!(
+        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot",
+        bindings.forward,
+        bindings.back,
+        bindings.left,
+        bindings.right,
+        bindings.jump,
+        bindings.slide,
+        bindings.sprint,
+        bindings.grapple_alt,
+        bindings.reload,
+        bindings.debug,
+        bindings.help,
+    )
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -2750,20 +2771,7 @@ fn update_hud(
         s
     });
     let help_line: Option<String> = if hud.help_visible && refresh {
-        Some(format!(
-            "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F12: screenshot  F10: HUD",
-            bindings.forward,
-            bindings.back,
-            bindings.left,
-            bindings.right,
-            bindings.jump,
-            bindings.slide,
-            bindings.sprint,
-            bindings.grapple_alt,
-            bindings.reload,
-            bindings.debug,
-            bindings.help,
-        ))
+        Some(help_overlay_text(&bindings))
     } else {
         None
     };
@@ -4831,6 +4839,33 @@ mod tests {
         assert!(!hud_visible(true, true));
         // Default HudState starts with the HUD shown.
         assert!(!HudState::default().hud_hidden);
+    }
+
+    #[test]
+    fn help_text_mentions_fullscreen_key() {
+        let text = help_overlay_text(&KeyBindings::default());
+        // Existing lobby/overlay tokens stay intact.
+        assert!(text.contains("hold Tab: scoreboard"));
+        assert!(text.contains("F1: debug"));
+        assert!(text.contains("H: help"));
+        // All three utility keys are listed, in F10 -> F11 -> F12 order.
+        assert!(text.contains("F10: HUD"));
+        assert!(text.contains("F11: fullscreen"));
+        assert!(text.contains("F12: screenshot"));
+        let f10 = text.find("F10: HUD").unwrap();
+        let f11 = text.find("F11: fullscreen").unwrap();
+        let f12 = text.find("F12: screenshot").unwrap();
+        assert!(f10 < f11 && f11 < f12);
+        // Rebindable keys are still spliced in from the bindings resource.
+        let custom = KeyBindings {
+            jump: KeyCode::KeyJ,
+            help: KeyCode::F2,
+            ..KeyBindings::default()
+        };
+        let custom_text = help_overlay_text(&custom);
+        assert!(custom_text.contains("jump KeyJ"));
+        assert!(custom_text.contains("F2: help"));
+        assert!(custom_text.contains("F11: fullscreen"));
     }
 
     #[test]
