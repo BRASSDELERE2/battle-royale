@@ -594,6 +594,18 @@ pub struct Viewmodel {
     /// Seconds remaining on the weapon switch dip/raise curve
     /// (default 0.0 == at rest).
     pub switch_timer: f32,
+    /// Camera yaw (radians) sampled on the previous viewmodel update;
+    /// baseline for the per-frame look delta driving weapon sway.
+    pub last_yaw: f32,
+    /// Camera pitch (radians) sampled on the previous viewmodel update.
+    pub last_pitch: f32,
+    /// Current right-axis look-sway offset (metres, camera frame).
+    pub sway_x: f32,
+    /// Current up-axis look-sway offset (metres, camera frame).
+    pub sway_y: f32,
+    /// False until the first update records the camera yaw/pitch
+    /// baseline, so startup never produces a phantom sway jolt.
+    pub sway_init: bool,
 }
 
 /// Viewmodel color scheme for one weapon: sRGB base colors for the
@@ -2579,12 +2591,70 @@ fn next_switch_timer(
     }
 }
 
+/// Look-sway lag distance (metres) per radian of per-frame camera look
+/// delta: the weapon trails the view direction by this much per radian
+/// of yaw/pitch change, then eases back to rest.
+const SWAY_GAIN_M_PER_RAD: f32 = 0.25;
+/// Hard clamp (metres) on each component of the look-sway offset so a
+/// huge single-frame camera snap (teleport, cutscene) never throws the
+/// weapon out of the sight line.
+const SWAY_MAX_M: f32 = 0.035;
+/// Settle/track rate (per second) of the sway spring-free exponential:
+/// per frame the offset moves `dt * SWAY_RESPONSE_PER_S` of the way to
+/// its target, reaching the target in ~1/12 s at the latest.
+const SWAY_RESPONSE_PER_S: f32 = 12.0;
+
+/// Target look-sway offsets `(right_m, up_m)` in the camera frame (metres)
+/// for one frame of camera look delta `(dyaw, dpitch)` in radians.
+///
+/// Mouse right decreases yaw (camera turns right, the world slides left),
+/// so the gun appears to lag left: a negative right offset. Mouse up
+/// increases pitch (looking up), so the gun appears to drag down: a
+/// negative up offset. Each component scales linearly with look speed
+/// and clamps to [`SWAY_MAX_M`]. Non-finite input yields `(0.0, 0.0)`.
+fn sway_target(dyaw: f32, dpitch: f32) -> (f32, f32) {
+    if !dyaw.is_finite() || !dpitch.is_finite() {
+        return (0.0, 0.0);
+    }
+    let right_m = (dyaw * SWAY_GAIN_M_PER_RAD).clamp(-SWAY_MAX_M, SWAY_MAX_M);
+    let up_m = (-dpitch * SWAY_GAIN_M_PER_RAD).clamp(-SWAY_MAX_M, SWAY_MAX_M);
+    (right_m, up_m)
+}
+
+/// Advance one look-sway component from `current` toward `target` by one
+/// frame of `dt` seconds using a frame-rate-independent exponential step:
+/// `current + (target - current) * clamp(dt * SWAY_RESPONSE_PER_S, 0, 1)`.
+///
+/// `dt <= 0.0` or a non-finite `dt` leaves a finite `current` unchanged;
+/// a large `dt` lands exactly on `target`. A non-finite `current` snaps
+/// to `target`, and a non-finite `target` leaves a finite `current`
+/// untouched, so a glitchy clock or camera value can never poison the
+/// sway state with NaN.
+fn sway_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return if target.is_finite() { target } else { 0.0 };
+    }
+    if !target.is_finite() {
+        return current;
+    }
+    if !dt.is_finite() || dt <= 0.0 {
+        return current;
+    }
+    let alpha = (dt * SWAY_RESPONSE_PER_S).clamp(0.0, 1.0);
+    if alpha >= 1.0 {
+        target
+    } else {
+        current + (target - current) * alpha
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_viewmodel(
     time: Res<Time>,
     mut local: ResMut<LocalPlayer>,
     mut viewmodel: ResMut<Viewmodel>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    cam: Res<CameraState>,
     // One Transform query (camera found via Option<&Camera3d>): separate
     // &Transform and &mut Transform queries in one system conflict (B0001).
     // Prefer the world camera for the viewmodel anchor transform.
@@ -2626,6 +2696,27 @@ fn update_viewmodel(
     }
     let sw = switch_dip(switch_timer, SWITCH_ANIM_S);
 
+    // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
+    // across the +/-PI seam) into a clamped camera-frame lag target and
+    // ease the current offset toward it. The first frame after startup
+    // only records the baseline so there is no phantom sway jolt.
+    let (sway_x, sway_y) = if viewmodel.sway_init {
+        let dyaw = wrap_yaw(cam.yaw - viewmodel.last_yaw);
+        let dpitch = cam.pitch - viewmodel.last_pitch;
+        let (tx, ty) = sway_target(dyaw, dpitch);
+        (
+            sway_step(viewmodel.sway_x, tx, dt),
+            sway_step(viewmodel.sway_y, ty, dt),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    viewmodel.last_yaw = cam.yaw;
+    viewmodel.last_pitch = cam.pitch;
+    viewmodel.sway_x = sway_x;
+    viewmodel.sway_y = sway_y;
+    viewmodel.sway_init = true;
+
     let mut cam_tf: Option<Transform> = None;
     let mut fallback_tf: Option<Transform> = None;
     for (tf, cam, world, _viewmodel_cam) in transforms.iter() {
@@ -2665,7 +2756,12 @@ fn update_viewmodel(
         // Added on top of the reload terms so both animations can blend;
         // `sw` is exactly 0.0 at rest, leaving `base` bit-identical.
         - up * sw * SWITCH_DIP_M
-        - fwd * sw * SWITCH_BACK_M;
+        - fwd * sw * SWITCH_BACK_M
+        // Look sway: lag the whole gun slightly behind fast camera turns.
+        // Zero when aiming steady or on the first frame, so `base` is
+        // bit-identical to the existing pose then.
+        + right * sway_x
+        + up * sway_y;
     // Roll about the view axis (local -Z) and pitch the muzzle down
     // (negative local X): a small, camera-relative "magazine change"
     // cant applied to the rigid weapon pose. Identity when not reloading.
@@ -3487,5 +3583,203 @@ mod tests {
         }
         // First frame of a fresh swap (timer 0, same weapon) stays idle.
         assert_eq!(next_switch_timer(0.0, Some("rifle"), "rifle", 0.016), 0.0);
+    }
+
+    #[test]
+    fn sway_target_zero_axes_and_signs() {
+        assert_eq!(sway_target(0.0, 0.0), (0.0, 0.0));
+        // Turning right (positive dyaw) lags the gun to the left, which
+        // is a positive right-axis target offset.
+        let (right, up) = sway_target(0.05, 0.0);
+        assert!(right > 0.0);
+        assert_eq!(up, 0.0);
+        // Turning left mirrors the right offset.
+        let (right_left, _) = sway_target(-0.05, 0.0);
+        assert!(right_left < 0.0);
+        assert!((right + right_left).abs() < 1e-7);
+        // Looking up (positive dpitch) drags the gun down (negative up).
+        let (right_p, up_p) = sway_target(0.0, 0.05);
+        assert_eq!(right_p, 0.0);
+        assert!(up_p < 0.0);
+        // Looking down lifts it.
+        let (_, up_down) = sway_target(0.0, -0.05);
+        assert!(up_down > 0.0);
+        assert!((up_p + up_down).abs() < 1e-7);
+    }
+
+    #[test]
+    fn sway_target_is_proportional_below_clamp() {
+        // 0.05 rad * 0.25 m/rad == 0.0125 m, well inside the 0.035 clamp.
+        let (right, up) = sway_target(0.05, 0.05);
+        let expected = 0.05 * SWAY_GAIN_M_PER_RAD;
+        assert!(
+            (right - expected).abs() < 1e-6,
+            "right {right} != {expected}"
+        );
+        assert!((up + expected).abs() < 1e-6, "up {up} != -{expected}");
+        // Both axes are independent and linear.
+        let (r2, u2) = sway_target(0.03, -0.02);
+        assert!((r2 - 0.03 * SWAY_GAIN_M_PER_RAD).abs() < 1e-6);
+        assert!((u2 - 0.02 * SWAY_GAIN_M_PER_RAD).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sway_target_clamps_and_rejects_non_finite() {
+        for &big in &[10.0_f32, -10.0, 1e30, -1e30] {
+            let (right, up) = sway_target(big, big);
+            assert!(right.is_finite() && right.abs() <= SWAY_MAX_M);
+            assert!(up.is_finite() && up.abs() <= SWAY_MAX_M);
+            // Saturation actually reached at +/-SWAY_MAX_M.
+            assert!((right.abs() - SWAY_MAX_M).abs() < 1e-7);
+            assert!((up.abs() - SWAY_MAX_M).abs() < 1e-7);
+        }
+        let (_, up) = sway_target(10.0, 0.0);
+        assert_eq!(up, 0.0);
+        let (right, _) = sway_target(0.0, 10.0);
+        assert_eq!(right, 0.0);
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sway_target(bad, 0.05), (0.0, 0.0));
+            assert_eq!(sway_target(0.05, bad), (0.0, 0.0));
+            assert_eq!(sway_target(bad, bad), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn sway_step_zero_negative_and_non_finite_dt_hold_current() {
+        for dt in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sway_step(0.01, 0.03, dt), 0.01, "dt {dt}");
+        }
+    }
+
+    #[test]
+    fn sway_step_large_dt_lands_exactly_on_target() {
+        let target = 0.0123_f32;
+        let current = -0.02_f32;
+        // At the response time the step is (numerically) at the target.
+        let at_response = sway_step(current, target, 1.0 / SWAY_RESPONSE_PER_S);
+        assert!(
+            (at_response - target).abs() < 1e-6,
+            "at response {at_response} != {target}"
+        );
+        // Larger dt: alpha clamps to 1 -> bit-exact target.
+        assert_eq!(sway_step(current, target, 0.5), target);
+        assert_eq!(sway_step(current, target, 100.0), target);
+        assert_eq!(sway_step(current, 0.0, 10.0), 0.0);
+        assert_eq!(sway_step(current, target, 1.0), target);
+    }
+
+    #[test]
+    fn sway_step_60hz_converges_monotonically_without_overshoot() {
+        let target = 0.02_f32;
+        let dt = 1.0 / 60.0;
+        let mut cur = 0.0_f32;
+        let mut prev_gap = (target - cur).abs();
+        for i in 0..120 {
+            let next = sway_step(cur, target, dt);
+            assert!(next.is_finite(), "step {i} gave {next}");
+            assert!(next >= cur, "step {i} moved away: {next} < {cur}");
+            assert!(next <= target, "step {i} overshot: {next} > {target}");
+            let gap = (target - next).abs();
+            assert!(
+                gap <= prev_gap + 1e-9,
+                "step {i} gap grew: {gap} > {prev_gap}"
+            );
+            prev_gap = gap;
+            cur = next;
+        }
+        assert!((cur - target).abs() < 1e-6, "did not converge: {cur}");
+        // Decaying to zero from positive behaves symmetrically.
+        let mut cur = 0.03_f32;
+        let mut prev = cur;
+        for i in 0..120 {
+            let next = sway_step(cur, 0.0, dt);
+            assert!(next <= cur && next >= 0.0, "decay step {i} gave {next}");
+            assert!(next <= prev);
+            prev = next;
+            cur = next;
+        }
+        assert!(cur < 0.03 * 0.0001, "decay stalled at {cur}");
+    }
+
+    #[test]
+    fn sway_step_non_finite_current_or_target() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            // Non-finite current snaps to a finite target.
+            assert_eq!(sway_step(bad, 0.015, 1.0 / 60.0), 0.015);
+            assert_eq!(sway_step(bad, 0.0, 0.0), 0.0);
+            // Non-finite target leaves a finite current untouched.
+            assert_eq!(sway_step(0.01, bad, 1.0 / 60.0), 0.01);
+            assert_eq!(sway_step(0.01, bad, 10.0), 0.01);
+            // Both non-finite: never returns NaN/Inf.
+            let v = sway_step(bad, bad, 1.0 / 60.0);
+            assert!(v.is_finite() && v == 0.0, "both bad gave {v}");
+        }
+    }
+
+    #[test]
+    fn sway_yaw_wrap_across_pi_seam_is_small() {
+        // Crossing the +/-PI seam between frames: the raw difference is
+        // ~-2*PI, but the wrapped delta must be a tiny step so sway does
+        // not spike on a wrap.
+        let last_yaw = 3.13_f32;
+        let cam_yaw = -3.13_f32;
+        let dyaw = wrap_yaw(cam_yaw - last_yaw);
+        assert!(dyaw.is_finite());
+        assert!(dyaw.abs() < 0.05, "wrapped delta {dyaw} too large");
+        // Expected: -3.13 - 3.13 + TAU ~= 0.0232 rad.
+        let expected = cam_yaw - last_yaw + std::f32::consts::TAU;
+        assert!((dyaw - expected).abs() < 1e-4, "dyaw {dyaw} != {expected}");
+        let (right, up) = sway_target(dyaw, 0.0);
+        assert!(right.abs() < SWAY_MAX_M);
+        assert!(
+            (right - expected * SWAY_GAIN_M_PER_RAD).abs() < 1e-4,
+            "swayed right {right}"
+        );
+        assert_eq!(up, 0.0);
+        // The opposite seam crossing is equally small.
+        let back = wrap_yaw(last_yaw - cam_yaw);
+        assert!((back + expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sway_single_snap_spikes_then_decays_to_settle() {
+        let dt = 1.0 / 60.0;
+        // Single-frame 0.1 rad yaw snap from rest: target is 0.025 m
+        // (below the clamp) and the step moves partway there.
+        let (tx, _) = sway_target(0.1, 0.0);
+        let expected_tx = 0.1 * SWAY_GAIN_M_PER_RAD;
+        assert!((tx - expected_tx).abs() < 1e-6, "target {tx}");
+        assert!(tx > 0.0 && tx < SWAY_MAX_M);
+        let first = sway_step(0.0, tx, dt);
+        assert!(first > 0.0 && first <= tx, "first {first}");
+        assert!(
+            (first - tx * (dt * SWAY_RESPONSE_PER_S).clamp(0.0, 1.0)).abs() < 1e-6,
+            "first step {first}"
+        );
+        // Subsequent frames have zero look delta, so the target is zero
+        // and the offset eases back toward rest.
+        let mut sway_x = first;
+        for _ in 0..60 {
+            let (tx, _) = sway_target(0.0, 0.0);
+            sway_x = sway_step(sway_x, tx, dt);
+            assert!(sway_x >= 0.0 && sway_x <= first);
+        }
+        assert!(
+            sway_x.abs() < first.abs() * 0.1,
+            "sway {sway_x} did not shrink below 10% of {first}"
+        );
+        // Same for pitch (negative up offset, clamped for a larger snap)
+        // decaying to zero.
+        let (_, ty) = sway_target(0.0, 0.2);
+        assert_eq!(ty, -SWAY_MAX_M);
+        let mut sway_y = sway_step(0.0, ty, dt);
+        let first_y = sway_y;
+        for _ in 0..60 {
+            sway_y = sway_step(sway_y, 0.0, dt);
+        }
+        assert!(
+            sway_y.abs() < first_y.abs() * 0.1,
+            "pitch sway {sway_y} did not decay from {first_y}"
+        );
     }
 }
