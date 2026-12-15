@@ -28,6 +28,13 @@
 //! `#id  hp  NNm` otherwise, in a 136 px box), shown only during a live match while the local player is
 //! alive ([`nameplate_live_visible`]), and are line-of-sight gated: a voxel
 //! DDA ray from the camera to the anchor hides labels behind world cover.
+//! High/mid-health nameplates keep their flat green/amber colour
+//! ([`nameplate_color`]), while low-health labels
+//! (`hp_frac <= NAMEPLATE_LOW_HP`) pulse red-orange per sRGB channel between
+//! [`NAMEPLATE_LOW_COLOR`] and a brighter crest
+//! [`NAMEPLATE_LOW_PULSE_COLOR`] at [`NAMEPLATE_LOW_PULSE_RAD_PER_S`] rad/s
+//! via [`nameplate_color_at`] (a touch faster than the health bar/readout
+//! low-HP warning cadence).
 //! Every remote is checked each frame and the nearest [`NAMEPLATE_SLOTS`]
 //! visible candidates fill the pool (`nearest_nameplate_ids`), so low-id
 //! far/off-screen/occluded remotes cannot starve nearer high-id players.
@@ -544,6 +551,14 @@ const NAMEPLATE_LOW_HP: f32 = 0.25;
 const NAMEPLATE_HIGH_COLOR: Color = Color::srgb(0.45, 0.90, 0.45);
 const NAMEPLATE_MID_COLOR: Color = Color::srgb(1.0, 0.78, 0.25);
 const NAMEPLATE_LOW_COLOR: Color = Color::srgb(1.0, 0.38, 0.20);
+/// Bright red-orange crest of the low-health nameplate pulse: low-HP labels
+/// oscillate per sRGB channel between [`NAMEPLATE_LOW_COLOR`] and this
+/// brighter colour via [`nameplate_color_at`].
+pub const NAMEPLATE_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.62, 0.38);
+/// Angular rate (rad/s) of the low-health nameplate pulse: the blend factor
+/// is `0.5 + 0.5 * sin(t * NAMEPLATE_LOW_PULSE_RAD_PER_S)`, slightly faster
+/// than the health bar/readout low-HP warning cadence.
+pub const NAMEPLATE_LOW_PULSE_RAD_PER_S: f32 = 8.0;
 /// Nameplate label geometry (logical HUD pixels). Widened from 96 px to
 /// 120 px so the longer `#id  hp  NNm` label (with the rounded distance
 /// suffix) fits on a single line without wrapping, and then to 136 px so a
@@ -1934,6 +1949,34 @@ pub fn nameplate_color(hp_frac: f32) -> Color {
     } else {
         NAMEPLATE_LOW_COLOR
     }
+}
+
+/// Time-animated nameplate colour mirroring [`nameplate_color`]: high/mid
+/// health nameplates keep their flat colour (`nameplate_color(hp_frac)`),
+/// while low health (`hp_frac <= NAMEPLATE_LOW_HP`, same NaN/clamp guards
+/// as `nameplate_color`) pulses per sRGB channel between
+/// [`NAMEPLATE_LOW_COLOR`] and [`NAMEPLATE_LOW_PULSE_COLOR`] with
+/// `s = 0.5 + 0.5 * sin(t * NAMEPLATE_LOW_PULSE_RAD_PER_S)` (non-finite `t`
+/// treated as 0.0 -> midpoint). Always opaque, finite and deterministic.
+/// Pure.
+pub fn nameplate_color_at(hp_frac: f32, t: f32) -> Color {
+    let f = if hp_frac.is_nan() {
+        1.0
+    } else {
+        hp_frac.clamp(0.0, 1.0)
+    };
+    if f > NAMEPLATE_LOW_HP {
+        return nameplate_color(hp_frac);
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * NAMEPLATE_LOW_PULSE_RAD_PER_S).sin();
+    let lo = NAMEPLATE_LOW_COLOR.to_srgba();
+    let hi = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
 }
 
 /// Alpha multiplier for a nameplate at camera-to-anchor distance `dist`
@@ -4266,9 +4309,10 @@ fn update_hud(
 /// [`nearest_nameplate_ids`] (distance ascending, ties by lower id), so
 /// low-id remotes that are far, off-screen or occluded can no longer starve
 /// nearer high-id players of a nameplate. Then one pass over the
-/// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
-/// `cfg.max_health`, with alpha faded by [`nameplate_far_alpha`] through
-/// [`nameplate_with_alpha`]), visibility, and rebuilds the label string via
+/// pool writes `left`/`top`, colour ([`nameplate_color_at`] at the elapsed
+/// `Time` on health / `cfg.max_health`, so low-HP labels pulse red-orange
+/// while high/mid stay flat, with alpha faded by [`nameplate_far_alpha`]
+/// through [`nameplate_with_alpha`]), visibility, and rebuilds the label string via
 /// [`nameplate_label_with_shield`] (`#id  hp+shield  NNm` when shield > 0,
 /// else `#id  hp  NNm`) only when the slot's id, health, shield or rounded
 /// distance bucket changed. The whole pass hides the pool while a menu
@@ -4414,6 +4458,7 @@ fn update_reload_bar(
 
 #[allow(clippy::too_many_arguments)] // Bevy system params (ECS-injected)
 fn update_nameplates(
+    time: Res<Time>,
     net: Res<NetClient>,
     remotes: Res<RemotePlayers>,
     world: Res<LocalWorld>,
@@ -4431,6 +4476,7 @@ fn update_nameplates(
     )>,
     mut text_cache: Local<[NameplateTextCache; NAMEPLATE_SLOTS]>,
 ) {
+    let t = time.elapsed_secs();
     let menu_open = menu
         .as_deref()
         .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
@@ -4520,7 +4566,10 @@ fn update_nameplates(
                 bucket: nameplate_distance_bucket(c.dist),
                 left: c.left,
                 top: c.top,
-                color: nameplate_with_alpha(nameplate_color(hp_frac), nameplate_far_alpha(c.dist)),
+                color: nameplate_with_alpha(
+                    nameplate_color_at(hp_frac, t),
+                    nameplate_far_alpha(c.dist),
+                ),
             });
         }
     }
@@ -5154,6 +5203,161 @@ mod tests {
         assert_eq!(pos_inf, full, "+inf clamps to full health");
         let neg_inf = nameplate_color(f32::NEG_INFINITY).to_srgba();
         assert_eq!(neg_inf, nameplate_color(0.0).to_srgba(), "-inf clamps to 0");
+    }
+
+    #[test]
+    fn nameplate_color_at_pulses_low_hp_only() {
+        // High/mid bands (plus NaN -> full and +inf -> full) stay flat and
+        // identical to `nameplate_color` at every time sample.
+        for hp_frac in [0.26f32, 0.4, 0.5, 0.75, 1.0, f32::NAN, f32::INFINITY] {
+            let flat = nameplate_color(hp_frac);
+            let want = flat.to_srgba();
+            for t in [0.0f32, 0.3, 1.0, 2.7] {
+                let got = nameplate_color_at(hp_frac, t);
+                let c = got.to_srgba();
+                for (g, w) in [
+                    (c.red, want.red),
+                    (c.green, want.green),
+                    (c.blue, want.blue),
+                    (c.alpha, want.alpha),
+                ] {
+                    assert!((g - w).abs() <= 1e-6, "hp={hp_frac} t={t}: {g} vs {w}");
+                }
+                assert!((c.alpha - 1.0).abs() <= 1e-6, "hp={hp_frac} t={t} alpha");
+                assert_eq!(got, nameplate_color_at(hp_frac, t), "not deterministic");
+            }
+        }
+    }
+
+    #[test]
+    fn nameplate_color_at_low_hp_pulses() {
+        use std::f32::consts::{PI, TAU};
+
+        // Bind constants to locals so clippy does not treat these runtime
+        // sanity checks as constant assertions.
+        let low = NAMEPLATE_LOW_COLOR.to_srgba();
+        let pulse = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+        let rate = NAMEPLATE_LOW_PULSE_RAD_PER_S;
+        for c in [low, pulse] {
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(ch.is_finite() && (0.0..=1.0).contains(&ch), "{c:?}");
+            }
+        }
+        assert!(rate.is_finite() && rate > 0.0, "rate {rate}");
+        assert!(pulse != low, "crest must differ from trough");
+        assert!(pulse.green > low.green, "crest must be brighter in green");
+        assert!(pulse.red >= low.red, "crest red must not recede");
+
+        let mid = [
+            (low.red + pulse.red) * 0.5,
+            (low.green + pulse.green) * 0.5,
+            (low.blue + pulse.blue) * 0.5,
+        ];
+        let lo_rgb = [low.red, low.green, low.blue];
+        let hi_rgb = [pulse.red, pulse.green, pulse.blue];
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+        let period = TAU / rate;
+
+        for hp_frac in [0.0f32, 0.1, 0.25] {
+            // t = 0 sits at the midpoint of trough and crest.
+            let c0 = nameplate_color_at(hp_frac, 0.0).to_srgba();
+            for (ch, w) in [(c0.red, mid[0]), (c0.green, mid[1]), (c0.blue, mid[2])] {
+                assert!(
+                    (ch - w).abs() <= 1e-4,
+                    "hp={hp_frac} t=0: {ch} vs midpoint {w}"
+                );
+            }
+            assert!((c0.alpha - 1.0).abs() <= 1e-6, "alpha {}", c0.alpha);
+
+            // Crest: quarter period hits the bright pulse colour.
+            let cc = nameplate_color_at(hp_frac, crest).to_srgba();
+            for (ch, w) in [
+                (cc.red, hi_rgb[0]),
+                (cc.green, hi_rgb[1]),
+                (cc.blue, hi_rgb[2]),
+            ] {
+                assert!((ch - w).abs() <= 1e-4, "hp={hp_frac} crest: {ch} vs {w}");
+            }
+            // Trough: three quarters of a period returns to the low colour.
+            let ct = nameplate_color_at(hp_frac, trough).to_srgba();
+            for (ch, w) in [
+                (ct.red, lo_rgb[0]),
+                (ct.green, lo_rgb[1]),
+                (ct.blue, lo_rgb[2]),
+            ] {
+                assert!((ch - w).abs() <= 1e-4, "hp={hp_frac} trough: {ch} vs {w}");
+            }
+
+            // Non-finite times guard to t = 0 -> midpoint.
+            for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let c = nameplate_color_at(hp_frac, t).to_srgba();
+                for (ch, w) in [(c.red, mid[0]), (c.green, mid[1]), (c.blue, mid[2])] {
+                    assert!(
+                        (ch - w).abs() <= 1e-4,
+                        "hp={hp_frac} t={t}: {ch} vs midpoint {w}"
+                    );
+                }
+            }
+
+            // Periodic with TAU / rate.
+            for &t in &[0.0f32, 0.11, crest, trough, 2.3] {
+                let a = nameplate_color_at(hp_frac, t).to_srgba();
+                let b = nameplate_color_at(hp_frac, t + period).to_srgba();
+                for (x, y) in [
+                    (a.red, b.red),
+                    (a.green, b.green),
+                    (a.blue, b.blue),
+                    (a.alpha, b.alpha),
+                ] {
+                    assert!((x - y).abs() <= 1e-4, "hp={hp_frac} t={t}: {x} vs {y}");
+                }
+            }
+        }
+
+        // Negative health clamps to 0.0 (same midpoint pulse as hp 0.0).
+        let neg = nameplate_color_at(-0.5, 0.0).to_srgba();
+        for (ch, w) in [(neg.red, mid[0]), (neg.green, mid[1]), (neg.blue, mid[2])] {
+            assert!((ch - w).abs() <= 1e-4, "negative hp: {ch} vs midpoint {w}");
+        }
+        assert_eq!(
+            nameplate_color_at(-0.5, 0.7),
+            nameplate_color_at(0.0, 0.7),
+            "-0.5 should pulse like 0.0"
+        );
+
+        // Sweep: finite, opaque, bounded between trough and crest per channel,
+        // deterministic.
+        let min_rgb = [
+            lo_rgb[0].min(hi_rgb[0]),
+            lo_rgb[1].min(hi_rgb[1]),
+            lo_rgb[2].min(hi_rgb[2]),
+        ];
+        let max_rgb = [
+            lo_rgb[0].max(hi_rgb[0]),
+            lo_rgb[1].max(hi_rgb[1]),
+            lo_rgb[2].max(hi_rgb[2]),
+        ];
+        for i in 0..100 {
+            let t = i as f32 * 0.07;
+            let got = nameplate_color_at(0.1, t);
+            let c = got.to_srgba();
+            let rgb = [c.red, c.green, c.blue];
+            for (k, &ch) in rgb.iter().enumerate() {
+                assert!(ch.is_finite(), "t={t} ch{k}={ch}");
+                assert!(
+                    ch >= min_rgb[k] - 1e-5 && ch <= max_rgb[k] + 1e-5,
+                    "t={t} ch{k}={ch} out of [{}, {}]",
+                    min_rgb[k],
+                    max_rgb[k]
+                );
+            }
+            assert!(
+                c.alpha.is_finite() && (c.alpha - 1.0).abs() <= 1e-6,
+                "t={t} alpha"
+            );
+            assert_eq!(got, nameplate_color_at(0.1, t), "t={t} not deterministic");
+        }
     }
 
     #[test]
