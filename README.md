@@ -764,7 +764,17 @@ Working, in the current build:
   server's `validate_grapple` rule; it only shows during a live match
   (hidden while dead and in the lobby, countdown and ended states), and
   its base and emissive glow pulse toward a brighter warm-white peak in
-  sync with its scale pulse and spin. While the grapple is actually
+  sync with its scale pulse and spin. On the first frame it appears for a
+  new aim anchor the aim marker also plays a one-shot appearance scale pop
+  via `grapple_aim_appear_pop`: peak 1.30x
+  (`GRAPPLE_AIM_APPEAR_POP_AMP = 0.30`) decaying linearly to 1.0 over
+  `GRAPPLE_AIM_APPEAR_POP_S = 0.16` s (non-finite age rests at 1.0),
+  multiplied into the existing pulse scale with `Local` target/age
+  tracking in `update_grapple_aim` so it restarts when the crosshair moves
+  to a different anchor or the marker reappears after being hidden;
+  snappier and slightly subtler than the attached-anchor fresh-attach pop
+  (0.22 s / 0.35), while aim glow, spin, position, visibility gating, the
+  anchor marker and pooling stay unchanged. While the grapple is actually
   attached, a second pooled cyan/ice-blue octahedron marker
   (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
   spin) marks the attached anchor (lifted toward the eye by 0.03 m); it

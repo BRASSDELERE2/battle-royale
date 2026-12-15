@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#708)
+## Client feature/graphics pass (2026-12-15, PRs #394-#710)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2912,6 +2912,32 @@
   `vignette_red_tint_warms_low_hp_crest_and_guards` and
   `vignette_rgba_low_hp_tint_warms_and_keeps_alpha` added, existing
   vignette tests pass unchanged (618 tests passed at merge).
+- **Grapple aim marker appearance pop (#710)**: `grapple_aim.rs` adds
+  `pub const GRAPPLE_AIM_APPEAR_POP_S: f32 = 0.16` and
+  `pub const GRAPPLE_AIM_APPEAR_POP_AMP: f32 = 0.30` right after
+  `GRAPPLE_AIM_GLOW_EMISSIVE`, plus pure
+  `pub fn grapple_aim_appear_pop(age: f32) -> f32` right after
+  `grapple_aim_marker_scale`: non-finite `age` or
+  `age >= GRAPPLE_AIM_APPEAR_POP_S` returns 1.0; `age <= 0.0` returns
+  `1.0 + AMP` (1.30); otherwise
+  `1.0 + AMP * (1.0 - (age / window).clamp(0.0, 1.0))`, decaying linearly
+  to rest, bounded 1.0..=1.30, finite and deterministic. `update_grapple_aim`
+  now takes `mut last_target: Local<Option<Vec3>>` and
+  `mut appear_age: Local<f32>` after `time: Res<Time>`: when a visible
+  anchor differs from `last_target` it records the anchor and resets
+  `appear_age = 0.0` (restarting the pop on a new anchor surface or when
+  the marker reappears after being hidden); otherwise it advances
+  `appear_age` by finite positive `dt`, capped at the pop window, and
+  multiplies `tf.scale = Vec3::splat(grapple_aim_marker_scale(t) * pop)`.
+  The hidden branch resets `last_target = None` and `appear_age = 0.0`.
+  The 0.16 s / 0.30 pop is snappier and slightly subtler than the
+  attached-anchor fresh-attach pop (0.22 s / 0.35); glow, spin, position,
+  visibility gating, the anchor marker and pooling are unchanged. Module
+  "Look" docs and the `update_grapple_aim` doc comment updated; tests
+  `grapple_aim_appear_pop_decays_to_rest`,
+  `grapple_aim_appear_pop_multiplies_marker_scale` and
+  `grapple_aim_appear_pop_is_snappier_than_anchor_attach_pop` added (623
+  tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
