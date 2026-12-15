@@ -34,6 +34,13 @@
 //! shotgun close behind, smg shallowest, rifle baseline). At rest the weight
 //! is exactly `0.0`, leaving the resting pose and rotation bit-identical.
 //!
+//! Viewmodel sprint pose: the carry dip, pull-back and view-axis cant come
+//! from [`viewmodel_sprint_pose`], i.e. the eased sprint pose weight scaled
+//! per equipped weapon by [`viewmodel_sprint_scale`] (sniper deepest carry
+//! pose, lmg and shotgun close behind, smg shallowest, rifle baseline). The
+//! weight is exactly `0.0` at rest, leaving the resting pose and rotation
+//! bit-identical.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -3803,6 +3810,32 @@ pub fn sprint_pose_step(current: f32, target: f32, dt: f32) -> f32 {
     }
 }
 
+/// Per-weapon viewmodel sprint-pose amplitude multiplier (carry dip,
+/// pull-back and cant scale together): sniper 1.2 (deepest carry pose),
+/// lmg 1.15, shotgun 1.1, smg 0.85 (shallowest), rifle 1.0 baseline and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_sprint_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.2,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon viewmodel sprint pose weight from the eased pose `weight`
+/// (0.0 = rest, 1.0 = full sprint): non-finite weight yields exactly 0.0,
+/// otherwise `weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)`.
+/// Exactly 0.0 at rest so the resting pose/rotation is unchanged; bounded
+/// `0.0..=1.5`; finite and deterministic. Pure.
+pub fn viewmodel_sprint_pose(weight: f32, weapon_id: &str) -> f32 {
+    if !weight.is_finite() {
+        return 0.0;
+    }
+    weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)
+}
+
 // ---------------------------------------------------------------------------
 // Viewmodel air inertia lag: the gun trails slightly behind vertical motion
 // ---------------------------------------------------------------------------
@@ -4611,8 +4644,11 @@ fn update_viewmodel(
     // change). Both terms are exactly 0.0 at rest, leaving `base`
     // bit-identical when the player is not dry-firing.
     let (dry_down, dry_back) = dry_fire_kick_offset(local.dry_fire_kick);
-    // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting.
-    let sp = viewmodel.sprint_pose;
+    // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The
+    // weight scales per equipped weapon (heavy guns deeper carry pose, SMG
+    // shallower; easing rate/constants unchanged), and is exactly 0.0 at
+    // rest so the resting pose/rotation stays bit-identical.
+    let sp = viewmodel_sprint_pose(viewmodel.sprint_pose, &local.weapon.id);
     let base = cam_tf.translation + right * (0.28 + bob_x) - up * (0.24 - bob_y) + fwd * 0.55
         - fwd * local.recoil * 0.06
         + up * local.recoil * 0.02
@@ -8676,6 +8712,109 @@ mod tests {
         assert!((SPRINT_POSE_DOWN_M - 2.0 * half_down).abs() < 1e-6);
         assert!((SPRINT_POSE_BACK_M - 2.0 * half_back).abs() < 1e-6);
         assert!((SPRINT_POSE_ROLL_RAD - 2.0 * half_roll).abs() < 1e-6);
+    }
+
+    #[test]
+    fn viewmodel_sprint_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_sprint_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_sprint_scale(""), 1.0);
+        assert_eq!(viewmodel_sprint_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_sprint_scale("sniper");
+        let lmg = viewmodel_sprint_scale("lmg");
+        let shotgun = viewmodel_sprint_scale("shotgun");
+        let smg = viewmodel_sprint_scale("smg");
+        assert!((sniper - 1.2).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns swing into a deeper carry pose, SMG shallower.
+        let rifle = viewmodel_sprint_scale("rifle");
+        assert!(smg < rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle < shotgun, "rifle {rifle} shotgun {shotgun}");
+        assert!(shotgun < lmg, "shotgun {shotgun} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_sprint_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(
+                viewmodel_sprint_scale(id).to_bits(),
+                viewmodel_sprint_scale(id).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_sprint_pose_scales_weight_per_weapon() {
+        // Exactly 0.0 at rest for every catalog weapon, preserving the
+        // resting pose/rotation bit-identically.
+        for w in weapon_catalog() {
+            assert_eq!(viewmodel_sprint_pose(0.0, &w.id), 0.0, "{} at rest", w.id);
+        }
+        // Non-finite weights yield exactly 0.0; negative weights clamp to 0.
+        for w in weapon_catalog() {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_sprint_pose(bad, &w.id),
+                    0.0,
+                    "{} weight {bad}",
+                    w.id
+                );
+            }
+            assert_eq!(viewmodel_sprint_pose(-0.5, &w.id), 0.0, "{}", w.id);
+        }
+        // Full weight equals the per-weapon scale; half weight is half.
+        for w in weapon_catalog() {
+            let scale = viewmodel_sprint_scale(&w.id);
+            let full = viewmodel_sprint_pose(1.0, &w.id);
+            assert!((full - scale).abs() < 1e-6, "{} full {full}", w.id);
+            let half = viewmodel_sprint_pose(0.5, &w.id);
+            assert!((half - 0.5 * scale).abs() < 1e-6, "{} half {half}", w.id);
+            // Weight above 1.0 clamps to 1.0.
+            let over = viewmodel_sprint_pose(2.0, &w.id);
+            assert!((over - scale).abs() < 1e-6, "{} over {over}", w.id);
+        }
+        // At 0.7 the sniper swings deeper than the rifle, which exceeds smg.
+        let sniper = viewmodel_sprint_pose(0.7, "sniper");
+        let rifle = viewmodel_sprint_pose(0.7, "rifle");
+        let smg = viewmodel_sprint_pose(0.7, "smg");
+        assert!(sniper > rifle, "sniper {sniper} rifle {rifle}");
+        assert!(rifle > smg, "rifle {rifle} smg {smg}");
+        // Sweep the eased weight range for the extremes: finite, bounded,
+        // monotonic, linear in weight, deterministic.
+        for id in ["sniper", "smg"] {
+            let scale = viewmodel_sprint_scale(id);
+            let mut prev = 0.0_f32;
+            for step in 0..=100 {
+                let weight = step as f32 / 100.0;
+                let p = viewmodel_sprint_pose(weight, id);
+                assert!(p.is_finite(), "{id} weight {weight} gave {p}");
+                assert!(
+                    (0.0..=1.5 + 1e-5).contains(&p),
+                    "{id} weight {weight} gave {p}"
+                );
+                assert!(p >= prev, "{id} weight {weight} fell: {p} < {prev}");
+                assert!(
+                    (p - weight * scale).abs() < 1e-6,
+                    "{id} weight {weight} gave {p} vs {}",
+                    weight * scale
+                );
+                assert_eq!(p.to_bits(), viewmodel_sprint_pose(weight, id).to_bits());
+                prev = p;
+            }
+        }
+        // Rifle is the unscaled baseline at every weight.
+        for weight in [0.0_f32, 0.25, 0.5, 1.0] {
+            let p = viewmodel_sprint_pose(weight, "rifle");
+            assert!((p - weight).abs() < 1e-6, "rifle weight {weight} gave {p}");
+        }
     }
 
     #[test]
