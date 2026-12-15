@@ -744,6 +744,37 @@ fn format_status(
     }
 }
 
+/// Live graphics-state line for the F1 debug overlay (single line, pure).
+///
+/// Formats the runtime-tunable graphics settings cycled in-game by F2
+/// (quality preset), F3 (AA mode), F4 (CAS on/off), F6 (fog density) and
+/// the render scale: `gfx <preset> aa <aa> cas <on|off> scale <x.xx> fog
+/// <mode>`. The F6 fog cycle order is preset linear fog (0) -> clearer (1)
+/// -> denser (2), matching [`crate::render::FOG_CYCLE_LEN`]; out-of-range
+/// indices wrap modulo that length rather than labelling an invalid mode.
+/// The render scale is clamped to `0.25..=4.0` (non-finite values fall back
+/// to `1.0`) so a stray value can never print `NaN`/`inf` into the overlay.
+pub fn debug_gfx_line(
+    preset: &str,
+    aa: &str,
+    cas_enabled: bool,
+    render_scale: f32,
+    fog_density_idx: usize,
+) -> String {
+    let scale = if render_scale.is_finite() {
+        render_scale.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    let fog = match fog_density_idx % crate::render::FOG_CYCLE_LEN {
+        0 => "preset",
+        1 => "clear",
+        _ => "dense",
+    };
+    let cas = if cas_enabled { "on" } else { "off" };
+    format!("gfx {preset} aa {aa} cas {cas} scale {scale:.2} fog {fog}")
+}
+
 /// What a kill-feed entry represents, used to colour-code its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedKind {
@@ -1397,6 +1428,7 @@ fn update_hud(
     remotes: Res<RemotePlayers>,
     mut hud: ResMut<HudState>,
     menu: Option<Res<crate::menu::MenuState>>,
+    quality: Option<Res<crate::render::QualitySettings>>,
     // Panels + text rows both fetch Visibility mutably -> ParamSet.
     // The crosshair ticks join in for the same reason (Node/BackgroundColor
     // are also touched by `fills`, so they need disjoint access).
@@ -1820,7 +1852,7 @@ fn update_hud(
     });
     let frame_ms = if hud.fps > 0.0 { 1000.0 / hud.fps } else { 0.0 };
     let debug_line: Option<String> = refresh.then(|| {
-        format!(
+        let mut s = format!(
         "{:.0} FPS {:.2} ms\nping {:.0} ms  loss~{:.0}%\npending {}\nrecon {:.3} m  {:.1}/s corr\n{:.1} KB/s\nseq {} ack {} srv {}\ntoken: balance only from failed purchase (protocol has no balance field)",
         hud.fps,
         frame_ms,
@@ -1833,7 +1865,18 @@ fn update_hud(
         local.seq,
         local.acked_seq,
         net.server_addr,
-        )
+        );
+        if let Some(q) = quality.as_deref() {
+            s.push('\n');
+            s.push_str(&debug_gfx_line(
+                crate::render::preset_name(q.preset),
+                q.aa_mode.name(),
+                q.cas_enabled,
+                q.render_scale,
+                q.fog_density_idx,
+            ));
+        }
+        s
     });
     let help_line: Option<String> = if hud.help_visible && refresh {
         Some(format!(
@@ -3052,5 +3095,57 @@ mod tests {
         assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
         assert_eq!(equip_toast_line("Ripper SMG"), "EQUIPPED  RIPPER SMG");
         assert_eq!(equip_toast_line(""), "EQUIPPED  ");
+    }
+
+    #[test]
+    fn debug_gfx_line_formats_all_fields() {
+        assert_eq!(
+            debug_gfx_line("High", "Taa", true, 1.0, 0),
+            "gfx High aa Taa cas on scale 1.00 fog preset"
+        );
+        assert_eq!(
+            debug_gfx_line("Low", "Smaa", false, 0.5, 1),
+            "gfx Low aa Smaa cas off scale 0.50 fog clear"
+        );
+        assert_eq!(
+            debug_gfx_line("Medium", "Fxaa", true, 0.75, 2),
+            "gfx Medium aa Fxaa cas on scale 0.75 fog dense"
+        );
+        // F6 cycle index wraps modulo FOG_CYCLE_LEN back to preset fog.
+        assert_eq!(
+            debug_gfx_line("High", "Off", false, 1.0, crate::render::FOG_CYCLE_LEN),
+            "gfx High aa Off cas off scale 1.00 fog preset"
+        );
+        assert_eq!(
+            debug_gfx_line("High", "Fsr1", true, 1.0, 4),
+            "gfx High aa Fsr1 cas on scale 1.00 fog clear"
+        );
+        assert_eq!(
+            debug_gfx_line("High", "Taa", true, 1.0, 5),
+            "gfx High aa Taa cas on scale 1.00 fog dense"
+        );
+    }
+
+    #[test]
+    fn debug_gfx_line_clamps_and_guards_scale() {
+        let nan = debug_gfx_line("High", "Taa", false, f32::NAN, 0);
+        assert!(nan.ends_with("scale 1.00 fog preset"), "{nan}");
+        let inf = debug_gfx_line("High", "Taa", false, f32::INFINITY, 0);
+        assert!(inf.ends_with("scale 1.00 fog preset"), "{inf}");
+        let neg_inf = debug_gfx_line("High", "Taa", false, f32::NEG_INFINITY, 0);
+        assert!(neg_inf.ends_with("scale 1.00 fog preset"), "{neg_inf}");
+        let low = debug_gfx_line("Low", "Smaa", false, 0.05, 1);
+        assert!(low.ends_with("scale 0.25 fog clear"), "{low}");
+        let high = debug_gfx_line("High", "Taa", true, 99.0, 2);
+        assert!(high.ends_with("scale 4.00 fog dense"), "{high}");
+        for line in [nan, inf, neg_inf, low, high] {
+            assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+            assert_eq!(line, line.clone(), "deterministic");
+        }
+        // Repeated calls with the same input produce identical output.
+        let a = debug_gfx_line("Medium", "Fsr1", true, 0.85, 1);
+        let b = debug_gfx_line("Medium", "Fsr1", true, 0.85, 1);
+        assert_eq!(a, b);
+        assert_eq!(a, "gfx Medium aa Fsr1 cas on scale 0.85 fog clear");
     }
 }
