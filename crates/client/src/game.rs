@@ -77,6 +77,14 @@
 //! lmg 0.95, smg 1.25, rifle/unknown 1.0), so heavy weapons' kicks settle a
 //! little slower while the SMG snaps back quicker.
 //!
+//! Camera recoil punch recovery: each local shot sets
+//! [`LocalPlayer::cam_punch`] from [`cam_punch_scale`] and `update_viewmodel`
+//! settles it via [`cam_punch_decay`], which delegates to [`punch_decay`] at
+//! [`CAM_PUNCH_DECAY_PER_S`] (7.5/s) with `dt` scaled per weapon by
+//! [`cam_punch_recovery_scale`] (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
+//! rifle/unknown 1.0), so heavy weapons' camera punches settle a little slower
+//! while the SMG's snaps back quicker, mirroring the viewmodel kick recovery.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size, total damage per shot (`damage * pellets`), fire
@@ -389,8 +397,11 @@ pub struct LocalPlayer {
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
     /// (scaled by [`cam_punch_scale`]) and decayed to zero in ~133 ms by
-    /// [`punch_decay`], kicking the camera view up (plus a tiny roll) in
-    /// `update_camera` so both the world and viewmodel cameras share it.
+    /// [`punch_decay`], with the decay rate scaled per weapon by
+    /// [`cam_punch_recovery_scale`] via [`cam_punch_decay`] (heavy weapons
+    /// settle a little slower, the SMG snaps back quicker), kicking the
+    /// camera view up (plus a tiny roll) in `update_camera` so both the world
+    /// and viewmodel cameras share it.
     pub cam_punch: f32,
     /// Hit flinch weight (`0.0..=1.0`): set from [`hit_flinch_kick`] when an
     /// authoritative ack drops local health (via [`health_damage_drop`]),
@@ -3369,6 +3380,37 @@ fn punch_decay(punch: f32, dt: f32) -> f32 {
     (p - dt * CAM_PUNCH_DECAY_PER_S).max(0.0)
 }
 
+/// Per-weapon recovery rate multiplier for the camera recoil punch:
+/// sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty
+/// ids 1.0. Heavy weapons' camera punches settle a little slower while
+/// the SMG's snaps back quicker, mirroring `viewmodel_kick_recovery_scale`.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn cam_punch_recovery_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon camera punch decay: scales `dt` by
+/// [`cam_punch_recovery_scale`]`(weapon_id)` and delegates to
+/// [`punch_decay`], so every guard of `punch_decay` is preserved
+/// (non-finite `punch` -> 0.0; clamped `0.0..=1.0`; non-finite or
+/// non-positive `dt` -> clamped punch unchanged) and decay runs at
+/// `CAM_PUNCH_DECAY_PER_S * cam_punch_recovery_scale(weapon_id)` per
+/// second, floored at 0.0. Finite and deterministic. Pure.
+pub fn cam_punch_decay(punch: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * cam_punch_recovery_scale(weapon_id)
+    } else {
+        dt
+    };
+    punch_decay(punch, scaled_dt)
+}
+
 // ---------------------------------------------------------------------------
 // Camera hit flinch: taking health damage kicks the view briefly down + roll
 // ---------------------------------------------------------------------------
@@ -4831,7 +4873,7 @@ fn update_viewmodel(
 ) {
     let dt = time.delta_secs();
     local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id);
-    local.cam_punch = punch_decay(local.cam_punch, dt);
+    local.cam_punch = cam_punch_decay(local.cam_punch, dt, &local.weapon.id);
     local.land_dip = land_dip_decay(local.land_dip, dt);
     local.dry_fire_kick = dry_fire_kick_decay(local.dry_fire_kick, dt);
     local.slide_tilt = slide_tilt_step(
@@ -7201,6 +7243,133 @@ mod tests {
             assert_eq!(punch_decay(-0.5, bad_dt), 0.0, "dt {bad_dt}");
             let v = punch_decay(0.4, bad_dt);
             assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+        }
+    }
+
+    #[test]
+    fn cam_punch_recovery_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(cam_punch_recovery_scale("rifle"), 1.0);
+        assert_eq!(cam_punch_recovery_scale(""), 1.0);
+        assert_eq!(cam_punch_recovery_scale("railgun"), 1.0);
+        // Exact per-weapon recovery multipliers.
+        let sniper = cam_punch_recovery_scale("sniper");
+        let shotgun = cam_punch_recovery_scale("shotgun");
+        let lmg = cam_punch_recovery_scale("lmg");
+        let smg = cam_punch_recovery_scale("smg");
+        let rifle = cam_punch_recovery_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        // Every id is finite, positive and bounded in [0.8, 1.3].
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("rifle", rifle),
+            ("smg", smg),
+            ("", cam_punch_recovery_scale("")),
+            ("railgun", cam_punch_recovery_scale("railgun")),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "{id} recovery scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id} recovery scale {s}");
+        }
+        // Ordering: the SMG snaps back quickest, heavy guns settle slower.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded recovery
+        // multiplier; the rifle id is the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = cam_punch_recovery_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} recovery scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} recovery scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "rifle recovery scale {s}");
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(cam_punch_recovery_scale(id), cam_punch_recovery_scale(id));
+        }
+    }
+
+    #[test]
+    fn cam_punch_decay_scales_rate_and_guards() {
+        let base = CAM_PUNCH_DECAY_PER_S;
+        assert!((base - 7.5).abs() < 1e-6, "base decay {base}");
+        let dt = 1.0_f32 / 60.0;
+        // One 60 Hz frame decays at the base rate scaled per weapon.
+        let rifle = cam_punch_decay(1.0, dt, "rifle");
+        assert!((rifle - (1.0 - 7.5 / 60.0)).abs() < 1e-5, "rifle {rifle}");
+        let smg = cam_punch_decay(1.0, dt, "smg");
+        assert!((smg - (1.0 - 7.5 * 1.25 / 60.0)).abs() < 1e-5, "smg {smg}");
+        let sniper = cam_punch_decay(1.0, dt, "sniper");
+        assert!(
+            (sniper - (1.0 - 7.5 * 0.85 / 60.0)).abs() < 1e-5,
+            "sniper {sniper}"
+        );
+        let shotgun = cam_punch_decay(1.0, dt, "shotgun");
+        assert!(
+            (shotgun - (1.0 - 7.5 * 0.9 / 60.0)).abs() < 1e-5,
+            "shotgun {shotgun}"
+        );
+        let lmg = cam_punch_decay(1.0, dt, "lmg");
+        assert!((lmg - (1.0 - 7.5 * 0.95 / 60.0)).abs() < 1e-5, "lmg {lmg}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // A large dt floors at exactly zero.
+        for id in ids {
+            assert_eq!(cam_punch_decay(1.0, 10.0, id), 0.0, "{id}");
+            // Non-finite or non-positive dt leaves the clamped punch as is.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let full = cam_punch_decay(1.0, bad_dt, id);
+                assert!((full - 1.0).abs() < 1e-6, "{id} dt {bad_dt}: {full}");
+                let mid = cam_punch_decay(0.4, bad_dt, id);
+                assert!((mid - 0.4).abs() < 1e-6, "{id} dt {bad_dt}: {mid}");
+            }
+            // Non-finite punch resets to zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(cam_punch_decay(bad, dt, id), 0.0, "{id} {bad}");
+            }
+        }
+        // Zero and negative punch stay zero.
+        for id in ids {
+            assert_eq!(cam_punch_decay(0.0, dt, id), 0.0, "{id}");
+            assert_eq!(cam_punch_decay(-0.5, dt, id), 0.0, "{id}");
+        }
+        // Punch above range clamps to 1.0 before decaying: with dt = 1/60
+        // the rifle loses 7.5/60, leaving 0.875.
+        let clamped = cam_punch_decay(2.0, dt, "rifle");
+        assert!((clamped - 0.875).abs() < 1e-5, "clamped {clamped}");
+        let clamped = cam_punch_decay(1.5, dt, "rifle");
+        assert!((clamped - 0.875).abs() < 1e-5, "clamped {clamped}");
+        // Full sweep: 100 frames at 60 Hz from each weapon's scaled punch.
+        for id in ids {
+            let start = cam_punch_scale(id);
+            let mut punch = start;
+            let mut prev = punch;
+            for frame in 1..=100 {
+                punch = cam_punch_decay(punch, dt, id);
+                assert!(punch.is_finite(), "{id} frame {frame}: {punch}");
+                assert!(punch <= prev, "{id} frame {frame} rose");
+                assert!(
+                    (0.0..=start).contains(&punch),
+                    "{id} frame {frame}: {punch} outside [0, {start}]"
+                );
+                assert_eq!(
+                    cam_punch_decay(prev, dt, id),
+                    punch,
+                    "{id} frame {frame} not deterministic"
+                );
+                if frame >= 40 {
+                    assert_eq!(punch, 0.0, "{id} frame {frame}: {punch}");
+                }
+                prev = punch;
+            }
+            assert_eq!(punch, 0.0, "{id} never settled");
         }
     }
 
