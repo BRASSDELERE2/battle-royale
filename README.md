@@ -630,7 +630,20 @@ Working, in the current build:
   using the matching viewmodel bob phase; zero at rest or when dead, shared
   by the world and viewmodel cameras), and both cameras get a
   brief per-weapon recoil punch on each shot and a landing dip on hard
-  landings. Shadows actually cast (plan-exact cascades per preset),
+  landings; the shared camera landing dip stays unchanged
+  (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m, ramping between
+  `LAND_DIP_MIN_VY = -4.0` and `LAND_DIP_FULL_VY = -12.0` m/s, decaying at
+  `LAND_DIP_DECAY_PER_S = 6.5`) while the viewmodel adds a per-weapon extra
+  vertical dip relative to the camera via `viewmodel_landing_offset(dip,
+  weapon_id)` = `landing_dip_offset(dip) * (viewmodel_landing_scale(weapon_id)
+  - 1.0)` with `viewmodel_landing_scale` sniper 1.25, lmg 1.15, shotgun 1.1,
+  smg 0.85, rifle/unknown/empty 1.0: heavy guns dip a little deeper (sniper
+  +0.25x = +0.0175 m at full dip), the SMG rides lighter (-0.15x = -0.0105
+  m), wired in `update_viewmodel` as `- Vec3::Y * land_extra` on the weapon
+  base pose; exactly 0.0 at rest, for rifle/unknown ids and for non-finite
+  dip, so those poses stay bit-identical, with the camera eye,
+  `landing_dip_offset`, `land_dip_decay` and all other viewmodel offsets
+  unchanged. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
   and in sync breathes a subtle warm tint on its material base colour
