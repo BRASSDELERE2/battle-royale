@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#503)
+## Client feature/graphics pass (2026-12-15, PRs #394-#507)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -616,6 +616,34 @@
   hover, highlight and materials are untouched. Tests
   `loot_wobble_is_bounded_deterministic_and_safe`,
   `loot_wobble_quaternion_is_finite_unit_length`.
+- **HUD low-shield pulse (#506)**: `pub const SHIELD_LOW_FRAC = 0.25`,
+  `SHIELD_LOW_COLOR = srgb(0.20, 0.50, 0.95)`,
+  `SHIELD_LOW_PULSE_COLOR = srgb(0.55, 0.84, 1.0)`,
+  `SHIELD_PULSE_RAD_PER_S = 6.0`. Pure `shield_fill_color(shield_frac,
+  shield_flash, t)` lets a fresh flash (`shield_flash >
+  SHIELD_FLASH_TINT_MIN` 0.05, non-finite flash -> 0.0) win with
+  `SHIELD_FLASH_COLOR`; otherwise low shield (0 < f <= 0.25, non-finite
+  frac -> 1.0, finite clamped 0..=1) lerps per sRGB channel from deep blue
+  to bright cyan with `s = 0.5 + 0.5 * sin(t * 6.0)` (non-finite t -> 0.0,
+  starting at the midpoint and periodic at 6 rad/s); everything else
+  (including empty 0.0) returns `SHIELD_COLOR`. `update_hud` calls it for
+  the shield bar fill every frame; tests
+  `shield_fill_color_flash_wins_and_normal_cases`,
+  `shield_fill_color_low_shield_pulses_bounded_and_safe`.
+- **Per-weapon tracer width (#507)**: `TRACER_BASE_WIDTH_M = 0.05` (the
+  old constant width before the taper curve and weapon factor); pure
+  `tracer_width_scale(weapon_id)` = sniper 1.5, lmg 1.2, shotgun 0.85,
+  smg 0.75, rifle 1.0 (also the fallback for unknown or empty ids).
+  `LocalPlayer.pending_tracers` is now `Vec<(Vec3, Vec3, f32)>` carrying
+  the width scale, `Tracer.width_scale` initializes to 1.0, local shots
+  queue `tracer_width_scale(&local.weapon.id)`, remote shots queue
+  `tracer_width_scale(&weapon_id)` from the `RemoteShot`, and the
+  `BR_TEST_VFX` demo push in `vfx.rs` uses the local weapon id.
+  `update_tracers` sanitizes the queued scale (finite clamped 0.5..=2.0,
+  else 1.0) and computes `thick = TRACER_BASE_WIDTH_M * tr.width_scale *
+  (1.0 - t01).powf(1.5).max(0.12)`. Tests
+  `tracer_width_scale_per_weapon_and_catalog`,
+  `tracer_width_scale_keeps_widths_positive_across_life`.
 - **HUD compass safe-zone marker (#503)**: private
   `compass_line_marked(yaw, marker_off: Option<i32>)` is byte-identical to
   `compass_line(yaw)` for `None` and replaces the tick at signed offset
@@ -709,7 +737,20 @@
   `state.range(0.0, TAU)` for spin and `state.rand()` for jitter — one
   RNG pair per decal, still not density-scaled. `decal_placement` is
   pinned to `decal_orientation(normal, 0.0)`; `VFX_ENTITY_CAP` unchanged
-  (279).
+  (279). Decal fade (#505): `DECAL_HOLD_S = 10.0`, `DECAL_FADE_S = 2.0`,
+  `DECAL_LIFETIME_S = DECAL_HOLD_S + DECAL_FADE_S` (12.0 s); pure
+  `decal_fade_scale(age)` returns 0.0 for non-finite ages, 1.0 through
+  `DECAL_HOLD_S` (negative ages too), falls linearly 1.0 -> 0.0 across
+  10..12 s and is 0.0 at/after `DECAL_LIFETIME_S`. `pub struct Decal {
+  entity, base_scale, age, active }` slots live in `VfxPool.decals`
+  (pushed inactive at setup, pool size/cap unchanged); `place_decal`
+  records the jittered `base_scale = decal_size(jitter01)`, resets age to
+  0 and sets active true on the same round-robin slot. `update_vfx`
+  advances active ages and sets `Transform.scale =
+  Vec3::splat(base_scale * decal_fade_scale(age))`, marking the slot
+  inactive and hiding the entity once scale reaches 0. Tests
+  `decal_fade_scale_holds_fades_and_guards`,
+  `decal_fade_scale_linear_over_fade_window`.
 - **Grapple aim marker (#459)**: `LocalPlayer.grapple_aim: Option<Vec3>`
   is recomputed each fixed tick when no menu is open and
   `state.grapple.phase == GrapplePhase::Ready` via
