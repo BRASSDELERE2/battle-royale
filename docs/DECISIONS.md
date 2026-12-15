@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#686)
+## Client feature/graphics pass (2026-12-15, PRs #394-#688)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2664,6 +2664,22 @@
   reload-complete flash bullet updated to mention the synced ammo-counter
   font pop; tests `ammo_font_size_pops_on_reload_complete` and
   `ammo_font_size_matches_spawn_base` added (596 tests passed at merge).
+- **Screenshot toast success-green tint (#688)**: `screenshot_key.rs` gains
+  `pub const SCREENSHOT_TOAST_RGB: [f32; 3] = [0.72, 1.0, 0.82]` (soft
+  success green, placed after `SCREENSHOT_TOAST_PULSE_RAD_PER_S`) and pure
+  `pub fn screenshot_toast_color(alpha: f32) -> Color` right after
+  `screenshot_toast_pulse_alpha`: non-finite alpha -> 0.0, finite alpha
+  clamps to `0.0..=1.0`, returning `Color::srgba(SCREENSHOT_TOAST_RGB[0],
+  SCREENSHOT_TOAST_RGB[1], SCREENSHOT_TOAST_RGB[2], a)`. In
+  `update_screenshot_toast` the pooled text node's `TextColor` is now
+  written as `screenshot_toast_color(alpha)` each visible frame, where
+  `alpha` still comes from `screenshot_toast_pulse_alpha(toast.timer, t)`;
+  the hide gate (`alpha <= 0.0`), timer guards, text refresh, visibility,
+  72 px bottom-centre position and pooling stay unchanged. Module docs and
+  the `update_screenshot_toast` doc comment mention the soft success-green
+  tint; tests `screenshot_toast_color_tints_green_with_guarded_alpha` and
+  `screenshot_toast_color_keeps_pulse_alpha` added (598 tests passed at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
