@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#740)
+## Client feature/graphics pass (2026-12-15, PRs #394-#742)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3293,6 +3293,25 @@
   unchanged. Tests `hit_flinch_kick_scales_with_health_drop_and_guards` and
   `hit_flinch_kick_feeds_pitch_and_roll_scaling` added (existing tests
   unchanged; 658 tests at merge).
+- **Impact dust puff size scaling (#742)**: `vfx.rs` adds constant
+  `IMPACT_DUST_SCALE_DAMP = 0.5` and pure
+  `pub fn impact_dust_scale(size_scale: f32) -> f32` right after
+  `impact_chip_count_for`:
+  `1.0 + (sanitize_impact_scale(size_scale) - 1.0) * IMPACT_DUST_SCALE_DAMP`.
+  `sanitize_impact_scale` maps non-finite input to 1.0 and clamps finite
+  values to 0.5..=1.5, so the damped scale is bounded 0.75..=1.25 (sniper
+  1.4 -> 1.2, shotgun 1.3 -> 1.15, lmg 1.15 -> 1.075, smg 0.8 -> 0.9);
+  rifle/unknown/empty 1.0 returns exactly 1.0, non-finite falls back to
+  1.0, and the result is always finite, positive and deterministic. The
+  `VfxEvent::ImpactBurst` arm of `emit_event` (called from `update_vfx`)
+  now passes `impact_dust_scale(size_scale)` as the dust `emit_burst` size
+  scale (was literal `1.0`), while the dust count `scaled_count(3,
+  density)`, dust speed `0.8`, chips (count, `2.6 * scale` throw speed,
+  `scale` size) and all other arms stay unchanged. Module docs,
+  `VfxEvent::ImpactBurst` and `VfxQueue::impact_burst_for` docs updated;
+  tests `impact_dust_scale_dampens_weapon_scale_and_guards` and
+  `impact_dust_scale_deviation_is_half_the_chip_scale` added (existing
+  tests unchanged; 662 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
