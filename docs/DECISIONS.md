@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#762)
+## Client feature/graphics pass (2026-12-15, PRs #394-#764)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3516,6 +3516,31 @@
   `loot_pickup_prompt_includes_headshot_multiplier` and
   `equip_toast_headshot_matches_pickup_prompt` added (existing prompt and
   equip toast tests updated for the new tail; 665 tests at merge).
+- **Per-weapon viewmodel sprint-pose easing rate (#764)**: `game.rs` adds
+  pure `pub fn viewmodel_sprint_response_scale(weapon_id: &str) -> f32`
+  right after `sprint_pose_step`: sniper 0.85, shotgun 0.9, lmg 0.95, smg
+  1.25, rifle and unknown/empty ids 1.0 (bounded [0.8, 1.3]), so heavy
+  weapons ease into and out of the sprint carry pose a little slower while
+  the SMG snaps in and out quicker (mirrors `viewmodel_kick_recovery_scale`,
+  `cam_punch_recovery_scale` and `dry_fire_recovery_scale`). Pure
+  `pub fn sprint_pose_step_for(current: f32, target: f32, dt: f32,
+  weapon_id: &str) -> f32` scales positive finite `dt` by
+  `viewmodel_sprint_response_scale(weapon_id)` and delegates to unchanged
+  `sprint_pose_step`, preserving every guard (non-finite current/target,
+  non-finite or non-positive `dt`, 0.0..=1.0 clamp and the 1e-6 target snap)
+  while easing at `SPRINT_POSE_RESPONSE_PER_S * scale` per second (base
+  8.0/s); rifle/unknown/empty ids reproduce `sprint_pose_step` exactly.
+  `update_viewmodel` now calls `sprint_pose_step_for(viewmodel.sprint_pose,
+  sprint_pose_target(local.state.move_state), dt, &local.weapon.id)` in
+  place of `sprint_pose_step(...)`; pose amplitude scaling
+  (`viewmodel_sprint_scale`, `viewmodel_sprint_pose`), offsets, roll cant
+  and all constants stay unchanged. Module docs ("Viewmodel sprint pose"
+  paragraph), `Viewmodel::sprint_pose` field doc and
+  `SPRINT_POSE_RESPONSE_PER_S` doc updated; tests
+  `viewmodel_sprint_response_scale_per_weapon_and_catalog` and
+  `sprint_pose_step_for_scales_response_and_guards` added (60 Hz ease-in
+  settle frames: smg 76, rifle 97, sniper 116; ease-out: sniper 115,
+  shotgun 109, lmg 103, rifle/empty/unknown 97, smg 76; 686 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
