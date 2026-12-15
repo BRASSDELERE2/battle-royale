@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#684)
+## Client feature/graphics pass (2026-12-15, PRs #394-#686)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2644,6 +2644,26 @@
   `grapple_line_color_matches_state_palette` and
   `grapple_line_color_pulses_when_rejected` added (594 tests passed at
   merge).
+- **HUD ammo counter reload-complete font pop (#686)**: `hud.rs` gains
+  constants right after `RELOAD_COMPLETE_FLASH_S`:
+  `AMMO_BASE_FONT_PX: f32 = 42.0` and `AMMO_RELOAD_POP_SCALE_AMP: f32 =
+  0.18` (peak 42 * 1.18 = 49.56 px), plus pure
+  `pub fn ammo_font_size(reload_flash_timer: f32) -> f32` right after the
+  reload-flash helpers: non-finite or non-positive timers return 42.0;
+  otherwise `t = (reload_flash_timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0,
+  1.0)` and the result is `42.0 * (1.0 + 0.18 * t)`, so the counter peaks at
+  49.56 px right when the reload finishes (half timer 45.78 px), decays
+  linearly back to 42 px over `RELOAD_COMPLETE_FLASH_S = 0.18` s and clamps
+  to 49.56 px for over-long timers; bounded `42.0..=49.56`, finite and
+  deterministic. `spawn_hud` spawns `AmmoText` with `AMMO_BASE_FONT_PX`, and
+  the `ammo.is_some()` row branch in `update_hud` writes
+  `TextFont.font_size = FontSize::Px(ammo_font_size(hud.reload_flash_timer))`
+  per frame only when it changed, after the existing low-ammo colour pulse
+  via `ammo_color` (unchanged). The reload state text, ammo sub line, reload
+  bar flash/fill and low-ammo colour pulse stay unchanged. Module docs
+  reload-complete flash bullet updated to mention the synced ammo-counter
+  font pop; tests `ammo_font_size_pops_on_reload_complete` and
+  `ammo_font_size_matches_spawn_base` added (596 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
