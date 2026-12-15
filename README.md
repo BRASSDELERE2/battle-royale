@@ -313,7 +313,12 @@ Working, in the current build:
   lines for the local player's accepted floor-loot pickups, new rows
   fading in linearly over their first 0.15 s from transparent to full
   alpha, then fading out over their last second before popping at the
-  6 s TTL; the own-kill
+  6 s TTL; each arriving row now also pops its font size from the 14 px
+  base up to ~17 px (`14 * 1.2 = 16.8 px`) at arrival and decays linearly
+  back to 14 px over 0.2 s of entry age (`FEED_POP_S`; negative age clamps
+  to the peak, non-finite age rests at the base, bounded 14..16.8 px),
+  while the text, intro fade-in (`FEED_FADE_IN_S`), colour rules, 6 s TTL,
+  row stacking, visibility and pooling stay unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
