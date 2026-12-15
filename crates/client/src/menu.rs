@@ -46,7 +46,9 @@
 //! Presentation (Minecraft-style, all original/procedural - no Mojang
 //! assets): tiled procedural dirt backdrop + dark overlay (the live
 //! world camera is owned by game.rs, so no panorama pan here), huge
-//! shadowed wordmark, angled pulsing yellow splash picked per open,
+//! shadowed wordmark, angled pulsing yellow splash picked per open and
+//! re-rolled on every return to the main menu (`next_splash` /
+//! `reroll_splash_on_main_open`),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, UiClick sound, soft UiHover
 //! tick on pointer entry), corner footer (version bottom-left, hints
@@ -146,6 +148,16 @@ pub struct MenuState {
     /// Set by the Quit action; consumed by [`quit_on_request`], which
     /// writes `AppExit::Success`.
     pub quit_requested: bool,
+    /// Seed used for the next splash re-roll. `Default` starts at the
+    /// fixed non-zero constant `0x9E37_79B9_7F4A_7C15`; the startup spawn
+    /// keeps its own `SystemTime` seed, and every later return to the
+    /// main menu advances from this seed via [`next_splash`].
+    pub splash_seed: u64,
+    /// Screen observed on the previous check, for splash transition
+    /// detection in [`reroll_splash_on_main_open`]. Starts as
+    /// `MenuScreen::Main`; `install` syncs it to the initial screen so
+    /// startup never counts as a transition.
+    pub splash_screen: MenuScreen,
 }
 
 impl Default for MenuState {
@@ -160,6 +172,8 @@ impl Default for MenuState {
             selected: 0,
             seen_screen: MenuScreen::Main,
             quit_requested: false,
+            splash_seed: 0x9E37_79B9_7F4A_7C15,
+            splash_screen: MenuScreen::Main,
         }
     }
 }
@@ -1292,6 +1306,7 @@ pub fn install(app: &mut App) {
     if let Some(mut m) = app.world_mut().get_resource_mut::<MenuState>() {
         m.screen = initial_screen;
         m.seen_screen = initial_screen;
+        m.splash_screen = initial_screen;
     }
     app.insert_resource(user)
         .insert_resource(PendingAction::default())
@@ -1306,6 +1321,7 @@ pub fn install(app: &mut App) {
                 menu_keyboard,
                 handle_menu_action,
                 quit_on_request,
+                reroll_splash_on_main_open,
                 sync_quality_with_user,
                 sync_menu_visibility,
                 sync_menu_cursor,
@@ -1590,7 +1606,9 @@ fn dirt_texture(images: &mut Assets<BevyImage>) -> Handle<BevyImage> {
 }
 
 /// Angled splash lines (original jokes in the classic yellow-splash
-/// slot). One is picked per menu open.
+/// slot). One is picked per menu open, and a fresh one is re-rolled
+/// whenever the menu transitions back into [`MenuScreen::Main`] via
+/// [`next_splash`] / [`reroll_splash_on_main_open`].
 const SPLASHES: [&str; 18] = [
     "100% voxel!",
     "Also try grappling!",
@@ -1618,8 +1636,40 @@ fn pick_splash(seed: u64) -> &'static str {
     SPLASHES[idx]
 }
 
+/// Advances `seed` with the shared LCG and returns `(next_seed, line)` for
+/// the next splash re-roll: `lcg_next` of `seed`, and `pick_splash` of that
+/// new seed. Deterministic; the line is always one of [`SPLASHES`].
+pub fn next_splash(seed: u64) -> (u64, &'static str) {
+    let mut s = seed;
+    let next = crate::audio::lcg_next(&mut s);
+    (next, pick_splash(next))
+}
+
 #[derive(Component)]
 struct SplashText;
+
+/// Re-roll the splash text whenever the menu transitions back into
+/// [`MenuScreen::Main`] from another screen (Back from Settings/Credits/
+/// Controls, or returning from a match via `Hidden`). Startup and
+/// intra-Main frames leave the splash and seed untouched. Runs after
+/// `handle_menu_action` so Back -> Main re-rolls in the same frame.
+fn reroll_splash_on_main_open(
+    mut menu: ResMut<MenuState>,
+    mut splashes: Query<&mut Text, With<SplashText>>,
+) {
+    if menu.screen == menu.splash_screen {
+        return;
+    }
+    let prev = menu.splash_screen;
+    menu.splash_screen = menu.screen;
+    if menu.screen == MenuScreen::Main && prev != MenuScreen::Main {
+        let (seed, line) = next_splash(menu.splash_seed);
+        menu.splash_seed = seed;
+        for mut text in &mut splashes {
+            text.0 = line.to_string();
+        }
+    }
+}
 
 /// Pulse the splash scale (classic wobble) while the menu is up.
 fn pulse_splash(time: Res<Time>, mut q: Query<&mut UiTransform, With<SplashText>>) {
@@ -1765,6 +1815,8 @@ fn spawn_menu(
         Color::srgb(0.97, 0.97, 0.97),
         4.0,
     );
+    // Initial splash seed (fresh per launch); later returns to the main
+    // menu re-roll from `MenuState::splash_seed` via `next_splash`.
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -3441,5 +3493,106 @@ mod tests {
         assert!(!hover_sound_edge(false, false, true));
         assert!(!hover_sound_edge(false, true, false));
         assert!(!hover_sound_edge(true, false, false));
+    }
+
+    #[test]
+    fn next_splash_advances_seed_and_picks_in_list() {
+        let seeds = [0u64, 1, 7, 42, 123_456, u64::MAX];
+        for seed in seeds {
+            let first = next_splash(seed);
+            let again = next_splash(seed);
+            assert_eq!(first, again, "next_splash must be deterministic");
+            let (new_seed, line) = first;
+            assert_ne!(new_seed, seed, "LCG must advance the seed");
+            assert!(SPLASHES.contains(&line), "line {line} not in SPLASHES");
+            assert_eq!(line, pick_splash(new_seed));
+        }
+        // Across the seed set, the second re-roll is not simply the same
+        // sequence of lines as the first (fresh picks, no collision claim
+        // for any single seed).
+        let first_lines: Vec<&str> = seeds.iter().map(|&s| next_splash(s).1).collect();
+        let second_lines: Vec<&str> = seeds
+            .iter()
+            .map(|&s| {
+                let (seed1, _) = next_splash(s);
+                next_splash(seed1).1
+            })
+            .collect();
+        assert_ne!(first_lines, second_lines);
+    }
+
+    #[test]
+    fn splash_rerolls_only_when_entering_main() {
+        let mut app = App::new();
+        app.insert_resource(MenuState::default());
+        app.add_systems(Update, reroll_splash_on_main_open);
+        let splash = app
+            .world_mut()
+            .spawn((Text::new("Original"), SplashText))
+            .id();
+        let splash_text = |app: &App| -> String {
+            app.world()
+                .entity(splash)
+                .get::<Text>()
+                .expect("splash entity keeps its Text")
+                .0
+                .clone()
+        };
+        let seed = |app: &App| app.world().resource::<MenuState>().splash_seed;
+        let set_screen = |app: &mut App, screen: MenuScreen| {
+            app.world_mut().resource_mut::<MenuState>().screen = screen;
+        };
+        let initial_seed = seed(&app);
+        assert_eq!(initial_seed, 0x9E37_79B9_7F4A_7C15);
+
+        // Startup on Main: no transition, text and seed untouched.
+        app.update();
+        assert_eq!(splash_text(&app), "Original");
+        assert_eq!(seed(&app), initial_seed);
+
+        // Leaving Main -> Settings does not touch the splash or seed.
+        set_screen(&mut app, MenuScreen::Settings);
+        app.update();
+        assert_eq!(splash_text(&app), "Original");
+        assert_eq!(seed(&app), initial_seed);
+
+        // Back -> Main rerolls from the advanced seed.
+        set_screen(&mut app, MenuScreen::Main);
+        app.update();
+        let seed1 = seed(&app);
+        assert_ne!(seed1, initial_seed);
+        assert_eq!(seed1, next_splash(initial_seed).0);
+        assert_eq!(splash_text(&app), pick_splash(seed1).to_string());
+
+        // Further intra-Main frames stay put.
+        app.update();
+        assert_eq!(seed(&app), seed1);
+        assert_eq!(splash_text(&app), pick_splash(seed1).to_string());
+
+        // Hidden (in match) leaves the splash alone.
+        set_screen(&mut app, MenuScreen::Hidden);
+        app.update();
+        assert_eq!(seed(&app), seed1);
+        assert_eq!(splash_text(&app), pick_splash(seed1).to_string());
+
+        // Hidden -> Main (returning from a match) rerolls again.
+        set_screen(&mut app, MenuScreen::Main);
+        app.update();
+        let seed2 = seed(&app);
+        assert_ne!(seed2, seed1);
+        assert_eq!(seed2, next_splash(seed1).0);
+        assert_eq!(splash_text(&app), pick_splash(seed2).to_string());
+
+        // Intra-Main round trip Main -> Settings -> Main advances the seed.
+        set_screen(&mut app, MenuScreen::Settings);
+        app.update();
+        assert_eq!(seed(&app), seed2);
+        assert_eq!(splash_text(&app), pick_splash(seed2).to_string());
+        set_screen(&mut app, MenuScreen::Main);
+        app.update();
+        let seed3 = seed(&app);
+        assert_ne!(seed3, seed2);
+        assert_eq!(seed3, next_splash(seed2).0);
+        assert_eq!(splash_text(&app), pick_splash(seed3).to_string());
     }
 }
