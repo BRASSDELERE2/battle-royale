@@ -100,7 +100,8 @@
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
-//!   last [`FIGHT_BANNER_FADE_S`] seconds (`fight_banner_alpha`).
+//!   last [`FIGHT_BANNER_FADE_S`] seconds while gently breathing its alpha
+//!   over that fade envelope ([`fight_banner_pulse_alpha`]).
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -222,6 +223,13 @@ pub const FIGHT_BANNER_S: f32 = 0.9;
 /// Length of the fight banner's fade-out tail (seconds): full opacity while
 /// the timer is at or above this, then linear fade to 0 at timer 0.
 pub const FIGHT_BANNER_FADE_S: f32 = 0.35;
+/// Minimum alpha factor of the fight-banner breathing envelope: while the
+/// banner is active its alpha oscillates between this fraction and 100% of
+/// the [`fight_banner_alpha`] fade envelope.
+pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78;
+/// Angular rate (radians per second) of the fight-banner breathing pulse;
+/// the short 0.9 s banner breathes a little over one cycle at this rate.
+pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0;
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -848,6 +856,23 @@ pub fn fight_banner_alpha(timer: f32, duration: f32) -> f32 {
     let fade = (timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
     let cap = (duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
     fade.min(cap)
+}
+
+/// Animated alpha for the match-start "FIGHT!" banner: the fade envelope
+/// [`fight_banner_alpha`]`(timer, duration)` multiplied by a breathing
+/// factor in [`FIGHT_BANNER_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the fade tail and is
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = fight_banner_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * FIGHT_BANNER_PULSE_RAD_PER_S).sin();
+    base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * s)
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -3124,7 +3149,9 @@ fn update_hud(
     // Pooled match-start "FIGHT!" banner (centre): hidden while the HUD is
     // hidden (menu open or F10 toggle) or the timer has expired; the text is
     // preset to "FIGHT!" at spawn, and the gold tint fades over the last
-    // FIGHT_BANNER_FADE_S seconds.
+    // FIGHT_BANNER_FADE_S seconds while breathing between
+    // FIGHT_BANNER_PULSE_MIN and 100% of that fade envelope at
+    // FIGHT_BANNER_PULSE_RAD_PER_S.
     for (_text, mut color, mut vis) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -3133,7 +3160,7 @@ fn update_hud(
                 1.0,
                 0.85,
                 0.30,
-                fight_banner_alpha(hud.fight_banner_timer, FIGHT_BANNER_S),
+                fight_banner_pulse_alpha(hud.fight_banner_timer, FIGHT_BANNER_S, t),
             );
             *vis = Visibility::Inherited;
         }
@@ -6092,6 +6119,124 @@ mod tests {
             (capped_short - 0.25).abs() < 1e-6,
             "capped_short={capped_short}"
         );
+    }
+
+    #[test]
+    fn fight_banner_pulse_alpha_breathes_within_fade_envelope() {
+        // Constants stay in their documented domain.
+        assert_eq!(FIGHT_BANNER_PULSE_MIN, 0.78);
+        assert_eq!(FIGHT_BANNER_PULSE_RAD_PER_S, 8.0);
+        const {
+            assert!(FIGHT_BANNER_PULSE_RAD_PER_S > 0.0);
+            assert!(FIGHT_BANNER_PULSE_RAD_PER_S.is_finite());
+            assert!(FIGHT_BANNER_PULSE_MIN > 0.0 && FIGHT_BANNER_PULSE_MIN < 1.0);
+        }
+
+        // Expired/invalid inputs collapse to exactly zero.
+        for timer in [0.0f32, -0.0, -0.1, -5.0] {
+            for phase in [0.0f32, 0.3, 1.0, 2.5] {
+                assert_eq!(
+                    fight_banner_pulse_alpha(timer, FIGHT_BANNER_S, phase),
+                    0.0,
+                    "timer={timer} t={phase}"
+                );
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_pulse_alpha(bad, FIGHT_BANNER_S, 0.3), 0.0);
+            assert_eq!(fight_banner_pulse_alpha(1.0, bad, 0.3), 0.0);
+        }
+        for d in [0.0f32, -0.0, -1.0] {
+            assert_eq!(fight_banner_pulse_alpha(1.0, d, 0.3), 0.0, "duration={d}");
+        }
+        assert_eq!(fight_banner_pulse_alpha(f32::NAN, FIGHT_BANNER_S, 0.3), 0.0);
+        assert_eq!(fight_banner_pulse_alpha(1.0, f32::NAN, f32::INFINITY), 0.0);
+
+        let timer = FIGHT_BANNER_S;
+        let duration = FIGHT_BANNER_S;
+        let base = fight_banner_alpha(timer, duration);
+        assert!((base - 1.0).abs() < 1e-6, "base={base}");
+        let rate = FIGHT_BANNER_PULSE_RAD_PER_S;
+
+        // Crest: sin = +1 -> full fade envelope.
+        let crest_t = 0.5 * std::f32::consts::PI / rate;
+        let crest = fight_banner_pulse_alpha(timer, duration, crest_t);
+        assert!((crest - base).abs() < 1e-5, "crest={crest} base={base}");
+
+        // Trough: sin = -1 -> minimum breathing factor.
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        let trough = fight_banner_pulse_alpha(timer, duration, trough_t);
+        assert!(
+            (trough - base * FIGHT_BANNER_PULSE_MIN).abs() < 1e-5,
+            "trough={trough} want={}",
+            base * FIGHT_BANNER_PULSE_MIN
+        );
+
+        // Non-finite t falls back to phase 0.0 (midpoint factor).
+        let midpoint = base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * 0.5);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let a = fight_banner_pulse_alpha(timer, duration, bad);
+            assert!((a - midpoint).abs() < 1e-5, "t={bad} a={a} want={midpoint}");
+        }
+
+        // Periodicity in t with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for probe in [0.0f32, 0.13, 0.4, 1.7, crest_t, trough_t] {
+            let a = fight_banner_pulse_alpha(timer, duration, probe);
+            let b = fight_banner_pulse_alpha(timer, duration, probe + period);
+            assert!((a - b).abs() < 1e-4, "t={probe} a={a} b={b}");
+        }
+
+        // Sweep: finite, within the breathing band, deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = fight_banner_pulse_alpha(timer, duration, t);
+            assert!(a.is_finite(), "t={t} a={a}");
+            assert!((0.0..=base + 1e-5).contains(&a), "t={t} a={a}");
+            assert!(
+                (base * FIGHT_BANNER_PULSE_MIN - 1e-5..=base + 1e-5).contains(&a),
+                "t={t} a={a}"
+            );
+            assert_eq!(
+                a.to_bits(),
+                fight_banner_pulse_alpha(timer, duration, t).to_bits()
+            );
+        }
+
+        // Fade tail respected halfway through the fade window: envelope 0.5.
+        let half_timer = FIGHT_BANNER_FADE_S * 0.5;
+        let half_base = fight_banner_alpha(half_timer, duration);
+        assert!((half_base - 0.5).abs() < 1e-6, "half_base={half_base}");
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = fight_banner_pulse_alpha(half_timer, duration, t);
+            assert!(a.is_finite(), "t={t} a={a}");
+            assert!((0.0..=0.5 + 1e-5).contains(&a), "t={t} a={a}");
+            assert!(
+                (half_base * FIGHT_BANNER_PULSE_MIN - 1e-5..=half_base + 1e-5).contains(&a),
+                "t={t} a={a}"
+            );
+        }
+    }
+
+    #[test]
+    fn fight_banner_pulse_alpha_keeps_fade_envelope_bounds() {
+        let timers = [0.9f32, 0.6, 0.35, 0.2, 0.05, 0.0, -0.1, f32::NAN];
+        let phases = [0.0f32, 0.4, 1.0, 2.5];
+        for timer in timers {
+            let base = fight_banner_alpha(timer, FIGHT_BANNER_S);
+            for t in phases {
+                let a = fight_banner_pulse_alpha(timer, FIGHT_BANNER_S, t);
+                assert!(a.is_finite(), "timer={timer} t={t} a={a}");
+                assert!(a >= 0.0, "timer={timer} t={t} a={a}");
+                assert!(a <= base + 1e-5, "timer={timer} t={t} a={a} base={base}");
+                assert_eq!(
+                    a.to_bits(),
+                    fight_banner_pulse_alpha(timer, FIGHT_BANNER_S, t).to_bits(),
+                    "timer={timer} t={t}"
+                );
+            }
+        }
     }
 
     /// Channel-wise sRGB comparison within `tol` (all four channels).
