@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#678)
+## Client feature/graphics pass (2026-12-15, PRs #394-#680)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2572,6 +2572,28 @@
   and `audio_keys` is untouched. Module docs and the `update_audio_toast`
   doc comment updated; tests `audio_toast_tint_maps_each_state` and
   `audio_toast_tint_keeps_pulse_alpha` added (588 tests passed at merge).
+- **FIGHT! banner match-start font pop (#680)**: `hud.rs` gains constants
+  right after `FIGHT_BANNER_PULSE_RAD_PER_S`:
+  `FIGHT_BANNER_BASE_FONT_PX: f32 = 84.0`,
+  `FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25` (peak 84 * 1.25 = 105 px) and
+  `FIGHT_BANNER_POP_S: f32 = 0.3`, plus pure
+  `pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32` right
+  after `fight_banner_pulse_alpha`: non-finite inputs or `timer <= 0` or
+  `duration <= 0` return 84.0; otherwise `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)` and the result
+  is `84.0 * (1.0 + 0.25 * t)`, so the banner peaks at 105 px right at match
+  start (`timer == duration`), decays linearly to 84 px over 0.3 s of banner
+  age (`timer > duration` clamps elapsed to 0, still peak), then rests at
+  84 px; bounded `84.0..=105.0`. The `panels_texts.p7()` query in
+  `update_hud` gained `&mut TextFont`; the fight banner loop destructures
+  `mut font` and writes `FontSize::Px(fight_banner_font_size(hud.fight_banner_timer, FIGHT_BANNER_S))`
+  only when it changed inside the visible branch, and `spawn_hud` spawns
+  `"FIGHT!"` with `FIGHT_BANNER_BASE_FONT_PX`. The alpha pulse, fade
+  envelope, gold colour, text, position and visibility rule stay unchanged.
+  Module docs and loop/query comments updated; tests
+  `fight_banner_font_size_pops_and_decays` and
+  `fight_banner_font_size_matches_spawn_base` added (590 tests passed at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

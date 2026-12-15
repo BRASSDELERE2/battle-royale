@@ -343,13 +343,19 @@ Working, in the current build:
   change (3 -> 2 -> 1) from the 92 px base up to ~112 px
   (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
   (`COUNTDOWN_POP_S`), with a non-finite or non-positive pop timer resting
-  at 92 px, while the number text/logic, gold colour, visibility and
-  FIGHT! banner stay unchanged,
+  at 92 px, while the number text/logic, gold colour and visibility stay
+  unchanged,
   a "FIGHT!" banner marks the transition
   from countdown to live, its alpha composing the fade envelope with a
   gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite
   time using the midpoint factor and zero when hidden/expired so the fade
-  tail is respected), an "EQUIPPED {weapon}" toast confirms weapon
+  tail is respected), and its font size now also pops at match start from
+  the 84 px base up to 105 px (`84 * 1.25`) via `fight_banner_font_size`,
+  decaying linearly back to 84 px over 0.3 s of banner age
+  (`FIGHT_BANNER_POP_S`; elapsed = duration - timer, with timer > duration
+  clamping to the peak and non-finite or non-positive inputs resting at
+  84 px), while its alpha pulse, fade envelope, gold colour, text, position
+  and visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
   switches, now appending the weapon's magazine size and total damage per
   shot, e.g. `EQUIPPED  RIFLE  (30 MAG, 25 DMG)` (total damage is damage x
   pellets with pellets treated as at least 1, non-finite or non-positive
