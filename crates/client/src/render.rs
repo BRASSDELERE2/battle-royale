@@ -27,6 +27,10 @@
 //! linearly over its last [`RENDER_TOAST_FADE_S`] seconds with a gentle
 //! breathing alpha pulse ([`render_toast_pulse_alpha`],
 //! [`RENDER_TOAST_PULSE_MIN`] trough at [`RENDER_TOAST_PULSE_RAD_PER_S`]).
+//! Its font size also pops at arm time, from the 18 px base
+//! ([`RENDER_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22,
+//! [`RENDER_TOAST_POP_SCALE_AMP`]), decaying linearly back to 18 px over
+//! [`RENDER_TOAST_POP_S`] ([`render_toast_font_size`]).
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -434,6 +438,19 @@ pub const RENDER_TOAST_PULSE_MIN: f32 = 0.78;
 /// so it breathes through one full cycle roughly every 1.05 seconds.
 pub const RENDER_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 
+/// Base font size (px) of the graphics hotkey confirmation toast; also the
+/// resting size after its arm-time pop has decayed.
+pub const RENDER_TOAST_BASE_FONT_PX: f32 = 18.0;
+
+/// Fractional start-size pop applied to [`RENDER_TOAST_BASE_FONT_PX`] right
+/// when the toast arms: peak size is `BASE * (1.0 + AMP)` (21.96 px).
+pub const RENDER_TOAST_POP_SCALE_AMP: f32 = 0.22;
+
+/// Duration (seconds) of the render-toast arm-time font-size pop: the
+/// size decays linearly from the peak back to [`RENDER_TOAST_BASE_FONT_PX`]
+/// over this window and rests there for the remainder of the toast.
+pub const RENDER_TOAST_POP_S: f32 = 0.24;
+
 /// Vertical offset from the bottom of the screen for the render toast, in
 /// pixels. Stacked above the audio toast (104 px) and the F12 screenshot
 /// toast (72 px) so the three never overlap.
@@ -523,6 +540,25 @@ pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)
 }
 
+/// Font size (px) for the graphics hotkey toast at remaining `timer`
+/// seconds: non-positive or non-finite timers return
+/// [`RENDER_TOAST_BASE_FONT_PX`] (18 px). Otherwise the toast age is
+/// `elapsed = (RENDER_TOAST_S - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+/// `RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * t)` -
+/// peak ~21.96 px right when the toast arms (timer == RENDER_TOAST_S),
+/// decaying linearly to 18 px over [`RENDER_TOAST_POP_S`] and resting
+/// there afterwards. Bounded `18.0..=21.96`, finite and deterministic.
+/// Pure.
+pub fn render_toast_font_size(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return RENDER_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (RENDER_TOAST_S - timer).max(0.0);
+    let t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
+    RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * t)
+}
+
 /// Text tint RGB for the graphics hotkey toast line `text`: picks the
 /// setting-kind colour from the line prefix - `QUALITY ` ->
 /// [`RENDER_TOAST_QUALITY_RGB`], `AA ` -> [`RENDER_TOAST_AA_RGB`], `CAS ` ->
@@ -569,7 +605,7 @@ fn spawn_render_toast(mut commands: Commands) {
         RenderToastText,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(18.0),
+            font_size: FontSize::Px(RENDER_TOAST_BASE_FONT_PX),
             ..default()
         },
         TextColor(Color::WHITE),
@@ -594,12 +630,16 @@ fn spawn_render_toast(mut commands: Commands) {
 /// the armed line while visible, tint it per setting kind
 /// ([`render_toast_tint_rgb`]), and fade its alpha out over the final
 /// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
-/// ([`render_toast_pulse_alpha`]) driven by elapsed time. Hidden whenever
-/// the timer is zero.
+/// ([`render_toast_pulse_alpha`]) driven by elapsed time. Its font size also
+/// pops at arm time ([`render_toast_font_size`], 18 px up to ~22 px decaying
+/// over [`RENDER_TOAST_POP_S`]). Hidden whenever the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
     mut toast: ResMut<RenderToast>,
-    mut nodes: Query<(&mut Text, &mut Visibility, &mut TextColor), With<RenderToastText>>,
+    mut nodes: Query<
+        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        With<RenderToastText>,
+    >,
 ) {
     let dt = time.delta_secs();
     if dt.is_finite() && dt > 0.0 {
@@ -610,17 +650,21 @@ fn update_render_toast(
     let t = time.elapsed_secs();
     let alpha = render_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _) in &mut nodes {
+        for (_, mut vis, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
     let tint = render_toast_tint_rgb(&toast.text);
-    for (mut text, mut vis, mut color) in &mut nodes {
+    let next_size = FontSize::Px(render_toast_font_size(toast.timer));
+    for (mut text, mut vis, mut color, mut font) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
+        if font.font_size != next_size {
+            font.font_size = next_size;
+        }
         *vis = Visibility::Inherited;
     }
 }
@@ -2703,6 +2747,107 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    fn render_toast_font_size_matches_spawn_base() {
+        let base = RENDER_TOAST_BASE_FONT_PX;
+        let amp = RENDER_TOAST_POP_SCALE_AMP;
+        let pop_s = RENDER_TOAST_POP_S;
+
+        // Base matches the original hard-coded spawn size of 18 px.
+        assert!((base - 18.0).abs() < 1e-6, "base={base}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 0.5, "amp={amp}");
+        assert!(
+            pop_s.is_finite() && pop_s > 0.0 && pop_s < RENDER_TOAST_S,
+            "pop_s={pop_s}"
+        );
+
+        let peak = base * (1.0 + amp);
+        assert!(peak.is_finite());
+        assert!(peak > base);
+        assert!(peak < 30.0, "peak={peak}");
+        assert!((peak - 21.96).abs() < 1e-4, "peak={peak}");
+
+        // Non-positive or non-finite timers return the base size exactly.
+        for timer in [
+            0.0f32,
+            -0.0,
+            -0.5,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(render_toast_font_size(timer), base, "timer={timer}");
+        }
+
+        // A timer past the full lifetime clamps elapsed to 0 -> peak.
+        let over = render_toast_font_size(3.0);
+        assert!((over - peak).abs() < 1e-5, "over={over} peak={peak}");
+
+        // Deterministic across repeated calls.
+        for timer in [0.0, 0.1, 0.5, RENDER_TOAST_S - 0.12, RENDER_TOAST_S, 3.0] {
+            assert_eq!(
+                render_toast_font_size(timer).to_bits(),
+                render_toast_font_size(timer).to_bits(),
+                "timer={timer}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_toast_font_size_pops_and_decays() {
+        let base = RENDER_TOAST_BASE_FONT_PX;
+        let amp = RENDER_TOAST_POP_SCALE_AMP;
+        let pop_s = RENDER_TOAST_POP_S;
+        let duration = RENDER_TOAST_S;
+        let peak = base * (1.0 + amp);
+
+        // Arm: peak 18 * 1.22 = 21.96 px.
+        let at_start = render_toast_font_size(duration);
+        assert!(
+            (at_start - peak).abs() < 1e-5,
+            "at_start={at_start} peak={peak}"
+        );
+        assert!((at_start - 21.96).abs() < 1e-4, "at_start={at_start}");
+
+        // Halfway through the pop window: factor 1 + amp * 0.5.
+        let half = render_toast_font_size(duration - pop_s * 0.5);
+        assert!(
+            (half - base * (1.0 + amp * 0.5)).abs() < 1e-5,
+            "half={half}"
+        );
+
+        // End of the pop window and later: resting base size.
+        let done = render_toast_font_size(duration - pop_s);
+        assert!((done - base).abs() < 1e-5, "done={done}");
+        let tail = render_toast_font_size(0.2);
+        assert!((tail - base).abs() < 1e-6, "tail={tail}");
+
+        // Sweep toast age 0..=RENDER_TOAST_S: finite, bounded, non-increasing.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = duration * i as f32 / 100.0;
+            let timer = duration - age;
+            let size = render_toast_font_size(timer);
+            assert!(size.is_finite(), "i={i} size={size}");
+            assert!(
+                (base - 1e-5..=peak + 1e-5).contains(&size),
+                "i={i} size={size}"
+            );
+            assert!(size <= prev + 1e-6, "i={i} prev={prev} size={size}");
+            prev = size;
+            assert_eq!(
+                size.to_bits(),
+                render_toast_font_size(timer).to_bits(),
+                "i={i}"
+            );
+        }
+
+        // Re-arming at RENDER_TOAST_S reproduces the exact same peak bits.
+        let first = render_toast_font_size(RENDER_TOAST_S).to_bits();
+        let second = render_toast_font_size(RENDER_TOAST_S).to_bits();
+        assert_eq!(first, second);
     }
 
     #[test]
