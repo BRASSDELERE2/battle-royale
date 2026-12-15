@@ -1,9 +1,9 @@
 //! Combat VFX juice: pooled voxel-chip particles, muzzle-flash quads on the
 //! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, landing
-//! dust, remote footstep dust, grapple attach sparks. Emission sites live in
-//! `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm, local
-//! landing, remote footstep and landing edges, remote-death edge); this
-//! module owns all entities.
+//! dust, remote footstep dust, grapple attach sparks, ejected brass shell
+//! casings on local fire. Emission sites live in `game.rs` (fire / impact /
+//! HitConfirm / Death / GrappleConfirm, local landing, remote footstep and
+//! landing edges, remote-death edge); this module owns all entities.
 //!
 //! Pooling contract (plan: no per-frame allocs): every entity is spawned
 //! once at Startup into fixed-size pools and recycled round-robin. Runtime
@@ -45,6 +45,9 @@ pub enum ParticleKind {
     Spark,
     /// Red/dark chips for death puffs (bigger, mixed with dust).
     DeathChip,
+    /// Small brass shell casing ejected from the local gun on each shot
+    /// (gravity, light drag, tumbling).
+    Casing,
 }
 
 impl ParticleKind {
@@ -54,6 +57,7 @@ impl ParticleKind {
             ParticleKind::Dust => 1,
             ParticleKind::Spark => 2,
             ParticleKind::DeathChip => 3,
+            ParticleKind::Casing => 4,
         }
     }
     /// (gravity m/s^2, drag 1/s, grow factor, base size m)
@@ -63,6 +67,7 @@ impl ParticleKind {
             ParticleKind::Dust => (-0.4, 2.2, 2.0, 0.06),
             ParticleKind::Spark => (4.0, 0.8, 1.0, 0.04),
             ParticleKind::DeathChip => (6.0, 1.2, 1.0, 0.08),
+            ParticleKind::Casing => (9.8, 0.35, 1.0, 0.03),
         }
     }
 }
@@ -130,11 +135,30 @@ pub struct VfxQueue {
 
 #[derive(Clone, Copy, Debug)]
 pub enum VfxEvent {
-    ImpactBurst { pos: Vec3, on_player: bool },
-    HitPop { pos: Vec3, killed: bool },
-    DeathPuff { pos: Vec3 },
-    DustPuff { pos: Vec3, count: u32 },
-    GrappleSpark { pos: Vec3 },
+    ImpactBurst {
+        pos: Vec3,
+        on_player: bool,
+    },
+    HitPop {
+        pos: Vec3,
+        killed: bool,
+    },
+    DeathPuff {
+        pos: Vec3,
+    },
+    DustPuff {
+        pos: Vec3,
+        count: u32,
+    },
+    GrappleSpark {
+        pos: Vec3,
+    },
+    /// One brass shell casing with an explicit initial velocity (already
+    /// world-space; see [`casing_eject`]). Not density-scaled.
+    Casing {
+        pos: Vec3,
+        vel: Vec3,
+    },
 }
 
 impl VfxQueue {
@@ -156,6 +180,11 @@ impl VfxQueue {
     }
     pub fn grapple_spark(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::GrappleSpark { pos });
+    }
+    /// Queue one ejected brass casing at `pos` with world-space velocity
+    /// `vel` (one per trigger pull, independent of `vfx_density`).
+    pub fn casing(&mut self, pos: Vec3, vel: Vec3) {
+        self.events.push(VfxEvent::Casing { pos, vel });
     }
 }
 
@@ -257,6 +286,51 @@ pub fn footstep_dust_count(sprint: bool) -> u32 {
     if sprint { 4 } else { 2 }
 }
 
+/// Lifetime of an ejected brass casing in seconds. Long enough to see it
+/// tumble out of view, short enough that the shared particle pool recycles
+/// it quickly under sustained fire.
+pub const CASING_LIFETIME_S: f32 = 0.9;
+
+/// Deterministic tumble rate (rad/s, YXZ euler) applied to every casing so
+/// ejected shells visibly spin without consuming RNG (the ejection
+/// velocity stays exactly what the caller passed in).
+const CASING_SPIN: Vec3 = Vec3::new(5.5, 3.0, 7.5);
+
+/// Compute the world-space (local offset, initial velocity) for a brass
+/// casing ejected by a shot fired along `aim_dir`.
+///
+/// The basis is derived from `aim_dir`: `right = aim x ref_up` and
+/// `up = right x aim`, with `ref_up = +Y`, or `+Z` when `aim` is nearly
+/// parallel to world up so the cross product never degenerates. Zero,
+/// non-finite or near-zero aim directions fall back to `-Z` forward (which
+/// yields `+X` right and `+Y` up). For `aim = -Z`:
+///
+/// - offset = right * 0.22 - up * 0.16 + aim * 0.45  (muzzle-right, below
+///   the sight line and slightly ahead of the eye)
+/// - velocity = right * 3.2 + up * 1.9 - aim * 0.5   (kicked right and up,
+///   drifting slightly back toward the shooter)
+///
+/// Pure and deterministic, so it is unit-tested directly.
+pub fn casing_eject(aim_dir: Vec3) -> (Vec3, Vec3) {
+    let aim = if aim_dir.is_finite() && aim_dir.length_squared() > 1e-12 {
+        aim_dir.normalize()
+    } else {
+        Vec3::NEG_Z
+    };
+    // Guard straight-up/down aim: aim x Y vanishes there, so use +Z as the
+    // reference up axis instead and rebuild an orthonormal right/up pair.
+    let ref_up = if aim.cross(Vec3::Y).length_squared() < 1e-6 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    let right = aim.cross(ref_up).normalize();
+    let up = right.cross(aim).normalize();
+    let offset = right * 0.22 - up * 0.16 + aim * 0.45;
+    let vel = right * 3.2 + up * 1.9 - aim * 0.5;
+    (offset, vel)
+}
+
 fn setup_vfx_pool(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -281,7 +355,8 @@ fn setup_vfx_pool(
         })
     };
     // Index by ParticleKind::idx: impact chips (warm emissive), dust
-    // (pale translucent), sparks (hot additive), death chips (dark red).
+    // (pale translucent), sparks (hot additive), death chips (dark red),
+    // casings (brass, lit opaque so they glint under scene lights).
     pool.materials = vec![
         mat(
             &mut materials,
@@ -311,6 +386,13 @@ fn setup_vfx_pool(
             AlphaMode::Opaque,
             1.0,
         ),
+        mat(
+            &mut materials,
+            Color::srgb(0.86, 0.68, 0.26),
+            Color::BLACK,
+            AlphaMode::Opaque,
+            1.0,
+        ),
     ];
     for i in 0..PARTICLE_POOL {
         let e = commands
@@ -328,7 +410,8 @@ fn setup_vfx_pool(
             ..Default::default()
         });
     }
-    pool.spawned_totals = vec![0; 4];
+    // One counter per ParticleKind (same length as `pool.materials`).
+    pool.spawned_totals = vec![0; pool.materials.len()];
 
     // Muzzle flash: two crossed thin quads + hot core, on the dedicated
     // viewmodel layer (FOV 55 pass) so it hugs the gun like the viewmodel
@@ -709,6 +792,12 @@ fn emit_event(
             let n = scaled_count(8, density);
             emit_burst(pool, state, mesh_mats, pos, ParticleKind::Spark, n, 2.6);
         }
+        VfxEvent::Casing { pos, vel } => {
+            // Exactly ONE casing per shot at every quality preset: casings
+            // are deliberately NOT scaled by `vfx_density` (a missing shell
+            // on Low would read as a bug, not as reduced juice).
+            emit_casing(pool, mesh_mats, pos, vel);
+        }
     }
 }
 
@@ -743,6 +832,67 @@ fn fire_hit_pop(pool: &mut VfxPool, pos: Vec3, killed: bool) {
     };
 }
 
+/// Claim the next round-robin particle slot, (re)initialise it and swap in
+/// the pre-made material for `kind`. Shared by burst emission and the
+/// single-casing path so both recycle the fixed pool identically.
+#[allow(clippy::too_many_arguments)]
+fn emit_particle(
+    pool: &mut VfxPool,
+    mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
+    kind: ParticleKind,
+    pos: Vec3,
+    vel: Vec3,
+    life: f32,
+    size: f32,
+    spin: Vec3,
+) {
+    if pool.particles.is_empty() || kind.idx() >= pool.materials.len() {
+        return;
+    }
+    let idx = pool.next % pool.particles.len();
+    pool.next = pool.next.wrapping_add(1);
+    let entity = pool.particles[idx].entity;
+    pool.particles[idx] = Particle {
+        entity,
+        pos,
+        vel,
+        age: 0.0,
+        life,
+        size,
+        spin,
+        kind,
+        active: true,
+        active_count: pool.particles[idx].active_count + 1,
+    };
+    if let Ok(mut m) = mesh_mats.get_mut(entity) {
+        *m = MeshMaterial3d(pool.materials[kind.idx()].clone());
+    }
+    if let Some(total) = pool.spawned_totals.get_mut(kind.idx()) {
+        *total = total.saturating_add(1);
+    }
+}
+
+/// Emit one brass casing with the caller's exact eject velocity (no RNG
+/// jitter) and a fixed deterministic tumble.
+fn emit_casing(
+    pool: &mut VfxPool,
+    mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
+    pos: Vec3,
+    vel: Vec3,
+) {
+    let (_, _, _, base_size) = ParticleKind::Casing.params();
+    emit_particle(
+        pool,
+        mesh_mats,
+        ParticleKind::Casing,
+        pos,
+        vel,
+        CASING_LIFETIME_S,
+        base_size,
+        CASING_SPIN,
+    );
+}
+
 fn emit_burst(
     pool: &mut VfxPool,
     state: &mut VfxState,
@@ -761,38 +911,26 @@ fn emit_burst(
         ParticleKind::Dust => (0.45, 0.9),
         ParticleKind::Spark => (0.15, 0.35),
         ParticleKind::DeathChip => (0.4, 0.8),
+        // Casings are emitted one-by-one via `emit_casing`, never in bursts.
+        ParticleKind::Casing => (CASING_LIFETIME_S, CASING_LIFETIME_S),
     };
     for _ in 0..count {
-        let idx = pool.next % pool.particles.len();
-        pool.next = pool.next.wrapping_add(1);
         let dir = state.dir_sphere();
         let vel = dir * speed * state.range(0.35, 1.15)
             + match kind {
                 ParticleKind::ImpactChip | ParticleKind::DeathChip => Vec3::Y * 0.8,
                 ParticleKind::Dust => Vec3::Y * 0.35,
-                ParticleKind::Spark => Vec3::ZERO,
+                ParticleKind::Spark | ParticleKind::Casing => Vec3::ZERO,
             };
-        let entity = pool.particles[idx].entity;
-        pool.particles[idx] = Particle {
-            entity,
-            pos: center + dir * state.range(0.0, 0.08),
-            vel,
-            age: 0.0,
-            life: state.range(life_range.0, life_range.1),
-            size: base_size * state.range(0.7, 1.5),
-            spin: Vec3::new(
-                state.range(-6.0, 6.0),
-                state.range(-6.0, 6.0),
-                state.range(-6.0, 6.0),
-            ),
-            kind,
-            active: true,
-            active_count: pool.particles[idx].active_count + 1,
-        };
-        if let Ok(mut m) = mesh_mats.get_mut(entity) {
-            *m = MeshMaterial3d(pool.materials[kind.idx()].clone());
-        }
-        pool.spawned_totals[kind.idx()] = pool.spawned_totals[kind.idx()].saturating_add(1);
+        let pos = center + dir * state.range(0.0, 0.08);
+        let life = state.range(life_range.0, life_range.1);
+        let size = base_size * state.range(0.7, 1.5);
+        let spin = Vec3::new(
+            state.range(-6.0, 6.0),
+            state.range(-6.0, 6.0),
+            state.range(-6.0, 6.0),
+        );
+        emit_particle(pool, mesh_mats, kind, pos, vel, life, size, spin);
     }
 }
 
@@ -866,6 +1004,126 @@ mod tests {
             let (x, y) = (a.rand(), b.rand());
             assert_eq!(x, y);
             assert!((0.0..=1.0).contains(&x));
+        }
+    }
+
+    #[test]
+    fn casing_kind_has_own_slot_and_sane_params() {
+        assert_eq!(ParticleKind::Casing.idx(), 4);
+        let others = [
+            ParticleKind::ImpactChip,
+            ParticleKind::Dust,
+            ParticleKind::Spark,
+            ParticleKind::DeathChip,
+        ];
+        for other in others {
+            assert_ne!(ParticleKind::Casing, other);
+            assert_ne!(ParticleKind::Casing.idx(), other.idx());
+        }
+        let (grav, drag, grow, size) = ParticleKind::Casing.params();
+        assert!(grav.is_finite() && drag.is_finite() && grow.is_finite() && size.is_finite());
+        assert!(grav > 0.0, "casings must fall under gravity");
+        assert!(drag >= 0.0);
+        assert!(
+            (0.01..0.05).contains(&size),
+            "base size {size} out of range"
+        );
+        assert!(CASING_LIFETIME_S.is_finite() && CASING_LIFETIME_S > 0.1);
+    }
+
+    #[test]
+    fn casing_eject_forward_aim_kicks_right_up_and_slightly_back() {
+        let (off, vel) = casing_eject(Vec3::NEG_Z);
+        // Velocity: right-dominant (+X), positive up (+Y), slight backward (+Z).
+        assert!(vel.x > 0.0 && vel.x > vel.y.abs() && vel.x > vel.z.abs());
+        assert!(vel.y > 0.0);
+        assert!(vel.z > 0.0 && vel.z < vel.x);
+        // Offset sits muzzle-right, below the sight line, ahead of the eye.
+        assert!(off.x > 0.0, "offset should be to the right: {off}");
+        assert!(off.y < 0.0, "offset should be below the aim line: {off}");
+        assert!(off.z < 0.0, "offset should be ahead (toward -Z): {off}");
+        // Exact formula for the canonical -Z forward basis.
+        assert!((off - Vec3::new(0.22, -0.16, -0.45)).length() < 1e-5);
+        assert!((vel - Vec3::new(3.2, 1.9, 0.5)).length() < 1e-5);
+    }
+
+    #[test]
+    fn casing_eject_is_finite_for_degenerate_and_arbitrary_aims() {
+        let aims = [
+            Vec3::ZERO,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::NAN,
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(f32::NEG_INFINITY, 1.0, 0.0),
+            Vec3::new(1e-30, 0.0, 0.0),
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Z,
+            Vec3::new(0.3, 0.8, -0.52),
+            Vec3::new(-0.7, -0.2, 0.68),
+            Vec3::new(0.0, 1e-7, -1.0),
+            Vec3::new(0.0, -1.0, 1e-7),
+        ];
+        for aim in aims {
+            let (off, vel) = casing_eject(aim);
+            assert!(off.is_finite(), "offset not finite for aim {aim:?}: {off}");
+            assert!(
+                vel.is_finite(),
+                "velocity not finite for aim {aim:?}: {vel}"
+            );
+            // Basis is orthonormal, so the eject speed magnitude is stable
+            // regardless of aim: sqrt(3.2^2 + 1.9^2 + 0.5^2).
+            let expected_speed = (3.2f32 * 3.2 + 1.9 * 1.9 + 0.5 * 0.5).sqrt();
+            assert!(
+                (vel.length() - expected_speed).abs() < 1e-3,
+                "speed drift for aim {aim:?}: {}",
+                vel.length()
+            );
+            let expected_offset = (0.22f32 * 0.22 + 0.16 * 0.16 + 0.45 * 0.45).sqrt();
+            assert!(
+                (off.length() - expected_offset).abs() < 1e-3,
+                "offset drift for aim {aim:?}: {}",
+                off.length()
+            );
+        }
+        // Zero / NaN aim falls back to -Z forward.
+        assert_eq!(casing_eject(Vec3::ZERO), casing_eject(Vec3::NEG_Z));
+        assert_eq!(casing_eject(Vec3::NAN), casing_eject(Vec3::NEG_Z));
+        // Straight-up and straight-down aims still produce distinct, valid
+        // ejects (no degenerate cross-product zero vector).
+        let (off_up, vel_up) = casing_eject(Vec3::Y);
+        assert!(off_up.length() > 0.1 && vel_up.length() > 1.0);
+        let (off_down, vel_down) = casing_eject(Vec3::NEG_Y);
+        assert!(off_down.length() > 0.1 && vel_down.length() > 1.0);
+        assert_ne!(vel_up, vel_down);
+        // Scaling the aim does not change the normalized result.
+        let a = casing_eject(Vec3::new(0.3, 0.8, -0.52));
+        let b = casing_eject(Vec3::new(0.3, 0.8, -0.52) * 7.5);
+        assert!((a.0 - b.0).length() < 1e-5);
+        assert!((a.1 - b.1).length() < 1e-5);
+    }
+
+    #[test]
+    fn casing_eject_is_deterministic() {
+        for aim in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.3, 0.8, -0.52)] {
+            assert_eq!(casing_eject(aim), casing_eject(aim));
+        }
+    }
+
+    #[test]
+    fn casing_event_queues_one_event_with_pos_and_vel() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.25, 2.5, -3.75);
+        let vel = Vec3::new(3.2, 1.9, 0.5);
+        q.casing(pos, vel);
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::Casing { pos: p, vel: v } => {
+                assert_eq!(p, pos);
+                assert_eq!(v, vel);
+            }
+            other => panic!("expected Casing, got {other:?}"),
         }
     }
 }
