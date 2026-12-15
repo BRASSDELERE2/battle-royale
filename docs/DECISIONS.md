@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#565)
+## Client feature/graphics pass (2026-12-15, PRs #394-#567)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1324,6 +1324,24 @@
   Startup `(spawn_audio_listener, spawn_audio_toast)` and Update
   `(audio_keys, update_audio_toast).chain()`. Module docs updated; tests
   `audio_toast_lines_and_alpha` and `audio_keys_toggles_and_arms_toast`.
+- **Per-weapon muzzle smoke size scaling (#567)**: `vfx.rs` gains pure
+  `pub fn muzzle_smoke_scale(weapon_id: &str) -> f32` mapping sniper 1.35,
+  shotgun 1.3, lmg 1.15, smg 0.8, and rifle 1.0 (also the fallback for
+  unknown/empty ids), always finite in [0.5, 1.5]. `VfxEvent::MuzzleSmoke`
+  gains `size_scale: f32`; legacy `VfxQueue::muzzle_smoke(pos)` still
+  pushes `size_scale: 1.0` (kept for compatibility and tests, with
+  `#[allow(dead_code)]`), while new
+  `VfxQueue::muzzle_smoke_for(pos, weapon_id)` pushes
+  `muzzle_smoke_scale(weapon_id)`. `emit_muzzle_smoke` sanitizes
+  non-finite values to 1.0 and clamps finite values to [0.5, 1.5], then
+  emits `base_size * MUZZLE_SMOKE_INITIAL_SIZE_SCALE * scale`; life, rise,
+  drift and spin are unchanged, and it is still exactly one wisp per local
+  shot, never density-scaled. The local fire path in `game.rs` now calls
+  `vfx_q.muzzle_smoke_for(muzzle_smoke_pos(origin, casing_off, dir),
+  &local.weapon.id)`. Module and event docs updated; tests
+  `muzzle_smoke_scale_per_weapon_and_catalog`,
+  `muzzle_smoke_for_records_weapon_scale` and updated
+  `muzzle_smoke_event_queues_one_wisp_with_pos`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
