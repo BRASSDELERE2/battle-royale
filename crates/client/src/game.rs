@@ -325,6 +325,11 @@ pub struct LocalPlayer {
     pub need_snap: bool,
     pub last_ack_pos: Vec3,
     pub pending_tracers: Vec<(Vec3, Vec3)>,
+    /// Accumulated walk-bob phase (radians): advanced in `fixed_tick` by
+    /// horizontal speed * dt * 1.6. The viewmodel uses `(bob_phase * 2.0).sin()`
+    /// for its vertical bob, and [`camera_bob_offset`] uses the same phase so
+    /// the first-person eye and weapon bob together (up to
+    /// [`CAMERA_BOB_AMP_M`] at full sprint, zero at rest or when dead).
     pub bob_phase: f32,
     pub step_sched: FootstepScheduler,
     pub prev_grounded: bool,
@@ -3057,6 +3062,35 @@ pub fn dry_fire_kick_offset(kick: f32) -> (f32, f32) {
 }
 
 // ---------------------------------------------------------------------------
+// Walk bob: subtle vertical head bob shared by the world and viewmodel camera
+// ---------------------------------------------------------------------------
+
+/// Maximum vertical eye offset (metres) of the walk bob at full sprint: a
+/// subtle ~8 mm rise/fall that gives walking and sprinting a touch of head-bob
+/// weight without disturbing aim. Scales linearly with horizontal speed and
+/// is zero at rest, when dead, or for degenerate inputs.
+pub const CAMERA_BOB_AMP_M: f32 = 0.008;
+
+/// Vertical eye-bob offset in metres for the shared first-person camera:
+/// `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * (speed / sprint_speed).clamp(0, 1)`
+/// while alive, exactly 0.0 when not alive, at zero/negative speed, or for
+/// non-finite inputs or non-positive sprint_speed. Phase matches the
+/// viewmodel's vertical bob (`bob_phase * 2.0`) so head and weapon ride
+/// together; bounded `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`.
+pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
+    if !alive
+        || !bob_phase.is_finite()
+        || !speed.is_finite()
+        || !sprint_speed.is_finite()
+        || sprint_speed <= 0.0
+    {
+        return 0.0;
+    }
+    let amt = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0);
+    (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * amt
+}
+
+// ---------------------------------------------------------------------------
 // Landing camera dip: hard landings briefly pull the first-person eye down
 // ---------------------------------------------------------------------------
 
@@ -3413,11 +3447,23 @@ fn update_camera(
             local.visual_offset = Vec3::ZERO;
         }
     }
-    // Landing camera dip: lower the eye by the decaying dip offset. Both
-    // cameras receive this eye so the viewmodel follows the dip; at
-    // land_dip 0.0 the offset is exactly 0.0 and the eye is unchanged.
-    let eye =
-        local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(local.land_dip);
+    // Horizontal speed drives both the walk bob below and the sprint FOV kick.
+    let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
+    // Landing camera dip + subtle walk bob: lower the eye by the decaying dip
+    // offset, then add the speed-scaled vertical walk bob (up to
+    // CAMERA_BOB_AMP_M at full sprint) on top. Both cameras receive this eye
+    // so the viewmodel follows the dip and bob; at land_dip 0.0 the dip offset
+    // is exactly 0.0, and the bob is exactly 0.0 at rest, when dead, or for
+    // non-finite inputs so the eye is unchanged.
+    let bob = camera_bob_offset(
+        local.bob_phase,
+        hspeed,
+        world.cfg.sprint_speed,
+        local.state.alive,
+    );
+    let eye = local.state.eye_pos() + local.visual_offset
+        - Vec3::Y * landing_dip_offset(local.land_dip)
+        + Vec3::Y * bob;
     // Strafe bank: ease the camera roll slightly into sideways movement
     // relative to the view yaw, relaxing back to upright when not strafing or
     // when dead. At rest strafe_lean is exactly 0.0.
@@ -3463,7 +3509,6 @@ fn update_camera(
     // Sprint FOV kick: widen the world camera a touch at speed for
     // game feel. The viewmodel camera keeps its fixed FOV so the
     // weapon itself does not visibly distort.
-    let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
     let base_fov = user_base_fov(
         user_settings
             .as_deref()
@@ -6361,5 +6406,108 @@ mod tests {
             }
         }
         assert_eq!(flinch, 0.0);
+    }
+
+    #[test]
+    fn camera_bob_offset_bounds_guards_and_phase() {
+        use std::f32::consts::{FRAC_PI_4, PI};
+
+        let sprint = 4.0_f32;
+        // Constant is the documented 8 mm subtle amplitude.
+        assert_eq!(CAMERA_BOB_AMP_M, 0.008);
+        assert!(CAMERA_BOB_AMP_M.is_finite() && CAMERA_BOB_AMP_M > 0.0);
+
+        // Rest: zero speed while alive gives exactly 0.0 so the eye is unchanged.
+        assert_eq!(camera_bob_offset(0.7, 0.0, sprint, true), 0.0);
+        assert_eq!(camera_bob_offset(FRAC_PI_4, 0.0, sprint, true), 0.0);
+
+        // Full-sprint sweep: always finite and bounded by the amplitude.
+        for i in 0..200 {
+            let phase = i as f32 * 0.037;
+            let off = camera_bob_offset(phase, sprint, sprint, true);
+            assert!(off.is_finite(), "phase {phase} gave {off}");
+            assert!(
+                off.abs() <= CAMERA_BOB_AMP_M + 1e-5,
+                "phase {phase} gave {off} beyond amplitude"
+            );
+        }
+
+        // Peak at bob_phase = FRAC_PI_4 (2*phase = PI/2), trough at 3*FRAC_PI_4.
+        let peak = camera_bob_offset(FRAC_PI_4, sprint, sprint, true);
+        assert!((peak - CAMERA_BOB_AMP_M).abs() < 1e-5, "peak gave {peak}");
+        let trough = camera_bob_offset(3.0 * FRAC_PI_4, sprint, sprint, true);
+        assert!(
+            (trough + CAMERA_BOB_AMP_M).abs() < 1e-5,
+            "trough gave {trough}"
+        );
+
+        // Half sprint at peak -> half amplitude.
+        let half = camera_bob_offset(FRAC_PI_4, sprint * 0.5, sprint, true);
+        assert!(
+            (half - CAMERA_BOB_AMP_M * 0.5).abs() < 1e-5,
+            "half gave {half}"
+        );
+
+        // Speed above sprint clamps to the full peak amplitude.
+        let over = camera_bob_offset(FRAC_PI_4, sprint * 2.5, sprint, true);
+        assert!((over - CAMERA_BOB_AMP_M).abs() < 1e-5, "over gave {over}");
+
+        // Negative speed clamps to zero amplitude (exactly 0.0 at peak).
+        assert_eq!(camera_bob_offset(FRAC_PI_4, -3.0, sprint, true), 0.0);
+
+        // Dead at peak -> exactly 0.0 regardless of speed/phase.
+        assert_eq!(camera_bob_offset(FRAC_PI_4, sprint, sprint, false), 0.0);
+
+        // Non-finite inputs -> exactly 0.0.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(camera_bob_offset(bad, sprint, sprint, true), 0.0);
+            assert_eq!(camera_bob_offset(FRAC_PI_4, bad, sprint, true), 0.0);
+            assert_eq!(camera_bob_offset(FRAC_PI_4, sprint, bad, true), 0.0);
+        }
+
+        // Non-positive sprint_speed -> exactly 0.0.
+        assert_eq!(camera_bob_offset(FRAC_PI_4, sprint, 0.0, true), 0.0);
+        assert_eq!(camera_bob_offset(FRAC_PI_4, sprint, -5.0, true), 0.0);
+
+        // Period PI in bob_phase: phase and phase + PI match.
+        let a = camera_bob_offset(0.3, sprint, sprint, true);
+        let b = camera_bob_offset(0.3 + PI, sprint, sprint, true);
+        assert!((a - b).abs() < 1e-4, "{a} vs {b}");
+
+        // Deterministic: repeated calls give identical results.
+        assert_eq!(
+            camera_bob_offset(1.234, 2.5, sprint, true),
+            camera_bob_offset(1.234, 2.5, sprint, true)
+        );
+    }
+
+    #[test]
+    fn camera_bob_offset_scales_monotonically_with_speed() {
+        use std::f32::consts::FRAC_PI_4;
+
+        let sprint = 4.0_f32;
+        assert!(sprint.is_finite() && sprint > 0.0);
+        assert!(CAMERA_BOB_AMP_M.is_finite() && CAMERA_BOB_AMP_M > 0.0);
+
+        // At the peak phase amplitude grows strictly with speed and is linear.
+        let mut prev = f32::NEG_INFINITY;
+        for &frac in &[0.25_f32, 0.5, 0.75, 1.0] {
+            let speed = frac * sprint;
+            let off = camera_bob_offset(FRAC_PI_4, speed, sprint, true);
+            assert!(off.is_finite(), "speed {speed} gave {off}");
+            let expected = speed / sprint * CAMERA_BOB_AMP_M;
+            assert!(
+                (off - expected).abs() < 1e-6,
+                "speed {speed}: {off} vs {expected}"
+            );
+            assert!(off > prev, "speed {speed}: {off} did not exceed {prev}");
+            prev = off;
+        }
+
+        // At zero speed every phase yields exactly 0.0.
+        for i in 0..50 {
+            let phase = i as f32 * 0.11;
+            assert_eq!(camera_bob_offset(phase, 0.0, sprint, true), 0.0);
+        }
     }
 }
