@@ -1546,7 +1546,7 @@ fn update_hud(
     });
     let help_line: Option<String> = if hud.help_visible && refresh {
         Some(format!(
-            "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help",
+            "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help",
             bindings.forward,
             bindings.back,
             bindings.left,
