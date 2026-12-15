@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#634)
+## Client feature/graphics pass (2026-12-15, PRs #394-#636)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2051,6 +2051,23 @@
   suffix text and pooling are unchanged. Module docs and loop comment
   updated; tests `equip_toast_pulse_alpha_breathes_within_fade_envelope`
   and `equip_toast_pulse_alpha_keeps_fade_envelope_bounds`.
+- **HUD hitmarker font-size pop (#636)**: `hud.rs` gains
+  `pub const HITMARKER_BASE_FONT_PX: f32 = 34.0` and
+  `pub const HITMARKER_POP_SCALE_AMP: f32 = 0.35` next to
+  `CROSS_HIT_POP_S`, plus pure
+  `pub fn hitmarker_font_size(hitmarker_timer: f32) -> f32`: non-finite or
+  non-positive timers return `HITMARKER_BASE_FONT_PX` (34 px); otherwise
+  `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and it returns
+  `HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * t)` - peak
+  45.9 px right at hit confirm, decaying linearly back to 34 px over the
+  0.1 s hitmarker window. `HudTextRow` gained `font: Option<&'w mut
+  TextFont>`; the `hit.is_some()` row branch now sets `TextFont.font_size`
+  to `FontSize::Px(hitmarker_font_size(local.hitmarker_timer))` only when
+  it changed, after the existing colour update, while visibility, subline
+  colour and the crosshair tick pop are unchanged. `spawn_hud` now spawns
+  the pooled `HitmarkerText` `X` at `HITMARKER_BASE_FONT_PX`; module docs
+  hitmarker bullet updated; tests `hitmarker_font_size_pops_and_decays`
+  and `hitmarker_font_size_matches_spawn_base`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
