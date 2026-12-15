@@ -567,8 +567,16 @@ Working, in the current build:
   hit; the lifetime scale rides `HitPop.life_scale` /
   `VfxEvent::HitPop.life_scale` from `hit_pop_for`, the legacy `hit_pop`
   keeps neutral 1.0 size and life scales, and both scales clamp to 0.5..1.5
-  with a non-finite fallback of 1.0 while the kill/hit base curve, pop scale
-  curve, spin, spark counts and pooling stay unchanged, local and remote
+  with a non-finite fallback of 1.0, and the pop diamond's tumble spin now
+  also scales per weapon via `hit_pop_spin_weapon_scale` (sniper 0.75, LMG
+  0.85, shotgun 0.9, SMG 1.25, rifle/unknown 1.0) and
+  `hit_pop_spin_rates_for` (kill base (2.2, 3.4) rad/s and hit base
+  (1.2, 2.0) rad/s scaled on both axes, e.g. sniper kill (1.65, 2.55) and
+  SMG hit (1.5, 2.5)), carried by the new `HitPop.spin_scale` /
+  `VfxEvent::HitPop.spin_scale` field from `hit_pop_for` and sanitized to
+  0.5..1.5 (non-finite fallback 1.0), with legacy `hit_pop` staying neutral
+  at 1.0 while the kill/hit base spin rates, pop scale curve, spark counts
+  and pooling stay unchanged, local and remote
   landing/footstep dust (local player strides emit the same ground dust
   puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
   above the stride position, driven from the existing `FootstepScheduler`
