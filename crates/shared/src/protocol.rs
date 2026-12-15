@@ -1838,6 +1838,18 @@ mod tests {
     }
 
     #[test]
+    fn switch_weapon_x_exact_bytes() {
+        // Reliable(SwitchWeapon) weapon "x": client tag + Reliable
+        // variant (4) + SwitchWeapon variant (4) + len 1 + 'x'.
+        let msg = ClientMsg::Reliable(ReliableClientEvent::SwitchWeapon {
+            weapon_id: "x".to_string(),
+        });
+        let bytes = encode_client(&msg);
+        assert_eq!(bytes, [1, 4, 4, 1, 120]);
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
