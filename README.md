@@ -151,7 +151,8 @@ Working, in the current build:
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
   as NEXT mm:ss, local kills and per-player health/OUT rows), and
   projected nameplates over visible
-  remote players (id + health, colour-coded green/amber/red, pooled).
+  remote players (id + health, colour-coded green/amber/red, pooled),
+  line-of-sight gated so walls and other voxel cover hide them.
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard
   and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
