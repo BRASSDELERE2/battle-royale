@@ -176,6 +176,14 @@ pub const WORLD_FOV_RAD: f32 = 75.0_f32.to_radians();
 pub const VIEWMODEL_FOV_RAD: f32 = 55.0_f32.to_radians();
 pub const VIEWMODEL_LAYER: usize = 1;
 
+/// Extra world-camera field of view (radians) once horizontal speed
+/// reaches sprint speed: a small "speed rush" widening used by most
+/// shooters. Ramps in smoothly from walk speed and is capped here, so
+/// slide boosts above sprint do not widen the view further.
+pub const SPRINT_FOV_KICK_RAD: f32 = 6.0_f32.to_radians();
+/// Response rate (1/s) of the world-camera FOV smoothing.
+pub const FOV_RESPONSE_PER_S: f32 = 8.0;
+
 /// Marker on the (single) world camera spawned in main.rs.
 #[derive(Component)]
 pub struct WorldCamera;
@@ -2052,6 +2060,40 @@ fn update_remotes(
 // Camera: pointer lock, mouse/gamepad look, eye follows predicted state
 // ---------------------------------------------------------------------------
 
+/// Target world FOV for a given horizontal speed: the base FOV at or
+/// below walk speed, a smoothstep ramp up to `base_fov +
+/// SPRINT_FOV_KICK_RAD` at sprint speed, capped there (slide boosts
+/// above sprint do not widen the view further). Non-finite or
+/// degenerate speed configs fall back to the base FOV.
+fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> f32 {
+    if !hspeed.is_finite() || !walk_speed.is_finite() || !sprint_speed.is_finite() {
+        return base_fov;
+    }
+    let span = sprint_speed - walk_speed;
+    if span <= 0.0 {
+        return base_fov;
+    }
+    let t = ((hspeed - walk_speed) / span).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    base_fov + SPRINT_FOV_KICK_RAD * s
+}
+
+/// One frame of FOV smoothing: step `current` toward `target` with a
+/// frame-rate-independent factor, never overshooting. `dt <= 0` is a
+/// no-op; a non-finite `current` snaps to the target so a bad value
+/// cannot stick, while a non-finite target or `dt` leaves a finite
+/// `current` unchanged.
+fn fov_step(current: f32, target: f32, dt: f32) -> f32 {
+    if !current.is_finite() {
+        return target;
+    }
+    if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return current;
+    }
+    let k = (dt * FOV_RESPONSE_PER_S).clamp(0.0, 1.0);
+    current + (target - current) * k
+}
+
 #[allow(clippy::too_many_arguments)]
 fn camera_input(
     time: Res<Time>,
@@ -2142,6 +2184,7 @@ fn adopt_world_camera(
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)
 fn update_camera(
     time: Res<Time>,
+    world: Res<LocalWorld>,
     cam: Res<CameraState>,
     mut local: ResMut<LocalPlayer>,
     mut cameras: Query<
@@ -2152,6 +2195,7 @@ fn update_camera(
         ),
         With<Camera3d>,
     >,
+    mut world_fov: Query<&mut Projection, With<WorldCamera>>,
 ) {
     let dt = time.delta_secs();
     // Visual (reconciliation) offset decays to zero over ~100 ms.
@@ -2175,6 +2219,21 @@ fn update_camera(
             saw_world = true;
             tf.translation = eye;
             tf.rotation = rotation;
+        }
+    }
+    // Sprint FOV kick: widen the world camera a touch at speed for
+    // game feel. The viewmodel camera keeps its fixed FOV so the
+    // weapon itself does not visibly distort.
+    let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
+    let target = speed_fov(
+        WORLD_FOV_RAD,
+        hspeed,
+        world.cfg.walk_speed,
+        world.cfg.sprint_speed,
+    );
+    for mut projection in world_fov.iter_mut() {
+        if let Projection::Perspective(p) = &mut *projection {
+            p.fov = fov_step(p.fov, target, dt);
         }
     }
 }
@@ -2635,6 +2694,59 @@ mod tests {
             !tools::mapcheck::strict_should_fail(&issues, false),
             "non-strict (warn-only) mode must not fail: {issues:?}"
         );
+    }
+
+    #[test]
+    fn speed_fov_is_base_at_walk_and_kicks_in_at_sprint() {
+        let base = WORLD_FOV_RAD;
+        // At or below walk speed: exactly the base FOV (no idle breathing).
+        assert_eq!(speed_fov(base, 0.0, 4.5, 7.0), base);
+        assert_eq!(speed_fov(base, 4.5, 4.5, 7.0), base);
+        // At sprint: the full kick, within float tolerance.
+        let full = speed_fov(base, 7.0, 4.5, 7.0);
+        assert!((full - (base + SPRINT_FOV_KICK_RAD)).abs() < 1e-5);
+        // Slide boosts above sprint are capped at the same kick.
+        let slide = speed_fov(base, 9.5, 4.5, 7.0);
+        assert!((slide - full).abs() < 1e-6);
+        // Mid-ramp value stays strictly between base and full.
+        let mid = speed_fov(base, 5.75, 4.5, 7.0);
+        assert!(mid > base && mid < full);
+        // Monotonic in speed across the ramp.
+        let a = speed_fov(base, 5.0, 4.5, 7.0);
+        let b = speed_fov(base, 6.0, 4.5, 7.0);
+        assert!(b > a);
+    }
+
+    #[test]
+    fn speed_fov_falls_back_on_degenerate_input() {
+        let base = WORLD_FOV_RAD;
+        assert_eq!(speed_fov(base, f32::NAN, 4.5, 7.0), base);
+        assert_eq!(speed_fov(base, f32::INFINITY, 4.5, 7.0), base);
+        // Degenerate configs cannot divide by zero or invert the ramp.
+        assert_eq!(speed_fov(base, 7.0, 7.0, 7.0), base);
+        assert_eq!(speed_fov(base, 7.0, 9.0, 7.0), base);
+        assert_eq!(speed_fov(base, 7.0, f32::NAN, 7.0), base);
+    }
+
+    #[test]
+    fn fov_step_converges_toward_target_without_overshoot() {
+        let base = WORLD_FOV_RAD;
+        let target = base + SPRINT_FOV_KICK_RAD;
+        // dt 0 and non-finite dt are no-ops for a finite current value.
+        assert_eq!(fov_step(base, target, 0.0), base);
+        assert_eq!(fov_step(base, target, f32::NAN), base);
+        // A non-finite target cannot poison the camera FOV either.
+        assert_eq!(fov_step(base, f32::NAN, 1.0 / 60.0), base);
+        // One second of 60 Hz steps moves toward the target but not past it.
+        let mut fov = base;
+        for _ in 0..60 {
+            fov = fov_step(fov, target, 1.0 / 60.0);
+        }
+        assert!(fov > base && fov < target);
+        // A huge step lands exactly on the target (clamped factor 1).
+        assert!((fov_step(fov, target, 10.0) - target).abs() < 1e-6);
+        // A non-finite current value snaps to the target instead of sticking.
+        assert_eq!(fov_step(f32::NAN, target, 1.0 / 60.0), target);
     }
 
     #[test]
