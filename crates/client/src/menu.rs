@@ -49,7 +49,8 @@
 //! when both live quality settings and persisted settings are present, the
 //! Settings header also shows the live F4 CAS, F5 wireframe and F6 fog state
 //! via [`settings_live_hotkey_line`] alongside quality, AA, render scale,
-//! resolution and the live world FOV via [`settings_live_fov_text`];
+//! resolution, the live world FOV via [`settings_live_fov_text`] and the live
+//! F7 mute state via [`settings_live_audio_text`] (`mute on`/`mute off`);
 //! F11 toggles borderless fullscreen/windowed on every screen (including
 //! while the menu is `Hidden`) and saves the settings right away.
 //! A missing or corrupt file falls back to defaults without panicking.
@@ -2548,20 +2549,34 @@ pub fn settings_live_fov_text(fov_deg: f32) -> String {
     format!("FOV {fov:.0} deg")
 }
 
+/// Live F7 mute state for the Settings header: `mute on` when `muted`,
+/// otherwise `mute off`. Single-line, deterministic, ASCII. Pure.
+pub fn settings_live_audio_text(muted: bool) -> String {
+    if muted {
+        "mute on".to_string()
+    } else {
+        "mute off".to_string()
+    }
+}
+
 /// Header line shown at the top of the Settings screen. Pure (unit-tested):
 /// with both live quality settings and persisted settings it shows the
 /// current state values (quality, AA, render scale, resolution and the live
 /// world FOV from [`settings_live_fov_text`]) followed by the live F4/F5/F6
-/// CAS, wireframe and fog state suffix from [`settings_live_hotkey_line`];
-/// otherwise it spells out the in-game F2-F8 graphics/audio hotkey hint from
-/// [`settings_hotkeys_hint`] on a second line.
+/// CAS, wireframe and fog state suffix from [`settings_live_hotkey_line`] and
+/// finally the live F7 mute segment from [`settings_live_audio_text`]
+/// (`audio: Option<&AudioSettings>`; a missing audio resource or
+/// `muted == false` renders `mute off`); otherwise it spells out the in-game
+/// F2-F8 graphics/audio hotkey hint from [`settings_hotkeys_hint`] on a
+/// second line (both fallback branches ignore `audio`).
 fn settings_header_line(
     quality: Option<&QualitySettings>,
     persisted: Option<&PersistedSettings>,
+    audio: Option<&AudioSettings>,
 ) -> String {
     match (quality, persisted) {
         (Some(q), Some(p)) => format!(
-            "Quality {} | AA {} | scale {:.2} | {}x{} {} | {} | {}",
+            "Quality {} | AA {} | scale {:.2} | {}x{} {} | {} | {} | {}",
             setting_value_text(SettingKind::Quality, Some(p), Some(q), None),
             q.aa_mode.name(),
             q.render_scale,
@@ -2574,6 +2589,7 @@ fn settings_header_line(
             },
             settings_live_fov_text(p.world_fov_deg),
             settings_live_hotkey_line(q),
+            settings_live_audio_text(audio.is_some_and(|a| a.muted)),
         ),
         (Some(q), None) => format!(
             "Quality: {}  AA: {}  render scale: {:.2}\n({} also work in game)",
@@ -2639,7 +2655,7 @@ fn update_menu_texts(
         )
     };
     let persisted = user.as_deref().map(|u| &u.persisted);
-    let settings_line = settings_header_line(quality.as_deref(), persisted);
+    let settings_line = settings_header_line(quality.as_deref(), persisted, audio.as_deref());
     for (mut text, lobby, settings, value, roster, ended, credits_page) in texts.iter_mut() {
         if lobby.is_some() {
             if **text != lobby_line {
@@ -4388,17 +4404,21 @@ mod tests {
         let q = QualitySettings::default();
         let p = PersistedSettings::default();
 
-        let fallback = settings_header_line(None, None);
+        let fallback = settings_header_line(None, None, None);
         assert_eq!(
             fallback,
             format!("Quality: F2 cycle preset, F3 cycle AA\n{second_line}")
         );
         assert_eq!(
             fallback,
-            settings_header_line(None, Some(&p)),
+            settings_header_line(None, Some(&p), None),
             "quality-absent branch ignores persisted settings"
         );
-        assert_eq!(fallback, settings_header_line(None, None), "deterministic");
+        assert_eq!(
+            fallback,
+            settings_header_line(None, None, None),
+            "deterministic"
+        );
         assert!(
             fallback.ends_with(&second_line),
             "fallback second line must list all F2-F8 hotkeys: {fallback}"
@@ -4418,7 +4438,7 @@ mod tests {
             "fallback hint must list F2-F8 in order: {fallback}"
         );
 
-        let quality_only = settings_header_line(Some(&q), None);
+        let quality_only = settings_header_line(Some(&q), None, None);
         let expected_first = format!(
             "Quality: {}  AA: {}  render scale: {:.2}",
             crate::render::preset_name(q.preset),
@@ -4432,13 +4452,13 @@ mod tests {
         );
         assert_eq!(
             quality_only,
-            settings_header_line(Some(&q), None),
+            settings_header_line(Some(&q), None, None),
             "deterministic"
         );
 
         // With both resources present the header shows live state values
         // and stays one line (no hotkey list).
-        let both = settings_header_line(Some(&q), Some(&p));
+        let both = settings_header_line(Some(&q), Some(&p), None);
         assert!(
             both.starts_with("Quality ") && both.contains("| AA "),
             "state header must show quality and AA values: {both}"
@@ -4552,8 +4572,8 @@ mod tests {
             },
         );
 
-        let defaults_suffix = " | CAS off | wireframe off | fog preset";
-        let both = settings_header_line(Some(&q), Some(&p));
+        let defaults_suffix = " | CAS off | wireframe off | fog preset | mute off";
+        let both = settings_header_line(Some(&q), Some(&p), None);
         assert!(both.starts_with("Quality "), "starts with Quality: {both}");
         assert!(both.contains("| AA "), "contains AA: {both}");
         assert!(
@@ -4578,15 +4598,15 @@ mod tests {
         );
         assert_eq!(
             both,
-            settings_header_line(Some(&q), Some(&p)),
+            settings_header_line(Some(&q), Some(&p), None),
             "deterministic"
         );
 
         q.cas_enabled = true;
         q.wireframe = true;
         q.fog_density_idx = 2;
-        let toggled_suffix = " | CAS on | wireframe on | fog dense";
-        let both_toggled = settings_header_line(Some(&q), Some(&p));
+        let toggled_suffix = " | CAS on | wireframe on | fog dense | mute off";
+        let both_toggled = settings_header_line(Some(&q), Some(&p), None);
         assert!(
             both_toggled.contains(toggled_suffix),
             "live branch must track F4/F5/F6 toggles: {both_toggled}"
@@ -4605,14 +4625,14 @@ mod tests {
         );
         assert_eq!(
             both_toggled,
-            settings_header_line(Some(&q), Some(&p)),
+            settings_header_line(Some(&q), Some(&p), None),
             "deterministic toggled"
         );
 
         // Fallback branches stay byte-identical hotkey hints: no live CAS /
         // wireframe tokens leak into them.
-        let quality_only = settings_header_line(Some(&q), None);
-        let no_quality = settings_header_line(None, Some(&p));
+        let quality_only = settings_header_line(Some(&q), None, None);
+        let no_quality = settings_header_line(None, Some(&p), None);
         for fallback in [&quality_only, &no_quality] {
             assert!(
                 !fallback.contains("| CAS "),
@@ -4674,8 +4694,8 @@ mod tests {
     fn settings_header_line_live_branch_includes_fov() {
         let q = QualitySettings::default();
         let mut p = PersistedSettings::default();
-        let suffix = " | CAS off | wireframe off | fog preset";
-        let both = settings_header_line(Some(&q), Some(&p));
+        let suffix = " | CAS off | wireframe off | fog preset | mute off";
+        let both = settings_header_line(Some(&q), Some(&p), None);
         assert!(both.starts_with("Quality "), "starts with Quality: {both}");
         assert!(
             both.contains(" | FOV 75 deg | "),
@@ -4700,26 +4720,26 @@ mod tests {
         );
         assert_eq!(
             both,
-            settings_header_line(Some(&q), Some(&p)),
+            settings_header_line(Some(&q), Some(&p), None),
             "deterministic"
         );
 
         p.world_fov_deg = 90.0;
-        let fov_90 = settings_header_line(Some(&q), Some(&p));
+        let fov_90 = settings_header_line(Some(&q), Some(&p), None);
         assert!(
             fov_90.contains(" | FOV 90 deg | "),
             "live branch tracks persisted FOV: {fov_90}"
         );
 
         p.world_fov_deg = 200.0;
-        let fov_clamped = settings_header_line(Some(&q), Some(&p));
+        let fov_clamped = settings_header_line(Some(&q), Some(&p), None);
         assert!(
             fov_clamped.contains(" | FOV 110 deg | "),
             "live branch clamps high FOV: {fov_clamped}"
         );
 
         p.world_fov_deg = f32::NAN;
-        let fov_nan = settings_header_line(Some(&q), Some(&p));
+        let fov_nan = settings_header_line(Some(&q), Some(&p), None);
         assert!(
             fov_nan.contains(" | FOV 75 deg | "),
             "live branch falls back to default for non-finite FOV: {fov_nan}"
@@ -4727,13 +4747,125 @@ mod tests {
 
         // Fallback branches stay byte-identical hotkey hints: no live FOV
         // token leaks into them.
-        let quality_only = settings_header_line(Some(&q), None);
-        let no_quality = settings_header_line(None, Some(&p));
+        let quality_only = settings_header_line(Some(&q), None, None);
+        let no_quality = settings_header_line(None, Some(&p), None);
         for fallback in [&quality_only, &no_quality] {
             assert!(
                 !fallback.contains("FOV "),
                 "fallback branch must not show live FOV state: {fallback}"
             );
         }
+    }
+
+    #[test]
+    fn settings_live_audio_text_formats_mute_state() {
+        assert_eq!(settings_live_audio_text(true), "mute on");
+        assert_eq!(settings_live_audio_text(false), "mute off");
+        for muted in [false, true] {
+            let text = settings_live_audio_text(muted);
+            assert!(!text.is_empty(), "non-empty audio text");
+            assert!(text.is_ascii(), "ASCII audio text: {text}");
+            assert!(
+                !text.contains('\n') && !text.contains('\r'),
+                "single-line audio text: {text}"
+            );
+            assert_eq!(text, text.trim(), "no leading/trailing spaces: {text}");
+            assert_eq!(
+                text,
+                settings_live_audio_text(muted),
+                "deterministic audio text"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_header_line_live_branch_includes_audio_state() {
+        let q = QualitySettings::default();
+        let p = PersistedSettings::default();
+        let audio_muted = AudioSettings {
+            muted: true,
+            ..AudioSettings::default()
+        };
+        let audio_on = AudioSettings::default();
+
+        // Missing audio resource: live branch still appends `mute off`.
+        let missing = settings_header_line(Some(&q), Some(&p), None);
+        assert!(missing.ends_with(" | mute off"), "missing audio: {missing}");
+        assert!(
+            missing.contains(" | CAS off | wireframe off | fog preset | mute off"),
+            "full hotkey+audio suffix: {missing}"
+        );
+        assert_eq!(
+            missing,
+            settings_header_line(Some(&q), Some(&p), None),
+            "deterministic missing-audio header"
+        );
+
+        // Muted audio resource: trailing `mute on`, exactly one mute segment.
+        let muted = settings_header_line(Some(&q), Some(&p), Some(&audio_muted));
+        assert!(muted.ends_with(" | mute on"), "muted audio: {muted}");
+        assert_eq!(
+            muted.matches(" | mute ").count(),
+            1,
+            "exactly one mute segment: {muted}"
+        );
+        assert!(
+            !muted.contains('\n') && !muted.contains('\r'),
+            "muted header stays a single line: {muted}"
+        );
+        assert_eq!(
+            muted,
+            settings_header_line(Some(&q), Some(&p), Some(&audio_muted)),
+            "deterministic muted header"
+        );
+
+        // Unmuted audio resource: trailing `mute off`.
+        let unmuted = settings_header_line(Some(&q), Some(&p), Some(&audio_on));
+        assert!(unmuted.ends_with(" | mute off"), "unmuted audio: {unmuted}");
+        assert_eq!(
+            unmuted.matches(" | mute ").count(),
+            1,
+            "exactly one mute segment: {unmuted}"
+        );
+        assert_eq!(unmuted, missing, "unmuted matches missing audio");
+
+        // Fallback branches ignore audio entirely and stay byte-identical to
+        // the old 2-line fallback strings.
+        let quality_only_expected = settings_header_line(Some(&q), None, None);
+        let no_quality_expected = settings_header_line(None, Some(&p), None);
+        for (fallback, expected) in [
+            (
+                settings_header_line(Some(&q), None, Some(&audio_muted)),
+                quality_only_expected.as_str(),
+            ),
+            (
+                settings_header_line(None, Some(&p), Some(&audio_muted)),
+                no_quality_expected.as_str(),
+            ),
+        ] {
+            assert_eq!(
+                fallback, expected,
+                "fallback branch must ignore audio settings"
+            );
+            assert!(
+                !fallback.contains(" | mute "),
+                "fallback branch must not show live mute state: {fallback}"
+            );
+        }
+        assert!(
+            !quality_only_expected.contains(" | mute ")
+                && !no_quality_expected.contains(" | mute "),
+            "fallback branches must not show mute state"
+        );
+        assert_eq!(
+            settings_header_line(Some(&q), None, Some(&audio_muted)),
+            settings_header_line(Some(&q), None, None),
+            "quality-only fallback byte-identical with audio resource"
+        );
+        assert_eq!(
+            settings_header_line(None, Some(&p), Some(&audio_muted)),
+            settings_header_line(None, Some(&p), None),
+            "no-quality fallback byte-identical with audio resource"
+        );
     }
 }
