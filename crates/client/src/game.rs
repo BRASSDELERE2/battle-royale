@@ -31,8 +31,12 @@
 //! Viewmodel weapon switch: the dip/pull-back/roll weight comes from
 //! [`viewmodel_switch_pose`], i.e. [`switch_dip`] scaled per newly equipped
 //! weapon by [`viewmodel_switch_scale`] (sniper deepest swing, lmg and
-//! shotgun close behind, smg shallowest, rifle baseline). At rest the weight
-//! is exactly `0.0`, leaving the resting pose and rotation bit-identical.
+//! shotgun close behind, smg shallowest, rifle baseline), and the switch
+//! window itself scales per newly equipped weapon via
+//! [`viewmodel_switch_duration`] (sniper raises slowest at 1.15x, lmg 1.1x,
+//! shotgun 1.05x, smg snappiest at 0.85x, rifle baseline 1.0x). At rest the
+//! weight is exactly `0.0`, leaving the resting pose and rotation
+//! bit-identical.
 //!
 //! Viewmodel sprint pose: the carry dip, pull-back and view-axis cant come
 //! from [`viewmodel_sprint_pose`], i.e. the eased sprint pose weight scaled
@@ -4359,26 +4363,54 @@ pub fn viewmodel_switch_pose(switch_timer: f32, duration: f32, weapon_id: &str) 
     switch_dip(switch_timer, duration) * viewmodel_switch_scale(weapon_id)
 }
 
+/// Per-weapon viewmodel weapon-switch duration multiplier: sniper 1.15
+/// (slowest raise), lmg 1.1, shotgun 1.05, smg 0.85 (snappiest), rifle 1.0
+/// baseline and fallback for unknown/empty ids. Always finite and in
+/// [0.5, 1.5]. Pure.
+pub fn viewmodel_switch_duration_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.15,
+        "lmg" => 1.1,
+        "shotgun" => 1.05,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Weapon-switch animation duration in seconds for `weapon_id`:
+/// `SWITCH_ANIM_S * viewmodel_switch_duration_scale(weapon_id)` (rifle
+/// baseline 0.22 s, sniper 0.253 s, smg 0.187 s). Always finite and
+/// positive. Pure.
+pub fn viewmodel_switch_duration(weapon_id: &str) -> f32 {
+    SWITCH_ANIM_S * viewmodel_switch_duration_scale(weapon_id)
+}
+
 /// Advance the switch timer by one frame and restart it when the
 /// equipped weapon id changes.
 ///
 /// Steady state decays the remaining timer toward `0.0` (never
 /// negative). If we have seen a previous weapon (`prev_weapon` is
 /// `Some`) and it differs from `now_weapon`, the timer is restarted at
-/// [`SWITCH_ANIM_S`], even if a previous switch animation was still
-/// running, so rapid swaps always play the full raise. `prev_weapon ==
-/// None` is the first frame after startup (or a respawn reset): it only
-/// initializes `last_weapon` and must not animate. A non-finite `dt`
-/// (clock glitch) neither decays into NaN nor restarts the timer — the
-/// current finite timer is clamped into range and returned.
+/// the newly equipped weapon's window [`viewmodel_switch_duration`]
+/// (sniper raises slowest, lmg and shotgun slightly slower, smg snappier,
+/// rifle/unknown ids use the 0.22 s baseline), even if a previous switch
+/// animation was still running, so rapid swaps always play the full raise.
+/// `prev_weapon == None` is the first frame after startup (or a respawn
+/// reset): it only initializes `last_weapon` and must not animate. A
+/// non-finite `dt` (clock glitch) neither decays into NaN nor restarts the
+/// timer — the current finite timer is clamped into the current weapon's
+/// window and returned. Incoming timers are clamped to the current
+/// weapon's window so a slower weapon's longer timer never overhangs a
+/// faster weapon.
 fn next_switch_timer(
     current_timer: f32,
     prev_weapon: Option<&str>,
     now_weapon: &str,
     dt: f32,
 ) -> f32 {
+    let duration = viewmodel_switch_duration(now_weapon);
     let current = if current_timer.is_finite() {
-        current_timer.clamp(0.0, SWITCH_ANIM_S)
+        current_timer.clamp(0.0, duration)
     } else {
         0.0
     };
@@ -4391,7 +4423,7 @@ fn next_switch_timer(
         return current;
     }
     if prev != now_weapon {
-        SWITCH_ANIM_S
+        duration
     } else {
         (current - dt.max(0.0)).max(0.0)
     }
@@ -4625,10 +4657,15 @@ fn update_viewmodel(
     if viewmodel.last_weapon.as_deref() != Some(local.weapon.id.as_str()) {
         viewmodel.last_weapon = Some(local.weapon.id.clone());
     }
-    // Switch weight scales per newly equipped weapon (heavy guns swing
-    // deeper, SMG shallower; exactly 0.0 at rest keeps the resting
-    // pose/rotation identical).
-    let sw = viewmodel_switch_pose(switch_timer, SWITCH_ANIM_S, &local.weapon.id);
+    // Switch amplitude and duration both scale per newly equipped weapon
+    // (heavy guns swing deeper and raise slower, SMG shallower and
+    // snappier; exactly 0.0 at rest keeps the resting pose/rotation
+    // identical).
+    let sw = viewmodel_switch_pose(
+        switch_timer,
+        viewmodel_switch_duration(&local.weapon.id),
+        &local.weapon.id,
+    );
 
     // Strafe inertia: lag the weapon slightly opposite lateral motion,
     // easing back to 0.0 at rest or when dead.
@@ -6172,19 +6209,20 @@ mod tests {
 
     #[test]
     fn next_switch_timer_change_restarts_full_animation() {
-        // Idle -> change starts the full window.
+        // Idle -> change starts the full window for the newly equipped
+        // weapon (per-weapon scaled duration, not the rifle baseline).
         assert_eq!(
             next_switch_timer(0.0, Some("rifle"), "shotgun", 0.016),
-            SWITCH_ANIM_S
+            viewmodel_switch_duration("shotgun")
         );
         // Change while a previous timer is still running restarts it.
         assert_eq!(
             next_switch_timer(0.05, Some("rifle"), "shotgun", 0.016),
-            SWITCH_ANIM_S
+            viewmodel_switch_duration("shotgun")
         );
         assert_eq!(
             next_switch_timer(0.21, Some("shotgun"), "sniper", 0.016),
-            SWITCH_ANIM_S
+            viewmodel_switch_duration("sniper")
         );
         // Non-finite dt must neither produce NaN nor restart on a change.
         for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -6201,6 +6239,169 @@ mod tests {
         }
         // First frame of a fresh swap (timer 0, same weapon) stays idle.
         assert_eq!(next_switch_timer(0.0, Some("rifle"), "rifle", 0.016), 0.0);
+    }
+
+    #[test]
+    fn viewmodel_switch_duration_scale_per_weapon_and_catalog() {
+        assert_eq!(viewmodel_switch_duration_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_switch_duration_scale(""), 1.0);
+        assert_eq!(viewmodel_switch_duration_scale("plasma-launcher"), 1.0);
+        assert!((viewmodel_switch_duration_scale("sniper") - 1.15).abs() < 1e-6);
+        assert!((viewmodel_switch_duration_scale("lmg") - 1.1).abs() < 1e-6);
+        assert!((viewmodel_switch_duration_scale("shotgun") - 1.05).abs() < 1e-6);
+        assert!((viewmodel_switch_duration_scale("smg") - 0.85).abs() < 1e-6);
+        let smg = viewmodel_switch_duration_scale("smg");
+        let rifle = viewmodel_switch_duration_scale("rifle");
+        let shotgun = viewmodel_switch_duration_scale("shotgun");
+        let lmg = viewmodel_switch_duration_scale("lmg");
+        let sniper = viewmodel_switch_duration_scale("sniper");
+        assert!(smg < rifle && rifle < shotgun && shotgun < lmg && lmg < sniper);
+        // Every catalog weapon gets a finite multiplier in [0.5, 1.5].
+        for w in weapon_catalog() {
+            let s = viewmodel_switch_duration_scale(&w.id);
+            assert!(s.is_finite(), "duration scale for {} not finite", w.id);
+            assert!(
+                (0.5..=1.5).contains(&s),
+                "duration scale for {} = {s}",
+                w.id
+            );
+            assert!(s > 0.0, "duration scale for {} = {s}", w.id);
+            assert_eq!(s, viewmodel_switch_duration_scale(&w.id));
+        }
+        // Deterministic for arbitrary ids.
+        for id in [
+            "",
+            "rifle",
+            "sniper",
+            "lmg",
+            "shotgun",
+            "smg",
+            "plasma-launcher",
+        ] {
+            assert_eq!(
+                viewmodel_switch_duration_scale(id),
+                viewmodel_switch_duration_scale(id)
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_switch_duration_scales_base_and_stays_positive() {
+        // Rifle/unknown ids use the 0.22 s baseline exactly.
+        assert!((viewmodel_switch_duration("rifle") - SWITCH_ANIM_S).abs() < 1e-6);
+        assert_eq!(viewmodel_switch_duration("rifle"), SWITCH_ANIM_S);
+        assert_eq!(viewmodel_switch_duration(""), SWITCH_ANIM_S);
+        assert_eq!(viewmodel_switch_duration("plasma-launcher"), SWITCH_ANIM_S);
+        // Per-weapon durations relative to the baseline window.
+        assert!((viewmodel_switch_duration("sniper") - SWITCH_ANIM_S * 1.15).abs() < 1e-6);
+        assert!((viewmodel_switch_duration("lmg") - SWITCH_ANIM_S * 1.1).abs() < 1e-6);
+        assert!((viewmodel_switch_duration("shotgun") - SWITCH_ANIM_S * 1.05).abs() < 1e-6);
+        assert!((viewmodel_switch_duration("smg") - SWITCH_ANIM_S * 0.85).abs() < 1e-6);
+        assert!((viewmodel_switch_duration("sniper") - 0.253).abs() < 1e-5);
+        assert!((viewmodel_switch_duration("smg") - 0.187).abs() < 1e-5);
+        // Ordering: heavy guns raise slower, SMG snappier.
+        let sniper = viewmodel_switch_duration("sniper");
+        let rifle = viewmodel_switch_duration("rifle");
+        let smg = viewmodel_switch_duration("smg");
+        assert!(sniper > rifle && rifle > smg);
+        // Every catalog weapon yields a finite positive duration within
+        // the [0.5x, 1.5x] baseline envelope.
+        let lo = SWITCH_ANIM_S * 0.5;
+        let hi = SWITCH_ANIM_S * 1.5;
+        for w in weapon_catalog() {
+            let d = viewmodel_switch_duration(&w.id);
+            assert!(d.is_finite(), "duration for {} not finite", w.id);
+            assert!(d > 0.0, "duration for {} = {d}", w.id);
+            assert!(
+                (lo..=hi).contains(&d),
+                "duration for {} = {d} outside [{lo}, {hi}]",
+                w.id
+            );
+            assert_eq!(d, viewmodel_switch_duration(&w.id));
+        }
+        // Deterministic for arbitrary ids.
+        for id in [
+            "",
+            "rifle",
+            "sniper",
+            "lmg",
+            "shotgun",
+            "smg",
+            "plasma-launcher",
+        ] {
+            assert_eq!(viewmodel_switch_duration(id), viewmodel_switch_duration(id));
+        }
+    }
+
+    #[test]
+    fn next_switch_timer_uses_weapon_duration() {
+        // Swapping onto a weapon restarts at that weapon's scaled window.
+        assert!(
+            (next_switch_timer(0.0, Some("rifle"), "sniper", 0.016)
+                - viewmodel_switch_duration("sniper"))
+            .abs()
+                < 1e-6
+        );
+        assert!(
+            (next_switch_timer(0.0, Some("rifle"), "smg", 0.016)
+                - viewmodel_switch_duration("smg"))
+            .abs()
+                < 1e-6
+        );
+        // Same weapon: oversized timer clamps to that weapon's window
+        // (non-finite dt returns the clamped timer without decaying; a
+        // normal dt decays from the clamped window).
+        let clamped = next_switch_timer(0.30, Some("sniper"), "sniper", f32::NAN);
+        assert!(
+            (clamped - viewmodel_switch_duration("sniper")).abs() < 1e-6,
+            "clamped {clamped} != sniper duration"
+        );
+        let clamped_decay = next_switch_timer(0.30, Some("sniper"), "sniper", 0.016);
+        assert!(
+            (clamped_decay - (viewmodel_switch_duration("sniper") - 0.016)).abs() < 1e-5,
+            "clamped_decay {clamped_decay} != sniper duration - dt"
+        );
+        // Same weapon: decay from the scaled duration.
+        let decayed = next_switch_timer(0.253, Some("sniper"), "sniper", 0.1);
+        assert!((decayed - (0.253 - 0.1)).abs() < 1e-5, "decayed {decayed}");
+        // First frame never animates.
+        assert_eq!(next_switch_timer(0.0, None, "sniper", 0.016), 0.0);
+        assert_eq!(next_switch_timer(0.25, None, "sniper", 0.016), 0.0);
+        // Non-finite dt returns the clamped current timer, no restart.
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = next_switch_timer(0.30, Some("sniper"), "sniper", dt);
+            assert_eq!(t, viewmodel_switch_duration("sniper"));
+            let same = next_switch_timer(0.1, Some("rifle"), "rifle", dt);
+            assert_eq!(same, 0.1);
+        }
+        // Negative dt leaves the clamped current timer unchanged (in-range
+        // timer untouched, oversized timer clamped to the SMG window).
+        let held = next_switch_timer(0.1, Some("smg"), "smg", -1.0);
+        assert_eq!(held, 0.1);
+        let held_oversized = next_switch_timer(0.30, Some("smg"), "smg", -1.0);
+        assert_eq!(held_oversized, viewmodel_switch_duration("smg"));
+        // Unknown ids fall back to the rifle 0.22 s baseline.
+        assert_eq!(
+            next_switch_timer(0.0, Some("rifle"), "plasma-launcher", 0.016),
+            SWITCH_ANIM_S
+        );
+        assert_eq!(
+            next_switch_timer(0.0, Some("smg"), "", 0.016),
+            SWITCH_ANIM_S
+        );
+        assert_eq!(
+            next_switch_timer(0.0, Some("smg"), "rifle", 0.016),
+            SWITCH_ANIM_S
+        );
+        // Deterministic.
+        assert_eq!(
+            next_switch_timer(0.0, Some("rifle"), "sniper", 0.016),
+            next_switch_timer(0.0, Some("rifle"), "sniper", 0.016)
+        );
+        assert_eq!(
+            next_switch_timer(0.2, Some("lmg"), "lmg", 0.016),
+            next_switch_timer(0.2, Some("lmg"), "lmg", 0.016)
+        );
     }
 
     #[test]
