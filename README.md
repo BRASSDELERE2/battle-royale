@@ -378,6 +378,22 @@ Working, in the current build:
   `hitmarker_font_size` / `hit_sub_font_size` helpers, which are
   unchanged); bounded 34.0..=48.875 px and 16.0..=23.0 px. Both wrappers
   are wired into `update_hud`'s row branches using `local.weapon.id`.
+  Kill confirms now get a further boosted pop amplitude via
+  `hitmarker_font_size_event(hitmarker_timer, weapon_id, killed)` and
+  `hit_sub_font_size_event(hitmarker_timer, weapon_id, killed)` with
+  `HIT_KILL_POP_BOOST = 1.25` applied on top of
+  `crosshair_hit_pop_weapon_scale`: body hits (`killed == false`) still
+  delegate exactly to `hitmarker_font_size_for` / `hit_sub_font_size_for`,
+  while kill confirms use size = `base * (1.0 + AMP * scale * 1.25 * t)`
+  with the same timer guards (non-positive or non-finite timers still
+  return 34 px / 16 px); kill-confirm peaks are 48.875 px / 23.0 px
+  (rifle, X / subline), 52.59375 px / 24.75 px (sniper), 46.64375 px /
+  21.95 px (SMG), bounded 34.0..=53.3375 px (X) and 16.0..=25.1 px
+  (subline). Both event wrappers are wired into `update_hud`'s hitmarker
+  and hit-sub row branches with `local.weapon.id` and
+  `local.last_hit_killed`; hitmarker colours, the crosshair tick pop,
+  subline text building and the existing `hitmarker_font_size_for` /
+  `hit_sub_font_size_for` / base helpers stay unchanged.
   The small hit-confirm subline is tinted by outcome: own-kill gold
   `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale warm gold
   `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font size also
