@@ -190,8 +190,10 @@ const NAMEPLATE_LOW_HP: f32 = 0.25;
 const NAMEPLATE_HIGH_COLOR: Color = Color::srgb(0.45, 0.90, 0.45);
 const NAMEPLATE_MID_COLOR: Color = Color::srgb(1.0, 0.78, 0.25);
 const NAMEPLATE_LOW_COLOR: Color = Color::srgb(1.0, 0.38, 0.20);
-/// Nameplate label geometry (logical HUD pixels).
-const NAMEPLATE_WIDTH_PX: f32 = 96.0;
+/// Nameplate label geometry (logical HUD pixels). Widened from 96 px to
+/// 120 px so the longer `#id  hp  NNm` label (with the rounded distance
+/// suffix) fits on a single line without wrapping.
+const NAMEPLATE_WIDTH_PX: f32 = 120.0;
 const NAMEPLATE_FONT_PX: f32 = 13.0;
 /// Vertical lift of the label's top edge above the projected anchor so the
 /// text sits just over the player rather than covering the head.
@@ -729,6 +731,30 @@ pub fn nameplate_anchor(feet: Vec3) -> Vec3 {
     feet + Vec3::Y * NAMEPLATE_HEIGHT_M
 }
 
+/// Rounded distance bucket (metres) shown on a remote player's nameplate.
+///
+/// Rounds `dist` to the nearest 5 m and caps the result at
+/// [`NAMEPLATE_MAX_DIST_M`] (80 m), so the label suffix only changes when
+/// the player crosses a 5 m boundary rather than on every frame of movement.
+/// Non-finite, zero and negative distances map to `0`. Pure.
+pub fn nameplate_distance_bucket(dist: f32) -> u32 {
+    if !dist.is_finite() || dist <= 0.0 {
+        0
+    } else {
+        ((dist / 5.0).round() as u32)
+            .saturating_mul(5)
+            .min(NAMEPLATE_MAX_DIST_M as u32)
+    }
+}
+
+/// Text of a remote player's nameplate: `#id  hp  {bucket}m`.
+///
+/// `bucket` is a rounded distance in metres from
+/// [`nameplate_distance_bucket`]. Pure (unit-tested).
+pub fn nameplate_label(id: u16, hp: u8, bucket: u32) -> String {
+    format!("#{id}  {hp}  {bucket}m")
+}
+
 /// Whether a projected remote player deserves a nameplate this frame.
 ///
 /// `screen_x`/`screen_y` are the projected anchor in logical viewport
@@ -817,17 +843,21 @@ fn nameplate_top_left(px: f32, py: f32) -> (f32, f32) {
 struct NameplatePlacement {
     id: u16,
     hp: u8,
+    /// Rounded distance bucket ([`nameplate_distance_bucket`]) in metres.
+    bucket: u32,
     left: f32,
     top: f32,
     color: Color,
 }
 
 /// Last text written to a slot so the label string is only rebuilt when
-/// the id or health actually changes (no per-frame `format!`).
+/// the id, health or rounded distance bucket actually changes (no per-frame
+/// `format!`).
 #[derive(Clone, Copy, Default)]
 struct NameplateTextCache {
     id: u16,
     hp: u8,
+    bucket: u32,
     valid: bool,
 }
 
@@ -2392,8 +2422,9 @@ fn update_hud(
 /// and assign the first [`NAMEPLATE_SLOTS`] survivors to slots in id order.
 /// Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
-/// `cfg.max_health`), visibility, and rebuilds the `#id  hp` string only when
-/// the slot's id/health changed. The whole pass hides the pool while a menu
+/// `cfg.max_health`), visibility, and rebuilds the `#id  hp  NNm` string via
+/// [`nameplate_label`] only when the slot's id, health or rounded distance
+/// bucket changed. The whole pass hides the pool while a menu
 /// is open (same gate as the rest of the HUD). No runtime spawn/despawn and
 /// only one `format!` per changed label.
 /// The single world camera (never the dedicated viewmodel camera).
@@ -2486,6 +2517,7 @@ fn update_nameplates(
             placed[next_slot] = Some(NameplatePlacement {
                 id,
                 hp,
+                bucket: nameplate_distance_bucket(dist),
                 left,
                 top,
                 color: nameplate_color(hp_frac),
@@ -2504,11 +2536,12 @@ fn update_nameplates(
             node.top = Val::Px(p.top);
             color.0 = p.color;
             let cache = &mut text_cache[idx];
-            if !cache.valid || cache.id != p.id || cache.hp != p.hp {
-                text.0 = format!("#{}  {}", p.id, p.hp);
+            if !cache.valid || cache.id != p.id || cache.hp != p.hp || cache.bucket != p.bucket {
+                text.0 = nameplate_label(p.id, p.hp, p.bucket);
                 *cache = NameplateTextCache {
                     id: p.id,
                     hp: p.hp,
+                    bucket: p.bucket,
                     valid: true,
                 };
             }
@@ -3165,6 +3198,32 @@ mod tests {
             assert!(!nameplate_line_blocked(Some(9.95), 10.0));
             assert!(!nameplate_line_blocked(None, 10.0));
         }
+    }
+
+    #[test]
+    fn nameplate_distance_bucket_rounds_to_five_and_caps() {
+        assert_eq!(nameplate_distance_bucket(0.0), 0);
+        assert_eq!(nameplate_distance_bucket(-3.0), 0);
+        assert_eq!(nameplate_distance_bucket(f32::NAN), 0);
+        assert_eq!(nameplate_distance_bucket(f32::INFINITY), 0);
+        assert_eq!(nameplate_distance_bucket(2.4), 0);
+        assert_eq!(nameplate_distance_bucket(2.5), 5);
+        assert_eq!(nameplate_distance_bucket(7.4), 5);
+        assert_eq!(nameplate_distance_bucket(7.5), 10);
+        assert_eq!(nameplate_distance_bucket(12.6), 15);
+        assert_eq!(nameplate_distance_bucket(24.0), 25);
+        assert_eq!(nameplate_distance_bucket(24.9), 25);
+        assert_eq!(nameplate_distance_bucket(25.0), 25);
+        assert_eq!(nameplate_distance_bucket(80.0), 80);
+        assert_eq!(nameplate_distance_bucket(99.0), 80);
+        assert_eq!(nameplate_distance_bucket(1000.0), 80);
+    }
+
+    #[test]
+    fn nameplate_label_formats_distance() {
+        assert_eq!(nameplate_label(3, 87, 25), "#3  87  25m");
+        assert_eq!(nameplate_label(12, 100, 80), "#12  100  80m");
+        assert_eq!(nameplate_label(0, 0, 0), "#0  0  0m");
     }
 
     #[test]
