@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#680)
+## Client feature/graphics pass (2026-12-15, PRs #394-#682)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2594,6 +2594,30 @@
   `fight_banner_font_size_pops_and_decays` and
   `fight_banner_font_size_matches_spawn_base` added (590 tests passed at
   merge).
+- **Hit-pop spin per weapon (#682)**: `vfx.rs` gains
+  `pub fn hit_pop_spin_weapon_scale(weapon_id: &str) -> f32` (sniper 0.75,
+  lmg 0.85, shotgun 0.9, smg 1.25, rifle/unknown/empty 1.0; always finite
+  and positive, bounded in [0.7, 1.3]) and
+  `pub fn hit_pop_spin_rates_for(killed: bool, weapon_id: &str) -> (f32, f32)`
+  = `hit_pop_spin_rates(killed)` (kill base (2.2, 3.4), hit base (1.2, 2.0)
+  rad/s) with both axes multiplied by the weapon spin scale (e.g. sniper
+  kill (1.65, 2.55), smg hit (1.5, 2.5), rifle identical to base). `HitPop`
+  and `VfxEvent::HitPop` gained `spin_scale: f32`; legacy
+  `VfxQueue::hit_pop(killed)` queues `size_scale: 1.0, life_scale: 1.0,
+  spin_scale: 1.0`, while `hit_pop_for(killed, weapon_id)` queues
+  `hit_pop_weapon_scale`, `hit_pop_life_weapon_scale` and
+  `hit_pop_spin_weapon_scale`. `fire_hit_pop` takes a trailing
+  `spin_scale: f32`, sanitizes it via `sanitize_impact_scale` (non-finite
+  -> 1.0, clamp 0.5..1.5) and stores it; `emit_event` forwards it; the
+  hit-pop update loop multiplies both tumble axes by
+  `sanitize_impact_scale(hp.spin_scale)` (`t * yaw * spin`, `t * pitch * spin`).
+  Base spin rates, kill-vs-hit distinction, pop scale curve, lifetimes, spark
+  counts, pooling and the legacy API are unchanged. Module docs and
+  struct/event/queue docs updated (`hit_pop_for` doc no longer says spin is
+  unchanged); tests `hit_pop_spin_weapon_scale_biases_light_and_heavy` and
+  `hit_pop_spin_rates_for_scales_base_rates` added, and
+  `hit_pop_for_records_weapon_scale` updated for `spin_scale` (legacy 1.0,
+  sniper 0.75, smg 1.25, lmg 0.85, unknown 1.0) (592 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
