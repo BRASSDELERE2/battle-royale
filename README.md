@@ -129,8 +129,9 @@ Working, in the current build:
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
   plus a Reset to defaults row, `settings.ron`)
   → Ready → server lobby countdown (inputs frozen) → match start.
-  A Controls screen on the main menu lists the live key bindings;
-  Credits renders the generated `assets/CREDITS.md`. In-match HUD:
+  A Controls screen on the main menu lists the live key bindings (with
+  mouse-wheel weapon cycling and the in-game F2/F3/F4/F6 graphics
+  hotkeys); Credits renders the generated `assets/CREDITS.md`. In-match HUD:
   health/shield with ghost bars, ammo + reload, hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
@@ -141,6 +142,12 @@ Working, in the current build:
   remote players (id + health, colour-coded green/amber/red, pooled).
   Shield hits flash the shield bar and add a blue vignette pulse beside
   the red health vignette; the help overlay (H) lists the Tab scoreboard.
+  A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
+  server drops the zone radius, a "FIGHT!" banner marks the countdown to
+  live transition, a gold "EQUIPPED {weapon}" toast confirms weapon
+  switches, the status line turns red-orange with " | OUTSIDE ZONE" when
+  you are past the zone radius, and the debug overlay (F1) adds a live
+  graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
   occlusion, one shared material, distance culling. Quality presets
   (Low/Medium/High) pick render scale, shadow size/distance, view
@@ -151,12 +158,13 @@ Working, in the current build:
   Render scale is a real internal resolution override upscaled by the
   active resolve. The viewmodel gun renders on its own camera/FOV with
   per-weapon color finishes (rifle/shotgun/sniper/smg/lmg body, barrel
-  and grip materials recolored in place on switch, and the shared tracer
-  material tinted per weapon), a reload dip/roll animation, a weapon
-  switch raise animation and a camera look sway, while the world camera
-  gets a +6 deg sprint FOV kick on top of the user FOV and both cameras
-  get a brief per-weapon recoil punch on each shot. Shadows actually
-  cast (plan-exact cascades per preset),
+  and grip materials recolored in place on switch, and the shared tracer,
+  muzzle flash materials and muzzle light tinted per weapon), a reload
+  dip/roll animation, a weapon switch raise animation, a camera look
+  sway and a subtle idle breathing sway, while the world camera gets a
+  +6 deg sprint FOV kick on top of the user FOV and both cameras get a
+  brief per-weapon recoil punch on each shot and a landing dip on hard
+  landings. Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
   additive sun disc (+2 draw calls), sun-shaded voxel clouds plus a high
   translucent wispy cloud layer drifting at its own speed, High-only
@@ -164,7 +172,9 @@ Working, in the current build:
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, pulsing while you are outside
   it), floating weapon crates over floor loot tinted per weapon with
-  glowing additive marker beams above them. Combat VFX are pooled with a
+  glowing additive marker beams above them, and drifting warm dust motes
+  around the camera in live matches (one merged additive mesh rewritten
+  per frame). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, local and remote landing/footstep dust, muzzle
   smoke wisps, a sparkle burst where picked-up loot vanishes, ejected
@@ -200,9 +210,12 @@ Not there yet, honestly:
   `docs/PERF.md`). The default remains the 64 m test map, with the
   server zone start radius set to 40 m on the 64 m maps and 160 m on
   large400.
-- Weapon switching (1/2/3, Q for previous) and floor-loot pickup
+- Weapon switching (1/2/3, Q for previous, mouse wheel cycles owned
+  slots while pointer-locked) and floor-loot pickup
   (E, range + line-of-sight validated server-side, 3-slot inventory) are
-  in, with per-weapon ammo/reload sync. Loot placement is a small fixed
+  in, with per-weapon ammo/reload sync; running a magazine dry starts the
+  reload locally and sends the server `Reload` request at the same edge,
+  so both reload windows stay aligned. Loot placement is a small fixed
   table (snapped to terrain on the procedural map), or the BRMP file's
   authored loot points when it embeds any (server-consumed since
   PR #132; `mapcheck` validates them, PR #133).
