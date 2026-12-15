@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#456)
+## Client feature/graphics pass (2026-12-15, PRs #394-#459)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -444,6 +444,37 @@
   `loot_vanish_lift_matches_crate_hover`), and
   `menu::WORLD_FOV_DEFAULT_DEG` (75) converting to `game::WORLD_FOV_RAD`
   within 1e-6 (`default_fov_matches_menu_setting`).
+- **Decal variation (#458)**: `decal_orientation(normal, spin)` =
+  `Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(spin)`
+  with the same `+Y` fallback as `decal_placement` (zero, non-finite or
+  sub-epsilon normal) and non-finite `spin` -> 0; `decal_size(jitter01)`
+  = `DECAL_SIZE_M * (0.85 + 0.30 * clamp(jitter01, 0, 1))`, non-finite
+  -> the 0.5 midpoint (`DECAL_SIZE_M`). `place_decal` takes `spin` and
+  `jitter01`, sets rotation via `decal_orientation(normal, spin)` and
+  scale via `decal_size(jitter01)`; the `ImpactDecal` emission draws
+  `state.range(0.0, TAU)` for spin and `state.rand()` for jitter — one
+  RNG pair per decal, still not density-scaled. `decal_placement` is
+  pinned to `decal_orientation(normal, 0.0)`; `VFX_ENTITY_CAP` unchanged
+  (279).
+- **Grapple aim marker (#459)**: `LocalPlayer.grapple_aim: Option<Vec3>`
+  is recomputed each fixed tick when no menu is open and
+  `state.grapple.phase == GrapplePhase::Ready` via
+  `shared::movement::validate_grapple(&local.state, &input, &*world.grid,
+  &world.cfg)` (the same rule the server uses), mapped through
+  `grapple_aim_anchor(verdict, anchor)` -> `Some(anchor)` only for
+  `GrappleVerdict::Ok` with a finite anchor. `grapple_aim.rs` spawns a
+  single pooled `GrappleAimMarker` entity (octahedron mesh, warm-gold
+  additive unlit material with `fog_enabled: false`, `NotShadowCaster`,
+  `NotShadowReceiver`, `NoFrustumCulling`), hidden until the aim is
+  valid, and registered in `main.rs` after `game::install`.
+  `grapple_aim_marker_pos(anchor, eye, 0.03)` lifts the marker 3 cm
+  toward the eye to avoid z-fighting (`normalize_or_zero` guards
+  eye == anchor and non-finite inputs; `GRAPPLE_AIM_OFFSET_M = 0.03`);
+  `grapple_aim_marker_scale(t)` = 0.11 m * (1 + 0.18 * sin(6 t))
+  (`GRAPPLE_AIM_MARKER_SIZE_M = 0.11`, `GRAPPLE_AIM_PULSE_RATE = 6.0`,
+  `GRAPPLE_AIM_PULSE_AMP = 0.18`) with a slow Y spin in
+  `update_grapple_aim`. No extra gameplay authority: a purely predictive
+  visual of the server's own rule.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
