@@ -139,7 +139,8 @@ Working, in the current build:
   Render scale is a real internal resolution override upscaled by the
   active resolve. The viewmodel gun renders on its own camera/FOV.
   Shadows actually cast (plan-exact cascades per preset), per-preset
-  linear fog, gradient sky dome with sun glow (+1 draw call), High-only
+  linear fog, gradient sky dome with baked sun glow and an additive sun
+  disc (+2 draw calls), High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, and pooled combat VFX (tracer/muzzle/impact/hit/death/
   grapple bursts, hard entity cap, zero runtime spawn).

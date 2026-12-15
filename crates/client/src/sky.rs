@@ -41,12 +41,25 @@
 //! pinned EV100 9.7 / TonyMcMapface tonemapping applies to the
 //! unlit vertex colours like every other surface.
 //!
+//! Sun disc: the baked glow alone is a broad halo (the dome's 7.5 deg
+//! tessellation cannot resolve a crisp edge), so a small additive
+//! triangle-list disc draws the actual sun on top of it. The disc lies
+//! in the plane perpendicular to `render::SUN_POSITION` at 0.94 x
+//! [`DOME_RADIUS_M`] (84.6 m), is 4 m in radius there (~5.4 deg angular
+//! diameter, a deliberate game exaggeration of the real 0.53 deg sun)
+//! and faces the arena centre. Vertex colours are linear HDR RGBA:
+//! white-hot core (2.2, 2.0, 1.7), warm-gold shoulders, alpha 0.0 at
+//! the rim, blended with `AlphaMode::Add` and `fog_enabled: false`.
+//! The baked halo in [`sky_color`] stays unchanged: the alpha-0 rim is
+//! what makes the crisp disc melt into it without a hard edge.
+//!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::log::info;
+use bevy::material::AlphaMode;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
@@ -66,6 +79,31 @@ pub const DOME_AZIMUTH_SEGMENTS: usize = 48;
 /// interpolation smooths the gradient between rings; the sun glow
 /// is a broad halo at this tessellation, which is the intent.
 pub const DOME_LATITUDE_BANDS: usize = 24;
+
+/// Distance of the sun disc's centre from the dome centre, as a
+/// fraction of [`DOME_RADIUS_M`]. Inside the dome so the additive
+/// disc is depth-tested against the dome instead of z-fighting it.
+pub const SUN_DISC_DISTANCE_FACTOR: f32 = 0.94;
+/// Sun disc radius in metres at that distance (4 m at 84.6 m ->
+/// ~5.4 deg angular diameter, a deliberate game exaggeration of the
+/// real 0.53 deg sun; the baked halo in [`sky_color`] spreads wider).
+pub const SUN_DISC_RADIUS_M: f32 = 4.0;
+/// Segments around the disc (32 -> 11.25 deg steps: reads as round
+/// at 4 m, and 7 * 32 = 224 triangles is one cheap additive draw).
+pub const SUN_DISC_SEGMENTS: usize = 32;
+
+/// White-hot disc centre (linear HDR RGBA; channels above 1.0 tonemap
+/// to a white core like the rest of the scene).
+const SUN_DISC_CORE_RGBA: [f32; 4] = [2.2, 2.0, 1.7, 1.0];
+/// Radial rings from core to rim as (radius fraction, linear RGBA):
+/// warm-gold shoulders falling to alpha 0.0 at the rim so the additive
+/// blend melts into the dome's baked glow with no hard edge.
+const SUN_DISC_RINGS: [(f32, [f32; 4]); 4] = [
+    (0.45, [1.80, 1.45, 0.90, 0.90]),
+    (0.70, [1.20, 0.85, 0.45, 0.55]),
+    (0.85, [0.75, 0.50, 0.25, 0.22]),
+    (1.00, [0.0, 0.0, 0.0, 0.0]),
+];
 
 /// Multiplier on the fog colour just below the horizon (map-edge
 /// silhouette separation, see module docs).
@@ -199,6 +237,90 @@ pub fn build_sky_dome_mesh(radius: f32, sun_dir: Vec3, horizon: [f32; 3]) -> Mes
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// Build the additive sun disc: a triangle-list disc of concentric
+/// rings lying in the plane perpendicular to `sun_dir`, centred at
+/// `sun_dir.normalize_or_zero() * radius` metres from the origin and
+/// facing the arena centre (normals point back down the sun ray).
+/// Vertex colours are linear HDR RGBA: white-hot core, warm-gold
+/// shoulders, alpha 0.0 at the rim (see the disc ring table below).
+///
+/// `radius` is the distance from the origin to the disc centre, not the
+/// disc's own size: [`SUN_DISC_RADIUS_M`] sets the angular size. A
+/// zero/non-finite `sun_dir` falls back to `Vec3::Y`; a non-positive or
+/// non-finite `radius` yields an empty-but-valid mesh, so degenerate
+/// inputs can never put NaNs in the vertex buffers. Callers translate
+/// the entity to the dome centre; the positions already encode the
+/// direction and distance.
+pub fn build_sun_disc_mesh(radius: f32, sun_dir: Vec3) -> Mesh {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    if radius.is_finite() && radius > 0.0 {
+        // Production passes render::SUN_POSITION.normalize_or_zero();
+        // the fallback only guards tests and future call sites.
+        let dir = if sun_dir.is_finite() && sun_dir.length_squared() > 0.0 {
+            sun_dir.normalize()
+        } else {
+            Vec3::Y
+        };
+        let centre = dir * radius;
+        let normal = -dir;
+        // Orthonormal basis in the disc plane. Switching the helper axis
+        // keeps the cross product far from zero for every direction.
+        let helper = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let u = dir.cross(helper).normalize();
+        let v = dir.cross(u);
+
+        let segments = SUN_DISC_SEGMENTS;
+        positions.push(centre.to_array());
+        normals.push(normal.to_array());
+        colors.push(SUN_DISC_CORE_RGBA);
+        for &(frac, colour) in &SUN_DISC_RINGS {
+            let ring_radius = SUN_DISC_RADIUS_M * frac;
+            for i in 0..segments {
+                let angle = std::f32::consts::TAU * (i as f32) / (segments as f32);
+                let (sin_a, cos_a) = angle.sin_cos();
+                let p = centre + (u * cos_a + v * sin_a) * ring_radius;
+                positions.push(p.to_array());
+                normals.push(normal.to_array());
+                colors.push(colour);
+            }
+        }
+
+        let ring_start = |ring: usize| 1 + ring * segments;
+        // Core fan, wound so the front face points back at the arena
+        // centre (the material also sets cull_mode None, belt+braces).
+        for i in 0..segments {
+            let a = ring_start(0) + i;
+            let b = ring_start(0) + (i + 1) % segments;
+            indices.extend([0, b as u32, a as u32]);
+        }
+        for ring in 0..SUN_DISC_RINGS.len() - 1 {
+            let inner = ring_start(ring);
+            let outer = ring_start(ring + 1);
+            for i in 0..segments {
+                let next = (i + 1) % segments;
+                let a = (inner + i) as u32;
+                let b = (inner + next) as u32;
+                let c = (outer + i) as u32;
+                let d = (outer + next) as u32;
+                indices.extend([a, b, c, b, d, c]);
+            }
+        }
+    }
+
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 /// Spawn the dome on the first frame a Camera3d carries a
 /// `DistanceFog` (render.rs inserts it in its first Update), so the
 /// baked horizon colour is read from the fog source of truth rather
@@ -254,6 +376,28 @@ fn spawn_sky_when_fog_ready(
         NoFrustumCulling,
         Name::new("SkyDome"),
     ));
+    // Crisp sun disc + warm halo on top of the dome's baked glow. The
+    // mesh positions already encode sun_dir * distance, so the entity
+    // only needs the dome's translation; the additive alpha-0 rim melts
+    // the disc into the baked halo (see module docs).
+    let sun_distance = DOME_RADIUS_M * SUN_DISC_DISTANCE_FACTOR;
+    let sun_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE, // vertex colours carry core/halo
+        unlit: true,
+        fog_enabled: false, // same dome distance, same reason
+        alpha_mode: AlphaMode::Add,
+        cull_mode: None, // visible from every camera in the arena
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(meshes.add(build_sun_disc_mesh(sun_distance, sun_dir))),
+        MeshMaterial3d(sun_material),
+        Transform::from_translation(Vec3::new(centre.x, 2.0, centre.z)),
+        NotShadowCaster,
+        NotShadowReceiver,
+        NoFrustumCulling,
+        Name::new("SunDisc"),
+    ));
     // Voxel clouds alongside the dome (one merged mesh, render-only).
     let cloud_material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
@@ -273,8 +417,16 @@ fn spawn_sky_when_fog_ready(
     ));
     *spawned = true;
     info!(
-        "sky dome spawned: radius={:.0}m horizon=fog({:.2},{:.2},{:.2} lin) sun_dir=({:.2},{:.2},{:.2})",
-        DOME_RADIUS_M, horizon[0], horizon[1], horizon[2], sun_dir.x, sun_dir.y, sun_dir.z
+        "sky spawned: dome radius={:.0}m horizon=fog({:.2},{:.2},{:.2} lin) sun_dir=({:.2},{:.2},{:.2}) sun_disc={:.1}m radius at {:.1}m",
+        DOME_RADIUS_M,
+        horizon[0],
+        horizon[1],
+        horizon[2],
+        sun_dir.x,
+        sun_dir.y,
+        sun_dir.z,
+        SUN_DISC_RADIUS_M,
+        sun_distance
     );
 }
 
@@ -559,5 +711,170 @@ mod tests {
             worst < 150.0,
             "worst dome distance {worst}m must be < Low far 150m"
         );
+    }
+
+    /// Sun-disc attribute arrays (positions, normals, colours, indices).
+    type SunDiscArrays = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u32>);
+
+    /// Sun-disc attribute arrays (panics on unexpected formats).
+    fn sun_disc_parts(mesh: &Mesh) -> SunDiscArrays {
+        let bevy::mesh::VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!("unexpected position format");
+        };
+        let bevy::mesh::VertexAttributeValues::Float32x3(normals) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!("unexpected normal format");
+        };
+        let bevy::mesh::VertexAttributeValues::Float32x4(colors) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+        else {
+            panic!("unexpected color format");
+        };
+        let Indices::U32(indices) = mesh.indices().unwrap() else {
+            panic!("unexpected index format");
+        };
+        (
+            positions.clone(),
+            normals.clone(),
+            colors.clone(),
+            indices.clone(),
+        )
+    }
+
+    fn sun_disc_dir() -> Vec3 {
+        crate::render::SUN_POSITION.normalize_or_zero()
+    }
+
+    fn sun_disc_distance() -> f32 {
+        DOME_RADIUS_M * SUN_DISC_DISTANCE_FACTOR
+    }
+
+    #[test]
+    fn sun_disc_mesh_attributes_are_consistent_and_indexed() {
+        let (positions, normals, colors, indices) =
+            sun_disc_parts(&build_sun_disc_mesh(sun_disc_distance(), sun_disc_dir()));
+        assert_eq!(
+            positions.len(),
+            1 + SUN_DISC_RINGS.len() * SUN_DISC_SEGMENTS
+        );
+        assert_eq!(normals.len(), positions.len());
+        assert_eq!(colors.len(), positions.len());
+        // 1 core-fan triangle + 3 two-triangle bands per segment.
+        assert_eq!(indices.len() % 3, 0);
+        assert_eq!(indices.len(), 3 * 7 * SUN_DISC_SEGMENTS);
+        assert_eq!(indices.len() / 3, 7 * SUN_DISC_SEGMENTS);
+        assert!(indices.iter().all(|i| (*i as usize) < positions.len()));
+    }
+
+    #[test]
+    fn sun_disc_vertices_lie_on_the_facing_plane_and_fit_the_dome() {
+        let dir = sun_disc_dir();
+        let distance = sun_disc_distance();
+        let (positions, normals, colors, _) =
+            sun_disc_parts(&build_sun_disc_mesh(distance, sun_disc_dir()));
+        let centre = dir * distance;
+        for (position, normal) in positions.iter().zip(&normals) {
+            let position = Vec3::from_array(*position);
+            assert!(position.is_finite());
+            assert!(
+                (position - centre).dot(dir).abs() < 1e-3,
+                "off-plane vertex {position:?}"
+            );
+            let from_origin = position.length();
+            assert!(from_origin >= distance - SUN_DISC_RADIUS_M - 1e-3);
+            assert!(from_origin <= distance + SUN_DISC_RADIUS_M + 1e-3);
+            let normal = Vec3::from_array(*normal);
+            assert!(normal.is_finite());
+            assert!(
+                (normal + dir).length() < 1e-5,
+                "normal does not face the arena"
+            );
+        }
+        assert!(colors.iter().flatten().all(|c| c.is_finite()));
+        // The whole disc sits inside the dome (no clipping / z-fighting).
+        assert!(distance + SUN_DISC_RADIUS_M < DOME_RADIUS_M);
+    }
+
+    #[test]
+    fn sun_disc_core_is_bright_and_fades_monotonically_to_zero_alpha() {
+        let dir = sun_disc_dir();
+        let distance = sun_disc_distance();
+        let (positions, _, colors, _) =
+            sun_disc_parts(&build_sun_disc_mesh(distance, sun_disc_dir()));
+        // Vertex 0 is the disc centre, so it points exactly at the sun.
+        let core_pos = Vec3::from_array(positions[0]);
+        assert!((core_pos - dir * distance).length() < 1e-4);
+        assert!((core_pos.normalize().dot(dir) - 1.0).abs() < 1e-5);
+        let core = colors[0];
+        assert_eq!(core, SUN_DISC_CORE_RGBA);
+        assert!(core[0] > 1.0 && core[1] > 1.0 && core[2] > 1.0);
+        assert_eq!(core[3], 1.0);
+
+        let mut prev_alpha = core[3];
+        let mut prev_brightness = luminance(core);
+        for (ring, &(_, ring_color)) in SUN_DISC_RINGS.iter().enumerate() {
+            let color = colors[1 + ring * SUN_DISC_SEGMENTS];
+            assert_eq!(color, ring_color);
+            assert!(color[3] <= prev_alpha, "alpha rises at ring {ring}");
+            let brightness = luminance(color);
+            assert!(
+                brightness <= prev_brightness,
+                "brightness rises at ring {ring}"
+            );
+            prev_alpha = color[3];
+            prev_brightness = brightness;
+        }
+        assert_eq!(prev_alpha, 0.0);
+    }
+
+    #[test]
+    fn sun_disc_degenerate_inputs_stay_finite() {
+        let distance = sun_disc_distance();
+        let bad_dirs = [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        ];
+        for bad in bad_dirs {
+            let (positions, normals, colors, indices) =
+                sun_disc_parts(&build_sun_disc_mesh(distance, bad));
+            assert!(!positions.is_empty());
+            assert_eq!(normals.len(), positions.len());
+            assert_eq!(colors.len(), positions.len());
+            assert!(positions.iter().flatten().all(|v| v.is_finite()));
+            assert!(normals.iter().flatten().all(|v| v.is_finite()));
+            assert!(colors.iter().flatten().all(|v| v.is_finite()));
+            assert!(indices.iter().all(|i| (*i as usize) < positions.len()));
+            // Fallback direction: the disc plane sits at y == distance.
+            for position in &positions {
+                assert!((position[1] - distance).abs() < 1e-3);
+            }
+        }
+        // Invalid placement radius: empty but valid, no panic / no NaNs.
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let (positions, normals, colors, indices) =
+                sun_disc_parts(&build_sun_disc_mesh(bad, Vec3::Y));
+            assert!(positions.is_empty());
+            assert!(normals.is_empty());
+            assert!(colors.is_empty());
+            assert!(indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn sun_disc_mesh_is_deterministic() {
+        let distance = sun_disc_distance();
+        let first = build_sun_disc_mesh(distance, sun_disc_dir());
+        let second = build_sun_disc_mesh(distance, sun_disc_dir());
+        let (p1, n1, c1, i1) = sun_disc_parts(&first);
+        let (p2, n2, c2, i2) = sun_disc_parts(&second);
+        assert_eq!(p1, p2);
+        assert_eq!(n1, n2);
+        assert_eq!(c1, c2);
+        assert_eq!(i1, i2);
     }
 }
