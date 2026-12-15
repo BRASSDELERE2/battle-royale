@@ -503,7 +503,8 @@ fn safe_nonneg(v: f32) -> f32 {
 /// Lines of the Tab-held scoreboard overlay. Pure and deterministic (no
 /// Bevy resources); rows are plain printable ASCII:
 ///
-/// - header: `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius}m`
+/// - header: `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius}m  NEXT
+///   {mm}:{ss}` (time remaining until the next zone shrink)
 /// - local row: `YOU  HP {hp}/{max}  KILLS {kills}` while alive, else
 ///   `YOU  OUT`
 /// - one row per remote, sorted by id ascending: `#{id}  {hp}/{max}` when
@@ -512,6 +513,11 @@ fn safe_nonneg(v: f32) -> f32 {
 /// Health, max health and zone radius are rounded to whole numbers;
 /// non-finite or negative inputs fall back to `0`, so the output is always
 /// finite and can never panic.
+///
+/// `zone_next_s` (seconds until the next zone shrink) is clamped to be
+/// finite and non-negative, then truncated to whole seconds and split into
+/// `mm:ss` with the same convention as `format_status`'s `ZONE` timer,
+/// i.e. `75.0 -> "1:15"`, `59.9 -> "0:59"`, `0.0 -> "0:00"`.
 #[allow(clippy::too_many_arguments)] // flat pure helper: one scalar per HUD field
 pub fn scoreboard_rows(
     remotes: &[(u16, u8)],
@@ -520,14 +526,22 @@ pub fn scoreboard_rows(
     local_kills: u32,
     max_health: f32,
     zone_radius: f32,
+    zone_next_s: f32,
     alive: u32,
     total: u32,
 ) -> Vec<String> {
     let max_hp = safe_nonneg(max_health).round();
     let radius = safe_nonneg(zone_radius).round();
+    let next = if zone_next_s.is_finite() {
+        zone_next_s.max(0.0)
+    } else {
+        0.0
+    };
+    let mm = (next as u32) / 60;
+    let ss = (next as u32) % 60;
     let mut rows = Vec::with_capacity(remotes.len() + 2);
     rows.push(format!(
-        "SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m"
+        "SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}"
     ));
     if local_alive {
         let hp = safe_nonneg(local_hp).round();
@@ -2137,6 +2151,7 @@ fn update_hud(
                 local.kills,
                 cfg.max_health,
                 local.zone_radius,
+                zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
                 alive,
                 total,
             )
@@ -3018,20 +3033,22 @@ mod tests {
 
     #[test]
     fn scoreboard_rows_header_and_local_alive() {
-        let rows = scoreboard_rows(&[], 73.6, true, 4, 100.0, 142.4, 5, 12);
+        let rows = scoreboard_rows(&[], 73.6, true, 4, 100.0, 142.4, 45.0, 5, 12);
         assert_eq!(rows.len(), 2, "{rows:?}");
         let header = &rows[0];
         assert!(header.contains("ALIVE 5/12"), "{header}");
         assert!(header.contains("ZONE R142m"), "{header}");
+        assert!(header.contains("NEXT 0:45"), "{header}");
+        assert_eq!(header, "SCOREBOARD  ALIVE 5/12  ZONE R142m  NEXT 0:45");
         assert_eq!(rows[1], "YOU  HP 74/100  KILLS 4");
     }
 
     #[test]
     fn scoreboard_rows_local_dead_shows_out() {
-        let rows = scoreboard_rows(&[], 0.0, false, 2, 100.0, 80.0, 3, 10);
+        let rows = scoreboard_rows(&[], 0.0, false, 2, 100.0, 80.0, 45.0, 3, 10);
         assert_eq!(rows[1], "YOU  OUT");
         // Dead local player shows OUT even with leftover health values.
-        let rows = scoreboard_rows(&[], 40.0, false, 2, 100.0, 80.0, 3, 10);
+        let rows = scoreboard_rows(&[], 40.0, false, 2, 100.0, 80.0, 45.0, 3, 10);
         assert_eq!(rows[1], "YOU  OUT");
     }
 
@@ -3039,7 +3056,7 @@ mod tests {
     fn scoreboard_rows_remotes_sorted_and_formatted() {
         // Deliberately unsorted input; duplicate-free ids.
         let remotes = [(7u16, 35u8), (2, 100), (11, 0), (4, 61), (9, 0)];
-        let rows = scoreboard_rows(&remotes, 55.0, true, 1, 100.0, 100.0, 4, 20);
+        let rows = scoreboard_rows(&remotes, 55.0, true, 1, 100.0, 100.0, 45.0, 4, 20);
         assert_eq!(rows.len(), 2 + remotes.len(), "{rows:?}");
         assert_eq!(rows[1], "YOU  HP 55/100  KILLS 1");
         assert_eq!(rows[2], "#2  100/100");
@@ -3073,7 +3090,7 @@ mod tests {
             f32::MIN,
             f32::MAX,
         ] {
-            let rows = scoreboard_rows(&[(1, 50)], bad, true, 0, bad, bad, 1, 1);
+            let rows = scoreboard_rows(&[(1, 50)], bad, true, 0, bad, bad, bad, 1, 1);
             for row in &rows {
                 assert!(
                     !row.contains("NaN") && !row.contains("inf") && !row.contains("-"),
@@ -3082,25 +3099,62 @@ mod tests {
             }
             assert!(rows[0].contains("ALIVE 1/1"), "{:?}", rows[0]);
             assert!(rows[0].contains("ZONE R"), "{:?}", rows[0]);
+            assert!(rows[0].contains("NEXT "), "{:?}", rows[0]);
+            if !bad.is_finite() || bad <= 0.0 {
+                assert!(rows[0].ends_with("NEXT 0:00"), "{:?}", rows[0]);
+            }
         }
         // NaN/negative zone radius prints as R0m without panicking.
-        let rows = scoreboard_rows(&[], 50.0, true, 0, 100.0, f32::NAN, 1, 2);
-        assert_eq!(rows[0], "SCOREBOARD  ALIVE 1/2  ZONE R0m");
+        let rows = scoreboard_rows(&[], 50.0, true, 0, 100.0, f32::NAN, 0.0, 1, 2);
+        assert_eq!(rows[0], "SCOREBOARD  ALIVE 1/2  ZONE R0m  NEXT 0:00");
         assert_eq!(rows[1], "YOU  HP 50/100  KILLS 0");
-        let rows = scoreboard_rows(&[], f32::NAN, true, 0, 100.0, -10.0, 1, 2);
+        let rows = scoreboard_rows(&[], f32::NAN, true, 0, 100.0, -10.0, 0.0, 1, 2);
         assert_eq!(rows[1], "YOU  HP 0/100  KILLS 0");
     }
 
     #[test]
     fn scoreboard_rows_remote_hp_boundaries() {
         let remotes = [(0u16, 1u8), (1, 0), (2, 255), (3, 99)];
-        let rows = scoreboard_rows(&remotes, 100.0, true, 9, 100.0, 0.0, 4, 4);
-        assert_eq!(rows[0], "SCOREBOARD  ALIVE 4/4  ZONE R0m");
+        let rows = scoreboard_rows(&remotes, 100.0, true, 9, 100.0, 0.0, 0.0, 4, 4);
+        assert_eq!(rows[0], "SCOREBOARD  ALIVE 4/4  ZONE R0m  NEXT 0:00");
         assert_eq!(rows[1], "YOU  HP 100/100  KILLS 9");
         assert_eq!(rows[2], "#0  1/100");
         assert_eq!(rows[3], "#1  OUT");
         assert_eq!(rows[4], "#2  255/100");
         assert_eq!(rows[5], "#3  99/100");
+    }
+
+    #[test]
+    fn scoreboard_rows_header_includes_next_shrink() {
+        let header = |zone_next_s: f32| {
+            scoreboard_rows(&[], 100.0, true, 0, 100.0, 100.0, zone_next_s, 1, 2)[0].clone()
+        };
+        assert_eq!(header(75.0), "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 1:15");
+        assert!(header(75.0).ends_with("NEXT 1:15"));
+        assert_eq!(header(0.0), "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 0:00");
+        assert_eq!(
+            header(-12.5),
+            "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 0:00"
+        );
+        assert_eq!(
+            header(f32::NAN),
+            "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 0:00"
+        );
+        assert_eq!(
+            header(f32::INFINITY),
+            "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 0:00"
+        );
+        assert_eq!(
+            header(f32::NEG_INFINITY),
+            "SCOREBOARD  ALIVE 1/2  ZONE R100m  NEXT 0:00"
+        );
+        // Truncation convention mirrors format_status's zone timer.
+        assert!(format_status(2, 59.9, 100.0, 1, 2, 0).contains("ZONE 0:59"));
+        assert!(header(59.9).ends_with("NEXT 0:59"));
+        assert!(header(60.0).ends_with("NEXT 1:00"));
+        assert!(header(90.0).ends_with("NEXT 1:30"));
+        assert!(header(3599.0).ends_with("NEXT 59:59"));
+        assert!(header(3600.0).ends_with("NEXT 60:00"));
     }
 
     #[test]
