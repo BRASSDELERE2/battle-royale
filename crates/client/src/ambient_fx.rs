@@ -53,8 +53,14 @@
 //! blue-white) and [`MOTE_WARM_RGB`] (sunlit gold, close to the [`MOTE_RGB`]
 //! reference). Some motes read slightly cooler like pale dust, others warmer
 //! and more golden, so the cloud gains depth and variety while staying
-//! subtle and warm-biased overall. Both the initial [`build_motes_mesh`] and
-//! the per-frame rewrite in `update_motes` write these per-mote RGB values;
+//! subtle and warm-biased overall. On live frames the tint also breathes
+//! gently in step with the twinkle via [`mote_tint_at`]`(index, t)`: dimmer
+//! motes pull slightly toward [`MOTE_COOL_RGB`] and brighter ones slightly
+//! toward [`MOTE_WARM_RGB`] (fractions [`MOTE_TINT_COOL_PULL`] and
+//! [`MOTE_TINT_WARM_PULL`]), keeping each mote's base variation; non-finite
+//! time returns the base [`mote_color`] tint. The initial [`build_motes_mesh`]
+//! keeps using the fixed [`mote_color`] tint as its rest starting point,
+//! while the per-frame rewrite in `update_motes` writes the breathing tints;
 //! only the alpha channel fades and twinkles.
 //!
 //! Visibility: hidden outside a live match (`LocalPlayer::lobby_state != 2`,
@@ -128,6 +134,12 @@ pub const MOTE_TWINKLE_MIN: f32 = 0.65;
 /// (1.0) at the crest, in step with its alpha twinkle. Deliberately gentler
 /// than the alpha range so the motes still read as dust, not pulsing sprites.
 pub const MOTE_SIZE_TWINKLE_MIN: f32 = 0.8;
+/// Fractional pull of a mote's colour toward [`MOTE_COOL_RGB`] at the
+/// trough of its twinkle (dimmest / smallest phase): 0.30.
+pub const MOTE_TINT_COOL_PULL: f32 = 0.30;
+/// Fractional pull of a mote's colour toward [`MOTE_WARM_RGB`] at the
+/// crest of its twinkle (brightest / largest phase): 0.25.
+pub const MOTE_TINT_WARM_PULL: f32 = 0.25;
 
 /// Vertices per cube in the merged mesh.
 const VERTS_PER_MOTE: usize = 8;
@@ -305,6 +317,36 @@ pub fn mote_size_scale(index: usize, t: f32) -> f32 {
     MOTE_SIZE_TWINKLE_MIN + (1.0 - MOTE_SIZE_TWINKLE_MIN) * s
 }
 
+/// Per-mote colour at time `t` (seconds): the fixed [`mote_color`]`(index)`
+/// base tint with a gentle warm/cool breath tied to the same twinkle phase
+/// as [`mote_twinkle`]. Non-finite `t` returns the base tint exactly.
+/// Otherwise `s = ((mote_twinkle(index, t) - MOTE_TWINKLE_MIN) / (1.0 -
+/// MOTE_TWINKLE_MIN)).clamp(0.0, 1.0)` (0 at twinkle trough, 1 at crest)
+/// and each channel is `base + (cool - base) * MOTE_TINT_COOL_PULL * (1 - s) +
+/// (warm - base) * MOTE_TINT_WARM_PULL * s`: dimmer motes drift toward pale
+/// blue-white while brighter motes warm toward sunlit gold, keeping the
+/// per-index base variation. Always finite, every channel in 0.0..=1.0. Pure
+/// and deterministic.
+pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
+    let base = mote_color(index);
+    if !t.is_finite() {
+        return base;
+    }
+    let span = 1.0 - MOTE_TWINKLE_MIN;
+    if span <= 0.0 {
+        return base;
+    }
+    let w = mote_twinkle(index, t);
+    let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
+    let cool_k = MOTE_TINT_COOL_PULL * (1.0 - s);
+    let warm_k = MOTE_TINT_WARM_PULL * s;
+    [
+        base[0] + (MOTE_COOL_RGB[0] - base[0]) * cool_k + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
+        base[1] + (MOTE_COOL_RGB[1] - base[1]) * cool_k + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
+        base[2] + (MOTE_COOL_RGB[2] - base[2]) * cool_k + (MOTE_WARM_RGB[2] - base[2]) * warm_k,
+    ]
+}
+
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`.
 ///
@@ -335,15 +377,16 @@ pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
 /// Build the initial merged mote mesh: [`MOTE_COUNT`] axis-aligned cubes of
 /// edge [`MOTE_SIZE_M`] centred at their [`mote_offset`], with upward normals
 /// (the material is unlit, so they are inert) and RGBA vertex colours: RGB is
-/// the mote's fixed colour temperature from [`mote_color`] (warm gold to pale
-/// cool, varying per mote) and alpha is [`mote_alpha`] of the offset's
+/// the mote's fixed base colour temperature from [`mote_color`] (warm gold to
+/// pale cool, varying per mote) and alpha is [`mote_alpha`] of the offset's
 /// distance from the camera origin. Deterministic: two calls produce identical
 /// buffers.
 ///
 /// The Update system overwrites every position (including the per-mote
-/// twinkling cube size from [`mote_size_scale`]) and colour each frame; this
-/// build only needs to be a valid starting point of rest full-size
-/// ([`MOTE_SIZE_M`]) cubes so the mesh exists (and is testable) before the
+/// twinkling cube size from [`mote_size_scale`]) and colour (the breathing
+/// tint from [`mote_tint_at`]) each frame; this build only needs to be a valid
+/// starting point of rest full-size ([`MOTE_SIZE_M`]) cubes with the fixed
+/// base [`mote_color`] tint so the mesh exists (and is testable) before the
 /// first live frame.
 pub fn build_motes_mesh() -> Mesh {
     let half = MOTE_SIZE_M * 0.5;
@@ -410,14 +453,15 @@ fn spawn_motes(
 
 /// Update system: while a live match is running, rewrite the merged mesh's
 /// world-space corner positions and per-vertex colours so the cloud drifts
-/// with the camera. Each mote's RGB is its fixed colour temperature from
-/// [`mote_color`] (warm gold to pale cool, precomputed once per frame as it is
-/// constant per index), and its alpha is the distance fade multiplied by its
-/// gentle per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
+/// with the camera. Each mote's RGB is its breathing colour temperature from
+/// [`mote_tint_at`] (the fixed [`mote_color`] base tint pulled gently toward
+/// [`MOTE_COOL_RGB`] at the twinkle trough and [`MOTE_WARM_RGB`] at the crest,
+/// precomputed once per frame), and its alpha is the distance fade multiplied
+/// by its gentle per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
 /// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). In step with
-/// that alpha, each cube's half-edge is scaled by [`mote_size_scale`]
-/// (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is also a slightly
-/// smaller speck. Hidden in the
+/// that alpha and tint breath, each cube's half-edge is scaled by
+/// [`mote_size_scale`] (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is
+/// also a slightly smaller, cooler speck. Hidden in the
 /// lobby/countdown/match-over, before the game resources exist, and before
 /// the world camera spawns.
 ///
@@ -466,7 +510,7 @@ fn update_motes(
     }
 
     let base_half = MOTE_SIZE_M * 0.5;
-    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(mote_color);
+    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(|index| mote_tint_at(index, t));
     for (mesh3d, mut vis) in &mut motes {
         *vis = Visibility::Inherited;
         let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
@@ -1179,5 +1223,145 @@ mod tests {
                 assert_eq!(s, mote_size_scale(index, t));
             }
         }
+    }
+
+    #[test]
+    fn mote_tint_at_breathes_warm_cool_and_guards() {
+        let cool_pull = MOTE_TINT_COOL_PULL;
+        let warm_pull = MOTE_TINT_WARM_PULL;
+        assert!(cool_pull.is_finite() && cool_pull > 0.0 && cool_pull < 0.5);
+        assert!(warm_pull.is_finite() && warm_pull > 0.0 && warm_pull < 0.5);
+
+        for index in [0usize, 1, 3, 12, 17, MOTE_COUNT - 1] {
+            let base = mote_color(index);
+
+            // Non-finite time returns the fixed base tint bit-for-bit.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let tint = mote_tint_at(index, bad);
+                assert_eq!(
+                    tint, base,
+                    "mote {index} tint at bad t={bad} should be base {base:?}"
+                );
+                for ch in 0..3 {
+                    assert_eq!(tint[ch].to_bits(), base[ch].to_bits());
+                }
+            }
+
+            let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+            let t_crest = (std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let t_trough = (3.0 * std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let w_crest = mote_twinkle(index, t_crest);
+            let w_trough = mote_twinkle(index, t_trough);
+            assert!(
+                (w_crest - 1.0).abs() < 1e-5,
+                "mote {index} twinkle at crest {w_crest} should be 1.0"
+            );
+            assert!(
+                (w_trough - MOTE_TWINKLE_MIN).abs() < 1e-5,
+                "mote {index} twinkle at trough {w_trough} should be {MOTE_TWINKLE_MIN}"
+            );
+
+            let crest = mote_tint_at(index, t_crest);
+            let trough = mote_tint_at(index, t_trough);
+            for ch in 0..3 {
+                let expected_crest = base[ch] + (MOTE_WARM_RGB[ch] - base[ch]) * warm_pull;
+                let expected_trough = base[ch] + (MOTE_COOL_RGB[ch] - base[ch]) * cool_pull;
+                assert!(
+                    (crest[ch] - expected_crest).abs() < 1e-5,
+                    "mote {index} ch {ch} crest tint {} != expected {expected_crest}",
+                    crest[ch]
+                );
+                assert!(
+                    (trough[ch] - expected_trough).abs() < 1e-5,
+                    "mote {index} ch {ch} trough tint {} != expected {expected_trough}",
+                    trough[ch]
+                );
+            }
+            assert!(
+                (0..3).any(|ch| (crest[ch] - trough[ch]).abs() > 1e-4),
+                "mote {index} crest tint {crest:?} matches trough tint {trough:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mote_tint_at_is_bounded_periodic_and_keeps_base_variation() {
+        let period = std::f32::consts::TAU / MOTE_TWINKLE_RATE;
+        let indices = [0usize, 2, 7, 17, MOTE_COUNT - 1];
+        let samples = [0.0f32, 0.4, 1.3, 7.7, 20.0];
+
+        for index in indices {
+            for t in samples {
+                let tint = mote_tint_at(index, t);
+                assert!(
+                    tint.iter().all(|c| c.is_finite()),
+                    "mote {index} tint at t={t} not finite: {tint:?}"
+                );
+                for (ch, value) in tint.iter().enumerate() {
+                    assert!(
+                        (0.0..=1.0).contains(value),
+                        "mote {index} ch {ch} at t={t} out of range: {value}"
+                    );
+                }
+                assert_eq!(
+                    tint,
+                    mote_tint_at(index, t),
+                    "mote {index} tint at t={t} not deterministic"
+                );
+            }
+
+            let base = mote_color(index);
+            let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+            let t_crest = (std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let t_trough = (3.0 * std::f32::consts::FRAC_PI_2 - phase) / MOTE_TWINKLE_RATE;
+            let crest = mote_tint_at(index, t_crest);
+            let trough = mote_tint_at(index, t_trough);
+            for ch in 0..3 {
+                let warm_lo = base[ch].min(MOTE_WARM_RGB[ch]) - 1e-5;
+                let warm_hi = base[ch].max(MOTE_WARM_RGB[ch]) + 1e-5;
+                assert!(
+                    (warm_lo..=warm_hi).contains(&crest[ch]),
+                    "mote {index} ch {ch} crest {} outside base/warm",
+                    crest[ch]
+                );
+                let cool_lo = base[ch].min(MOTE_COOL_RGB[ch]) - 1e-5;
+                let cool_hi = base[ch].max(MOTE_COOL_RGB[ch]) + 1e-5;
+                assert!(
+                    (cool_lo..=cool_hi).contains(&trough[ch]),
+                    "mote {index} ch {ch} trough {} outside base/cool",
+                    trough[ch]
+                );
+            }
+
+            for t in [0.0f32, 0.37, 1.2, 2.9] {
+                let here = mote_tint_at(index, t);
+                let shifted = mote_tint_at(index, t + period);
+                for ch in 0..3 {
+                    assert!(
+                        (here[ch] - shifted[ch]).abs() < 1e-4,
+                        "mote {index} ch {ch} not periodic at t={t}: {} vs {}",
+                        here[ch],
+                        shifted[ch]
+                    );
+                }
+            }
+        }
+
+        // Distinct indices keep distinct tints at their own crest moments:
+        // the per-index base variation survives the warm pull.
+        let phase0 = hash_unit(0, 0x54_00) * std::f32::consts::TAU;
+        let phase1 = hash_unit(1, 0x54_00) * std::f32::consts::TAU;
+        let crest0 = mote_tint_at(
+            0,
+            (std::f32::consts::FRAC_PI_2 - phase0) / MOTE_TWINKLE_RATE,
+        );
+        let crest1 = mote_tint_at(
+            1,
+            (std::f32::consts::FRAC_PI_2 - phase1) / MOTE_TWINKLE_RATE,
+        );
+        assert!(
+            (0..3).any(|ch| crest0[ch].to_bits() != crest1[ch].to_bits()),
+            "indices 0 and 1 share a crest tint: {crest0:?} vs {crest1:?}"
+        );
     }
 }
