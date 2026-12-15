@@ -374,7 +374,13 @@ Working, in the current build:
   server's `validate_grapple` rule; it only shows during a live match
   (hidden while dead and in the lobby, countdown and ended states), and
   its base and emissive glow pulse toward a brighter warm-white peak in
-  sync with its scale pulse and spin. While attached, the taut gizmo rope
+  sync with its scale pulse and spin. While the grapple is actually
+  attached, a second pooled cyan/ice-blue octahedron marker
+  (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
+  spin) marks the attached anchor (lifted toward the eye by 0.03 m); it
+  only shows during live matches with an alive local player and is hidden
+  otherwise, and the existing warm-gold aim marker is unchanged. While
+  attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
   (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
