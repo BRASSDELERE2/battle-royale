@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#601)
+## Client feature/graphics pass (2026-12-15, PRs #394-#603)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1760,6 +1760,25 @@
   updated with a footstep-dust parity paragraph; tests
   `footstep_sprinting_threshold_and_guards` and
   `footstep_dust_matches_sprint_state`.
+- **HUD owned weapon slot strip (#603)**: `hud.rs` gains pure
+  `pub fn weapon_slots_line(slots: &[(&str, &str, u32)], current_id:
+  &str) -> String`: one segment per owned weapon in slot order, 1-based
+  slot number + trimmed upper-cased weapon name (blank name falls back to
+  the trimmed upper-cased id) + cached magazine `ammo`, the slot whose id
+  exactly equals `current_id` wrapped in square brackets, segments joined
+  by two spaces (e.g. `[1 RIFLE 30]  2 SMG 18`); an empty slice yields an
+  empty string, output is single-line and deterministic. New
+  `WeaponSlotsText` marker component; `HudTextRow` gained `weapon_slots:
+  Option<&'w WeaponSlotsText>`; pooled `HudWeaponSlots` text node spawned
+  via `child_text` (14 px, pale bluish-white) in the bottom-right
+  `HudPanel` right after `AmmoSubText`, sharing panel/menu hide logic and
+  the row `show = !hide_hud`. `update_hud` builds the strip only on the
+  ~0.1 s refresh tick from `local.owned_weapons` + `local.ammo_by_weapon`
+  (falling back to `mag_size`) and the row loop writes it only when
+  changed. Module docs updated with an owned-weapon slot strip bullet;
+  tests `weapon_slots_line_formats_slots_and_marks_active`,
+  `weapon_slots_line_trims_names_and_falls_back_to_id` and
+  `weapon_slots_line_handles_many_slots`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
