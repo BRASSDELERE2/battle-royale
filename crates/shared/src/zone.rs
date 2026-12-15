@@ -776,6 +776,35 @@ mod tests {
     }
 
     #[test]
+    fn stage18_mid_shrink_is_pinned_at_floor() {
+        // Stage-18 midpoint (t = 1620 + 22.5 s): stage 18 starts
+        // at 1620 s (18 * 90 s interval), shrink window is
+        // interval * 0.5 = 45 s, so midpoint is t=1642.5 s.
+        // Target is max(200 * 0.75^18, 5) = max(1.1275, 5) = 5.0
+        // exactly, and prev_radius is likewise floored:
+        // max(200 * 0.75^17, 5) = max(1.5034, 5) = 5.0, because
+        // both apply `.max(cfg.zone_end_radius)`. After stage 13
+        // settles at 5.0, `current_radius == target_radius == 5.0`,
+        // so the `current_radius > target_radius` guard is false:
+        // shrink_progress stays at its 0.0 reset on stage advance
+        // instead of accumulating to the ~0.5 midpoint seen at
+        // geometric (unfloored) stages, and current stays pinned
+        // at the floor. Exact equality is therefore sound: no
+        // f32 accumulation happens once the guard stops progress,
+        // mirroring the stage-14/15/16 floor tests. `run` ticks
+        // `(secs / dt) as u64` times: 1642.5 s is 98550 ticks.
+        // Damage keeps scaling despite the radius floor pinning.
+        let cfg = Config::default();
+        let mut z = ZoneState::new(&cfg, Vec3::ZERO);
+        run(&mut z, &cfg, 1642.5);
+        assert_eq!(z.stage, 18);
+        assert_eq!(z.target_radius, cfg.zone_end_radius);
+        assert_eq!(z.shrink_progress, 0.0);
+        assert_eq!(z.current_radius, cfg.zone_end_radius);
+        assert_eq!(z.damage_per_second(&cfg), 95.0); // 5 * (1 + 18)
+    }
+
+    #[test]
     fn stage17_shrink_settles_to_target_then_holds() {
         // Stage-17 settled plateau at the floor (cf. stage-16
         // settle/hold and stage-14/15/16 pinned-at-floor midpoints):
