@@ -26,7 +26,11 @@
 //! battle-royale loot beacon. Beams are spawned in the same fixed slot order
 //! as crates, never bob (steady beacon while the crate bobs beneath), stay
 //! out of the fog (`fog_enabled: false`) so distant beacons are not washed
-//! out, and never cast or receive shadows.
+//! out, and never cast or receive shadows. Each weapon class scales its
+//! beam's base height and cross-section ([`loot_beam_weapon_scale`],
+//! [`loot_beam_center_y_for`]): sniper beacons are the tallest and widest,
+//! LMG next, shotgun slightly wider than the rifle baseline, and SMG the
+//! shortest and narrowest, so beacon silhouette reads at a distance.
 //!
 //! Pickup highlight: the nearest floor-loot crate within
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
@@ -36,10 +40,12 @@
 //! (+/- [`LOOT_HIGHLIGHT_PULSE_AMP`] at [`LOOT_HIGHLIGHT_PULSE_RATE`] rad/s,
 //! a 0.92x..1.08x multiplier) to draw the eye to the focused pickup. Every
 //! other crate stays at scale 1.0. Beams are unit-scale stretches of their
-//! mesh and stay at 1.0 except the highlighted slot, whose beam widens to
-//! 1.6x in X/Z (and is 1.05x taller) and pulses with the same gentle breath,
-//! so the beacon points at the focused crate. The highlighted slot is picked
-//! per frame with an allocation-free iterator.
+//! mesh scaled by the weapon's base beacon scale
+//! ([`loot_beam_weapon_scale`]), and the highlighted slot's beam widens to
+//! 1.6x in X/Z (and is 1.05x taller) on top of that base and pulses with
+//! the same gentle breath ([`loot_beam_scale_for`]), so the beacon points at
+//! the focused crate. The highlighted slot is picked per frame with an
+//! allocation-free iterator.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -74,10 +80,6 @@ pub const LOOT_BEAM_WIDTH_M: f32 = 0.035;
 /// Clearance (metres) between the crate's hover centre and the bottom of
 /// the beam, so the beam sits above the 0.08 m half-height crate top.
 pub const LOOT_BEAM_BASE_ABOVE_HOVER_M: f32 = 0.22;
-/// Vertical offset from a loot anchor to the beam box centre: hover height
-/// plus clearance plus half the beam height.
-const LOOT_BEAM_CENTER_OFFSET_Y: f32 =
-    LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5;
 /// Uniform scale applied to the nearest in-range loot crate so the crate the
 /// `[E]` prompt would pick up stands out from the rest of the loot field.
 pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
@@ -167,14 +169,44 @@ pub fn loot_wobble(t: f32, phase: f32) -> (f32, f32) {
     (tilt_x, tilt_z)
 }
 
-/// Y centre of the marker beam box placed above a loot anchor at `anchor_y`.
+/// Per-weapon loot beacon base scale relative to the pooled beam mesh
+/// (`LOOT_BEAM_WIDTH_M` x `LOOT_BEAM_HEIGHT_M`): x/z widen the beam
+/// cross-section and y stretches its height. Sniper 1.35 tall / 1.15 wide,
+/// lmg 1.2 tall / 1.1 wide, shotgun 1.1 tall / 1.15 wide, smg 0.85 tall /
+/// 0.9 wide, rifle and unknown/empty ids 1.0. Always finite and each
+/// component in [0.8, 1.4].
+pub fn loot_beam_weapon_scale(weapon_id: &str) -> Vec3 {
+    match weapon_id {
+        "sniper" => Vec3::new(1.15, 1.35, 1.15),
+        "lmg" => Vec3::new(1.1, 1.2, 1.1),
+        "shotgun" => Vec3::new(1.15, 1.1, 1.15),
+        "smg" => Vec3::new(0.9, 0.85, 0.9),
+        _ => Vec3::ONE,
+    }
+}
+
+/// Y centre of the marker beam box placed above a loot anchor at `anchor_y`
+/// for a weapon's base beacon height: hover height, plus clearance, plus
+/// half the beam height scaled by `loot_beam_weapon_scale(weapon_id).y`, so
+/// taller beacons stay anchored at the same bottom edge just above the crate.
+///
+/// The beam does not bob (steady beacon) while the crate bobs beneath it.
+/// A non-finite `anchor_y` is treated as 0, returning the offset-only part.
+pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
+    let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
+    let beam_height = LOOT_BEAM_HEIGHT_M * loot_beam_weapon_scale(weapon_id).y;
+    anchor_y + LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + beam_height * 0.5
+}
+
+/// Y centre of the marker beam box placed above a loot anchor at `anchor_y`,
+/// using the rifle baseline beacon height (legacy fixed-height semantics).
 ///
 /// The beam does not bob (steady beacon) while the crate bobs beneath it.
 /// A non-finite `anchor_y` is treated as 0, returning the offset-only part
 /// `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5`.
+#[allow(dead_code)] // legacy fixed-height (rifle baseline) API kept for compatibility and tests
 pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
-    let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
-    anchor_y + LOOT_BEAM_CENTER_OFFSET_Y
+    loot_beam_center_y_for(anchor_y, "rifle")
 }
 
 /// Pick the slot index with the smallest finite distance `<= range` from
@@ -254,6 +286,13 @@ pub fn loot_highlight_beam_scale_at(highlighted: bool, t: f32) -> Vec3 {
         return Vec3::ONE;
     }
     loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse(t))
+}
+
+/// Final marker-beam scale for a slot: the existing highlight breathing
+/// scale [`loot_highlight_beam_scale_at`] multiplied componentwise by the
+/// weapon's base beacon scale [`loot_beam_weapon_scale`]. Pure.
+pub fn loot_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
+    loot_highlight_beam_scale_at(highlighted, t) * loot_beam_weapon_scale(weapon_id)
 }
 
 pub fn install(app: &mut App) {
@@ -401,9 +440,13 @@ fn update_loot_visuals(
                 * Quat::from_rotation_z(tilt_z);
             tf.scale = Vec3::splat(loot_highlight_scale_at(nearest == Some(i), t));
             *vis = Visibility::Inherited;
-            btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
+            btf.translation = Vec3::new(
+                anchor.x,
+                loot_beam_center_y_for(anchor.y, &item.weapon_id),
+                anchor.z,
+            );
             btf.rotation = Quat::IDENTITY;
-            btf.scale = loot_highlight_beam_scale_at(nearest == Some(i), t);
+            btf.scale = loot_beam_scale_for(&item.weapon_id, nearest == Some(i), t);
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -791,5 +834,199 @@ mod tests {
             * Quat::from_rotation_z(z);
         assert!((q.length() - 1.0).abs() < 1e-4);
         assert!(q.is_near_identity(), "expected identity, got {q:?}");
+    }
+
+    #[test]
+    fn loot_beam_weapon_scale_per_weapon_and_catalog() {
+        assert_eq!(loot_beam_weapon_scale("rifle"), Vec3::ONE);
+        assert_eq!(loot_beam_weapon_scale(""), Vec3::ONE);
+        assert_eq!(loot_beam_weapon_scale("plasma-launcher"), Vec3::ONE);
+        let cases = [
+            ("sniper", Vec3::new(1.15, 1.35, 1.15)),
+            ("lmg", Vec3::new(1.1, 1.2, 1.1)),
+            ("shotgun", Vec3::new(1.15, 1.1, 1.15)),
+            ("smg", Vec3::new(0.9, 0.85, 0.9)),
+            ("rifle", Vec3::ONE),
+            ("", Vec3::ONE),
+            ("plasma-launcher", Vec3::ONE),
+        ];
+        for (id, expected) in cases {
+            let s = loot_beam_weapon_scale(id);
+            assert!(
+                (s - expected).length() < 1e-6,
+                "{id}: expected {expected:?}, got {s:?}"
+            );
+            assert_eq!(s, loot_beam_weapon_scale(id), "{id} not deterministic");
+        }
+        // Height ordering: smg shortest, then rifle baseline, up to sniper.
+        let smg = loot_beam_weapon_scale("smg");
+        let rifle = loot_beam_weapon_scale("rifle");
+        let shotgun = loot_beam_weapon_scale("shotgun");
+        let lmg = loot_beam_weapon_scale("lmg");
+        let sniper = loot_beam_weapon_scale("sniper");
+        assert!(smg.y < rifle.y);
+        assert!(rifle.y < shotgun.y);
+        assert!(shotgun.y < lmg.y);
+        assert!(lmg.y < sniper.y);
+        // Width ordering: smg narrowest, then rifle, lmg, and shotgun/sniper
+        // tie for widest (monotone non-decreasing).
+        assert!(smg.x < rifle.x);
+        assert!(rifle.x < lmg.x);
+        assert!(lmg.x < sniper.x);
+        assert!(sniper.x >= shotgun.x);
+        assert!((sniper.x - shotgun.x).abs() < 1e-6);
+        // Square cross-section for every case.
+        for (id, _) in cases {
+            let s = loot_beam_weapon_scale(id);
+            assert_eq!(s.x, s.z, "{id} cross-section not square");
+        }
+        // Every catalog weapon maps to a finite in-bounds scale.
+        for w in crate::game::weapon_catalog() {
+            let s = loot_beam_weapon_scale(&w.id);
+            for c in [s.x, s.y, s.z] {
+                assert!(c.is_finite(), "{} component {c} not finite", w.id);
+                assert!(
+                    (0.8..=1.4).contains(&c),
+                    "{} component {c} out of [0.8, 1.4]",
+                    w.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_center_y_for_scales_with_weapon_height() {
+        let anchor = 1.5;
+        let rifle = loot_beam_center_y_for(anchor, "rifle");
+        assert!(
+            (rifle - loot_beam_center_y(anchor)).abs() < 1e-5,
+            "rifle {rifle} should match legacy {}",
+            loot_beam_center_y(anchor)
+        );
+        let smg = loot_beam_center_y_for(anchor, "smg");
+        let shotgun = loot_beam_center_y_for(anchor, "shotgun");
+        let lmg = loot_beam_center_y_for(anchor, "lmg");
+        let sniper = loot_beam_center_y_for(anchor, "sniper");
+        assert!(
+            sniper > lmg,
+            "sniper {sniper} should sit higher than lmg {lmg}"
+        );
+        assert!(
+            lmg > rifle,
+            "lmg {lmg} should sit higher than rifle {rifle}"
+        );
+        assert!(
+            shotgun > rifle,
+            "shotgun {shotgun} should sit higher than rifle {rifle}"
+        );
+        assert!(
+            rifle > smg,
+            "rifle {rifle} should sit higher than smg {smg}"
+        );
+        // The sniper centre includes half the beam height scaled by 1.35.
+        let sniper_offset = sniper - anchor;
+        let expected_offset =
+            LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5 * 1.35;
+        assert!(
+            (sniper_offset - expected_offset).abs() < 1e-5,
+            "sniper offset {sniper_offset} != {expected_offset}"
+        );
+        // Non-finite anchors fall back to the offset-only centre for every
+        // catalog weapon, matching firing at anchor 0.0.
+        for w in crate::game::weapon_catalog() {
+            let at_zero = loot_beam_center_y_for(0.0, &w.id);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = loot_beam_center_y_for(bad, &w.id);
+                assert!(
+                    (got - at_zero).abs() < 1e-5,
+                    "{} bad anchor {bad} -> {got}, expected {at_zero}",
+                    w.id
+                );
+                assert!(got.is_finite(), "{} centre {got} not finite", w.id);
+            }
+            let a = loot_beam_center_y_for(anchor, &w.id);
+            assert_eq!(
+                a,
+                loot_beam_center_y_for(anchor, &w.id),
+                "{} not deterministic",
+                w.id
+            );
+            assert!(a.is_finite(), "{} centre {a} not finite", w.id);
+        }
+    }
+
+    #[test]
+    fn loot_beam_scale_for_combines_weapon_and_highlight() {
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let weapon = loot_beam_weapon_scale(id);
+            for t in [0.0, 0.2, 0.4, 0.7, 1.3, 2.6, 100.0] {
+                assert_eq!(
+                    loot_beam_scale_for(id, false, t),
+                    weapon,
+                    "{id} non-highlighted should equal base weapon scale at t={t}"
+                );
+                assert_eq!(
+                    loot_beam_scale_for(id, true, t),
+                    loot_highlight_beam_scale_at(true, t) * weapon,
+                    "{id} highlighted mismatch at t={t}"
+                );
+            }
+            // Non-finite t drops the pulse, keeping the static highlight base.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_beam_scale_for(id, false, bad), weapon);
+                assert_eq!(
+                    loot_beam_scale_for(id, true, bad),
+                    loot_highlight_beam_scale(true) * weapon
+                );
+            }
+            for t in [0.0, 0.4, 100.0] {
+                for highlighted in [false, true] {
+                    let s = loot_beam_scale_for(id, highlighted, t);
+                    for c in [s.x, s.y, s.z] {
+                        assert!(
+                            c.is_finite() && c > 0.0,
+                            "{id} component {c} invalid at t={t}"
+                        );
+                    }
+                    assert_eq!(
+                        s,
+                        loot_beam_scale_for(id, highlighted, t),
+                        "{id} not deterministic"
+                    );
+                }
+            }
+        }
+        // Sniper highlighted beacon is larger than rifle's on every axis.
+        for t in [0.0, 0.4, 1.7] {
+            let sniper = loot_beam_scale_for("sniper", true, t);
+            let rifle = loot_beam_scale_for("rifle", true, t);
+            assert!(
+                sniper.x > rifle.x,
+                "sniper x {sniper:?} <= rifle {rifle:?} at t={t}"
+            );
+            assert!(
+                sniper.y > rifle.y,
+                "sniper y {sniper:?} <= rifle {rifle:?} at t={t}"
+            );
+            assert!(
+                sniper.z > rifle.z,
+                "sniper z {sniper:?} <= rifle {rifle:?} at t={t}"
+            );
+        }
+        // Non-finite t falls back to static highlight base times weapon scale.
+        let sniper = loot_beam_weapon_scale("sniper");
+        assert_eq!(
+            loot_beam_scale_for("sniper", true, f32::NAN),
+            loot_highlight_beam_scale(true) * sniper
+        );
+        assert_eq!(loot_beam_scale_for("sniper", false, f32::NAN), sniper);
     }
 }
