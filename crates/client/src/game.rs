@@ -47,6 +47,14 @@
 //! behind, smg shallowest, rifle baseline). At rest the offset is exactly
 //! `(0.0, 0.0)`, leaving the resting pose bit-identical.
 //!
+//! Viewmodel inertia/lag: the three motion-trailing offsets, look sway
+//! ([`viewmodel_sway_offsets`]), strafe lag and airborne lag
+//! ([`viewmodel_lag_offset`]), are all scaled per equipped weapon by
+//! [`viewmodel_lag_scale`] (sniper trails most, then lmg and shotgun, smg
+//! snappiest, rifle baseline). The stored easing state stays unscaled and
+//! every offset is exactly `0.0` at rest, leaving the resting pose
+//! bit-identical.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -4446,6 +4454,43 @@ fn sway_step(current: f32, target: f32, dt: f32) -> f32 {
     }
 }
 
+/// Per-weapon viewmodel inertia/lag amplitude multiplier (look sway,
+/// strafe lag and airborne lag scale together): sniper 1.2 (most trailing),
+/// lmg 1.15, shotgun 1.1, smg 0.85 (snappiest), rifle 1.0 baseline and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_lag_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.2,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon scaled viewmodel lag offset (metres) for `offset` (strafe or
+/// airborne lag): non-finite `offset` yields `0.0`, otherwise
+/// `offset * viewmodel_lag_scale(weapon_id)`. Exactly `0.0` at rest. Finite
+/// and deterministic. Pure.
+pub fn viewmodel_lag_offset(offset: f32, weapon_id: &str) -> f32 {
+    if !offset.is_finite() {
+        return 0.0;
+    }
+    offset * viewmodel_lag_scale(weapon_id)
+}
+
+/// Per-weapon scaled look-sway offsets `(right_m, up_m)`: each component
+/// passed through [`viewmodel_lag_offset`], so non-finite components yield
+/// `0.0`, rest zeros stay exactly zero, and outputs are bounded
+/// `|right_m| <= SWAY_MAX_M * 1.5`, `|up_m| <= SWAY_MAX_M * 1.5`. Finite and
+/// deterministic. Pure.
+pub fn viewmodel_sway_offsets(sway_x: f32, sway_y: f32, weapon_id: &str) -> (f32, f32) {
+    (
+        viewmodel_lag_offset(sway_x, weapon_id),
+        viewmodel_lag_offset(sway_y, weapon_id),
+    )
+}
+
 /// Peak right-axis amplitude (metres) of the idle breathing sway at a
 /// complete standstill. Tiny on purpose (~4 mm at ~0.5 m from the eye):
 /// enough to keep the weapon feeling held rather than frozen to the
@@ -4632,6 +4677,12 @@ fn update_viewmodel(
     viewmodel.sway_x = sway_x;
     viewmodel.sway_y = sway_y;
     viewmodel.sway_init = true;
+    // Inertia/lag amplitudes scale per weapon (heavy guns trail more, SMG
+    // snappier; stored easing state stays unscaled). Every offset is exactly
+    // 0.0 at rest, leaving the resting pose bit-identical.
+    let (sway_x, sway_y) = viewmodel_sway_offsets(sway_x, sway_y, &local.weapon.id);
+    let strafe_lag = viewmodel_lag_offset(viewmodel.strafe_lag, &local.weapon.id);
+    let air_lag = viewmodel_lag_offset(viewmodel.air_lag, &local.weapon.id);
 
     let mut cam_tf: Option<Transform> = None;
     let mut fallback_tf: Option<Transform> = None;
@@ -4702,18 +4753,19 @@ fn update_viewmodel(
         // bit-identical when not sprinting.
         - up * sp * SPRINT_POSE_DOWN_M
         - fwd * sp * SPRINT_POSE_BACK_M
-        // Look sway: lag the whole gun slightly behind fast camera turns.
-        // Zero when aiming steady or on the first frame, so `base` is
-        // bit-identical to the existing pose then.
+        // Look sway: lag the whole gun slightly behind fast camera turns,
+        // amplitude scaled per weapon. Zero when aiming steady or on the
+        // first frame, so `base` is bit-identical to the existing pose then.
         + right * sway_x
         + up * sway_y
-        // Strafe inertia: trail the gun slightly opposite lateral motion;
+        // Strafe inertia: trail the gun slightly opposite lateral motion,
+        // amplitude scaled per weapon (heavy guns trail more, SMG snappier);
         // exactly 0.0 at rest, leaving the resting pose bit-identical.
-        + right * viewmodel.strafe_lag
+        + right * strafe_lag
         // Airborne inertia: trail the gun vertically opposite vertical
-        // motion; exactly 0.0 when grounded, dead, or at rest, leaving the
-        // resting pose bit-identical.
-        + up * viewmodel.air_lag
+        // motion, amplitude scaled per weapon; exactly 0.0 when grounded,
+        // dead, or at rest, leaving the resting pose bit-identical.
+        + up * air_lag
         // Idle breathing sway: vanishes at full movement (`idle_r` and
         // `idle_u` are exactly 0.0 then), leaving sprint poses intact.
         + right * idle_r
@@ -6347,6 +6399,189 @@ mod tests {
             sway_y.abs() < first_y.abs() * 0.1,
             "pitch sway {sway_y} did not decay from {first_y}"
         );
+    }
+
+    #[test]
+    fn viewmodel_lag_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_lag_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_lag_scale(""), 1.0);
+        assert_eq!(viewmodel_lag_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_lag_scale("sniper");
+        let lmg = viewmodel_lag_scale("lmg");
+        let shotgun = viewmodel_lag_scale("shotgun");
+        let smg = viewmodel_lag_scale("smg");
+        assert!((sniper - 1.2).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavy guns trail more, SMG trails least.
+        let rifle = viewmodel_lag_scale("rifle");
+        assert!(smg < rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle < shotgun, "rifle {rifle} shotgun {shotgun}");
+        assert!(shotgun < lmg, "shotgun {shotgun} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_lag_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(
+                viewmodel_lag_scale(id).to_bits(),
+                viewmodel_lag_scale(id).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn viewmodel_lag_offset_scales_and_guards() {
+        // Exactly 0.0 at rest for every catalog weapon, preserving the
+        // resting pose bit-identically.
+        for w in weapon_catalog() {
+            assert_eq!(viewmodel_lag_offset(0.0, &w.id), 0.0, "{} at rest", w.id);
+        }
+        // Scaling matches offset * scale per weapon.
+        for w in weapon_catalog() {
+            let scale = viewmodel_lag_scale(&w.id);
+            for offset in [0.02_f32, -0.03] {
+                let got = viewmodel_lag_offset(offset, &w.id);
+                assert!(got.is_finite(), "{} offset {offset} gave {got}", w.id);
+                assert!(
+                    (got - offset * scale).abs() < 1e-6,
+                    "{} offset {offset} gave {got} vs {}",
+                    w.id,
+                    offset * scale
+                );
+            }
+        }
+        // Non-finite offsets yield exactly 0.0.
+        for w in weapon_catalog() {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_lag_offset(bad, &w.id),
+                    0.0,
+                    "{} offset {bad}",
+                    w.id
+                );
+            }
+        }
+        // Heavy gun trails more than the rifle, which trails more than the SMG.
+        let sniper = viewmodel_lag_offset(0.05, "sniper").abs();
+        let rifle = viewmodel_lag_offset(0.05, "rifle").abs();
+        let smg = viewmodel_lag_offset(0.05, "smg").abs();
+        assert!(sniper > rifle, "sniper {sniper} rifle {rifle}");
+        assert!(rifle > smg, "rifle {rifle} smg {smg}");
+        let ratio = sniper / smg;
+        let expected_ratio = 1.2 / 0.85;
+        assert!(
+            (ratio - expected_ratio).abs() < 1e-4,
+            "sniper/smg ratio {ratio} != {expected_ratio}"
+        );
+        // Sweep: finite, linear in offset, bounded within 1.5x, deterministic.
+        for id in ["sniper", "smg"] {
+            let scale = viewmodel_lag_scale(id);
+            for step in 0..=100 {
+                let offset = -0.1_f32 + 0.2 * (step as f32 / 100.0);
+                let got = viewmodel_lag_offset(offset, id);
+                assert!(got.is_finite(), "{id} offset {offset} gave {got}");
+                assert!(
+                    got.abs() <= offset.abs() * 1.5 + 1e-6,
+                    "{id} offset {offset} gave {got}"
+                );
+                assert!(
+                    (got - offset * scale).abs() < 1e-6,
+                    "{id} offset {offset} gave {got} vs {}",
+                    offset * scale
+                );
+                assert_eq!(
+                    got.to_bits(),
+                    viewmodel_lag_offset(offset, id).to_bits(),
+                    "{id} offset {offset}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_sway_offsets_scale_both_axes_per_weapon() {
+        // Rest zeros stay exactly zero for every catalog weapon.
+        for w in weapon_catalog() {
+            assert_eq!(
+                viewmodel_sway_offsets(0.0, 0.0, &w.id),
+                (0.0, 0.0),
+                "{} at rest",
+                w.id
+            );
+        }
+        for w in weapon_catalog() {
+            let scale = viewmodel_lag_scale(&w.id);
+            // Non-finite axes are zeroed independently, the other axis scales.
+            let (right, up) = viewmodel_sway_offsets(f32::NAN, 0.02, &w.id);
+            assert_eq!(right, 0.0, "{} nan x", w.id);
+            assert!(
+                (up - 0.02 * scale).abs() < 1e-6,
+                "{} nan x up {up} vs {}",
+                w.id,
+                0.02 * scale
+            );
+            let (right, up) = viewmodel_sway_offsets(0.01, f32::INFINITY, &w.id);
+            assert_eq!(up, 0.0, "{} inf y", w.id);
+            assert!(
+                (right - 0.01 * scale).abs() < 1e-6,
+                "{} inf y right {right} vs {}",
+                w.id,
+                0.01 * scale
+            );
+            // Each component matches viewmodel_lag_offset.
+            let (right, up) = viewmodel_sway_offsets(0.02, -0.015, &w.id);
+            assert!(
+                (right - viewmodel_lag_offset(0.02, &w.id)).abs() < 1e-6,
+                "{} right {right}",
+                w.id
+            );
+            assert!(
+                (up - viewmodel_lag_offset(-0.015, &w.id)).abs() < 1e-6,
+                "{} up {up}",
+                w.id
+            );
+            // Inputs at the sway clamp yield SWAY_MAX_M * scale on each axis.
+            let (right, up) = viewmodel_sway_offsets(SWAY_MAX_M, SWAY_MAX_M, &w.id);
+            let expected = SWAY_MAX_M * scale;
+            assert!(right.is_finite() && up.is_finite(), "{} clamp", w.id);
+            assert!(
+                (right.abs() - expected).abs() < 1e-6,
+                "{} right {right}",
+                w.id
+            );
+            assert!((up.abs() - expected).abs() < 1e-6, "{} up {up}", w.id);
+            assert!(right.abs() >= SWAY_MAX_M * 0.5, "{} right {right}", w.id);
+            assert!(up.abs() >= SWAY_MAX_M * 0.5, "{} up {up}", w.id);
+            assert!(
+                right.abs() <= SWAY_MAX_M * 1.5 + 1e-5,
+                "{} right {right}",
+                w.id
+            );
+            assert!(up.abs() <= SWAY_MAX_M * 1.5 + 1e-5, "{} up {up}", w.id);
+        }
+        // Sniper trails more than rifle, which trails more than SMG on both axes.
+        let mag = |(r, u): (f32, f32)| (r * r + u * u).sqrt();
+        let sniper = mag(viewmodel_sway_offsets(0.02, 0.01, "sniper"));
+        let rifle = mag(viewmodel_sway_offsets(0.02, 0.01, "rifle"));
+        let smg = mag(viewmodel_sway_offsets(0.02, 0.01, "smg"));
+        assert!(sniper > rifle, "sniper {sniper} rifle {rifle}");
+        assert!(rifle > smg, "rifle {rifle} smg {smg}");
+        // Deterministic: repeated calls return bit-identical pairs.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg"] {
+            let a = viewmodel_sway_offsets(0.02, -0.015, id);
+            let b = viewmodel_sway_offsets(0.02, -0.015, id);
+            assert_eq!(a.0.to_bits(), b.0.to_bits(), "{id} right");
+            assert_eq!(a.1.to_bits(), b.1.to_bits(), "{id} up");
+        }
     }
 
     #[test]
