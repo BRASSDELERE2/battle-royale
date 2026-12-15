@@ -199,6 +199,52 @@ impl QualityChoice {
     }
 }
 
+/// Particle/VFX density choice offered in the settings screen: `Auto`
+/// follows the active quality preset's `vfx_density` (Low 0.5 / Medium
+/// 0.75 / High 1.0); the rest pin an explicit multiplier over that
+/// preset default. Read by `vfx::density` (the `BR_VFX_DENSITY` env
+/// override still wins for screenshots/benches).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FxDensityChoice {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl FxDensityChoice {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Low, Self::Medium, Self::High];
+
+    /// Value label shown on the Settings row.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Low => "50%",
+            Self::Medium => "75%",
+            Self::High => "100%",
+        }
+    }
+
+    /// Explicit VFX density multiplier, or `None` for `Auto` (defer to
+    /// the active quality preset).
+    pub fn to_multiplier(self) -> Option<f32> {
+        match self {
+            Self::Auto => None,
+            Self::Low => Some(0.5),
+            Self::Medium => Some(0.75),
+            Self::High => Some(1.0),
+        }
+    }
+
+    /// Cycle through `ALL` (wrapping); `dir` is +1 (next) or -1 (prev).
+    pub fn cycle(self, dir: i32) -> Self {
+        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as i32;
+        let n = Self::ALL.len() as i32;
+        Self::ALL[((idx + dir).rem_euclid(n)) as usize]
+    }
+}
+
 /// Mirror of `render::AaMode` for serde (render.rs has no serde derive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AaChoice {
@@ -285,6 +331,9 @@ pub struct PersistedSettings {
     /// Base vertical/horizontal world camera FOV in degrees (60..=110,
     /// default 75). game.rs applies the sprint FOV kick on top of this.
     pub world_fov_deg: f32,
+    /// VFX particle density: Auto follows the quality preset, the rest
+    /// pin 50/75/100% (see [`FxDensityChoice`]).
+    pub vfx_density: FxDensityChoice,
 }
 
 impl Default for PersistedSettings {
@@ -304,6 +353,7 @@ impl Default for PersistedSettings {
             ambience: 0.35,
             mouse_sensitivity: 1.0,
             world_fov_deg: WORLD_FOV_DEFAULT_DEG,
+            vfx_density: FxDensityChoice::Auto,
         }
     }
 }
@@ -386,7 +436,7 @@ impl PersistedSettings {
             .map(|s| format!("{s:.2}"))
             .unwrap_or_else(|| "preset-default".to_string());
         format!(
-            "quality={} aa={} render_scale={scale} fullscreen={} res={}x{} master={:.2} music={:.2} sfx={:.2} sens=x{:.2} fov={:.0}deg",
+            "quality={} aa={} render_scale={scale} fullscreen={} res={}x{} master={:.2} music={:.2} sfx={:.2} sens=x{:.2} fov={:.0}deg fx={}",
             self.quality.name(),
             aa,
             self.fullscreen,
@@ -397,6 +447,7 @@ impl PersistedSettings {
             self.sfx,
             self.mouse_sensitivity,
             self.world_fov_deg,
+            self.vfx_density.name(),
         )
     }
 }
@@ -597,6 +648,7 @@ enum MenuAction {
     Volume(VolumeKind, i32),
     Sensitivity(i32),
     Fov(i32),
+    FxDensity(i32),
 }
 
 #[derive(Resource, Default)]
@@ -606,8 +658,8 @@ fn row_count(screen: MenuScreen) -> usize {
     match screen {
         MenuScreen::Main => 3,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
-        // Sfx, Sensitivity, Field of view, Back
-        MenuScreen::Settings => 11,
+        // Sfx, Sensitivity, Field of view, Effects density, Back
+        MenuScreen::Settings => 12,
         MenuScreen::Credits => 1,
         MenuScreen::Hidden => 0,
     }
@@ -634,7 +686,8 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             7 => Some(MenuAction::Volume(VolumeKind::Sfx, dir)),
             8 => Some(MenuAction::Sensitivity(dir)),
             9 => Some(MenuAction::Fov(dir)),
-            10 => Some(MenuAction::Back),
+            10 => Some(MenuAction::FxDensity(dir)),
+            11 => Some(MenuAction::Back),
             _ => None,
         },
         MenuScreen::Credits => match idx {
@@ -839,6 +892,10 @@ fn handle_menu_action(
         }
         MenuAction::Fov(dir) => {
             user.persisted.world_fov_deg = step_world_fov(user.persisted.world_fov_deg, dir);
+            changed = true;
+        }
+        MenuAction::FxDensity(dir) => {
+            user.persisted.vfx_density = user.persisted.vfx_density.cycle(dir);
             changed = true;
         }
     }
@@ -1067,6 +1124,7 @@ enum SettingKind {
     Sfx,
     Sensitivity,
     Fov,
+    FxDensity,
 }
 
 #[derive(Component)]
@@ -1810,6 +1868,14 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         9,
         MenuAction::Fov(1),
     );
+    setting_row(
+        &mut commands,
+        settings_panel,
+        "Effects density",
+        SettingKind::FxDensity,
+        10,
+        MenuAction::FxDensity(1),
+    );
     label(
         &mut commands,
         settings_panel,
@@ -1822,7 +1888,7 @@ fn spawn_menu(mut commands: Commands, mut images: ResMut<Assets<BevyImage>>) {
         settings_panel,
         "Back",
         MenuScreen::Settings,
-        10,
+        11,
         false,
     );
     observe_action(&mut commands, settings_back, MenuAction::Back);
@@ -2035,6 +2101,7 @@ fn setting_value_text(
         ),
         SettingKind::Sensitivity => format!("x{:.2}", p.mouse_sensitivity),
         SettingKind::Fov => format!("{:.0} deg", p.world_fov_deg),
+        SettingKind::FxDensity => p.vfx_density.name().to_string(),
     }
 }
 
@@ -2293,6 +2360,97 @@ mod tests {
             ..Default::default()
         };
         assert!(s.describe().contains("fov=95deg"), "{}", s.describe());
+    }
+
+    #[test]
+    fn fx_density_choice_maps_and_cycles() {
+        assert_eq!(FxDensityChoice::default(), FxDensityChoice::Auto);
+        assert_eq!(FxDensityChoice::Auto.to_multiplier(), None);
+        assert_eq!(FxDensityChoice::Low.to_multiplier(), Some(0.5));
+        assert_eq!(FxDensityChoice::Medium.to_multiplier(), Some(0.75));
+        assert_eq!(FxDensityChoice::High.to_multiplier(), Some(1.0));
+        assert_eq!(FxDensityChoice::Auto.name(), "Auto");
+        assert_eq!(FxDensityChoice::Low.name(), "50%");
+        assert_eq!(FxDensityChoice::Medium.name(), "75%");
+        assert_eq!(FxDensityChoice::High.name(), "100%");
+        // Forward and backward cycling wrap through all four choices.
+        assert_eq!(FxDensityChoice::Auto.cycle(1), FxDensityChoice::Low);
+        assert_eq!(FxDensityChoice::Low.cycle(1), FxDensityChoice::Medium);
+        assert_eq!(FxDensityChoice::Medium.cycle(1), FxDensityChoice::High);
+        assert_eq!(FxDensityChoice::High.cycle(1), FxDensityChoice::Auto);
+        assert_eq!(FxDensityChoice::Auto.cycle(-1), FxDensityChoice::High);
+        assert_eq!(FxDensityChoice::Medium.cycle(-1), FxDensityChoice::Low);
+        assert_eq!(FxDensityChoice::Low.cycle(0), FxDensityChoice::Low);
+    }
+
+    #[test]
+    fn fx_density_defaults_parses_missing_field_and_roundtrips() {
+        assert_eq!(
+            PersistedSettings::default().vfx_density,
+            FxDensityChoice::Auto
+        );
+        assert_eq!(
+            parse_persisted("(master: 0.42)").vfx_density,
+            FxDensityChoice::Auto
+        );
+        assert!(PersistedSettings::default().describe().contains("fx=Auto"));
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-fx-roundtrip", std::process::id()));
+        let path = dir.join("settings.ron");
+        let s = PersistedSettings {
+            vfx_density: FxDensityChoice::High,
+            ..Default::default()
+        };
+        assert!(s.describe().contains("fx=100%"), "{}", s.describe());
+        assert!(save_persisted(&s, &path));
+        let back = load_persisted(&path);
+        assert_eq!(back.vfx_density, FxDensityChoice::High);
+        assert_eq!(back, s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fx_density_action_handler_cycles_and_saves() {
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-fx-action", std::process::id()));
+        let path = dir.join("settings.ron");
+        let mut app = App::new();
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings::default(),
+            path: path.clone(),
+        });
+        app.insert_resource(RuntimeSync::default());
+        app.add_systems(Update, handle_menu_action);
+        let send = |app: &mut App, dir: i32| {
+            app.insert_resource(PendingAction(Some(MenuAction::FxDensity(dir))));
+            app.update();
+        };
+        send(&mut app, 1);
+        assert_eq!(
+            app.world().resource::<UserSettings>().persisted.vfx_density,
+            FxDensityChoice::Low
+        );
+        assert!(path.exists());
+        assert_eq!(load_persisted(&path).vfx_density, FxDensityChoice::Low);
+        send(&mut app, -1);
+        assert_eq!(
+            app.world().resource::<UserSettings>().persisted.vfx_density,
+            FxDensityChoice::Auto
+        );
+        // Row 10 is the Effects density row; Back follows it.
+        assert_eq!(
+            action_for(MenuScreen::Settings, 10, 1),
+            Some(MenuAction::FxDensity(1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 11, 1),
+            Some(MenuAction::Back)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2594,7 +2752,7 @@ mod tests {
     #[test]
     fn action_map_covers_every_row() {
         assert_eq!(row_count(MenuScreen::Main), 3);
-        assert_eq!(row_count(MenuScreen::Settings), 11);
+        assert_eq!(row_count(MenuScreen::Settings), 12);
         assert_eq!(row_count(MenuScreen::Credits), 1);
         for idx in 0..row_count(MenuScreen::Settings) {
             assert!(action_for(MenuScreen::Settings, idx, 1).is_some());
@@ -2618,9 +2776,17 @@ mod tests {
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 10, 1),
+            Some(MenuAction::FxDensity(1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 10, -1),
+            Some(MenuAction::FxDensity(-1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 11, 1),
             Some(MenuAction::Back)
         );
-        assert_eq!(action_for(MenuScreen::Settings, 11, 1), None);
+        assert_eq!(action_for(MenuScreen::Settings, 12, 1), None);
     }
 
     #[test]
