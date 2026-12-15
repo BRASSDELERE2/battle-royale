@@ -995,8 +995,14 @@ Working, in the current build:
   (sanitize_impact_scale(size_scale) - 1.0) * 0.5`, bounded [0.75, 1.25]
   (sniper 1.4 -> 1.2, shotgun 1.3 -> 1.15, lmg 1.15 -> 1.075, smg 0.8 ->
   0.9), rifle/unknown/empty 1.0 stays exactly 1.0 and non-finite falls back
-  to 1.0 (always finite, positive, deterministic), while its dust count
-  (3, density-scaled) and dust speed (0.8) stay unchanged and chip
+  to 1.0 (always finite, positive, deterministic); its 3-cube dust puff's
+  launch speed now also follows the same damped per-weapon scale via
+  `impact_dust_speed(size_scale)` = `IMPACT_DUST_BASE_SPEED *
+  impact_dust_scale(size_scale)` with `IMPACT_DUST_BASE_SPEED = 0.8` m/s:
+  rifle/unknown/empty exactly 0.8, non-finite fallback 0.8, bounded
+  0.6..=1.0 (sniper 0.96, shotgun 0.92, lmg 0.86, smg 0.72), wired in
+  the `VfxEvent::ImpactBurst` dust emit alongside the dust size scale,
+  while its dust count (3, density-scaled) stays unchanged and chip
   count/speed/size and all other VFX emitters stay unchanged; chip/dust
   counts remain density-scaled (remote-fire bursts keep the neutral 1.0x
   scale; scales clamp to 0.5..1.5x with non-finite values falling back to

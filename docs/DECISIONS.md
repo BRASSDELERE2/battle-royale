@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#760)
+## Client feature/graphics pass (2026-12-15, PRs #394-#762)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -526,6 +526,23 @@
   `hitmarker_font_size_event_boosts_kill_confirms` and
   `hit_sub_font_size_event_boosts_kill_confirms` added (existing tests
   unchanged). 682 tests at merge.
+- **Per-weapon impact dust puff speed scaling (#762)**: `vfx.rs` adds
+  `pub const IMPACT_DUST_BASE_SPEED: f32 = 0.8` and pure
+  `pub fn impact_dust_speed(size_scale: f32) -> f32` right after
+  `impact_dust_scale`: `IMPACT_DUST_BASE_SPEED * impact_dust_scale(size_scale)`
+  (the dust size scale damped at `IMPACT_DUST_SCALE_DAMP = 0.5`). Scale 1.0
+  (rifle/unknown/empty ids) gives exactly 0.8 m/s; non-finite input falls
+  back to 0.8 via `sanitize_impact_scale`; finite values are bounded
+  [0.6, 1.0] (sniper 1.4 -> 0.96, shotgun 1.3 -> 0.92, lmg 1.15 -> 0.86,
+  smg 0.8 -> 0.72). The `VfxEvent::ImpactBurst` arm now passes
+  `impact_dust_speed(size_scale)` as the dust puff speed (was fixed 0.8)
+  while keeping `impact_dust_scale(size_scale)` as dust size and dust
+  count `scaled_count(3, density)`; chips, hit pops and all other arms are
+  unchanged. Module docs impact paragraph, `VfxEvent::ImpactBurst` and
+  `VfxQueue::impact_burst_for` docs updated. Tests
+  `impact_dust_speed_scales_with_damped_scale_and_guards` and
+  `impact_dust_speed_tracks_dust_size_scale` added (no existing tests
+  changed). 684 tests at merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends
