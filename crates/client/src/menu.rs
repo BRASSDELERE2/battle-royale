@@ -61,7 +61,10 @@
 //! world camera is owned by game.rs, so no panorama pan here), huge
 //! shadowed wordmark, angled pulsing yellow splash picked per open and
 //! re-rolled on every return to the main menu (`next_splash` /
-//! `reroll_splash_on_main_open`),
+//! `reroll_splash_on_main_open`), whose sine-pulse scale comes from the
+//! pure guarded `splash_pulse_scale` helper with public
+//! `SPLASH_PULSE_AMP` / `SPLASH_PULSE_RAD_PER_S` constants (non-finite
+//! time falls back to rest scale 1.0),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, UiClick sound on pointer
@@ -1340,6 +1343,13 @@ pub struct HoverTracker {
 
 /// Splash yellow (Minecraft signature splash text colour).
 const SPLASH_YELLOW: Color = Color::srgb(1.0, 0.98, 0.28);
+/// Fractional scale swing of the main-menu splash pulse around 1.0: the
+/// splash wobbles between `1.0 - SPLASH_PULSE_AMP` and
+/// `1.0 + SPLASH_PULSE_AMP` via [`splash_pulse_scale`].
+pub const SPLASH_PULSE_AMP: f32 = 0.09;
+/// Angular rate of the main-menu splash pulse in radians per second, fed
+/// into the sine by [`splash_pulse_scale`].
+pub const SPLASH_PULSE_RAD_PER_S: f32 = 6.0;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1787,10 +1797,23 @@ fn reroll_splash_on_main_open(
     }
 }
 
-/// Pulse the splash scale (classic wobble) while the menu is up.
+/// Scale of the main-menu splash text at time `t` seconds: a sine pulse
+/// around 1.0 with amplitude [`SPLASH_PULSE_AMP`] at
+/// [`SPLASH_PULSE_RAD_PER_S`]. Non-finite `t` returns 1.0 (rest scale, no
+/// NaN in the UI transform). Always finite, bounded `1.0 - AMP ..= 1.0 +
+/// AMP`, deterministic. Pure.
+pub fn splash_pulse_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + SPLASH_PULSE_AMP * (t * SPLASH_PULSE_RAD_PER_S).sin()
+}
+
+/// Pulse the splash scale (classic wobble) while the menu is up, driven by
+/// the pure guarded [`splash_pulse_scale`] helper and its
+/// [`SPLASH_PULSE_AMP`] / [`SPLASH_PULSE_RAD_PER_S`] constants.
 fn pulse_splash(time: Res<Time>, mut q: Query<&mut UiTransform, With<SplashText>>) {
-    let t = time.elapsed_secs();
-    let scale = 1.0 + 0.09 * (t * 6.0).sin();
+    let scale = splash_pulse_scale(time.elapsed_secs());
     for mut tr in q.iter_mut() {
         tr.scale = Vec2::splat(scale);
     }
@@ -3861,6 +3884,88 @@ mod tests {
             })
             .collect();
         assert_ne!(first_lines, second_lines);
+    }
+
+    #[test]
+    fn splash_pulse_scale_pulses_and_guards() {
+        let amp = SPLASH_PULSE_AMP;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(rate.is_finite() && rate > 0.0);
+        assert!(amp > 0.0 && amp < 0.5, "amp {amp} out of (0.0, 0.5)");
+
+        // Non-finite time falls back to the exact rest scale (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(splash_pulse_scale(bad), 1.0, "t={bad}");
+        }
+
+        // Rest at t = 0 (sin 0 = 0) is exactly 1.0.
+        assert_eq!(splash_pulse_scale(0.0), 1.0);
+
+        // Crest and trough of the sine wave.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crest = splash_pulse_scale(crest_t);
+        let trough = splash_pulse_scale(trough_t);
+        assert!((crest - (1.0 + amp)).abs() < 1e-4, "crest {crest}");
+        assert!((crest - 1.09).abs() < 1e-4, "crest {crest}");
+        assert!((trough - (1.0 - amp)).abs() < 1e-4, "trough {trough}");
+        assert!((trough - 0.91).abs() < 1e-4, "trough {trough}");
+
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.0_f32, 0.13, 0.75, 2.4] {
+            let a = splash_pulse_scale(t);
+            let b = splash_pulse_scale(t + period);
+            assert!((a - b).abs() < 1e-4, "period t={t}: {a} vs {b}");
+        }
+
+        // Numerically identical to the legacy inline formula for finite t.
+        for t in [0.1_f32, 0.37, 1.0, 2.5, 4.2] {
+            let legacy = 1.0 + 0.09 * (t * 6.0).sin();
+            let got = splash_pulse_scale(t);
+            assert!(
+                (got - legacy).abs() < 1e-6,
+                "legacy t={t}: got {got}, want {legacy}"
+            );
+            assert_eq!(got.to_bits(), splash_pulse_scale(t).to_bits());
+        }
+
+        // Sweep: always finite, bounded around 1.0, deterministic.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let got = splash_pulse_scale(t);
+            assert!(got.is_finite(), "non-finite at t={t}");
+            assert!(
+                (1.0 - amp - 1e-5..=1.0 + amp + 1e-5).contains(&got),
+                "out of bounds at t={t}: {got}"
+            );
+            assert_eq!(got.to_bits(), splash_pulse_scale(t).to_bits());
+        }
+    }
+
+    #[test]
+    fn splash_pulse_scale_matches_legacy_amplitude() {
+        let amp = SPLASH_PULSE_AMP;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        assert_eq!(amp, 0.09);
+        assert_eq!(rate, 6.0);
+
+        // Rest, crest and trough bounds.
+        let rest = splash_pulse_scale(0.0);
+        let crest = splash_pulse_scale(std::f32::consts::FRAC_PI_2 / rate);
+        let trough = splash_pulse_scale(3.0 * std::f32::consts::FRAC_PI_2 / rate);
+        assert_eq!(rest, 1.0);
+        assert!(rest >= 1.0 - amp && rest <= 1.0 + amp);
+        assert!(crest >= 1.0 + amp - 1e-4 && crest <= 1.0 + amp + 1e-4);
+        assert!(trough >= 1.0 - amp - 1e-4 && trough <= 1.0 - amp + 1e-4);
+
+        // Output stays strictly positive across the sweep (valid UI scale).
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let got = splash_pulse_scale(t);
+            assert!(got > 0.5, "unexpectedly small scale at t={t}: {got}");
+        }
     }
 
     #[test]
