@@ -71,7 +71,11 @@
 //! sync from classic splash yellow (`SPLASH_TINT_BASE_RGB`) at the scale
 //! trough to a paler, brighter sunlit gold (`SPLASH_TINT_CREST_RGB`) at
 //! the crest via the pure `splash_pulse_tint` helper (non-finite time
-//! falls back to the base tint),
+//! falls back to the base tint); its -14 degree tilt also sways gently
+//! in sync with the same sine phase via the pure
+//! `splash_pulse_rotation_deg` helper and the `SPLASH_BASE_ROT_DEG` /
+//! `SPLASH_ROT_AMP_DEG` constants (upright at the crest, flatter at the
+//! trough; non-finite time falls back to the resting -14 degree tilt),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, UiClick sound on pointer
@@ -1369,6 +1373,15 @@ pub const SPLASH_TINT_BASE_RGB: [f32; 3] = [1.0, 0.98, 0.28];
 /// paler, brighter sunlit gold so the wobble's scale crest also reads as
 /// a soft glow.
 pub const SPLASH_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 0.55];
+/// Resting rotation (degrees) of the main-menu splash text: angled up and to
+/// the right like a classic splash.
+pub const SPLASH_BASE_ROT_DEG: f32 = -14.0;
+/// Amplitude (degrees) of the splash rotation sway around
+/// [`SPLASH_BASE_ROT_DEG`], synced to the same sine phase as
+/// [`splash_pulse_scale`] and [`splash_pulse_tint`]: the splash leans 2.5
+/// degrees further upright at the crest and 2.5 degrees flatter at the
+/// trough.
+pub const SPLASH_ROT_AMP_DEG: f32 = 2.5;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1848,21 +1861,39 @@ pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
     ]
 }
 
-/// Pulse the splash scale (classic wobble) and tint while the menu is up,
-/// driven by the pure guarded [`splash_pulse_scale`] and
-/// [`splash_pulse_tint`] helpers and the `SPLASH_PULSE_*` /
+/// Rotation (degrees) of the main-menu splash text at time `t` seconds:
+/// [`SPLASH_BASE_ROT_DEG`] plus
+/// `SPLASH_ROT_AMP_DEG * sin(t * SPLASH_PULSE_RAD_PER_S)`, so the tilt
+/// sways in phase with the scale and tint pulse (upright at the crest,
+/// flatter at the trough). Non-finite `t` returns the resting
+/// [`SPLASH_BASE_ROT_DEG`]. Bounded `-16.5..=-11.5`, finite and
+/// deterministic. Pure.
+pub fn splash_pulse_rotation_deg(t: f32) -> f32 {
+    if !t.is_finite() {
+        return SPLASH_BASE_ROT_DEG;
+    }
+    SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (t * SPLASH_PULSE_RAD_PER_S).sin()
+}
+
+/// Pulse the splash scale (classic wobble), rotation sway and tint while the
+/// menu is up, driven by the pure guarded [`splash_pulse_scale`],
+/// [`splash_pulse_rotation_deg`] and [`splash_pulse_tint`] helpers and the
+/// `SPLASH_PULSE_*` / `SPLASH_BASE_ROT_DEG` / `SPLASH_ROT_AMP_DEG` /
 /// `SPLASH_TINT_*` constants (same sine phase, so the scale crest is also
-/// the brightest tint). Writes the `TextColor` only when it changed.
+/// the most upright tilt and the brightest tint). Writes the `TextColor`
+/// only when it changed.
 fn pulse_splash(
     time: Res<Time>,
     mut q: Query<(&mut UiTransform, &mut TextColor), With<SplashText>>,
 ) {
     let t = time.elapsed_secs();
     let scale = splash_pulse_scale(t);
+    let rot_deg = splash_pulse_rotation_deg(t);
     let tint = splash_pulse_tint(t);
     let want = Color::srgb(tint[0], tint[1], tint[2]);
     for (mut tr, mut color) in q.iter_mut() {
         tr.scale = Vec2::splat(scale);
+        tr.rotation = Rot2::degrees(rot_deg);
         if color.0 != want {
             color.0 = want;
         }
@@ -2024,7 +2055,7 @@ fn spawn_menu(
                 color: Color::srgb(0.25, 0.23, 0.0),
             },
             UiTransform {
-                rotation: Rot2::degrees(-14.0),
+                rotation: Rot2::degrees(SPLASH_BASE_ROT_DEG),
                 ..UiTransform::IDENTITY
             },
             Node {
@@ -4225,6 +4256,112 @@ mod tests {
         );
         assert!((spawn.blue - base[2]).abs() < 1e-6, "blue {}", spawn.blue);
         assert_eq!(spawn.alpha, 1.0, "splash yellow is opaque");
+    }
+
+    #[test]
+    fn splash_pulse_rotation_deg_syncs_with_scale_pulse() {
+        let base = SPLASH_BASE_ROT_DEG;
+        let amp = SPLASH_ROT_AMP_DEG;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        assert!((base - (-14.0)).abs() < 1e-6, "base {base}");
+        assert!((amp - 2.5).abs() < 1e-6, "amp {amp}");
+        assert!(base.is_finite() && amp.is_finite());
+        assert!(amp > 0.0 && amp < 10.0, "amp {amp} out of (0.0, 10.0)");
+
+        // Non-finite time falls back to the exact resting tilt.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = splash_pulse_rotation_deg(bad);
+            assert!(
+                (got - base).abs() < 1e-6,
+                "non-finite t={bad}: got {got}, want {base}"
+            );
+        }
+
+        // Scale crossings at t = 0 and t = PI / rate sit at the resting tilt.
+        assert!((splash_pulse_rotation_deg(0.0) - base).abs() < 1e-5);
+        let half_t = std::f32::consts::PI / rate;
+        assert!(
+            (splash_pulse_rotation_deg(half_t) - base).abs() < 1e-5,
+            "half-period t={half_t}: {}",
+            splash_pulse_rotation_deg(half_t)
+        );
+
+        // Phase sync: at the scale crest the tilt is most upright
+        // (base + amp = -11.5), at the trough most flat (base - amp = -16.5).
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crest_rot = splash_pulse_rotation_deg(crest_t);
+        assert!(
+            (crest_rot - (base + amp)).abs() < 1e-5,
+            "crest rot {crest_rot}"
+        );
+        assert!((crest_rot - -11.5).abs() < 1e-5, "crest rot {crest_rot}");
+        assert!(
+            (splash_pulse_scale(crest_t) - (1.0 + SPLASH_PULSE_AMP)).abs() < 1e-5,
+            "crest scale {}",
+            splash_pulse_scale(crest_t)
+        );
+        let trough_rot = splash_pulse_rotation_deg(trough_t);
+        assert!(
+            (trough_rot - (base - amp)).abs() < 1e-5,
+            "trough rot {trough_rot}"
+        );
+        assert!((trough_rot - -16.5).abs() < 1e-5, "trough rot {trough_rot}");
+        assert!(
+            (splash_pulse_scale(trough_t) - (1.0 - SPLASH_PULSE_AMP)).abs() < 1e-5,
+            "trough scale {}",
+            splash_pulse_scale(trough_t)
+        );
+
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.0_f32, 0.37, 1.2, 2.9] {
+            let a = splash_pulse_rotation_deg(t);
+            let b = splash_pulse_rotation_deg(t + period);
+            assert!((a - b).abs() < 1e-4, "period t={t}: {a} vs {b}");
+        }
+
+        // Sweep: finite, bounded, deterministic, and in phase with scale.
+        let lo = base - amp - 1e-4;
+        let hi = base + amp + 1e-4;
+        for i in 0..100 {
+            let t = i as f32 * 4.0 / 100.0;
+            let got = splash_pulse_rotation_deg(t);
+            let again = splash_pulse_rotation_deg(t);
+            assert!(got.is_finite(), "non-finite at t={t}");
+            assert!(
+                (lo..=hi).contains(&got),
+                "out of bounds at t={t}: {got} not in {lo}..={hi}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits());
+            let scale = splash_pulse_scale(t);
+            if scale > 1.0 + 1e-4 {
+                assert!(got > base, "rising t={t}: rot {got} not above base {base}");
+            } else if scale < 1.0 - 1e-4 {
+                assert!(got < base, "falling t={t}: rot {got} not below base {base}");
+            }
+        }
+    }
+
+    #[test]
+    fn splash_pulse_rotation_deg_constants_and_spawn_tilt() {
+        let base = SPLASH_BASE_ROT_DEG;
+        let amp = SPLASH_ROT_AMP_DEG;
+        let spawn_tilt_deg = -14.0_f32;
+        assert!(
+            (base - spawn_tilt_deg).abs() < 1e-6,
+            "base {base} does not match spawn tilt {spawn_tilt_deg}"
+        );
+        assert!(
+            base > -90.0 && base < 0.0,
+            "base {base} out of (-90.0, 0.0)"
+        );
+        assert!(amp > 0.0 && amp < 10.0, "amp {amp} out of (0.0, 10.0)");
+        assert!(
+            (splash_pulse_rotation_deg(0.0) - base).abs() < 1e-6,
+            "rest pose not preserved at t = 0: {} vs {base}",
+            splash_pulse_rotation_deg(0.0)
+        );
     }
 
     #[test]
