@@ -79,7 +79,10 @@
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
-//!   fading over the last `EQUIP_TOAST_FADE_S`.
+//!   fading over the last `EQUIP_TOAST_FADE_S`. Its colour is the equipped
+//!   weapon's tracer base tint ([`equip_toast_color`] over
+//!   `crate::game::tracer_tint`), so the pickup confirmation matches the
+//!   weapon's tracer/muzzle-light palette instead of a fixed warm gold.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
@@ -718,6 +721,21 @@ pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
 /// spacing style). Pure (unit-tested).
 pub fn equip_toast_line(weapon_name: &str) -> String {
     format!("EQUIPPED  {}", weapon_name.to_uppercase())
+}
+
+/// Text colour for the bottom-centre equip toast: the equipped
+/// `weapon_id`'s tracer base tint (`crate::game::tracer_tint(..).base`,
+/// sRGB) with the given `alpha`. Non-finite `alpha` collapses to 0.0 and
+/// finite alpha clamps to `0.0..=1.0`, so the output is always finite.
+/// Unknown/empty ids fall back to the rifle amber tint. Pure.
+pub fn equip_toast_color(weapon_id: &str, alpha: f32) -> Color {
+    let base = crate::game::tracer_tint(weapon_id).base;
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Color::srgba(base[0], base[1], base[2], a)
 }
 
 /// Whether the lobby state transition from `prev_lobby_state` to
@@ -2802,8 +2820,9 @@ fn update_hud(
 
     // Pooled weapon equip toast (bottom-centre): hidden while the HUD is
     // hidden (menu open or F10 toggle) or the timer has expired; the label
-    // is rebuilt only when the weapon name changes, and the warm gold tint
-    // fades over the last EQUIP_TOAST_FADE_S seconds.
+    // is rebuilt only when the weapon name changes, and the equipped
+    // weapon's tracer base tint fades over the last EQUIP_TOAST_FADE_S
+    // seconds.
     for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -2812,10 +2831,8 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = Color::srgba(
-                1.0,
-                0.90,
-                0.60,
+            color.0 = equip_toast_color(
+                &local.weapon.id,
                 equip_toast_alpha(hud.equip_toast_timer, EQUIP_TOAST_S),
             );
             *vis = Visibility::Inherited;
@@ -5141,6 +5158,131 @@ mod tests {
         assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
         assert_eq!(equip_toast_line("Ripper SMG"), "EQUIPPED  RIPPER SMG");
         assert_eq!(equip_toast_line(""), "EQUIPPED  ");
+    }
+
+    #[test]
+    fn equip_toast_color_matches_weapon_tracer_tint_and_alpha_guards() {
+        let mut ids: Vec<String> = crate::game::weapon_catalog()
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        for id in ["rifle", "shotgun", "sniper", "smg", "lmg"] {
+            ids.push(id.to_string());
+        }
+        for id in &ids {
+            let c = equip_toast_color(id, 0.75).to_srgba();
+            let base = crate::game::tracer_tint(id).base;
+            assert!((c.red - base[0]).abs() < 1e-5, "id={id} red={}", c.red);
+            assert!(
+                (c.green - base[1]).abs() < 1e-5,
+                "id={id} green={}",
+                c.green
+            );
+            assert!((c.blue - base[2]).abs() < 1e-5, "id={id} blue={}", c.blue);
+            assert!((c.alpha - 0.75).abs() < 1e-5, "id={id} alpha={}", c.alpha);
+            for ch in [c.red, c.green, c.blue, c.alpha] {
+                assert!(ch.is_finite(), "id={id} non-finite channel {ch}");
+            }
+        }
+        // Unknown/empty ids fall back to the rifle amber tint.
+        for id in ["", "plasma-launcher"] {
+            let c = equip_toast_color(id, 0.75).to_srgba();
+            let base = crate::game::tracer_tint("rifle").base;
+            assert!((base[0] - 1.0).abs() < 1e-5, "rifle base red={}", base[0]);
+            assert!(
+                (base[1] - 0.85).abs() < 1e-5,
+                "rifle base green={}",
+                base[1]
+            );
+            assert!((base[2] - 0.40).abs() < 1e-5, "rifle base blue={}", base[2]);
+            assert!((c.red - base[0]).abs() < 1e-5, "id={id} red={}", c.red);
+            assert!(
+                (c.green - base[1]).abs() < 1e-5,
+                "id={id} green={}",
+                c.green
+            );
+            assert!((c.blue - base[2]).abs() < 1e-5, "id={id} blue={}", c.blue);
+            assert!((c.alpha - 0.75).abs() < 1e-5, "id={id} alpha={}", c.alpha);
+        }
+        // Alpha guards: non-finite collapses to 0, finite clamps to 0..=1.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            let c = equip_toast_color("rifle", bad).to_srgba();
+            assert_eq!(c.alpha, 0.0, "alpha={bad}");
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+        }
+        assert_eq!(equip_toast_color("rifle", 2.0).to_srgba().alpha, 1.0);
+        assert_eq!(equip_toast_color("rifle", 0.0).to_srgba().alpha, 0.0);
+        assert_eq!(equip_toast_color("rifle", 1.0).to_srgba().alpha, 1.0);
+        // Hue sanity: sniper pale cyan, smg yellow, lmg/shotgun/rifle warm.
+        let sniper = equip_toast_color("sniper", 1.0).to_srgba();
+        assert!(
+            sniper.blue > sniper.red,
+            "sniper blue={} red={}",
+            sniper.blue,
+            sniper.red
+        );
+        let smg = equip_toast_color("smg", 1.0).to_srgba();
+        assert!(
+            (smg.red - smg.green).abs() < 1e-5,
+            "smg red={} green={}",
+            smg.red,
+            smg.green
+        );
+        assert!(smg.blue < smg.red, "smg blue={} red={}", smg.blue, smg.red);
+        for id in ["lmg", "shotgun", "rifle"] {
+            let c = equip_toast_color(id, 1.0).to_srgba();
+            assert!(c.red > c.blue, "id={id} red={} blue={}", c.red, c.blue);
+        }
+        // Distinct weapons have distinct tints.
+        assert_ne!(
+            equip_toast_color("sniper", 1.0),
+            equip_toast_color("smg", 1.0)
+        );
+        // Deterministic.
+        assert_eq!(
+            equip_toast_color("shotgun", 0.4),
+            equip_toast_color("shotgun", 0.4)
+        );
+    }
+
+    #[test]
+    fn equip_toast_color_fades_with_equip_toast_alpha() {
+        for timer in [
+            2.0f32,
+            EQUIP_TOAST_FADE_S,
+            EQUIP_TOAST_FADE_S * 0.5,
+            0.0,
+            -1.0,
+            f32::NAN,
+        ] {
+            let alpha = equip_toast_alpha(timer, EQUIP_TOAST_S);
+            let c = equip_toast_color("rifle", alpha).to_srgba();
+            let base = crate::game::tracer_tint("rifle").base;
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+            assert!(
+                (c.red - base[0]).abs() < 1e-5,
+                "timer={timer} red={}",
+                c.red
+            );
+            assert!(
+                (c.green - base[1]).abs() < 1e-5,
+                "timer={timer} green={}",
+                c.green
+            );
+            assert!(
+                (c.blue - base[2]).abs() < 1e-5,
+                "timer={timer} blue={}",
+                c.blue
+            );
+            assert!(
+                (c.alpha - alpha).abs() < 1e-5,
+                "timer={timer} alpha={}",
+                c.alpha
+            );
+            if timer <= 0.0 || timer.is_nan() {
+                assert_eq!(c.alpha, 0.0, "timer={timer}");
+            }
+        }
     }
 
     #[test]
