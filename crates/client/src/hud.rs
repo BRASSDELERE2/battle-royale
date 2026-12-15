@@ -13,8 +13,9 @@
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
 //! fixed pool of [`NAMEPLATE_SLOTS`] HUD labels re-placed per frame from
-//! the world camera projection (text rewritten only when id/health
-//! change), shown only during a live match while the local player is
+//! the world camera projection (text rewritten only when id/health/shield
+//! change; labels show `#id  hp+shield  NNm` when shield is positive and
+//! `#id  hp  NNm` otherwise, in a 136 px box), shown only during a live match while the local player is
 //! alive ([`nameplate_live_visible`]), and are line-of-sight gated: a voxel
 //! DDA ray from the camera to the anchor hides labels behind world cover.
 //! Every remote is checked each frame and the nearest [`NAMEPLATE_SLOTS`]
@@ -288,8 +289,10 @@ const NAMEPLATE_MID_COLOR: Color = Color::srgb(1.0, 0.78, 0.25);
 const NAMEPLATE_LOW_COLOR: Color = Color::srgb(1.0, 0.38, 0.20);
 /// Nameplate label geometry (logical HUD pixels). Widened from 96 px to
 /// 120 px so the longer `#id  hp  NNm` label (with the rounded distance
-/// suffix) fits on a single line without wrapping.
-const NAMEPLATE_WIDTH_PX: f32 = 120.0;
+/// suffix) fits on a single line without wrapping, and then to 136 px so a
+/// shielded remote's longer `#id  hp+shield  NNm` label (e.g.
+/// `#12  100+100  80m`) also fits on one line.
+const NAMEPLATE_WIDTH_PX: f32 = 136.0;
 const NAMEPLATE_FONT_PX: f32 = 13.0;
 /// Vertical lift of the label's top edge above the projected anchor so the
 /// text sits just over the player rather than covering the head.
@@ -999,6 +1002,18 @@ pub fn nameplate_label(id: u16, hp: u8, bucket: u32) -> String {
     format!("#{id}  {hp}  {bucket}m")
 }
 
+/// Nameplate label including the remote's shield pool when positive:
+/// `#id  hp+shield  {bucket}m` (e.g. `#3  87+50  25m`); with shield 0 it
+/// returns the exact existing `nameplate_label(id, hp, bucket)` string.
+/// Pure.
+pub fn nameplate_label_with_shield(id: u16, hp: u8, shield: u8, bucket: u32) -> String {
+    if shield > 0 {
+        format!("#{id}  {hp}+{shield}  {bucket}m")
+    } else {
+        nameplate_label(id, hp, bucket)
+    }
+}
+
 /// Select up to `limit` nameplate candidate ids to display: candidates
 /// with a finite non-negative distance are sorted nearest-first, ties
 /// broken by ascending player id, and truncated to `limit`. Non-finite or
@@ -1142,6 +1157,8 @@ fn nameplate_top_left(px: f32, py: f32) -> (f32, f32) {
 struct NameplateCandidate {
     id: u16,
     hp: u8,
+    /// Remote shield pool (`RemotePlayers.shield`, 0 when absent).
+    shield: u8,
     dist: f32,
     left: f32,
     top: f32,
@@ -1152,6 +1169,8 @@ struct NameplateCandidate {
 struct NameplatePlacement {
     id: u16,
     hp: u8,
+    /// Remote shield pool shown as `hp+shield` when positive.
+    shield: u8,
     /// Rounded distance bucket ([`nameplate_distance_bucket`]) in metres.
     bucket: u32,
     left: f32,
@@ -1160,12 +1179,13 @@ struct NameplatePlacement {
 }
 
 /// Last text written to a slot so the label string is only rebuilt when
-/// the id, health or rounded distance bucket actually changes (no per-frame
-/// `format!`).
+/// the id, health, shield or rounded distance bucket actually changes (no
+/// per-frame `format!`).
 #[derive(Clone, Copy, Default)]
 struct NameplateTextCache {
     id: u16,
     hp: u8,
+    shield: u8,
     bucket: u32,
     valid: bool,
 }
@@ -3003,9 +3023,10 @@ fn update_hud(
 /// nearer high-id players of a nameplate. Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color`] on health /
 /// `cfg.max_health`, with alpha faded by [`nameplate_far_alpha`] through
-/// [`nameplate_with_alpha`]), visibility, and rebuilds the `#id  hp  NNm` string via
-/// [`nameplate_label`] only when the slot's id, health or rounded distance
-/// bucket changed. The whole pass hides the pool while a menu
+/// [`nameplate_with_alpha`]), visibility, and rebuilds the label string via
+/// [`nameplate_label_with_shield`] (`#id  hp+shield  NNm` when shield > 0,
+/// else `#id  hp  NNm`) only when the slot's id, health, shield or rounded
+/// distance bucket changed. The whole pass hides the pool while a menu
 /// is open or the HUD is hidden (same gate as the rest of the HUD) and
 /// unless the match is live and the local player is alive
 /// ([`nameplate_live_visible`]). No runtime spawn/despawn and
@@ -3104,6 +3125,7 @@ fn update_nameplates(
             if hp == 0 {
                 continue;
             }
+            let shield = remotes.shield.get(&id).copied().unwrap_or(0);
             let Some(buf) = remotes.buffers.get(&id) else {
                 continue;
             };
@@ -3133,6 +3155,7 @@ fn update_nameplates(
             candidates.push(NameplateCandidate {
                 id,
                 hp,
+                shield,
                 dist,
                 left,
                 top,
@@ -3148,6 +3171,7 @@ fn update_nameplates(
             placed[slot] = Some(NameplatePlacement {
                 id: c.id,
                 hp: c.hp,
+                shield: c.shield,
                 bucket: nameplate_distance_bucket(c.dist),
                 left: c.left,
                 top: c.top,
@@ -3166,11 +3190,17 @@ fn update_nameplates(
             node.top = Val::Px(p.top);
             color.0 = p.color;
             let cache = &mut text_cache[idx];
-            if !cache.valid || cache.id != p.id || cache.hp != p.hp || cache.bucket != p.bucket {
-                text.0 = nameplate_label(p.id, p.hp, p.bucket);
+            if !cache.valid
+                || cache.id != p.id
+                || cache.hp != p.hp
+                || cache.shield != p.shield
+                || cache.bucket != p.bucket
+            {
+                text.0 = nameplate_label_with_shield(p.id, p.hp, p.shield, p.bucket);
                 *cache = NameplateTextCache {
                     id: p.id,
                     hp: p.hp,
+                    shield: p.shield,
                     bucket: p.bucket,
                     valid: true,
                 };
@@ -3854,6 +3884,48 @@ mod tests {
         assert_eq!(nameplate_label(3, 87, 25), "#3  87  25m");
         assert_eq!(nameplate_label(12, 100, 80), "#12  100  80m");
         assert_eq!(nameplate_label(0, 0, 0), "#0  0  0m");
+    }
+
+    #[test]
+    fn nameplate_label_with_shield_formats_sum_only_when_positive() {
+        // Shield 0 keeps the exact legacy label.
+        assert_eq!(nameplate_label_with_shield(3, 87, 0, 25), "#3  87  25m");
+        assert_eq!(
+            nameplate_label_with_shield(3, 87, 0, 25),
+            nameplate_label(3, 87, 25)
+        );
+        // Positive shield renders hp+shield.
+        assert_eq!(nameplate_label_with_shield(3, 87, 50, 25), "#3  87+50  25m");
+        assert_eq!(
+            nameplate_label_with_shield(12, 100, 100, 80),
+            "#12  100+100  80m"
+        );
+        assert_eq!(nameplate_label_with_shield(0, 0, 1, 0), "#0  0+1  0m");
+        assert_eq!(nameplate_label_with_shield(1, 10, 5, 5), "#1  10+5  5m");
+        // Deterministic and single-line.
+        for _ in 0..3 {
+            assert_eq!(nameplate_label_with_shield(3, 87, 50, 25), "#3  87+50  25m");
+            assert_eq!(
+                nameplate_label_with_shield(12, 100, 100, 80),
+                "#12  100+100  80m"
+            );
+        }
+        assert!(!nameplate_label_with_shield(3, 87, 50, 25).contains('\n'));
+        assert!(!nameplate_label_with_shield(3, 87, 0, 25).contains('\n'));
+        // Shield 0 matches the old helper across a spread of ids/hp/buckets.
+        for &(id, hp, bucket) in &[
+            (0u16, 0u8, 0u32),
+            (1, 1, 5),
+            (3, 87, 25),
+            (7, 42, 40),
+            (12, 100, 80),
+            (65535, 255, 80),
+        ] {
+            assert_eq!(
+                nameplate_label_with_shield(id, hp, 0, bucket),
+                nameplate_label(id, hp, bucket)
+            );
+        }
     }
 
     #[test]
