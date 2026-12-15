@@ -290,6 +290,13 @@ pub struct LocalPlayer {
     /// Rolled into the first-person camera by [`slide_camera_roll`] in
     /// `update_camera` so the world and viewmodel cameras lean together.
     pub slide_tilt: f32,
+    /// Dry-fire viewmodel kick weight (`0.0..=1.0`): set to `1.0` on a
+    /// dry-fire edge (trigger pulled with an empty magazine or mid-reload)
+    /// and decayed to zero in ~143 ms by [`dry_fire_kick_decay`] in
+    /// `update_viewmodel`. Nudges only the viewmodel down/back by
+    /// [`dry_fire_kick_offset`], giving the empty click physical feedback
+    /// without moving the camera, FOV, or hitmarker.
+    pub dry_fire_kick: f32,
     /// Smoothed strafe camera bank roll (radians, within
     /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`): eased toward
     /// `strafe_lean_target(strafe_lateral_speed(vel, yaw))` each frame in
@@ -1012,6 +1019,7 @@ pub fn install(app: &mut App) {
             cam_punch: 0.0,
             land_dip: 0.0,
             slide_tilt: 0.0,
+            dry_fire_kick: 0.0,
             strafe_lean: 0.0,
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
@@ -2050,6 +2058,9 @@ fn fixed_tick(
         local.ammo,
     ) {
         audio_q.push_event(SfxEvent::DryFire);
+        // Quick viewmodel-only down/back nudge so the empty click has
+        // physical feedback; decays away in `update_viewmodel`.
+        local.dry_fire_kick = 1.0;
     }
 
     // InputBatch every 2 ticks (30 Hz) carrying last 3 unacked inputs.
@@ -2932,6 +2943,52 @@ fn cam_punch_scale(weapon_id: &str) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
+// Dry-fire viewmodel dip: an empty click nudges the gun down/back briefly
+// ---------------------------------------------------------------------------
+
+/// Linear decay rate (kick weight per second) of
+/// [`LocalPlayer::dry_fire_kick`]: a full `1.0` kick settles back to `0.0`
+/// in ~143 ms, quick enough to feel like a click rather than a recoil kick.
+pub const DRY_FIRE_KICK_DECAY_PER_S: f32 = 7.0;
+/// Downward viewmodel nudge (metres) at full dry-fire kick weight `1.0`.
+/// Small on purpose: a subtle physical "click" of the gun, not a recoil.
+pub const DRY_FIRE_DIP_M: f32 = 0.018;
+/// Backward (toward the shoulder) viewmodel pull (metres) at full dry-fire
+/// kick weight `1.0`, paired with [`DRY_FIRE_DIP_M`].
+pub const DRY_FIRE_BACK_M: f32 = 0.012;
+
+/// Advance the dry-fire viewmodel kick weight by one frame of `dt` seconds:
+/// linear decay at [`DRY_FIRE_KICK_DECAY_PER_S`], clamped to `0.0..=1.0`.
+///
+/// A non-finite `kick` (NaN/Inf) resets to `0.0` so a bad value never
+/// sticks. A non-finite or non-positive `dt` leaves the kick unchanged
+/// (still clamped to `0.0..=1.0`), and an out-of-range finite kick clamps
+/// into range instead of overshooting. Never returns a negative value.
+pub fn dry_fire_kick_decay(kick: f32, dt: f32) -> f32 {
+    if !kick.is_finite() {
+        return 0.0;
+    }
+    let k = kick.clamp(0.0, 1.0);
+    if !dt.is_finite() || dt <= 0.0 {
+        return k;
+    }
+    (k - dt * DRY_FIRE_KICK_DECAY_PER_S).max(0.0)
+}
+
+/// Viewmodel-only offset `(down_m, back_m)` in metres for a dry-fire kick
+/// weight: clamp `kick` to `0.0..=1.0` (non-finite -> `0.0`) and scale
+/// [`DRY_FIRE_DIP_M`] and [`DRY_FIRE_BACK_M`]. Returns exactly
+/// `(0.0, 0.0)` at rest so the weapon pose is unchanged when not
+/// dry-firing; always finite and non-negative.
+pub fn dry_fire_kick_offset(kick: f32) -> (f32, f32) {
+    if !kick.is_finite() {
+        return (0.0, 0.0);
+    }
+    let k = kick.clamp(0.0, 1.0);
+    (k * DRY_FIRE_DIP_M, k * DRY_FIRE_BACK_M)
+}
+
+// ---------------------------------------------------------------------------
 // Landing camera dip: hard landings briefly pull the first-person eye down
 // ---------------------------------------------------------------------------
 
@@ -3617,6 +3674,7 @@ fn update_viewmodel(
     local.recoil = (local.recoil - dt * 5.0).max(0.0);
     local.cam_punch = punch_decay(local.cam_punch, dt);
     local.land_dip = land_dip_decay(local.land_dip, dt);
+    local.dry_fire_kick = dry_fire_kick_decay(local.dry_fire_kick, dt);
     local.slide_tilt = slide_tilt_step(
         local.slide_tilt,
         slide_tilt_target(local.state.move_state),
@@ -3711,9 +3769,15 @@ fn update_viewmodel(
     // pose; the rotation branch keeps the quaternion untouched too.
     let dip = reload_dip(local.reloading, local.weapon.reload_s);
     let roll = reload_roll(local.reloading, local.weapon.reload_s);
+    // Dry-fire dip: viewmodel-only down/back nudge (no camera or rotation
+    // change). Both terms are exactly 0.0 at rest, leaving `base`
+    // bit-identical when the player is not dry-firing.
+    let (dry_down, dry_back) = dry_fire_kick_offset(local.dry_fire_kick);
     let base = cam_tf.translation + right * (0.28 + bob_x) - up * (0.24 - bob_y) + fwd * 0.55
         - fwd * local.recoil * 0.06
         + up * local.recoil * 0.02
+        - up * dry_down
+        - fwd * dry_back
         // Dip: drop toward the hip and pull back toward the shoulder.
         - up * dip * RELOAD_DIP_DOWN_M
         - fwd * dip * RELOAD_DIP_BACK_M
@@ -5986,5 +6050,122 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dry_fire_kick_decay_and_offset_guards() {
+        // Sanity on the constants themselves: all positive and finite.
+        for &c in &[DRY_FIRE_KICK_DECAY_PER_S, DRY_FIRE_DIP_M, DRY_FIRE_BACK_M] {
+            assert!(c.is_finite() && c > 0.0, "constant {c}");
+        }
+        assert_eq!(DRY_FIRE_KICK_DECAY_PER_S, 7.0);
+
+        // A full kick decays to ~0 in 1/7 s.
+        let gone = dry_fire_kick_decay(1.0, 1.0 / 7.0);
+        assert!(gone.abs() < 1e-6, "1/7 s gave {gone}");
+        assert!(gone >= 0.0);
+
+        // One 60 Hz frame removes exactly 7/60 from a full kick.
+        let one = dry_fire_kick_decay(1.0, 1.0 / 60.0);
+        let expected = 1.0 - 7.0 / 60.0;
+        assert!((one - expected).abs() < 1e-6, "1/60 s gave {one}");
+
+        // dt 0 or negative dt leaves a finite kick unchanged (clamped).
+        for &dt in &[0.0_f32, -0.0, -1.0, -1.0 / 60.0] {
+            assert_eq!(dry_fire_kick_decay(0.4, dt), 0.4, "dt {dt}");
+            assert_eq!(dry_fire_kick_decay(1.0, dt), 1.0, "dt {dt}");
+        }
+        // Non-finite dt also leaves a finite kick unchanged (clamped).
+        for &bad_dt in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(dry_fire_kick_decay(0.4, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(dry_fire_kick_decay(1.5, bad_dt), 1.0, "dt {bad_dt}");
+            assert_eq!(dry_fire_kick_decay(-0.5, bad_dt), 0.0, "dt {bad_dt}");
+        }
+        // NaN / Inf kick resets to exactly 0.0.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(dry_fire_kick_decay(bad, 1.0 / 60.0), 0.0, "kick {bad}");
+            assert_eq!(dry_fire_kick_decay(bad, 0.0), 0.0, "kick {bad} dt 0");
+        }
+        // Out-of-range finite kick clamps to 0..=1 before decaying.
+        assert_eq!(dry_fire_kick_decay(1.5, 0.0), 1.0);
+        assert!((dry_fire_kick_decay(1.5, 1.0 / 7.0)).abs() < 1e-6);
+        assert_eq!(dry_fire_kick_decay(-0.3, 0.0), 0.0);
+        assert_eq!(dry_fire_kick_decay(-0.3, 0.5), 0.0);
+        // Never negative and always finite across a sweep of inputs.
+        for &kick in &[-10.0_f32, -0.5, 0.0, 0.01, 0.25, 0.5, 0.9, 1.0, 1.5, 1e30] {
+            for &dt in &[-1.0_f32, 0.0, 1e-4, 1.0 / 60.0, 0.1, 1.0, 100.0] {
+                let v = dry_fire_kick_decay(kick, dt);
+                assert!(
+                    v.is_finite() && (0.0..=1.0).contains(&v),
+                    "{kick}/{dt} -> {v}"
+                );
+            }
+        }
+
+        // Offset: resting 0.0 gives exactly (0.0, 0.0).
+        assert_eq!(dry_fire_kick_offset(0.0), (0.0, 0.0));
+        // Full kick gives exactly the configured dip and back pull.
+        assert_eq!(dry_fire_kick_offset(1.0), (DRY_FIRE_DIP_M, DRY_FIRE_BACK_M));
+        // Half kick gives half of each within 1e-6.
+        let (half_down, half_back) = dry_fire_kick_offset(0.5);
+        assert!((half_down - DRY_FIRE_DIP_M * 0.5).abs() < 1e-6);
+        assert!((half_back - DRY_FIRE_BACK_M * 0.5).abs() < 1e-6);
+        // Out-of-range finite clamps: negative -> zero, above one -> full.
+        assert_eq!(dry_fire_kick_offset(-1.0), (0.0, 0.0));
+        assert_eq!(dry_fire_kick_offset(2.0), (DRY_FIRE_DIP_M, DRY_FIRE_BACK_M));
+        // Non-finite kicks never reach the viewmodel offset.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(dry_fire_kick_offset(bad), (0.0, 0.0), "kick {bad}");
+        }
+        // Offset sweep: always finite and non-negative.
+        for &kick in &[-10.0_f32, -0.25, 0.0, 0.1, 0.5, 0.75, 1.0, 1.25, 1e30] {
+            let (down, back) = dry_fire_kick_offset(kick);
+            assert!(
+                down.is_finite() && back.is_finite() && down >= 0.0 && back >= 0.0,
+                "{kick} -> ({down}, {back})"
+            );
+        }
+    }
+
+    #[test]
+    fn dry_fire_kick_simulation_settles() {
+        let dt = 1.0 / 60.0;
+        // A dry-fire edge sets the weight to full.
+        let mut kick = 1.0_f32;
+        // At the peak the offset is the full dip + back pull.
+        assert_eq!(
+            dry_fire_kick_offset(kick),
+            (DRY_FIRE_DIP_M, DRY_FIRE_BACK_M)
+        );
+        let mut prev = kick;
+        let mut settled_at = None;
+        for i in 0..20 {
+            kick = dry_fire_kick_decay(kick, dt);
+            assert!(kick.is_finite(), "frame {i} gave {kick}");
+            assert!(kick >= 0.0, "frame {i} went negative: {kick}");
+            assert!(kick <= prev, "frame {i} rose: {kick} > {prev}");
+            prev = kick;
+            if kick == 0.0 {
+                settled_at = Some(i + 1);
+                break;
+            }
+        }
+        let frames = settled_at.expect("kick did not settle to exactly 0.0 within 20 frames");
+        assert!(frames <= 20, "settled after {frames} frames");
+        // At rest the offset is exactly zero, so the weapon pose is unchanged.
+        assert_eq!(dry_fire_kick_offset(kick), (0.0, 0.0));
+        // A fresh dry-fire edge after settling decays again the same way.
+        kick = 1.0;
+        assert!(kick > 0.0);
+        let mut prev = kick;
+        for i in 0..20 {
+            kick = dry_fire_kick_decay(kick, dt);
+            assert!(
+                kick.is_finite() && kick >= 0.0 && kick <= prev,
+                "frame {i} gave {kick}"
+            );
+            prev = kick;
+        }
+        assert_eq!(kick, 0.0);
     }
 }
