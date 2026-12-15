@@ -11,6 +11,7 @@ use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::WindowResolution;
 use bevy_seedling::prelude::*;
 
+mod ambient_fx;
 #[allow(dead_code)] // pub API consumed by game/render agents post-merge
 mod audio;
 mod chunk_stream;
@@ -207,6 +208,7 @@ fn main() {
     game::install(&mut app);
     zone_fx::install(&mut app);
     vfx::install(&mut app);
+    ambient_fx::install(&mut app);
     loot_visual::install(&mut app);
     hud::install(&mut app);
     audio::install(&mut app);
