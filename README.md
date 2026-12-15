@@ -171,7 +171,10 @@ Working, in the current build:
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
-  own kills gold, remote eliminations muted red, cyan "Picked up {weapon}"
+  own kills gold and naming the equipped weapon, e.g.
+  `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
+  an empty or whitespace-only name falls back to `You > kill confirmed`),
+  remote eliminations muted red, cyan "Picked up {weapon}"
   lines for the local player's accepted floor-loot pickups, new rows
   fading in linearly over their first 0.15 s from transparent to full
   alpha, then fading out over their last second before popping at the
@@ -284,7 +287,8 @@ Working, in the current build:
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
   (dome + disc = 2 draw calls), sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
-  speed, High-only
+  speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s
+  while the low clouds, sky dome and sun disc are untouched), High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, breathing gently between 88%
