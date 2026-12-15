@@ -107,7 +107,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Debug: {:?}", b.debug),
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
-        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog".to_string(),
+        "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD".to_string(),
         "Screenshot: F12".to_string(),
     ]
 }
@@ -3083,6 +3083,7 @@ mod tests {
             "F3",
             "F4",
             "F6",
+            "F10",
             "F12",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
@@ -3102,7 +3103,14 @@ mod tests {
     fn controls_lines_document_wheel_and_graphics_hotkeys() {
         let lines = controls_lines(&KeyBindings::default());
         let joined = lines.join("\n");
-        for token in ["Wheel: cycle", "F2 quality", "F3 AA", "F4 CAS", "F6 fog"] {
+        for token in [
+            "Wheel: cycle",
+            "F2 quality",
+            "F3 AA",
+            "F4 CAS",
+            "F6 fog",
+            "F10 HUD",
+        ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
     }
