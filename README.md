@@ -168,9 +168,12 @@ Working, in the current build:
   header now also appends the live F7 mute state (`| mute on` or
   `| mute off`, from `AudioSettings.muted` via `settings_live_audio_text`;
   a missing audio resource or unmuted renders `mute off`) after that
-  CAS/wireframe/fog segment, while both fallback hint branches ignore the
-  audio resource and remain byte-identical (no mute segment), and the live
-  header stays single-line.
+  CAS/wireframe/fog segment, followed by the live F8 audio-debug gizmos
+  state (`| gizmos on` or `| gizmos off`, from `AudioStats.debug_gizmos`
+  via `settings_live_debug_text`; a missing stats resource or off renders
+  `gizmos off`), while both fallback hint branches ignore the audio and
+  stats resources and remain byte-identical (no mute or gizmos segments),
+  and the live header stays single-line.
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
