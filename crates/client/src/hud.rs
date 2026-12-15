@@ -1,7 +1,7 @@
 //! HUD: health/shield bars (ghost trail + damage flash), ammo counter +
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
-//! vignette, death screen, F1 debug, H help, projected remote-player
+//! vignette, weapon equip toast, death screen, F1 debug, H help, projected remote-player
 //! nameplates, Tab-held scoreboard overlay (roster with per-player health,
 //! alive count and zone radius; shown only while Tab is held in a live match).
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
@@ -22,6 +22,10 @@
 //!   shrink interval counted from the local Live transition; alive =
 //!   snapshot remotes with health > 0 plus self (interest-managed
 //!   snapshots may undercount distant players — labelled as observed).
+//! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
+//!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
+//!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
+//!   fading over the last `EQUIP_TOAST_FADE_S`.
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others).
 //!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
@@ -71,6 +75,12 @@ pub const ZONE_BANNER_FADE_S: f32 = 0.6;
 /// Minimum radius decrease (metres) that counts as a shrink step; smaller
 /// changes (noise, float rounding) and rises/resets are ignored.
 pub const ZONE_BANNER_DROP_M: f32 = 0.5;
+/// Weapon equip toast: total lifetime (seconds) of the bottom-centre
+/// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
+pub const EQUIP_TOAST_S: f32 = 1.8;
+/// Length of the equip toast's fade-out tail (seconds): full opacity while
+/// the timer is at or above this, then linear fade to 0 at timer 0.
+pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -181,6 +191,11 @@ pub struct HudState {
     prev_zone_radius: f32,
     /// Remaining lifetime (seconds) of the zone shrink warning banner.
     zone_banner_timer: f32,
+    /// Equipped weapon id observed on the previous frame (`None` until the
+    /// first observed frame, so startup never toasts).
+    prev_weapon_id: Option<String>,
+    /// Remaining lifetime (seconds) of the weapon equip toast.
+    equip_toast_timer: f32,
 }
 
 impl Default for HudState {
@@ -208,6 +223,8 @@ impl Default for HudState {
             scoreboard_shown: false,
             prev_zone_radius: 0.0,
             zone_banner_timer: 0.0,
+            prev_weapon_id: None,
+            equip_toast_timer: 0.0,
         }
     }
 }
@@ -357,6 +374,42 @@ pub fn zone_banner_alpha(timer: f32, duration: f32) -> f32 {
     let fade = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
     let cap = (duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
     fade.min(cap)
+}
+
+/// Whether the equipped weapon changed since the previous observed frame.
+///
+/// `prev == None` marks the first observed frame (startup / first HUD tick)
+/// and never counts as a change, so no toast is shown before the player
+/// actually swaps weapons. Any difference between two observed ids is a
+/// change. Pure, no alloc (unit-tested).
+pub fn weapon_changed(prev: Option<&str>, now: &str) -> bool {
+    prev.is_some_and(|p| p != now)
+}
+
+/// Opacity of the weapon equip toast at `timer` seconds remaining out of a
+/// total `duration`.
+///
+/// Returns 0 when the timer is non-positive or either input is non-finite
+/// or non-positive. Otherwise full 1.0 while `timer >= EQUIP_TOAST_FADE_S`
+/// and linear fade to 0 at timer 0, capped by
+/// `(duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)` so a short duration
+/// can never show more opacity than its lifetime allows. Always within
+/// `0.0..=1.0` and non-decreasing in `timer` on `(0, EQUIP_TOAST_FADE_S]`.
+/// Pure, no alloc.
+pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    fade.min(cap)
+}
+
+/// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
+/// upper-cased and two spaces after the verb (matches the zone banner's
+/// spacing style). Pure (unit-tested).
+pub fn equip_toast_line(weapon_name: &str) -> String {
+    format!("EQUIPPED  {}", weapon_name.to_uppercase())
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -760,6 +813,11 @@ struct CountdownText;
 /// `TextColor` while hidden outside its timer window and behind menus.
 #[derive(Component)]
 struct ZoneBannerText;
+/// Single pooled weapon equip toast label (bottom-centre). Excluded from
+/// `HudTextRow` and driven separately every frame so it can fade via
+/// `TextColor` while hidden outside its timer window and behind menus.
+#[derive(Component)]
+struct EquipToastText;
 /// One of the [`FEED_MAX`] pooled kill-feed row nodes. The payload is the
 /// fixed row index (`0..FEED_MAX`), matching the newest-first position in
 /// `HudState.feed`. Excluded from `HudTextRow` and driven separately every
@@ -1155,6 +1213,21 @@ fn spawn_hud(mut commands: Commands) {
         Visibility::Hidden,
         Name::new("HudZoneBanner"),
     ));
+    // Weapon equip toast (bottom-centre, pooled single node). Driven every
+    // frame from `equip_toast_timer` (restarted when the equipped weapon id
+    // changes, fading over its last `EQUIP_TOAST_FADE_S` seconds).
+    let e = text_node(
+        &mut commands,
+        "",
+        abs(Val::Percent(43.0), Val::Percent(76.0), Val::Auto, Val::Auto),
+        20.0,
+        Color::srgba(1.0, 0.90, 0.60, 1.0),
+    );
+    commands.entity(e).insert((
+        EquipToastText,
+        Visibility::Hidden,
+        Name::new("HudEquipToast"),
+    ));
     // Above ammo: grapple state/cooldown.
     let e = text_node(
         &mut commands,
@@ -1338,8 +1411,9 @@ fn update_hud(
             // `update_nameplates`; keep them out of the HUD text rows so
             // this system never overwrites their Visibility. The scoreboard
             // text is driven separately (p3), the pooled kill-feed rows
-            // separately (p4), and the zone shrink banner separately (p5),
-            // so all three are likewise excluded.
+            // separately (p4), the zone shrink banner separately (p5) and
+            // the weapon equip toast separately (p6), so all four are
+            // likewise excluded.
             Query<
                 HudTextRow,
                 (
@@ -1347,6 +1421,7 @@ fn update_hud(
                     Without<ScoreboardText>,
                     Without<FeedRow>,
                     Without<ZoneBannerText>,
+                    Without<EquipToastText>,
                 ),
             >,
             Query<CrosshairTickRow>,
@@ -1355,6 +1430,8 @@ fn update_hud(
             Query<(&FeedRow, &mut Text, &mut TextColor, &mut Visibility)>,
             // Pooled zone shrink warning banner: text + fading colour + visibility.
             Query<(&mut Text, &mut TextColor, &mut Visibility), With<ZoneBannerText>>,
+            // Pooled weapon equip toast: text + fading colour + visibility.
+            Query<(&mut Text, &mut TextColor, &mut Visibility), With<EquipToastText>>,
         ),
     >,
     mut fills: Query<
@@ -1452,6 +1529,19 @@ fn update_hud(
     hud.prev_zone_radius = local.zone_radius;
     hud.zone_banner_timer = (hud.zone_banner_timer - dt).max(0.0);
 
+    // Weapon equip toast: a changed equipped weapon id (1/2/3, Q previous,
+    // or a server-confirmed pickup/switch) restarts the toast timer. The
+    // previous-id string is only allocated when the id actually changes,
+    // and `weapon_changed` never fires on the first observed frame.
+    let wid = local.weapon.id.as_str();
+    if hud.prev_weapon_id.as_deref() != Some(wid) {
+        if weapon_changed(hud.prev_weapon_id.as_deref(), wid) {
+            hud.equip_toast_timer = EQUIP_TOAST_S;
+        }
+        hud.prev_weapon_id = Some(wid.to_string());
+    }
+    hud.equip_toast_timer = (hud.equip_toast_timer - dt).max(0.0);
+
     // Kill feed ageing + events (own kills, observed remote deaths).
     for (_, _, age) in hud.feed.iter_mut() {
         *age += dt;
@@ -1527,6 +1617,28 @@ fn update_hud(
                 zone_banner_alpha(hud.zone_banner_timer, ZONE_BANNER_S),
             );
             *vis = Visibility::Visible;
+        }
+    }
+
+    // Pooled weapon equip toast (bottom-centre): hidden while a menu is
+    // open or the timer has expired; the label is rebuilt only when the
+    // weapon name changes, and the warm gold tint fades over the last
+    // EQUIP_TOAST_FADE_S seconds.
+    for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
+        if menu_open || hud.equip_toast_timer <= 0.0 {
+            *vis = Visibility::Hidden;
+        } else {
+            let line = equip_toast_line(&local.weapon.name);
+            if **text != line {
+                **text = line;
+            }
+            color.0 = Color::srgba(
+                1.0,
+                0.90,
+                0.60,
+                equip_toast_alpha(hud.equip_toast_timer, EQUIP_TOAST_S),
+            );
+            *vis = Visibility::Inherited;
         }
     }
 
@@ -2869,5 +2981,76 @@ mod tests {
         // Short duration caps opacity by duration / FADE.
         let capped = zone_banner_alpha(10.0, ZONE_BANNER_FADE_S * 0.5);
         assert!((capped - 0.5).abs() < 1e-6, "capped={capped}");
+    }
+
+    #[test]
+    fn weapon_changed_ignores_first_frame_and_equal_ids() {
+        assert!(!weapon_changed(None, "rifle"), "first observed frame");
+        assert!(!weapon_changed(Some("rifle"), "rifle"), "same id");
+        assert!(weapon_changed(Some("rifle"), "shotgun"), "rifle -> shotgun");
+        assert!(weapon_changed(Some("smg"), "rifle"), "smg -> rifle");
+        // NaN-free string comparison: empty vs non-empty is a change too.
+        assert!(weapon_changed(Some(""), "rifle"), "empty -> rifle");
+        assert!(!weapon_changed(None, ""), "first observed empty id");
+    }
+
+    #[test]
+    fn equip_toast_alpha_zero_endpoints_and_non_finite() {
+        for t in [0.0f32, -0.0, -0.1, -5.0] {
+            assert_eq!(equip_toast_alpha(t, EQUIP_TOAST_S), 0.0, "timer={t}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(equip_toast_alpha(bad, EQUIP_TOAST_S), 0.0, "timer={bad}");
+            assert_eq!(equip_toast_alpha(1.0, bad), 0.0, "duration={bad}");
+        }
+        for d in [0.0f32, -0.0, -1.0] {
+            assert_eq!(equip_toast_alpha(1.0, d), 0.0, "duration={d}");
+        }
+    }
+
+    #[test]
+    fn equip_toast_alpha_full_half_and_monotonic() {
+        // Full opacity at the fade start, at full duration and beyond.
+        for t in [
+            EQUIP_TOAST_FADE_S,
+            EQUIP_TOAST_S,
+            EQUIP_TOAST_S * 2.0,
+            f32::MAX,
+        ] {
+            let a = equip_toast_alpha(t, EQUIP_TOAST_S);
+            assert!((a - 1.0).abs() < 1e-6, "timer={t} alpha={a}");
+        }
+        // Half opacity halfway through the fade window.
+        let half = equip_toast_alpha(EQUIP_TOAST_FADE_S * 0.5, EQUIP_TOAST_S);
+        assert!((half - 0.5).abs() < 1e-6, "half={half}");
+        // Strictly non-decreasing across the fade window, bounded 0..=1.
+        let steps = 64;
+        let mut prev = 0.0f32;
+        for i in 1..=steps {
+            let t = EQUIP_TOAST_FADE_S * i as f32 / steps as f32;
+            let a = equip_toast_alpha(t, EQUIP_TOAST_FADE_S);
+            assert!(a >= prev, "timer {t}: {a} below {prev}");
+            assert!((0.0..=1.0).contains(&a), "alpha {a} outside 0..=1");
+            prev = a;
+        }
+        assert!((prev - 1.0).abs() < 1e-6, "end={prev}");
+        // Bounded for a sweep of timers/durations including extremes.
+        for &t in &[-1.0, 0.0, 0.01, 0.3, 0.5, 1.0, 1.8, 100.0, f32::MAX] {
+            for &d in &[-1.0, 0.0, 0.5, 1.8, 100.0, f32::MAX] {
+                let a = equip_toast_alpha(t, d);
+                assert!((0.0..=1.0).contains(&a), "t={t} d={d} alpha={a}");
+            }
+        }
+        assert!(
+            (equip_toast_alpha(0.1, EQUIP_TOAST_S) - 0.2).abs() < 1e-6,
+            "one fifth into the fade window"
+        );
+    }
+
+    #[test]
+    fn equip_toast_line_formats_upper_cased_name() {
+        assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
+        assert_eq!(equip_toast_line("Ripper SMG"), "EQUIPPED  RIPPER SMG");
+        assert_eq!(equip_toast_line(""), "EQUIPPED  ");
     }
 }
