@@ -578,6 +578,94 @@ pub struct Viewmodel {
     pub parts: Vec<Entity>,
     pub muzzle_light: Option<Entity>,
     pub camera: Option<Entity>,
+    /// Shared unlit materials for the three viewmodel parts (body,
+    /// barrel, grip). One handle per part class, recolored in place
+    /// when the equipped weapon changes — no per-weapon materials.
+    pub body_mat: Option<Handle<StandardMaterial>>,
+    pub barrel_mat: Option<Handle<StandardMaterial>>,
+    pub grip_mat: Option<Handle<StandardMaterial>>,
+    /// Weapon id whose finish is currently applied to the materials
+    /// above (None until the first update or after a switch).
+    pub applied_finish: Option<String>,
+}
+
+/// Viewmodel color scheme for one weapon: sRGB base colors for the
+/// three cuboid parts. Keeps every gun readable at a glance without a
+/// single extra mesh or draw call (materials are shared and recolored).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponFinish {
+    pub body: [f32; 3],
+    pub barrel: [f32; 3],
+    pub grip: [f32; 3],
+}
+
+/// Finish table keyed by weapon id (`data/weapons.ron`). Unknown ids
+/// (future weapons, custom maps) fall back to the rifle's charcoal so
+/// the viewmodel never renders untextured white.
+pub fn weapon_finish(weapon_id: &str) -> WeaponFinish {
+    match weapon_id {
+        "shotgun" => WeaponFinish {
+            body: [0.36, 0.24, 0.13],   // walnut wood
+            barrel: [0.30, 0.30, 0.33], // blued steel
+            grip: [0.22, 0.14, 0.08],
+        },
+        "sniper" => WeaponFinish {
+            body: [0.16, 0.24, 0.17],   // olive drab
+            barrel: [0.20, 0.24, 0.20], // matte green steel
+            grip: [0.09, 0.10, 0.09],
+        },
+        "smg" => WeaponFinish {
+            body: [0.14, 0.20, 0.32], // blue steel
+            barrel: [0.30, 0.34, 0.40],
+            grip: [0.08, 0.09, 0.12],
+        },
+        "lmg" => WeaponFinish {
+            body: [0.28, 0.23, 0.15], // dark bronze
+            barrel: [0.36, 0.32, 0.26],
+            grip: [0.14, 0.12, 0.09],
+        },
+        // "rifle" and the fallback: the historical charcoal gun.
+        _ => WeaponFinish {
+            body: [0.18, 0.18, 0.22],
+            barrel: [0.30, 0.31, 0.36],
+            grip: [0.10, 0.10, 0.12],
+        },
+    }
+}
+
+/// Apply a color triple to a shared viewmodel material in place.
+/// Returns true when the handle resolved (the material asset existed).
+fn tint_material(
+    materials: &mut Assets<StandardMaterial>,
+    handle: &Handle<StandardMaterial>,
+    rgb: [f32; 3],
+) -> bool {
+    let Some(mut mat) = materials.get_mut(handle) else {
+        return false;
+    };
+    mat.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
+    true
+}
+
+/// Recolor the shared viewmodel materials to the equipped weapon's
+/// finish. Called only when the equipped id changes (one string
+/// compare per frame; no allocation on the steady path).
+fn apply_weapon_finish(
+    viewmodel: &mut Viewmodel,
+    materials: &mut Assets<StandardMaterial>,
+    weapon_id: &str,
+) {
+    let finish = weapon_finish(weapon_id);
+    if let Some(h) = viewmodel.body_mat.clone() {
+        tint_material(materials, &h, finish.body);
+    }
+    if let Some(h) = viewmodel.barrel_mat.clone() {
+        tint_material(materials, &h, finish.barrel);
+    }
+    if let Some(h) = viewmodel.grip_mat.clone() {
+        tint_material(materials, &h, finish.grip);
+    }
+    viewmodel.applied_finish = Some(weapon_id.to_string());
 }
 
 // ---------------------------------------------------------------------------
@@ -868,10 +956,36 @@ fn setup_visuals(
             })
         })
         .collect();
-    let vm_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.18, 0.18, 0.22),
-        // Unlit: the viewmodel pass is on layer 1, where the scene's
-        // layer-0 lights do not reach; flat shading avoids a black gun.
+    // Viewmodel part materials: one shared handle per part class (body,
+    // barrel, grip), seeded with the rifle's finish and recolored in
+    // place by `apply_weapon_finish` when the equipped weapon changes.
+    // Unlit: the viewmodel pass is on layer 1, where the scene's layer-0
+    // lights do not reach; flat shading avoids a black gun.
+    let rifle_finish = weapon_finish("rifle");
+    let vm_body_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(
+            rifle_finish.body[0],
+            rifle_finish.body[1],
+            rifle_finish.body[2],
+        ),
+        unlit: true,
+        ..default()
+    });
+    let vm_barrel_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(
+            rifle_finish.barrel[0],
+            rifle_finish.barrel[1],
+            rifle_finish.barrel[2],
+        ),
+        unlit: true,
+        ..default()
+    });
+    let vm_grip_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(
+            rifle_finish.grip[0],
+            rifle_finish.grip[1],
+            rifle_finish.grip[2],
+        ),
         unlit: true,
         ..default()
     });
@@ -906,7 +1020,7 @@ fn setup_visuals(
             Name::new("TEST_REMOTE_glb"),
         ));
     }
-    assets.viewmodel_mat = Some(vm_mat.clone());
+    assets.viewmodel_mat = Some(vm_body_mat.clone());
     assets.tracer_mat = Some(tracer_mat.clone());
     assets.leg = Some(meshes.add(Cuboid::new(0.22, 0.75, 0.22)));
     assets.torso = Some(meshes.add(Cuboid::new(0.62, 0.70, 0.34)));
@@ -942,16 +1056,28 @@ fn setup_visuals(
     // only by the dedicated viewmodel camera on VIEWMODEL_LAYER at
     // VIEWMODEL_FOV_RAD — see the constants at the top of this module).
     let mut parts = Vec::new();
-    for (name, mesh) in [
-        ("ViewmodelBody", assets.body.clone().unwrap()),
-        ("ViewmodelBarrel", assets.barrel.clone().unwrap()),
-        ("ViewmodelGrip", assets.grip.clone().unwrap()),
+    for (name, mesh, mat) in [
+        (
+            "ViewmodelBody",
+            assets.body.clone().unwrap(),
+            vm_body_mat.clone(),
+        ),
+        (
+            "ViewmodelBarrel",
+            assets.barrel.clone().unwrap(),
+            vm_barrel_mat.clone(),
+        ),
+        (
+            "ViewmodelGrip",
+            assets.grip.clone().unwrap(),
+            vm_grip_mat.clone(),
+        ),
     ] {
         parts.push(
             commands
                 .spawn((
                     Mesh3d(mesh),
-                    MeshMaterial3d(vm_mat.clone()),
+                    MeshMaterial3d(mat),
                     Transform::from_xyz(0.0, -100.0, 0.0),
                     RenderLayers::layer(VIEWMODEL_LAYER),
                     NotShadowCaster,
@@ -961,6 +1087,10 @@ fn setup_visuals(
         );
     }
     viewmodel.parts = parts;
+    viewmodel.body_mat = Some(vm_body_mat);
+    viewmodel.barrel_mat = Some(vm_barrel_mat);
+    viewmodel.grip_mat = Some(vm_grip_mat);
+    viewmodel.applied_finish = Some("rifle".to_string());
     // Dedicated viewmodel camera: order 1 (drawn on top of the world),
     // layer 1 only, no colour clear so the world shows through where no
     // gun pixel lands. Its transform is synced to the world camera in
@@ -2114,6 +2244,21 @@ fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> 
     base_fov + SPRINT_FOV_KICK_RAD * s
 }
 
+/// User-configured base world FOV in radians: non-finite falls back to
+/// [`WORLD_FOV_RAD`] (75°), finite values clamp to 60..=110°. The
+/// sprint kick in [`speed_fov`] is added on top of this base.
+fn user_base_fov(setting_deg: f32) -> f32 {
+    if !setting_deg.is_finite() {
+        return WORLD_FOV_RAD;
+    }
+    setting_deg
+        .clamp(
+            crate::menu::WORLD_FOV_MIN_DEG,
+            crate::menu::WORLD_FOV_MAX_DEG,
+        )
+        .to_radians()
+}
+
 /// One frame of FOV smoothing: step `current` toward `target` with a
 /// frame-rate-independent factor, never overshooting. `dt <= 0` is a
 /// no-op; a non-finite `current` snaps to the target so a bad value
@@ -2232,6 +2377,9 @@ fn update_camera(
         With<Camera3d>,
     >,
     mut world_fov: Query<&mut Projection, With<WorldCamera>>,
+    // Settings base FOV (menu.rs, persisted); absent falls back to the
+    // historical 75° so headless/test apps without it still work.
+    user_settings: Option<Res<crate::menu::UserSettings>>,
 ) {
     let dt = time.delta_secs();
     // Visual (reconciliation) offset decays to zero over ~100 ms.
@@ -2261,8 +2409,14 @@ fn update_camera(
     // game feel. The viewmodel camera keeps its fixed FOV so the
     // weapon itself does not visibly distort.
     let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
+    let base_fov = user_base_fov(
+        user_settings
+            .as_deref()
+            .map(|u| u.persisted.world_fov_deg)
+            .unwrap_or(75.0),
+    );
     let target = speed_fov(
-        WORLD_FOV_RAD,
+        base_fov,
         hspeed,
         world.cfg.walk_speed,
         world.cfg.sprint_speed,
@@ -2343,7 +2497,8 @@ fn reload_roll(reloading: f32, reload_s: f32) -> f32 {
 fn update_viewmodel(
     time: Res<Time>,
     mut local: ResMut<LocalPlayer>,
-    viewmodel: Res<Viewmodel>,
+    mut viewmodel: ResMut<Viewmodel>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     // One Transform query (camera found via Option<&Camera3d>): separate
     // &Transform and &mut Transform queries in one system conflict (B0001).
     // Prefer the world camera for the viewmodel anchor transform.
@@ -2364,6 +2519,11 @@ fn update_viewmodel(
         local.tentative_hitmarker = false;
     }
     local.grapple_rejected_timer = (local.grapple_rejected_timer - dt).max(0.0);
+    // Weapon switch / pickup: recolor the shared part materials to the
+    // equipped weapon's finish. Steady state is one string compare.
+    if viewmodel.applied_finish.as_deref() != Some(local.weapon.id.as_str()) {
+        apply_weapon_finish(&mut viewmodel, &mut materials, &local.weapon.id);
+    }
 
     let mut cam_tf: Option<Transform> = None;
     let mut fallback_tf: Option<Transform> = None;
@@ -2852,6 +3012,108 @@ mod tests {
         assert!((fov_step(fov, target, 10.0) - target).abs() < 1e-6);
         // A non-finite current value snaps to the target instead of sticking.
         assert_eq!(fov_step(f32::NAN, target, 1.0 / 60.0), target);
+    }
+
+    #[test]
+    fn user_base_fov_defaults_clamps_and_rejects_non_finite() {
+        // Default 75 degrees equals the historical world FOV.
+        assert!((user_base_fov(75.0) - WORLD_FOV_RAD).abs() < 1e-6);
+        assert!((user_base_fov(90.0) - 90.0_f32.to_radians()).abs() < 1e-6);
+        assert!((user_base_fov(10.0) - 60.0_f32.to_radians()).abs() < 1e-6);
+        assert!((user_base_fov(200.0) - 110.0_f32.to_radians()).abs() < 1e-6);
+        assert_eq!(user_base_fov(f32::NAN), WORLD_FOV_RAD);
+        assert_eq!(user_base_fov(f32::INFINITY), WORLD_FOV_RAD);
+        assert_eq!(user_base_fov(f32::NEG_INFINITY), WORLD_FOV_RAD);
+    }
+
+    #[test]
+    fn sprint_kick_adds_on_top_of_user_base_fov() {
+        let base = user_base_fov(90.0);
+        let full = speed_fov(base, 7.0, 4.5, 7.0);
+        assert!((full - 96.0_f32.to_radians()).abs() < 1e-5);
+        // Walk speed stays exactly at the user's base FOV.
+        assert_eq!(speed_fov(base, 4.5, 4.5, 7.0), base);
+    }
+
+    #[test]
+    fn weapon_finishes_cover_catalog_and_are_distinct() {
+        let rifle = weapon_finish("rifle");
+        // Unknown/future ids fall back to the rifle charcoal.
+        assert_eq!(weapon_finish("plasma-launcher"), rifle);
+        let ids = ["rifle", "shotgun", "sniper", "smg", "lmg"];
+        let mut bodies: Vec<[f32; 3]> = Vec::new();
+        for id in ids {
+            let f = weapon_finish(id);
+            for c in f.body.iter().chain(f.barrel.iter()).chain(f.grip.iter()) {
+                assert!(c.is_finite() && (0.0..=1.0).contains(c), "{id} color {c}");
+            }
+            assert!(
+                !bodies.contains(&f.body),
+                "{id} body color duplicates another weapon"
+            );
+            bodies.push(f.body);
+            // Parts differ within a finish so body/barrel/grip stay readable.
+            assert_ne!(f.body, f.barrel, "{id}");
+            assert_ne!(f.barrel, f.grip, "{id}");
+        }
+        // Every catalog weapon row is covered by a sane finish.
+        for w in weapon_catalog() {
+            let f = weapon_finish(&w.id);
+            for c in f.body.iter().chain(f.barrel.iter()).chain(f.grip.iter()) {
+                assert!(
+                    c.is_finite() && (0.0..=1.0).contains(c),
+                    "{} color {c}",
+                    w.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apply_weapon_finish_recolors_shared_materials_in_place() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let body = materials.add(StandardMaterial::default());
+        let barrel = materials.add(StandardMaterial::default());
+        let grip = materials.add(StandardMaterial::default());
+        let mut vm = Viewmodel {
+            body_mat: Some(body.clone()),
+            barrel_mat: Some(barrel.clone()),
+            grip_mat: Some(grip.clone()),
+            ..Default::default()
+        };
+        apply_weapon_finish(&mut vm, &mut materials, "shotgun");
+        assert_eq!(vm.applied_finish.as_deref(), Some("shotgun"));
+        let shotgun = weapon_finish("shotgun");
+        let got_body = materials.get(&body).unwrap().base_color.to_srgba();
+        assert!((got_body.red - shotgun.body[0]).abs() < 1e-3);
+        assert!((got_body.green - shotgun.body[1]).abs() < 1e-3);
+        assert!((got_body.blue - shotgun.body[2]).abs() < 1e-3);
+        let got_barrel = materials.get(&barrel).unwrap().base_color.to_srgba();
+        assert!((got_barrel.red - shotgun.barrel[0]).abs() < 1e-3);
+        let got_grip = materials.get(&grip).unwrap().base_color.to_srgba();
+        assert!((got_grip.blue - shotgun.grip[2]).abs() < 1e-3);
+        // The three parts are distinct materials, not one shared color.
+        assert_ne!(got_body.red, got_grip.red);
+        // Switching again mutates the SAME handles in place.
+        apply_weapon_finish(&mut vm, &mut materials, "smg");
+        let smg = weapon_finish("smg");
+        let got_body = materials.get(&body).unwrap().base_color.to_srgba();
+        assert!((got_body.blue - smg.body[2]).abs() < 1e-3);
+        assert_ne!(smg.body, shotgun.body);
+        assert_eq!(vm.body_mat.as_ref(), Some(&body));
+    }
+
+    #[test]
+    fn tint_material_reports_missing_asset() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let h = materials.add(StandardMaterial::default());
+        assert!(tint_material(&mut materials, &h, [0.5, 0.25, 0.75]));
+        let got = materials.get(&h).unwrap().base_color.to_srgba();
+        assert!((got.red - 0.5).abs() < 1e-3);
+        assert!((got.green - 0.25).abs() < 1e-3);
+        assert!((got.blue - 0.75).abs() < 1e-3);
+        materials.remove(&h);
+        assert!(!tint_material(&mut materials, &h, [0.1, 0.2, 0.3]));
     }
 
     #[test]
