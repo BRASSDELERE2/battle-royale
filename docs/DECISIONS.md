@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#703)
+## Client feature/graphics pass (2026-12-15, PRs #394-#705)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2848,6 +2848,29 @@
   unchanged; module docs updated. Tests `ammo_sub_color_syncs_with_ammo_state`
   and `ammo_sub_color_constants_match_spawn` added (614 tests passed at
   merge).
+- **Settings live header gizmos state (#705)**: `menu.rs` gains
+  `pub fn settings_live_debug_text(gizmos: bool) -> String` right after
+  `settings_live_audio_text`: returns `gizmos on` when gizmos, otherwise
+  `gizmos off` (single-line, deterministic, ASCII, pure). `AudioStats` is
+  now imported alongside `AudioSettings`, and `settings_header_line` takes
+  a fourth param `stats: Option<&AudioStats>`; the live branch
+  `(Some(q), Some(p))` now renders
+  `Quality {} | AA {} | scale {:.2} | {}x{} {} | {} | {} | {} | {}` -
+  quality preset, AA mode, render scale, resolution + windowed/fullscreen,
+  FOV text (`settings_live_fov_text`), CAS/wireframe/fog hotkey line
+  (`settings_live_hotkey_line`), mute segment (`settings_live_audio_text`),
+  then the trailing gizmos segment
+  `settings_live_debug_text(stats.is_some_and(|s| s.debug_gizmos))`
+  (source of truth `crate::audio::AudioStats.debug_gizmos`, toggled by F8
+  with the `AUDIO DEBUG ON/OFF` toast; missing stats resource or false ->
+  `gizmos off`). Both fallback branches `(Some(q), None)` and `(None, _)`
+  ignore `audio` and `stats` and remain byte-identical (no mute or gizmos
+  segments). `update_menu_texts` now takes `stats: Option<Res<AudioStats>>`
+  and passes `stats.as_deref()`; module docs and the `settings_header_line`
+  doc comment updated. Tests `settings_live_debug_text_formats_gizmos_state`
+  and `settings_header_line_live_branch_includes_debug_gizmos_state` added;
+  existing header tests updated for the fourth arg (`None` stats) and the
+  ` | gizmos off` suffix (616 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
