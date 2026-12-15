@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#712)
+## Client feature/graphics pass (2026-12-15, PRs #394-#716)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2974,6 +2974,51 @@
   existing `loot_beam_scale_for_combines_weapon_and_highlight` updated for
   the per-weapon pulse (rifle equality with the old helper kept, sniper
   vs rifle also sampled at crest times) (626 tests passed at merge).
+- **Pickup prompt fire mode and reload (#714)**: `game.rs` adds pure
+  `fire_mode_label(automatic)` (`auto`/`semi`) and
+  `pickup_prompt_reload_s(reload_s)` (positive finite pass-through; zero,
+  negative, non-finite/NaN -> 0.0) right before `loot_pickup_prompt`.
+  The prompt now renders `[E] Pick up {label} ({mag} mag, {dmg:.0} dmg,
+  {mode}, {reload:.1}s reload)`, e.g. `[E] Pick up Rifle (30 mag, 25 dmg,
+  auto, 1.5s reload)`, where `label` is the trimmed name with trimmed-id
+  fallback, total damage is `damage * pellets.max(1)` with non-finite,
+  negative or overflowing products -> 0, `mode` comes from
+  `fire_mode_label(def.automatic)` and reload from
+  `pickup_prompt_reload_s(def.reload_s)` formatted `{:.1}`; single-line
+  deterministic ASCII. Module/function docs updated;
+  `loot_pickup_prompt_formats_mag_and_total_damage` updated and
+  `fire_mode_label_and_pickup_reload_guards_and_values`,
+  `loot_pickup_prompt_includes_fire_mode_and_reload`,
+  `loot_pickup_prompt_catalog_modes_match_defs` added (629 tests at
+  merge).
+- **Render toast font pop (#715)**: `render.rs` adds constants after
+  `RENDER_TOAST_PULSE_RAD_PER_S`: `RENDER_TOAST_BASE_FONT_PX = 18.0`,
+  `RENDER_TOAST_POP_SCALE_AMP = 0.22`, `RENDER_TOAST_POP_S = 0.24`; pure
+  `render_toast_font_size(timer)` right after `render_toast_pulse_alpha`
+  returns the 18 px base for non-positive/non-finite timers, else
+  `elapsed = (RENDER_TOAST_S - timer).max(0.0)`, `t = (1.0 - elapsed /
+  POP_S).clamp(0.0, 1.0)` and `BASE * (1.0 + AMP * t)` (peak 21.96 px at
+  `timer == RENDER_TOAST_S`, timers above clamp to peak, linear decay over
+  0.24 s, base for the remaining 0.2 s). `spawn_render_toast` spawns
+  `FontSize::Px(RENDER_TOAST_BASE_FONT_PX)`; `update_render_toast` query
+  adds `&mut TextFont` and writes `font.font_size` only when changed.
+  Alpha breath, fade tail, per-setting tint and hidden behaviour
+  unchanged. Module/system docs updated; tests
+  `render_toast_font_size_matches_spawn_base` and
+  `render_toast_font_size_pops_and_decays` added (631 tests at merge).
+- **Audio toast font pop (#716)**: `audio.rs` adds constants after
+  `AUDIO_TOAST_PULSE_RAD_PER_S`: `AUDIO_TOAST_BASE_FONT_PX = 18.0`,
+  `AUDIO_TOAST_POP_SCALE_AMP = 0.22`, `AUDIO_TOAST_POP_S = 0.24`; pure
+  `audio_toast_font_size(timer)` right after `audio_toast_pulse_alpha`
+  uses the same formula against `AUDIO_TOAST_S = 1.2` (peak 21.96 px at
+  arm, linear decay to 18 px over 0.24 s, 18 px base for
+  non-positive/non-finite timers, timers above the lifetime clamp to
+  peak). `spawn_audio_toast` spawns `FontSize::Px(AUDIO_TOAST_BASE_FONT_PX)`;
+  `update_audio_toast` query adds `&mut TextFont` and writes
+  `font.font_size` only when changed. Alpha breath, fade, per-state tint,
+  F7/F8 key handling and hidden behaviour unchanged. Module/system docs
+  updated; tests `audio_toast_font_size_matches_spawn_base` and
+  `audio_toast_font_size_pops_and_decays` added (631 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
