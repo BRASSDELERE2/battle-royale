@@ -145,8 +145,9 @@ Working, in the current build:
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
-  (quality, AA, CAS, wireframe, fog), F10 HUD toggle, F11 fullscreen, and
-  F12: screenshot) plus the gamepad mapping (sticks
+  (quality, AA, CAS, wireframe, fog), F7 mute, F8 audio debug, F10 HUD
+  toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping
+  (sticks
   move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
   main-menu footer hint line
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
