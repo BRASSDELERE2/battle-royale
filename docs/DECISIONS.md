@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#647)
+## Client feature/graphics pass (2026-12-15, PRs #394-#650)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2204,6 +2204,25 @@
   banner are unchanged. Module docs gained a countdown pop bullet; tests
   `countdown_font_size_pops_and_decays` and
   `countdown_font_size_matches_spawn_base` (549 tests passed at merge).
+- **Zone wall pulse easing with danger blend (#650)**: `zone_fx.rs` gains
+  pure `pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32` right
+  after `wall_shimmer_alpha`: non-finite `t` returns 1.0; non-finite
+  `blend` falls back to 0.0 (inside breath), finite blend clamps
+  `0.0..=1.0`; blend 0.0 returns `wall_inside_pulse(t)` (min alpha 0.88
+  at 0.9 rad/s), blend 1.0 returns `wall_alpha_pulse(t, true)` (min alpha
+  0.65 at 5.0 rad/s), and values in between linearly interpolate the two
+  multipliers. Boolean `wall_shimmer_alpha(t, outside)` now delegates to
+  the blend helper at 1.0 / 0.0 (behaviour unchanged, marked
+  `#[allow(dead_code)]` like the tint endpoint helpers). `update_zone_wall`
+  steps `*blend = wall_danger_blend_step(*blend, outside, dt)` first, then
+  computes `alpha = wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)`
+  when the wall is shown, so the shimmer pulse strength eases in sync with
+  the warm danger tint over ~0.25 s entering/leaving the zone; geometry,
+  visibility, top-to-ground fade and tint helpers are unchanged. Module
+  and system docs updated; tests
+  `wall_shimmer_alpha_blend_eases_between_pulses` and
+  `wall_shimmer_alpha_blend_tracks_eased_danger_blend` (553 tests passed
+  at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
