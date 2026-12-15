@@ -148,7 +148,7 @@ Working, in the current build:
   F10 HUD toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping (sticks
   move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
   main-menu footer hint line
-  lists F12 screenshot too; pressing F12 on any screen saves
+  lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored) and shows a brief bottom-centre `Screenshot saved:
   shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s.
@@ -204,7 +204,7 @@ Working, in the current build:
   and an empty bar is shown deep red. Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
-  and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
+  and F10: HUD, F11: fullscreen and F12: screenshot; F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
