@@ -340,7 +340,12 @@ Working, in the current build:
   rising and growing over 0.7 s, with the initial size also scaled per
   weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown
   1.0x default, sanitized and clamped to 0.5..1.5x; still one wisp per
-  local shot and never density-scaled), a sparkle burst where picked-up loot vanishes, ejected
+  local shot and never density-scaled), pooled impact chip bursts scaling per weapon too
+  (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales
+  chip size and throw speed (2.6 m/s baseline) while the dust puff stays
+  unchanged and chip/dust counts remain density-scaled (remote-fire bursts
+  keep the neutral 1.0x scale; scales clamp to 0.5..1.5x with non-finite
+  values falling back to 1.0x), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire (ejection velocity scales per weapon:
   sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
   while the spawn offset stays the same), and bullet-impact scorch decals

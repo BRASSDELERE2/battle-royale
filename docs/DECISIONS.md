@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#569)
+## Client feature/graphics pass (2026-12-15, PRs #394-#570)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1358,6 +1358,31 @@
   `debug_audio_line_formats_all_fields`,
   `debug_audio_status_handles_missing_resources` and
   `debug_overlay_lines_are_single_line_and_non_empty`.
+- **Per-weapon impact burst scaling (#570)**: `vfx.rs` gains pure
+  `pub fn impact_burst_scale(weapon_id: &str) -> f32` (placed after
+  `muzzle_smoke_scale`) mapping sniper 1.4, shotgun 1.3, lmg 1.15, smg 0.8
+  and 1.0 for rifle/unknown/empty ids, always finite in [0.5, 1.5]; and
+  pure `pub fn sanitize_impact_scale(size_scale: f32) -> f32` returning 1.0
+  for non-finite input and `size_scale.clamp(0.5, 1.5)` otherwise.
+  `VfxEvent::ImpactBurst` gains `size_scale: f32`; legacy
+  `VfxQueue::impact_burst(pos, on_player)` still pushes `size_scale: 1.0`
+  and sets `last_impact` (kept for the unchanged remote-fire call
+  `vfx_q.impact_burst(end, false)`, so no `dead_code` allow is needed),
+  while new `VfxQueue::impact_burst_for(pos, on_player, weapon_id)` pushes
+  `impact_burst_scale(weapon_id)` and sets `last_impact`. `emit_event`'s
+  ImpactBurst arm sanitizes the scale and emits the impact chips with
+  speed `2.6 * scale` and chip size scaled by `scale`; the dust puff is
+  unchanged (count 3, speed 0.8, size scale 1.0) and chip/dust counts stay
+  `vfx_density`-scaled via `scaled_count`. `emit_burst` gains a trailing
+  `size_scale: f32` param (sanitized inside, size
+  `base_size * scale * state.range(0.7, 1.5)`) with
+  `#[allow(clippy::too_many_arguments)]`; every other call site passes
+  1.0. The local fire path in `game.rs` now calls
+  `vfx_q.impact_burst_for(end, remote_hit, &local.weapon.id)`. Module
+  header gains an "Impact bursts" paragraph and event docs are updated;
+  tests `impact_burst_scale_per_weapon_and_catalog`,
+  `impact_burst_for_records_weapon_scale` and
+  `sanitize_impact_scale_clamps_and_falls_back`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
