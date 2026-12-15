@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#732)
+## Client feature/graphics pass (2026-12-15, PRs #394-#734)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3190,6 +3190,31 @@
   `splash_pulse_tint_breathes_between_base_and_crest` and
   `splash_pulse_tint_base_matches_splash_yellow` added (no existing tests
   modified; 650 tests at merge).
+- **Per-weapon viewmodel landing dip (#734)**: `game.rs` gains pure
+  `pub fn viewmodel_landing_scale(weapon_id: &str) -> f32` right after
+  `landing_dip_offset`: sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85, rifle
+  and unknown/empty ids 1.0 (heavy guns dip a little deeper than the shared
+  camera on landing, the SMG stays lighter; always finite and positive,
+  bounded `[0.8, 1.3]`). Pure `pub fn viewmodel_landing_offset(dip: f32,
+  weapon_id: &str) -> f32` returns `landing_dip_offset(dip) *
+  (viewmodel_landing_scale(weapon_id) - 1.0)`: an extra viewmodel-only
+  vertical landing offset in metres (positive = downward relative to the
+  camera), exactly `0.0` for rifle and unknown/empty ids, at `dip == 0.0`,
+  for non-finite `dip` and beyond the clamped range of `landing_dip_offset`,
+  bounded `-0.3 * LAND_DIP_MAX_M ..= 0.3 * LAND_DIP_MAX_M` (`LAND_DIP_MAX_M =
+  0.07` m, so sniper +0.25x = +0.0175 m at full dip, smg -0.15x = -0.0105
+  m). `update_viewmodel` computes `let land_extra =
+  viewmodel_landing_offset(local.land_dip, &local.weapon.id);` and adds
+  `- Vec3::Y * land_extra` to the `base` viewmodel pose (world-Y down,
+  matching the camera dip direction in `update_camera`). `update_camera`,
+  `landing_dip_offset`, `land_dip_decay`, `landing_dip_scale` and all
+  existing viewmodel offsets (kick, bob, idle, reload, switch, sprint,
+  dry-fire, lag/sway/air/strafe) are unchanged; at `local.land_dip == 0.0`
+  (rest) and for rifle/unknown ids the pose is bit-identical to before.
+  Module docs gain a "Viewmodel landing dip" paragraph; tests
+  `viewmodel_landing_scale_per_weapon_and_catalog` and
+  `viewmodel_landing_offset_scales_extra_dip_and_guards` added (existing
+  tests unchanged; 652 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
