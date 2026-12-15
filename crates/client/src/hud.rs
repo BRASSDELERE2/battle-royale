@@ -85,8 +85,10 @@
 //!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
-//!   shows `EQUIPPED  {NAME}` bottom-centre for `EQUIP_TOAST_S` seconds,
-//!   fading over the last `EQUIP_TOAST_FADE_S`. Its colour is the equipped
+//!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG)` bottom-centre for
+//!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`.
+//!   The mag/total-damage suffix matches the floor-loot pickup prompt's
+//!   stats ([`equip_toast_stats_line`]). Its colour is the equipped
 //!   weapon's tracer base tint ([`equip_toast_color`] over
 //!   `crate::game::tracer_tint`), so the pickup confirmation matches the
 //!   weapon's tracer/muzzle-light palette instead of a fixed warm gold.
@@ -763,6 +765,31 @@ pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
 /// spacing style). Pure (unit-tested).
 pub fn equip_toast_line(weapon_name: &str) -> String {
     format!("EQUIPPED  {}", weapon_name.to_uppercase())
+}
+
+/// Equip toast label with weapon stats: `EQUIPPED  {NAME}  ({mag} MAG,
+/// {dmg:.0} DMG)` where `{NAME}` is trimmed and upper-cased via
+/// [`equip_toast_line`] (blank names fall back to the trimmed weapon id)
+/// and total damage per shot is `damage * pellets` with pellets treated
+/// as at least 1; non-finite or non-positive damage and overflowing
+/// products collapse to 0 so the output never contains NaN/inf. Always
+/// single-line ASCII, deterministic. Pure.
+pub fn equip_toast_stats_line(def: &shared::data::WeaponDef) -> String {
+    let name = def.name.trim();
+    let fallback = def.id.trim();
+    let label = if name.is_empty() { fallback } else { name };
+    let per_pellet = if def.damage.is_finite() && def.damage > 0.0 {
+        def.damage
+    } else {
+        0.0
+    };
+    let raw = per_pellet * def.pellets.max(1) as f32;
+    let dmg = if raw.is_finite() { raw } else { 0.0 };
+    format!(
+        "{}  ({} MAG, {dmg:.0} DMG)",
+        equip_toast_line(label),
+        def.mag_size
+    )
 }
 
 /// Text colour for the bottom-centre equip toast: the equipped
@@ -3011,14 +3038,15 @@ fn update_hud(
 
     // Pooled weapon equip toast (bottom-centre): hidden while the HUD is
     // hidden (menu open or F10 toggle) or the timer has expired; the label
-    // is rebuilt only when the weapon name changes, and the equipped
-    // weapon's tracer base tint fades over the last EQUIP_TOAST_FADE_S
-    // seconds.
+    // (weapon name plus magazine size and total damage per shot, see
+    // equip_toast_stats_line) is rebuilt only when it changes, and the
+    // equipped weapon's tracer base tint fades over the last
+    // EQUIP_TOAST_FADE_S seconds.
     for (mut text, mut color, mut vis) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
-            let line = equip_toast_line(&local.weapon.name);
+            let line = equip_toast_stats_line(&local.weapon);
             if **text != line {
                 **text = line;
             }
@@ -5418,6 +5446,107 @@ mod tests {
         assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
         assert_eq!(equip_toast_line("Ripper SMG"), "EQUIPPED  RIPPER SMG");
         assert_eq!(equip_toast_line(""), "EQUIPPED  ");
+    }
+
+    #[test]
+    fn equip_toast_stats_line_formats_mag_and_total_damage() {
+        let gun = |name: &str, id: &str, damage: f32, pellets: u32, mag_size: u32| {
+            shared::data::WeaponDef {
+                id: id.to_string(),
+                name: name.to_string(),
+                damage,
+                headshot_mult: 2.0,
+                fire_interval_s: 0.12,
+                mag_size,
+                reload_s: 1.6,
+                range_m: 200.0,
+                pellets,
+                automatic: true,
+            }
+        };
+
+        // Total damage = damage * pellets (2 pellets x 12.5 = 25).
+        assert_eq!(
+            equip_toast_stats_line(&gun("Test Gun", "test", 12.5, 2, 24)),
+            "EQUIPPED  TEST GUN  (24 MAG, 25 DMG)"
+        );
+        assert_eq!(
+            equip_toast_stats_line(&gun("Rifle", "rifle", 25.0, 1, 30)),
+            "EQUIPPED  RIFLE  (30 MAG, 25 DMG)"
+        );
+        // Surrounding whitespace in the name is trimmed before upper-casing.
+        let sniper = equip_toast_stats_line(&gun("  Sniper  ", "sniper", 80.0, 1, 5));
+        assert_eq!(sniper, "EQUIPPED  SNIPER  (5 MAG, 80 DMG)");
+        assert!(sniper.starts_with("EQUIPPED  SNIPER  ("));
+        // Blank names fall back to the trimmed, upper-cased weapon id.
+        assert_eq!(
+            equip_toast_stats_line(&gun("   ", "smg", 10.0, 1, 30)),
+            "EQUIPPED  SMG  (30 MAG, 10 DMG)"
+        );
+        // Rounds to nearest integer like the pickup prompt (`{dmg:.0}`).
+        assert_eq!(
+            equip_toast_stats_line(&gun("Rifle", "rifle", 7.6, 1, 30)),
+            "EQUIPPED  RIFLE  (30 MAG, 8 DMG)"
+        );
+        // Pellets below 1 are treated as 1.
+        assert_eq!(
+            equip_toast_stats_line(&gun("Rifle", "rifle", 10.0, 0, 30)),
+            "EQUIPPED  RIFLE  (30 MAG, 10 DMG)"
+        );
+        // Non-positive and non-finite damage collapse to 0.
+        for bad in [-5.0, 0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let line = equip_toast_stats_line(&gun("Rifle", "rifle", bad, 1, 30));
+            assert_eq!(line, "EQUIPPED  RIFLE  (30 MAG, 0 DMG)", "damage={bad}");
+        }
+        // Overflowing product collapses to 0 and never leaks inf/NaN.
+        let overflow = equip_toast_stats_line(&gun("Rifle", "rifle", f32::MAX, 2, 30));
+        assert_eq!(overflow, "EQUIPPED  RIFLE  (30 MAG, 0 DMG)");
+        assert!(!overflow.contains("inf") && !overflow.contains("NaN"));
+
+        // Always single-line ASCII and deterministic.
+        let line = equip_toast_stats_line(&gun("Test Gun", "test", 12.5, 2, 24));
+        assert!(line.is_ascii());
+        assert!(!line.contains('\n') && !line.contains('\r'));
+        assert_eq!(
+            line,
+            equip_toast_stats_line(&gun("Test Gun", "test", 12.5, 2, 24))
+        );
+    }
+
+    #[test]
+    fn equip_toast_stats_line_matches_catalog_weapons() {
+        for w in crate::game::weapon_catalog() {
+            let line = equip_toast_stats_line(&w);
+            let name = w.name.trim();
+            let fallback = w.id.trim();
+            let label = if name.is_empty() { fallback } else { name };
+            let prefix = format!("{}  (", equip_toast_line(label));
+            assert!(
+                line.starts_with(&prefix),
+                "id={} line={line:?} prefix={prefix:?}",
+                w.id
+            );
+            assert!(
+                line.contains(&format!("{} MAG, ", w.mag_size)),
+                "id={} line={line:?}",
+                w.id
+            );
+            assert!(line.ends_with(" DMG)"), "id={} line={line:?}", w.id);
+            assert!(
+                !line.contains("inf") && !line.contains("NaN"),
+                "id={} line={line:?}",
+                w.id
+            );
+            assert!(line.is_ascii(), "id={} line={line:?}", w.id);
+            assert!(
+                !line.contains('\n') && !line.contains('\r'),
+                "id={} line={line:?}",
+                w.id
+            );
+            assert_eq!(line, equip_toast_stats_line(&w), "id={}", w.id);
+        }
+        // equip_toast_line semantics are unchanged.
+        assert_eq!(equip_toast_line("rifle"), "EQUIPPED  RIFLE");
     }
 
     #[test]
