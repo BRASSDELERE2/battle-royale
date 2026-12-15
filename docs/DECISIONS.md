@@ -151,7 +151,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#466)
+## Client feature/graphics pass (2026-12-15, PRs #394-#468)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -293,7 +293,18 @@
   pulse that health-red outranks); projected remote nameplates (#409:
   `Camera::world_to_viewport` already returns logical pixels in
   Bevy 0.20, so no scale-factor division; 8 pooled labels, hidden with
-  menus); Tab-held scoreboard (#413) built only while visible on the
+  menus; line-of-sight gated in #468 so they no longer show through
+  walls: after the on-screen `nameplate_visible` gate, `update_nameplates`
+  casts a voxel DDA ray from the camera to the nameplate anchor via
+  `world.grid.raycast(cam_pos, dir, dist)` — so rays only run for
+  on-screen candidates — and skips the slot when
+  `nameplate_line_blocked(hit_dist, target_dist)` is true; that helper is
+  false for non-finite or `<= NAMEPLATE_LOS_MARGIN_M` targets and for a
+  None or non-finite hit, and true when a finite hit is closer than
+  `target_dist - NAMEPLATE_LOS_MARGIN_M`, the 0.05 m
+  `NAMEPLATE_LOS_MARGIN_M` slack keeping the target's own head voxels
+  from hiding the plate; test `nameplate_line_blocked_cases`);
+  Tab-held scoreboard (#413) built only while visible on the
   0.1 s refresh tick, rows sorted by ascending player id; colour-coded
   kill feed (#422, #462) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
   nodes stacked top-right at 18 px steps (no single joined text node),
