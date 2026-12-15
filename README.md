@@ -149,7 +149,10 @@ Working, in the current build:
   debug`, and the header's fallback branches (before live quality state
   is available) append `(F2 preset / F3 AA / F4 CAS / F5 wireframe / F6
   fog / F7 mute / F8 audio debug also work in game)` on a second line
-  while the live-state header stays unchanged.
+  (unchanged); once live quality state is available, the single-line
+  live-state header instead appends ` | CAS {on|off} | wireframe {on|off}
+  | fog {preset|clear|dense}` reflecting the live F4/F5/F6 state (fog
+  cycles preset/clear/dense modulo the 3-mode cycle).
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
