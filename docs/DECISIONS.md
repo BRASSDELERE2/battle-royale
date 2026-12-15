@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#533)
+## Client feature/graphics pass (2026-12-15, PRs #394-#535)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1078,6 +1078,24 @@
   local.muzzle_timer);`. Module docs updated; tests
   `muzzle_light_scale_per_weapon_and_catalog` and
   `muzzle_light_intensity_scales_with_timer_and_weapon`.
+- **HUD cursor-unlocked resume hint (#535)**: pure
+  `pub fn resume_hint_visible(menu_open, hud_hidden, locked, live, alive) ->
+  bool` right after `hud_visible` returns `!menu_open && !hud_hidden &&
+  !locked && live && alive`. Private marker `ResumeHint` (not part of
+  `HudTextRow`); Startup `spawn_hud` spawns one pooled root text node
+  `CLICK TO CAPTURE MOUSE` (`text_node`, absolute left 38% / top 60%,
+  18 px font, warm gold `Color::srgb(1.0, 0.88, 0.45)`), tagged `ResumeHint`
+  and `Visibility::Hidden`. `update_resume_hint` reads
+  `Option<Res<CameraState>>`, `Option<Res<LocalPlayer>>`,
+  `Option<Res<crate::menu::MenuState>>` and `Option<Res<HudState>>`
+  (missing camera counts as locked; missing local player is neither live
+  nor alive), derives menu_open (`screen != Hidden`), hud_hidden, locked,
+  live (`lobby_state == 2`) and alive, and sets `Visibility::Inherited` or
+  `Hidden` from the helper. `install` Update tuple is
+  `(update_hud, update_nameplates.after(update_hud),
+  update_resume_hint.after(update_hud))`. Module docs updated; test
+  `resume_hint_visible_only_unlocked_live_alive_with_hud_shown` covers all
+  32 combinations plus single-blocker negatives.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
