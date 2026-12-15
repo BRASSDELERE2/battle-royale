@@ -493,22 +493,30 @@ Working, in the current build:
   SMG 0.85x, rifle/unknown 1.0x), clamped to 0.5..1.5 with a non-finite
   fallback of 1.0 while the kill/hit base curve, lifetimes and spin stay
   unchanged, local and remote
-  landing/footstep dust (local player strides now emit the same ground dust
+  landing/footstep dust (local player strides emit the same ground dust
   puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
   above the stride position, driven from the existing `FootstepScheduler`
   stride cue with a shared `footstep_sprinting` > 6.0 m/s threshold helper;
-  footstep audio, landing dust counts and slide dust are unchanged; landing
-  puffs now also scale their cube size with fall speed via
-  `landing_dust_scale`: 0.85 at the -4 m/s landing threshold, 0.925 at a
-  typical jump landing (~-5 m/s), rising linearly to 1.45 at -12 m/s and
-  faster where it saturates, while gentler, rising or non-finite contacts
-  return the neutral 1.0; the scale rides the new `DustPuff.size_scale`
+  footstep audio, landing dust counts and slide dust are unchanged, and
+  sprint stride puffs now also use a larger cube size scale via
+  `footstep_dust_scale` (1.2 sprinting vs neutral 1.0 walking, constant
+  `FOOTSTEP_SPRINT_DUST_SCALE`) through `dust_puff_scaled` for both local
+  (`fixed_tick`) and remote (`update_remotes`) strides, so sprinting still
+  kicks up double the cubes (4 vs 2) and slightly larger ones, with the 1.2
+  scale surviving the 0.5..1.5 emit sanitization unchanged (non-finite
+  fallback 1.0); landing puffs now also scale their cube size with fall
+  speed via `landing_dust_scale`: 0.85 at the -4 m/s landing threshold,
+  0.925 at a typical jump landing (~-5 m/s), rising linearly to 1.45 at
+  -12 m/s and faster where it saturates, while gentler, rising or non-finite
+  contacts return the neutral 1.0; the scale rides the `DustPuff.size_scale`
   field through `dust_puff_scaled` for both local and remote landings,
-  sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while
-  footstep/stride/slide dust and the loot-vanish puff stay on neutral
-  `dust_puff` at 1.0), a pooled slide dust trail kicked up behind the
-  player while sliding on the ground (a 2-particle puff every ~0.08 s,
-  spawned 0.25 m behind along horizontal velocity, still density-scaled),
+  sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while walk
+  strides, slide dust, grapple/death dust and the loot-vanish puff stay on
+  neutral `dust_puff` at 1.0 and landing dust behaviour (its own
+  `landing_dust_scale`) is unchanged), a pooled slide dust trail kicked up
+  behind the player while sliding on the ground (a 2-particle puff every
+  ~0.08 s, spawned 0.25 m behind along horizontal velocity, still
+  density-scaled),
   muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over 0.7 s, with the initial size also scaled per

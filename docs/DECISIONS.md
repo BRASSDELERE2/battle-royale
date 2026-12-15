@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#650)
+## Client feature/graphics pass (2026-12-15, PRs #394-#652)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2222,6 +2222,25 @@
   and system docs updated; tests
   `wall_shimmer_alpha_blend_eases_between_pulses` and
   `wall_shimmer_alpha_blend_tracks_eased_danger_blend` (553 tests passed
+  at merge).
+- **Sprint footstep dust size scale (#652)**: `vfx.rs` gains
+  `pub const FOOTSTEP_SPRINT_DUST_SCALE: f32 = 1.2` and pure
+  `pub fn footstep_dust_scale(sprint: bool) -> f32` right after
+  `footstep_dust_count`: sprint returns 1.2, walk returns the neutral 1.0,
+  finite and deterministic. Counts are unchanged (4 cubes sprinting vs 2
+  walking). `game.rs` imports `footstep_dust_scale`; the local stride cue in
+  `fixed_tick` and the remote stride cue in `update_remotes` now both call
+  `dust_puff_scaled(pos + Vec3::Y * 0.05, footstep_dust_count(sprint),
+  footstep_dust_scale(sprint))` instead of the neutral `dust_puff`, so
+  sprint puffs are both more numerous and slightly larger. The 1.2 scale
+  survives `sanitize_impact_scale`'s 0.5..1.5 clamp unchanged (non-finite
+  fallback 1.0 still applies). Slide dust, grapple/death dust and both
+  landing-dust calls stay unchanged (landing puffs keep their own
+  `landing_dust_scale`); `VfxEvent::DustPuff` layout and the `dust_puff` /
+  `dust_puff_scaled` queue API are unchanged. Module docs, nearby stride
+  comments and the `VfxEvent::DustPuff` / queue method docs updated; tests
+  `footstep_dust_scale_lifts_sprint_puffs` and
+  `footstep_dust_scaled_puff_preserves_count_and_scale` (555 tests passed
   at merge).
 
 ## Milestones
