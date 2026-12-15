@@ -113,7 +113,12 @@
 //!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
 //!   symbol on the strip is replaced by `Z` ([`compass_line_with_zone`]) so
 //!   the player can see which way safety lies; non-live states keep the
-//!   plain strip.
+//!   plain strip. The strip's colour stays resting white ([`COMPASS_COLOR`])
+//!   inside the zone or outside a live match and switches to the status
+//!   line's red-orange outside-zone warning ([`status_color`]`(true)`) while
+//!   the local player is outside the zone in a live match, via
+//!   [`compass_color`], written per frame while the cached strip text stays
+//!   unchanged.
 //! - Zone bearing hint: in a live match the status line appends a short
 //!   camera-relative direction + distance-to-safety hint ([`zone_bearing_hint`],
 //!   e.g. `ZONE AHEAD-R 34m` when outside, `ZONE IN` when inside) computed
@@ -2239,6 +2244,23 @@ const ZONE_TIMER_WARN_PULSE_COLOR: Color = Color::srgb(1.0, 0.42, 0.20);
 /// cycle per second, matching the low-health/low-ammo HUD pulse cadence.
 const ZONE_TIMER_PULSE_RAD_PER_S: f32 = 6.0;
 
+/// Resting colour of the top-centre compass strip ([`CompassText`]),
+/// matching its spawn colour (white). Also used inside the zone or
+/// outside a live match.
+pub const COMPASS_COLOR: Color = Color::WHITE;
+
+/// Colour of the top-centre compass strip: the outside-zone warning
+/// red-orange [`status_color`]`(true)` while `outside && live` (matching
+/// the status line directly below), otherwise the resting white
+/// [`COMPASS_COLOR`]. Always opaque, finite and deterministic. Pure.
+pub fn compass_color(outside: bool, live: bool) -> Color {
+    if outside && live {
+        status_color(true)
+    } else {
+        COMPASS_COLOR
+    }
+}
+
 /// Status-line colour for the local player's zone state (pure, unit-tested).
 ///
 /// Outside the live zone the line turns warning red-orange
@@ -3406,7 +3428,7 @@ fn spawn_hud(mut commands: Commands) {
         "compass",
         abs(Val::Percent(38.0), Val::Px(120.0), Val::Auto, Val::Auto),
         16.0,
-        Color::WHITE,
+        COMPASS_COLOR,
     );
     commands.entity(e).insert(CompassText);
     let e = text_node(
@@ -4421,6 +4443,11 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Per-frame so the outside-zone warning tint follows the zone
+            // state while the cached strip text stays unchanged.
+            if let Some(mut c) = color {
+                c.0 = compass_color(outside_zone, local.lobby_state == 2);
             }
         } else if status_m.is_some() {
             if let Some(s) = &status
@@ -8240,6 +8267,79 @@ mod tests {
             "warning must be red-dominant: {o:?}"
         );
         assert!(i.blue >= i.red, "inside colour stays pale blue: {i:?}");
+    }
+
+    #[test]
+    fn compass_color_warns_red_orange_outside_live_only() {
+        let rest = COMPASS_COLOR;
+        let warn = compass_color(true, true);
+        let warn_s = warn.to_srgba();
+
+        // Outside in a live match: matches the status line's red-orange warning.
+        assert!(
+            srgba_close(warn, status_color(true), 1e-6),
+            "outside live compass must match status_color(true): {warn:?}"
+        );
+        assert!(
+            warn_s.red > warn_s.green && warn_s.red > warn_s.blue,
+            "warning must be red-dominant: {warn_s:?}"
+        );
+        assert!(
+            (warn_s.alpha - 1.0).abs() <= 1e-6,
+            "warning must be opaque: {}",
+            warn_s.alpha
+        );
+        for ch in [warn_s.red, warn_s.green, warn_s.blue, warn_s.alpha] {
+            assert!(ch.is_finite(), "warning channel finite: {ch}");
+        }
+
+        // Inside a live match: resting white.
+        let inside_live = compass_color(false, true);
+        let inside_s = inside_live.to_srgba();
+        assert!(srgba_close(inside_live, rest, 1e-6));
+        assert!((inside_s.red - 1.0).abs() <= 1e-6);
+        assert!((inside_s.green - 1.0).abs() <= 1e-6);
+        assert!((inside_s.blue - 1.0).abs() <= 1e-6);
+        assert!((inside_s.alpha - 1.0).abs() <= 1e-6);
+
+        // Outside a live match never warns, whatever the outside flag says.
+        assert!(srgba_close(compass_color(true, false), rest, 1e-6));
+        assert!(srgba_close(compass_color(false, false), rest, 1e-6));
+
+        // Deterministic: repeated calls are bit-equal.
+        for (outside, live) in [(true, true), (false, true), (true, false), (false, false)] {
+            assert_eq!(
+                compass_color(outside, live).to_srgba(),
+                compass_color(outside, live).to_srgba(),
+                "outside={outside} live={live}"
+            );
+        }
+    }
+
+    #[test]
+    fn compass_color_constants_match_compass_spawn() {
+        let rest = COMPASS_COLOR.to_srgba();
+        assert!((rest.red - 1.0).abs() <= 1e-6, "red={}", rest.red);
+        assert!((rest.green - 1.0).abs() <= 1e-6, "green={}", rest.green);
+        assert!((rest.blue - 1.0).abs() <= 1e-6, "blue={}", rest.blue);
+        assert!((rest.alpha - 1.0).abs() <= 1e-6, "alpha={}", rest.alpha);
+        for ch in [rest.red, rest.green, rest.blue, rest.alpha] {
+            assert!(ch.is_finite(), "rest channel finite: {ch}");
+        }
+
+        let warn = status_color(true).to_srgba();
+        assert!(
+            warn.red > warn.green && warn.red > warn.blue,
+            "warning must differ from white: {warn:?}"
+        );
+        for ch in [warn.red, warn.green, warn.blue, warn.alpha] {
+            assert!(ch.is_finite(), "warn channel finite: {ch}");
+        }
+        assert_ne!(
+            compass_color(true, true).to_srgba(),
+            compass_color(false, true).to_srgba(),
+            "outside live must differ from inside live"
+        );
     }
 
     #[test]
