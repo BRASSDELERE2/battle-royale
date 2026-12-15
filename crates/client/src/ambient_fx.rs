@@ -29,6 +29,13 @@
 //! than the fade distance, so every mote is already fully transparent by the
 //! time it reaches a wrap boundary and the teleport is invisible.
 //!
+//! Gentle twinkle: each mote's fade alpha is additionally multiplied by a
+//! deterministic per-mote shimmer factor in `0.65..=1.0`
+//! ([`MOTE_TWINKLE_MIN`] to 1.0) oscillating at [`MOTE_TWINKLE_RATE`] rad/s
+//! with a fixed per-index phase ([`mote_twinkle`]), so neighbouring motes
+//! brighten and dim out of step and the sunlit air subtly shimmers instead of
+//! reading as a static field of dots.
+//!
 //! Visibility: hidden outside a live match (`LocalPlayer::lobby_state != 2`,
 //! i.e. lobby, countdown, match over), so menus and the lobby stay clean and
 //! the motes never hang around a stationary lobby camera. Hidden too before
@@ -68,6 +75,12 @@ pub const MOTE_FADE_FAR_M: f32 = 7.0;
 /// Base mote colour (linear RGB): warm white, the tint of a sunlit dust
 /// speck. Multiplied by the per-vertex alpha in the additive material.
 pub const MOTE_RGB: [f32; 3] = [1.0, 0.95, 0.80];
+/// Angular rate (rad/s) of the gentle per-mote twinkle, about one cycle every
+/// 3.7 seconds. Slow enough to read as a shimmer, never as a flicker.
+pub const MOTE_TWINKLE_RATE: f32 = 1.7;
+/// Minimum twinkle opacity factor. A mote's fade alpha is scaled between this
+/// floor and 1.0 (peak), so it dims subtly without ever vanishing.
+pub const MOTE_TWINKLE_MIN: f32 = 0.65;
 
 /// Vertices per cube in the merged mesh.
 const VERTS_PER_MOTE: usize = 8;
@@ -174,6 +187,20 @@ pub fn mote_alpha(dist: f32) -> f32 {
     1.0 - smoothstep01(t)
 }
 
+/// Deterministic per-mote twinkle factor in `[MOTE_TWINKLE_MIN, 1.0]` at time
+/// `t` (seconds): `MOTE_TWINKLE_MIN + (1 - MOTE_TWINKLE_MIN) * (0.5 + 0.5 *
+/// sin(t * MOTE_TWINKLE_RATE + phase))`, where `phase = hash_unit(index,
+/// 0x54_00) * TAU` so neighbouring motes shimmer out of phase. Non-finite
+/// `t` returns 1.0 (no shimmer; full base alpha).
+pub fn mote_twinkle(index: usize, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+    let s = 0.5 + 0.5 * (t * MOTE_TWINKLE_RATE + phase).sin();
+    MOTE_TWINKLE_MIN + (1.0 - MOTE_TWINKLE_MIN) * s
+}
+
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`.
 ///
@@ -273,8 +300,11 @@ fn spawn_motes(
 
 /// Update system: while a live match is running, rewrite the merged mesh's
 /// world-space corner positions and per-vertex colours so the cloud drifts
-/// with the camera. Hidden in the lobby/countdown/match-over, before the
-/// game resources exist, and before the world camera spawns.
+/// with the camera and each mote's fade alpha is multiplied by its gentle
+/// per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
+/// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). Hidden in the
+/// lobby/countdown/match-over, before the game resources exist, and before
+/// the world camera spawns.
 ///
 /// `Option<Res<LocalPlayer>>` and an empty camera query are handled without
 /// panicking so bare test Apps can install the module. Attribute shape
@@ -310,7 +340,7 @@ fn update_motes(
     for (index, (centre, alpha)) in centres.iter_mut().zip(alphas.iter_mut()).enumerate() {
         let (pos, a) = mote_position(index, camera, t);
         *centre = pos;
-        *alpha = a;
+        *alpha = a * mote_twinkle(index, t);
     }
 
     let half = MOTE_SIZE_M * 0.5;
@@ -628,5 +658,69 @@ mod tests {
             assert!(((min[1] + max[1]) * 0.5 - centre.y).abs() < 1e-5);
             assert!(((min[2] + max[2]) * 0.5 - centre.z).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn mote_twinkle_is_bounded_periodic_and_safe() {
+        let period = std::f32::consts::TAU / MOTE_TWINKLE_RATE;
+        for index in [0usize, 1, 7, 35] {
+            let mut min = f32::INFINITY;
+            let mut max = f32::NEG_INFINITY;
+            for i in 0..200 {
+                let t = i as f32 * 0.037;
+                let w = mote_twinkle(index, t);
+                assert!(w.is_finite(), "twinkle {index} at t={t} not finite");
+                assert!(
+                    (MOTE_TWINKLE_MIN - 1e-5..=1.0 + 1e-5).contains(&w),
+                    "twinkle {index} at t={t} out of bounds: {w}"
+                );
+                // Same arguments give exactly the same factor.
+                assert_eq!(w, mote_twinkle(index, t));
+                // Shifting by one full period changes nothing.
+                let shifted = mote_twinkle(index, t + period);
+                assert!(
+                    (shifted - w).abs() < 1e-4,
+                    "twinkle {index} not periodic at t={t}: {w} vs {shifted}"
+                );
+                min = min.min(w);
+                max = max.max(w);
+            }
+            assert!(
+                min <= 0.70 && max >= 0.95,
+                "twinkle {index} barely moves: min {min}, max {max}"
+            );
+            if index == 0 {
+                assert!(min <= 0.70, "index 0 min {min}");
+                assert!(max >= 0.95, "index 0 max {max}");
+            }
+        }
+        // Non-finite time disables the shimmer: full base alpha.
+        for index in 0..MOTE_COUNT {
+            assert_eq!(mote_twinkle(index, f32::NAN), 1.0);
+            assert_eq!(mote_twinkle(index, f32::INFINITY), 1.0);
+            assert_eq!(mote_twinkle(index, f32::NEG_INFINITY), 1.0);
+            assert!(mote_twinkle(index, 12.5).is_finite());
+        }
+    }
+
+    #[test]
+    fn mote_twinkle_differs_across_indices() {
+        let factors: Vec<f32> = (0..MOTE_COUNT).map(|i| mote_twinkle(i, 1.0)).collect();
+        let first = factors[0];
+        assert!(
+            factors.iter().any(|w| (*w - first).abs() > 1e-4),
+            "all motes twinkle in lockstep at t=1.0: {factors:?}"
+        );
+        let mut distinct = factors.clone();
+        distinct.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(
+            distinct.windows(2).any(|w| (w[1] - w[0]).abs() > 1e-4),
+            "fewer than two distinct twinkle factors at t=1.0"
+        );
+        assert_ne!(
+            mote_twinkle(0, 0.0),
+            mote_twinkle(1, 0.0),
+            "neighbouring motes share a phase at t=0"
+        );
     }
 }
