@@ -805,6 +805,44 @@ mod tests {
     }
 
     #[test]
+    fn stage18_shrink_settles_to_target_then_holds() {
+        // Stage-18 settled plateau at the floor (cf. stage-17
+        // settle/hold and stage-18 pinned-at-floor midpoint):
+        // stage 18 starts at 1620 s (18 * 90 s interval), so its
+        // nominal settle point is 1620 + 45 = 1665 s (shrink window
+        // is interval * 0.5) and stage 19 starts at 1710 s. Target
+        // is max(200 * 0.75^18, 5) = max(1.1275, 5) = 5.0 exactly,
+        // and prev_radius is likewise floored: max(200 * 0.75^17, 5)
+        // = max(1.5034, 5) = 5.0, since both apply
+        // `.max(cfg.zone_end_radius)`. After stage 13 settles at
+        // 5.0, `current_radius == target_radius == 5.0`, so the
+        // `current > target` guard is false and shrink_progress
+        // stays at its 0.0 reset on stage advance instead of
+        // accumulating to the 1.0 clamp seen at geometric
+        // (unfloored) stages. Exact equality is therefore sound:
+        // no f32 accumulation happens once the guard stops
+        // progress, mirroring the stage-17 floor tests. Damage
+        // keeps scaling at the floor: 5 * (1 + 18) = 95.0. `run`
+        // ticks `(secs / dt) as u64` times: 1665 s is 99900 ticks,
+        // and a further 30 s (1800 ticks) reaches t=1695, before
+        // stage 19 at 1710 s.
+        let cfg = Config::default();
+        let mut z = ZoneState::new(&cfg, Vec3::ZERO);
+        run(&mut z, &cfg, 1665.0);
+        assert_eq!(z.stage, 18);
+        assert_eq!(z.target_radius, cfg.zone_end_radius);
+        assert_eq!(z.shrink_progress, 0.0);
+        assert_eq!(z.current_radius, cfg.zone_end_radius);
+        assert_eq!(z.damage_per_second(&cfg), 95.0); // 5 * (1 + 18)
+        let settled = z.current_radius;
+        run(&mut z, &cfg, 30.0); // t=1695, before stage 19 at 1710 s
+        assert_eq!(z.stage, 18);
+        assert_eq!(z.shrink_progress, 0.0);
+        assert_eq!(z.current_radius, settled);
+        assert_eq!(z.damage_per_second(&cfg), 95.0); // 5 * (1 + 18)
+    }
+
+    #[test]
     fn stage19_mid_shrink_is_pinned_at_floor() {
         // Stage-19 midpoint (t = 1710 + 22.5 s): stage 19 starts
         // at 1710 s (19 * 90 s interval), shrink window is
