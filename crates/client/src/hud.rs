@@ -101,6 +101,18 @@ const SHIELD_FLASH_TINT_MIN: f32 = 0.05;
 const SHIELD_COLOR: Color = Color::srgb(0.35, 0.75, 1.0);
 const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
 const SHIELD_GHOST_COLOR: Color = Color::srgb(0.82, 0.95, 1.0);
+/// Big ammo counter: warm amber while reloading (`local.reloading > 0`).
+/// Takes precedence over the low-ammo pulse.
+pub const AMMO_RELOAD_COLOR: Color = Color::srgb(0.95, 0.75, 0.30);
+/// Big ammo counter: deep red at the dark (resting) end of the low-ammo
+/// "reload soon" pulse (magazine at or below a quarter and not reloading).
+pub const AMMO_LOW_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
+/// Big ammo counter: brighter warning red at the bright peak of the
+/// low-ammo pulse.
+pub const AMMO_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
+/// Angular rate (radians per second) of the low-ammo pulse: one full
+/// deep-red -> bright-red -> deep-red cycle takes `2*PI / 7.0` (~0.90 s).
+pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// Vignette palette. Health damage and the low-HP pulse stay red
 /// (`vignette_alpha`, up to 0.35 on a fresh hit); a shield-only hit tints
 /// the frame blue at up to 0.28 alpha, and red wins whenever its alpha is
@@ -869,6 +881,38 @@ pub fn feed_color(kind: FeedKind) -> Color {
     match kind {
         FeedKind::OwnKill => Color::srgb(1.0, 0.84, 0.35),
         FeedKind::Elimination => Color::srgb(0.90, 0.62, 0.58),
+    }
+}
+
+/// Colour for the big ammo counter (pure, unit-tested).
+///
+/// - `reloading`: warm amber [`AMMO_RELOAD_COLOR`], regardless of the other
+///   flags or `t`.
+/// - `low_ammo && alive` (and not reloading): the "reload soon" cue, a
+///   smooth per-channel sRGB pulse between deep red [`AMMO_LOW_COLOR`] and
+///   brighter warning red [`AMMO_LOW_PULSE_COLOR`]. The blend factor is
+///   `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)`, applied per channel as
+///   `low + (pulse - low) * s`: at `t = 0`, `s = 0.5` so the counter starts
+///   at the channel midpoint, at `sin = 1` it reaches the bright peak and at
+///   `sin = -1` it returns to the deep red base. A non-finite `t` (`NaN` or
+///   an infinity) is treated as `0.0`, so the pulse rests safely at the
+///   midpoint instead of freezing on a NaN colour.
+/// - otherwise: [`Color::WHITE`], the normal counter colour.
+pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color {
+    if reloading {
+        AMMO_RELOAD_COLOR
+    } else if low_ammo && alive {
+        let t = if t.is_finite() { t } else { 0.0 };
+        let s = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            lo.red + (hi.red - lo.red) * s,
+            lo.green + (hi.green - lo.green) * s,
+            lo.blue + (hi.blue - lo.blue) * s,
+        )
+    } else {
+        Color::WHITE
     }
 }
 
@@ -2098,14 +2142,10 @@ fn update_hud(
             {
                 **text = s.clone();
             }
+            // Per-frame (not gated on the ~0.1 s text refresh) so the
+            // low-ammo pulse animates smoothly while the digits stay cached.
             if let Some(mut c) = color {
-                c.0 = if local.reloading > 0.0 {
-                    Color::srgb(0.95, 0.75, 0.30)
-                } else if low_ammo && local.state.alive {
-                    Color::srgb(0.92, 0.28, 0.20)
-                } else {
-                    Color::WHITE
-                };
+                c.0 = ammo_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
             }
         } else if ammo_sub_m.is_some() {
             if let Some(s) = &ammo_sub
@@ -3415,5 +3455,166 @@ mod tests {
             (capped_short - 0.25).abs() < 1e-6,
             "capped_short={capped_short}"
         );
+    }
+
+    /// Channel-wise sRGB comparison within `tol` (all four channels).
+    fn ammo_srgba_close(a: Color, b: Color, tol: f32) -> bool {
+        let (a, b) = (a.to_srgba(), b.to_srgba());
+        (a.red - b.red).abs() <= tol
+            && (a.green - b.green).abs() <= tol
+            && (a.blue - b.blue).abs() <= tol
+            && (a.alpha - b.alpha).abs() <= tol
+    }
+
+    /// Channel midpoint between the deep-red base and the bright pulse peak.
+    fn ammo_low_midpoint() -> Color {
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            (lo.red + hi.red) * 0.5,
+            (lo.green + hi.green) * 0.5,
+            (lo.blue + hi.blue) * 0.5,
+        )
+    }
+
+    #[test]
+    fn ammo_color_reloading_is_amber_for_any_flags_and_t() {
+        for &(low, alive) in &[(false, false), (false, true), (true, false), (true, true)] {
+            for &t in &[0.0f32, 0.3, 7.0, 1234.5, f32::NAN, f32::INFINITY] {
+                assert_eq!(
+                    ammo_color(true, low, alive, t),
+                    AMMO_RELOAD_COLOR,
+                    "reloading low={low} alive={alive} t={t}"
+                );
+            }
+        }
+        // Reloading amber is distinct from both ends of the warning pulse.
+        assert_ne!(AMMO_RELOAD_COLOR, AMMO_LOW_COLOR);
+        assert_ne!(AMMO_RELOAD_COLOR, AMMO_LOW_PULSE_COLOR);
+    }
+
+    #[test]
+    fn ammo_color_normal_and_dead_are_white() {
+        for &t in &[
+            0.0f32,
+            0.5,
+            7.0,
+            -12.0,
+            1.0e9,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(ammo_color(false, false, true, t), Color::WHITE, "t={t}");
+            assert_eq!(ammo_color(false, false, false, t), Color::WHITE, "t={t}");
+            assert_eq!(
+                ammo_color(false, true, false, t),
+                Color::WHITE,
+                "low but dead t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn ammo_color_low_pulse_hits_midpoint_peak_and_trough() {
+        let mid = ammo_low_midpoint();
+        // t = 0: sin = 0 -> s = 0.5 -> channel midpoint.
+        let zero = ammo_color(false, true, true, 0.0);
+        assert!(
+            ammo_srgba_close(zero, mid, 1e-4),
+            "t=0 got {zero:?} want {mid:?}"
+        );
+        // sin = 1 -> s = 1 -> bright warning-red peak.
+        let peak_t = std::f32::consts::FRAC_PI_2 / AMMO_PULSE_RAD_PER_S;
+        let peak = ammo_color(false, true, true, peak_t);
+        assert!(
+            ammo_srgba_close(peak, AMMO_LOW_PULSE_COLOR, 1e-4),
+            "peak t={peak_t} got {peak:?}"
+        );
+        // sin = -1 -> s = 0 -> deep-red base.
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / AMMO_PULSE_RAD_PER_S;
+        let trough = ammo_color(false, true, true, trough_t);
+        assert!(
+            ammo_srgba_close(trough, AMMO_LOW_COLOR, 1e-4),
+            "trough t={trough_t} got {trough:?}"
+        );
+        // One full period later the same extremes come around again.
+        let period = 2.0 * std::f32::consts::PI / AMMO_PULSE_RAD_PER_S;
+        let peak_again = ammo_color(false, true, true, peak_t + period);
+        assert!(
+            ammo_srgba_close(peak_again, AMMO_LOW_PULSE_COLOR, 1e-4),
+            "period peak got {peak_again:?}"
+        );
+        let trough_again = ammo_color(false, true, true, trough_t + period);
+        assert!(
+            ammo_srgba_close(trough_again, AMMO_LOW_COLOR, 1e-4),
+            "period trough got {trough_again:?}"
+        );
+    }
+
+    #[test]
+    fn ammo_color_low_pulse_is_bounded_and_smooth_over_a_cycle() {
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        let steps = 256;
+        let cycle = 2.0 * std::f32::consts::PI / AMMO_PULSE_RAD_PER_S;
+        let mut min_green = f32::INFINITY;
+        let mut max_green = f32::NEG_INFINITY;
+        let mut prev = ammo_color(false, true, true, 0.0).to_srgba();
+        for i in 1..=steps {
+            let t = cycle * i as f32 / steps as f32;
+            let c = ammo_color(false, true, true, t).to_srgba();
+            for (ch, (a, b)) in [
+                (c.red, (lo.red, hi.red)),
+                (c.green, (lo.green, hi.green)),
+                (c.blue, (lo.blue, hi.blue)),
+            ] {
+                assert!(
+                    ch.is_finite() && ch >= a - 1e-4 && ch <= b + 1e-4,
+                    "t={t} channel {ch} outside {a}..{b}"
+                );
+            }
+            // Smooth: a 256-step cycle never jumps by more than a few percent.
+            assert!(
+                (c.red - prev.red).abs() < 0.05
+                    && (c.green - prev.green).abs() < 0.05
+                    && (c.blue - prev.blue).abs() < 0.05,
+                "t={t} jump {prev:?} -> {c:?}"
+            );
+            min_green = min_green.min(c.green);
+            max_green = max_green.max(c.green);
+            prev = c;
+        }
+        // The green channel swings the full 0.28..0.48 range: clearly visible.
+        assert!(
+            (max_green - min_green - (hi.green - lo.green)).abs() < 0.02,
+            "green swing {min_green}..{max_green}"
+        );
+    }
+
+    #[test]
+    fn ammo_color_non_finite_t_rests_at_midpoint() {
+        let mid = ammo_low_midpoint();
+        // Non-finite t is treated as 0.0 -> sin(0) = 0 -> s = 0.5 -> midpoint.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = ammo_color(false, true, true, t);
+            assert!(
+                ammo_srgba_close(c, mid, 1e-4),
+                "t={t} got {c:?} want midpoint {mid:?}"
+            );
+            let s = c.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "t={t} channel not finite: {ch}");
+            }
+        }
+        // Midpoint really sits between the two ends and stays red-dominant.
+        assert!(ammo_srgba_close(
+            ammo_color(false, true, true, 0.0),
+            mid,
+            1e-4
+        ));
+        assert!(mid.to_srgba().red > mid.to_srgba().green);
+        assert!(AMMO_LOW_COLOR.to_srgba().red > AMMO_LOW_COLOR.to_srgba().green);
+        assert!(AMMO_LOW_PULSE_COLOR.to_srgba().red > AMMO_LOW_PULSE_COLOR.to_srgba().green);
     }
 }
