@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#696)
+## Client feature/graphics pass (2026-12-15, PRs #394-#698)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2767,6 +2767,30 @@
   updated; tests `equip_toast_font_size_pops_and_decays` and
   `equip_toast_font_size_matches_spawn_base` added (606 tests passed at
   merge).
+- **Low-health nameplate pulse (#698)**: `hud.rs` gains
+  `pub const NAMEPLATE_LOW_PULSE_COLOR: Color =
+  Color::srgb(1.0, 0.62, 0.38)` (bright red-orange crest) and
+  `pub const NAMEPLATE_LOW_PULSE_RAD_PER_S: f32 = 8.0` right after
+  `NAMEPLATE_LOW_COLOR`, plus pure
+  `pub fn nameplate_color_at(hp_frac: f32, t: f32) -> Color` right after
+  `nameplate_color`: same NaN/clamp guards as `nameplate_color` (NaN ->
+  1.0, finite clamps to 0..=1); `f > NAMEPLATE_LOW_HP` (0.25) returns
+  `nameplate_color(hp_frac)` unchanged (flat green above 0.5, flat amber
+  0.25..=0.5); low health (`hp_frac <= 0.25`, boundary included) pulses
+  per sRGB channel between `NAMEPLATE_LOW_COLOR` (`[1.0, 0.38, 0.20]`)
+  and `NAMEPLATE_LOW_PULSE_COLOR` with `s = 0.5 + 0.5 * sin(t *
+  NAMEPLATE_LOW_PULSE_RAD_PER_S)` (non-finite `t` treated as 0.0 ->
+  midpoint, so the low colour sits at the pulse midpoint at t = 0);
+  always opaque, finite and deterministic. `update_nameplates` now takes
+  `time: Res<Time>` first, computes `let t = time.elapsed_secs()`, and
+  builds the placement colour as
+  `nameplate_with_alpha(nameplate_color_at(hp_frac, t),
+  nameplate_far_alpha(c.dist))`; `nameplate_color`,
+  `nameplate_with_alpha`, `nameplate_far_alpha`, the label text, 136 px
+  box, distance fade/bucketing, LOS gating, pooling and visibility stay
+  unchanged. Module docs and the system doc updated; tests
+  `nameplate_color_at_pulses_low_hp_only` and
+  `nameplate_color_at_low_hp_pulses` added (608 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

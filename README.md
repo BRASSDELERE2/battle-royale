@@ -334,7 +334,14 @@ Working, in the current build:
   pool as `hp+shield` when shield is positive, e.g. `#3  87+50  25m`, while
   shield 0 keeps the plain `#id  hp  distm` label; the label pool is
   136 px wide; nearest 5 m capped at 80 m, colour-coded
-  green/amber/red, pooled; labels fade gently toward
+  green/amber/red, pooled; low-health nameplates (`hp_frac <=
+  NAMEPLATE_LOW_HP = 0.25`) now pulse red-orange per sRGB channel between
+  `[1.0, 0.38, 0.20]` and `[1.0, 0.62, 0.38]` at 8.0 rad/s
+  (`NAMEPLATE_LOW_PULSE_RAD_PER_S`, non-finite time at the midpoint) via
+  `nameplate_color_at(hp_frac, t)`, while green (above 0.5) and amber
+  (0.25-0.5) plates stay flat, the low colour sits at the pulse midpoint
+  at t = 0, and the text, 136 px box, distance fade/bucketing, LOS gating,
+  pooling and visibility stay unchanged; labels fade gently toward
   55% alpha between 40 m and 80 m; when more than 8 remote candidates are
   visible, the nearest 8 by distance fill the slots with ties going to the
   lower id, so low ids never starve nearer players),
