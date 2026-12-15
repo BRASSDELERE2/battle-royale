@@ -31,13 +31,18 @@
 //! excluded from fog (`fog_enabled: false`) so the glow stays crisp at range.
 //! It pulses in size via [`grapple_aim_marker_scale`] at
 //! [`GRAPPLE_AIM_PULSE_RATE`] with amplitude [`GRAPPLE_AIM_PULSE_AMP`] and
-//! slowly spins about Y for readability. It never casts or receives shadows
+//! slowly spins about Y for readability. In sync with that scale pulse, the
+//! additive base and emissive colours breathe from warm gold toward a
+//! brighter warm-white peak via [`grapple_aim_glow`] (both driven by the same
+//! sine phase), so the marker shimmers more readably against grappleable
+//! surfaces. It never casts or receives shadows
 //! (`NotShadowCaster`, `NotShadowReceiver`) and is never frustum-culled
 //! (`NoFrustumCulling`) because its scale changes every frame.
 //!
 //! Pooling: a single entity ([`GrappleAimMarker`]) is spawned once at Startup
-//! hidden; the Update system only mutates its `Transform` and `Visibility`,
-//! so the entity count is constant and cannot leak.
+//! hidden; the Update system only mutates its `Transform`, `Visibility` and
+//! the shared material's base/emissive colour, so the entity count is
+//! constant and cannot leak.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -63,6 +68,15 @@ pub const GRAPPLE_AIM_PULSE_RATE: f32 = 6.0;
 pub const GRAPPLE_AIM_PULSE_AMP: f32 = 0.18;
 /// Y-axis spin rate (rad/s).
 const GRAPPLE_AIM_SPIN_RATE: f32 = 1.8;
+/// Base sRGB colour of the marker material at the trough of the glow pulse.
+const GRAPPLE_AIM_BASE_RGB: [f32; 3] = [1.0, 0.85, 0.35];
+/// Bright warm-white sRGB peak colour of the marker material at the crest of
+/// the glow pulse.
+const GRAPPLE_AIM_GLOW_RGB: [f32; 3] = [1.0, 0.96, 0.68];
+/// Base emissive sRGB colour of the marker material at the trough.
+const GRAPPLE_AIM_BASE_EMISSIVE: [f32; 3] = [1.6, 1.2, 0.4];
+/// Bright warm-white emissive sRGB peak colour at the crest.
+const GRAPPLE_AIM_GLOW_EMISSIVE: [f32; 3] = [2.2, 1.75, 0.8];
 
 /// Marker component on the single grapple aim marker entity.
 #[derive(Component)]
@@ -99,6 +113,30 @@ pub fn grapple_aim_marker_scale(t: f32) -> f32 {
         return GRAPPLE_AIM_MARKER_SIZE_M;
     }
     GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP * (t * GRAPPLE_AIM_PULSE_RATE).sin())
+}
+
+/// Pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
+/// marker at time `t`: `s = 0.5 + 0.5 * sin(t * GRAPPLE_AIM_PULSE_RATE)`
+/// interpolates each channel from `GRAPPLE_AIM_BASE_*` (at s=0) to
+/// `GRAPPLE_AIM_GLOW_*` (at s=1), in sync with the scale pulse. Non-finite
+/// `t` returns the base colours (s = 0). Always finite; base and glow
+/// components are positive.
+pub fn grapple_aim_glow(t: f32) -> ([f32; 3], [f32; 3]) {
+    if !t.is_finite() {
+        return (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE);
+    }
+    let s = 0.5 + 0.5 * (t * GRAPPLE_AIM_PULSE_RATE).sin();
+    let lerp = |base: [f32; 3], glow: [f32; 3]| {
+        [
+            base[0] + (glow[0] - base[0]) * s,
+            base[1] + (glow[1] - base[1]) * s,
+            base[2] + (glow[2] - base[2]) * s,
+        ]
+    };
+    (
+        lerp(GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_GLOW_RGB),
+        lerp(GRAPPLE_AIM_BASE_EMISSIVE, GRAPPLE_AIM_GLOW_EMISSIVE),
+    )
 }
 
 /// Build the marker mesh: a unit-scale octahedron with vertices on the +-axes
@@ -149,8 +187,17 @@ pub fn spawn_grapple_aim_marker(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.85, 0.35),
-        emissive: Color::srgb(1.6, 1.2, 0.4).into(),
+        base_color: Color::srgb(
+            GRAPPLE_AIM_BASE_RGB[0],
+            GRAPPLE_AIM_BASE_RGB[1],
+            GRAPPLE_AIM_BASE_RGB[2],
+        ),
+        emissive: Color::srgb(
+            GRAPPLE_AIM_BASE_EMISSIVE[0],
+            GRAPPLE_AIM_BASE_EMISSIVE[1],
+            GRAPPLE_AIM_BASE_EMISSIVE[2],
+        )
+        .into(),
         alpha_mode: AlphaMode::Add,
         unlit: true,
         cull_mode: None,
@@ -174,14 +221,25 @@ pub fn spawn_grapple_aim_marker(
 /// anchor for the current aim, or hide it when there is no valid target.
 /// The marker only shows during a live match with an alive local player and a
 /// finite aim anchor ([`grapple_aim_visible`]), so it stays hidden in the
-/// lobby, countdown and ended states. Uses `Option<Res<LocalPlayer>>` so
-/// headless/test Apps without game resources never panic, and does no
-/// per-frame allocation.
+/// lobby, countdown and ended states. In sync with the scale pulse it spins
+/// about Y and pulses its material glow ([`grapple_aim_glow`]) from warm gold
+/// toward a brighter warm-white peak. Uses `Option<Res<LocalPlayer>>` and
+/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps without
+/// game resources or an asset plugin never panic, and does no per-frame
+/// allocation.
 pub fn update_grapple_aim(
     time: Res<Time>,
     local: Option<Res<LocalPlayer>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     camera: Query<&Transform, With<WorldCamera>>,
-    mut marker: Query<(&mut Transform, &mut Visibility), With<GrappleAimMarker>>,
+    mut marker: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        With<GrappleAimMarker>,
+    >,
 ) {
     let target = local.as_deref().and_then(|l| {
         let marker = l.grapple_aim.filter(|a| a.is_finite());
@@ -192,14 +250,21 @@ pub fn update_grapple_aim(
     let eye = camera.iter().next().map(|t| t.translation);
     if let (Some(anchor), Some(eye)) = (target, eye) {
         let t = time.elapsed_secs();
-        for (mut tf, mut vis) in &mut marker {
+        let (rgb, em) = grapple_aim_glow(t);
+        for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE);
             tf.scale = Vec3::splat(grapple_aim_marker_scale(t));
             *vis = Visibility::Inherited;
+            if let Some(mats) = materials.as_deref_mut()
+                && let Some(mut mat) = mats.get_mut(&mat_handle.0)
+            {
+                mat.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
+                mat.emissive = Color::srgb(em[0], em[1], em[2]).into();
+            }
         }
     } else {
-        for (_, mut vis) in &mut marker {
+        for (_, mut vis, _) in &mut marker {
             *vis = Visibility::Hidden;
         }
     }
@@ -213,7 +278,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
     #[test]
     fn grapple_aim_visible_only_live_with_finite_anchor() {
@@ -350,5 +415,91 @@ mod tests {
             let centroid = (a + b + c) / 3.0;
             assert!(n.dot(centroid) > 0.0, "triangle {tri:?} wound inward");
         }
+    }
+
+    #[test]
+    fn grapple_aim_glow_is_bounded_periodic_and_safe() {
+        // Base constants match the historical static material colours.
+        let historical_base = [1.0, 0.85, 0.35];
+        let historical_em = [1.6, 1.2, 0.4];
+        for i in 0..3 {
+            assert!((GRAPPLE_AIM_BASE_RGB[i] - historical_base[i]).abs() < 1e-6);
+            assert!((GRAPPLE_AIM_BASE_EMISSIVE[i] - historical_em[i]).abs() < 1e-6);
+            // Glow peak is never dimmer per channel; the emissive peak is
+            // strictly brighter on every channel.
+            assert!(GRAPPLE_AIM_GLOW_RGB[i] >= GRAPPLE_AIM_BASE_RGB[i]);
+            assert!(GRAPPLE_AIM_GLOW_EMISSIVE[i] > GRAPPLE_AIM_BASE_EMISSIVE[i]);
+        }
+        let base_sum: f32 = GRAPPLE_AIM_BASE_RGB.iter().sum();
+        let glow_sum: f32 = GRAPPLE_AIM_GLOW_RGB.iter().sum();
+        assert!(glow_sum > base_sum, "glow {glow_sum} vs base {base_sum}");
+
+        // t = 0 gives the midpoint of base and glow per channel.
+        let (rgb0, em0) = grapple_aim_glow(0.0);
+        for i in 0..3 {
+            let mid_rgb = 0.5 * (GRAPPLE_AIM_BASE_RGB[i] + GRAPPLE_AIM_GLOW_RGB[i]);
+            let mid_em = 0.5 * (GRAPPLE_AIM_BASE_EMISSIVE[i] + GRAPPLE_AIM_GLOW_EMISSIVE[i]);
+            assert!((rgb0[i] - mid_rgb).abs() < 1e-5, "rgb0 {rgb0:?}");
+            assert!((em0[i] - mid_em).abs() < 1e-5, "em0 {em0:?}");
+        }
+
+        // Crest of sin at pi/2: equals the glow arrays.
+        let crest_t = FRAC_PI_2 / GRAPPLE_AIM_PULSE_RATE;
+        let (rgb_hi, em_hi) = grapple_aim_glow(crest_t);
+        for i in 0..3 {
+            assert!((rgb_hi[i] - GRAPPLE_AIM_GLOW_RGB[i]).abs() < 1e-5);
+            assert!((em_hi[i] - GRAPPLE_AIM_GLOW_EMISSIVE[i]).abs() < 1e-5);
+        }
+
+        // Trough of sin at 3*pi/2: equals the base arrays.
+        let trough_t = 1.5 * PI / GRAPPLE_AIM_PULSE_RATE;
+        let (rgb_lo, em_lo) = grapple_aim_glow(trough_t);
+        for i in 0..3 {
+            assert!((rgb_lo[i] - GRAPPLE_AIM_BASE_RGB[i]).abs() < 1e-5);
+            assert!((em_lo[i] - GRAPPLE_AIM_BASE_EMISSIVE[i]).abs() < 1e-5);
+        }
+
+        // Periodic with period TAU / GRAPPLE_AIM_PULSE_RATE.
+        let period = TAU / GRAPPLE_AIM_PULSE_RATE;
+        let (rgb_a, em_a) = grapple_aim_glow(0.73);
+        let (rgb_b, em_b) = grapple_aim_glow(0.73 + period);
+        for i in 0..3 {
+            assert!((rgb_a[i] - rgb_b[i]).abs() < 1e-4);
+            assert!((em_a[i] - em_b[i]).abs() < 1e-4);
+        }
+
+        // Non-finite time returns the base arrays exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (rgb, em) = grapple_aim_glow(bad);
+            assert_eq!(rgb, GRAPPLE_AIM_BASE_RGB);
+            assert_eq!(em, GRAPPLE_AIM_BASE_EMISSIVE);
+        }
+
+        // Sweep: every component is finite and stays within the base/glow
+        // bounds.
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let (rgb, em) = grapple_aim_glow(t);
+            let mut all = [0.0f32; 6];
+            all[..3].copy_from_slice(&rgb);
+            all[3..].copy_from_slice(&em);
+            for (c, v) in all.into_iter().enumerate() {
+                let (base, glow) = if c < 3 {
+                    (GRAPPLE_AIM_BASE_RGB[c], GRAPPLE_AIM_GLOW_RGB[c])
+                } else {
+                    (
+                        GRAPPLE_AIM_BASE_EMISSIVE[c - 3],
+                        GRAPPLE_AIM_GLOW_EMISSIVE[c - 3],
+                    )
+                };
+                let lo = base.min(glow) - 1e-5;
+                let hi = base.max(glow) + 1e-5;
+                assert!(v.is_finite(), "non-finite component at t={t}");
+                assert!(v >= lo && v <= hi, "component {c}={v} out of [{lo}, {hi}]");
+            }
+        }
+
+        // Deterministic.
+        assert_eq!(grapple_aim_glow(1.234), grapple_aim_glow(1.234));
     }
 }
