@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#676)
+## Client feature/graphics pass (2026-12-15, PRs #394-#678)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2552,6 +2552,26 @@
   fixed-0.04 s ordering removed) and
   `muzzle_light_range_aligns_with_intensity_weights` now compares each
   weapon's full-window peak (586 tests passed at merge).
+- **Audio toast per-state text tint (#678)**: `audio.rs` gains tint
+  constants right after `AUDIO_TOAST_PULSE_RAD_PER_S`:
+  `AUDIO_TOAST_MUTED_RGB = [1.0, 0.62, 0.5]` (warm coral),
+  `AUDIO_TOAST_ON_RGB = [0.62, 1.0, 0.72]` (green),
+  `AUDIO_TOAST_DEBUG_ON_RGB = [0.55, 0.9, 1.0]` (cyan),
+  `AUDIO_TOAST_DEBUG_OFF_RGB = [0.82, 0.86, 0.92]` (cool grey) and
+  `AUDIO_TOAST_DEFAULT_RGB = [1.0, 1.0, 1.0]` (white fallback), plus pure
+  `pub fn audio_toast_tint_rgb(text: &str) -> [f32; 3]` right after
+  `audio_toast_pulse_alpha`: exact-line, case-sensitive match `AUDIO MUTED`
+  -> muted, `AUDIO ON` -> on, `AUDIO DEBUG ON` -> debug on,
+  `AUDIO DEBUG OFF` -> debug off; anything else (empty, unknown, wrong case
+  or trailing/leading whitespace) falls back to white. `update_audio_toast`
+  computes `let tint = audio_toast_tint_rgb(&toast.text);` before the node
+  loop and writes `color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);`
+  with `alpha` still from `audio_toast_pulse_alpha(toast.timer, t)`; the
+  pulse alpha, fade envelope, hide gate (`alpha <= 0.0`), text refresh,
+  visibility, timer guards, stacking position and pooling stay unchanged,
+  and `audio_keys` is untouched. Module docs and the `update_audio_toast`
+  doc comment updated; tests `audio_toast_tint_maps_each_state` and
+  `audio_toast_tint_keeps_pulse_alpha` added (588 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
