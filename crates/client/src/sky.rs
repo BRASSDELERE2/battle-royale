@@ -77,7 +77,18 @@
 //! high layer (`build_high_cloud_mesh`, ~10 sparse wide thin clusters
 //! at 46-58 m) uses pale translucent vertex colours (alpha 0.55-0.72,
 //! `AlphaMode::Blend`) and drifts faster (0.75 m/s vs 0.4 m/s), so the
-//! layers slide past each other for a cheap parallax cue.
+//! layers slide past each other for a cheap parallax cue. Both layers
+//! now ride a gentle sinusoidal wind gust contributed by
+//! [`cloud_drift_offset`]: linear drift plus
+//! `gust_amp * sin(elapsed * gust_rate)`. The low layer's gust has
+//! amplitude 0.8 m at 0.25 rad/s ([`LOW_CLOUD_GUST_AMP_M`],
+//! [`LOW_CLOUD_GUST_RAD_PER_S`], instantaneous speed 0.2..0.6 m/s) and
+//! the high layer's has amplitude 1.2 m at 0.3 rad/s
+//! ([`HIGH_CLOUD_GUST_AMP_M`], [`HIGH_CLOUD_GUST_RAD_PER_S`],
+//! 0.39..1.11 m/s), so the clouds subtly speed up and slow down while
+//! always drifting forward. Offsets are wrapped over the same 320 m span
+//! via [`cloud_drift_x`]; mesh data, breath/tint phases, wrap span and
+//! the elapsed-0 offset (-160 m) stay unchanged.
 //!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
 //! base colour is pulsed every frame by [`breathe_high_clouds`] using
@@ -615,6 +626,20 @@ pub const LOW_CLOUD_DRIFT_MPS: f32 = 0.4;
 /// Eastward drift speed of the high wispy layer in m/s; faster than
 /// the low layer so the two layers slide past each other.
 pub const HIGH_CLOUD_DRIFT_MPS: f32 = 0.75;
+/// Amplitude (m) of the sinusoidal wind gust added to the low cloud
+/// layer's drift: with [`LOW_CLOUD_GUST_RAD_PER_S`] (0.25 rad/s) the
+/// instantaneous drift speed varies between 0.2 and 0.6 m/s around the
+/// 0.4 m/s base, staying positive so the layer never stalls or reverses.
+pub const LOW_CLOUD_GUST_AMP_M: f32 = 0.8;
+/// Angular rate (rad/s) of the low cloud layer's wind gust.
+pub const LOW_CLOUD_GUST_RAD_PER_S: f32 = 0.25;
+/// Amplitude (m) of the sinusoidal wind gust added to the high cloud
+/// layer's drift: with [`HIGH_CLOUD_GUST_RAD_PER_S`] (0.3 rad/s) the
+/// instantaneous drift speed varies between 0.39 and 1.11 m/s around
+/// the 0.75 m/s base, staying positive so the layer never stalls.
+pub const HIGH_CLOUD_GUST_AMP_M: f32 = 1.2;
+/// Angular rate (rad/s) of the high cloud layer's wind gust.
+pub const HIGH_CLOUD_GUST_RAD_PER_S: f32 = 0.3;
 /// Trough multiplier on the high wispy cloud layer's material base
 /// alpha: the breath pulses between this 72% and the 100% peak
 /// ([`high_cloud_alpha`]).
@@ -906,14 +931,75 @@ pub fn build_high_cloud_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Eastward drift with wrap over a 320 m span around the arena centre:
-/// the low layer drifts at [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) and the
-/// high layer at [`HIGH_CLOUD_DRIFT_MPS`] (0.75 m/s), so the layers
-/// slide past each other. Both reuse the same wrap formula
-/// `(elapsed * speed) % 320 - 160`, mapping the offset into
-/// -160..160 m around the grid centre; the wrap pop happens ~150 m away
-/// inside linear fog. The marker components are distinct, so the two
-/// `&mut Transform` queries are disjoint.
+/// Eastward drift offset (m) before wrapping at `elapsed` seconds: linear
+/// drift at `base_speed_mps` plus a gentle wind gust
+/// `gust_amp_m * sin(elapsed * gust_rate_rad_per_s)`. A non-finite
+/// `elapsed` or any non-finite parameter returns `0.0`; negative elapsed
+/// clamps to `0.0` (so the offset starts at 0 and the instantaneous speed
+/// is `base_speed_mps + gust_amp_m * gust_rate_rad_per_s *
+/// cos(elapsed * gust_rate_rad_per_s)`, positive whenever `gust_amp_m *
+/// gust_rate_rad_per_s < base_speed_mps`). Finite and deterministic. Pure.
+pub fn cloud_drift_offset(
+    elapsed: f32,
+    base_speed_mps: f32,
+    gust_amp_m: f32,
+    gust_rate_rad_per_s: f32,
+) -> f32 {
+    if !elapsed.is_finite()
+        || !base_speed_mps.is_finite()
+        || !gust_amp_m.is_finite()
+        || !gust_rate_rad_per_s.is_finite()
+    {
+        return 0.0;
+    }
+    let e = elapsed.max(0.0);
+    e * base_speed_mps + gust_amp_m * (e * gust_rate_rad_per_s).sin()
+}
+
+/// Wrapped cloud layer X offset (m) around the arena centre at `elapsed`
+/// seconds: [`cloud_drift_offset`]`(elapsed, base_speed_mps, gust_amp_m,
+/// gust_rate_rad_per_s) % wrap_span_m - wrap_span_m * 0.5`, mapping into
+/// -wrap_span_m/2 .. wrap_span_m/2 so the layer wraps ~160 m from the
+/// grid centre inside linear fog. Any non-finite input, or a non-finite
+/// or non-positive `wrap_span_m`, returns `0.0` (layer centred). At
+/// `elapsed == 0.0` with a positive span this returns exactly
+/// `-wrap_span_m * 0.5` (-160 m for the 320 m span), matching the
+/// pre-gust initial offset. Finite and deterministic. Pure.
+pub fn cloud_drift_x(
+    elapsed: f32,
+    base_speed_mps: f32,
+    gust_amp_m: f32,
+    gust_rate_rad_per_s: f32,
+    wrap_span_m: f32,
+) -> f32 {
+    if !elapsed.is_finite()
+        || !base_speed_mps.is_finite()
+        || !gust_amp_m.is_finite()
+        || !gust_rate_rad_per_s.is_finite()
+        || !wrap_span_m.is_finite()
+        || wrap_span_m <= 0.0
+    {
+        return 0.0;
+    }
+    cloud_drift_offset(elapsed, base_speed_mps, gust_amp_m, gust_rate_rad_per_s) % wrap_span_m
+        - wrap_span_m * 0.5
+}
+
+/// Eastward drift with a gentle wind gust, wrapped over a 320 m span
+/// around the arena centre: the low layer drifts at
+/// [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) with a gust of amplitude
+/// [`LOW_CLOUD_GUST_AMP_M`] (0.8 m) at [`LOW_CLOUD_GUST_RAD_PER_S`]
+/// (0.25 rad/s), and the high layer drifts at [`HIGH_CLOUD_DRIFT_MPS`]
+/// (0.75 m/s) with a gust of amplitude [`HIGH_CLOUD_GUST_AMP_M`] (1.2 m)
+/// at [`HIGH_CLOUD_GUST_RAD_PER_S`] (0.3 rad/s), so the layers slide
+/// past each other and subtly speed up and slow down. Both layers'
+/// instantaneous speeds stay positive (0.2..0.6 m/s low, 0.39..1.11 m/s
+/// high), so neither stalls or reverses. The wrap formula is unchanged
+/// (`(linear drift + gust) % 320 - 160`) and computed via
+/// [`cloud_drift_x`], mapping the offset into -160..160 m around the
+/// grid centre; the wrap pop happens ~150 m away inside linear fog. The
+/// marker components are distinct, so the two `&mut Transform` queries
+/// are disjoint.
 fn drift_clouds(
     time: Res<Time>,
     grid: Option<Res<crate::render::WorldGrid>>,
@@ -925,10 +1011,20 @@ fn drift_clouds(
         .map(|g| g.0.dims.x as f32 * shared::VOXEL_SIZE * 0.5)
         .unwrap_or(crate::render::ARENA_CENTER.x);
     let elapsed = time.elapsed_secs();
-    let low_offset =
-        (elapsed * LOW_CLOUD_DRIFT_MPS) % CLOUD_DRIFT_WRAP_SPAN_M - CLOUD_DRIFT_WRAP_SPAN_M * 0.5;
-    let high_offset =
-        (elapsed * HIGH_CLOUD_DRIFT_MPS) % CLOUD_DRIFT_WRAP_SPAN_M - CLOUD_DRIFT_WRAP_SPAN_M * 0.5;
+    let low_offset = cloud_drift_x(
+        elapsed,
+        LOW_CLOUD_DRIFT_MPS,
+        LOW_CLOUD_GUST_AMP_M,
+        LOW_CLOUD_GUST_RAD_PER_S,
+        CLOUD_DRIFT_WRAP_SPAN_M,
+    );
+    let high_offset = cloud_drift_x(
+        elapsed,
+        HIGH_CLOUD_DRIFT_MPS,
+        HIGH_CLOUD_GUST_AMP_M,
+        HIGH_CLOUD_GUST_RAD_PER_S,
+        CLOUD_DRIFT_WRAP_SPAN_M,
+    );
     for mut t in &mut low_clouds {
         t.translation.x = centre_x + low_offset;
     }
@@ -1935,6 +2031,174 @@ mod tests {
                 );
             }
             assert!(tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6);
+        }
+    }
+
+    #[test]
+    fn cloud_drift_offset_gust_and_guards() {
+        let low_base = LOW_CLOUD_DRIFT_MPS;
+        let low_amp = LOW_CLOUD_GUST_AMP_M;
+        let low_rate = LOW_CLOUD_GUST_RAD_PER_S;
+        let high_base = HIGH_CLOUD_DRIFT_MPS;
+        let high_amp = HIGH_CLOUD_GUST_AMP_M;
+        let high_rate = HIGH_CLOUD_GUST_RAD_PER_S;
+        assert!((low_base - 0.4).abs() < 1e-6);
+        assert!((low_amp - 0.8).abs() < 1e-6);
+        assert!((low_rate - 0.25).abs() < 1e-6);
+        assert!((high_base - 0.75).abs() < 1e-6);
+        assert!((high_amp - 1.2).abs() < 1e-6);
+        assert!((high_rate - 0.3).abs() < 1e-6);
+
+        // Starts at zero offset and stays negative-safe for negative time.
+        assert_eq!(cloud_drift_offset(0.0, low_base, low_amp, low_rate), 0.0);
+        assert_eq!(cloud_drift_offset(0.0, high_base, high_amp, high_rate), 0.0);
+        assert_eq!(cloud_drift_offset(-5.0, low_base, low_amp, low_rate), 0.0);
+        assert_eq!(
+            cloud_drift_offset(-5.0, low_base, low_amp, low_rate),
+            cloud_drift_offset(0.0, low_base, low_amp, low_rate)
+        );
+
+        // Linear drift plus gust at t = 10 s.
+        let at_ten = cloud_drift_offset(10.0, low_base, low_amp, low_rate);
+        let expected_ten = 10.0 * low_base + low_amp * (10.0 * low_rate).sin();
+        assert!(
+            (at_ten - expected_ten).abs() < 1e-5,
+            "t=10: {at_ten} vs {expected_ten}"
+        );
+
+        // Gust crest and trough at the low rate.
+        let crest_t = std::f32::consts::FRAC_PI_2 / low_rate;
+        let crest = cloud_drift_offset(crest_t, low_base, low_amp, low_rate);
+        let crest_want = crest_t * low_base + low_amp;
+        assert!(
+            (crest - crest_want).abs() < 1e-4,
+            "crest: {crest} vs {crest_want}"
+        );
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / low_rate;
+        let trough = cloud_drift_offset(trough_t, low_base, low_amp, low_rate);
+        let trough_want = trough_t * low_base - low_amp;
+        assert!(
+            (trough - trough_want).abs() < 1e-4,
+            "trough: {trough} vs {trough_want}"
+        );
+
+        // Zero gust amplitude or rate leaves pure linear drift.
+        let linear = 10.0 * low_base;
+        assert!((cloud_drift_offset(10.0, low_base, 0.0, low_rate) - linear).abs() < 1e-6);
+        assert!((cloud_drift_offset(10.0, low_base, low_amp, 0.0) - linear).abs() < 1e-6);
+
+        // Non-finite elapsed or any non-finite parameter returns 0.0.
+        let good = [10.0f32, low_base, low_amp, low_rate];
+        for slot in 0..4 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good;
+                args[slot] = bad;
+                let got = cloud_drift_offset(args[0], args[1], args[2], args[3]);
+                assert_eq!(got, 0.0, "slot {slot} with {bad} returned {got}");
+            }
+        }
+
+        // Sweep both layers: finite, deterministic, always drifting forward.
+        for (base, amp, rate, min_speed) in [
+            (low_base, low_amp, low_rate, 0.15f32),
+            (high_base, high_amp, high_rate, 0.3f32),
+        ] {
+            for i in 0..200 {
+                let t = i as f32 * 100.0 / 199.0;
+                let a = cloud_drift_offset(t, base, amp, rate);
+                let b = cloud_drift_offset(t, base, amp, rate);
+                assert!(a.is_finite(), "non-finite offset at t={t}");
+                assert_eq!(a, b, "non-deterministic offset at t={t}");
+                let dt = 1e-3;
+                let next = cloud_drift_offset(t + dt, base, amp, rate);
+                let speed = (next - a) / dt;
+                assert!(speed.is_finite(), "non-finite speed at t={t}");
+                assert!(
+                    speed > min_speed,
+                    "drift stalled or reversed at t={t}: speed {speed} <= {min_speed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_drift_x_wraps_bounds_and_guards() {
+        let low_base = LOW_CLOUD_DRIFT_MPS;
+        let low_amp = LOW_CLOUD_GUST_AMP_M;
+        let low_rate = LOW_CLOUD_GUST_RAD_PER_S;
+        let high_base = HIGH_CLOUD_DRIFT_MPS;
+        let high_amp = HIGH_CLOUD_GUST_AMP_M;
+        let high_rate = HIGH_CLOUD_GUST_RAD_PER_S;
+        let span = CLOUD_DRIFT_WRAP_SPAN_M;
+        assert!((span - 320.0).abs() < 1e-6);
+
+        // Pre-gust initial offset: exactly -160 m at t = 0.
+        let low_start = cloud_drift_x(0.0, low_base, low_amp, low_rate, span);
+        let high_start = cloud_drift_x(0.0, high_base, high_amp, high_rate, span);
+        assert!(
+            (low_start - (-160.0)).abs() < 1e-4,
+            "low start: {low_start}"
+        );
+        assert!(
+            (high_start - (-160.0)).abs() < 1e-4,
+            "high start: {high_start}"
+        );
+
+        // Wrapped offset matches (offset % 320) - 160 and stays in bounds.
+        for (base, amp, rate) in [
+            (low_base, low_amp, low_rate),
+            (high_base, high_amp, high_rate),
+        ] {
+            for t in [1.0f32, 10.0, 50.0, 500.0, 5000.0] {
+                let x = cloud_drift_x(t, base, amp, rate, span);
+                let want = cloud_drift_offset(t, base, amp, rate) % span - span * 0.5;
+                assert!(
+                    x.is_finite() && want.is_finite(),
+                    "non-finite drift at t={t}: {x} / {want}"
+                );
+                assert!(
+                    (x - want).abs() < 1e-4,
+                    "t={t}: {x} vs {want} (offset {})",
+                    cloud_drift_offset(t, base, amp, rate)
+                );
+                assert!(
+                    (-160.0 - 1e-4..=160.0 + 1e-4).contains(&x),
+                    "out of wrap bounds at t={t}: {x}"
+                );
+                let again = cloud_drift_x(t, base, amp, rate, span);
+                assert_eq!(x, again, "non-deterministic wrapped drift at t={t}");
+            }
+        }
+
+        // Gust crests are visible before the first wrap.
+        let low_crest_t = std::f32::consts::FRAC_PI_2 / low_rate;
+        let low_crest = cloud_drift_x(low_crest_t, low_base, low_amp, low_rate, span);
+        let low_crest_want = low_crest_t * low_base + low_amp - 160.0;
+        assert!(
+            (low_crest - low_crest_want).abs() < 1e-4,
+            "low crest: {low_crest} vs {low_crest_want}"
+        );
+        let high_crest_t = std::f32::consts::FRAC_PI_2 / high_rate;
+        let high_crest = cloud_drift_x(high_crest_t, high_base, high_amp, high_rate, span);
+        let high_crest_want = high_crest_t * high_base + high_amp - 160.0;
+        assert!(
+            (high_crest - high_crest_want).abs() < 1e-4,
+            "high crest: {high_crest} vs {high_crest_want}"
+        );
+
+        // Guards: non-finite inputs and non-finite / non-positive spans.
+        let good = [10.0f32, low_base, low_amp, low_rate, span];
+        for slot in 0..4 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good;
+                args[slot] = bad;
+                let got = cloud_drift_x(args[0], args[1], args[2], args[3], args[4]);
+                assert_eq!(got, 0.0, "arg slot {slot} with {bad} returned {got}");
+            }
+        }
+        for bad_span in [0.0f32, -320.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = cloud_drift_x(10.0, low_base, low_amp, low_rate, bad_span);
+            assert_eq!(got, 0.0, "span {bad_span} returned {got}");
         }
     }
 }
