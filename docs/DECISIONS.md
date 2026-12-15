@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#720)
+## Client feature/graphics pass (2026-12-15, PRs #394-#722)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3060,6 +3060,25 @@
   `equip_toast_stats_line_includes_mode_and_reload` added (0.34 ->
   `0.3S RELOAD`, 2.26 -> `2.3S RELOAD`, bad reloads -> `0.0S RELOAD`;
   637 tests at merge).
+- **Ambient mote sway (#722)**: `ambient_fx.rs` adds constants after
+  `MOTE_DRIFT_MPS`: `MOTE_SWAY_AMP_M = 0.12`,
+  `MOTE_SWAY_Y_SCALE = 0.6`, `MOTE_SWAY_RATE_RAD_PER_S = 0.5`; pure
+  `pub fn mote_sway(index: usize, t: f32) -> Vec3` right after
+  `mote_offset` returns `Vec3::ZERO` for non-finite `t`, else
+  `rate = t * MOTE_SWAY_RATE_RAD_PER_S`, per-axis phases
+  `px/py/pz = hash_unit(index, salt) * TAU` (salts 0x55_00 / 0x56_00 /
+  0x57_00) and
+  `Vec3::new((rate + px).sin(), (rate * 0.8 + py).sin() * MOTE_SWAY_Y_SCALE, (rate * 1.1 + pz).cos()) * MOTE_SWAY_AMP_M`
+  (bounded `|x|, |z| <= 0.12`, `|y| <= 0.072`, finite, deterministic,
+  distinct per index). `mote_position` now computes
+  `raw = mote_offset(index) + MOTE_DRIFT_MPS * t + mote_sway(index, t)`
+  before the existing per-axis `wrap_axis` and `mote_alpha`, so the dust
+  meanders instead of sliding in parallel lines; camera/time
+  sanitisation, wrap, fade, twinkle, size twinkle, colour and the single
+  merged mesh / `update_motes` stay unchanged. Module and function docs
+  updated; tests `mote_sway_is_bounded_guarded_and_per_index` and
+  `mote_sway_layers_onto_drift_in_mote_position` added (639 tests at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
