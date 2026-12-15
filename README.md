@@ -156,8 +156,10 @@ Working, in the current build:
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
   own kills gold, remote eliminations muted red, cyan "Picked up {weapon}"
-  lines for the local player's accepted floor-loot pickups, fading out
-  over their last second before popping at the 6 s TTL; the own-kill
+  lines for the local player's accepted floor-loot pickups, new rows
+  fading in linearly over their first 0.15 s from transparent to full
+  alpha, then fading out over their last second before popping at the
+  6 s TTL; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
@@ -207,13 +209,19 @@ Working, in the current build:
   and grip materials recolored in place on switch, and the shared tracer,
   muzzle flash materials and muzzle light tinted per weapon, with tracer
   thickness scaled per weapon: sniper 1.5x, LMG 1.2x, rifle 1.0x,
-  shotgun 0.85x, SMG 0.75x), a reload
+  shotgun 0.85x, SMG 0.75x, and muzzle flash quad size scaled per weapon:
+  sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x;
+  the base flash grows from 0.13 to 0.22 over its 0.08 s life before that
+  multiplier), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
   sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead), a sprint pose (while
   sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
-  about the view axis, returning when not sprinting), and dry firing on
+  about the view axis, returning when not sprinting), an airborne vertical
+  inertia lag (while airborne the weapon trails up to 10 mm opposite
+  vertical velocity - jumping lags it down, falling lags it up - eased at
+  9/s and exactly zero when grounded or dead), and dry firing on
   an empty magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
   ~143 ms) without kicking the camera, while the viewmodel recoil kick is
