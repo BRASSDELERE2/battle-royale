@@ -160,11 +160,17 @@ Working, in the current build:
   (unchanged); once live quality state is available, the single-line
   live-state header instead renders `Quality {..} | AA {..} | scale {:.2}
   | {w}x{h} {fullscreen|windowed} | FOV {:.0} deg | CAS {on|off} |
-  wireframe {on|off} | fog {preset|clear|dense}`: the live world FOV
-  segment (clamped to 60..=110 deg, non-finite values falling back to
-  75 deg) sits between the resolution/windowed segment and the live
-  F4/F5/F6 state suffix, which reflects the live CAS/wireframe/fog state
-  (fog cycles preset/clear/dense modulo the 3-mode cycle).
+  wireframe {on|off} | fog {preset|clear|dense} | mute {on|off}`: the live
+  world FOV segment (clamped to 60..=110 deg, non-finite values falling
+  back to 75 deg) sits between the resolution/windowed segment and the
+  live F4/F5/F6 state suffix, which reflects the live CAS/wireframe/fog
+  state (fog cycles preset/clear/dense modulo the 3-mode cycle). The live
+  header now also appends the live F7 mute state (`| mute on` or
+  `| mute off`, from `AudioSettings.muted` via `settings_live_audio_text`;
+  a missing audio resource or unmuted renders `mute off`) after that
+  CAS/wireframe/fog segment, while both fallback hint branches ignore the
+  audio resource and remain byte-identical (no mute segment), and the live
+  header stays single-line.
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
@@ -291,7 +297,15 @@ Working, in the current build:
   visibility and text stay unchanged), dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
-  hits; the ticks also turn red-orange when the aim ray is on a live enemy
+  hits, with the hit-confirm tick pop amplitude now scaled per weapon via
+  `crosshair_hit_pop_weapon_scale` (sniper 1.25, shotgun 1.15, lmg 1.1,
+  smg 0.85, rifle/unknown 1.0) and `crosshair_hit_pop_for` (full pop
+  sniper 6.25 px, smg 4.25 px against the 5 px `CROSS_HIT_POP_PX` base),
+  while the gap clamp is scaled by the same factor
+  (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and `crosshair_hit_pop`,
+  `crosshair_gap`, `crosshair_color`, the hitmarker/subline font pops and
+  the reload bar stay unchanged; the ticks also turn red-orange when the
+  aim ray is on a live enemy
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with
   colour priority reload dim, then hit/kill flash, then enemy-target red,

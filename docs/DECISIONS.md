@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#698)
+## Client feature/graphics pass (2026-12-15, PRs #394-#701)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2791,6 +2791,43 @@
   unchanged. Module docs and the system doc updated; tests
   `nameplate_color_at_pulses_low_hp_only` and
   `nameplate_color_at_low_hp_pulses` added (608 tests passed at merge).
+- **Settings live header mute state (#700)**: `menu.rs` gains
+  `pub fn settings_live_audio_text(muted: bool) -> String` right after
+  `settings_live_fov_text`: returns `mute on` when muted, otherwise
+  `mute off` (single-line, deterministic, ASCII, pure).
+  `settings_header_line` takes a third param `audio: Option<&AudioSettings>`;
+  the live branch `(Some(q), Some(p))` now renders
+  `Quality {} | AA {} | scale {:.2} | {}x{} {} | {} | {} | {}` - quality
+  preset, AA mode, render scale, resolution + windowed/fullscreen, FOV text
+  (`settings_live_fov_text`), CAS/wireframe/fog hotkey line
+  (`settings_live_hotkey_line`), then the trailing mute segment
+  `settings_live_audio_text(audio.is_some_and(|a| a.muted))` (missing audio
+  resource or unmuted -> `mute off`). Both fallback branches
+  `(Some(q), None)` and `(None, _)` ignore `audio` and remain
+  byte-identical to before (no mute segment). `update_menu_texts` now passes
+  `audio.as_deref()`; module docs and the `settings_header_line` doc comment
+  updated. Tests `settings_live_audio_text_formats_mute_state` and
+  `settings_header_line_live_branch_includes_audio_state` added; existing
+  header tests updated for the third arg and the ` | mute off` suffix (610
+  tests passed at merge).
+- **Crosshair hit pop per weapon (#701)**: `hud.rs` gains
+  `pub fn crosshair_hit_pop_weapon_scale(weapon_id: &str) -> f32` right after
+  `crosshair_hit_pop`: sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle
+  and unknown/empty ids 1.0 (always finite and positive, bounded
+  `[0.8, 1.3]`), plus `pub fn crosshair_hit_pop_for(hitmarker_timer: f32,
+  weapon_id: &str) -> f32` = `crosshair_hit_pop(hitmarker_timer) *
+  crosshair_hit_pop_weapon_scale(weapon_id)` (non-positive or non-finite
+  timers still return 0.0; e.g. sniper full pop 6.25 px, smg 4.25 px
+  against `CROSS_HIT_POP_PX = 5.0`). `update_hud` computes `hit_pop_scale =
+  crosshair_hit_pop_weapon_scale(&local.weapon.id)`, adds
+  `crosshair_hit_pop_for(local.hitmarker_timer, &local.weapon.id)` to the
+  spread gap and clamps to `CROSS_CAP_PX + CROSS_HIT_POP_PX *
+  hit_pop_scale`. `crosshair_hit_pop` itself, `crosshair_gap`,
+  `crosshair_color`, the hitmarker/subline font pops and the reload bar stay
+  unchanged; module docs, `CROSS_HIT_POP_PX` docs and the reload-bar offset
+  comment updated. Tests `crosshair_hit_pop_weapon_scale_biases_heavy_and_smg`
+  and `crosshair_hit_pop_for_scales_base_pop` added (610 tests passed at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
