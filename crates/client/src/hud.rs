@@ -5,7 +5,9 @@
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette, weapon equip toast, death screen, F1 debug, H help (the overlay
-//! lists F10 HUD, F11 fullscreen and F12 screenshot), projected remote-player
+//! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
+//! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
+//! screenshot), projected remote-player
 //! nameplates, Tab-held scoreboard overlay (roster with per-player health,
 //! shield, alive count and zone radius; shown only while Tab is held in a
 //! live match).
@@ -734,10 +736,12 @@ pub fn resume_hint_visible(
 
 /// Text of the H toggled in-game help overlay, with the rebindable movement
 /// and action keys spliced in from `bindings`. The fixed utility-key line
-/// lists `F10: HUD  F11: fullscreen  F12: screenshot` in that order. Pure.
+/// lists `F10: HUD  F11: fullscreen  F12: screenshot` in that order, and the
+/// final line lists the graphics/audio hotkeys `F2 quality  F3 AA  F4 CAS
+/// F5 wireframe  F6 fog  F7 mute  F8 audio debug` in that order. Pure.
 pub fn help_overlay_text(bindings: &KeyBindings) -> String {
     format!(
-        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot",
+        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
         bindings.forward,
         bindings.back,
         bindings.left,
@@ -4957,6 +4961,41 @@ mod tests {
         assert!(custom_text.contains("jump KeyJ"));
         assert!(custom_text.contains("F2: help"));
         assert!(custom_text.contains("F11: fullscreen"));
+        // The overlay is five newline-separated lines with no CR bytes.
+        assert!(!text.contains('\r'));
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 5, "help overlay lines: {lines:?}");
+        // Final line lists the graphics/audio hotkeys F2-F8 in order.
+        let gfx_line = lines[4];
+        assert!(gfx_line.starts_with("gfx: F2 quality"));
+        let tokens = [
+            "gfx: F2 quality",
+            "F3 AA",
+            "F4 CAS",
+            "F5 wireframe",
+            "F6 fog",
+            "F7 mute",
+            "F8 audio debug",
+        ];
+        let mut prev = 0usize;
+        for token in tokens {
+            let pos = gfx_line
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token:?} in {gfx_line:?}"));
+            assert!(pos >= prev, "{token:?} out of order in {gfx_line:?}");
+            prev = pos;
+        }
+        // Graphics hotkeys stay on the final line; utility keys stay on line 4.
+        assert!(lines[3].contains("F10: HUD"));
+        assert!(lines[3].contains("F11: fullscreen"));
+        assert!(lines[3].contains("F12: screenshot"));
+        assert!(!lines[3].contains("F2 quality"));
+        // Custom bindings also keep the five-line layout and graphics line.
+        assert!(!custom_text.contains('\r'));
+        assert_eq!(custom_text.split('\n').count(), 5);
+        assert!(custom_text.ends_with(
+            "gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug"
+        ));
     }
 
     #[test]
