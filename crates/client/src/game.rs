@@ -162,7 +162,10 @@ const TRACER_POOL: usize = 32;
 const TRACER_LIFE_S: f32 = 0.12;
 const HITMARKER_S: f32 = 0.1;
 const RECON_DECAY_S: f32 = 0.1;
-const INTERP_DELAY_S: f32 = 0.1;
+/// Remote interpolation delay: snapshots are sampled at
+/// `render_t - INTERP_DELAY_S` by `update_remotes`. Public so `hud.rs`
+/// samples remote positions with the exact same delay for nameplates.
+pub const INTERP_DELAY_S: f32 = 0.1;
 const REMOTE_DESPAWN_S: f32 = 2.0;
 
 /// Dedicated viewmodel pass (plan RENDERING: own FOV and depth, so it does
