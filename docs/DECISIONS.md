@@ -323,6 +323,16 @@
   line and adds "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog"
   (#438); `SPLASHES` grew to 18 entries with the original 15 kept in
   order and `pick_splash` unchanged.
+- **F12 screenshot key (#440)**: `screenshot_key.rs` captures the primary
+  window to `screenshots/shot_NNNN.png` (four-digit minimum, wider for
+  larger indices) on each F12 press; `just_pressed` limits it to one shot
+  per press, and it runs in `Update` on every screen independently of
+  `BR_SCREENSHOT` (no env var required or consumed). `ScreenshotCounter`
+  is seeded at `Startup` by scanning the existing files in `screenshots/`
+  with `next_index_from_names` (one past the highest `shot_NNNN.png`, or
+  1 when none), so earlier captures are never overwritten. The help
+  overlay (H) and the main-menu Controls screen now list "F12:
+  screenshot", and `screenshots/` is git-ignored.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

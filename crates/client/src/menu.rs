@@ -108,6 +108,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
         "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog".to_string(),
+        "Screenshot: F12".to_string(),
     ]
 }
 
@@ -3082,6 +3083,7 @@ mod tests {
             "F3",
             "F4",
             "F6",
+            "F12",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
@@ -3103,6 +3105,16 @@ mod tests {
         for token in ["Wheel: cycle", "F2 quality", "F3 AA", "F4 CAS", "F6 fog"] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
+    }
+
+    #[test]
+    fn controls_lines_document_f12_screenshot() {
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("Screenshot: F12"),
+            "missing Screenshot: F12 in:\n{joined}"
+        );
     }
 
     fn controls_nav_app(dir: &std::path::Path) -> App {
