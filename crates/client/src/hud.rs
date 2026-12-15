@@ -9,8 +9,9 @@
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
 //! fixed pool of [`NAMEPLATE_SLOTS`] HUD labels re-placed per frame from
 //! the world camera projection (text rewritten only when id/health
-//! change) and are line-of-sight gated: a voxel DDA ray from the camera to
-//! the anchor hides labels behind world cover.
+//! change), shown only during a live match while the local player is
+//! alive ([`nameplate_live_visible`]), and are line-of-sight gated: a voxel
+//! DDA ray from the camera to the anchor hides labels behind world cover.
 //!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
@@ -53,7 +54,9 @@
 //!   `WorldCamera` (in Bevy 0.20 `Camera::world_to_viewport` already
 //!   returns logical viewport pixels, matching UI `Node` units); hidden
 //!   when a world voxel blocks the camera-to-anchor ray
-//!   ([`nameplate_line_blocked`]).
+//!   ([`nameplate_line_blocked`]); shown only during a live match
+//!   (`lobby_state == 2`) while the local player is alive
+//!   ([`nameplate_live_visible`]).
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
@@ -795,6 +798,12 @@ pub fn nameplate_visible(
         && screen_x < w + NAMEPLATE_MARGIN_PX
         && screen_y > -NAMEPLATE_MARGIN_PX
         && screen_y < h + NAMEPLATE_MARGIN_PX
+}
+
+/// Whether remote nameplates may show at all this frame: only during a
+/// live match (`lobby_state == 2`) while the local player is alive.
+pub fn nameplate_live_visible(lobby_state: u8, local_alive: bool) -> bool {
+    lobby_state == 2 && local_alive
 }
 
 /// Whether a world-voxel raycast hit blocks the camera-to-anchor line of
@@ -2495,7 +2504,9 @@ fn update_hud(
 /// [`nameplate_with_alpha`]), visibility, and rebuilds the `#id  hp  NNm` string via
 /// [`nameplate_label`] only when the slot's id, health or rounded distance
 /// bucket changed. The whole pass hides the pool while a menu
-/// is open (same gate as the rest of the HUD). No runtime spawn/despawn and
+/// is open or the HUD is hidden (same gate as the rest of the HUD) and
+/// unless the match is live and the local player is alive
+/// ([`nameplate_live_visible`]). No runtime spawn/despawn and
 /// only one `format!` per changed label.
 /// The single world camera (never the dedicated viewmodel camera).
 type WorldCameraQuery<'w, 's> = Query<
@@ -2512,6 +2523,7 @@ fn update_nameplates(
     world: Res<LocalWorld>,
     menu: Option<Res<crate::menu::MenuState>>,
     hud: Option<Res<HudState>>,
+    local: Option<Res<LocalPlayer>>,
     cameras: WorldCameraQuery,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut slots: Query<(
@@ -2529,8 +2541,14 @@ fn update_nameplates(
     // Same combined gate as the rest of the HUD: nameplates also hide while
     // the F10 toggle has the HUD off (HudState may be absent, so tolerate it).
     let hud_hidden = hud.as_deref().is_some_and(|h| h.hud_hidden);
+    // Live match (lobby_state == 2) and local player alive; LocalPlayer may be
+    // absent early, in which case nameplates stay hidden.
+    let live = local
+        .as_deref()
+        .is_some_and(|l| nameplate_live_visible(l.lobby_state, l.state.alive));
     let mut placed: [Option<NameplatePlacement>; NAMEPLATE_SLOTS] = [None; NAMEPLATE_SLOTS];
     if hud_visible(!menu_open, hud_hidden)
+        && live
         && let Ok((camera, cam_xf)) = cameras.single()
         && let Ok(window) = windows.single()
     {
@@ -4142,6 +4160,19 @@ mod tests {
             assert!((c.green - 0.5).abs() < 1e-4, "{c:?}");
             assert!((c.blue - 0.25).abs() < 1e-4, "{c:?}");
         }
+    }
+
+    #[test]
+    fn nameplate_live_visible_only_live_and_local_alive() {
+        assert!(nameplate_live_visible(2, true));
+        assert!(!nameplate_live_visible(2, false));
+        assert!(!nameplate_live_visible(0, true));
+        assert!(!nameplate_live_visible(1, true));
+        assert!(!nameplate_live_visible(3, true));
+        assert!(!nameplate_live_visible(0, false));
+        assert!(!nameplate_live_visible(1, false));
+        assert!(!nameplate_live_visible(3, false));
+        assert!(!nameplate_live_visible(255, true));
     }
 
     #[test]
