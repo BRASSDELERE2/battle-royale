@@ -44,8 +44,14 @@
 //! ([`loot_beam_weapon_scale`]), and the highlighted slot's beam widens to
 //! 1.6x in X/Z (and is 1.05x taller) on top of that base and pulses with
 //! the same gentle breath ([`loot_beam_scale_for`]), so the beacon points at
-//! the focused crate. The highlighted slot is picked per frame with an
-//! allocation-free iterator.
+//! the focused crate. In sync with that breath the highlighted crate AND its
+//! marker beam rise together by a subtle upward hover lift
+//! ([`loot_highlight_lift`], 0..2 * [`LOOT_HIGHLIGHT_LIFT_M`], peaking at the
+//! top of the scale pulse), drawing the pickup target toward the player;
+//! non-highlighted slots have exactly 0.0 lift, so their crate and beam
+//! transforms are untouched, and the beam stays steady relative to the
+//! crate's own bob while sharing only the highlight lift. The highlighted
+//! slot is picked per frame with an allocation-free iterator.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -91,6 +97,12 @@ pub const LOOT_HIGHLIGHT_PULSE_RATE: f32 = 4.0;
 /// Fractional +/- amplitude of the highlight breath: the highlighted scale
 /// oscillates between 0.92x and 1.08x of its static base value.
 pub const LOOT_HIGHLIGHT_PULSE_AMP: f32 = 0.08;
+/// Base half-amplitude (metres) of the highlighted slot's upward hover
+/// lift: the highlighted crate AND its marker beam rise together by
+/// `LOOT_HIGHLIGHT_LIFT_M * (1.0 + sin(t * LOOT_HIGHLIGHT_PULSE_RATE))`,
+/// i.e. 0..2*LOOT_HIGHLIGHT_LIFT_M (0..0.08 m), in sync with the highlight
+/// scale pulse. Non-highlighted slots never lift.
+pub const LOOT_HIGHLIGHT_LIFT_M: f32 = 0.04;
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -191,6 +203,9 @@ pub fn loot_beam_weapon_scale(weapon_id: &str) -> Vec3 {
 /// taller beacons stay anchored at the same bottom edge just above the crate.
 ///
 /// The beam does not bob (steady beacon) while the crate bobs beneath it.
+/// The update system adds the highlighted slot's shared hover lift
+/// ([`loot_highlight_lift`]) on top of this centre so the highlighted beam
+/// rises in sync with its crate; non-highlighted slots add exactly 0.0.
 /// A non-finite `anchor_y` is treated as 0, returning the offset-only part.
 pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
     let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
@@ -263,10 +278,25 @@ pub fn loot_highlight_pulse(t: f32) -> f32 {
     (t * LOOT_HIGHLIGHT_PULSE_RATE).sin() * LOOT_HIGHLIGHT_PULSE_AMP
 }
 
+/// Upward hover lift (metres) for a slot at time `t`: non-highlighted slots
+/// return exactly 0.0; the highlighted slot returns
+/// `LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse(t) / LOOT_HIGHLIGHT_PULSE_AMP)`
+/// (0..=2*LOOT_HIGHLIGHT_LIFT_M, same sine phase as the scale pulse).
+/// Non-finite `t` drops the pulse and yields the static `LOOT_HIGHLIGHT_LIFT_M`.
+/// Always finite, non-negative and deterministic. Pure.
+pub fn loot_highlight_lift(highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 0.0;
+    }
+    LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse(t) / LOOT_HIGHLIGHT_PULSE_AMP)
+}
+
 /// Time-varying crate scale for a slot: non-highlighted slots stay at exactly
 /// `1.0`; the highlighted slot breathes around [`LOOT_HIGHLIGHT_SCALE`] by
 /// `1.0 + loot_highlight_pulse(t)` (0.92x..1.08x, always positive). Non-finite
-/// `t` drops the pulse and yields the static highlighted base.
+/// `t` drops the pulse and yields the static highlighted base. Pairs with
+/// [`loot_highlight_lift`], which shares this pulse's phase so the
+/// highlighted crate and beam rise as they grow.
 pub fn loot_highlight_scale_at(highlighted: bool, t: f32) -> f32 {
     if !highlighted {
         return 1.0;
@@ -433,20 +463,22 @@ fn update_loot_visuals(
         if let Some(item) = items.get(i) {
             let phase = i as f32 * 0.9;
             let anchor = loot_world_pos(item.pos_cm);
-            tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase));
+            let highlighted = nearest == Some(i);
+            let lift = loot_highlight_lift(highlighted, t);
+            tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase) + lift);
             let (tilt_x, tilt_z) = loot_wobble(t, phase);
             tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
-            tf.scale = Vec3::splat(loot_highlight_scale_at(nearest == Some(i), t));
+            tf.scale = Vec3::splat(loot_highlight_scale_at(highlighted, t));
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(
                 anchor.x,
-                loot_beam_center_y_for(anchor.y, &item.weapon_id),
+                loot_beam_center_y_for(anchor.y, &item.weapon_id) + lift,
                 anchor.z,
             );
             btf.rotation = Quat::IDENTITY;
-            btf.scale = loot_beam_scale_for(&item.weapon_id, nearest == Some(i), t);
+            btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t);
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -756,6 +788,125 @@ mod tests {
             loot_highlight_beam_scale_at(false, f32::INFINITY),
             Vec3::ONE
         );
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time lift bounds is the test's intent
+    fn loot_highlight_lift_rises_only_for_highlighted_slot() {
+        let pi = std::f32::consts::PI;
+        let period = std::f32::consts::TAU / LOOT_HIGHLIGHT_PULSE_RATE;
+        let crest = 0.5 * pi / LOOT_HIGHLIGHT_PULSE_RATE;
+        let trough = 1.5 * pi / LOOT_HIGHLIGHT_PULSE_RATE;
+        assert!(LOOT_HIGHLIGHT_LIFT_M > 0.0);
+        assert!(LOOT_HIGHLIGHT_LIFT_M.is_finite());
+        assert!(LOOT_HIGHLIGHT_LIFT_M <= 0.1);
+
+        // Non-highlighted slots never lift, exactly, for any time input.
+        assert_eq!(loot_highlight_lift(false, 0.0), 0.0);
+        for t in [0.0, 0.7, 100.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                loot_highlight_lift(false, t),
+                0.0,
+                "non-highlighted lift must be exactly 0.0 at t={t}"
+            );
+        }
+
+        // Highlighted slot: static mid-point at t = 0.0, crest and trough
+        // reach 2*LIFT and 0.0 respectively.
+        assert!((loot_highlight_lift(true, 0.0) - LOOT_HIGHLIGHT_LIFT_M).abs() < 1e-6);
+        assert!(
+            (loot_highlight_lift(true, crest) - 2.0 * LOOT_HIGHLIGHT_LIFT_M).abs() < 1e-5,
+            "crest lift {} != {}",
+            loot_highlight_lift(true, crest),
+            2.0 * LOOT_HIGHLIGHT_LIFT_M
+        );
+        assert!(
+            loot_highlight_lift(true, trough).abs() < 1e-5,
+            "trough lift {} != 0.0",
+            loot_highlight_lift(true, trough)
+        );
+
+        // Non-finite time drops the pulse and yields the static lift.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                (loot_highlight_lift(true, bad) - LOOT_HIGHLIGHT_LIFT_M).abs() < 1e-5,
+                "non-finite t={bad} lift {} != {}",
+                loot_highlight_lift(true, bad),
+                LOOT_HIGHLIGHT_LIFT_M
+            );
+        }
+
+        // Periodic with the highlight pulse period.
+        for t in [0.0, 0.4, 1.3, 7.7] {
+            let a = loot_highlight_lift(true, t);
+            let b = loot_highlight_lift(true, t + period);
+            assert!(
+                (a - b).abs() < 1e-4,
+                "lift not periodic at t={t}: {a} vs {b}"
+            );
+        }
+
+        // Sweep: always finite, non-negative, bounded, deterministic.
+        let max_lift = 2.0 * LOOT_HIGHLIGHT_LIFT_M;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let lift = loot_highlight_lift(true, t);
+            assert!(lift.is_finite(), "lift {lift} not finite at t={t}");
+            assert!(
+                lift >= 0.0 && lift <= max_lift + 1e-5,
+                "lift {lift} out of [0, {max_lift}] at t={t}"
+            );
+            assert_eq!(lift, loot_highlight_lift(true, t), "lift not deterministic");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time pulse/lift bounds is the test's intent
+    fn loot_highlight_lift_syncs_with_scale_pulse() {
+        let pi = std::f32::consts::PI;
+        let period = std::f32::consts::TAU / LOOT_HIGHLIGHT_PULSE_RATE;
+        let crest = 0.5 * pi / LOOT_HIGHLIGHT_PULSE_RATE;
+        let trough = 1.5 * pi / LOOT_HIGHLIGHT_PULSE_RATE;
+
+        // At the sine crest the scale pulse and lift peak together.
+        let scale_crest = loot_highlight_scale_at(true, crest);
+        let expected_scale_crest = LOOT_HIGHLIGHT_SCALE * (1.0 + LOOT_HIGHLIGHT_PULSE_AMP);
+        assert!(
+            (scale_crest - expected_scale_crest).abs() < 1e-5,
+            "crest scale {scale_crest} != {expected_scale_crest}"
+        );
+        let lift_crest = loot_highlight_lift(true, crest);
+        assert!(
+            (lift_crest - 2.0 * LOOT_HIGHLIGHT_LIFT_M).abs() < 1e-5,
+            "crest lift {lift_crest} != {}",
+            2.0 * LOOT_HIGHLIGHT_LIFT_M
+        );
+
+        // At the trough both are at their minimums.
+        let scale_trough = loot_highlight_scale_at(true, trough);
+        let expected_scale_trough = LOOT_HIGHLIGHT_SCALE * (1.0 - LOOT_HIGHLIGHT_PULSE_AMP);
+        assert!(
+            (scale_trough - expected_scale_trough).abs() < 1e-5,
+            "trough scale {scale_trough} != {expected_scale_trough}"
+        );
+        let lift_trough = loot_highlight_lift(true, trough);
+        assert!(lift_trough.abs() < 1e-5, "trough lift {lift_trough} != 0.0");
+
+        // Both share the same period.
+        for t in [0.0, 0.4, 1.3, 7.7] {
+            let s0 = loot_highlight_scale_at(true, t);
+            let s1 = loot_highlight_scale_at(true, t + period);
+            let l0 = loot_highlight_lift(true, t);
+            let l1 = loot_highlight_lift(true, t + period);
+            assert!((s0 - s1).abs() < 1e-4, "scale not periodic at t={t}");
+            assert!((l0 - l1).abs() < 1e-4, "lift not periodic at t={t}");
+        }
+
+        // Non-highlighted slots stay at scale 1.0 and lift 0.0 in every phase.
+        for t in [0.0, crest, trough, 0.4, 1.3, f32::NAN, f32::INFINITY] {
+            assert_eq!(loot_highlight_scale_at(false, t), 1.0);
+            assert_eq!(loot_highlight_lift(false, t), 0.0);
+        }
     }
 
     #[test]
