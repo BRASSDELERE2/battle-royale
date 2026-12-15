@@ -6,7 +6,9 @@
 //! harder and the SMG kicks it out gentler, with the spawn offset unchanged;
 //! the ejected shell's mesh size is also scaled per weapon via
 //! [`casing_size_scale`] carried in [`VfxEvent::Casing`] so heavy guns eject
-//! bigger brass and the SMG smaller ones, while life, tumble and the one
+//! bigger brass and the SMG smaller ones, with the initial tumble spin
+//! scaled by the same multiplier via [`casing_spin_scaled`] so heavy brass
+//! tumbles faster and the SMG's gentler, while life, ejection and the one
 //! casing per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
@@ -844,9 +846,11 @@ const MUZZLE_SMOKE_INITIAL_SIZE_SCALE: f32 = 1.4;
 /// from the shared VFX RNG so each shot's smoke rolls slightly differently.
 const MUZZLE_SMOKE_SPIN: f32 = 2.5;
 
-/// Deterministic tumble rate (rad/s, YXZ euler) applied to every casing so
-/// ejected shells visibly spin without consuming RNG (the ejection
-/// velocity stays exactly what the caller passed in).
+/// Base deterministic tumble rate (rad/s, YXZ euler) applied to a casing
+/// with neutral size scale 1.0 so ejected shells visibly spin without
+/// consuming RNG (the ejection velocity stays exactly what the caller
+/// passed in). Per-weapon casings scale this componentwise through
+/// [`casing_spin_scaled`].
 const CASING_SPIN: Vec3 = Vec3::new(5.5, 3.0, 7.5);
 
 /// Compute the world-space (local offset, initial velocity) for a brass
@@ -911,10 +915,11 @@ pub fn casing_eject_for(weapon_id: &str, aim_dir: Vec3) -> (Vec3, Vec3) {
 /// Per-weapon ejected casing size multiplier: sniper 1.35, shotgun 1.3,
 /// lmg 1.15, smg 0.85, rifle 1.0 baseline (also fallback for unknown/empty
 /// ids). Multiplies [`ParticleKind::Casing`]'s base mesh size of 0.03 m so
-/// heavy guns eject visibly bigger brass and the SMG smaller shells; the
-/// casing lifetime, tumble spin and one-casing-per-shot count are unchanged,
-/// and the emitted scale is sanitized through [`sanitize_impact_scale`].
-/// Always finite and in [0.5, 1.5].
+/// heavy guns eject visibly bigger brass and the SMG smaller shells, and the
+/// same multiplier also scales the initial tumble spin through
+/// [`casing_spin_scaled`]; the casing lifetime and one-casing-per-shot count
+/// are unchanged, and the emitted scale is sanitized through
+/// [`sanitize_impact_scale`]. Always finite and in [0.5, 1.5].
 pub fn casing_size_scale(weapon_id: &str) -> f32 {
     match weapon_id {
         "sniper" => 1.35,
@@ -923,6 +928,16 @@ pub fn casing_size_scale(weapon_id: &str) -> f32 {
         "smg" => 0.85,
         _ => 1.0,
     }
+}
+
+/// Per-weapon casing tumble spin vector (rad/s per axis) for a casing
+/// `size_scale` multiplier: [`CASING_SPIN`] scaled componentwise by
+/// [`sanitize_impact_scale`]`(size_scale)` (non-finite falls back to 1.0,
+/// finite clamped to 0.5..=1.5), so heavy guns' brass tumbles faster and
+/// the SMG's slower while legacy scale 1.0 returns the exact base spin.
+/// Always finite, positive and deterministic. Pure.
+pub fn casing_spin_scaled(size_scale: f32) -> Vec3 {
+    CASING_SPIN * sanitize_impact_scale(size_scale)
 }
 
 fn setup_vfx_pool(
@@ -1750,11 +1765,13 @@ fn emit_particle(
 }
 
 /// Emit one brass casing with the caller's exact eject velocity (no RNG
-/// jitter) and a fixed deterministic tumble. One casing per shot, never
-/// density-scaled: `size_scale` is the per-weapon casing size multiplier
+/// jitter) and a deterministic per-weapon tumble. One casing per shot, never
+/// density-scaled: `size_scale` is the per-weapon casing multiplier
 /// (sanitized at entry through [`sanitize_impact_scale`]: non-finite falls
-/// back to 1.0, finite values clamp to `[0.5, 1.5]`) and only scales the
-/// initial casing mesh size (`base_size * scale`); life, tumble and spin stay
+/// back to 1.0, finite values clamp to `[0.5, 1.5]`) and scales both the
+/// initial casing mesh size (`base_size * scale`) and the initial tumble
+/// spin vector ([`casing_spin_scaled`]), so heavy brass is bigger and spins
+/// faster while the SMG's is smaller and gentler; life and ejection stay
 /// identical across weapons.
 fn emit_casing(
     pool: &mut VfxPool,
@@ -1773,7 +1790,7 @@ fn emit_casing(
         vel,
         CASING_LIFETIME_S,
         base_size * scale,
-        CASING_SPIN,
+        casing_spin_scaled(scale),
     );
 }
 
@@ -2336,6 +2353,107 @@ mod tests {
             let a = base_size * sanitize_impact_scale(casing_size_scale(id));
             let b = base_size * sanitize_impact_scale(casing_size_scale(id));
             assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn casing_spin_scaled_matches_base_and_per_weapon_scale() {
+        // Neutral scale returns the exact base spin vector.
+        assert_eq!(casing_spin_scaled(1.0), CASING_SPIN);
+        // Per-weapon sizes scale the spin componentwise from the same vector.
+        let check = |id: &str, expected_scale: f32| {
+            let spin = casing_spin_scaled(casing_size_scale(id));
+            let expected = CASING_SPIN * expected_scale;
+            assert!(
+                (spin - expected).length() < 1e-5,
+                "spin {spin:?} for {id} != {expected:?}"
+            );
+        };
+        check("sniper", 1.35);
+        check("smg", 0.85);
+        check("shotgun", 1.3);
+        check("lmg", 1.15);
+        check("rifle", 1.0);
+        // Per-axis ordering (matching the size multipliers):
+        // smg < rifle < lmg < shotgun < sniper.
+        let ordered: Vec<(&str, Vec3)> = ["smg", "rifle", "lmg", "shotgun", "sniper"]
+            .into_iter()
+            .map(|id| (id, casing_spin_scaled(casing_size_scale(id))))
+            .collect();
+        for axis in 0..3 {
+            for pair in ordered.windows(2) {
+                let (lo_id, lo) = pair[0];
+                let (hi_id, hi) = pair[1];
+                assert!(
+                    lo[axis] < hi[axis],
+                    "axis {axis}: {lo_id} spin {} should be below {hi_id} spin {}",
+                    lo[axis],
+                    hi[axis]
+                );
+            }
+        }
+        // Every catalog weapon yields finite positive spin within the
+        // sanitized [0.5, 1.5] band of the base spin on every axis.
+        let lo = CASING_SPIN * 0.5;
+        let hi = CASING_SPIN * 1.5;
+        for w in crate::game::weapon_catalog() {
+            let spin = casing_spin_scaled(casing_size_scale(&w.id));
+            for axis in 0..3 {
+                let c = spin[axis];
+                assert!(
+                    c.is_finite() && c > 0.0,
+                    "bad casing spin component {c} (axis {axis}) for {}",
+                    w.id
+                );
+                assert!(
+                    c >= lo[axis] - 1e-5 && c <= hi[axis] + 1e-5,
+                    "casing spin component {c} (axis {axis}) out of [{}, {}] for {}",
+                    lo[axis],
+                    hi[axis],
+                    w.id
+                );
+            }
+        }
+        // Deterministic.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "unknown"] {
+            let a = casing_spin_scaled(casing_size_scale(id));
+            let b = casing_spin_scaled(casing_size_scale(id));
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn casing_spin_scaled_sanitizes_bad_scales() {
+        let lo = CASING_SPIN * 0.5;
+        let hi = CASING_SPIN * 1.5;
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -4.0, 99.0] {
+            let spin = casing_spin_scaled(bad);
+            let expected = CASING_SPIN * sanitize_impact_scale(bad);
+            assert!(
+                (spin - expected).length() < 1e-5,
+                "spin {spin:?} for bad scale {bad} != {expected:?}"
+            );
+            for axis in 0..3 {
+                let c = spin[axis];
+                assert!(
+                    c.is_finite() && c > 0.0,
+                    "bad scale {bad} gave non-finite/non-positive spin component {c}"
+                );
+                assert!(
+                    c >= lo[axis] - 1e-5 && c <= hi[axis] + 1e-5,
+                    "bad scale {bad} gave spin component {c} out of [{}, {}]",
+                    lo[axis],
+                    hi[axis]
+                );
+            }
+            if !bad.is_finite() {
+                assert!(
+                    (spin - CASING_SPIN).length() < 1e-6,
+                    "non-finite scale {bad} should fall back to base spin, got {spin:?}"
+                );
+            }
+            // Deterministic.
+            assert_eq!(spin, casing_spin_scaled(bad));
         }
     }
 
