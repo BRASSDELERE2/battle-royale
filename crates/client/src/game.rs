@@ -592,6 +592,10 @@ pub struct Viewmodel {
     pub body_mat: Option<Handle<StandardMaterial>>,
     pub barrel_mat: Option<Handle<StandardMaterial>>,
     pub grip_mat: Option<Handle<StandardMaterial>>,
+    /// Shared additive tracer material (one handle for the whole tracer
+    /// pool), recolored in place alongside the finish so each weapon's
+    /// shots have a recognisable colour.
+    pub tracer_mat: Option<Handle<StandardMaterial>>,
     /// Weapon id whose finish is currently applied to the materials
     /// above (None until the first update or after a switch).
     pub applied_finish: Option<String>,
@@ -660,6 +664,44 @@ pub fn weapon_finish(weapon_id: &str) -> WeaponFinish {
     }
 }
 
+/// Tracer glow scheme for one weapon: sRGB base and HDR-ish emissive
+/// triples applied to the shared additive tracer material in place when
+/// the equipped weapon changes. Emissive stays above 1.0 on at least one
+/// channel so tracers keep their bloom-like heat on the High preset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TracerTint {
+    pub base: [f32; 3],
+    pub emissive: [f32; 3],
+}
+
+/// Tracer tint table keyed by weapon id. The rifle row (also the
+/// fallback for unknown ids) preserves the historical warm-amber tracer.
+pub fn tracer_tint(weapon_id: &str) -> TracerTint {
+    match weapon_id {
+        "shotgun" => TracerTint {
+            base: [1.0, 0.62, 0.30],
+
+            emissive: [1.70, 0.80, 0.25],
+        },
+        "sniper" => TracerTint {
+            base: [0.72, 0.92, 1.0],
+            emissive: [0.80, 1.40, 1.80],
+        },
+        "smg" => TracerTint {
+            base: [0.95, 0.95, 0.45],
+            emissive: [1.50, 1.40, 0.40],
+        },
+        "lmg" => TracerTint {
+            base: [1.0, 0.55, 0.35],
+            emissive: [1.70, 0.70, 0.30],
+        },
+        _ => TracerTint {
+            base: [1.0, 0.85, 0.40],
+            emissive: [1.60, 1.05, 0.35],
+        },
+    }
+}
+
 /// Apply a color triple to a shared viewmodel material in place.
 /// Returns true when the handle resolved (the material asset existed).
 fn tint_material(
@@ -674,9 +716,25 @@ fn tint_material(
     true
 }
 
+/// Recolor the shared additive tracer material in place to a weapon's
+/// tint (base color + emissive). Returns true when the handle resolved.
+fn tint_tracer(
+    materials: &mut Assets<StandardMaterial>,
+    handle: &Handle<StandardMaterial>,
+    tint: &TracerTint,
+) -> bool {
+    let Some(mut mat) = materials.get_mut(handle) else {
+        return false;
+    };
+    mat.base_color = Color::srgb(tint.base[0], tint.base[1], tint.base[2]);
+    mat.emissive = Color::srgb(tint.emissive[0], tint.emissive[1], tint.emissive[2]).into();
+    true
+}
+
 /// Recolor the shared viewmodel materials to the equipped weapon's
-/// finish. Called only when the equipped id changes (one string
-/// compare per frame; no allocation on the steady path).
+/// finish and the shared tracer material to its tracer tint. Called
+/// only when the equipped id changes (one string compare per frame; no
+/// allocation on the steady path).
 fn apply_weapon_finish(
     viewmodel: &mut Viewmodel,
     materials: &mut Assets<StandardMaterial>,
@@ -691,6 +749,9 @@ fn apply_weapon_finish(
     }
     if let Some(h) = viewmodel.grip_mat.clone() {
         tint_material(materials, &h, finish.grip);
+    }
+    if let Some(h) = viewmodel.tracer_mat.clone() {
+        tint_tracer(materials, &h, &tracer_tint(weapon_id));
     }
     viewmodel.applied_finish = Some(weapon_id.to_string());
 }
@@ -1020,9 +1081,21 @@ fn setup_visuals(
     // Additive + unlit: tracer adds bloom-like heat over the world instead
     // of occluding it (fade is the thickness shrink in update_tracers —
     // the material is shared across the pool, so no per-tracer alpha).
+    // Seeded with the rifle's tint; `apply_weapon_finish` recolors it in
+    // place on weapon switches so each gun has its own tracer colour.
+    let rifle_tracer = tracer_tint("rifle");
     let tracer_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.85, 0.4),
-        emissive: Color::srgb(1.6, 1.05, 0.35).into(),
+        base_color: Color::srgb(
+            rifle_tracer.base[0],
+            rifle_tracer.base[1],
+            rifle_tracer.base[2],
+        ),
+        emissive: Color::srgb(
+            rifle_tracer.emissive[0],
+            rifle_tracer.emissive[1],
+            rifle_tracer.emissive[2],
+        )
+        .into(),
         alpha_mode: bevy::material::AlphaMode::Add,
         unlit: true,
         ..default()
@@ -1119,6 +1192,7 @@ fn setup_visuals(
     viewmodel.barrel_mat = Some(vm_barrel_mat);
     viewmodel.grip_mat = Some(vm_grip_mat);
     viewmodel.applied_finish = Some("rifle".to_string());
+    viewmodel.tracer_mat = Some(tracer_mat.clone());
     // Dedicated viewmodel camera: order 1 (drawn on top of the world),
     // layer 1 only, no colour clear so the world shows through where no
     // gun pixel lands. Its transform is synced to the world camera in
@@ -3438,10 +3512,12 @@ mod tests {
         let body = materials.add(StandardMaterial::default());
         let barrel = materials.add(StandardMaterial::default());
         let grip = materials.add(StandardMaterial::default());
+        let tracer = materials.add(StandardMaterial::default());
         let mut vm = Viewmodel {
             body_mat: Some(body.clone()),
             barrel_mat: Some(barrel.clone()),
             grip_mat: Some(grip.clone()),
+            tracer_mat: Some(tracer.clone()),
             ..Default::default()
         };
         apply_weapon_finish(&mut vm, &mut materials, "shotgun");
@@ -3457,6 +3533,21 @@ mod tests {
         assert!((got_grip.blue - shotgun.grip[2]).abs() < 1e-3);
         // The three parts are distinct materials, not one shared color.
         assert_ne!(got_body.red, got_grip.red);
+        // The shared tracer material gets this weapon's tracer tint too.
+        let shotgun_tint = tracer_tint("shotgun");
+        let tracer_mat = materials.get(&tracer).unwrap();
+        let got_tracer_base = tracer_mat.base_color.to_srgba();
+        assert!((got_tracer_base.red - shotgun_tint.base[0]).abs() < 1e-3);
+        assert!((got_tracer_base.blue - shotgun_tint.base[2]).abs() < 1e-3);
+        let expect_em = Color::srgb(
+            shotgun_tint.emissive[0],
+            shotgun_tint.emissive[1],
+            shotgun_tint.emissive[2],
+        )
+        .to_linear();
+        let got_emissive = tracer_mat.emissive;
+        assert!((got_emissive.red - expect_em.red).abs() < 1e-2);
+        assert!((got_emissive.blue - expect_em.blue).abs() < 1e-2);
         // Switching again mutates the SAME handles in place.
         apply_weapon_finish(&mut vm, &mut materials, "smg");
         let smg = weapon_finish("smg");
@@ -3464,6 +3555,50 @@ mod tests {
         assert!((got_body.blue - smg.body[2]).abs() < 1e-3);
         assert_ne!(smg.body, shotgun.body);
         assert_eq!(vm.body_mat.as_ref(), Some(&body));
+        assert_eq!(vm.tracer_mat.as_ref(), Some(&tracer));
+        let smg_tint = tracer_tint("smg");
+        let got_tracer_base = materials.get(&tracer).unwrap().base_color.to_srgba();
+        assert!((got_tracer_base.red - smg_tint.base[0]).abs() < 1e-3);
+        assert_ne!(smg_tint.base, shotgun_tint.base);
+    }
+
+    #[test]
+    fn tracer_tints_cover_catalog_and_keep_rifle_historical() {
+        let rifle = tracer_tint("rifle");
+        // Unknown ids fall back to the rifle's historical warm-amber tracer.
+        assert_eq!(tracer_tint("plasma-launcher"), rifle);
+        assert_eq!(rifle.base, [1.0, 0.85, 0.40]);
+        assert_eq!(rifle.emissive, [1.60, 1.05, 0.35]);
+        let ids = ["rifle", "shotgun", "sniper", "smg", "lmg"];
+        let mut bases: Vec<[f32; 3]> = Vec::new();
+        for id in ids {
+            let t = tracer_tint(id);
+            for c in t.base.iter().chain(t.emissive.iter()) {
+                assert!(c.is_finite() && (0.0..=2.0).contains(c), "{id} color {c}");
+            }
+            assert!(
+                !bases.contains(&t.base),
+                "{id} tracer base duplicates another weapon"
+            );
+            bases.push(t.base);
+            // Emissive stays hot on at least one channel so tracers bloom.
+            assert!(t.emissive.iter().any(|c| *c > 1.0), "{id} emissive not hot");
+        }
+        // Sniper reads cool (blue-dominant), shotgun warm (red-dominant).
+        let sniper = tracer_tint("sniper");
+        assert!(sniper.base[2] > sniper.base[0]);
+        let shotgun = tracer_tint("shotgun");
+        assert!(shotgun.base[0] > shotgun.base[2]);
+        // Every catalog weapon has a sane tint.
+        for w in weapon_catalog() {
+            let t = tracer_tint(&w.id);
+            assert!(
+                t.base
+                    .iter()
+                    .chain(t.emissive.iter())
+                    .all(|c| c.is_finite())
+            );
+        }
     }
 
     #[test]
@@ -3477,6 +3612,13 @@ mod tests {
         assert!((got.blue - 0.75).abs() < 1e-3);
         materials.remove(&h);
         assert!(!tint_material(&mut materials, &h, [0.1, 0.2, 0.3]));
+        // tint_tracer mirrors the same missing-asset contract.
+        let th = materials.add(StandardMaterial::default());
+        assert!(tint_tracer(&mut materials, &th, &tracer_tint("sniper")));
+        let got = materials.get(&th).unwrap().base_color.to_srgba();
+        assert!((got.blue - tracer_tint("sniper").base[2]).abs() < 1e-3);
+        materials.remove(&th);
+        assert!(!tint_tracer(&mut materials, &th, &tracer_tint("sniper")));
     }
 
     #[test]
