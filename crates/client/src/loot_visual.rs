@@ -22,11 +22,18 @@
 //! as crates, never bob (steady beacon while the crate bobs beneath), stay
 //! out of the fog (`fog_enabled: false`) so distant beacons are not washed
 //! out, and never cast or receive shadows.
+//!
+//! Pickup highlight: the nearest floor-loot crate within
+//! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
+//! to the loot anchor that the `[E]` pickup prompt uses) is scaled up by
+//! [`LOOT_HIGHLIGHT_SCALE`] so the player can see at a glance which crate the
+//! prompt refers to. Every other crate stays at scale 1.0; beams never scale.
+//! The highlighted slot is picked per frame with an allocation-free iterator.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use glam::Vec3;
-use shared::protocol::{LootItem, dequantize_cm};
+use shared::protocol::{LOOT_PICKUP_RANGE_M, LootItem, dequantize_cm};
 
 use crate::game::{LocalPlayer, weapon_finish};
 
@@ -54,6 +61,9 @@ pub const LOOT_BEAM_BASE_ABOVE_HOVER_M: f32 = 0.22;
 /// plus clearance plus half the beam height.
 const LOOT_BEAM_CENTER_OFFSET_Y: f32 =
     LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5;
+/// Uniform scale applied to the nearest in-range loot crate so the crate the
+/// `[E]` prompt would pick up stands out from the rest of the loot field.
+pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -126,6 +136,39 @@ pub fn loot_spin_y(t: f32, phase: f32) -> f32 {
 pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
     let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
     anchor_y + LOOT_BEAM_CENTER_OFFSET_Y
+}
+
+/// Pick the slot index with the smallest finite distance `<= range` from
+/// `(index, distance)` entries, keeping the FIRST encountered entry on ties
+/// (strict `<` while scanning). Returns `None` when `range` is non-finite or
+/// non-positive, or when no entry qualifies; non-finite distances are ignored.
+pub fn nearest_in_range(
+    distances: impl Iterator<Item = (usize, f32)>,
+    range: f32,
+) -> Option<usize> {
+    if !range.is_finite() || range <= 0.0 {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (index, dist) in distances {
+        if !dist.is_finite() || dist > range {
+            continue;
+        }
+        if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+            best = Some((index, dist));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// Uniform crate scale for a slot: [`LOOT_HIGHLIGHT_SCALE`] when highlighted,
+/// otherwise `1.0` (the crate's normal size).
+pub fn loot_highlight_scale(highlighted: bool) -> f32 {
+    if highlighted {
+        LOOT_HIGHLIGHT_SCALE
+    } else {
+        1.0
+    }
 }
 
 pub fn install(app: &mut App) {
@@ -243,6 +286,21 @@ fn update_loot_visuals(
         .as_deref()
         .map(|l| l.loot_items.as_slice())
         .unwrap_or(&[]);
+    // Highlight the nearest crate inside pickup range. The distance is
+    // `local.state.pos.distance(loot_world_pos(item.pos_cm))` against
+    // `LOOT_PICKUP_RANGE_M` — exactly the rule the pickup prompt in game.rs
+    // uses — so the scaled crate is the one `[E]` would pick up. The iterator
+    // form allocates nothing; slot index == item index because the pool is
+    // filled in item order.
+    let nearest = local.as_deref().and_then(|l| {
+        nearest_in_range(
+            l.loot_items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (i, l.state.pos.distance(loot_world_pos(item.pos_cm)))),
+            LOOT_PICKUP_RANGE_M,
+        )
+    });
     // Both pools are spawned in the same slot order at Startup and never
     // change archetypes, so the i-th crate entity always pairs with the
     // i-th beam entity in a deterministic iteration order.
@@ -253,6 +311,7 @@ fn update_loot_visuals(
             let anchor = loot_world_pos(item.pos_cm);
             tf.translation = anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob(t, phase));
             tf.rotation = Quat::from_rotation_y(loot_spin_y(t, phase));
+            tf.scale = Vec3::splat(loot_highlight_scale(nearest == Some(i)));
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
             btf.rotation = Quat::IDENTITY;
@@ -385,5 +444,85 @@ mod tests {
         assert!(LOOT_BEAM_WIDTH_M < LOOT_CRATE_HALF.x * 0.5);
         assert!(LOOT_BEAM_WIDTH_M < LOOT_CRATE_HALF.z * 0.5);
         assert_eq!(LOOT_FINISH_IDS.len(), 5);
+    }
+
+    #[test]
+    fn nearest_in_range_empty_and_all_beyond_return_none() {
+        assert_eq!(nearest_in_range([].into_iter(), 3.0), None);
+        assert_eq!(
+            nearest_in_range([(0, 3.01), (1, 9.0), (2, 100.0)].into_iter(), 3.0),
+            None
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_picks_minimum_of_unsorted_entries() {
+        assert_eq!(
+            nearest_in_range([(0, 2.5), (1, 0.4), (2, 1.9)].into_iter(), 3.0),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_tie_keeps_first_encountered() {
+        assert_eq!(
+            nearest_in_range([(0, 1.0), (1, 1.0)].into_iter(), 3.0),
+            Some(0)
+        );
+        assert_eq!(
+            nearest_in_range([(7, 1.0), (2, 1.0), (4, 0.5)].into_iter(), 3.0),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_includes_exact_boundary_and_single_entry() {
+        assert_eq!(nearest_in_range([(3, 3.0)].into_iter(), 3.0), Some(3));
+        assert_eq!(nearest_in_range([(5, 1.25)].into_iter(), 3.0), Some(5));
+        assert_eq!(
+            nearest_in_range([(5, 2.99), (6, 3.0)].into_iter(), 3.0),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_ignores_non_finite_distances() {
+        assert_eq!(
+            nearest_in_range(
+                [(0, f32::NAN), (1, f32::INFINITY), (2, 0.5)].into_iter(),
+                3.0
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            nearest_in_range(
+                [(0, f32::NAN), (1, f32::NEG_INFINITY), (2, f32::INFINITY)].into_iter(),
+                3.0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_invalid_range_returns_none() {
+        let entries = [(0, 0.0), (1, 0.5)];
+        assert_eq!(nearest_in_range(entries.into_iter(), 0.0), None);
+        assert_eq!(nearest_in_range(entries.into_iter(), -1.0), None);
+        assert_eq!(nearest_in_range(entries.into_iter(), f32::NAN), None);
+        assert_eq!(nearest_in_range(entries.into_iter(), f32::INFINITY), None);
+        assert_eq!(
+            nearest_in_range(entries.into_iter(), f32::NEG_INFINITY),
+            None
+        );
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time highlight scale bounds is the test's intent
+    fn loot_highlight_scale_boosts_only_the_highlighted_crate() {
+        assert_eq!(loot_highlight_scale(true), LOOT_HIGHLIGHT_SCALE);
+        assert_eq!(loot_highlight_scale(false), 1.0);
+        assert!(LOOT_HIGHLIGHT_SCALE.is_finite());
+        assert!(LOOT_HIGHLIGHT_SCALE > 1.0);
+        assert!(LOOT_HIGHLIGHT_SCALE <= 1.5);
     }
 }
