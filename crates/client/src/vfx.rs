@@ -72,7 +72,9 @@ use bevy::render::render_resource::PrimitiveTopology;
 use glam::Vec3;
 use shared::movement::{GrapplePhase, MoveState};
 
-use crate::game::{LocalPlayer, VIEWMODEL_LAYER, WorldCamera, tracer_tint, tracer_width_scale};
+use crate::game::{
+    LocalPlayer, VIEWMODEL_LAYER, WorldCamera, tracer_life_scale, tracer_tint, tracer_width_scale,
+};
 use crate::render::QualitySettings;
 
 /// Hard caps. Total VFX-owned entities = PARTICLE_POOL + tracer pool
@@ -1267,10 +1269,12 @@ fn update_vfx(
         // at any frame catches muzzle + burst (+ usually a tracer).
         local.muzzle_timer = 0.08;
         let width_scale = tracer_width_scale(&local.weapon.id);
+        let life_scale = tracer_life_scale(&local.weapon.id);
         local.pending_tracers.push((
             tf.translation + fwd * 0.8,
             anchor + Vec3::Y * 0.4,
             width_scale,
+            life_scale,
         ));
     }
 
