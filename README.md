@@ -492,8 +492,13 @@ Working, in the current build:
   hover-bob amplitude now scales per weapon (sniper 1.25, LMG 1.15,
   shotgun 1.1, SMG 0.85, rifle/unknown 1.0, so the 0.06 m base bob peaks
   at 0.075 m for the sniper and non-finite time/phase rests at the
-  anchor, with bob crest/floor/beam clearance pinned), while beam scaling,
-  highlight lift/scale, spin/wobble, materials and pooling stay unchanged;
+  anchor, with bob crest/floor/beam clearance pinned) and the crate Y
+  hover-spin rate now also scales per weapon via `loot_spin_y_for` /
+  `loot_spin_weapon_scale` (sniper 0.8, LMG 0.9, shotgun 0.95, SMG 1.25,
+  rifle/unknown 1.0, so heavy weapons turn slowly and the SMG spins
+  noticeably faster, with non-finite time/phase returning 0.0 and the
+  rifle identical to `loot_spin_y`), while bob amplitude, beam scaling,
+  highlight lift/scale, wobble, materials and pooling stay unchanged;
   the nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
   highlight it, with that highlight widening and breathe multiplied on
