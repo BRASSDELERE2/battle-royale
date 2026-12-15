@@ -2029,6 +2029,29 @@ mod tests {
     }
 
     #[test]
+    fn loot_spawn_two_nonzero_items_exact_bytes() {
+        // Reliable(LootSpawn) two identical nonzero items (loot
+        // 300, weapon "x", pos [300,-1,0], ammo 300): tags + items
+        // len 2 + ten payload bytes per item = twenty-four bytes.
+        let item = LootItem {
+            loot_id: 300,
+            weapon_id: "x".to_string(),
+            pos_cm: [300, -1, 0],
+            ammo_left: 300,
+        };
+        let msg = ServerMsg::Reliable(ReliableServerEvent::LootSpawn {
+            items: vec![item.clone(), item],
+        });
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 4, 14, 2];
+        for _ in 0..2 {
+            expected.extend([0xAC, 0x02, 1, 120, 0xD8, 0x04, 0x01, 0x00, 0xAC, 0x02]);
+        }
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
