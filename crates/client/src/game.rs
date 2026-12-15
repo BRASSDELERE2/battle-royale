@@ -49,7 +49,13 @@
 //! [`dry_fire_kick_offset`] scaled per weapon by [`viewmodel_dry_fire_scale`]
 //! via [`viewmodel_dry_fire_offset`] (sniper deepest, lmg and shotgun close
 //! behind, smg shallowest, rifle baseline). At rest the offset is exactly
-//! `(0.0, 0.0)`, leaving the resting pose bit-identical.
+//! `(0.0, 0.0)`, leaving the resting pose bit-identical. The recovery rate
+//! now also scales per weapon via [`dry_fire_recovery_scale`] and
+//! [`dry_fire_kick_decay_for`] (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
+//! rifle 1.0; same values as the recoil/camera punch recovery series, so heavy
+//! weapons settle a little slower while the SMG snaps back quicker), with the
+//! non-finite/non-positive `dt` and non-finite `kick` guards preserved;
+//! rifle/unknown ids keep the original 7.0/s decay exactly.
 //!
 //! Viewmodel inertia/lag: the three motion-trailing offsets, look sway
 //! ([`viewmodel_sway_offsets`]), strafe lag and airborne lag
@@ -433,10 +439,12 @@ pub struct LocalPlayer {
     pub slide_dust_timer: f32,
     /// Dry-fire viewmodel kick weight (`0.0..=1.0`): set to `1.0` on a
     /// dry-fire edge (trigger pulled with an empty magazine or mid-reload)
-    /// and decayed to zero in ~143 ms by [`dry_fire_kick_decay`] in
-    /// `update_viewmodel`. Nudges only the viewmodel down/back by
-    /// [`dry_fire_kick_offset`], giving the empty click physical feedback
-    /// without moving the camera, FOV, or hitmarker.
+    /// and decayed to zero in ~143 ms at [`DRY_FIRE_KICK_DECAY_PER_S`],
+    /// scaled per weapon by [`dry_fire_recovery_scale`] via
+    /// [`dry_fire_kick_decay_for`] in `update_viewmodel` (heavy weapons settle
+    /// a little slower, the SMG snaps back quicker). Nudges only the viewmodel
+    /// down/back by [`dry_fire_kick_offset`], giving the empty click physical
+    /// feedback without moving the camera, FOV, or hitmarker.
     pub dry_fire_kick: f32,
     /// Smoothed strafe camera bank roll (radians, within
     /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`): eased toward
@@ -3634,6 +3642,38 @@ pub fn dry_fire_kick_decay(kick: f32, dt: f32) -> f32 {
     (k - dt * DRY_FIRE_KICK_DECAY_PER_S).max(0.0)
 }
 
+/// Per-weapon recovery rate multiplier for the dry-fire viewmodel kick:
+/// sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty
+/// ids 1.0. Heavy weapons' empty-click nudge settles a little slower
+/// while the SMG's snaps back quicker, mirroring
+/// `viewmodel_kick_recovery_scale` and `cam_punch_recovery_scale`. Always
+/// finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn dry_fire_recovery_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon dry-fire kick decay: scales positive finite `dt` by
+/// [`dry_fire_recovery_scale`]`(weapon_id)` and delegates to
+/// [`dry_fire_kick_decay`], so every guard is preserved (non-finite `kick`
+/// -> 0.0; clamped `0.0..=1.0`; non-finite or non-positive `dt` ->
+/// clamped kick unchanged) and decay runs at `DRY_FIRE_KICK_DECAY_PER_S *
+/// dry_fire_recovery_scale(weapon_id)` per second, floored at 0.0. Finite
+/// and deterministic. Pure.
+pub fn dry_fire_kick_decay_for(kick: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * dry_fire_recovery_scale(weapon_id)
+    } else {
+        dt
+    };
+    dry_fire_kick_decay(kick, scaled_dt)
+}
+
 /// Viewmodel-only offset `(down_m, back_m)` in metres for a dry-fire kick
 /// weight: clamp `kick` to `0.0..=1.0` (non-finite -> `0.0`) and scale
 /// [`DRY_FIRE_DIP_M`] and [`DRY_FIRE_BACK_M`]. Returns exactly
@@ -4875,7 +4915,7 @@ fn update_viewmodel(
     local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id);
     local.cam_punch = cam_punch_decay(local.cam_punch, dt, &local.weapon.id);
     local.land_dip = land_dip_decay(local.land_dip, dt);
-    local.dry_fire_kick = dry_fire_kick_decay(local.dry_fire_kick, dt);
+    local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick, dt, &local.weapon.id);
     local.slide_tilt = slide_tilt_step(
         local.slide_tilt,
         slide_tilt_target(local.state.move_state),
@@ -8778,6 +8818,133 @@ mod tests {
             prev = kick;
         }
         assert_eq!(kick, 0.0);
+    }
+
+    #[test]
+    fn dry_fire_recovery_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(dry_fire_recovery_scale("rifle"), 1.0);
+        assert_eq!(dry_fire_recovery_scale(""), 1.0);
+        assert_eq!(dry_fire_recovery_scale("railgun"), 1.0);
+        // Exact per-weapon recovery multipliers.
+        let sniper = dry_fire_recovery_scale("sniper");
+        let shotgun = dry_fire_recovery_scale("shotgun");
+        let lmg = dry_fire_recovery_scale("lmg");
+        let smg = dry_fire_recovery_scale("smg");
+        let rifle = dry_fire_recovery_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        // Every id is finite, positive and bounded in [0.8, 1.3].
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("rifle", rifle),
+            ("smg", smg),
+            ("", dry_fire_recovery_scale("")),
+            ("railgun", dry_fire_recovery_scale("railgun")),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "{id} recovery scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id} recovery scale {s}");
+        }
+        // Ordering: the SMG snaps back quickest, heavy guns settle slower.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded recovery
+        // multiplier; the rifle id is the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = dry_fire_recovery_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} recovery scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} recovery scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "rifle recovery scale {s}");
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(dry_fire_recovery_scale(id), dry_fire_recovery_scale(id));
+        }
+    }
+
+    #[test]
+    fn dry_fire_kick_decay_for_scales_rate_and_guards() {
+        let base = DRY_FIRE_KICK_DECAY_PER_S;
+        assert!((base - 7.0).abs() < 1e-6, "base decay {base}");
+        let dt = 1.0_f32 / 60.0;
+        // One 60 Hz frame decays at the base rate scaled per weapon.
+        let rifle = dry_fire_kick_decay_for(1.0, dt, "rifle");
+        assert!((rifle - (1.0 - 7.0 / 60.0)).abs() < 1e-5, "rifle {rifle}");
+        let smg = dry_fire_kick_decay_for(1.0, dt, "smg");
+        assert!((smg - (1.0 - 7.0 * 1.25 / 60.0)).abs() < 1e-5, "smg {smg}");
+        let sniper = dry_fire_kick_decay_for(1.0, dt, "sniper");
+        assert!(
+            (sniper - (1.0 - 7.0 * 0.85 / 60.0)).abs() < 1e-5,
+            "sniper {sniper}"
+        );
+        let shotgun = dry_fire_kick_decay_for(1.0, dt, "shotgun");
+        assert!(
+            (shotgun - (1.0 - 7.0 * 0.9 / 60.0)).abs() < 1e-5,
+            "shotgun {shotgun}"
+        );
+        let lmg = dry_fire_kick_decay_for(1.0, dt, "lmg");
+        assert!((lmg - (1.0 - 7.0 * 0.95 / 60.0)).abs() < 1e-5, "lmg {lmg}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // A large dt floors at exactly zero.
+        for id in ids {
+            assert_eq!(dry_fire_kick_decay_for(1.0, 10.0, id), 0.0, "{id}");
+            // Non-finite or non-positive dt leaves the clamped kick as is.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let full = dry_fire_kick_decay_for(1.0, bad_dt, id);
+                assert!((full - 1.0).abs() < 1e-6, "{id} dt {bad_dt}: {full}");
+                let mid = dry_fire_kick_decay_for(0.4, bad_dt, id);
+                assert!((mid - 0.4).abs() < 1e-6, "{id} dt {bad_dt}: {mid}");
+            }
+            // Non-finite kick resets to zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(dry_fire_kick_decay_for(bad, dt, id), 0.0, "{id} kick {bad}");
+            }
+        }
+        // Zero and negative kick stay zero.
+        for id in ids {
+            assert_eq!(dry_fire_kick_decay_for(0.0, dt, id), 0.0, "{id}");
+            assert_eq!(dry_fire_kick_decay_for(-0.5, dt, id), 0.0, "{id}");
+        }
+        // Kick above range clamps to 1.0 before decaying: with dt = 1/60 the
+        // rifle loses 7/60, leaving 0.8833333.
+        let clamped = dry_fire_kick_decay_for(1.5, dt, "rifle");
+        assert!(
+            (clamped - (1.0 - 7.0 / 60.0)).abs() < 1e-5,
+            "clamped {clamped}"
+        );
+        // Full sweep: 100 frames at 60 Hz from a full kick weight.
+        for id in ids {
+            let mut kick = 1.0_f32;
+            let mut prev = kick;
+            for frame in 1..=100 {
+                kick = dry_fire_kick_decay_for(kick, dt, id);
+                assert!(kick.is_finite(), "{id} frame {frame}: {kick}");
+                assert!(kick <= prev, "{id} frame {frame} rose");
+                assert!(
+                    (0.0..=1.0).contains(&kick),
+                    "{id} frame {frame}: {kick} outside [0, 1]"
+                );
+                assert_eq!(
+                    dry_fire_kick_decay_for(prev, dt, id),
+                    kick,
+                    "{id} frame {frame} not deterministic"
+                );
+                if frame >= 30 {
+                    assert_eq!(kick, 0.0, "{id} frame {frame}: {kick}");
+                }
+                prev = kick;
+            }
+            assert_eq!(kick, 0.0, "{id} never settled");
+        }
     }
 
     #[test]
