@@ -162,10 +162,12 @@ Working, in the current build:
   shown only during a live match while the local player is alive (hidden in
   lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
-  Shield hits flash the shield bar and add a blue vignette pulse beside
-  the red health vignette, while health damage also kicks the camera hit
-  flinch beside them (shield-only damage does not flinch); the help
-  overlay (H) lists the Tab scoreboard
+  Shield hits flash the shield bar bright cyan-white and add a blue
+  vignette pulse beside the red health vignette; while shield is low
+  (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
+  with a fresh hit flash still taking precedence. Health damage also kicks
+  the camera hit flinch beside them (shield-only damage does not flinch);
+  the help overlay (H) lists the Tab scoreboard
   and F10: HUD; F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
@@ -193,7 +195,9 @@ Working, in the current build:
   active resolve. The viewmodel gun renders on its own camera/FOV with
   per-weapon color finishes (rifle/shotgun/sniper/smg/lmg body, barrel
   and grip materials recolored in place on switch, and the shared tracer,
-  muzzle flash materials and muzzle light tinted per weapon), a reload
+  muzzle flash materials and muzzle light tinted per weapon, with tracer
+  thickness scaled per weapon: sniper 1.5x, LMG 1.2x, rifle 1.0x,
+  shotgun 0.85x, SMG 0.75x), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
   sway and a subtle idle breathing sway, and dry firing on an empty
   magazine or mid-reload adds a small decaying viewmodel dip/back nudge
@@ -243,7 +247,9 @@ Working, in the current build:
   brass shell casings on local fire, and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
-  stamped. While the grapple is ready, a small pulsing gold marker sits
+  stamped; scorch decals hold full size for 10 s, then shrink out
+  linearly over 2 s (12 s lifetime) and hide. While the grapple is ready,
+  a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
   (hidden while dead and in the lobby, countdown and ended states).
