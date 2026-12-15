@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#670)
+## Client feature/graphics pass (2026-12-15, PRs #394-#672)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2457,6 +2457,30 @@
   `casing_for_records_weapon_size_scale` updated (legacy 1.0/1.0, sniper
   1.35/1.25, lmg 1.15/1.15, smg 0.85/0.85, unknown/empty 1.0/1.0,
   deterministic repeats) (578 tests passed at merge).
+- **HUD weapon-slot strip switch pop (#672)**: `hud.rs` gains
+  `WEAPON_SLOTS_BASE_FONT_PX = 14.0`,
+  `WEAPON_SLOTS_POP_SCALE_AMP = 0.35` and `WEAPON_SLOTS_POP_S = 0.25`
+  next to `countdown_font_size`, plus pure
+  `pub fn weapon_slots_font_size(pop_timer: f32) -> f32`: non-finite or
+  non-positive timers return `WEAPON_SLOTS_BASE_FONT_PX` (14 px);
+  otherwise `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` and
+  the size is
+  `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)` -
+  peak 18.9 px right on the switch, decaying linearly to 14 px over
+  0.25 s, bounded `14.0..=18.9`, finite and deterministic.
+  `HudState` gains `weapon_slots_pop_timer: f32` (default 0.0), armed to
+  `WEAPON_SLOTS_POP_S` inside the same `weapon_changed(...)` branch that
+  arms `equip_toast_timer` (never on the first observed frame) and decayed
+  per frame with `.max(0.0)` right after the equip-toast decay line in
+  `update_hud`. `spawn_hud` spawns `WeaponSlotsText` with
+  `WEAPON_SLOTS_BASE_FONT_PX` instead of a literal 14.0, and the
+  `weapon_slots_m.is_some()` row branch updates `TextFont.font_size` to
+  `FontSize::Px(weapon_slots_font_size(hud.weapon_slots_pop_timer))` only
+  when changed, every frame. Slot text format (`weapon_slots_line`),
+  colour, position and equip toast logic stay unchanged. Module docs
+  updated for the switch pop; tests `weapon_slots_font_size_pops_and_decays`
+  and `weapon_slots_font_size_matches_spawn_base` added (580 tests passed
+  at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

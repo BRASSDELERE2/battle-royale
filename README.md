@@ -233,8 +233,14 @@ Working, in the current build:
   1-based slot order with its trimmed upper-cased name (falling back to
   the trimmed id) and cached magazine (falling back to the weapon's mag
   size), the active slot whose id exactly matches the equipped weapon
-  bracketed, refreshed on the ~0.1 s HUD tick and hidden with the HUD),
-  the local floor-loot pickup
+  bracketed, refreshed on the ~0.1 s HUD tick and hidden with the HUD;
+  its font size also pops from the 14 px base up to ~19 px
+  (`14 * 1.35 = 18.9 px`) on each weapon switch, decaying linearly back
+  to 14 px over 0.25 s (`WEAPON_SLOTS_POP_S`), armed on the same
+  `weapon_changed` trigger as the equip toast (never on the first
+  observed frame; a non-finite or non-positive pop timer shows the base
+  size), while the slot text format, colour, position and equip toast
+  logic stay unchanged), the local floor-loot pickup
   prompt `[E] Pick up {name} ({mag} mag, {dmg:.0} dmg)`, e.g.
   `[E] Pick up Rifle (30 mag, 25 dmg)`, where total damage per shot is
   damage x pellets (pellets treated as at least 1; non-finite or
