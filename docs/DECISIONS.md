@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#555)
+## Client feature/graphics pass (2026-12-15, PRs #394-#558)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1246,6 +1246,26 @@
   `nameplate_label_with_shield`, and stores `shield` back into the cache.
   Module and function docs updated; test
   `nameplate_label_with_shield_formats_sum_only_when_positive`.
+- **Controls F5 wireframe line (#557)**: `controls_lines` in `menu.rs`
+  in-game keys line now reads `In-game keys: F2 quality / F3 AA / F4 CAS /
+  F5 wireframe / F6 fog / F10 HUD / F11 fullscreen` (F5 wireframe added
+  between F4 CAS and F6 fog); the doc comment lists F5 wireframe among the
+  fixed in-game hotkeys. `controls_lines_lists_every_binding` adds the
+  F5/wireframe tokens; `controls_lines_document_wheel_and_graphics_hotkeys`
+  pins the exact line and the F4 CAS < F5 wireframe < F6 fog order while
+  keeping the F2/F3/F4/F6/F10/F11 tokens; other controls tests unchanged.
+- **HUD help overlay graphics/audio line (#558)**: `help_overlay_text` in
+  `hud.rs` now returns five lines; the appended fifth line is exactly
+  `gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio
+  debug` (double spaces between entries, matching the utility-key line).
+  The existing four lines, rebindable placeholders and the
+  `F10: HUD  F11: fullscreen  F12: screenshot` order are unchanged;
+  module and function docs mention the F2-F8 graphics/audio hotkeys. Test
+  `help_text_mentions_fullscreen_key` extended: five lines, no `\r`, final
+  line starts with `gfx: F2 quality` and lists F2-F8 in order, the
+  F10/F11/F12 line does not contain `F2 quality`, custom bindings keep the
+  five-line layout and exact `gfx:` suffix, and existing tokens (F1 debug,
+  H help, hold Tab, F10/F11/F12) stay intact.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
