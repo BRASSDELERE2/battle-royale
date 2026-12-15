@@ -1,7 +1,10 @@
 //! HUD: health/shield bars (ghost trail + damage flash; the health fill
 //! pulses deep-red to bright-red-orange when health is low, see
-//! [`health_fill_color`], and the shield fill also pulses deep-blue to
-//! bright-cyan when shield is low, see [`shield_fill_color`]), ammo counter +
+//! [`health_fill_color`], and the bottom-left health readout text mirrors
+//! the fill's damage-flash / dead / low-HP pulse colour — plain white when
+//! healthy — see [`health_line_color`]; the shield fill also pulses
+//! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`]),
+//! ammo counter +
 //! reload bar, dynamic spread crosshair (ticks tint red-orange while the
 //! aim ray intersects a live enemy, see [`crosshair_color`]), hitmarker,
 //! kill feed, compass,
@@ -2292,6 +2295,48 @@ pub fn health_fill_color(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
     )
 }
 
+/// Colour of the bottom-left health readout text, mirroring the health
+/// bar fill's warning cues: an active health damage flash
+/// (`hp_flash` finite and above [`HEALTH_FLASH_TINT_MIN`]) wins with
+/// [`HEALTH_FLASH_COLOR`]; otherwise `hp_frac` non-finite is treated as
+/// full (1.0) and finite clamps to `0.0..=1.0`; `0.0` gives
+/// [`HEALTH_LOW_COLOR`]; `>= LOW_HP_FRAC` gives plain white
+/// ([`Color::WHITE`], the resting spawn colour); `0 < hp_frac <
+/// LOW_HP_FRAC` pulses per sRGB channel between [`HEALTH_LOW_COLOR`] and
+/// [`HEALTH_LOW_PULSE_COLOR`] with `s = 0.5 + 0.5 * sin(t *
+/// HEALTH_PULSE_RAD_PER_S)` (non-finite `t` treated as 0.0 -> midpoint).
+/// Always opaque, finite and deterministic. Pure.
+pub fn health_line_color(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
+    let flash = if hp_flash.is_finite() {
+        hp_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if flash > HEALTH_FLASH_TINT_MIN {
+        return HEALTH_FLASH_COLOR;
+    }
+    let f = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if f <= 0.0 {
+        return HEALTH_LOW_COLOR;
+    }
+    if f >= LOW_HP_FRAC {
+        return Color::WHITE;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * HEALTH_PULSE_RAD_PER_S).sin();
+    let lo = HEALTH_LOW_COLOR.to_srgba();
+    let hi = HEALTH_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
 /// Suffix appended to the ammo subline when the reload reminder should
 /// show: only in a live match, while the local player is alive, when not
 /// already reloading, and the magazine is low (`low_ammo`). Otherwise empty.
@@ -3899,6 +3944,12 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Per-frame (not gated on the ~0.1 s text refresh) so the damage
+            // flash and low-HP pulse animate smoothly while the readout stays
+            // cached.
+            if let Some(mut c) = color {
+                c.0 = health_line_color(hp_frac, hud.flash, t);
             }
         } else if ammo.is_some() {
             if let Some(s) = &ammo_line
@@ -8895,6 +8946,147 @@ mod tests {
             );
         }
         assert!(HEALTH_FLASH_TINT_MIN.is_finite() && HEALTH_PULSE_RAD_PER_S.is_finite());
+    }
+
+    #[test]
+    fn health_line_color_rests_white_when_healthy() {
+        let white = Color::WHITE.to_srgba();
+        let check_white = |c: Color, label: &str| {
+            let c = c.to_srgba();
+            assert!(
+                (c.red - white.red).abs() <= 1e-6
+                    && (c.green - white.green).abs() <= 1e-6
+                    && (c.blue - white.blue).abs() <= 1e-6
+                    && (c.alpha - white.alpha).abs() <= 1e-6,
+                "{label}: {c:?} not white"
+            );
+        };
+        for hp_frac in [0.3f32, 0.5, 1.0, 1.5] {
+            for hp_flash in [
+                0.0f32,
+                -0.1,
+                0.01,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let c = health_line_color(hp_frac, hp_flash, 1.0);
+                assert!(
+                    srgba_close(c, Color::WHITE, 1e-6),
+                    "frac={hp_frac} flash={hp_flash} c={c:?}"
+                );
+            }
+            check_white(
+                health_line_color(hp_frac, 0.0, 0.7),
+                &format!("frac={hp_frac}"),
+            );
+        }
+        // Non-finite fractions are treated as full health.
+        for bad_frac in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check_white(
+                health_line_color(bad_frac, 0.0, 1.0),
+                &format!("bad_frac={bad_frac}"),
+            );
+        }
+        // Exactly at the low-HP threshold is the healthy side.
+        assert!(srgba_close(
+            health_line_color(LOW_HP_FRAC, 0.0, 1.0),
+            Color::WHITE,
+            1e-6
+        ));
+        // Deterministic.
+        assert_eq!(
+            health_line_color(0.5, 0.0, 0.42).to_srgba(),
+            health_line_color(0.5, 0.0, 0.42).to_srgba()
+        );
+    }
+
+    #[test]
+    fn health_line_color_flashes_and_pulses_low_hp() {
+        let lo = HEALTH_LOW_COLOR.to_srgba();
+        let hi = HEALTH_LOW_PULSE_COLOR.to_srgba();
+        let mid = srgba_midpoint(HEALTH_LOW_COLOR, HEALTH_LOW_PULSE_COLOR);
+        // A fresh damage flash wins at any health, including empty and full.
+        for frac in [-0.5f32, 0.0, 0.1, 0.15, 1.0, 2.0] {
+            assert!(
+                srgba_close(health_line_color(frac, 1.0, 0.7), HEALTH_FLASH_COLOR, 1e-6),
+                "frac={frac}"
+            );
+        }
+        // Just above the tint threshold still beats the low-HP pulse; at
+        // the exact threshold the pulse colour shows instead.
+        assert!(srgba_close(
+            health_line_color(0.1, HEALTH_FLASH_TINT_MIN + 1e-4, 0.0),
+            HEALTH_FLASH_COLOR,
+            1e-6
+        ));
+        assert!(srgba_close(
+            health_line_color(0.1, HEALTH_FLASH_TINT_MIN, 0.0),
+            mid,
+            1e-4
+        ));
+        // Empty and negative health use the deep-red dead-bar colour.
+        assert!(srgba_close(
+            health_line_color(0.0, 0.0, 1.0),
+            HEALTH_LOW_COLOR,
+            1e-6
+        ));
+        assert!(srgba_close(
+            health_line_color(-0.5, 0.0, 1.0),
+            HEALTH_LOW_COLOR,
+            1e-6
+        ));
+        // Low-health pulse: midpoint at t = 0, crest and trough at quarter
+        // and three-quarter periods.
+        assert!(srgba_close(health_line_color(0.1, 0.0, 0.0), mid, 1e-4));
+        let crest_t = std::f32::consts::FRAC_PI_2 / HEALTH_PULSE_RAD_PER_S;
+        assert!(srgba_close(
+            health_line_color(0.1, 0.0, crest_t),
+            HEALTH_LOW_PULSE_COLOR,
+            1e-4
+        ));
+        let trough_t = 1.5 * std::f32::consts::PI / HEALTH_PULSE_RAD_PER_S;
+        assert!(srgba_close(
+            health_line_color(0.1, 0.0, trough_t),
+            HEALTH_LOW_COLOR,
+            1e-4
+        ));
+        // Non-finite t rests safely at the t = 0 midpoint.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                srgba_close(health_line_color(0.1, 0.0, bad_t), mid, 1e-4),
+                "bad_t={bad_t}"
+            );
+        }
+        // Sweep a cycle: finite, opaque, within the palette bounds, and
+        // deterministic.
+        let (r_lo, r_hi) = (lo.red.min(hi.red) - 1e-5, lo.red.max(hi.red) + 1e-5);
+        let (g_lo, g_hi) = (lo.green.min(hi.green) - 1e-5, lo.green.max(hi.green) + 1e-5);
+        let (b_lo, b_hi) = (lo.blue.min(hi.blue) - 1e-5, lo.blue.max(hi.blue) + 1e-5);
+        for i in 0..100 {
+            let t = i as f32 * 0.041;
+            let c = health_line_color(0.15, 0.0, t).to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "t={t} c={c:?}"
+            );
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "t={t} alpha={}", c.alpha);
+            assert!((r_lo..=r_hi).contains(&c.red), "t={t} c={c:?}");
+            assert!((g_lo..=g_hi).contains(&c.green), "t={t} c={c:?}");
+            assert!((b_lo..=b_hi).contains(&c.blue), "t={t} c={c:?}");
+            assert_eq!(c, health_line_color(0.15, 0.0, t).to_srgba());
+        }
+        // Matches the health bar fill on the shared low-HP pulse branch.
+        for t in [0.0f32, 0.3, 1.0] {
+            assert!(
+                srgba_close(
+                    health_line_color(0.15, 0.0, t),
+                    health_fill_color(0.15, 0.0, t),
+                    1e-4
+                ),
+                "t={t}"
+            );
+        }
     }
 
     fn srgba_midpoint(lo: Color, hi: Color) -> Color {
