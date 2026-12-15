@@ -194,7 +194,10 @@ Working, in the current build:
   the nearest 15-degree tick; plain strip inside the zone or out of view),
   the status line
   turns red-orange with " | OUTSIDE ZONE" when
-  you are past the zone radius, and the debug overlay (F1) adds a live
+  you are past the zone radius, in the last 10 seconds before the next
+  zone shrink while live and inside the zone the status line pulses
+  amber/orange (the red-orange outside-zone warning takes precedence, and
+  non-live states stay pale blue), and the debug overlay (F1) adds a live
   graphics line (preset, AA mode, CAS on/off, render scale, fog mode).
 - Rendering: greedy meshing per 32³ chunk with baked per-vertex ambient
   occlusion, one shared material, distance culling. Quality presets
@@ -274,7 +277,9 @@ Working, in the current build:
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
-  (hidden while dead and in the lobby, countdown and ended states).
+  (hidden while dead and in the lobby, countdown and ended states), and
+  its base and emissive glow pulse toward a brighter warm-white peak in
+  sync with its scale pulse and spin.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
