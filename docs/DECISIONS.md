@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#542)
+## Client feature/graphics pass (2026-12-15, PRs #394-#544)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1157,6 +1157,24 @@
   after `cfg.max_health`. Module docs updated; new test
   `scoreboard_rows_local_shield_rounds_and_sanitizes` plus updated existing
   scoreboard tests.
+- **F11 fullscreen toggle (#544)**: private pure `window_mode_for(fullscreen:
+  bool) -> WindowMode` in `menu.rs` returns
+  `WindowMode::BorderlessFullscreen(MonitorSelection::Primary)` for true and
+  `WindowMode::Windowed` for false; `apply_window` now sets
+  `window.mode = window_mode_for(p.fullscreen)` (resolution line unchanged).
+  The Update system `fullscreen_hotkey(keys, mut user, mut windows)` on
+  `keys.just_pressed(KeyCode::F11)` flips `user.persisted.fullscreen`,
+  reapplies `apply_window` to all primary windows and calls `user.save()`;
+  it is registered in `menu::install`'s Update chain right after
+  `quit_on_request` and works on every screen including
+  `MenuScreen::Hidden`. `controls_lines` in-game keys line now reads
+  `In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD / F11
+  fullscreen`; module docs mention F11 and the immediate save. Tests
+  `window_mode_for_maps_fullscreen_and_windowed`,
+  `fullscreen_hotkey_toggles_window_and_persists` (temp-backed settings,
+  windowed to fullscreen, fullscreen to windowed, no-key untouched) and the
+  updated `controls_lines_lists_every_binding` /
+  `controls_lines_document_wheel_and_graphics_hotkeys`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
