@@ -391,7 +391,11 @@ Working, in the current build:
   values falling back to 1.0x), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire (ejection velocity scales per weapon:
   sniper 1.35x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.8x,
-  while the spawn offset stays the same), and bullet-impact scorch decals
+  while the spawn offset stays the same; the ejected casing mesh size also
+  scales per weapon: sniper 1.35x, shotgun 1.3x, LMG 1.15x, SMG 0.85x,
+  rifle/unknown 1.0x, clamped 0.5..1.5 with a non-finite fallback of 1.0,
+  still one casing per shot and never density-scaled, with lifetime and
+  tumble unchanged), and bullet-impact scorch decals
   aligned to the hit surface normal, each with a random in-plane spin
   and +-15% size jitter so repeated hits on the same wall do not look
   stamped; scorch decal size also scales per weapon (sniper 1.35x,

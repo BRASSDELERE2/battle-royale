@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#589)
+## Client feature/graphics pass (2026-12-15, PRs #394-#591)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1634,6 +1634,26 @@
   pooling; module docs and the update comment updated; tests
   `equip_toast_color_matches_weapon_tracer_tint_and_alpha_guards` and
   `equip_toast_color_fades_with_equip_toast_alpha`.
+- **Per-weapon casing size scale (#591)**: `vfx.rs` gains pure
+  `pub fn casing_size_scale(weapon_id: &str) -> f32` next to
+  `casing_eject_for` (sniper 1.35, shotgun 1.3, lmg 1.15, smg 0.85,
+  rifle/unknown/empty 1.0; always finite in `[0.5, 1.5]`).
+  `VfxEvent::Casing { pos, vel, size_scale }` carries the per-weapon casing
+  mesh-size multiplier (sanitized at emit, 1.0 legacy neutral). The legacy
+  `VfxQueue::casing(pos, vel)` keeps its signature and pushes
+  `size_scale: 1.0` (kept with `#[allow(dead_code)]`, matching `hit_pop`/
+  `muzzle_smoke`); new `VfxQueue::casing_for(pos, vel, weapon_id)` pushes
+  `casing_size_scale(weapon_id)`. `emit_event` destructures `size_scale`,
+  sanitizes it through `sanitize_impact_scale` (non-finite -> 1.0, clamp
+  `0.5..=1.5`) and passes it to `emit_casing(..., size_scale)`, which
+  sanitizes at entry and emits `base_size * scale` (0.03 m base);
+  `CASING_LIFETIME_S`, `CASING_SPIN`, one casing per shot and
+  non-density scaling are unchanged. `game.rs` local fire path calls
+  `vfx_q.casing_for(origin + casing_off, casing_vel, &local.weapon.id)`.
+  Module docs updated; tests `casing_size_scale_per_weapon_and_catalog`,
+  `casing_for_records_weapon_size_scale`,
+  `casing_size_scale_keeps_scaled_size_bounded` and the updated
+  `casing_event_queues_one_event_with_pos_and_vel`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
