@@ -267,6 +267,11 @@ pub struct LocalPlayer {
     pub reloading: f32,
     pub fire_cooldown: f32,
     pub recoil: f32,
+    /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
+    /// (scaled by [`cam_punch_scale`]) and decayed to zero in ~133 ms by
+    /// [`punch_decay`], kicking the camera view up (plus a tiny roll) in
+    /// `update_camera` so both the world and viewmodel cameras share it.
+    pub cam_punch: f32,
     pub muzzle_timer: f32,
     pub hitmarker_timer: f32,
     pub tentative_hitmarker: bool,
@@ -868,6 +873,7 @@ pub fn install(app: &mut App) {
             reloading: 0.0,
             fire_cooldown: 0.0,
             recoil: 0.0,
+            cam_punch: 0.0,
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
             tentative_hitmarker: false,
@@ -1477,6 +1483,9 @@ fn fixed_tick(
         local.ammo_by_weapon.insert(wid, ammo_now);
         local.fire_cooldown = local.weapon.fire_interval_s;
         local.recoil = 1.0;
+        // Camera recoil punch: kick the view up (and a tiny roll); the
+        // per-weapon scale keeps heavy guns punchier and the SMG softer.
+        local.cam_punch = cam_punch_scale(&local.weapon.id);
         local.muzzle_timer = 0.08;
         let origin = local.state.eye_pos();
         let dir = input.aim_dir;
@@ -2302,6 +2311,75 @@ fn fov_step(current: f32, target: f32, dt: f32) -> f32 {
     current + (target - current) * k
 }
 
+// ---------------------------------------------------------------------------
+// Camera recoil punch: firing a shot kicks the view briefly up + tiny roll
+// ---------------------------------------------------------------------------
+
+/// Peak upward camera pitch kick (radians, ~0.8 deg) at punch weight 1.0.
+/// Small on purpose: it reads as a punchy muzzle kick without throwing the
+/// aim off target while holding the trigger.
+const CAM_PUNCH_PITCH_RAD: f32 = 0.014;
+/// Peak camera roll kick about the view axis (radians, ~0.34 deg) at punch
+/// weight 1.0: a slight sideways cant that sells the shot without being
+/// disorienting.
+const CAM_PUNCH_ROLL_RAD: f32 = 0.006;
+/// Linear decay rate (punch weight per second) of [`LocalPlayer::cam_punch`]:
+/// a full 1.0 punch settles back to 0.0 in ~133 ms.
+const CAM_PUNCH_DECAY_PER_S: f32 = 7.5;
+
+/// Camera pitch kick (radians) for a punch weight: clamp `punch` to
+/// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`CAM_PUNCH_PITCH_RAD`].
+/// Returns exactly `0.0` at punch 0.0 so the resting camera is unchanged.
+fn camera_punch_pitch(punch: f32) -> f32 {
+    if !punch.is_finite() {
+        return 0.0;
+    }
+    punch.clamp(0.0, 1.0) * CAM_PUNCH_PITCH_RAD
+}
+
+/// Camera roll kick (radians) for a punch weight: same clamp as
+/// [`camera_punch_pitch`], scaled by [`CAM_PUNCH_ROLL_RAD`].
+fn camera_punch_roll(punch: f32) -> f32 {
+    if !punch.is_finite() {
+        return 0.0;
+    }
+    punch.clamp(0.0, 1.0) * CAM_PUNCH_ROLL_RAD
+}
+
+/// Advance the camera punch weight by one frame of `dt` seconds: linear
+/// decay at [`CAM_PUNCH_DECAY_PER_S`], clamped to `0.0..=1.0`.
+///
+/// A non-finite `punch` (NaN/Inf) resets to `0.0` so a bad value never
+/// sticks or poisons the camera rotation. A non-finite or non-positive
+/// `dt` leaves the punch unchanged (still clamped to `0.0..=1.0`), and an
+/// out-of-range finite punch clamps into range instead of overshooting.
+fn punch_decay(punch: f32, dt: f32) -> f32 {
+    if !punch.is_finite() {
+        return 0.0;
+    }
+    let p = punch.clamp(0.0, 1.0);
+    if !dt.is_finite() || dt <= 0.0 {
+        return p;
+    }
+    (p - dt * CAM_PUNCH_DECAY_PER_S).max(0.0)
+}
+
+/// Per-weapon multiplier for the camera recoil punch, keyed by weapon id.
+/// Heavy single-shot guns (sniper, shotgun) punch at full weight, the
+/// fast-firing SMG is noticeably softer so sustained spray does not walk
+/// the view up, and the LMG sits in between. Unknown/future ids fall back
+/// to the rifle baseline of `1.0`. Always in `(0.0, 1.0]` because the
+/// punch weight itself is clamped to `0.0..=1.0`.
+fn cam_punch_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.0,
+        "shotgun" => 1.0,
+        "lmg" => 0.75,
+        "smg" => 0.55,
+        _ => 1.0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn camera_input(
     time: Res<Time>,
@@ -2418,7 +2496,16 @@ fn update_camera(
         }
     }
     let eye = local.state.eye_pos() + local.visual_offset;
-    let rotation = Quat::from_euler(EulerRot::YXZ, cam.yaw, cam.pitch, 0.0);
+    // Camera recoil punch: add the decaying upward pitch kick and tiny
+    // roll on top of the look angles. Both cameras get this rotation so
+    // the viewmodel stays aligned with the eye; at punch 0.0 the offsets
+    // are exactly 0.0 and the rotation matches the plain look rotation.
+    let rotation = Quat::from_euler(
+        EulerRot::YXZ,
+        cam.yaw,
+        cam.pitch + camera_punch_pitch(local.cam_punch),
+        camera_punch_roll(local.cam_punch),
+    );
     let mut saw_world = false;
     for (mut tf, world, viewmodel_cam) in cameras.iter_mut() {
         if viewmodel_cam.is_some() {
@@ -2672,6 +2759,7 @@ fn update_viewmodel(
 ) {
     let dt = time.delta_secs();
     local.recoil = (local.recoil - dt * 5.0).max(0.0);
+    local.cam_punch = punch_decay(local.cam_punch, dt);
     local.muzzle_timer = (local.muzzle_timer - dt).max(0.0);
     local.hitmarker_timer = (local.hitmarker_timer - dt).max(0.0);
     if local.hitmarker_timer <= 0.0 {
@@ -3784,5 +3872,145 @@ mod tests {
             sway_y.abs() < first_y.abs() * 0.1,
             "pitch sway {sway_y} did not decay from {first_y}"
         );
+    }
+
+    #[test]
+    fn camera_punch_pitch_and_roll_zero_max_half_and_clamped() {
+        // Zero punch -> exactly zero offsets (resting camera unchanged).
+        assert_eq!(camera_punch_pitch(0.0), 0.0);
+        assert_eq!(camera_punch_roll(0.0), 0.0);
+        // Full punch -> the configured peaks.
+        assert_eq!(camera_punch_pitch(1.0), CAM_PUNCH_PITCH_RAD);
+        assert_eq!(camera_punch_roll(1.0), CAM_PUNCH_ROLL_RAD);
+        // Half punch -> half the peak (proportional).
+        assert!((camera_punch_pitch(0.5) - CAM_PUNCH_PITCH_RAD * 0.5).abs() < 1e-7);
+        assert!((camera_punch_roll(0.5) - CAM_PUNCH_ROLL_RAD * 0.5).abs() < 1e-7);
+        // Intermediate values stay linear in the punch weight.
+        for p in [0.1_f32, 0.25, 0.6, 0.9] {
+            assert!((camera_punch_pitch(p) - p * CAM_PUNCH_PITCH_RAD).abs() < 1e-7);
+            assert!((camera_punch_roll(p) - p * CAM_PUNCH_ROLL_RAD).abs() < 1e-7);
+            assert!(camera_punch_pitch(p) >= 0.0 && camera_punch_roll(p) >= 0.0);
+        }
+        // Negative and above-range inputs clamp to the 0..=1 peaks.
+        for &neg in &[-0.001_f32, -0.5, -10.0, -1e30] {
+            assert_eq!(camera_punch_pitch(neg), 0.0, "pitch for {neg}");
+            assert_eq!(camera_punch_roll(neg), 0.0, "roll for {neg}");
+        }
+        for &big in &[1.001_f32, 1.5, 10.0, 1e30] {
+            assert_eq!(camera_punch_pitch(big), CAM_PUNCH_PITCH_RAD, "pitch {big}");
+            assert_eq!(camera_punch_roll(big), CAM_PUNCH_ROLL_RAD, "roll {big}");
+        }
+        // Non-finite punch never reaches the camera rotation.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(camera_punch_pitch(bad), 0.0, "pitch for {bad}");
+            assert_eq!(camera_punch_roll(bad), 0.0, "roll for {bad}");
+        }
+        // Sanity on the constants themselves (~0.8 deg pitch, ~0.34 deg roll).
+        assert!((CAM_PUNCH_PITCH_RAD.to_degrees() - 0.8).abs() < 0.05);
+        assert!((CAM_PUNCH_ROLL_RAD.to_degrees() - 0.34).abs() < 0.05);
+    }
+
+    #[test]
+    fn punch_decay_linear_rate_and_floor() {
+        assert_eq!(CAM_PUNCH_DECAY_PER_S, 7.5);
+        // One 15 Hz frame (1/15 s) removes exactly half of a full punch.
+        let half = punch_decay(1.0, 1.0 / 15.0);
+        assert!((half - 0.5).abs() < 1e-6, "1/15 s gave {half}");
+        // 60 Hz: one frame removes 0.125 from a full punch.
+        let one = punch_decay(1.0, 1.0 / 60.0);
+        assert!((one - 0.875).abs() < 1e-6, "1/60 s gave {one}");
+        // Linear in dt, never below zero.
+        assert!((punch_decay(0.3, 0.02) - 0.15).abs() < 1e-6);
+        assert_eq!(punch_decay(0.05, 1.0), 0.0);
+        assert_eq!(punch_decay(1.0, 100.0), 0.0);
+        // dt 0 or negative dt leaves the punch unchanged.
+        assert_eq!(punch_decay(0.4, 0.0), 0.4);
+        assert_eq!(punch_decay(1.0, 0.0), 1.0);
+        assert_eq!(punch_decay(0.4, -0.0), 0.4);
+        assert_eq!(punch_decay(0.4, -1.0), 0.4);
+        assert_eq!(punch_decay(1.0, -0.5), 1.0);
+        // Out-of-range finite punch clamps into 0..=1 before decaying.
+        assert_eq!(punch_decay(1.5, 0.0), 1.0);
+        assert!((punch_decay(1.5, 1.0 / 15.0) - 0.5).abs() < 1e-6);
+        assert_eq!(punch_decay(-0.3, 0.0), 0.0);
+        assert_eq!(punch_decay(-0.3, 0.5), 0.0);
+    }
+
+    #[test]
+    fn punch_decay_non_finite_inputs_stay_safe() {
+        // NaN punch resets to zero; Inf punch is non-finite too -> 0.0.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(punch_decay(bad, 1.0 / 60.0), 0.0, "punch {bad}");
+            assert_eq!(punch_decay(bad, 0.0), 0.0, "punch {bad} dt 0");
+        }
+        // Non-finite dt leaves a finite punch unchanged and clamped.
+        for &bad_dt in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(punch_decay(0.4, bad_dt), 0.4, "dt {bad_dt}");
+            assert_eq!(punch_decay(1.5, bad_dt), 1.0, "dt {bad_dt}");
+            assert_eq!(punch_decay(-0.5, bad_dt), 0.0, "dt {bad_dt}");
+            let v = punch_decay(0.4, bad_dt);
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+        }
+    }
+
+    #[test]
+    fn camera_punch_simulation_60hz_settles_to_exact_zero() {
+        let dt = 1.0 / 60.0;
+        // Fire site sets a full punch (rifle baseline).
+        let mut punch = cam_punch_scale("rifle");
+        assert_eq!(punch, 1.0);
+        // First frame the camera sees the full upward pitch kick.
+        assert_eq!(camera_punch_pitch(punch), CAM_PUNCH_PITCH_RAD);
+        assert_eq!(camera_punch_roll(punch), CAM_PUNCH_ROLL_RAD);
+        let mut prev = punch;
+        for i in 0..60 {
+            punch = punch_decay(punch, dt);
+            assert!(punch.is_finite(), "frame {i} gave {punch}");
+            assert!(punch <= prev, "frame {i} rose: {punch} > {prev}");
+            assert!((0.0..=1.0).contains(&punch));
+            prev = punch;
+        }
+        // 7.5 /s for 1 s = 7.5 > 1.0, so the punch reaches exactly zero.
+        assert_eq!(punch, 0.0);
+        assert_eq!(camera_punch_pitch(punch), 0.0);
+        assert_eq!(camera_punch_roll(punch), 0.0);
+        // And it is already zero inside the ~133 ms settlement window.
+        let mut punch = 1.0_f32;
+        for _ in 0..10 {
+            punch = punch_decay(punch, 1.0 / 60.0);
+        }
+        assert_eq!(punch, 0.0);
+        // Firing again mid-decay snaps the weight back to the full kick.
+        let mut punch = 1.0_f32;
+        punch = punch_decay(punch, 1.0 / 60.0);
+        assert!(punch < 1.0 && punch > 0.0);
+        punch = cam_punch_scale("rifle");
+        assert_eq!(punch, 1.0);
+    }
+
+    #[test]
+    fn cam_punch_scale_heavy_guns_punch_harder_than_light() {
+        // Unknown/future ids and the rifle baseline use full punch weight.
+        assert_eq!(cam_punch_scale("rifle"), 1.0);
+        assert_eq!(cam_punch_scale("plasma-launcher"), 1.0);
+        // Heavy single-shot guns punch at full strength.
+        let sniper = cam_punch_scale("sniper");
+        let shotgun = cam_punch_scale("shotgun");
+        assert_eq!(sniper, 1.0);
+        assert_eq!(shotgun, 1.0);
+        // The faster the fire rate, the softer the punch.
+        let lmg = cam_punch_scale("lmg");
+        let smg = cam_punch_scale("smg");
+        assert!(smg > 0.0 && smg < lmg, "smg {smg} lmg {lmg}");
+        assert!(lmg < sniper, "lmg {lmg} sniper {sniper}");
+        assert!(smg < shotgun, "smg {smg} shotgun {shotgun}");
+        // The scaled full kick stays a real, visible punch when clamped.
+        assert!(camera_punch_pitch(smg) > 0.0);
+        assert!(camera_punch_pitch(smg) < camera_punch_pitch(sniper));
+        // Every catalog weapon row maps to a sane scale in (0, 1].
+        for w in weapon_catalog() {
+            let s = cam_punch_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0 && s <= 1.0, "{} scale {s}", w.id);
+        }
     }
 }
