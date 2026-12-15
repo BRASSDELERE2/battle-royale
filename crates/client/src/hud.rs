@@ -23,7 +23,12 @@
 //!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
 //!   counter tells new players which key reloads.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed).
-//! - Compass: `CameraState.yaw` (local camera heading).
+//! - Compass: `CameraState.yaw` (local camera heading). In a live match,
+//!   while the local player is outside the zone and the zone centre lies
+//!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
+//!   symbol on the strip is replaced by `Z` ([`compass_line_with_zone`]) so
+//!   the player can see which way safety lies; non-live states keep the
+//!   plain strip.
 //! - Zone bearing hint: in a live match the status line appends a short
 //!   camera-relative direction + distance-to-safety hint ([`zone_bearing_hint`],
 //!   e.g. `ZONE AHEAD-R 34m` when outside, `ZONE IN` when inside) computed
@@ -371,20 +376,26 @@ fn cardinal(bearing: f32) -> &'static str {
 }
 
 /// Top-centre compass strip: heading + cardinal ticks every 15° over
-/// ±60°, centre bracketed. Pure (unit-tested).
-fn compass_line(yaw: f32) -> String {
+/// ±60°, centre bracketed. When `marker_off` is `Some(off)` the tick at
+/// signed offset `off` (in `-4..=4`, `0` = centre) shows `Z` instead of its
+/// usual symbol; spacing and header are unchanged. Pure (unit-tested).
+fn compass_line_marked(yaw: f32, marker_off: Option<i32>) -> String {
     let heading = bearing_deg(yaw);
     let mut strip = String::with_capacity(48);
     for off in -4..=4i32 {
         let b = (heading + off as f32 * 15.0).rem_euclid(360.0);
         let snapped = (b / 15.0).round() * 15.0;
-        let sym: &str = match snapped.rem_euclid(360.0) as u32 {
-            0 => "N",
-            90 => "E",
-            180 => "S",
-            270 => "W",
-            v if v % 45 == 0 => "+",
-            _ => ".",
+        let sym: &str = if marker_off == Some(off) {
+            "Z"
+        } else {
+            match snapped.rem_euclid(360.0) as u32 {
+                0 => "N",
+                90 => "E",
+                180 => "S",
+                270 => "W",
+                v if v % 45 == 0 => "+",
+                _ => ".",
+            }
         };
         if off < 4 {
             strip.push_str(sym);
@@ -399,6 +410,42 @@ fn compass_line(yaw: f32) -> String {
         heading.round() as u32 % 360,
         strip
     )
+}
+
+/// Top-centre compass strip without a map marker. Pure (unit-tested).
+fn compass_line(yaw: f32) -> String {
+    compass_line_marked(yaw, None)
+}
+
+/// Compass strip with a safe-zone marker: when the local player `pos` is
+/// outside the zone centred at `centre` with `radius`, and the absolute
+/// bearing of the zone centre lies within +/-60 degrees of the camera
+/// heading (`yaw`), the nearest 15-degree tick symbol is replaced by `Z`.
+/// Inside the zone, out of view, or for invalid inputs this equals
+/// `compass_line(yaw)`. Pure.
+pub fn compass_line_with_zone(yaw: f32, pos: Vec3, centre: Vec3, radius: f32) -> String {
+    if !yaw.is_finite()
+        || !pos.is_finite()
+        || !centre.is_finite()
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return compass_line(yaw);
+    }
+    let dx = centre.x - pos.x;
+    let dz = centre.z - pos.z;
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist <= radius || dist <= 1e-6 {
+        return compass_line(yaw);
+    }
+    let heading = bearing_deg(yaw);
+    let target = dx.atan2(-dz).to_degrees().rem_euclid(360.0);
+    let delta = (target - heading + 540.0).rem_euclid(360.0) - 180.0;
+    if delta.abs() > 60.0 {
+        return compass_line(yaw);
+    }
+    let marker_off = ((delta / 15.0).round() as i32).clamp(-4, 4);
+    compass_line_marked(yaw, Some(marker_off))
 }
 
 /// Camera-relative direction label from the player toward a world offset
@@ -2404,10 +2451,16 @@ fn update_hud(
         Some(b) => format!("{} {b} | KILLS {}", cfg.token_display_name, local.kills),
         None => format!("{} - | KILLS {}", cfg.token_display_name, local.kills),
     });
-    let compass: Option<String> = refresh.then(|| compass_line(cam.yaw));
+    let zone_centre = crate::zone_fx::zone_center_for_grid(world.grid.dims);
+    let compass: Option<String> = refresh.then(|| {
+        if local.lobby_state == 2 {
+            compass_line_with_zone(cam.yaw, local.state.pos, zone_centre, local.zone_radius)
+        } else {
+            compass_line(cam.yaw)
+        }
+    });
     // Outside-zone warning: only during a live match (`lobby_state == 2`),
     // using the exact same horizontal cylinder test as the zone wall/damage.
-    let zone_centre = crate::zone_fx::zone_center_for_grid(world.grid.dims);
     let outside_zone = local.lobby_state == 2
         && crate::zone_fx::is_outside_zone(local.state.pos, zone_centre, local.zone_radius);
     let status: Option<String> = refresh.then(|| {
@@ -4459,5 +4512,146 @@ mod tests {
         assert_eq!(ammo_reload_hint(true, false, true, false), "");
         assert_eq!(ammo_reload_hint(false, false, true, true), "");
         assert_eq!(ammo_reload_hint(true, false, false, true), "");
+    }
+
+    /// Expected strip for a zone marker at pad index `idx` (0..=8, where
+    /// index 4 is the centre tick): the normal `compass_line` output with
+    /// only that pad symbol replaced by `Z`.
+    fn compass_with_z_at(yaw: f32, idx: usize) -> String {
+        let normal = compass_line(yaw);
+        let (head, pad) = normal.split_once("  ").expect("header/pad separator");
+        let toks: Vec<&str> = pad.split(' ').collect();
+        assert_eq!(toks.len(), 9, "pad tokens: {pad:?}");
+        let mut out = String::with_capacity(normal.len());
+        out.push_str(head);
+        out.push_str("  ");
+        for (i, t) in toks.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(if i == idx { "Z" } else { t });
+        }
+        out
+    }
+
+    #[test]
+    fn compass_line_marked_none_matches_compass_line() {
+        let q = std::f32::consts::FRAC_PI_2;
+        for yaw in [0.0f32, -q, std::f32::consts::PI, q, 0.37, -1.23] {
+            assert_eq!(compass_line_marked(yaw, None), compass_line(yaw));
+        }
+        // Marker symbols land on the requested tick without shifting spaces.
+        for idx in 0..9usize {
+            let off = idx as i32 - 4;
+            let marked = compass_line_marked(0.0, Some(off));
+            assert_eq!(marked, compass_with_z_at(0.0, idx), "idx={idx}");
+            assert_eq!(marked.len(), compass_line(0.0).len());
+            assert_eq!(marked.split_whitespace().filter(|t| *t == "Z").count(), 1);
+        }
+    }
+
+    #[test]
+    fn compass_line_with_zone_marks_in_view_and_handles_edges() {
+        let pos = Vec3::ZERO;
+        let r = 10.0f32;
+        let north = Vec3::new(0.0, 0.0, -100.0);
+
+        // Facing North (yaw 0), target due North: marker at centre tick (off 0).
+        let ahead = compass_line_with_zone(0.0, pos, north, r);
+        assert_eq!(ahead, compass_with_z_at(0.0, 4));
+        assert!(ahead.starts_with("N 000  "), "{ahead}");
+        assert!(ahead.contains(" Z "), "{ahead}");
+        assert_eq!(ahead, compass_line(0.0).replacen(" N ", " Z ", 1));
+
+        // 45 deg right (NE): off +3 -> pad index 7.
+        let ne = Vec3::new(70.71, 0.0, -70.71);
+        let right = compass_line_with_zone(0.0, pos, ne, r);
+        assert_eq!(right, compass_with_z_at(0.0, 7));
+        assert!(right.starts_with("N 000  "), "{right}");
+        assert!(right.ends_with(" Z ."), "{right}");
+        // 45 deg left (NW): off -3 -> pad index 1.
+        let nw = Vec3::new(-70.71, 0.0, -70.71);
+        let left = compass_line_with_zone(0.0, pos, nw, r);
+        assert_eq!(left, compass_with_z_at(0.0, 1));
+        assert!(left.starts_with("N 000  "), "{left}");
+
+        // Boundary +60 deg (bearing 60): rightmost tick, off +4 -> index 8.
+        let b60 = Vec3::new(86.60254, 0.0, -50.0);
+        let edge_r = compass_line_with_zone(0.0, pos, b60, r);
+        assert_eq!(edge_r, compass_with_z_at(0.0, 8));
+        assert!(edge_r.ends_with(" Z"), "{edge_r}");
+        // Boundary -60 deg (bearing 300): leftmost tick, off -4 -> index 0.
+        let edge_l = Vec3::new(-86.60254, 0.0, -50.0);
+        let edge_l_out = compass_line_with_zone(0.0, pos, edge_l, r);
+        assert_eq!(edge_l_out, compass_with_z_at(0.0, 0));
+        assert!(edge_l_out.starts_with("N 000  Z "), "{edge_l_out}");
+
+        // Out of view: target due East is +90 deg from North -> plain strip.
+        let east = Vec3::new(100.0, 0.0, 0.0);
+        assert_eq!(compass_line_with_zone(0.0, pos, east, r), compass_line(0.0));
+
+        // Inside zone, on boundary, and zero horizontal distance -> plain strip.
+        for c in [
+            Vec3::new(0.0, 0.0, -5.0),
+            Vec3::new(0.0, 0.0, -10.0),
+            Vec3::ZERO,
+        ] {
+            assert_eq!(
+                compass_line_with_zone(0.0, pos, c, r),
+                compass_line(0.0),
+                "centre={c:?}"
+            );
+        }
+        // Vertical offset is ignored for the horizontal cylinder test.
+        let high = Vec3::new(0.0, 500.0, -100.0);
+        assert_eq!(
+            compass_line_with_zone(0.0, pos, high, r),
+            compass_with_z_at(0.0, 4)
+        );
+
+        // Wrap-around: yaw 10 deg faces heading 350; target bearing 10 deg
+        // gives delta +20 -> off +1 -> pad index 5.
+        let yaw = 10.0f32.to_radians();
+        assert!(
+            compass_line(yaw).starts_with("N 350"),
+            "{}",
+            compass_line(yaw)
+        );
+        let t10 = 10.0f32.to_radians();
+        let target10 = Vec3::new(t10.sin() * 100.0, 0.0, -t10.cos() * 100.0);
+        let wrapped = compass_line_with_zone(yaw, pos, target10, r);
+        assert_eq!(wrapped, compass_with_z_at(yaw, 5));
+        assert!(wrapped.starts_with("N 350  "), "{wrapped}");
+        // Just inside the wrap on the left: target bearing 340 -> delta -10 ->
+        // off -1 -> pad index 3.
+        let t340 = 340.0f32.to_radians();
+        let target340 = Vec3::new(t340.sin() * 100.0, 0.0, -t340.cos() * 100.0);
+        assert_eq!(
+            compass_line_with_zone(yaw, pos, target340, r),
+            compass_with_z_at(yaw, 3)
+        );
+
+        // Invalid inputs fall back to the plain strip.
+        for yaw_bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let out = compass_line_with_zone(yaw_bad, pos, north, r);
+            assert_eq!(out, compass_line(yaw_bad));
+        }
+        let nan_pos = Vec3::new(f32::NAN, 0.0, 0.0);
+        assert_eq!(
+            compass_line_with_zone(0.0, nan_pos, north, r),
+            compass_line(0.0)
+        );
+        let inf_centre = Vec3::new(f32::INFINITY, 0.0, 0.0);
+        assert_eq!(
+            compass_line_with_zone(0.0, pos, inf_centre, r),
+            compass_line(0.0)
+        );
+        for radius in [f32::NAN, f32::INFINITY, 0.0, -5.0] {
+            assert_eq!(
+                compass_line_with_zone(0.0, pos, north, radius),
+                compass_line(0.0),
+                "radius={radius}"
+            );
+        }
     }
 }
