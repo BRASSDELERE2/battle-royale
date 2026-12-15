@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#597)
+## Client feature/graphics pass (2026-12-15, PRs #394-#601)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1704,6 +1704,62 @@
   Module docs updated; tests
   `viewmodel_bob_scale_per_weapon_and_catalog` and
   `viewmodel_bob_offsets_scale_with_weapon_and_guard`.
+- **Reload-complete bar flash (#599)**: `hud.rs` gains
+  `pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18` next to
+  `RELOAD_BAR_DONE_COLOR`, plus three pure helpers: `pub fn
+  reload_completed_edge(was_visible, live, alive, reloading, menu_open,
+  hud_hidden) -> bool` = `was_visible && live && alive && !menu_open &&
+  !hud_hidden && (!reloading.is_finite() || reloading <= 0.0)`; `pub fn
+  reload_flash_alpha(timer) -> f32` returns 0.0 for non-finite or
+  non-positive timers, else `(timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0,
+  1.0)`; `pub fn reload_flash_color(timer) -> Color` keeps the
+  `RELOAD_BAR_DONE_COLOR` RGB with alpha scaled by `reload_flash_alpha`.
+  `HudState` gained private `reload_flash_timer: f32` (default 0.0) and
+  `reload_was_visible: bool` (default false). `update_reload_bar` now
+  takes `time: Res<Time>` first and `mut hud: Option<ResMut<HudState>>`,
+  reads `hud_hidden` before the mutable borrow, arms the timer on the
+  completion edge, decays it by `time.delta_secs()` with finite guards,
+  stores the previous visibility, shows the bar while `visible || flash >
+  0.0`, snaps the fill to 100% during the flash and uses the fading done
+  colour on flash-only frames while live progress lerp still takes
+  precedence during reloading; hidden frames reset to 0% start amber.
+  Menus, F10, death and non-live clear `reload_was_visible` so they never
+  arm a flash. Module and `update_reload_bar` docs updated; tests
+  `reload_completed_edge_gates_and_guards`,
+  `reload_flash_alpha_fades_and_guards` and
+  `reload_flash_color_uses_done_colour_and_fades`.
+- **Per-weapon tracer lifetime scaling (#600)**: `game.rs` gains pure
+  `pub fn sanitize_tracer_life_scale(scale: f32) -> f32` (non-finite ->
+  1.0, finite clamped 0.5..=1.5) and `pub fn tracer_life_scale(weapon_id:
+  &str) -> f32` (sniper 1.4, lmg 1.15, shotgun 0.9, smg 0.8, rifle and
+  fallback 1.0; always finite in 0.5..=1.5), plus test-pinned
+  `#[allow(dead_code)] pub fn tracer_life_s(weapon_id: &str) -> f32` =
+  `TRACER_LIFE_S * tracer_life_scale(weapon_id)`. `Tracer` gained
+  `pub life_scale: f32` (pool init 1.0); `LocalPlayer.pending_tracers` is
+  now `Vec<(Vec3, Vec3, f32, f32)>` as `(from, to, width_scale,
+  life_scale)`, and the local fire path, the remote fire path and the
+  `vfx.rs` `BR_TEST_VFX` demo/screenshot tracer stream all queue the
+  shooter's `tracer_life_scale`. `update_tracers` stores the sanitised
+  scale and computes `life = (TRACER_LIFE_S * tr.life_scale.max(0.5))
+  .max(1e-3)` for expiry and `t01`; tint, thickness, taper and pool
+  contract are unchanged. Module docs updated; tests
+  `tracer_life_scale_per_weapon_and_catalog`,
+  `tracer_life_s_scales_base_and_stays_positive` and
+  `tracer_pool_entries_carry_life_scale`.
+- **Local footstep dust parity (#601)**: `game.rs` gains
+  `pub const FOOTSTEP_SPRINT_SPEED_MPS: f32 = 6.0` and pure `pub fn
+  footstep_sprinting(horizontal_speed: f32) -> bool` (finite and strictly
+  greater than 6.0; NaN, +-inf, negative and exactly 6.0 -> false). The
+  local stride block in `fixed_tick` now emits
+  `vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05,
+  footstep_dust_count(sprint))` alongside `audio_q.push(cue)`, using the
+  horizontal speed from `predicted.vel`; the remote footstep block now
+  calls `footstep_sprinting(Vec3::new(vel.x, 0.0, vel.z).length())`
+  instead of the inline `> 6.0` test (remote dust call unchanged).
+  Footstep audio, landing dust and slide dust are untouched. Module docs
+  updated with a footstep-dust parity paragraph; tests
+  `footstep_sprinting_threshold_and_guards` and
+  `footstep_dust_matches_sprint_state`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
