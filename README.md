@@ -153,9 +153,13 @@ Working, in the current build:
   is available) append `(F2 preset / F3 AA / F4 CAS / F5 wireframe / F6
   fog / F7 mute / F8 audio debug also work in game)` on a second line
   (unchanged); once live quality state is available, the single-line
-  live-state header instead appends ` | CAS {on|off} | wireframe {on|off}
-  | fog {preset|clear|dense}` reflecting the live F4/F5/F6 state (fog
-  cycles preset/clear/dense modulo the 3-mode cycle).
+  live-state header instead renders `Quality {..} | AA {..} | scale {:.2}
+  | {w}x{h} {fullscreen|windowed} | FOV {:.0} deg | CAS {on|off} |
+  wireframe {on|off} | fog {preset|clear|dense}`: the live world FOV
+  segment (clamped to 60..=110 deg, non-finite values falling back to
+  75 deg) sits between the resolution/windowed segment and the live
+  F4/F5/F6 state suffix, which reflects the live CAS/wireframe/fog state
+  (fog cycles preset/clear/dense modulo the 3-mode cycle).
   → Ready → server lobby countdown (inputs frozen) → match start.
   A Controls screen on the main menu lists the live key bindings (with
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
