@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#652)
+## Client feature/graphics pass (2026-12-15, PRs #394-#656)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2242,6 +2242,49 @@
   `footstep_dust_scale_lifts_sprint_puffs` and
   `footstep_dust_scaled_puff_preserves_count_and_scale` (555 tests passed
   at merge).
+- **HUD death-screen fade-in (#654)**: `hud.rs` gains
+  `pub const DEATH_FADE_S: f32 = 0.45` and
+  `pub const DEATH_TEXT_RGB: [f32; 3] = [1.0, 0.25, 0.2]`, plus pure
+  `pub fn death_fade_alpha(elapsed: f32) -> f32` (non-finite or `<= 0`
+  elapsed returns 0.0; otherwise `(elapsed / DEATH_FADE_S).clamp(0.0, 1.0)`)
+  and pure `pub fn death_color(elapsed: f32) -> Color` (sRGB
+  `DEATH_TEXT_RGB` at that alpha). `HudState` gained
+  `death_fade_timer: f32` (default 0.0): `update_hud` resets it to 0.0
+  while `local.state.alive`, otherwise advances it by positive finite `dt`
+  and clamps at `DEATH_FADE_S`. `spawn_hud` spawns the `DeathText` node with
+  `death_color(DEATH_FADE_S)`; the `death.is_some()` row branch writes
+  `c.0 = death_color(hud.death_fade_timer)` every frame after the text
+  refresh. `show = show && death_line.is_some()`, text content, 28 px size
+  and red hue are unchanged. Module docs gained a death-screen fade-in
+  bullet; tests `death_fade_alpha_ramps_and_guards` and
+  `death_color_fades_in_red` (557 tests passed at merge).
+- **Menu splash pulse helper/guard (#655)**: `menu.rs` gains
+  `pub const SPLASH_PULSE_AMP: f32 = 0.09` and
+  `pub const SPLASH_PULSE_RAD_PER_S: f32 = 6.0` next to `SPLASH_YELLOW`,
+  plus pure `pub fn splash_pulse_scale(t: f32) -> f32`: non-finite `t`
+  returns 1.0 (rest scale); otherwise
+  `1.0 + SPLASH_PULSE_AMP * (t * SPLASH_PULSE_RAD_PER_S).sin()`,
+  numerically identical to the old inline `1.0 + 0.09 * sin(t * 6.0)`
+  (crest 1.09 / trough 0.91). `pulse_splash` now calls
+  `splash_pulse_scale(time.elapsed_secs())`. Module docs and the
+  `pulse_splash` doc comment updated; tests
+  `splash_pulse_scale_pulses_and_guards` and
+  `splash_pulse_scale_matches_legacy_amplitude` (559 tests passed at merge).
+- **Ambient mote size twinkle (#656)**: `ambient_fx.rs` gains
+  `pub const MOTE_SIZE_TWINKLE_MIN: f32 = 0.8` right after
+  `MOTE_TWINKLE_MIN` (0.65), plus pure
+  `pub fn mote_size_scale(index: usize, t: f32) -> f32` right after
+  `mote_twinkle`: it maps the alpha twinkle linearly from
+  `[MOTE_TWINKLE_MIN, 1.0]` onto `[MOTE_SIZE_TWINKLE_MIN, 1.0]` (80% cube
+  edge at the trough, 100% at the crest; non-finite `t` returns 1.0 rest
+  size since `mote_twinkle` returns 1.0). `update_motes` now fills a
+  per-mote `sizes` array alongside `centres`/`alphas` and uses
+  `base_half = MOTE_SIZE_M * 0.5` and `half = base_half * sizes[index]` for
+  each cube's corners; alpha twinkle, colour temperature, drift, distance
+  fade, wrap box, material and pooling are unchanged. Module docs,
+  `build_motes_mesh` docs and `update_motes` docs updated; tests
+  `mote_size_scale_twinkles_with_brightness` and
+  `mote_size_scale_constants_and_periodicity` (559 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

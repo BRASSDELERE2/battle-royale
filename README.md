@@ -137,7 +137,12 @@ Working, in the current build:
 - Lobby flow: Minecraft-style main menu (dirt backdrop, beveled stone
   buttons, angled yellow splash text that re-rolls on each return to the
   main menu — Back from a sub-screen or returning from a match — via
-  deterministic seed progression, with the startup splash unchanged; rows:
+  deterministic seed progression, with the startup splash unchanged; the
+  splash's scale pulse comes from the pure guarded `splash_pulse_scale`
+  helper with named constants `SPLASH_PULSE_AMP = 0.09` and
+  `SPLASH_PULSE_RAD_PER_S = 6.0` (same 1.09 crest / 0.91 trough shape as
+  before for finite time, while non-finite time rests at exactly 1.0
+  instead of writing NaN into the UI transform); rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
@@ -283,6 +288,12 @@ Working, in the current build:
   shown only during a live match while the local player is alive (hidden in
   lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
+  The centre death screen (`YOU DIED` plus cause/placement line) now fades
+  in over the first 0.45 s after local death: its alpha ramps linearly
+  0.0 -> 1.0 via `death_fade_alpha` / `death_color` (non-finite or
+  non-positive elapsed is fully transparent), holds fully opaque afterwards
+  and resets when alive again, keeping the `YOU DIED` text content, 28 px
+  size, death red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
@@ -480,7 +491,12 @@ Working, in the current build:
   two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
-  with a fixed per-index phase, and each mote carrying a fixed
+  with a fixed per-index phase, each mote's cube edge also twinkling in
+  step with its alpha from 80% of its edge at the twinkle trough to 100%
+  at the crest via `mote_size_scale` / `MOTE_SIZE_TWINKLE_MIN = 0.8`
+  (non-finite time rests at full size) while alpha twinkle, colour
+  temperature, drift, distance fade and pooling stay unchanged, and each
+  mote carrying a fixed
   deterministic colour temperature interpolated from pale cool blue-white
   `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
   per-index hash `mote_color`, still combined with fade + twinkle and
