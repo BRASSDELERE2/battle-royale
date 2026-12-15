@@ -32,7 +32,10 @@
 //! `SfxEvent::UiHover` tick, and ArrowUp/ArrowDown selection changes in
 //! [`menu_keyboard`] play the same tick when the selected row actually
 //! changes (wraps included; silent on single-row screens, screen-change
-//! resets and non-navigation keys).
+//! resets and non-navigation keys). Enter/Space/ArrowLeft/ArrowRight
+//! keyboard activations play the classic `UiClick` just like pointer
+//! clicks whenever they resolve to a real [`MenuAction`] (at most once
+//! per frame); Esc/Back shortcuts stay silent.
 //!
 //! Settings persistence: [`PersistedSettings`] (RON, via the workspace
 //! `ron`/`serde` deps - no new crates) is loaded in [`install`] *before*
@@ -55,8 +58,10 @@
 //! `reroll_splash_on_main_open`),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
-//! on hover/keyboard-selection and dip on press, UiClick sound, soft
-//! UiHover tick on pointer entry and on keyboard row moves), corner footer
+//! on hover/keyboard-selection and dip on press, UiClick sound on pointer
+//! activation and on Enter/Space/ArrowLeft/ArrowRight keyboard activations
+//! (Esc stays silent), soft UiHover tick on pointer entry and on keyboard
+//! row moves), corner footer
 //! (version bottom-left, hints bottom-right).
 //!
 //! Screenshot aid: `BR_MENU_SCREEN=settings|credits|controls` starts on
@@ -813,14 +818,34 @@ fn menu_keyboard(
         pending.0 = Some(MenuAction::Back);
         return;
     }
+    // Keyboard activations play the classic UiClick like pointer clicks,
+    // but only when they resolve to a real action and at most once per
+    // frame (even if several activation keys fire together). Esc/Back and
+    // ArrowUp/ArrowDown stay silent/ticks-only.
+    let mut clicked = false;
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
-        pending.0 = action_for(menu.screen, menu.selected, 1);
+        let action = action_for(menu.screen, menu.selected, 1);
+        if action.is_some() {
+            clicked = true;
+        }
+        pending.0 = action;
     }
     if keys.just_pressed(KeyCode::ArrowRight) {
-        pending.0 = action_for(menu.screen, menu.selected, 1);
+        let action = action_for(menu.screen, menu.selected, 1);
+        if action.is_some() {
+            clicked = true;
+        }
+        pending.0 = action;
     }
     if keys.just_pressed(KeyCode::ArrowLeft) {
-        pending.0 = action_for(menu.screen, menu.selected, -1);
+        let action = action_for(menu.screen, menu.selected, -1);
+        if action.is_some() {
+            clicked = true;
+        }
+        pending.0 = action;
+    }
+    if clicked && let Some(q) = audio_q.as_mut() {
+        q.push_event(crate::audio::SfxEvent::UiClick);
     }
 }
 
@@ -3808,11 +3833,14 @@ mod tests {
         );
         assert_eq!(queue_len(&app), 0);
 
-        // Enter on Main row 0 activates Play, no hover tick.
+        // Enter on Main row 0 activates Play and plays the UiClick (no hover
+        // tick).
         let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::Enter]);
         app.update();
         assert_eq!(pending(&app), Some(MenuAction::Play));
-        assert_eq!(queue_len(&app), 0);
+        let cues = app.world_mut().resource_mut::<AudioEventQueue>().take_all();
+        assert_eq!(cues.len(), 1);
+        assert!(cues.iter().all(|c| c.event == SfxEvent::UiClick));
 
         // Escape on Controls goes Back, no hover tick.
         let mut app = keyboard_tick_app(
@@ -3842,5 +3870,113 @@ mod tests {
             );
             assert_eq!(menu_nav_tick_needed(before, after), before != after);
         }
+    }
+
+    #[test]
+    fn menu_keyboard_activation_plays_ui_click() {
+        use crate::audio::{AudioEventQueue, SfxEvent};
+        let pending = |app: &App| app.world().resource::<PendingAction>().0;
+        let selected = |app: &App| app.world().resource::<MenuState>().selected;
+        let take_events = |app: &mut App| -> Vec<SfxEvent> {
+            app.world_mut()
+                .resource_mut::<AudioEventQueue>()
+                .take_all()
+                .into_iter()
+                .map(|c| c.event)
+                .collect()
+        };
+        let assert_events = |app: &mut App, want: &[SfxEvent]| {
+            assert_eq!(take_events(app), want);
+        };
+
+        // Main row 0 + Enter -> Play, exactly one UiClick.
+        let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::Enter]);
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Play));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Main row 1 + Space -> OpenSettings, exactly one UiClick.
+        let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 1, &[KeyCode::Space]);
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::OpenSettings));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Settings row 0 (Quality) + ArrowRight -> Quality(1), one UiClick.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            0,
+            &[KeyCode::ArrowRight],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Quality(1)));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Settings row 0 (Quality) + ArrowLeft -> Quality(-1), one UiClick.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            0,
+            &[KeyCode::ArrowLeft],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Quality(-1)));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Main row 4 + Enter -> Quit, exactly one UiClick.
+        let mut app = keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 4, &[KeyCode::Enter]);
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Quit));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Main row 0 + ArrowDown -> selection 1, pending None, one UiHover
+        // tick and no UiClick.
+        let mut app =
+            keyboard_tick_app(MenuScreen::Main, MenuScreen::Main, 0, &[KeyCode::ArrowDown]);
+        app.update();
+        assert_eq!(selected(&app), 1);
+        assert_eq!(pending(&app), None);
+        assert_events(&mut app, &[SfxEvent::UiHover]);
+
+        // Controls + Escape -> Back, queue stays empty (Esc stays silent).
+        let mut app = keyboard_tick_app(
+            MenuScreen::Controls,
+            MenuScreen::Controls,
+            0,
+            &[KeyCode::Escape],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[]);
+
+        // Hidden + Enter -> pending None, queue stays empty.
+        let mut app =
+            keyboard_tick_app(MenuScreen::Hidden, MenuScreen::Hidden, 0, &[KeyCode::Enter]);
+        app.update();
+        assert_eq!(pending(&app), None);
+        assert_events(&mut app, &[]);
+
+        // Credits row 0 + Enter -> Back, exactly one UiClick.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::Enter],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Enter + ArrowLeft on Settings row 0 in the same frame: pending
+        // keeps the last assignment (Quality(-1)) and only one UiClick plays.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            0,
+            &[KeyCode::Enter, KeyCode::ArrowLeft],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Quality(-1)));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
     }
 }
