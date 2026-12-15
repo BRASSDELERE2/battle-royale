@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#481)
+## Client feature/graphics pass (2026-12-15, PRs #394-#484)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -463,7 +463,7 @@
   { ok: true }` plays `SfxEvent::Pickup { rarity: Rarity::Common }` for
   the picker (loot items are weapons with no protocol rarity, so Common
   is the neutral pluck).
-- **Loot pickup highlight (#445)**: `LOOT_HIGHLIGHT_SCALE = 1.18`;
+- **Loot pickup highlight (#445, #484)**: `LOOT_HIGHLIGHT_SCALE = 1.18`;
   `nearest_in_range(iterator, range)` picks the smallest finite distance
   at or below `LOOT_PICKUP_RANGE_M` (first wins ties, non-finite
   distances ignored, `None` for non-finite or non-positive range).
@@ -471,7 +471,18 @@
   `local.state.pos.distance(loot_world_pos(...))` (the same rule and
   distance as the pickup prompt) and scales only that crate; other
   marker beams stay at 1.0 (the highlighted slot's beam now widens too,
-  #465 — see fixed pools above). Scoreboard zone countdown (#456):
+  #465 — see fixed pools above). Highlight pulse (#484):
+  `LOOT_HIGHLIGHT_PULSE_RATE = 4.0`, `LOOT_HIGHLIGHT_PULSE_AMP = 0.08`;
+  `loot_highlight_pulse(t)` = `(t * RATE).sin() * AMP` (non-finite `t` ->
+  0.0); `loot_highlight_scale_at(highlighted, t)` returns 1.0 for
+  non-highlighted slots and `LOOT_HIGHLIGHT_SCALE * (1 + pulse)` for the
+  highlighted one; `loot_highlight_beam_scale_at(highlighted, t)` returns
+  `Vec3::ONE` or `LOOT_HIGHLIGHT_BEAM_SCALE * (1 + pulse)`, so the nearest
+  in-range crate and its beam pulse gently between 0.92x and 1.08x of
+  their static highlight scale. The static helpers are unchanged;
+  `update_loot_visuals` calls the time-aware helpers; tests
+  `loot_highlight_pulse_is_bounded_periodic_and_safe` and
+  `loot_highlight_pulse_scales_only_highlighted_slot`. Scoreboard zone countdown (#456):
   `scoreboard_rows` gained `zone_next_s: f32` and its header is now
   `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m  NEXT {mm}:{ss:02}`;
   non-finite or negative input -> `0:00`, and seconds are truncated like
@@ -606,6 +617,19 @@
   after `handle_menu_action`, clears the flag and writes
   `AppExit::Success`. Tests: `action_map_covers_every_row` updated to 5
   Main rows, new `quit_action_requests_exit_and_system_sends_app_exit`.
+- **Kill-confirm hit-pop polish (#483)**: killing blows use a longer,
+  larger, faster hit pop than normal hits: `KILL_POP_LIFE_S = 0.24` vs
+  `HIT_POP_LIFE_S = 0.16` (`hit_pop_life`), base scale 1.0 vs 0.55
+  (`hit_pop_base_scale`), spin rates `(yaw, pitch)` `(2.2, 3.4)` vs
+  `(1.2, 2.0)` rad/s (`hit_pop_spin_rates`), spark base 12 vs 5
+  (`hit_pop_spark_base`) at speed 2.8 vs 1.8 m/s
+  (`hit_pop_spark_speed`). `hit_pop_scale(killed, t)` clamps `t` to
+  0..=1 (non-finite `t` -> 0.0) and evaluates
+  `base * (0.3 + 1.1 t) * max(1 - t*t, 0.05)`, matching the old normal
+  curve. The update loop and the `VfxEvent::HitPop` emit arm use these
+  helpers (`scaled_count` density scaling preserved); `fire_hit_pop` and
+  the 4-slot pool are unchanged. Tests `hit_pop_kill_profile_helpers` and
+  `hit_pop_scale_curve_bounds_and_kill_boost`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

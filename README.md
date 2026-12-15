@@ -201,11 +201,14 @@ Working, in the current build:
   it), floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (the nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
-  highlight it), and drifting warm dust motes
+  highlight it, and both pulse gently by +-8% at 4 rad/s), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame). Combat VFX are pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
-  death/grapple bursts, local and remote landing/footstep dust, muzzle
+  death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
+  0.16 s), scale larger (1.0 vs 0.55 base), spin faster and burst 12 vs
+  5 sparks (still scaled by effects density), local and remote
+  landing/footstep dust, muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over 0.7 s), a sparkle burst where picked-up loot vanishes, ejected
   brass shell casings on local fire, and bullet-impact scorch decals
