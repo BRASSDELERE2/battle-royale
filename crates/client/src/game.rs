@@ -587,6 +587,13 @@ pub struct Viewmodel {
     /// Weapon id whose finish is currently applied to the materials
     /// above (None until the first update or after a switch).
     pub applied_finish: Option<String>,
+    /// Weapon id seen on the previous viewmodel update (None until the
+    /// first frame). A mismatch against `LocalPlayer::weapon.id` starts
+    /// the switch raise animation; None never animates (startup init).
+    pub last_weapon: Option<String>,
+    /// Seconds remaining on the weapon switch dip/raise curve
+    /// (default 0.0 == at rest).
+    pub switch_timer: f32,
 }
 
 /// Viewmodel color scheme for one weapon: sRGB base colors for the
@@ -2498,6 +2505,80 @@ fn reload_roll(reloading: f32, reload_s: f32) -> f32 {
     reload_dip(reloading, reload_s) * RELOAD_ROLL_RAD
 }
 
+/// Total duration (seconds) of the weapon switch dip/raise: the old gun
+/// drops away and the new one comes back up over roughly a fifth of a
+/// second. Short enough to feel snappy between shots, long enough to be
+/// read as a deliberate swap rather than a flicker.
+const SWITCH_ANIM_S: f32 = 0.22;
+/// Peak downward drop (metres) of the viewmodel at the middle of a
+/// switch. Slightly deeper than the reload dip: the gun drops mostly
+/// out of the sight line while the hands swap weapons.
+const SWITCH_DIP_M: f32 = 0.16;
+/// Peak rearward pull (metres) during the switch, drawing the weapon
+/// back toward the body as it drops.
+const SWITCH_BACK_M: f32 = 0.06;
+/// Peak roll about the view axis (radians, ~12.6 deg): a small sideways
+/// cant so the raise reads as the hand swinging the fresh gun up.
+const SWITCH_ROLL_RAD: f32 = 0.22;
+
+/// Weapon switch dip weight, `0.0..=1.0`, for the viewmodel animation.
+///
+/// `timer` is the seconds remaining on [`SWITCH_ANIM_S`] (`0` == at
+/// rest) and `duration` is the total window. Returns `0.0` for idle or
+/// invalid (non-finite, zero/negative duration) inputs so the viewmodel
+/// sits at its exact rest pose. Otherwise the progress
+/// `p = 1 - timer / duration` is mapped through `sin(pi * p)`: `0` at
+/// the switch instant, `1` at the midpoint (weapon fully lowered) and
+/// `0` again as the timer expires (weapon fully raised), with zero
+/// velocity at both ends so the swap eases in and out.
+fn switch_dip(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    // Out-of-range timers clamp to the ends of the curve instead of
+    // wrapping: > duration gives p == 0 (no dip), <= 0 was handled above.
+    let p = (1.0 - timer / duration).clamp(0.0, 1.0);
+    (std::f32::consts::PI * p).sin().clamp(0.0, 1.0)
+}
+
+/// Advance the switch timer by one frame and restart it when the
+/// equipped weapon id changes.
+///
+/// Steady state decays the remaining timer toward `0.0` (never
+/// negative). If we have seen a previous weapon (`prev_weapon` is
+/// `Some`) and it differs from `now_weapon`, the timer is restarted at
+/// [`SWITCH_ANIM_S`], even if a previous switch animation was still
+/// running, so rapid swaps always play the full raise. `prev_weapon ==
+/// None` is the first frame after startup (or a respawn reset): it only
+/// initializes `last_weapon` and must not animate. A non-finite `dt`
+/// (clock glitch) neither decays into NaN nor restarts the timer — the
+/// current finite timer is clamped into range and returned.
+fn next_switch_timer(
+    current_timer: f32,
+    prev_weapon: Option<&str>,
+    now_weapon: &str,
+    dt: f32,
+) -> f32 {
+    let current = if current_timer.is_finite() {
+        current_timer.clamp(0.0, SWITCH_ANIM_S)
+    } else {
+        0.0
+    };
+    // No previous id yet (first frame / startup): only initialize
+    // `last_weapon`, never animate.
+    let Some(prev) = prev_weapon else {
+        return 0.0;
+    };
+    if !dt.is_finite() {
+        return current;
+    }
+    if prev != now_weapon {
+        SWITCH_ANIM_S
+    } else {
+        (current - dt.max(0.0)).max(0.0)
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_viewmodel(
     time: Res<Time>,
@@ -2529,6 +2610,21 @@ fn update_viewmodel(
     if viewmodel.applied_finish.as_deref() != Some(local.weapon.id.as_str()) {
         apply_weapon_finish(&mut viewmodel, &mut materials, &local.weapon.id);
     }
+    // Weapon switch / pickup: advance the dip/raise timer and restart it
+    // whenever the equipped id changed (keys 1/2/3, Q, pickups, server
+    // WeaponState). `last_weapon` is only allocated on an actual change;
+    // the first frame just records the starting weapon with no animation.
+    let switch_timer = next_switch_timer(
+        viewmodel.switch_timer,
+        viewmodel.last_weapon.as_deref(),
+        &local.weapon.id,
+        dt,
+    );
+    viewmodel.switch_timer = switch_timer;
+    if viewmodel.last_weapon.as_deref() != Some(local.weapon.id.as_str()) {
+        viewmodel.last_weapon = Some(local.weapon.id.clone());
+    }
+    let sw = switch_dip(switch_timer, SWITCH_ANIM_S);
 
     let mut cam_tf: Option<Transform> = None;
     let mut fallback_tf: Option<Transform> = None;
@@ -2564,13 +2660,22 @@ fn update_viewmodel(
         + up * local.recoil * 0.02
         // Dip: drop toward the hip and pull back toward the shoulder.
         - up * dip * RELOAD_DIP_DOWN_M
-        - fwd * dip * RELOAD_DIP_BACK_M;
+        - fwd * dip * RELOAD_DIP_BACK_M
+        // Switch raise: drop further and pull back while swapping guns.
+        // Added on top of the reload terms so both animations can blend;
+        // `sw` is exactly 0.0 at rest, leaving `base` bit-identical.
+        - up * sw * SWITCH_DIP_M
+        - fwd * sw * SWITCH_BACK_M;
     // Roll about the view axis (local -Z) and pitch the muzzle down
     // (negative local X): a small, camera-relative "magazine change"
     // cant applied to the rigid weapon pose. Identity when not reloading.
-    let view_rot = if dip > 0.0 {
+    // The switch roll shares the same view-axis rotation so every part
+    // and the muzzle light ride the same rigid pose; when both weights
+    // are 0.0 the branch is skipped and the rotation is the bare camera.
+    let view_roll = roll + sw * SWITCH_ROLL_RAD;
+    let view_rot = if dip > 0.0 || sw > 0.0 {
         cam_tf.rotation
-            * Quat::from_axis_angle(Vec3::NEG_Z, roll)
+            * Quat::from_axis_angle(Vec3::NEG_Z, view_roll)
             * Quat::from_axis_angle(Vec3::X, -dip * RELOAD_PITCH_RAD)
     } else {
         cam_tf.rotation
@@ -3259,5 +3364,128 @@ mod tests {
                 Quat::IDENTITY
             );
         }
+    }
+
+    #[test]
+    fn switch_dip_idle_and_invalid_inputs_are_zero() {
+        // Idle: no timer or timer past the window, and zero/negative
+        // durations cannot be normalised.
+        assert_eq!(switch_dip(0.0, SWITCH_ANIM_S), 0.0);
+        assert_eq!(switch_dip(-0.5, SWITCH_ANIM_S), 0.0);
+        assert_eq!(switch_dip(0.5, 0.0), 0.0);
+        assert_eq!(switch_dip(0.5, -1.0), 0.0);
+        // Non-finite timers or durations are rejected before comparing.
+        assert_eq!(switch_dip(f32::NAN, SWITCH_ANIM_S), 0.0);
+        assert_eq!(switch_dip(f32::INFINITY, SWITCH_ANIM_S), 0.0);
+        assert_eq!(switch_dip(f32::NEG_INFINITY, SWITCH_ANIM_S), 0.0);
+        assert_eq!(switch_dip(0.1, f32::NAN), 0.0);
+        assert_eq!(switch_dip(0.1, f32::INFINITY), 0.0);
+        // Switch instant: timer == duration -> p == 0 -> no dip yet.
+        assert_eq!(switch_dip(SWITCH_ANIM_S, SWITCH_ANIM_S), 0.0);
+        // Stale timer longer than the window clamps to the start.
+        assert_eq!(switch_dip(SWITCH_ANIM_S * 2.0, SWITCH_ANIM_S), 0.0);
+    }
+
+    #[test]
+    fn switch_dip_peaks_at_midpoint_is_symmetric_and_bounded() {
+        // Peak: sin(pi * 0.5) == 1.0 halfway through the raise.
+        let mid = switch_dip(SWITCH_ANIM_S * 0.5, SWITCH_ANIM_S);
+        assert!((mid - 1.0).abs() < 1e-5, "midpoint dip {mid} != 1.0");
+        // Ends: essentially zero near the timer expiring.
+        assert!(switch_dip(1e-6, SWITCH_ANIM_S) < 1e-4);
+        assert!(switch_dip(SWITCH_ANIM_S - 1e-6, SWITCH_ANIM_S) < 1e-4);
+        // Symmetric around the midpoint.
+        for i in 1..20 {
+            let timer = SWITCH_ANIM_S * (i as f32) / 20.0;
+            let mirrored = SWITCH_ANIM_S - timer;
+            let (a, b) = (
+                switch_dip(timer, SWITCH_ANIM_S),
+                switch_dip(mirrored, SWITCH_ANIM_S),
+            );
+            assert!(
+                (a - b).abs() < 1e-5,
+                "asymmetric at timer {timer}: {a} vs {b}"
+            );
+        }
+        // Finite and bounded across out-of-range inputs.
+        let timers = [
+            -1.0,
+            0.0,
+            1e-6,
+            SWITCH_ANIM_S * 0.25,
+            SWITCH_ANIM_S * 0.5,
+            SWITCH_ANIM_S * 0.75,
+            SWITCH_ANIM_S,
+            SWITCH_ANIM_S * 3.0,
+            1e30,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for &t in &timers {
+            let d = switch_dip(t, SWITCH_ANIM_S);
+            assert!(d.is_finite(), "switch_dip({t}) = {d} not finite");
+            assert!((0.0..=1.0).contains(&d), "switch_dip({t}) = {d}");
+        }
+    }
+
+    #[test]
+    fn next_switch_timer_first_frame_initializes_without_animating() {
+        // Startup: no previous weapon id -> no dip even if a timer is
+        // passed; the caller records `last_weapon` separately.
+        assert_eq!(next_switch_timer(0.0, None, "rifle", 0.016), 0.0);
+        assert_eq!(next_switch_timer(0.1, None, "shotgun", 0.016), 0.0);
+        assert_eq!(next_switch_timer(0.0, None, "rifle", f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn next_switch_timer_decays_same_weapon_and_clamps_at_zero() {
+        let decayed = next_switch_timer(0.1, Some("rifle"), "rifle", 0.03);
+        assert!((decayed - 0.07).abs() < 1e-6, "decayed {decayed} != 0.07");
+        assert_eq!(next_switch_timer(0.03, Some("rifle"), "rifle", 0.03), 0.0);
+        assert_eq!(next_switch_timer(0.01, Some("rifle"), "rifle", 0.5), 0.0);
+        assert_eq!(next_switch_timer(0.0, Some("rifle"), "rifle", 0.03), 0.0);
+        // Negative dt never grows the timer.
+        assert_eq!(next_switch_timer(0.1, Some("rifle"), "rifle", -1.0), 0.1);
+        // Timer never goes negative.
+        for i in 0..40 {
+            let mut t = SWITCH_ANIM_S;
+            for _ in 0..i {
+                t = next_switch_timer(t, Some("rifle"), "rifle", 0.016);
+                assert!(t >= 0.0 && t.is_finite(), "timer {t} at step {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn next_switch_timer_change_restarts_full_animation() {
+        // Idle -> change starts the full window.
+        assert_eq!(
+            next_switch_timer(0.0, Some("rifle"), "shotgun", 0.016),
+            SWITCH_ANIM_S
+        );
+        // Change while a previous timer is still running restarts it.
+        assert_eq!(
+            next_switch_timer(0.05, Some("rifle"), "shotgun", 0.016),
+            SWITCH_ANIM_S
+        );
+        assert_eq!(
+            next_switch_timer(0.21, Some("shotgun"), "sniper", 0.016),
+            SWITCH_ANIM_S
+        );
+        // Non-finite dt must neither produce NaN nor restart on a change.
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = next_switch_timer(0.1, Some("rifle"), "shotgun", dt);
+            assert!(t.is_finite(), "dt {dt} gave {t}");
+            assert_eq!(t, 0.1);
+            let same = next_switch_timer(0.1, Some("rifle"), "rifle", dt);
+            assert_eq!(same, 0.1);
+        }
+        // Non-finite incoming timer is sanitized instead of propagating.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = next_switch_timer(bad, Some("rifle"), "rifle", 0.016);
+            assert!(t.is_finite() && t >= 0.0, "bad timer {bad} gave {t}");
+        }
+        // First frame of a fresh swap (timer 0, same weapon) stays idle.
+        assert_eq!(next_switch_timer(0.0, Some("rifle"), "rifle", 0.016), 0.0);
     }
 }
