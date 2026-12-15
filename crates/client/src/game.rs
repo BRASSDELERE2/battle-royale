@@ -2414,6 +2414,11 @@ fn net_recv(
                         let pos = loot_vanish_pos(item.pos_cm);
                         vfx_q.grapple_spark(pos);
                         vfx_q.dust_puff(pos, 3);
+                        // Spatial loot-drop cue at the same vanish anchor
+                        // (the crate's hover point) so local and remote
+                        // pickups are heard coming from where the crate
+                        // was, with distance attenuation/occlusion.
+                        audio_q.push(AudioCue::at(SfxEvent::LootDrop, pos));
                     }
                     local.loot_items.retain(|i| i.loot_id != loot_id);
                 }
@@ -2422,6 +2427,15 @@ fn net_recv(
                     ok,
                     reason,
                 } => {
+                    // Local pickup confirmation pluck, played only when the
+                    // server accepts the pickup. Loot items are weapons and
+                    // carry no rarity in the protocol, so use the neutral
+                    // Common pluck variant.
+                    if ok {
+                        audio_q.push_event(SfxEvent::Pickup {
+                            rarity: shared::data::Rarity::Common,
+                        });
+                    }
                     eprintln!("client: LootPickupResult loot={loot_id} ok={ok} ({reason})");
                 }
                 // === INTEGRATOR PATCH POINT (one place, post-merge) ===
