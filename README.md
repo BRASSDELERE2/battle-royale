@@ -189,7 +189,11 @@ Working, in the current build:
   `GRAPPLE ATTACHED` and `GRAPPLE CD x.xs` states), hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
-  hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
+  hits; the ticks also turn red-orange when the aim ray is on a live enemy
+  — within 0.55 m of their centre 0.9 m above their interpolated feet,
+  inside weapon range and not blocked by closer world geometry — with
+  colour priority reload dim, then hit/kill flash, then enemy-target red,
+  then the normal colour), compass, zone timer, a colour-coded kill feed (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
   an empty or whitespace-only name falls back to `You > kill confirmed`),
@@ -318,7 +322,12 @@ Working, in the current build:
   variation, a translucent cylindrical zone boundary wall that tracks
   the shrinking radius (live matches only, breathing gently between 88%
   and 100% opacity at 0.9 rad/s while you are inside it and pulsing more
-  strongly between 65% and 100% at 5 rad/s while you are outside it),
+  strongly between 65% and 100% at 5 rad/s while you are outside it, and
+  shifting from electric blue to a warm orange-red danger tint while you
+  are outside it via an HDR linear RGB multiplier [3.6, 0.75, 0.28] on
+  the material base colour, so `ZONE_WALL_RGB * tint` = (0.90, 0.41, 0.28)
+  linear; neutral white inside keeps the electric-blue look unchanged
+  and the alpha pulse/breath, geometry and visibility are untouched),
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (each weapon's beam now
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /

@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#573)
+## Client feature/graphics pass (2026-12-15, PRs #394-#576)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1405,6 +1405,50 @@
   updated; tests `loot_beam_weapon_scale_per_weapon_and_catalog`,
   `loot_beam_center_y_for_scales_with_weapon_height`,
   `loot_beam_scale_for_combines_weapon_and_highlight`.
+- **Zone wall warm danger tint outside (#575)**: `zone_fx.rs` gains
+  `pub const ZONE_WALL_DANGER_TINT_RGB: [f32; 3] = [3.6, 0.75, 0.28]`,
+  an HDR linear RGB multiplier on the wall material base colour while
+  outside (`ZONE_WALL_RGB * tint` = (0.90, 0.41, 0.28) linear), plus pure
+  `pub fn wall_tint_rgb(outside: bool) -> [f32; 3]` (tint outside,
+  `[1.0, 1.0, 1.0]` inside) and pure
+  `pub fn wall_base_color(outside: bool, alpha: f32) -> Color`
+  (`Color::linear_rgba(tint.r, tint.g, tint.b, alpha)`; non-finite alpha
+  -> 1.0, finite clamped `0.0..=1.0`). `update_zone_wall` computes
+  `want = scale.map(|_| wall_base_color(outside, alpha))` once before the
+  loop and updates `mat.base_color` only when shown and different; the old
+  `Color::srgba(1.0, 1.0, 1.0, alpha)` is gone. Inside neutral white
+  renders identically to the previous colour; alpha pulse/breath
+  (`wall_shimmer_alpha`), geometry, winding, material flags and visibility
+  are unchanged. Module "Look"/"Danger pulse" docs and `update_zone_wall`
+  docs updated; tests `wall_tint_rgb_neutral_inside_and_warm_outside` and
+  `wall_base_color_applies_tint_and_alpha_guards`.
+- **Enemy-target crosshair tint (#576)**: `hud.rs` gains
+  `pub const CROSSHAIR_TARGET_RADIUS_M: f32 = 0.55`, private
+  `CROSS_TARGET_COLOR = Color::srgba(1.0, 0.28, 0.22, 0.95)`, pure
+  `pub fn aim_direction(yaw, pitch) -> Vec3` mirroring `game::aim_dir`
+  (non-finite -> `Vec3::NEG_Z`, finite -> finite unit vector), pure
+  `pub fn crosshair_hits_target(origin, aim_dir, range, world_clip,
+  center) -> bool` (normalizes aim, rejects non-finite/zero aim,
+  non-positive/non-finite range, requires `0 < along < range` and
+  `along <= world_clip` with finite `world_clip` clamped `0..=range` and
+  non-finite `world_clip` treated as no world hit, perpendicular distance
+  below 0.55 m), and pure
+  `pub fn crosshair_color(reloading, hit, killed, on_enemy) -> Color`
+  with precedence reload dim > hit white / kill red-orange flash >
+  enemy-target red `CROSS_TARGET_COLOR` > normal white `CROSS_COLOR`.
+  `update_hud` computes `on_enemy` only when `cross_show &&
+  local.reloading <= 0.0 && !show_hit` (no allocation), using
+  `local.state.eye_pos()`, `aim_direction(cam.yaw, cam.pitch)`,
+  `local.weapon.range_m`, world clip via
+  `world.grid.raycast(...).map(|h| origin.distance(h.point)).unwrap_or(range)`,
+  `net.server_now_estimate()`, `crate::game::INTERP_DELAY_S`, skipping own
+  `net.player_id` and dead/unsampled remotes, target centre
+  `p + Vec3::new(0.0, 0.9, 0.0)`. Module docs and crosshair comment
+  updated; tests `crosshair_hits_target_detects_centered_and_edge_enemies`,
+  `crosshair_hits_target_respects_world_occlusion`,
+  `crosshair_hits_target_guards_non_finite_and_degenerate`,
+  `aim_direction_matches_fire_path_and_guards` and
+  `crosshair_color_priority_reload_hit_target_normal`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
