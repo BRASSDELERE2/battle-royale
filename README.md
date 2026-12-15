@@ -321,8 +321,11 @@ Working, in the current build:
   shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
   the base flash grows from 0.13 to 0.22 over its 0.08 s life before that
   multiplier), a reload
-  dip/roll animation, a weapon switch raise animation, a camera look
-  sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
+  dip/roll animation whose dip and roll amplitude scale per weapon
+  (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
+  rifle/unknown 1.0x baseline, with both values exactly 0.0 at rest so the
+  resting pose and rotation stay unchanged), a weapon switch raise animation,
+  a camera look sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead), a sprint pose (while
   sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
