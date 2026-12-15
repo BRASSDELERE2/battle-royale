@@ -30,6 +30,14 @@
 //! whenever the radius is missing or invalid; shown only during the live
 //! match (`lobby_state == 2`) with a finite positive radius.
 //!
+//! Danger pulse: while the local player is outside the zone cylinder
+//! ([`is_outside_zone`], horizontal XZ distance past the radius, matching
+//! the server), the wall material's base-colour alpha is modulated by
+//! [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at
+//! [`ZONE_WALL_PULSE_RAD_PER_S`]; inside the zone it stays steady at 1.0.
+//! The multiplier composes with the baked vertex-alpha fade, so the
+//! top-to-ground gradient is preserved.
+//!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -145,6 +153,41 @@ pub fn zone_wall_visible(lobby_state: u8, radius: f32) -> bool {
     lobby_state == 2 && radius.is_finite() && radius > 0.0
 }
 
+/// Lowest alpha multiplier of the outside-zone danger pulse (the wall
+/// breathes between this and 1.0 while the local player is taking zone
+/// damage, warning them without covering the view).
+pub const ZONE_WALL_PULSE_MIN_ALPHA: f32 = 0.65;
+/// Angular rate (rad/s) of the outside-zone pulse.
+pub const ZONE_WALL_PULSE_RAD_PER_S: f32 = 5.0;
+
+/// True when `pos` lies outside the zone cylinder centred at `centre`
+/// with `radius`: horizontal XZ distance strictly greater than `radius`
+/// (vertical offset ignored — the zone is an infinite cylinder, matching
+/// `shared::zone::ZoneState::is_outside`). Non-finite inputs or a
+/// non-positive radius answer false (never pulse on bad data).
+pub fn is_outside_zone(pos: Vec3, centre: Vec3, radius: f32) -> bool {
+    if !pos.is_finite() || !centre.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return false;
+    }
+    let dx = pos.x - centre.x;
+    let dz = pos.z - centre.z;
+    (dx * dx + dz * dz).sqrt() > radius
+}
+
+/// Alpha multiplier applied to the wall material's base colour: 1.0
+/// (steady) while the local player is inside the zone or the time is
+/// non-finite; while outside, a smooth sine pulse between
+/// [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`].
+/// Multiplies the baked vertex alpha, so the wall fade toward its top
+/// stays intact.
+pub fn wall_alpha_pulse(t: f32, outside: bool) -> f32 {
+    if !outside || !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin();
+    ZONE_WALL_PULSE_MIN_ALPHA + (1.0 - ZONE_WALL_PULSE_MIN_ALPHA) * s
+}
+
 /// Startup system: spawn the single zone-wall entity hidden at the origin.
 /// `update_zone_wall` positions, scales and reveals it once a live match
 /// radius arrives.
@@ -175,13 +218,23 @@ pub fn spawn_zone_wall(
 }
 
 /// Update system: follow the local player's zone radius and lobby state,
-/// positioning the wall at the grid-centred zone origin. Uses `Option`
-/// resources so test/headless Apps without game resources never panic, and
-/// does no per-frame allocation.
+/// positioning the wall at the grid-centred zone origin and pulsing its
+/// alpha while the local player is outside the zone (danger warning).
+/// Uses `Option` resources so test/headless Apps without game resources
+/// never panic, and does no per-frame allocation.
 pub fn update_zone_wall(
+    time: Res<Time>,
     world: Option<Res<LocalWorld>>,
     local: Option<Res<LocalPlayer>>,
-    mut walls: Query<(&mut Transform, &mut Visibility), With<ZoneWall>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut walls: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        With<ZoneWall>,
+    >,
 ) {
     let (lobby_state, radius) = match local.as_deref() {
         Some(local) => (local.lobby_state, local.zone_radius),
@@ -191,16 +244,30 @@ pub fn update_zone_wall(
         .as_deref()
         .map(|world| zone_center_for_grid(world.grid.dims))
         .unwrap_or(Vec3::ZERO);
+    let outside = local
+        .as_deref()
+        .is_some_and(|local| is_outside_zone(local.state.pos, centre, radius));
     let scale = if zone_wall_visible(lobby_state, radius) {
         zone_wall_scale(radius)
     } else {
         None
     };
-    for (mut transform, mut visibility) in &mut walls {
+    let alpha = if scale.is_some() {
+        wall_alpha_pulse(time.elapsed_secs(), outside)
+    } else {
+        1.0
+    };
+    for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
             transform.scale = scale;
             *visibility = Visibility::Inherited;
+            if let Some(mut mat) = materials.get_mut(&material.0) {
+                let want = Color::srgba(1.0, 1.0, 1.0, alpha);
+                if mat.base_color != want {
+                    mat.base_color = want;
+                }
+            }
         } else {
             *visibility = Visibility::Hidden;
         }
@@ -388,5 +455,76 @@ mod tests {
         assert!(!zone_wall_visible(2, -1.0));
         assert!(!zone_wall_visible(2, f32::NAN));
         assert!(!zone_wall_visible(2, f32::INFINITY));
+    }
+
+    #[test]
+    fn is_outside_zone_matches_horizontal_cylinder() {
+        let centre = Vec3::new(32.0, 0.0, 32.0);
+        // Inside and at the origin: false.
+        assert!(!is_outside_zone(Vec3::new(32.0, 1.0, 32.0), centre, 50.0));
+        assert!(!is_outside_zone(Vec3::new(40.0, 2.0, 32.0), centre, 50.0));
+        // Exactly on the boundary is still inside (strictly greater wins).
+        assert!(!is_outside_zone(Vec3::new(82.0, 0.0, 32.0), centre, 50.0));
+        // Just past the boundary: true.
+        assert!(is_outside_zone(Vec3::new(82.5, 0.0, 32.0), centre, 50.0));
+        // Vertical offset is ignored (infinite cylinder, like the server).
+        assert!(!is_outside_zone(Vec3::new(32.0, 500.0, 32.0), centre, 50.0));
+        assert!(is_outside_zone(Vec3::new(32.0, 0.0, -20.0), centre, 50.0));
+        // Diagonal distance uses XZ radius, not per-axis bounds.
+        assert!(is_outside_zone(Vec3::new(68.0, 0.0, 68.0), centre, 50.0));
+        // Degenerate / non-finite inputs never report outside.
+        assert!(!is_outside_zone(
+            Vec3::new(f32::NAN, 0.0, 32.0),
+            centre,
+            50.0
+        ));
+        assert!(!is_outside_zone(Vec3::new(32.0, 0.0, 32.0), centre, 0.0));
+        assert!(!is_outside_zone(Vec3::new(32.0, 0.0, 32.0), centre, -5.0));
+        assert!(!is_outside_zone(
+            Vec3::new(32.0, 0.0, 32.0),
+            centre,
+            f32::NAN
+        ));
+        assert!(!is_outside_zone(
+            Vec3::new(32.0, 0.0, 32.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            50.0
+        ));
+    }
+
+    #[test]
+    fn wall_alpha_pulse_steady_inside_and_bounded_outside() {
+        // Inside the zone: steady 1.0 regardless of time.
+        for t in [0.0, 0.37, 1.0, 12.5, -3.0] {
+            assert_eq!(wall_alpha_pulse(t, false), 1.0);
+        }
+        // Outside: bounded in [MIN, 1.0], deterministic, non-constant.
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.031;
+            let a = wall_alpha_pulse(t, true);
+            assert!(a.is_finite());
+            assert!(
+                ((ZONE_WALL_PULSE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&a),
+                "pulse {a} out of range"
+            );
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        assert!(
+            lo < ZONE_WALL_PULSE_MIN_ALPHA + 0.02,
+            "pulse never dips: {lo}"
+        );
+        assert!(hi > 1.0 - 0.02, "pulse never peaks: {hi}");
+        // Exact trough and crest: sin = -1 at 3*PI/2, sin = 1 at PI/2.
+        let w = ZONE_WALL_PULSE_RAD_PER_S;
+        let trough = wall_alpha_pulse(1.5 * std::f32::consts::PI / w, true);
+        let crest = wall_alpha_pulse(0.5 * std::f32::consts::PI / w, true);
+        assert!((trough - ZONE_WALL_PULSE_MIN_ALPHA).abs() < 1e-4);
+        assert!((crest - 1.0).abs() < 1e-4);
+        // Non-finite time never pulses.
+        assert_eq!(wall_alpha_pulse(f32::NAN, true), 1.0);
+        assert_eq!(wall_alpha_pulse(f32::INFINITY, true), 1.0);
     }
 }
