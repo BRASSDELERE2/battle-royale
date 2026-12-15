@@ -35,7 +35,11 @@
 //! additive base and emissive colours breathe from warm gold toward a
 //! brighter warm-white peak via [`grapple_aim_glow`] (both driven by the same
 //! sine phase), so the marker shimmers more readably against grappleable
-//! surfaces. It never casts or receives shadows
+//! surfaces. On the first frame it appears for a new aim anchor it also plays
+//! a brief one-shot scale pop ([`grapple_aim_appear_pop`]): 1.30x decaying
+//! linearly to rest over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s), multiplied
+//! into the pulse scale, restarted when the aim moves to a different anchor or
+//! after the marker was hidden and reappears. It never casts or receives shadows
 //! (`NotShadowCaster`, `NotShadowReceiver`) and is never frustum-culled
 //! (`NoFrustumCulling`) because its scale changes every frame.
 //!
@@ -97,6 +101,16 @@ const GRAPPLE_AIM_GLOW_RGB: [f32; 3] = [1.0, 0.96, 0.68];
 const GRAPPLE_AIM_BASE_EMISSIVE: [f32; 3] = [1.6, 1.2, 0.4];
 /// Bright warm-white emissive sRGB peak colour at the crest.
 const GRAPPLE_AIM_GLOW_EMISSIVE: [f32; 3] = [2.2, 1.75, 0.8];
+
+/// Duration (seconds) of the one-shot appearance scale pop on the grapple
+/// aim marker: the pop factor starts at `1.0 + GRAPPLE_AIM_APPEAR_POP_AMP`
+/// and decays linearly back to `1.0` over this window (snappier than the
+/// attached-anchor pop window [`GRAPPLE_ANCHOR_ATTACH_POP_S`]).
+pub const GRAPPLE_AIM_APPEAR_POP_S: f32 = 0.16;
+/// Fractional extra scale at the instant the aim marker appears for a new
+/// aim anchor: peak pop factor is `1.0 + AMP` (1.30, slightly subtler than
+/// the attached-anchor pop [`GRAPPLE_ANCHOR_ATTACH_POP_AMP`]).
+pub const GRAPPLE_AIM_APPEAR_POP_AMP: f32 = 0.30;
 
 /// Uniform attached-anchor marker size in metres at zero pulse (slightly
 /// larger than the aim marker).
@@ -169,6 +183,23 @@ pub fn grapple_aim_marker_scale(t: f32) -> f32 {
         return GRAPPLE_AIM_MARKER_SIZE_M;
     }
     GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP * (t * GRAPPLE_AIM_PULSE_RATE).sin())
+}
+
+/// Appearance scale factor for the grapple aim marker at `age` seconds
+/// since the marker first appeared for the current aim anchor: `1.0` for
+/// non-finite `age` or once `age >= GRAPPLE_AIM_APPEAR_POP_S`;
+/// `1.0 + GRAPPLE_AIM_APPEAR_POP_AMP` (1.30) at `age <= 0.0`; otherwise
+/// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+/// to rest. Bounded `1.0..=1.30`, finite and deterministic. Pure.
+pub fn grapple_aim_appear_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_AIM_APPEAR_POP_AMP;
+    }
+    let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    1.0 + GRAPPLE_AIM_APPEAR_POP_AMP * (1.0 - t)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
@@ -343,12 +374,19 @@ pub fn spawn_grapple_aim_marker(
 /// finite aim anchor ([`grapple_aim_visible`]), so it stays hidden in the
 /// lobby, countdown and ended states. In sync with the scale pulse it spins
 /// about Y and pulses its material glow ([`grapple_aim_glow`]) from warm gold
-/// toward a brighter warm-white peak. Uses `Option<Res<LocalPlayer>>` and
-/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps without
-/// game resources or an asset plugin never panic, and does no per-frame
-/// allocation.
+/// toward a brighter warm-white peak. On the first frame the marker appears
+/// for a new aim anchor it also plays a one-shot appearance scale pop: the
+/// scale is multiplied by [`grapple_aim_appear_pop`], starting at 1.30x and
+/// decaying linearly back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s);
+/// moving the aim to a different anchor or reappearing after being hidden
+/// restarts the pop (tracked with `Local` state). Uses optional resources
+/// (`Option<Res<LocalPlayer>>`, `Option<ResMut<Assets<StandardMaterial>>>`)
+/// so headless/test Apps without game resources or an asset plugin never
+/// panic, and does no per-frame allocation.
 pub fn update_grapple_aim(
     time: Res<Time>,
+    mut last_target: Local<Option<Vec3>>,
+    mut appear_age: Local<f32>,
     local: Option<Res<LocalPlayer>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     camera: Query<&Transform, With<WorldCamera>>,
@@ -369,12 +407,22 @@ pub fn update_grapple_aim(
     });
     let eye = camera.iter().next().map(|t| t.translation);
     if let (Some(anchor), Some(eye)) = (target, eye) {
+        if *last_target != Some(anchor) {
+            *last_target = Some(anchor);
+            *appear_age = 0.0;
+        } else {
+            let dt = time.delta_secs();
+            if dt.is_finite() && dt > 0.0 {
+                *appear_age = (*appear_age + dt).min(GRAPPLE_AIM_APPEAR_POP_S);
+            }
+        }
+        let pop = grapple_aim_appear_pop(*appear_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_aim_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE);
-            tf.scale = Vec3::splat(grapple_aim_marker_scale(t));
+            tf.scale = Vec3::splat(grapple_aim_marker_scale(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
@@ -384,6 +432,8 @@ pub fn update_grapple_aim(
             }
         }
     } else {
+        *last_target = None;
+        *appear_age = 0.0;
         for (_, mut vis, _) in &mut marker {
             *vis = Visibility::Hidden;
         }
@@ -906,6 +956,134 @@ mod tests {
                 rest * grapple_anchor_attach_pop(0.0)
             );
         }
+    }
+
+    #[test]
+    fn grapple_aim_appear_pop_decays_to_rest() {
+        let window = GRAPPLE_AIM_APPEAR_POP_S;
+        let amp = GRAPPLE_AIM_APPEAR_POP_AMP;
+        assert!(window.is_finite() && window > 0.0, "window {window}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0, "amp {amp}");
+        let peak_factor = 1.0 + amp;
+        assert!((peak_factor - 1.30).abs() < 1e-5, "peak {peak_factor}");
+        let size = GRAPPLE_AIM_MARKER_SIZE_M;
+        let pulse_amp = GRAPPLE_AIM_PULSE_AMP;
+        let peak_size = size * (1.0 + pulse_amp) * peak_factor;
+        assert!(
+            peak_size.is_finite() && peak_size > 0.0 && peak_size < 0.5,
+            "peak marker size {peak_size} out of bounds"
+        );
+
+        // Non-finite age rests at exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_aim_appear_pop(bad), 1.0);
+        }
+        // Fresh appearance and negative age clamp to the peak factor (1.30).
+        assert!((grapple_aim_appear_pop(0.0) - peak_factor).abs() < 1e-5);
+        assert!((grapple_aim_appear_pop(0.0) - 1.30).abs() < 1e-5);
+        assert!((grapple_aim_appear_pop(-0.05) - 1.30).abs() < 1e-5);
+        assert!((grapple_aim_appear_pop(-0.05) - peak_factor).abs() < 1e-5);
+        // End of the window and beyond rest at 1.0.
+        assert!((grapple_aim_appear_pop(window) - 1.0).abs() < 1e-5);
+        assert_eq!(grapple_aim_appear_pop(window * 2.0), 1.0);
+        // Halfway through the window: linear midpoint (1.15).
+        let mid = grapple_aim_appear_pop(window * 0.5);
+        assert!((mid - 1.15).abs() < 1e-5, "mid {mid}");
+        assert!((mid - (1.0 + 0.5 * amp)).abs() < 1e-5, "mid {mid}");
+
+        // Sweep: finite, bounded, non-increasing in age, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = window * i as f32 / 100.0;
+            let p = grapple_aim_appear_pop(age);
+            assert!(p.is_finite(), "non-finite pop at age {age}");
+            assert!(
+                p >= 1.0 - 1e-5 && p <= peak_factor + 1e-5,
+                "pop {p} out of bounds at age {age}"
+            );
+            assert!(
+                p <= prev + 1e-6,
+                "pop increased at age {age}: {p} vs {prev}"
+            );
+            assert_eq!(p, grapple_aim_appear_pop(age));
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn grapple_aim_appear_pop_multiplies_marker_scale() {
+        let window = GRAPPLE_AIM_APPEAR_POP_S;
+        let fresh = grapple_aim_appear_pop(0.0);
+        assert!((fresh - 1.30).abs() < 1e-5);
+        for t in [0.0f32, 0.4, 1.234] {
+            let rest = grapple_aim_marker_scale(t);
+            let popped = rest * fresh;
+            let expected = rest * 1.30;
+            assert!(
+                (popped - expected).abs() < 1e-5,
+                "t={t} popped {popped} vs expected {expected}"
+            );
+            assert!(popped > rest, "t={t} pop {popped} not above rest {rest}");
+            // At the end of the window the pop factor is exactly 1.0, so the
+            // product equals the resting pulse scale bit-for-bit.
+            let settled = rest * grapple_aim_appear_pop(window);
+            assert_eq!(settled, rest, "t={t} settled {settled} vs rest {rest}");
+            // Halfway through the window the product sits strictly between
+            // the resting pulse scale and the fresh-appearance peak.
+            let half = rest * grapple_aim_appear_pop(window * 0.5);
+            assert!(
+                half > rest && half < popped,
+                "t={t} half {half} not strictly between {rest} and {popped}"
+            );
+            // Deterministic.
+            assert_eq!(
+                rest * grapple_aim_appear_pop(0.0),
+                rest * grapple_aim_appear_pop(0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_aim_appear_pop_is_snappier_than_anchor_attach_pop() {
+        let aim_window = GRAPPLE_AIM_APPEAR_POP_S;
+        let anchor_window = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let aim_amp = GRAPPLE_AIM_APPEAR_POP_AMP;
+        let anchor_amp = GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+        assert!(
+            aim_window < anchor_window,
+            "{aim_window} vs {anchor_window}"
+        );
+        assert!(aim_amp < anchor_amp, "{aim_amp} vs {anchor_amp}");
+        let aim_peak = 1.0 + aim_amp;
+        let anchor_peak = 1.0 + anchor_amp;
+        assert!((aim_peak - anchor_peak).abs() > 1e-5);
+        // Both rest at exactly 1.0 at their own window and beyond.
+        assert!((grapple_aim_appear_pop(aim_window) - 1.0).abs() < 1e-5);
+        assert!((grapple_anchor_attach_pop(anchor_window) - 1.0).abs() < 1e-5);
+        assert_eq!(
+            grapple_aim_appear_pop(anchor_window * 2.0),
+            1.0,
+            "aim pop should rest beyond its window"
+        );
+        assert_eq!(
+            grapple_anchor_attach_pop(anchor_window * 2.0),
+            1.0,
+            "anchor pop should rest beyond its window"
+        );
+        // At age 0.08 the aim pop is already half decayed (1.15), while the
+        // slower, deeper anchor pop is still strictly above it.
+        let age = 0.08f32;
+        let aim = grapple_aim_appear_pop(age);
+        let anchor = grapple_anchor_attach_pop(age);
+        assert!((aim - 1.15).abs() < 1e-5, "aim pop at {age}: {aim}");
+        assert!(anchor > aim, "anchor {anchor} vs aim {aim}");
+        let expected_anchor = 1.0 + anchor_amp * (1.0 - age / anchor_window);
+        assert!(
+            (anchor - expected_anchor).abs() < 1e-5,
+            "anchor {anchor} vs expected {expected_anchor}"
+        );
+        // The aim pop has fully settled by the anchor's longer window.
+        assert_eq!(grapple_aim_appear_pop(anchor_window), 1.0);
     }
 
     #[test]
