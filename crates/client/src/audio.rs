@@ -8,8 +8,11 @@
 //!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
 //!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — tinted per state by
 //!   [`audio_toast_tint_rgb`] (warm coral muted, green on, cyan debug on,
-//!   cool grey debug off) and whose fade-out envelope carries a gentle
-//!   breathing alpha pulse, [`audio_toast_pulse_alpha`]), and [`AudioStats`]
+//!   cool grey debug off), whose fade-out envelope carries a gentle
+//!   breathing alpha pulse, [`audio_toast_pulse_alpha`], and whose font size
+//!   pops at arm time from the 18 px base up to 21.96 px (factor 1.22,
+//!   decaying linearly back to the base over [`AUDIO_TOAST_POP_S`],
+//!   [`audio_toast_font_size`])), and [`AudioStats`]
 //!   counters for the debug
 //!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
@@ -1721,6 +1724,19 @@ pub const AUDIO_TOAST_PULSE_MIN: f32 = 0.78;
 /// so the factor is `AUDIO_TOAST_PULSE_MIN` at `s = 0` and `1.0` at `s = 1`.
 pub const AUDIO_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 
+/// Base font size (px) of the audio toggle confirmation toast; also the
+/// resting size after its arm-time pop has decayed.
+pub const AUDIO_TOAST_BASE_FONT_PX: f32 = 18.0;
+
+/// Fractional start-size pop applied to [`AUDIO_TOAST_BASE_FONT_PX`] right
+/// when the toast arms: peak size is `BASE * (1.0 + AMP)` (21.96 px).
+pub const AUDIO_TOAST_POP_SCALE_AMP: f32 = 0.22;
+
+/// Duration (seconds) of the audio-toast arm-time font-size pop: the size
+/// decays linearly from the peak back to [`AUDIO_TOAST_BASE_FONT_PX`] over
+/// this window and rests there for the remainder of the toast.
+pub const AUDIO_TOAST_POP_S: f32 = 0.24;
+
 /// Text tint RGB for the audio toast while master audio is muted (warm
 /// coral; shown for `AUDIO MUTED`). Applied with the breathing fade alpha
 /// from [`audio_toast_pulse_alpha`].
@@ -1788,6 +1804,25 @@ pub fn audio_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)
 }
 
+/// Font size (px) for the audio toggle toast at remaining `timer`
+/// seconds: non-positive or non-finite timers return
+/// [`AUDIO_TOAST_BASE_FONT_PX`] (18 px). Otherwise the toast age is
+/// `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+/// `AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * t)` -
+/// peak ~21.96 px right when the toast arms (timer == AUDIO_TOAST_S),
+/// decaying linearly to 18 px over [`AUDIO_TOAST_POP_S`] and resting
+/// there afterwards. Bounded `18.0..=21.96`, finite and deterministic.
+/// Pure.
+pub fn audio_toast_font_size(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return AUDIO_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (AUDIO_TOAST_S - timer).max(0.0);
+    let t = (1.0 - elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0);
+    AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * t)
+}
+
 /// Text tint RGB for the audio toggle toast line `text`: `AUDIO MUTED` ->
 /// [`AUDIO_TOAST_MUTED_RGB`], `AUDIO ON` -> [`AUDIO_TOAST_ON_RGB`],
 /// `AUDIO DEBUG ON` -> [`AUDIO_TOAST_DEBUG_ON_RGB`], `AUDIO DEBUG OFF` ->
@@ -1826,7 +1861,7 @@ fn spawn_audio_toast(mut commands: Commands) {
         AudioToastText,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(18.0),
+            font_size: FontSize::Px(AUDIO_TOAST_BASE_FONT_PX),
             ..default()
         },
         TextColor(Color::WHITE),
@@ -1849,13 +1884,18 @@ fn spawn_audio_toast(mut commands: Commands) {
 
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, tint it per state via [`audio_toast_tint_rgb`],
-/// and fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with
-/// a gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
-/// elapsed time. Hidden whenever the timer is zero.
+/// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with a
+/// gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
+/// elapsed time, and pop its font size at arm time ([`audio_toast_font_size`],
+/// 18 px up to ~22 px decaying linearly back to 18 px over
+/// [`AUDIO_TOAST_POP_S`]). Hidden whenever the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
     mut toast: ResMut<AudioToast>,
-    mut nodes: Query<(&mut Text, &mut Visibility, &mut TextColor), With<AudioToastText>>,
+    mut nodes: Query<
+        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        With<AudioToastText>,
+    >,
 ) {
     let dt = time.delta_secs();
     if dt.is_finite() && dt > 0.0 {
@@ -1866,17 +1906,21 @@ fn update_audio_toast(
     let t = time.elapsed_secs();
     let alpha = audio_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _) in &mut nodes {
+        for (_, mut vis, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
     let tint = audio_toast_tint_rgb(&toast.text);
-    for (mut text, mut vis, mut color) in &mut nodes {
+    let next_size = FontSize::Px(audio_toast_font_size(toast.timer));
+    for (mut text, mut vis, mut color, mut font) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
+        if font.font_size != next_size {
+            font.font_size = next_size;
+        }
         *vis = Visibility::Inherited;
     }
 }
@@ -2859,6 +2903,109 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    fn audio_toast_font_size_matches_spawn_base() {
+        let base = AUDIO_TOAST_BASE_FONT_PX;
+        let amp = AUDIO_TOAST_POP_SCALE_AMP;
+        let pop_s = AUDIO_TOAST_POP_S;
+        assert!((base - 18.0).abs() < 1e-6, "base {base}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 0.5, "amp {amp}");
+        assert!(
+            pop_s.is_finite() && pop_s > 0.0 && pop_s < AUDIO_TOAST_S,
+            "pop_s {pop_s}"
+        );
+        let peak = base * (1.0 + amp);
+        assert!(
+            peak.is_finite() && peak > base && peak < 30.0,
+            "peak {peak}"
+        );
+        assert!((peak - 21.96).abs() < 1e-4, "peak {peak}");
+
+        // Guards: non-positive or non-finite timers return the base size
+        // exactly.
+        for timer in [0.0, -0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                audio_toast_font_size(timer),
+                base,
+                "timer {timer} should rest at base"
+            );
+        }
+
+        // An armed/past-arm timer clamps elapsed to zero and returns peak.
+        let over = audio_toast_font_size(3.0);
+        assert!((over - peak).abs() < 1e-5, "over {over} vs peak {peak}");
+        let armed = audio_toast_font_size(AUDIO_TOAST_S);
+        assert!((armed - peak).abs() < 1e-5, "armed {armed} vs peak {peak}");
+
+        // Deterministic across repeated calls.
+        for timer in [AUDIO_TOAST_S, 1.0, 0.4, 0.2, 0.0] {
+            assert_eq!(
+                audio_toast_font_size(timer).to_bits(),
+                audio_toast_font_size(timer).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn audio_toast_font_size_pops_and_decays() {
+        let base = AUDIO_TOAST_BASE_FONT_PX;
+        let amp = AUDIO_TOAST_POP_SCALE_AMP;
+        let pop_s = AUDIO_TOAST_POP_S;
+        let peak = base * (1.0 + amp);
+
+        // Peak right when the toast re-arms.
+        let at_arm = audio_toast_font_size(AUDIO_TOAST_S);
+        assert!((at_arm - peak).abs() < 1e-5, "at_arm {at_arm} vs {peak}");
+
+        // Half-way through the pop window.
+        let half = audio_toast_font_size(AUDIO_TOAST_S - pop_s * 0.5);
+        let expected_half = base * (1.0 + amp * 0.5);
+        assert!(
+            (half - expected_half).abs() < 1e-5,
+            "half {half} vs {expected_half}"
+        );
+
+        // Pop window end rests at base, and stays there through the fade
+        // tail while the toast is still visible.
+        let tail_start = audio_toast_font_size(AUDIO_TOAST_S - pop_s);
+        assert!(
+            (tail_start - base).abs() < 1e-5,
+            "tail_start {tail_start} vs base {base}"
+        );
+        let tail = audio_toast_font_size(0.2);
+        assert!((tail - base).abs() < 1e-6, "tail {tail} vs base {base}");
+
+        // Sweep the full toast age: finite, bounded, non-increasing as the
+        // toast ages, deterministic.
+        let mut previous = f32::INFINITY;
+        for i in 0..=100 {
+            let age = AUDIO_TOAST_S * i as f32 / 100.0;
+            let timer = AUDIO_TOAST_S - age;
+            let size = audio_toast_font_size(timer);
+            assert!(size.is_finite(), "non-finite at age {age}");
+            assert!(
+                size >= base - 1e-5 && size <= peak + 1e-5,
+                "size {size} out of [base, peak] at age {age}"
+            );
+            assert!(
+                size <= previous + 1e-6,
+                "size grew at age {age}: {size} > {previous}"
+            );
+            assert_eq!(
+                size.to_bits(),
+                audio_toast_font_size(timer).to_bits(),
+                "not deterministic at age {age}"
+            );
+            previous = size;
+        }
+
+        // Re-arm equality: the arm-time size is bit-identical on repeat.
+        assert_eq!(
+            audio_toast_font_size(AUDIO_TOAST_S).to_bits(),
+            audio_toast_font_size(AUDIO_TOAST_S).to_bits()
+        );
     }
 
     #[test]
