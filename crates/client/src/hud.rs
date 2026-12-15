@@ -744,6 +744,37 @@ fn format_status(
     }
 }
 
+/// Append the outside-zone warning to the HUD status line (pure, unit-tested).
+///
+/// While the local player is horizontally outside the live zone radius the
+/// status text gains a trailing ` | OUTSIDE ZONE`. Inside the zone the input
+/// is returned unchanged. Idempotent: a status that already carries the
+/// `OUTSIDE ZONE` marker is returned as-is so a repeated refresh can never
+/// stack the suffix twice.
+pub fn zone_status_warning(status: &str, outside: bool) -> String {
+    if !outside {
+        return status.to_string();
+    }
+    if status.contains("OUTSIDE ZONE") {
+        return status.to_string();
+    }
+    format!("{status} | OUTSIDE ZONE")
+}
+
+/// Status-line colour for the local player's zone state (pure, unit-tested).
+///
+/// Outside the live zone the line turns warning red-orange
+/// (`R > G` and `R > B`); inside (or outside a live match) it stays the
+/// historical pale blue used when `StatusText` is spawned. Both channels are
+/// finite sRGB values in `0..=1`.
+pub fn status_color(outside: bool) -> Color {
+    if outside {
+        Color::srgb(1.0, 0.35, 0.25)
+    } else {
+        Color::srgb(0.75, 0.90, 1.0)
+    }
+}
+
 /// Live graphics-state line for the F1 debug overlay (single line, pure).
 ///
 /// Formats the runtime-tunable graphics settings cycled in-game by F2
@@ -1926,14 +1957,23 @@ fn update_hud(
         None => format!("{} - | KILLS {}", cfg.token_display_name, local.kills),
     });
     let compass: Option<String> = refresh.then(|| compass_line(cam.yaw));
+    // Outside-zone warning: only during a live match (`lobby_state == 2`),
+    // using the exact same horizontal cylinder test as the zone wall/damage.
+    let outside_zone = local.lobby_state == 2 && {
+        let centre = crate::zone_fx::zone_center_for_grid(world.grid.dims);
+        crate::zone_fx::is_outside_zone(local.state.pos, centre, local.zone_radius)
+    };
     let status: Option<String> = refresh.then(|| {
-        format_status(
-            local.lobby_state,
-            zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
-            local.zone_radius,
-            alive,
-            local.lobby_total,
-            local.lobby_ready.len(),
+        zone_status_warning(
+            &format_status(
+                local.lobby_state,
+                zone_remaining(hud.live_elapsed, cfg.zone_shrink_interval_s),
+                local.zone_radius,
+                alive,
+                local.lobby_total,
+                local.lobby_ready.len(),
+            ),
+            outside_zone,
         )
     });
     // Apply to rows in one pass. Text writes only on change.
@@ -2033,6 +2073,9 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            if let Some(mut c) = color {
+                c.0 = status_color(outside_zone);
             }
         } else if debug.is_some() {
             if let Some(s) = &debug_line
@@ -3147,5 +3190,71 @@ mod tests {
         let b = debug_gfx_line("Medium", "Fsr1", true, 0.85, 1);
         assert_eq!(a, b);
         assert_eq!(a, "gfx Medium aa Fsr1 cas on scale 0.85 fog clear");
+    }
+
+    #[test]
+    fn zone_status_warning_inside_leaves_text_unchanged() {
+        let status = format_status(2, 83.0, 150.0, 7, 20, 20);
+        let out = zone_status_warning(&status, false);
+        assert_eq!(out, status);
+        assert_eq!(out, "ZONE 1:23 | R150m | ALIVE 7/20");
+        assert!(!out.contains("OUTSIDE ZONE"));
+    }
+
+    #[test]
+    fn zone_status_warning_outside_appends_once() {
+        let status = format_status(2, 83.0, 150.0, 7, 20, 20);
+        let out = zone_status_warning(&status, true);
+        assert_eq!(out, "ZONE 1:23 | R150m | ALIVE 7/20 | OUTSIDE ZONE");
+        assert_eq!(out.matches("OUTSIDE ZONE").count(), 1);
+        // Re-applying to an already-warned line is idempotent.
+        assert_eq!(zone_status_warning(&out, true), out);
+    }
+
+    #[test]
+    fn zone_status_warning_is_idempotent_when_marker_present() {
+        for pre in [
+            "OUTSIDE ZONE",
+            "ZONE 1:23 | R150m | ALIVE 7/20 | OUTSIDE ZONE",
+            "warning: OUTSIDE ZONE ahead",
+        ] {
+            assert_eq!(zone_status_warning(pre, true), pre);
+            assert_eq!(zone_status_warning(pre, false), pre);
+        }
+    }
+
+    #[test]
+    fn zone_status_warning_empty_string() {
+        assert_eq!(zone_status_warning("", false), "");
+        assert_eq!(zone_status_warning("", true), " | OUTSIDE ZONE");
+    }
+
+    #[test]
+    fn zone_status_warning_is_deterministic() {
+        let status = format_status(2, 83.0, 150.0, 7, 20, 20);
+        let a = zone_status_warning(&status, true);
+        let b = zone_status_warning(&status, true);
+        assert_eq!(a, b);
+        assert_eq!(a, "ZONE 1:23 | R150m | ALIVE 7/20 | OUTSIDE ZONE");
+        assert!(!a.contains('\n') && !a.contains('\r'));
+    }
+
+    #[test]
+    fn status_color_warns_outside_and_stays_pale_blue_inside() {
+        let inside = status_color(false);
+        let outside = status_color(true);
+        assert_ne!(inside, outside);
+        assert_eq!(inside, Color::srgb(0.75, 0.90, 1.0));
+        let i = inside.to_srgba();
+        let o = outside.to_srgba();
+        for c in [i.red, i.green, i.blue, o.red, o.green, o.blue] {
+            assert!(c.is_finite(), "channel finite: {c}");
+            assert!((0.0..=1.0).contains(&c), "channel in 0..=1: {c}");
+        }
+        assert!(
+            o.red > o.green && o.red > o.blue,
+            "warning must be red-dominant: {o:?}"
+        );
+        assert!(i.blue >= i.red, "inside colour stays pale blue: {i:?}");
     }
 }
