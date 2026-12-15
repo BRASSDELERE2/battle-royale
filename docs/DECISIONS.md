@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#493)
+## Client feature/graphics pass (2026-12-15, PRs #394-#496)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -181,6 +181,28 @@
   non-finite inputs) only offset the viewmodel `base`/rotation and sum
   additively. When every timer is zero the viewmodel pose is exactly the
   historical rest pose.
+- **Dry-fire viewmodel dip (#495)**: `DRY_FIRE_KICK_DECAY_PER_S = 7.0`,
+  `DRY_FIRE_DIP_M = 0.018`, `DRY_FIRE_BACK_M = 0.012`.
+  `dry_fire_kick_decay(kick, dt)` linearly decays the weight at 7/s floored
+  at 0 (non-finite kick -> 0.0, clamped 0..=1, non-finite or non-positive
+  dt returns the clamped kick), and `dry_fire_kick_offset(kick)` returns
+  `(down_m, back_m)` scaled by the clamped weight (non-finite ->
+  `(0.0, 0.0)`), so a full kick settles in ~143 ms and 0.0 is exactly
+  `(0.0, 0.0)`. `LocalPlayer.dry_fire_kick: f32` (init 0.0) is set to 1.0
+  in `fixed_tick`'s dry-fire block next to `SfxEvent::DryFire`, decayed in
+  `update_viewmodel` after the recoil/land dip, and folded into the
+  viewmodel `base` as `- up * dry_down - fwd * dry_back` (no camera, FOV,
+  hitmarker or rotation change). Tests `dry_fire_kick_decay_and_offset_guards`
+  and `dry_fire_kick_simulation_settles`.
+- **HUD reload hint (#496)**: `ammo_reload_hint(live, reloading, low_ammo,
+  alive)` returns `" | R: RELOAD"` only when `live && alive && !reloading
+  && low_ammo`, else `""`. In `update_hud`'s `ammo_sub` closure it is
+  appended after the RELOADING / `/ mag MAG | WEAPON` subline and before
+  the interact-prompt newline, called with `local.lobby_state == 2`,
+  `local.reloading > 0.0`, the existing `low_ammo` rule (`mag_size > 0 &&
+  ammo <= (mag_size / 4).max(1)`) and `local.state.alive`. Test
+  `ammo_reload_hint_only_live_alive_low_not_reloading` covers all 16 flag
+  combinations plus explicit negatives.
 - **Per-weapon viewmodel finishes (#401, #423)**: three shared unlit
   `StandardMaterial` handles (body, barrel, grip) recolored in place by
   `apply_weapon_finish` when the equipped weapon id changes (one string

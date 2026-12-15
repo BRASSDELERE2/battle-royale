@@ -143,7 +143,8 @@ Working, in the current build:
   git-ignored). Credits renders the generated `assets/CREDITS.md`. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
-  magazine is low), hitmarker, dynamic
+  magazine is low, and the low-ammo subline appends `R: RELOAD` while
+  live, alive and not already reloading), hitmarker, dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits), compass, zone timer, a colour-coded kill feed (5 pooled rows:
@@ -188,7 +189,10 @@ Working, in the current build:
   and grip materials recolored in place on switch, and the shared tracer,
   muzzle flash materials and muzzle light tinted per weapon), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
-  sway and a subtle idle breathing sway, while the world camera gets a
+  sway and a subtle idle breathing sway, and dry firing on an empty
+  magazine or mid-reload adds a small decaying viewmodel dip/back nudge
+  (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
+  ~143 ms) without kicking the camera, while the world camera gets a
   +6 deg sprint FOV kick on top of the user FOV, a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding), a slight strafe bank (up to 0.02 rad /
