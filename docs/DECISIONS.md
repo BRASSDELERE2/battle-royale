@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#724)
+## Client feature/graphics pass (2026-12-15, PRs #394-#726)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3101,6 +3101,22 @@
   switch font pop are unchanged. Module docs updated; tests
   `weapon_slots_color_rests_steel_and_syncs_with_ammo_state` and
   `weapon_slots_color_constants_match_spawn` added (641 tests at merge).
+- **Per-weapon loot crate wobble scale (#726)**: `loot_visual.rs` adds pure
+  `pub fn loot_wobble_weapon_scale(weapon_id: &str) -> f32` right after
+  `loot_wobble`: sniper 0.8, lmg 0.9, shotgun 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (always finite and positive, bounded [0.7, 1.3],
+  matching the spin/highlight tempo series: heavy weapons calmer, SMG
+  livelier), and pure
+  `pub fn loot_wobble_for(t: f32, phase: f32, weapon_id: &str) -> (f32, f32)`
+  returning `loot_wobble(t, phase)` scaled component-wise by that scale
+  (non-finite `t` or `phase` still returns `(0.0, 0.0)`; rifle/unknown/empty
+  reproduce `loot_wobble` exactly; bounded by `LOOT_WOBBLE_AMP_RAD * scale`
+  on X and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale` on Z). `update_loot_visuals`
+  now computes `let (tilt_x, tilt_z) = loot_wobble_for(t, phase, &item.weapon_id);`
+  for the crate rotation tilt; `loot_wobble` itself, bob/spin/beam/highlight
+  helpers, materials and pooling are unchanged. Module docs updated; tests
+  `loot_wobble_weapon_scale_biases_heavy_and_smg` and
+  `loot_wobble_for_scales_tilt_by_weapon` added (643 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

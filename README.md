@@ -707,7 +707,16 @@ Working, in the current build:
   `LOOT_HIGHLIGHT_BEAM_SCALE`) and the old non-weapon helpers keep their
   semantics; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
-  two-axis phase-shifted tilt composed after the Y spin), and drifting warm dust motes
+  two-axis phase-shifted tilt composed after the Y spin, and that wobble
+  amplitude now scales per weapon via `loot_wobble_for(t, phase, weapon_id)` /
+  `loot_wobble_weapon_scale` (sniper 0.8, LMG 0.9, shotgun 0.95, SMG 1.25,
+  rifle and unknown/empty ids 1.0), so heavy weapons wobble calmer and the
+  SMG wobbles livelier; wired into the `update_loot_visuals` crate tilt,
+  non-finite time/phase still return (0, 0), rifle/unknown/empty ids
+  reproduce `loot_wobble` exactly, per-weapon bounds are
+  `LOOT_WOBBLE_AMP_RAD * scale` on X and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale`
+  on Z, while `loot_wobble` itself, bob, spin, beam, highlight breath and
+  pooling stay unchanged), and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
   with a fixed per-index phase, each mote's cube edge also twinkling in
