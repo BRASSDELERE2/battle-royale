@@ -233,8 +233,18 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading; the bottom-right ammo panel's
-  progress bar shares the crosshair reload helpers: while actively
+  live, alive and not already reloading; the bottom-right ammo subline
+  text (e.g. `/ 30 MAG | RIFLE | R: RELOAD` / `RELOADING 1.2s`) now syncs
+  its colour with the ammo counter state via `ammo_sub_color` — amber
+  `AMMO_RELOAD_COLOR` while reloading, the same red-orange low-ammo pulse
+  between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s when
+  low on ammo, alive and not reloading (non-finite time settles at the
+  midpoint), and the original cool grey-blue `AMMO_SUB_COLOR`
+  `[0.8, 0.85, 0.9]` otherwise (including dead players), with reloading
+  winning over the low pulse, updated every frame while the text stays
+  cached, and the text content, 14 px size, counter colour/font pop,
+  reload bar and weapon slot strip unchanged; the bottom-right ammo
+  panel's progress bar shares the crosshair reload helpers: while actively
   reloading it fills by `reload_progress` and heats from warm amber to
   bright pale gold via `reload_bar_fill_color`, and when not reloading or
   with invalid/non-finite reload durations it keeps the magazine-fraction
@@ -249,7 +259,7 @@ Working, in the current build:
   the reload-bar completion flash and decaying linearly back to 42 px over
   0.18 s (`RELOAD_COMPLETE_FLASH_S`; a non-finite or non-positive timer
   shows the base size), while the low-ammo colour pulse, reload state
-  text, ammo sub line and reload bar flash/fill stay unchanged), plus an
+  text, ammo subline text and reload bar flash/fill stay unchanged), plus an
   owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in

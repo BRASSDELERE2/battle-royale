@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#701)
+## Client feature/graphics pass (2026-12-15, PRs #394-#703)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2827,6 +2827,26 @@
   unchanged; module docs, `CROSS_HIT_POP_PX` docs and the reload-bar offset
   comment updated. Tests `crosshair_hit_pop_weapon_scale_biases_heavy_and_smg`
   and `crosshair_hit_pop_for_scales_base_pop` added (610 tests passed at
+  merge).
+- **HUD ammo subline colour sync (#703)**: `hud.rs` gains
+  `pub const AMMO_SUB_COLOR: Color = Color::srgb(0.8, 0.85, 0.9)` right
+  after `ammo_color` and pure `pub fn ammo_sub_color(reloading: bool,
+  low_ammo: bool, alive: bool, t: f32) -> Color`: `reloading` returns amber
+  `AMMO_RELOAD_COLOR` (wins over the low pulse); else `low_ammo && alive`
+  returns a per-channel sRGB pulse between `AMMO_LOW_COLOR` (0.92, 0.28,
+  0.20) and `AMMO_LOW_PULSE_COLOR` (1.0, 0.48, 0.36) with
+  `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)` at
+  `AMMO_PULSE_RAD_PER_S = 7.0` (non-finite `t` treated as 0.0 -> midpoint,
+  same phase/rate as `ammo_color`); else `AMMO_SUB_COLOR` (resting cool
+  grey-blue, including dead players). Always opaque, finite and
+  deterministic. `spawn_hud` spawns `AmmoSubText` with `AMMO_SUB_COLOR`
+  (14 px, text unchanged), and the `ammo_sub_m.is_some()` row branch in
+  `update_hud` now writes `c.0 = ammo_sub_color(local.reloading > 0.0,
+  low_ammo, local.state.alive, t)` every frame after the text refresh (not
+  gated on the ~0.1 s text refresh). Text content, font size, big ammo
+  counter colour/font pop, reload bar and weapon slot strip stay
+  unchanged; module docs updated. Tests `ammo_sub_color_syncs_with_ammo_state`
+  and `ammo_sub_color_constants_match_spawn` added (614 tests passed at
   merge).
 
 ## Milestones
