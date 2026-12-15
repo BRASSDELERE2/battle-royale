@@ -2,7 +2,8 @@
 //! reload bar, dynamic spread crosshair, hitmarker, kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette, death screen, F1 debug, H help, projected remote-player
-//! nameplates.
+//! nameplates, Tab-held scoreboard overlay (roster with per-player health,
+//! alive count and zone radius; shown only while Tab is held in a live match).
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
@@ -146,6 +147,9 @@ pub struct HudState {
     state_elapsed: f32,
     live_elapsed: f32,
     countdown_shown: u32,
+    /// Whether the Tab scoreboard was shown on the previous frame (drives
+    /// an immediate text refresh the frame it opens, before the ~0.1 s tick).
+    scoreboard_shown: bool,
 }
 
 impl Default for HudState {
@@ -170,6 +174,7 @@ impl Default for HudState {
             state_elapsed: 0.0,
             live_elapsed: 0.0,
             countdown_shown: u32::MAX,
+            scoreboard_shown: false,
         }
     }
 }
@@ -290,6 +295,67 @@ fn zone_remaining(live_elapsed: f32, interval: f32) -> f32 {
 /// Alive count from observed snapshot remotes plus self. Pure.
 fn alive_count(remote_alive: usize, self_alive: bool) -> u32 {
     remote_alive as u32 + u32::from(self_alive)
+}
+
+/// Scoreboard visibility rule: shown only while Tab is held during a live
+/// match (`lobby_state == 2`; hidden in lobby, countdown and match-ended).
+/// The HUD menu gate is applied separately in `update_hud`. Pure
+/// (unit-tested).
+pub fn scoreboard_visible(tab_held: bool, match_live: bool) -> bool {
+    tab_held && match_live
+}
+
+/// Finite, non-negative display value: NaN, infinities and negatives
+/// collapse to `0.0` so formatting never yields `NaN`/`inf`/`-`.
+fn safe_nonneg(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
+}
+
+/// Lines of the Tab-held scoreboard overlay. Pure and deterministic (no
+/// Bevy resources); rows are plain printable ASCII:
+///
+/// - header: `SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius}m`
+/// - local row: `YOU  HP {hp}/{max}  KILLS {kills}` while alive, else
+///   `YOU  OUT`
+/// - one row per remote, sorted by id ascending: `#{id}  {hp}/{max}` when
+///   `hp > 0`, else `#{id}  OUT`
+///
+/// Health, max health and zone radius are rounded to whole numbers;
+/// non-finite or negative inputs fall back to `0`, so the output is always
+/// finite and can never panic.
+#[allow(clippy::too_many_arguments)] // flat pure helper: one scalar per HUD field
+pub fn scoreboard_rows(
+    remotes: &[(u16, u8)],
+    local_hp: f32,
+    local_alive: bool,
+    local_kills: u32,
+    max_health: f32,
+    zone_radius: f32,
+    alive: u32,
+    total: u32,
+) -> Vec<String> {
+    let max_hp = safe_nonneg(max_health).round();
+    let radius = safe_nonneg(zone_radius).round();
+    let mut rows = Vec::with_capacity(remotes.len() + 2);
+    rows.push(format!(
+        "SCOREBOARD  ALIVE {alive}/{total}  ZONE R{radius:.0}m"
+    ));
+    if local_alive {
+        let hp = safe_nonneg(local_hp).round();
+        rows.push(format!("YOU  HP {hp:.0}/{max_hp:.0}  KILLS {local_kills}"));
+    } else {
+        rows.push("YOU  OUT".to_string());
+    }
+    let mut sorted: Vec<(u16, u8)> = remotes.to_vec();
+    sorted.sort_unstable_by_key(|(id, _)| *id);
+    for (id, hp) in sorted {
+        if hp > 0 {
+            rows.push(format!("#{id}  {hp}/{max_hp:.0}"));
+        } else {
+            rows.push(format!("#{id}  OUT"));
+        }
+    }
+    rows
 }
 
 /// Red vignette alpha: damage flash decays in `flash`; below the low-HP
@@ -590,6 +656,13 @@ struct StatusText;
 struct CountdownText;
 #[derive(Component)]
 struct KillFeedText;
+/// Text node inside the Tab-held scoreboard overlay panel. Excluded from
+/// `HudTextRow` so the row loop never rewrites its text or visibility.
+#[derive(Component)]
+struct ScoreboardText;
+/// Marker on the Tab-held scoreboard overlay panel (a `HudPanel`).
+#[derive(Component)]
+struct ScoreboardPanel;
 /// Fill bars + vignette pieces (single &mut Node/BackgroundColor query).
 #[derive(Component)]
 struct UiFill;
@@ -1034,6 +1107,38 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert(HelpText);
     commands.entity(e).insert(Visibility::Hidden);
 
+    // Tab-held scoreboard overlay: one pooled panel spawned once, hidden
+    // until Tab is held during a live match. Tagged `HudPanel` so the
+    // existing menu gate hides it with the other HUD panels; the gate also
+    // applies the Tab/match visibility through the `ScoreboardPanel`
+    // marker. Its text node is tagged `ScoreboardText` and excluded from
+    // the `HudTextRow` query (driven separately on the refresh tick).
+    let board = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(37.0),
+                top: Val::Px(190.0),
+                width: Val::Px(360.0),
+                padding: UiRect::all(Val::Px(12.0)),
+                border_radius: BorderRadius::all(Val::Px(6.0)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.07, 0.10, 0.72)),
+            Visibility::Hidden,
+            HudPanel,
+            ScoreboardPanel,
+            Name::new("HudScoreboard"),
+        ))
+        .id();
+    let e = child_text(&mut commands, board, "", 15.0, Color::srgb(0.92, 0.96, 1.0));
+    commands.entity(e).insert((
+        ScoreboardText,
+        Visibility::Visible,
+        Name::new("HudScoreboardText"),
+    ));
+
     // Remote-player nameplates: fixed pool spawned once, hidden until
     // `update_nameplates` projects a visible remote into the slot. Each
     // label is a Text node with a fixed width + centred layout so the
@@ -1088,12 +1193,16 @@ fn update_hud(
         '_,
         '_,
         (
-            Query<&mut Visibility, With<HudPanel>>,
+            // The optional `ScoreboardPanel` marker lets the menu gate
+            // apply the Tab-held scoreboard rule to that one panel.
+            Query<(&mut Visibility, Option<&ScoreboardPanel>), With<HudPanel>>,
             // Nameplate labels are their own Text/Node pool driven by
             // `update_nameplates`; keep them out of the HUD text rows so
-            // this system never overwrites their Visibility.
-            Query<HudTextRow, Without<NameplateSlot>>,
+            // this system never overwrites their Visibility. The scoreboard
+            // text is driven separately (p3) and likewise excluded.
+            Query<HudTextRow, (Without<NameplateSlot>, Without<ScoreboardText>)>,
             Query<CrosshairTickRow>,
+            Query<&mut Text, With<ScoreboardText>>,
         ),
     >,
     mut fills: Query<
@@ -1117,8 +1226,13 @@ fn update_hud(
     let menu_open = menu
         .as_deref()
         .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
-    for mut v in &mut panels_texts.p0() {
-        *v = if menu_open {
+    // Tab-held scoreboard: only while Tab is down, the match is live
+    // (`lobby_state == 2`) and no menu is open.
+    let show_board =
+        scoreboard_visible(keys.pressed(KeyCode::Tab), local.lobby_state == 2) && !menu_open;
+    let board_just_opened = show_board && !hud.scoreboard_shown;
+    for (mut v, board_panel) in &mut panels_texts.p0() {
+        *v = if menu_open || (board_panel.is_some() && !show_board) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -1411,6 +1525,29 @@ fn update_hud(
     };
     let remote_alive = remotes.health.values().filter(|h| **h > 0).count();
     let alive = alive_count(remote_alive, local.state.alive);
+    // Scoreboard text is only built while the overlay is visible, on the
+    // ~0.1 s refresh tick (or the frame it opens). Hidden => no work.
+    let scoreboard_line: Option<String> = if show_board && (refresh || board_just_opened) {
+        let remote_rows: Vec<(u16, u8)> =
+            remotes.health.iter().map(|(id, hp)| (*id, *hp)).collect();
+        let total = u32::from(local.lobby_total).max(alive);
+        Some(
+            scoreboard_rows(
+                &remote_rows,
+                local.state.health,
+                local.state.alive,
+                local.kills,
+                cfg.max_health,
+                local.zone_radius,
+                alive,
+                total,
+            )
+            .join("\n"),
+        )
+    } else {
+        None
+    };
+    hud.scoreboard_shown = show_board;
     let token_line: Option<String> = refresh.then(|| match local.token_balance {
         Some(b) => format!("{} {b} | KILLS {}", cfg.token_display_name, local.kills),
         None => format!("{} - | KILLS {}", cfg.token_display_name, local.kills),
@@ -1568,6 +1705,16 @@ fn update_hud(
             } else {
                 Visibility::Hidden
             };
+        }
+    }
+
+    // Scoreboard text write (only when rebuilt; the panel's Visibility is
+    // already driven by the menu gate above).
+    if let Some(s) = &scoreboard_line {
+        for mut text in &mut panels_texts.p3() {
+            if **text != *s {
+                **text = s.clone();
+            }
         }
     }
 }
@@ -2182,5 +2329,103 @@ mod tests {
         assert!((t1 - 360.0 + NAMEPLATE_LIFT_PX).abs() < 1e-6);
         assert!(l1 != l2 && t1 != t2);
         assert!((l1 - l2 - 320.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scoreboard_rows_header_and_local_alive() {
+        let rows = scoreboard_rows(&[], 73.6, true, 4, 100.0, 142.4, 5, 12);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let header = &rows[0];
+        assert!(header.contains("ALIVE 5/12"), "{header}");
+        assert!(header.contains("ZONE R142m"), "{header}");
+        assert_eq!(rows[1], "YOU  HP 74/100  KILLS 4");
+    }
+
+    #[test]
+    fn scoreboard_rows_local_dead_shows_out() {
+        let rows = scoreboard_rows(&[], 0.0, false, 2, 100.0, 80.0, 3, 10);
+        assert_eq!(rows[1], "YOU  OUT");
+        // Dead local player shows OUT even with leftover health values.
+        let rows = scoreboard_rows(&[], 40.0, false, 2, 100.0, 80.0, 3, 10);
+        assert_eq!(rows[1], "YOU  OUT");
+    }
+
+    #[test]
+    fn scoreboard_rows_remotes_sorted_and_formatted() {
+        // Deliberately unsorted input; duplicate-free ids.
+        let remotes = [(7u16, 35u8), (2, 100), (11, 0), (4, 61), (9, 0)];
+        let rows = scoreboard_rows(&remotes, 55.0, true, 1, 100.0, 100.0, 4, 20);
+        assert_eq!(rows.len(), 2 + remotes.len(), "{rows:?}");
+        assert_eq!(rows[1], "YOU  HP 55/100  KILLS 1");
+        assert_eq!(rows[2], "#2  100/100");
+        assert_eq!(rows[3], "#4  61/100");
+        assert_eq!(rows[4], "#7  35/100");
+        assert_eq!(rows[5], "#9  OUT");
+        assert_eq!(rows[6], "#11  OUT");
+        // Every remote row is strictly ascending by id.
+        let ids: Vec<u32> = rows[2..]
+            .iter()
+            .map(|r| {
+                r.trim_start_matches('#')
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+        assert_eq!(rows[0].matches("ALIVE 4/20").count(), 1, "{}", rows[0]);
+    }
+
+    #[test]
+    fn scoreboard_rows_zone_non_finite_is_safe() {
+        for bad in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -25.0,
+            f32::MIN,
+            f32::MAX,
+        ] {
+            let rows = scoreboard_rows(&[(1, 50)], bad, true, 0, bad, bad, 1, 1);
+            for row in &rows {
+                assert!(
+                    !row.contains("NaN") && !row.contains("inf") && !row.contains("-"),
+                    "non-finite leak {row:?} for {bad}"
+                );
+            }
+            assert!(rows[0].contains("ALIVE 1/1"), "{:?}", rows[0]);
+            assert!(rows[0].contains("ZONE R"), "{:?}", rows[0]);
+        }
+        // NaN/negative zone radius prints as R0m without panicking.
+        let rows = scoreboard_rows(&[], 50.0, true, 0, 100.0, f32::NAN, 1, 2);
+        assert_eq!(rows[0], "SCOREBOARD  ALIVE 1/2  ZONE R0m");
+        assert_eq!(rows[1], "YOU  HP 50/100  KILLS 0");
+        let rows = scoreboard_rows(&[], f32::NAN, true, 0, 100.0, -10.0, 1, 2);
+        assert_eq!(rows[1], "YOU  HP 0/100  KILLS 0");
+    }
+
+    #[test]
+    fn scoreboard_rows_remote_hp_boundaries() {
+        let remotes = [(0u16, 1u8), (1, 0), (2, 255), (3, 99)];
+        let rows = scoreboard_rows(&remotes, 100.0, true, 9, 100.0, 0.0, 4, 4);
+        assert_eq!(rows[0], "SCOREBOARD  ALIVE 4/4  ZONE R0m");
+        assert_eq!(rows[1], "YOU  HP 100/100  KILLS 9");
+        assert_eq!(rows[2], "#0  1/100");
+        assert_eq!(rows[3], "#1  OUT");
+        assert_eq!(rows[4], "#2  255/100");
+        assert_eq!(rows[5], "#3  99/100");
+    }
+
+    #[test]
+    fn scoreboard_visible_only_when_tab_held_and_live() {
+        assert!(scoreboard_visible(true, true));
+        assert!(!scoreboard_visible(false, true), "tab up");
+        assert!(!scoreboard_visible(false, false), "tab up, not live");
+        assert!(
+            !scoreboard_visible(true, false),
+            "tab held in lobby/countdown"
+        );
     }
 }
