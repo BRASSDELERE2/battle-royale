@@ -78,8 +78,10 @@
 //!
 //! Footstep dust parity: local strides from `FootstepScheduler` emit the same
 //! ground dust puff as remote footsteps (`predicted.pos + Vec3::Y * 0.05`,
-//! [`footstep_dust_count`] 4 sprint / 2 walk) and share the sprint-speed
-//! threshold via [`FOOTSTEP_SPRINT_SPEED_MPS`] and [`footstep_sprinting`].
+//! [`footstep_dust_count`] 4 sprint / 2 walk cubes and
+//! [`footstep_dust_scale`] 1.2 sprint / 1.0 walk cube size) and share the
+//! sprint-speed threshold via [`FOOTSTEP_SPRINT_SPEED_MPS`] and
+//! [`footstep_sprinting`].
 //!
 //! Clock offset: [`NetClient`] keeps a local median-of-last-5 Ping/Pong
 //! estimate of RTT and server-clock offset (`rtt_samples_ms`,
@@ -111,7 +113,10 @@ use shared::voxel::VoxelGrid;
 use shared::world::WorldQuery;
 
 use crate::menu::{MenuScreen, MenuState};
-use crate::vfx::{casing_eject_for, footstep_dust_count, landing_dust_count, landing_dust_scale};
+use crate::vfx::{
+    casing_eject_for, footstep_dust_count, footstep_dust_scale, landing_dust_count,
+    landing_dust_scale,
+};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -2122,10 +2127,16 @@ fn fixed_tick(
             audio_q.push(cue);
             // Local footstep dust: mirrors the remote footstep dust on the
             // same stride cue so local and remote players kick up matching
-            // puffs (local landing/slide dust below is unchanged).
+            // puffs. Sprint strides are both more numerous and slightly
+            // larger than walk strides (local landing/slide dust below is
+            // unchanged).
             let stride_speed = Vec3::new(predicted.vel.x, 0.0, predicted.vel.z).length();
             let sprint = footstep_sprinting(stride_speed);
-            vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05, footstep_dust_count(sprint));
+            vfx_q.dust_puff_scaled(
+                predicted.pos + Vec3::Y * 0.05,
+                footstep_dust_count(sprint),
+                footstep_dust_scale(sprint),
+            );
         }
         if !was_grounded && predicted.grounded && was_vy < -2.0 {
             let ev = if was_vy < -6.0 {
@@ -3063,8 +3074,13 @@ fn update_remotes(
                 audio_q.push(cue.with_priority(crate::audio::Priority::Low));
                 // Reuse the scheduler's stride event instead of adding a
                 // second timer: the puff lands on the exact contact frame
-                // and stays in sync with the footstep sound.
-                vfx_q.dust_puff(pos + Vec3::Y * 0.05, footstep_dust_count(sprint));
+                // and stays in sync with the footstep sound. Sprint strides
+                // kick up both more and slightly larger cubes than walking.
+                vfx_q.dust_puff_scaled(
+                    pos + Vec3::Y * 0.05,
+                    footstep_dust_count(sprint),
+                    footstep_dust_scale(sprint),
+                );
             }
         }
         // Remote landing: airborne -> grounded edge. prev_vy is the last
