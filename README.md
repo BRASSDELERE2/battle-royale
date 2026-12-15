@@ -207,7 +207,10 @@ Working, in the current build:
   reload_s` and hidden when not reloading, dead, behind a menu, or with the
   F10 HUD hidden; the amber fill brightens from warm amber toward pale gold
   `[1.0, 0.95, 0.72, 1.0]` as progress approaches 1.0, resetting to the
-  start amber while hidden), compass, zone timer, a colour-coded kill feed
+  start amber while hidden; when a visible reload completes, the bar briefly
+  flashes full (100%) in the pale-gold done colour for 0.18 s, fading its
+  alpha linearly to zero, while menus, the F10-hidden HUD and death clear
+  the completion edge so no flash is armed), compass, zone timer, a colour-coded kill feed
   (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
@@ -291,7 +294,12 @@ Working, in the current build:
   and grip materials recolored in place on switch, and the shared tracer,
   muzzle flash materials and muzzle light tinted per weapon, with tracer
   thickness scaled per weapon: sniper 1.5x, LMG 1.2x, rifle 1.0x,
-  shotgun 0.85x, SMG 0.75x, muzzle flash quad size scaled per weapon:
+  shotgun 0.85x, SMG 0.75x, tracer lifetime also scaled per weapon
+  (base 0.12 s; sniper 1.4x longest lingering, LMG 1.15x, shotgun 0.9x,
+  SMG 0.8x snappiest, rifle/unknown 1.0x baseline), clamped 0.5..1.5 with a
+  non-finite fallback of 1.0 while tint, thickness and taper curve stay
+  unchanged and remote/demo shots use the shooter's weapon lifetime too,
+  muzzle flash quad size scaled per weapon:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
   sniper 1.4x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.75x,
@@ -385,7 +393,11 @@ Working, in the current build:
   SMG 0.85x, rifle/unknown 1.0x), clamped to 0.5..1.5 with a non-finite
   fallback of 1.0 while the kill/hit base curve, lifetimes and spin stay
   unchanged, local and remote
-  landing/footstep dust, a pooled slide dust trail kicked up behind the
+  landing/footstep dust (local player strides now emit the same ground dust
+  puff as remote footsteps: 4 cubes while sprinting, 2 otherwise, +0.05 m
+  above the stride position, driven from the existing `FootstepScheduler`
+  stride cue with a shared `footstep_sprinting` > 6.0 m/s threshold helper;
+  footstep audio, landing dust and slide dust are unchanged), a pooled slide dust trail kicked up behind the
   player while sliding on the ground (a 2-particle puff every ~0.08 s,
   spawned 0.25 m behind along horizontal velocity, still density-scaled),
   muzzle
