@@ -6,7 +6,8 @@
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette, weapon equip toast, death screen, F1 debug, H help, projected remote-player
 //! nameplates, Tab-held scoreboard overlay (roster with per-player health,
-//! alive count and zone radius; shown only while Tab is held in a live match).
+//! shield, alive count and zone radius; shown only while Tab is held in a
+//! live match).
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
@@ -737,8 +738,9 @@ fn safe_nonneg(v: f32) -> f32 {
 ///   {mm}:{ss}` (time remaining until the next zone shrink)
 /// - local row: `YOU  HP {hp}/{max}  SH {shield}/{max_shield}  KILLS
 ///   {kills}` while alive, else `YOU  OUT`
-/// - one row per remote, sorted by id ascending: `#{id}  {hp}/{max}` when
-///   `hp > 0`, else `#{id}  OUT`
+/// - one row per remote, sorted by id ascending: `#{id}  {hp}/{max}  SH
+///   {shield}/{max_shield}` when `hp > 0`, else `#{id}  OUT` (a dead
+///   remote's shield value is ignored; shields are whole `u8` snapshots)
 ///
 /// Health, max health, shield, max shield and zone radius are rounded to
 /// whole numbers; non-finite or negative inputs fall back to `0` (shield
@@ -751,7 +753,7 @@ fn safe_nonneg(v: f32) -> f32 {
 /// i.e. `75.0 -> "1:15"`, `59.9 -> "0:59"`, `0.0 -> "0:00"`.
 #[allow(clippy::too_many_arguments)] // flat pure helper: one scalar per HUD field
 pub fn scoreboard_rows(
-    remotes: &[(u16, u8)],
+    remotes: &[(u16, u8, u8)],
     local_hp: f32,
     local_shield: f32,
     local_alive: bool,
@@ -786,11 +788,11 @@ pub fn scoreboard_rows(
     } else {
         rows.push("YOU  OUT".to_string());
     }
-    let mut sorted: Vec<(u16, u8)> = remotes.to_vec();
-    sorted.sort_unstable_by_key(|(id, _)| *id);
-    for (id, hp) in sorted {
+    let mut sorted: Vec<(u16, u8, u8)> = remotes.to_vec();
+    sorted.sort_unstable_by_key(|(id, _, _)| *id);
+    for (id, hp, shield) in sorted {
         if hp > 0 {
-            rows.push(format!("#{id}  {hp}/{max_hp:.0}"));
+            rows.push(format!("#{id}  {hp}/{max_hp:.0}  SH {shield}/{max_sh:.0}"));
         } else {
             rows.push(format!("#{id}  OUT"));
         }
@@ -2770,8 +2772,11 @@ fn update_hud(
     // Scoreboard text is only built while the overlay is visible, on the
     // ~0.1 s refresh tick (or the frame it opens). Hidden => no work.
     let scoreboard_line: Option<String> = if show_board && (refresh || board_just_opened) {
-        let remote_rows: Vec<(u16, u8)> =
-            remotes.health.iter().map(|(id, hp)| (*id, *hp)).collect();
+        let remote_rows: Vec<(u16, u8, u8)> = remotes
+            .health
+            .iter()
+            .map(|(id, hp)| (*id, *hp, remotes.shield.get(id).copied().unwrap_or(0)))
+            .collect();
         let total = u32::from(local.lobby_total).max(alive);
         Some(
             scoreboard_rows(
@@ -3867,15 +3872,21 @@ mod tests {
     #[test]
     fn scoreboard_rows_remotes_sorted_and_formatted() {
         // Deliberately unsorted input; duplicate-free ids.
-        let remotes = [(7u16, 35u8), (2, 100), (11, 0), (4, 61), (9, 0)];
+        let remotes = [
+            (7u16, 35u8, 10u8),
+            (2, 100, 50),
+            (11, 0, 40),
+            (4, 61, 25),
+            (9, 0, 0),
+        ];
         let rows = scoreboard_rows(
             &remotes, 55.0, 30.0, true, 1, 100.0, 100.0, 100.0, 45.0, 4, 20,
         );
         assert_eq!(rows.len(), 2 + remotes.len(), "{rows:?}");
         assert_eq!(rows[1], "YOU  HP 55/100  SH 30/100  KILLS 1");
-        assert_eq!(rows[2], "#2  100/100");
-        assert_eq!(rows[3], "#4  61/100");
-        assert_eq!(rows[4], "#7  35/100");
+        assert_eq!(rows[2], "#2  100/100  SH 50/100");
+        assert_eq!(rows[3], "#4  61/100  SH 25/100");
+        assert_eq!(rows[4], "#7  35/100  SH 10/100");
         assert_eq!(rows[5], "#9  OUT");
         assert_eq!(rows[6], "#11  OUT");
         // Every remote row is strictly ascending by id.
@@ -3904,7 +3915,7 @@ mod tests {
             f32::MIN,
             f32::MAX,
         ] {
-            let rows = scoreboard_rows(&[(1, 50)], bad, bad, true, 0, bad, bad, bad, bad, 1, 1);
+            let rows = scoreboard_rows(&[(1, 50, 25)], bad, bad, true, 0, bad, bad, bad, bad, 1, 1);
             for row in &rows {
                 assert!(
                     !row.contains("NaN") && !row.contains("inf") && !row.contains("-"),
@@ -3940,14 +3951,14 @@ mod tests {
 
     #[test]
     fn scoreboard_rows_remote_hp_boundaries() {
-        let remotes = [(0u16, 1u8), (1, 0), (2, 255), (3, 99)];
+        let remotes = [(0u16, 1u8, 0u8), (1, 0, 100), (2, 255, 255), (3, 99, 1)];
         let rows = scoreboard_rows(&remotes, 100.0, 0.0, true, 9, 100.0, 100.0, 0.0, 0.0, 4, 4);
         assert_eq!(rows[0], "SCOREBOARD  ALIVE 4/4  ZONE R0m  NEXT 0:00");
         assert_eq!(rows[1], "YOU  HP 100/100  SH 0/100  KILLS 9");
-        assert_eq!(rows[2], "#0  1/100");
+        assert_eq!(rows[2], "#0  1/100  SH 0/100");
         assert_eq!(rows[3], "#1  OUT");
-        assert_eq!(rows[4], "#2  255/100");
-        assert_eq!(rows[5], "#3  99/100");
+        assert_eq!(rows[4], "#2  255/100  SH 255/100");
+        assert_eq!(rows[5], "#3  99/100  SH 1/100");
     }
 
     #[test]
@@ -4021,9 +4032,10 @@ mod tests {
         // Dead local player stays OUT even with a nonzero shield pool.
         let rows = scoreboard_rows(&[], 0.0, 75.0, false, 4, 100.0, 100.0, 142.4, 45.0, 4, 12);
         assert_eq!(rows[1], "YOU  OUT");
-        // Header and remote rows are unchanged by the local shield field.
+        // Header is unchanged by the local shield field; remote rows use
+        // their own snapshot shields.
         let rows = scoreboard_rows(
-            &[(3, 80), (1, 0)],
+            &[(3, 80, 25), (1, 0, 50)],
             73.6,
             50.4,
             true,
@@ -4037,10 +4049,10 @@ mod tests {
         );
         assert_eq!(rows[0], "SCOREBOARD  ALIVE 5/12  ZONE R142m  NEXT 0:45");
         assert_eq!(rows[2], "#1  OUT");
-        assert_eq!(rows[3], "#3  80/100");
+        assert_eq!(rows[3], "#3  80/100  SH 25/100");
         // Deterministic across repeated calls.
         let repeat = scoreboard_rows(
-            &[(3, 80), (1, 0)],
+            &[(3, 80, 25), (1, 0, 50)],
             73.6,
             50.4,
             true,
@@ -4053,6 +4065,46 @@ mod tests {
             12,
         );
         assert_eq!(rows, repeat);
+    }
+
+    #[test]
+    fn scoreboard_rows_remote_shield_formats_and_sanitizes() {
+        let remotes = [(2u16, 60u8, 25u8), (1, 0, 50), (3, 100, 0)];
+        let rows = scoreboard_rows(
+            &remotes, 75.0, 40.0, true, 2, 100.0, 100.0, 120.0, 30.0, 3, 8,
+        );
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(rows[0], "SCOREBOARD  ALIVE 3/8  ZONE R120m  NEXT 0:30");
+        assert_eq!(rows[1], "YOU  HP 75/100  SH 40/100  KILLS 2");
+        assert_eq!(rows[2], "#1  OUT");
+        assert_eq!(rows[3], "#2  60/100  SH 25/100");
+        assert_eq!(rows[4], "#3  100/100  SH 0/100");
+        // Alive remote rows use the sanitized max shield denominator; dead
+        // remote shields are ignored and stay OUT.
+        for bad_max in [f32::NAN, -1.0, 0.0] {
+            let rows = scoreboard_rows(
+                &remotes, 75.0, 40.0, true, 2, 100.0, bad_max, 120.0, 30.0, 3, 8,
+            );
+            assert_eq!(rows[0], "SCOREBOARD  ALIVE 3/8  ZONE R120m  NEXT 0:30");
+            assert_eq!(rows[1], "YOU  HP 75/100  SH 40/0  KILLS 2");
+            assert_eq!(rows[2], "#1  OUT", "max_shield={bad_max}");
+            assert_eq!(rows[3], "#2  60/100  SH 25/0", "max_shield={bad_max}");
+            assert_eq!(rows[4], "#3  100/100  SH 0/0", "max_shield={bad_max}");
+        }
+        // Missing shields default to 0 at the update_hud call site shape:
+        // remote rows are sorted ascending by id and deterministic.
+        let unsorted = [(3u16, 100u8, 0u8), (2, 60, 25), (1, 0, 50)];
+        let rows = scoreboard_rows(
+            &unsorted, 75.0, 40.0, true, 2, 100.0, 100.0, 120.0, 30.0, 3, 8,
+        );
+        let repeat = scoreboard_rows(
+            &remotes, 75.0, 40.0, true, 2, 100.0, 100.0, 120.0, 30.0, 3, 8,
+        );
+        assert_eq!(rows, repeat);
+        assert_eq!(
+            &rows[2..],
+            &["#1  OUT", "#2  60/100  SH 25/100", "#3  100/100  SH 0/100"]
+        );
     }
 
     #[test]
