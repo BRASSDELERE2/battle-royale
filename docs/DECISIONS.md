@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#479)
+## Client feature/graphics pass (2026-12-15, PRs #394-#481)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -328,6 +328,17 @@
   and writes it to the slot every frame (`color.0 = p.color`); tests
   `nameplate_far_alpha_fades_from_40_to_80` and
   `nameplate_with_alpha_keeps_rgb_and_clamps_alpha`;
+  live gating (#481): `nameplate_live_visible(lobby_state, local_alive)`
+  is `lobby_state == 2 && local_alive`; `update_nameplates` gained
+  `local: Option<Res<LocalPlayer>>` and computes
+  `let live = local.as_deref().is_some_and(|l| nameplate_live_visible(l.lobby_state, l.state.alive));`
+  (false when LocalPlayer is absent); the main placement projection block
+  is gated on `hud_visible(!menu_open, hud_hidden) && live`, so remote
+  nameplates are hidden in lobby (0), countdown (1), ended (3) and while
+  the local player is dead; when the gate is false the placement array
+  stays empty and all slots hide via the existing pool loop; test
+  `nameplate_live_visible_only_live_and_local_alive` covers 9 combos
+  including (255, true) false;
   Tab-held scoreboard (#413) built only while visible on the
   0.1 s refresh tick, rows sorted by ascending player id; colour-coded
   kill feed (#422, #462) rebuilt as `FEED_MAX = 5` pooled `FeedRow(i)` text
