@@ -21,7 +21,10 @@
 //! shows a brief pooled bottom-centre [`RenderToast`] confirmation line
 //! (e.g. `QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`, `FOG DENSE`)
 //! for [`RENDER_TOAST_S`] seconds, stacked above the audio and screenshot
-//! toasts.
+//! toasts. The toast fades linearly over its last [`RENDER_TOAST_FADE_S`]
+//! seconds with a gentle breathing alpha pulse
+//! ([`render_toast_pulse_alpha`], [`RENDER_TOAST_PULSE_MIN`] trough at
+//! [`RENDER_TOAST_PULSE_RAD_PER_S`]).
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -418,6 +421,17 @@ pub const RENDER_TOAST_S: f32 = 1.2;
 /// [`RENDER_TOAST_FADE_S`] seconds.
 pub const RENDER_TOAST_FADE_S: f32 = 0.4;
 
+/// Trough opacity factor of the render toast breathing pulse: the animated
+/// alpha oscillates between `RENDER_TOAST_PULSE_MIN` times and `1.0` times
+/// the fade envelope [`render_toast_alpha`], so the toast never drops below
+/// 78% of its current fade opacity while breathing.
+pub const RENDER_TOAST_PULSE_MIN: f32 = 0.78;
+
+/// Angular rate of the render toast breathing pulse in radians per second.
+/// The pulse uses `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)`,
+/// so it breathes through one full cycle roughly every 1.05 seconds.
+pub const RENDER_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+
 /// Vertical offset from the bottom of the screen for the render toast, in
 /// pixels. Stacked above the audio toast (104 px) and the F12 screenshot
 /// toast (72 px) so the three never overlap.
@@ -472,6 +486,23 @@ pub fn render_toast_alpha(timer: f32) -> f32 {
     (timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)
 }
 
+/// Animated alpha for the graphics hotkey confirmation toast: the fade
+/// envelope [`render_toast_alpha`]`(timer)` multiplied by a breathing
+/// factor in [`RENDER_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the fade tail and is
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
+    let base = render_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * RENDER_TOAST_PULSE_RAD_PER_S).sin();
+    base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)
+}
+
 /// State of the bottom-centre graphics hotkey confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -518,7 +549,9 @@ fn spawn_render_toast(mut commands: Commands) {
 
 /// Update: count down the render toast timer, show the pooled text node with
 /// the armed line while visible, and fade its alpha out over the final
-/// [`RENDER_TOAST_FADE_S`] seconds. Hidden whenever the timer is zero.
+/// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
+/// ([`render_toast_pulse_alpha`]) driven by elapsed time. Hidden whenever
+/// the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
     mut toast: ResMut<RenderToast>,
@@ -530,7 +563,8 @@ fn update_render_toast(
     } else if !toast.timer.is_finite() {
         toast.timer = 0.0;
     }
-    let alpha = render_toast_alpha(toast.timer);
+    let t = time.elapsed_secs();
+    let alpha = render_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -2519,6 +2553,111 @@ mod tests {
             assert_eq!(alpha, render_toast_alpha(timer));
             previous = alpha;
         }
+    }
+
+    #[test]
+    fn render_toast_pulse_alpha_breathes_within_fade_envelope() {
+        use std::f32::consts::{PI, TAU};
+
+        // Pulse constants are sane (bound to locals to avoid const assertions).
+        let pulse_min = RENDER_TOAST_PULSE_MIN;
+        let pulse_rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        assert!(pulse_min > 0.0 && pulse_min < 1.0);
+        assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+
+        // Invalid or expired timers always hide the toast, for any t.
+        for bad_timer in [0.0, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [0.0, 0.3, 1.0, f32::NAN, f32::INFINITY] {
+                assert_eq!(render_toast_pulse_alpha(bad_timer, t), 0.0);
+            }
+        }
+
+        // Crest and trough at timer = RENDER_TOAST_S match the envelope.
+        let base = render_toast_alpha(RENDER_TOAST_S);
+        assert_eq!(base, 1.0);
+        let crest_t = 0.5 * PI / pulse_rate;
+        let trough_t = 1.5 * PI / pulse_rate;
+        let crest = render_toast_pulse_alpha(RENDER_TOAST_S, crest_t);
+        let trough = render_toast_pulse_alpha(RENDER_TOAST_S, trough_t);
+        assert!((crest - base).abs() < 1e-5, "crest {crest}");
+        assert!((trough - base * pulse_min).abs() < 1e-5, "trough {trough}");
+
+        // Non-finite t falls back to the midpoint factor.
+        let mid = base * (pulse_min + (1.0 - pulse_min) * 0.5);
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = render_toast_pulse_alpha(RENDER_TOAST_S, bad_t);
+            assert!((alpha - mid).abs() < 1e-5, "bad t {bad_t}: {alpha}");
+        }
+
+        // Periodic in t with TAU / RATE.
+        let period = TAU / pulse_rate;
+        for i in 0..20 {
+            let t = i as f32 * 0.17;
+            let a = render_toast_pulse_alpha(RENDER_TOAST_S, t);
+            let b = render_toast_pulse_alpha(RENDER_TOAST_S, t + period);
+            assert!((a - b).abs() < 1e-4, "period drift at t {t}: {a} vs {b}");
+        }
+
+        // Sweep: finite, within [base * MIN, base], deterministic.
+        let lower = base * pulse_min - 1e-5;
+        let upper = base + 1e-5;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = render_toast_pulse_alpha(RENDER_TOAST_S, t);
+            assert!(alpha.is_finite());
+            assert!(alpha >= lower && alpha <= upper, "alpha {alpha} at t {t}");
+            assert_eq!(alpha, render_toast_pulse_alpha(RENDER_TOAST_S, t));
+        }
+
+        // Fade tail respected: half-way through the fade the pulse never
+        // exceeds the 0.5 fade envelope.
+        let fade_timer = RENDER_TOAST_FADE_S * 0.5;
+        assert!((render_toast_alpha(fade_timer) - 0.5).abs() < 1e-5);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = render_toast_pulse_alpha(fade_timer, t);
+            assert!(alpha.is_finite());
+            assert!(
+                (0.0..=0.5 + 1e-5).contains(&alpha),
+                "alpha {alpha} at t {t}"
+            );
+            assert_eq!(alpha, render_toast_pulse_alpha(fade_timer, t));
+        }
+    }
+
+    #[test]
+    fn render_toast_pulse_alpha_keeps_fade_envelope_bounds() {
+        use std::f32::consts::PI;
+
+        let pulse_min = RENDER_TOAST_PULSE_MIN;
+        let pulse_rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        let timers = [1.2, 0.8, 0.4, 0.2, 0.05, 0.0, -0.1, f32::NAN];
+        let ts = [0.0, 0.3, 1.0, 2.7];
+        for timer in timers {
+            let base = render_toast_alpha(timer);
+            for t in ts {
+                let alpha = render_toast_pulse_alpha(timer, t);
+                assert!(alpha.is_finite(), "non-finite at timer {timer}, t {t}");
+                assert!(alpha >= 0.0, "negative at timer {timer}, t {t}: {alpha}");
+                assert!(
+                    alpha <= base + 1e-5,
+                    "exceeds envelope at timer {timer}, t {t}: {alpha} > {base}"
+                );
+                assert_eq!(alpha, render_toast_pulse_alpha(timer, t));
+            }
+        }
+
+        // At and above the fade tail the crest still reaches full opacity.
+        let crest_t = 0.5 * PI / pulse_rate;
+        for timer in [RENDER_TOAST_FADE_S, 0.8, RENDER_TOAST_S] {
+            let alpha = render_toast_pulse_alpha(timer, crest_t);
+            assert!(
+                (alpha - 1.0).abs() < 1e-5,
+                "crest at timer {timer}: {alpha}"
+            );
+        }
+        assert!(pulse_min > 0.0 && pulse_min < 1.0);
+        assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
     }
 
     fn handle_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
