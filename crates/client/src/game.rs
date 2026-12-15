@@ -1427,6 +1427,57 @@ pub fn grapple_ready(prev: GrapplePhase, now: GrapplePhase) -> bool {
     prev == GrapplePhase::Cooldown && now == GrapplePhase::Ready
 }
 
+/// Fraction of max health at or below which the local player counts as low
+/// health. Matches `hud.rs` `LOW_HP_FRAC` so the low-health warning cue lines
+/// up with the HUD vignette/color threshold.
+pub const LOW_HEALTH_FRAC: f32 = 0.30;
+
+/// Shield feedback cue selected from a local shield drop between two
+/// authoritative values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShieldCue {
+    /// Shield took damage but is still up.
+    Damage,
+    /// Shield dropped from a positive value to zero or below (broke).
+    Break,
+}
+
+/// Choose the shield cue for an authoritative shield change `prev -> now`:
+/// a drop from positive shield to zero or less is a `Break`; any other drop
+/// larger than 0.5 is `Damage`; tiny chip damage (0.5 or less) and regen are
+/// ignored to avoid audio spam. Non-finite inputs yield `None`.
+pub fn shield_drop_cue(prev: f32, now: f32) -> Option<ShieldCue> {
+    if !prev.is_finite() || !now.is_finite() {
+        return None;
+    }
+    if prev > 0.0 && now <= 0.0 && now < prev {
+        Some(ShieldCue::Break)
+    } else if now < prev - 0.5 {
+        Some(ShieldCue::Damage)
+    } else {
+        None
+    }
+}
+
+/// True when authoritative health dropped by more than 0.5 between `prev`
+/// and `now` (both finite); tiny reconciliation jitter and regen are ignored.
+pub fn health_damage_drop(prev: f32, now: f32) -> bool {
+    prev.is_finite() && now.is_finite() && now < prev - 0.5
+}
+
+/// True when authoritative health crosses from above the low-health
+/// threshold (`max_health * LOW_HEALTH_FRAC`) to at or below it while still
+/// alive (`now > 0.0`). Dying (`now <= 0.0`), already being in the low band,
+/// and healing within the low band are all false. Non-finite inputs or a
+/// non-positive `max_health` yield false.
+pub fn crossed_into_low_health(prev: f32, now: f32, max_health: f32) -> bool {
+    if !prev.is_finite() || !now.is_finite() || !max_health.is_finite() || max_health <= 0.0 {
+        return false;
+    }
+    let threshold = max_health * LOW_HEALTH_FRAC;
+    prev > threshold && now <= threshold && now > 0.0
+}
+
 /// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
 /// as one wheel notch. Bevy reports line-based mice in
 /// `MouseScrollUnit::Line` (one notch is +/-1.0) and touchpads / some
@@ -1997,9 +2048,28 @@ fn net_recv(
                     local.corrections_window += 1;
                 }
                 // Scalars the shared reconcile does not fully reconstruct.
+                // Capture both previous values before overwriting either so
+                // the damage cues below compare against the prior ack state.
+                let prev_hp = local.state.health;
+                let prev_sh = local.state.shield;
                 local.state.health = ack.health as f32;
                 local.state.shield = ack.shield as f32;
                 local.state.alive = ack.alive;
+                // Authoritative local damage cues. A shield break plays only
+                // ShieldBreak (not ShieldDamage too); health damage and
+                // crossing into low health can both fire on the same ack, so
+                // the hit thud and low-health warning layer together.
+                match shield_drop_cue(prev_sh, local.state.shield) {
+                    Some(ShieldCue::Break) => audio_q.push_event(SfxEvent::ShieldBreak),
+                    Some(ShieldCue::Damage) => audio_q.push_event(SfxEvent::ShieldDamage),
+                    None => {}
+                }
+                if health_damage_drop(prev_hp, local.state.health) {
+                    audio_q.push_event(SfxEvent::HealthDamage);
+                }
+                if crossed_into_low_health(prev_hp, local.state.health, world.cfg.max_health) {
+                    audio_q.push_event(SfxEvent::LowHealth);
+                }
                 local.last_ack_pos = ack_pos;
                 if !replayed || local.need_snap {
                     if local.need_snap {
@@ -5376,5 +5446,61 @@ mod tests {
         ));
         assert!(!grapple_ready(GrapplePhase::Attached, GrapplePhase::Ready));
         assert!(!grapple_ready(GrapplePhase::Ready, GrapplePhase::Ready));
+    }
+
+    #[test]
+    fn shield_drop_cue_cases() {
+        assert_eq!(shield_drop_cue(50.0, 40.0), Some(ShieldCue::Damage));
+        // Tiny chip damage (<= 0.5) is ignored to avoid spam.
+        assert_eq!(shield_drop_cue(50.0, 49.8), None);
+        assert_eq!(shield_drop_cue(50.0, 49.5), None);
+        // A drop just over 0.5 counts as damage.
+        assert_eq!(shield_drop_cue(50.0, 49.4), Some(ShieldCue::Damage));
+        // Any drop from positive shield to zero is a break.
+        assert_eq!(shield_drop_cue(20.0, 0.0), Some(ShieldCue::Break));
+        assert_eq!(shield_drop_cue(0.4, 0.0), Some(ShieldCue::Break));
+        // No shield to lose / regen: silent.
+        assert_eq!(shield_drop_cue(0.0, 0.0), None);
+        assert_eq!(shield_drop_cue(0.0, 10.0), None);
+        // Non-finite either side: silent.
+        assert_eq!(shield_drop_cue(f32::NAN, 0.0), None);
+        assert_eq!(shield_drop_cue(50.0, f32::NAN), None);
+        assert_eq!(shield_drop_cue(f32::INFINITY, 0.0), None);
+        assert_eq!(shield_drop_cue(50.0, f32::INFINITY), None);
+        assert_eq!(shield_drop_cue(f32::NEG_INFINITY, 0.0), None);
+    }
+
+    #[test]
+    fn health_damage_drop_cases() {
+        assert!(health_damage_drop(100.0, 90.0));
+        assert!(!health_damage_drop(100.0, 99.7));
+        assert!(!health_damage_drop(100.0, 100.0));
+        assert!(!health_damage_drop(100.0, 120.0));
+        assert!(!health_damage_drop(f32::NAN, 90.0));
+        assert!(!health_damage_drop(100.0, f32::NAN));
+        assert!(!health_damage_drop(f32::INFINITY, 90.0));
+        assert!(!health_damage_drop(100.0, f32::INFINITY));
+        assert!(!health_damage_drop(100.0, f32::NEG_INFINITY));
+    }
+
+    #[test]
+    fn crossed_into_low_health_cases() {
+        // Max health 100 -> threshold 30.
+        assert!(crossed_into_low_health(40.0, 30.0, 100.0));
+        assert!(!crossed_into_low_health(30.0, 30.0, 100.0));
+        assert!(!crossed_into_low_health(30.0, 29.0, 100.0));
+        assert!(crossed_into_low_health(35.0, 25.0, 100.0));
+        assert!(!crossed_into_low_health(20.0, 25.0, 100.0));
+        // Dying (now <= 0) does not play the low-health warning.
+        assert!(!crossed_into_low_health(10.0, 0.0, 100.0));
+        assert!(!crossed_into_low_health(35.0, 0.0, 100.0));
+        // Invalid max health: silent.
+        assert!(!crossed_into_low_health(40.0, 25.0, 0.0));
+        assert!(!crossed_into_low_health(40.0, 25.0, f32::NAN));
+        // Non-finite arguments: silent.
+        assert!(!crossed_into_low_health(f32::NAN, 25.0, 100.0));
+        assert!(!crossed_into_low_health(40.0, f32::NAN, 100.0));
+        assert!(!crossed_into_low_health(f32::INFINITY, 25.0, 100.0));
+        assert!(!crossed_into_low_health(40.0, f32::NEG_INFINITY, 100.0));
     }
 }
