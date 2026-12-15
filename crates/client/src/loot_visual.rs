@@ -27,8 +27,11 @@
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
 //! to the loot anchor that the `[E]` pickup prompt uses) is scaled up by
 //! [`LOOT_HIGHLIGHT_SCALE`] so the player can see at a glance which crate the
-//! prompt refers to. Every other crate stays at scale 1.0; beams never scale.
-//! The highlighted slot is picked per frame with an allocation-free iterator.
+//! prompt refers to. Every other crate stays at scale 1.0. Beams are
+//! unit-scale stretches of their mesh and stay at 1.0 except the highlighted
+//! slot, whose beam widens to 1.6x in X/Z (and is 1.05x taller) so the beacon
+//! points at the focused crate. The highlighted slot is picked per frame with
+//! an allocation-free iterator.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -64,6 +67,9 @@ const LOOT_BEAM_CENTER_OFFSET_Y: f32 =
 /// Uniform scale applied to the nearest in-range loot crate so the crate the
 /// `[E]` prompt would pick up stands out from the rest of the loot field.
 pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
+/// Scale applied to the highlighted slot's marker beam: 1.6x wider in X/Z
+/// around the beam centre and 1.05x taller in Y.
+pub const LOOT_HIGHLIGHT_BEAM_SCALE: Vec3 = Vec3::new(1.6, 1.05, 1.6);
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -168,6 +174,16 @@ pub fn loot_highlight_scale(highlighted: bool) -> f32 {
         LOOT_HIGHLIGHT_SCALE
     } else {
         1.0
+    }
+}
+
+/// Marker-beam scale for a slot: [`LOOT_HIGHLIGHT_BEAM_SCALE`] when
+/// highlighted, otherwise `Vec3::ONE` (the beam's normal width/height).
+pub fn loot_highlight_beam_scale(highlighted: bool) -> Vec3 {
+    if highlighted {
+        LOOT_HIGHLIGHT_BEAM_SCALE
+    } else {
+        Vec3::ONE
     }
 }
 
@@ -315,6 +331,7 @@ fn update_loot_visuals(
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(anchor.x, loot_beam_center_y(anchor.y), anchor.z);
             btf.rotation = Quat::IDENTITY;
+            btf.scale = loot_highlight_beam_scale(nearest == Some(i));
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -524,5 +541,23 @@ mod tests {
         assert!(LOOT_HIGHLIGHT_SCALE.is_finite());
         assert!(LOOT_HIGHLIGHT_SCALE > 1.0);
         assert!(LOOT_HIGHLIGHT_SCALE <= 1.5);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time beam scale bounds is the test's intent
+    fn loot_highlight_beam_scale_boosts_only_the_highlighted_beam() {
+        let normal = loot_highlight_beam_scale(false);
+        let boosted = loot_highlight_beam_scale(true);
+        assert_eq!(normal, Vec3::ONE);
+        assert_eq!(boosted, LOOT_HIGHLIGHT_BEAM_SCALE);
+        for c in [boosted.x, boosted.y, boosted.z] {
+            assert!(c.is_finite());
+        }
+        assert_eq!(boosted.x, boosted.z);
+        assert!(boosted.x > 1.0);
+        assert!(boosted.y >= 1.0);
+        assert!(boosted.y <= 1.2);
+        assert!(boosted.x > normal.x);
+        assert!(boosted.z > normal.z);
     }
 }
