@@ -67,7 +67,11 @@
 //! `reroll_splash_on_main_open`), whose sine-pulse scale comes from the
 //! pure guarded `splash_pulse_scale` helper with public
 //! `SPLASH_PULSE_AMP` / `SPLASH_PULSE_RAD_PER_S` constants (non-finite
-//! time falls back to rest scale 1.0),
+//! time falls back to rest scale 1.0); its colour now also breathes in
+//! sync from classic splash yellow (`SPLASH_TINT_BASE_RGB`) at the scale
+//! trough to a paler, brighter sunlit gold (`SPLASH_TINT_CREST_RGB`) at
+//! the crest via the pure `splash_pulse_tint` helper (non-finite time
+//! falls back to the base tint),
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, UiClick sound on pointer
@@ -1344,8 +1348,13 @@ pub struct HoverTracker {
     hovered: std::collections::HashSet<Entity>,
 }
 
-/// Splash yellow (Minecraft signature splash text colour).
-const SPLASH_YELLOW: Color = Color::srgb(1.0, 0.98, 0.28);
+/// Splash yellow (Minecraft signature splash text colour), matching the
+/// trough tint [`SPLASH_TINT_BASE_RGB`].
+const SPLASH_YELLOW: Color = Color::srgb(
+    SPLASH_TINT_BASE_RGB[0],
+    SPLASH_TINT_BASE_RGB[1],
+    SPLASH_TINT_BASE_RGB[2],
+);
 /// Fractional scale swing of the main-menu splash pulse around 1.0: the
 /// splash wobbles between `1.0 - SPLASH_PULSE_AMP` and
 /// `1.0 + SPLASH_PULSE_AMP` via [`splash_pulse_scale`].
@@ -1353,6 +1362,13 @@ pub const SPLASH_PULSE_AMP: f32 = 0.09;
 /// Angular rate of the main-menu splash pulse in radians per second, fed
 /// into the sine by [`splash_pulse_scale`].
 pub const SPLASH_PULSE_RAD_PER_S: f32 = 6.0;
+/// sRGB colour of the main-menu splash text at the trough of its pulse
+/// (the classic splash yellow).
+pub const SPLASH_TINT_BASE_RGB: [f32; 3] = [1.0, 0.98, 0.28];
+/// sRGB colour of the main-menu splash text at the crest of its pulse: a
+/// paler, brighter sunlit gold so the wobble's scale crest also reads as
+/// a soft glow.
+pub const SPLASH_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 0.55];
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1812,13 +1828,44 @@ pub fn splash_pulse_scale(t: f32) -> f32 {
     1.0 + SPLASH_PULSE_AMP * (t * SPLASH_PULSE_RAD_PER_S).sin()
 }
 
-/// Pulse the splash scale (classic wobble) while the menu is up, driven by
-/// the pure guarded [`splash_pulse_scale`] helper and its
-/// [`SPLASH_PULSE_AMP`] / [`SPLASH_PULSE_RAD_PER_S`] constants.
-fn pulse_splash(time: Res<Time>, mut q: Query<&mut UiTransform, With<SplashText>>) {
-    let scale = splash_pulse_scale(time.elapsed_secs());
-    for mut tr in q.iter_mut() {
+/// sRGB colour of the main-menu splash text at time `t` seconds: a sine
+/// pulse in sync with [`splash_pulse_scale`] via
+/// `s = 0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)` (same phase, so the
+/// scale crest and the brightest tint coincide), interpolating each
+/// channel from [`SPLASH_TINT_BASE_RGB`] (s = 0, trough) to
+/// [`SPLASH_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t` returns the
+/// base tint. Always finite, every channel bounded between base and
+/// crest, deterministic. Pure.
+pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SPLASH_TINT_BASE_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * SPLASH_PULSE_RAD_PER_S).sin();
+    [
+        SPLASH_TINT_BASE_RGB[0] + (SPLASH_TINT_CREST_RGB[0] - SPLASH_TINT_BASE_RGB[0]) * s,
+        SPLASH_TINT_BASE_RGB[1] + (SPLASH_TINT_CREST_RGB[1] - SPLASH_TINT_BASE_RGB[1]) * s,
+        SPLASH_TINT_BASE_RGB[2] + (SPLASH_TINT_CREST_RGB[2] - SPLASH_TINT_BASE_RGB[2]) * s,
+    ]
+}
+
+/// Pulse the splash scale (classic wobble) and tint while the menu is up,
+/// driven by the pure guarded [`splash_pulse_scale`] and
+/// [`splash_pulse_tint`] helpers and the `SPLASH_PULSE_*` /
+/// `SPLASH_TINT_*` constants (same sine phase, so the scale crest is also
+/// the brightest tint). Writes the `TextColor` only when it changed.
+fn pulse_splash(
+    time: Res<Time>,
+    mut q: Query<(&mut UiTransform, &mut TextColor), With<SplashText>>,
+) {
+    let t = time.elapsed_secs();
+    let scale = splash_pulse_scale(t);
+    let tint = splash_pulse_tint(t);
+    let want = Color::srgb(tint[0], tint[1], tint[2]);
+    for (mut tr, mut color) in q.iter_mut() {
         tr.scale = Vec2::splat(scale);
+        if color.0 != want {
+            color.0 = want;
+        }
     }
 }
 
@@ -4006,6 +4053,178 @@ mod tests {
             let got = splash_pulse_scale(t);
             assert!(got > 0.5, "unexpectedly small scale at t={t}: {got}");
         }
+    }
+
+    #[test]
+    fn splash_pulse_tint_breathes_between_base_and_crest() {
+        let base = SPLASH_TINT_BASE_RGB;
+        let crest = SPLASH_TINT_CREST_RGB;
+        let amp = SPLASH_PULSE_AMP;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+
+        // Palette anchors: classic splash yellow at trough, paler gold at crest.
+        let want_base = [1.0_f32, 0.98, 0.28];
+        let want_crest = [1.0_f32, 1.0, 0.55];
+        for ch in 0..3 {
+            assert!(
+                (base[ch] - want_base[ch]).abs() < 1e-6,
+                "base ch {ch}: {} vs {}",
+                base[ch],
+                want_base[ch]
+            );
+            assert!(
+                (crest[ch] - want_crest[ch]).abs() < 1e-6,
+                "crest ch {ch}: {} vs {}",
+                crest[ch],
+                want_crest[ch]
+            );
+            assert!(base[ch].is_finite() && (0.0..=1.0).contains(&base[ch]));
+            assert!(crest[ch].is_finite() && (0.0..=1.0).contains(&crest[ch]));
+        }
+        assert_ne!(base, crest, "base and crest tints must differ");
+
+        // Non-finite time falls back to the exact base tint (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = splash_pulse_tint(bad);
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - base[ch]).abs() < 1e-6,
+                    "non-finite t={bad} ch {ch}: {} vs {}",
+                    got[ch],
+                    base[ch]
+                );
+            }
+        }
+
+        // Per-channel midpoint helper.
+        let mid = [
+            (base[0] + crest[0]) * 0.5,
+            (base[1] + crest[1]) * 0.5,
+            (base[2] + crest[2]) * 0.5,
+        ];
+        let assert_near = |got: [f32; 3], want: [f32; 3], tol: f32, what: &str| {
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - want[ch]).abs() < tol,
+                    "{what} ch {ch}: {} vs {}",
+                    got[ch],
+                    want[ch]
+                );
+            }
+        };
+        // t = 0 (sin 0 = 0) sits at the per-channel midpoint.
+        assert_near(splash_pulse_tint(0.0), mid, 1e-5, "t=0 midpoint");
+
+        // Scale crest and brightest tint coincide; trough and base coincide.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        assert_near(splash_pulse_tint(crest_t), crest, 1e-5, "crest tint");
+        assert!(
+            (splash_pulse_scale(crest_t) - (1.0 + amp)).abs() < 1e-5,
+            "crest scale {}",
+            splash_pulse_scale(crest_t)
+        );
+        assert_near(splash_pulse_tint(trough_t), base, 1e-5, "trough tint");
+        assert!(
+            (splash_pulse_scale(trough_t) - (1.0 - amp)).abs() < 1e-5,
+            "trough scale {}",
+            splash_pulse_scale(trough_t)
+        );
+
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.0_f32, 0.37, 1.2, 2.9] {
+            let a = splash_pulse_tint(t);
+            let b = splash_pulse_tint(t + period);
+            for ch in 0..3 {
+                assert!(
+                    (a[ch] - b[ch]).abs() < 1e-4,
+                    "period t={t} ch {ch}: {} vs {}",
+                    a[ch],
+                    b[ch]
+                );
+            }
+        }
+
+        // Sweep: finite, bounded, deterministic, and in phase with scale.
+        let lo = [
+            base[0].min(crest[0]) - 1e-5,
+            base[1].min(crest[1]) - 1e-5,
+            base[2].min(crest[2]) - 1e-5,
+        ];
+        let hi = [
+            base[0].max(crest[0]) + 1e-5,
+            base[1].max(crest[1]) + 1e-5,
+            base[2].max(crest[2]) + 1e-5,
+        ];
+        for i in 0..100 {
+            let t = i as f32 * 4.0 / 100.0;
+            let got = splash_pulse_tint(t);
+            let again = splash_pulse_tint(t);
+            for ch in 0..3 {
+                assert!(got[ch].is_finite(), "non-finite at t={t} ch {ch}");
+                assert!(
+                    (lo[ch]..=hi[ch]).contains(&got[ch]),
+                    "out of bounds at t={t} ch {ch}: {}",
+                    got[ch]
+                );
+                assert_eq!(got[ch].to_bits(), again[ch].to_bits());
+            }
+            let scale = splash_pulse_scale(t);
+            let dist_to_base = (got[2] - base[2]).abs();
+            let dist_to_crest = (got[2] - crest[2]).abs();
+            if scale > 1.0 + 1e-4 {
+                // Scale above rest: tint blue rises past the midpoint toward crest.
+                assert!(
+                    got[2] > mid[2],
+                    "rising t={t}: blue {} not above midpoint {}",
+                    got[2],
+                    mid[2]
+                );
+                assert!(
+                    dist_to_crest < dist_to_base,
+                    "rising t={t}: tint not closer to crest ({dist_to_crest} vs {dist_to_base})"
+                );
+            } else if scale < 1.0 - 1e-4 {
+                // Scale below rest: tint blue dips below the midpoint toward base.
+                assert!(
+                    got[2] < mid[2],
+                    "falling t={t}: blue {} not below midpoint {}",
+                    got[2],
+                    mid[2]
+                );
+                assert!(
+                    dist_to_base < dist_to_crest,
+                    "falling t={t}: tint not closer to base ({dist_to_base} vs {dist_to_crest})"
+                );
+            }
+        }
+
+        // Scale crosses 1.0 at t = 0 and t = PI / rate: tint sits at midpoint.
+        let half_t = std::f32::consts::PI / rate;
+        assert!((splash_pulse_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((splash_pulse_scale(half_t) - 1.0).abs() < 1e-5);
+        assert_near(splash_pulse_tint(0.0), mid, 1e-5, "t=0 rest midpoint");
+        assert_near(
+            splash_pulse_tint(half_t),
+            mid,
+            1e-5,
+            "half-period rest midpoint",
+        );
+    }
+
+    #[test]
+    fn splash_pulse_tint_base_matches_splash_yellow() {
+        let base = SPLASH_TINT_BASE_RGB;
+        let spawn = SPLASH_YELLOW.to_srgba();
+        assert!((spawn.red - base[0]).abs() < 1e-6, "red {}", spawn.red);
+        assert!(
+            (spawn.green - base[1]).abs() < 1e-6,
+            "green {}",
+            spawn.green
+        );
+        assert!((spawn.blue - base[2]).abs() < 1e-6, "blue {}", spawn.blue);
+        assert_eq!(spawn.alpha, 1.0, "splash yellow is opaque");
     }
 
     #[test]
