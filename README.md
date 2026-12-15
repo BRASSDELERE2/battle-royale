@@ -412,7 +412,13 @@ Working, in the current build:
   gold, and now composes that fade envelope with a gentle breathing alpha
   pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time using the
   midpoint factor and zero when hidden/expired so the fade tail is
-  respected), keeping the same fade timer, weapon tint and stats suffix;
+  respected), and its font size now also pops at arm time from the 20 px
+  base up to 24 px (`20 * 1.2`) via `equip_toast_font_size`, decaying
+  linearly back to 20 px over 0.25 s of toast age (`EQUIP_TOAST_POP_S`;
+  elapsed = duration - timer, with timer > duration clamping to the peak
+  and non-finite or non-positive inputs resting at 20 px), while its
+  breathing alpha pulse, fade envelope, weapon-tinted colour, stats text,
+  position and visibility stay unchanged;
   the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
