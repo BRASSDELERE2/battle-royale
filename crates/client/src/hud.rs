@@ -69,7 +69,10 @@ const GHOST_DELAY_S: f32 = 0.6;
 const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
-const LOW_HP_FRAC: f32 = 0.30;
+/// Health fraction strictly below which the HUD shows its low-health
+/// vignette/colour warning. Public so `game.rs` can pin its low-health audio
+/// cue threshold (`LOW_HEALTH_FRAC`) to the same value.
+pub const LOW_HP_FRAC: f32 = 0.30;
 /// Zone shrink warning banner: total lifetime (seconds) after a
 /// `ZoneWarning` step drops the local radius.
 pub const ZONE_BANNER_S: f32 = 2.5;
@@ -144,8 +147,8 @@ const CROSS_RELOAD_COLOR: Color = Color::srgba(0.80, 0.70, 0.45, 0.55);
 /// driven gap is clamped to `CROSS_CAP_PX + CROSS_HIT_POP_PX`.
 pub const CROSS_HIT_POP_PX: f32 = 5.0;
 /// Hit-confirm pop window (seconds). Matches `HITMARKER_S` in `game.rs`
-/// (0.1 s, private const there) so the pop ends exactly as the hitmarker
-/// clears; keep the two in sync if the hitmarker duration changes.
+/// (0.1 s) so the pop ends exactly as the hitmarker clears; pinned by
+/// `cross_hit_pop_window_matches_hitmarker_duration`.
 pub const CROSS_HIT_POP_S: f32 = 0.1;
 /// Brighter tick colours while the hitmarker is active: white flash on a
 /// body hit, red-orange flash when the hit confirmed a kill. Both have
@@ -3652,5 +3655,13 @@ mod tests {
         assert!(!hud_visible(true, true));
         // Default HudState starts with the HUD shown.
         assert!(!HudState::default().hud_hidden);
+    }
+
+    #[test]
+    fn cross_hit_pop_window_matches_hitmarker_duration() {
+        // The crosshair hit-pop decay window (hud.rs) must match the hitmarker
+        // duration (game.rs) so the pop ends exactly as the hitmarker clears;
+        // drift would desync HUD feedback from the hitmarker/audio cue.
+        assert_eq!(CROSS_HIT_POP_S, crate::game::HITMARKER_S);
     }
 }
