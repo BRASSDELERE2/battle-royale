@@ -242,10 +242,20 @@ pub fn install(app: &mut App) {
         .add_systems(Update, update_vfx);
 }
 
-/// Effective density in [0,1]: env override wins, else the active quality
-/// preset table (render.rs `QualitySettings`), else 1.0 pre-install.
-fn density(settings: Option<&QualitySettings>, state: &VfxState) -> f32 {
-    if let Some(d) = state.density_override {
+/// Effective density in [0,1]: env override (`BR_VFX_DENSITY`, for
+/// screenshots/benches) wins, else the user's explicit Settings
+/// "Effects density" choice (`user_override`, auto = None), else the
+/// active quality preset table (render.rs `QualitySettings`), else 1.0
+/// pre-install. Non-finite overrides are ignored at every layer.
+fn density(
+    settings: Option<&QualitySettings>,
+    state: &VfxState,
+    user_override: Option<f32>,
+) -> f32 {
+    if let Some(d) = state.density_override.filter(|d| d.is_finite()) {
+        return d.clamp(0.0, 1.0);
+    }
+    if let Some(d) = user_override.filter(|d| d.is_finite()) {
         return d.clamp(0.0, 1.0);
     }
     settings
@@ -484,6 +494,9 @@ fn setup_vfx_pool(
 fn update_vfx(
     time: Res<Time>,
     settings: Option<Res<QualitySettings>>,
+    // Settings "Effects density" row (menu.rs): explicit multiplier or
+    // None for Auto (follow the quality preset). Absent in bare test apps.
+    user_settings: Option<Res<crate::menu::UserSettings>>,
     mut local: ResMut<LocalPlayer>,
     mut queue: ResMut<VfxQueue>,
     mut pool: ResMut<VfxPool>,
@@ -497,7 +510,10 @@ fn update_vfx(
 ) {
     let dt = time.delta_secs().min(0.05);
     state.frame = state.frame.wrapping_add(1);
-    let density = density(settings.as_deref(), &state);
+    let user_density = user_settings
+        .as_deref()
+        .and_then(|u| u.persisted.vfx_density.to_multiplier());
+    let density = density(settings.as_deref(), &state, user_density);
     let cam_tf = transforms
         .iter()
         .find_map(|(tf, world)| world.is_some().then_some(*tf));
@@ -987,6 +1003,44 @@ mod tests {
         assert_eq!(scaled_count(8, 1.0), 8);
         assert_eq!(scaled_count(2, 0.5), 1);
         assert_eq!(scaled_count(1, 0.0), 1);
+    }
+
+    fn test_vfx_state(env_override: Option<f32>) -> VfxState {
+        // Explicit override so the test never depends on BR_VFX_DENSITY.
+        VfxState {
+            density_override: env_override,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn density_layers_user_choice_over_preset_and_under_env() {
+        let state = test_vfx_state(None);
+        // No preset and Auto (None): legacy 1.0 default.
+        assert_eq!(density(None, &state, None), 1.0);
+        // User Settings multiplier (50% / 75% / 100%) applies and clamps.
+        assert_eq!(density(None, &state, Some(0.5)), 0.5);
+        assert_eq!(density(None, &state, Some(0.75)), 0.75);
+        assert_eq!(density(None, &state, Some(2.0)), 1.0);
+        assert_eq!(density(None, &state, Some(-1.0)), 0.0);
+        // Non-finite user multiplier falls back to the default path.
+        assert_eq!(density(None, &state, Some(f32::NAN)), 1.0);
+        assert_eq!(density(None, &state, Some(f32::INFINITY)), 1.0);
+        // Auto (None) follows the active quality preset table.
+        let low = QualitySettings {
+            preset: shared::config::QualityPreset::Low,
+            ..Default::default()
+        };
+        assert_eq!(density(Some(&low), &state, None), 0.5);
+        // Explicit user choice overrides the preset.
+        assert_eq!(density(Some(&low), &state, Some(1.0)), 1.0);
+        assert_eq!(density(Some(&low), &state, Some(0.75)), 0.75);
+        // Env override (screenshots/benches) wins over user + preset.
+        let env_state = test_vfx_state(Some(0.25));
+        assert_eq!(density(Some(&low), &env_state, Some(1.0)), 0.25);
+        // Non-finite env override is ignored and the user choice applies.
+        let bad_env = test_vfx_state(Some(f32::NAN));
+        assert_eq!(density(None, &bad_env, Some(0.75)), 0.75);
     }
 
     #[test]
