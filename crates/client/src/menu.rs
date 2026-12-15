@@ -109,6 +109,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Debug: {:?}", b.debug),
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
+        "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
         "In-game keys: F2 quality / F3 AA / F4 CAS / F6 fog / F10 HUD".to_string(),
         "Screenshot: F12".to_string(),
     ]
@@ -3136,6 +3137,14 @@ mod tests {
             "F6",
             "F10",
             "F12",
+            "Gamepad",
+            "LeftStick",
+            "RightStick",
+            "RB fire",
+            "LB grapple",
+            "LT sprint",
+            "A jump",
+            "B slide",
         ] {
             assert!(joined.contains(token), "missing {token} in:\n{joined}");
         }
@@ -3173,6 +3182,18 @@ mod tests {
         assert!(
             joined.contains("Screenshot: F12"),
             "missing Screenshot: F12 in:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn controls_lines_document_gamepad_mapping() {
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains(
+                "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide"
+            ),
+            "missing gamepad mapping in:\n{joined}"
         );
     }
 
