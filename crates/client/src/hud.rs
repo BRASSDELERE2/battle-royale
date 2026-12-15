@@ -62,6 +62,15 @@ const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
 const LOW_HP_FRAC: f32 = 0.30;
+/// Zone shrink warning banner: total lifetime (seconds) after a
+/// `ZoneWarning` step drops the local radius.
+pub const ZONE_BANNER_S: f32 = 2.5;
+/// Length of the banner's fade-out tail (seconds): full opacity while the
+/// timer is at or above this, then linear fade to 0 at timer 0.
+pub const ZONE_BANNER_FADE_S: f32 = 0.6;
+/// Minimum radius decrease (metres) that counts as a shrink step; smaller
+/// changes (noise, float rounding) and rises/resets are ignored.
+pub const ZONE_BANNER_DROP_M: f32 = 0.5;
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -167,6 +176,11 @@ pub struct HudState {
     /// Whether the Tab scoreboard was shown on the previous frame (drives
     /// an immediate text refresh the frame it opens, before the ~0.1 s tick).
     scoreboard_shown: bool,
+    /// Zone radius observed on the previous frame (0.0 initially so the
+    /// first, larger live radius never reads as a shrink step).
+    prev_zone_radius: f32,
+    /// Remaining lifetime (seconds) of the zone shrink warning banner.
+    zone_banner_timer: f32,
 }
 
 impl Default for HudState {
@@ -192,6 +206,8 @@ impl Default for HudState {
             live_elapsed: 0.0,
             countdown_shown: u32::MAX,
             scoreboard_shown: false,
+            prev_zone_radius: 0.0,
+            zone_banner_timer: 0.0,
         }
     }
 }
@@ -312,6 +328,35 @@ fn zone_remaining(live_elapsed: f32, interval: f32) -> f32 {
 /// Alive count from observed snapshot remotes plus self. Pure.
 fn alive_count(remote_alive: usize, self_alive: bool) -> u32 {
     remote_alive as u32 + u32::from(self_alive)
+}
+
+/// Whether the zone radius stepped down enough to trigger the shrink
+/// banner: both values finite and `cur < prev - ZONE_BANNER_DROP_M`.
+///
+/// Rises (match reset / lobby transition back to the starting radius),
+/// equal readings, small sub-threshold noise and non-finite inputs on
+/// either side all return `false`. Pure (unit-tested).
+pub fn zone_radius_dropped(prev: f32, cur: f32) -> bool {
+    prev.is_finite() && cur.is_finite() && cur < prev - ZONE_BANNER_DROP_M
+}
+
+/// Opacity of the zone shrink warning banner at `timer` seconds remaining
+/// out of a total `duration`.
+///
+/// Returns 0 when the timer is non-positive or either input is non-finite
+/// or non-positive. Otherwise full 1.0 while `timer >= ZONE_BANNER_FADE_S`
+/// and linear fade to 0 at timer 0, bounded by the duration-based cap
+/// `(duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)` so a short duration
+/// can never show more opacity than its lifetime allows. Always within
+/// `0.0..=1.0` and non-decreasing in `timer` on `(0, ZONE_BANNER_FADE_S]`.
+/// Pure, no alloc.
+pub fn zone_banner_alpha(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    fade.min(cap)
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -710,6 +755,11 @@ struct CompassText;
 struct StatusText;
 #[derive(Component)]
 struct CountdownText;
+/// Single pooled zone shrink warning banner label (upper-centre). Excluded
+/// from `HudTextRow` and driven separately every frame so it can fade via
+/// `TextColor` while hidden outside its timer window and behind menus.
+#[derive(Component)]
+struct ZoneBannerText;
 /// One of the [`FEED_MAX`] pooled kill-feed row nodes. The payload is the
 /// fixed row index (`0..FEED_MAX`), matching the newest-first position in
 /// `HudState.feed`. Excluded from `HudTextRow` and driven separately every
@@ -1090,6 +1140,21 @@ fn spawn_hud(mut commands: Commands) {
     );
     commands.entity(e).insert(CountdownText);
     commands.entity(e).insert(Visibility::Hidden);
+    // Zone shrink warning banner (upper-centre, pooled single node).
+    // Driven every frame from `zone_banner_timer` (shown on a shrink step,
+    // fading over its last `ZONE_BANNER_FADE_S` seconds).
+    let e = text_node(
+        &mut commands,
+        "",
+        abs(Val::Percent(37.0), Val::Percent(16.0), Val::Auto, Val::Auto),
+        26.0,
+        Color::srgba(1.0, 0.55, 0.22, 1.0),
+    );
+    commands.entity(e).insert((
+        ZoneBannerText,
+        Visibility::Hidden,
+        Name::new("HudZoneBanner"),
+    ));
     // Above ammo: grapple state/cooldown.
     let e = text_node(
         &mut commands,
@@ -1272,20 +1337,24 @@ fn update_hud(
             // Nameplate labels are their own Text/Node pool driven by
             // `update_nameplates`; keep them out of the HUD text rows so
             // this system never overwrites their Visibility. The scoreboard
-            // text is driven separately (p3) and the pooled kill-feed rows
-            // separately (p4), so both are likewise excluded.
+            // text is driven separately (p3), the pooled kill-feed rows
+            // separately (p4), and the zone shrink banner separately (p5),
+            // so all three are likewise excluded.
             Query<
                 HudTextRow,
                 (
                     Without<NameplateSlot>,
                     Without<ScoreboardText>,
                     Without<FeedRow>,
+                    Without<ZoneBannerText>,
                 ),
             >,
             Query<CrosshairTickRow>,
             Query<&mut Text, With<ScoreboardText>>,
             // Pooled kill-feed rows: each has its own colour + visibility.
             Query<(&FeedRow, &mut Text, &mut TextColor, &mut Visibility)>,
+            // Pooled zone shrink warning banner: text + fading colour + visibility.
+            Query<(&mut Text, &mut TextColor, &mut Visibility), With<ZoneBannerText>>,
         ),
     >,
     mut fills: Query<
@@ -1374,6 +1443,15 @@ fn update_hud(
         None
     };
 
+    // Zone shrink warning: a live radius drop larger than
+    // ZONE_BANNER_DROP_M restarts the banner timer; rises/resets and
+    // non-live states never trigger it.
+    if local.lobby_state == 2 && zone_radius_dropped(hud.prev_zone_radius, local.zone_radius) {
+        hud.zone_banner_timer = ZONE_BANNER_S;
+    }
+    hud.prev_zone_radius = local.zone_radius;
+    hud.zone_banner_timer = (hud.zone_banner_timer - dt).max(0.0);
+
     // Kill feed ageing + events (own kills, observed remote deaths).
     for (_, _, age) in hud.feed.iter_mut() {
         *age += dt;
@@ -1427,6 +1505,28 @@ fn update_hud(
             *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
+        }
+    }
+
+    // Pooled zone shrink warning banner (upper-centre): hidden while a menu
+    // is open or the timer has expired; text is rebuilt only when the
+    // radius line changes, and the orange tint fades over the last
+    // ZONE_BANNER_FADE_S seconds.
+    for (mut text, mut color, mut vis) in &mut panels_texts.p5() {
+        if menu_open || hud.zone_banner_timer <= 0.0 {
+            *vis = Visibility::Hidden;
+        } else {
+            let line = format!("ZONE SHRINKING  |  R{:.0}m", local.zone_radius);
+            if **text != line {
+                **text = line;
+            }
+            color.0 = Color::srgba(
+                1.0,
+                0.55,
+                0.22,
+                zone_banner_alpha(hud.zone_banner_timer, ZONE_BANNER_S),
+            );
+            *vis = Visibility::Visible;
         }
     }
 
@@ -2689,5 +2789,85 @@ mod tests {
             !scoreboard_visible(true, false),
             "tab held in lobby/countdown"
         );
+    }
+
+    #[test]
+    fn zone_radius_dropped_threshold_and_direction() {
+        assert!(zone_radius_dropped(200.0, 199.0), "1.0 m drop");
+        assert!(
+            !zone_radius_dropped(200.0, 199.5),
+            "exactly 0.5 m is not > 0.5"
+        );
+        assert!(zone_radius_dropped(200.0, 199.4), "0.6 m drop");
+        assert!(!zone_radius_dropped(200.0, 200.0), "equal radius");
+        assert!(!zone_radius_dropped(150.0, 200.0), "rise/reset ignored");
+        assert!(
+            !zone_radius_dropped(0.0, 200.0),
+            "first live radius ignored"
+        );
+        // Non-finite inputs on either side never fire.
+        for (prev, cur) in [
+            (f32::NAN, 100.0),
+            (100.0, f32::NAN),
+            (f32::INFINITY, 100.0),
+            (f32::NEG_INFINITY, 100.0),
+            (100.0, f32::INFINITY),
+            (100.0, f32::NEG_INFINITY),
+            (f32::NAN, f32::NAN),
+        ] {
+            assert!(!zone_radius_dropped(prev, cur), "prev={prev} cur={cur}");
+        }
+    }
+
+    #[test]
+    fn zone_banner_alpha_zero_endpoints_and_non_finite() {
+        for t in [0.0f32, -0.0, -0.1, -5.0] {
+            assert_eq!(zone_banner_alpha(t, ZONE_BANNER_S), 0.0, "timer={t}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_banner_alpha(bad, ZONE_BANNER_S), 0.0, "timer={bad}");
+            assert_eq!(zone_banner_alpha(1.0, bad), 0.0, "duration={bad}");
+        }
+        for d in [0.0f32, -0.0, -1.0] {
+            assert_eq!(zone_banner_alpha(1.0, d), 0.0, "duration={d}");
+        }
+    }
+
+    #[test]
+    fn zone_banner_alpha_full_half_and_monotonic() {
+        // Full opacity at the fade start, at full duration, and beyond.
+        for t in [
+            ZONE_BANNER_FADE_S,
+            ZONE_BANNER_S,
+            ZONE_BANNER_S * 2.0,
+            f32::MAX,
+        ] {
+            let a = zone_banner_alpha(t, ZONE_BANNER_S);
+            assert!((a - 1.0).abs() < 1e-6, "timer={t} alpha={a}");
+        }
+        // Half opacity halfway through the fade window.
+        let half = zone_banner_alpha(ZONE_BANNER_FADE_S * 0.5, ZONE_BANNER_S);
+        assert!((half - 0.5).abs() < 1e-6, "half={half}");
+        // Strictly non-decreasing across the fade window, bounded 0..=1.
+        let steps = 64;
+        let mut prev = 0.0f32;
+        for i in 1..=steps {
+            let t = ZONE_BANNER_FADE_S * i as f32 / steps as f32;
+            let a = zone_banner_alpha(t, ZONE_BANNER_S);
+            assert!(a >= prev, "timer {t}: {a} below {prev}");
+            assert!((0.0..=1.0).contains(&a), "alpha {a} outside 0..=1");
+            prev = a;
+        }
+        assert!((prev - 1.0).abs() < 1e-6, "end={prev}");
+        // Bounded for a sweep of timers/durations including extremes.
+        for &t in &[-1.0, 0.0, 0.01, 0.3, 0.6, 1.0, 2.5, 100.0, f32::MAX] {
+            for &d in &[-1.0, 0.0, 0.3, 0.6, 2.5, 100.0, f32::MAX] {
+                let a = zone_banner_alpha(t, d);
+                assert!((0.0..=1.0).contains(&a), "t={t} d={d} alpha={a}");
+            }
+        }
+        // Short duration caps opacity by duration / FADE.
+        let capped = zone_banner_alpha(10.0, ZONE_BANNER_FADE_S * 0.5);
+        assert!((capped - 0.5).abs() < 1e-6, "capped={capped}");
     }
 }
