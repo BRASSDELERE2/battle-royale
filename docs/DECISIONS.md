@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#641)
+## Client feature/graphics pass (2026-12-15, PRs #394-#643)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2130,6 +2130,26 @@
   pooling are unchanged. Module docs and system doc comment updated; tests
   `render_toast_pulse_alpha_breathes_within_fade_envelope` and
   `render_toast_pulse_alpha_keeps_fade_envelope_bounds`.
+- **Per-weapon loot crate hover-bob amplitude (#643)**: `loot_visual.rs`
+  gains pure `pub fn loot_bob_weapon_scale(weapon_id: &str) -> f32` right
+  after `loot_beam_weapon_scale`: sniper 1.25, lmg 1.15, shotgun 1.1,
+  smg 0.85, rifle/unknown/empty 1.0 (always finite and positive, bounded
+  in `[0.8, 1.3]`), plus pure
+  `pub fn loot_bob_for(t: f32, phase: f32, weapon_id: &str) -> f32` right
+  after `loot_bob`, returning
+  `loot_bob(t, phase) * loot_bob_weapon_scale(weapon_id)` with non-finite
+  `t` or `phase` yielding 0.0 (crate rests at anchor), matching
+  `loot_bob`. `update_loot_visuals` now translates crates by
+  `loot_bob_for(t, phase, &item.weapon_id)` instead of
+  `loot_bob(t, phase)`; `loot_bob` itself, beam scaling, highlight
+  lift/scale/pulse, spin, wobble, materials, pooling and visibility are
+  unchanged. The 0.06 m base bob peaks at 0.075 m for the sniper
+  (0.06 * 1.25); the crate top at the crest stays below the beam bottom
+  (0.455 vs 0.52) and the crate stays clear of the floor at the trough
+  (0.225 > 0.08 half height). Module docs and the `loot_bob` doc comment
+  updated; tests `loot_bob_weapon_scale_biases_heavy_and_smg`,
+  `loot_bob_for_scales_rest_bob_by_weapon` and
+  `loot_bob_weapon_scale_keeps_crate_clear_of_floor_and_beam`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -448,8 +448,13 @@ Working, in the current build:
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /
   1.1x wide, shotgun 1.1x tall / 1.15x wide, rifle/unknown 1.0x baseline,
   SMG 0.85x tall / 0.9x wide, with the beam centre raised so its base
-  stays just above the crate, and beams still never bob; the
-  nearest crate inside
+  stays just above the crate, and beams still never bob; the crate
+  hover-bob amplitude now scales per weapon (sniper 1.25, LMG 1.15,
+  shotgun 1.1, SMG 0.85, rifle/unknown 1.0, so the 0.06 m base bob peaks
+  at 0.075 m for the sniper and non-finite time/phase rests at the
+  anchor, with bob crest/floor/beam clearance pinned), while beam scaling,
+  highlight lift/scale, spin/wobble, materials and pooling stay unchanged;
+  the nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
   highlight it, with that highlight widening and breathe multiplied on
   top of the weapon's base beam scale, and both pulse gently by +-8% at
