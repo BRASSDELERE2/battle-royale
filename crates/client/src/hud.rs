@@ -31,11 +31,13 @@
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
 //!   last [`FIGHT_BANNER_FADE_S`] seconds (`fight_banner_alpha`).
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
-//!   transitions (protocol carries no killer/victim ids for others).
+//!   transitions (protocol carries no killer/victim ids for others) + local
+//!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
 //!   Drawn as [`FEED_MAX`] pooled row nodes (`FeedRow`), newest at the top,
 //!   each colour-coded by [`FeedKind`] via [`feed_color`] (own kills gold,
-//!   remote eliminations muted red) and faded out over its final
-//!   [`FEED_FADE_S`] seconds via [`feed_fade_alpha`] / [`feed_row_color`].
+//!   remote eliminations muted red, local pickups cyan) and faded out over
+//!   its final [`FEED_FADE_S`] seconds via [`feed_fade_alpha`] /
+//!   [`feed_row_color`].
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -212,6 +214,9 @@ pub struct HudState {
     feed: VecDeque<(FeedKind, String, f32)>,
     prev_remote_health: HashMap<u16, u8>,
     prev_kills: u32,
+    /// `LocalPlayer.pickup_notice` observed on the previous frame; a change
+    /// pushes one cyan "Picked up ..." row into the feed.
+    last_pickup_notice: u32,
     prev_lobby_state: u8,
     state_elapsed: f32,
     live_elapsed: f32,
@@ -253,6 +258,7 @@ impl Default for HudState {
             feed: VecDeque::new(),
             prev_remote_health: HashMap::new(),
             prev_kills: 0,
+            last_pickup_notice: 0,
             prev_lobby_state: 2,
             state_elapsed: 0.0,
             live_elapsed: 0.0,
@@ -901,6 +907,8 @@ pub enum FeedKind {
     OwnKill,
     /// A remote player's health went to 0 in the snapshot (muted red).
     Elimination,
+    /// Local server-accepted floor-loot pickup (cyan).
+    Pickup,
 }
 
 /// Row colour for a kill-feed entry kind.
@@ -908,13 +916,14 @@ pub enum FeedKind {
 /// Own kills are warm gold (`R > G > B`) so they pop as a positive reward
 /// without blending into the pale-blue sky; remote eliminations are a muted
 /// red (`R > G >= B`, desaturated so they read as neutral information rather
-/// than an alarm) that still stays legible against the dark HUD panels and
-/// sky. Both are light enough to read at 14 px against the top-right of the
-/// frame.
+/// than an alarm); local floor-loot pickups are bright cyan (`B >= G > R`).
+/// All are legible against the dark HUD panels and sky, and light enough to
+/// read at 14 px against the top-right of the frame.
 pub fn feed_color(kind: FeedKind) -> Color {
     match kind {
         FeedKind::OwnKill => Color::srgb(1.0, 0.84, 0.35),
         FeedKind::Elimination => Color::srgb(0.90, 0.62, 0.58),
+        FeedKind::Pickup => Color::srgb(0.55, 0.85, 1.0),
     }
 }
 
@@ -977,6 +986,21 @@ pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color
         )
     } else {
         Color::WHITE
+    }
+}
+
+/// Kill-feed line for a local floor-loot pickup.
+///
+/// `notice` is `LocalPlayer.pickup_notice` (bumped once per accepted local
+/// pickup) and `last_seen` is the counter already reflected in the feed:
+/// returns `None` when unchanged or when `name` is empty, else
+/// `Some((notice, "Picked up {name}"))`. Default `0 == 0` on the first frame
+/// so startup never pushes an entry. Pure.
+pub fn pickup_feed_line(notice: u32, last_seen: u32, name: &str) -> Option<(u32, String)> {
+    if notice == last_seen || name.is_empty() {
+        None
+    } else {
+        Some((notice, format!("Picked up {name}")))
     }
 }
 
@@ -1807,6 +1831,14 @@ fn update_hud(
             "You > kill confirmed".to_string(),
         );
     }
+    if let Some((seen, line)) = pickup_feed_line(
+        local.pickup_notice,
+        hud.last_pickup_notice,
+        &local.pickup_notice_name,
+    ) {
+        hud.last_pickup_notice = seen;
+        feed_push(&mut hud.feed, FeedKind::Pickup, line);
+    }
     {
         // In-place prev-health sync (no per-frame clone): collect deaths
         // first, then update the map.
@@ -2580,15 +2612,22 @@ mod tests {
     fn feed_color_is_distinct_and_finite() {
         let own = feed_color(FeedKind::OwnKill).to_srgba();
         let elim = feed_color(FeedKind::Elimination).to_srgba();
-        for c in [own, elim] {
+        let pick = feed_color(FeedKind::Pickup).to_srgba();
+        for c in [own, elim, pick] {
             for ch in [c.red, c.green, c.blue, c.alpha] {
                 assert!(ch.is_finite() && (0.0..=1.0).contains(&ch), "{c:?}");
             }
         }
-        assert!(
-            own.red != elim.red || own.green != elim.green || own.blue != elim.blue,
-            "kinds must be visually distinguishable: {own:?} vs {elim:?}"
-        );
+        for (a, b, la, lb) in [
+            (own, elim, "own", "elim"),
+            (own, pick, "own", "pick"),
+            (elim, pick, "elim", "pick"),
+        ] {
+            assert!(
+                a.red != b.red || a.green != b.green || a.blue != b.blue,
+                "kinds must be visually distinguishable: {la} {a:?} vs {lb} {b:?}"
+            );
+        }
         // Own kill: warm gold (red and green well above blue).
         assert!(own.red > own.blue && own.green > own.blue, "{own:?}");
         assert!(own.red >= own.green, "gold should lean red-orange: {own:?}");
@@ -2597,6 +2636,27 @@ mod tests {
         assert!(
             elim.red < 1.0,
             "elimination colour should stay muted: {elim:?}"
+        );
+        // Pickup: bright cyan (blue leads, green above red).
+        assert!(pick.blue >= pick.green && pick.green > pick.red, "{pick:?}");
+    }
+
+    #[test]
+    fn pickup_feed_line_rules() {
+        // A new accepted pickup yields the line and the seen counter.
+        assert_eq!(
+            pickup_feed_line(1, 0, "Ripper SMG"),
+            Some((1, "Picked up Ripper SMG".to_string()))
+        );
+        // Unchanged counter (including first frame 0 == 0) or empty name:
+        // nothing is pushed.
+        assert_eq!(pickup_feed_line(0, 0, "x"), None);
+        assert_eq!(pickup_feed_line(5, 5, "x"), None);
+        assert_eq!(pickup_feed_line(2, 1, ""), None);
+        // Multiple bumps between frames still collapse into one line.
+        assert_eq!(
+            pickup_feed_line(7, 3, "Rifle"),
+            Some((7, "Picked up Rifle".to_string()))
         );
     }
 
@@ -2618,6 +2678,11 @@ mod tests {
         );
         feed_push(
             &mut feed,
+            FeedKind::Pickup,
+            "Picked up Ripper SMG".to_string(),
+        );
+        feed_push(
+            &mut feed,
             FeedKind::Elimination,
             "#7 eliminated".to_string(),
         );
@@ -2628,14 +2693,18 @@ mod tests {
         );
         assert_eq!(
             feed.get(1).map(|(k, m, _)| (*k, m.as_str())),
-            Some((FeedKind::OwnKill, "You > kill confirmed"))
+            Some((FeedKind::Pickup, "Picked up Ripper SMG"))
         );
         assert_eq!(
             feed.get(2).map(|(k, m, _)| (*k, m.as_str())),
+            Some((FeedKind::OwnKill, "You > kill confirmed"))
+        );
+        assert_eq!(
+            feed.get(3).map(|(k, m, _)| (*k, m.as_str())),
             Some((FeedKind::Elimination, "#4 eliminated"))
         );
         // Slots past the live entries stay empty (rows hidden by update_hud).
-        assert!(feed.get(3).is_none());
+        assert!(feed.get(4).is_none());
         // Oldest entry falls off the back once the cap is exceeded.
         for i in 4..(FEED_MAX + 4) {
             feed_push(&mut feed, FeedKind::OwnKill, format!("k{i}"));
@@ -3786,7 +3855,7 @@ mod tests {
 
     #[test]
     fn feed_row_color_applies_fade_and_keeps_kind_hue() {
-        let kinds = [FeedKind::OwnKill, FeedKind::Elimination];
+        let kinds = [FeedKind::OwnKill, FeedKind::Elimination, FeedKind::Pickup];
         for kind in kinds {
             let base = feed_color(kind).to_srgba();
             let fresh = feed_row_color(kind, 0.0).to_srgba();
@@ -3805,14 +3874,23 @@ mod tests {
                 assert!((c.blue - base.blue).abs() < 1e-4, "{kind:?}");
             }
         }
-        // The two kinds remain visually distinct both fresh and mid-fade.
+        // Every pair of kinds remains visually distinct both fresh and
+        // mid-fade (alpha fade never collapses two kinds onto one colour).
         for age in [0.0f32, 5.5] {
-            let own = feed_row_color(FeedKind::OwnKill, age).to_srgba();
-            let elim = feed_row_color(FeedKind::Elimination, age).to_srgba();
-            assert!(
-                own.red != elim.red || own.green != elim.green || own.blue != elim.blue,
-                "age={age}: {own:?} vs {elim:?}"
-            );
+            let colors: Vec<_> = kinds
+                .iter()
+                .map(|k| (*k, feed_row_color(*k, age).to_srgba()))
+                .collect();
+            for i in 0..colors.len() {
+                for j in (i + 1)..colors.len() {
+                    let (ka, a) = colors[i];
+                    let (kb, b) = colors[j];
+                    assert!(
+                        a.red != b.red || a.green != b.green || a.blue != b.blue,
+                        "age={age}: {ka:?} {a:?} vs {kb:?} {b:?}"
+                    );
+                }
+            }
         }
     }
 }
