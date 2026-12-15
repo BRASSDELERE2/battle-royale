@@ -106,6 +106,15 @@
 //!   running, the local player is alive, the cursor is unlocked, and neither
 //!   a menu screen nor the F10 HUD toggle is hiding the HUD
 //!   ([`resume_hint_visible`]).
+//! - Reload progress bar under the crosshair: one pre-spawned pooled bar
+//!   (dark translucent backdrop root [`ReloadBarRoot`] + warm amber fill
+//!   child [`ReloadBarFill`], [`RELOAD_BAR_COLOR`]) shown only in a live
+//!   match while the local player is alive and actively reloading with a
+//!   valid finite positive `reload_s`, and hidden behind menus, the F10
+//!   HUD toggle, death or an idle weapon ([`reload_bar_visible`]). Driven
+//!   every frame by `update_reload_bar`, whose fill width is
+//!   [`reload_progress`] * 100% (`1 - reloading / reload_s` clamped to
+//!   `0..=1`).
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -280,6 +289,21 @@ const CROSS_TARGET_COLOR: Color = Color::srgba(1.0, 0.28, 0.22, 0.95);
 /// (interpolated feet + 0.9 m). Matches the local fire path in `game.rs`
 /// so the red crosshair cue lines up with what a shot would hit.
 pub const CROSSHAIR_TARGET_RADIUS_M: f32 = 0.55;
+
+// Reload progress bar under the crosshair: one pooled root (dark translucent
+// backdrop) + one amber fill child, hidden unless reloading in a live match.
+/// Width of the pooled reload progress bar under the crosshair (HUD px).
+pub const RELOAD_BAR_WIDTH_PX: f32 = 46.0;
+/// Height of the pooled reload progress bar under the crosshair (HUD px).
+const RELOAD_BAR_HEIGHT_PX: f32 = 4.0;
+/// Vertical offset of the reload progress bar's top edge below the screen
+/// centre (HUD px). Clears the base crosshair plus hit pop (ticks extend
+/// about `CROSS_BASE_PX + CROSS_CAP_PX` ~ 16 px, plus 5 px hit pop).
+const RELOAD_BAR_OFFSET_Y_PX: f32 = 24.0;
+/// Warm amber fill of the reload progress bar, matching the ammo reload hue.
+pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
+/// Dark translucent track behind the reload progress bar fill.
+const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
 // despawn): every slot is spawned once in `spawn_hud` with
@@ -1078,6 +1102,44 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
     }
 }
 
+/// Reload progress in `0.0..=1.0` from the seconds of reload remaining
+/// (`reloading`) and the weapon's total reload time (`reload_s`):
+/// `1.0 - reloading / reload_s` clamped to `0..=1`. Returns `0.0` when not
+/// reloading (`reloading <= 0.0` or non-finite); returns `1.0` when
+/// reloading with an invalid (non-finite or non-positive) `reload_s`;
+/// remaining time at or above `reload_s` clamps to `0.0`. Pure, finite
+/// and deterministic for every input.
+pub fn reload_progress(reloading: f32, reload_s: f32) -> f32 {
+    if !reloading.is_finite() || reloading <= 0.0 {
+        return 0.0;
+    }
+    if !reload_s.is_finite() || reload_s <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - reloading / reload_s).clamp(0.0, 1.0)
+}
+
+/// Whether the pooled reload progress bar should be shown: live match,
+/// local player alive, not behind an open menu or F10-hidden HUD, and
+/// actively reloading with finite positive remaining time and finite
+/// positive total reload duration. Pure and deterministic.
+pub fn reload_bar_visible(
+    live: bool,
+    alive: bool,
+    reloading: f32,
+    reload_s: f32,
+    menu_open: bool,
+    hud_hidden: bool,
+) -> bool {
+    live && alive
+        && !menu_open
+        && !hud_hidden
+        && reloading.is_finite()
+        && reloading > 0.0
+        && reload_s.is_finite()
+        && reload_s > 0.0
+}
+
 /// World-space anchor of a remote player's nameplate: 2.2 m above the
 /// interpolated feet position. Pure.
 pub fn nameplate_anchor(feet: Vec3) -> Vec3 {
@@ -1780,6 +1842,14 @@ struct CrosshairTick {
     vertical: bool,
     positive: bool,
 }
+/// Root of the single pooled reload progress bar under the crosshair
+/// (toggled by `update_reload_bar`; excluded from `HudTextRow`).
+#[derive(Component)]
+struct ReloadBarRoot;
+/// Fill node child of [`ReloadBarRoot`]; `update_reload_bar` sets its
+/// `width` to `progress * 100%`.
+#[derive(Component)]
+struct ReloadBarFill;
 #[derive(Component)]
 struct HitmarkerText;
 #[derive(Component)]
@@ -1902,6 +1972,7 @@ pub fn install(app: &mut App) {
                 update_hud,
                 update_nameplates.after(update_hud),
                 update_resume_hint.after(update_hud),
+                update_reload_bar.after(update_hud),
             ),
         );
 }
@@ -2174,6 +2245,39 @@ fn spawn_hud(mut commands: Commands) {
             }),
         ));
     }
+    // Pooled reload progress bar under the crosshair: one root (dark
+    // translucent track) + one amber fill child, driven by update_reload_bar.
+    let reload_bar = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-RELOAD_BAR_WIDTH_PX * 0.5),
+                top: Val::Px(RELOAD_BAR_OFFSET_Y_PX),
+                width: Val::Px(RELOAD_BAR_WIDTH_PX),
+                height: Val::Px(RELOAD_BAR_HEIGHT_PX),
+                ..default()
+            },
+            BackgroundColor(RELOAD_BAR_BACKDROP_COLOR),
+            Visibility::Hidden,
+            ReloadBarRoot,
+            ChildOf(cross),
+            Name::new("HudReloadBar"),
+        ))
+        .id();
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(0.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        BackgroundColor(RELOAD_BAR_COLOR),
+        ReloadBarFill,
+        ChildOf(reload_bar),
+        Name::new("HudReloadBarFill"),
+    ));
     // Hitmarker + damage/kill subline.
     let e = text_node(
         &mut commands,
@@ -3244,6 +3348,53 @@ fn update_resume_hint(
         } else {
             Visibility::Hidden
         };
+    }
+}
+
+/// Show and fill the pooled reload progress bar: visible only when
+/// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%`.
+/// Hides and resets the fill to 0% otherwise. Uses `Option` resources so
+/// bare test Apps never panic.
+fn update_reload_bar(
+    local: Option<Res<LocalPlayer>>,
+    menu: Option<Res<crate::menu::MenuState>>,
+    hud: Option<Res<HudState>>,
+    mut roots: Query<&mut Visibility, (With<ReloadBarRoot>, Without<ReloadBarFill>)>,
+    mut fills: Query<&mut Node, (With<ReloadBarFill>, Without<ReloadBarRoot>)>,
+) {
+    let menu_open = menu
+        .as_deref()
+        .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    let hud_hidden = hud.as_deref().is_some_and(|h| h.hud_hidden);
+    let (live, alive, reloading, reload_s) =
+        local.as_deref().map_or((false, false, 0.0, 0.0), |l| {
+            (
+                l.lobby_state == 2,
+                l.state.alive,
+                l.reloading,
+                l.weapon.reload_s,
+            )
+        });
+    let visible = reload_bar_visible(live, alive, reloading, reload_s, menu_open, hud_hidden);
+    let progress = if visible {
+        reload_progress(reloading, reload_s)
+    } else {
+        0.0
+    };
+    for mut vis in &mut roots {
+        *vis = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    for mut node in &mut fills {
+        let pct = if progress.is_finite() {
+            progress.clamp(0.0, 1.0) * 100.0
+        } else {
+            0.0
+        };
+        node.width = Val::Percent(pct);
     }
 }
 
@@ -6867,5 +7018,110 @@ mod tests {
             assert!(line.is_ascii());
             assert!(line.chars().all(|c| c == ' ' || c.is_ascii_graphic()));
         }
+    }
+
+    #[test]
+    fn reload_progress_reports_fraction_and_guards() {
+        assert_eq!(reload_progress(2.0, 2.0), 0.0);
+        assert!((reload_progress(1.0, 2.0) - 0.5).abs() < 1e-6);
+        assert!((reload_progress(0.5, 2.0) - 0.75).abs() < 1e-6);
+        assert!((reload_progress(0.002, 2.0) - 0.999).abs() < 1e-3);
+        // Not reloading / invalid remaining time -> 0.0.
+        assert_eq!(reload_progress(0.0, 2.0), 0.0);
+        assert_eq!(reload_progress(-1.0, 2.0), 0.0);
+        assert_eq!(reload_progress(f32::NAN, 2.0), 0.0);
+        assert_eq!(reload_progress(f32::INFINITY, 2.0), 0.0);
+        assert_eq!(reload_progress(f32::NEG_INFINITY, 2.0), 0.0);
+        // Reloading with invalid total duration -> 1.0.
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_progress(1.0, bad), 1.0, "reload_s={bad}");
+        }
+        // Remaining at or above total clamps to 0.0.
+        assert_eq!(reload_progress(3.0, 2.0), 0.0);
+        assert_eq!(reload_progress(2.0, 2.0), 0.0);
+        // Monotonic: remaining decreasing from 2.0 to 0.01 never lowers progress.
+        let mut prev = -1.0f32;
+        for i in 0..=199u32 {
+            let remaining = 2.0 - (i as f32) * 0.01;
+            let p = reload_progress(remaining, 2.0);
+            assert!(p >= prev, "remaining={remaining} p={p} prev={prev}");
+            prev = p;
+        }
+        // Sweep: always finite and within 0..=1.
+        for i in 0..=200u32 {
+            let remaining = (i as f32) * 0.015;
+            let total = 1.0 + (i % 7) as f32 * 0.5;
+            let p = reload_progress(remaining, total);
+            assert!(p.is_finite(), "remaining={remaining} total={total}");
+            assert!((0.0..=1.0).contains(&p), "remaining={remaining} p={p}");
+        }
+        // Deterministic.
+        for (r, s) in [(1.0f32, 2.0f32), (0.25, 1.5), (3.0, 2.0), (0.0, 0.0)] {
+            assert_eq!(reload_progress(r, s), reload_progress(r, s));
+        }
+    }
+
+    #[test]
+    fn reload_bar_visible_gates_and_guards() {
+        assert!(reload_bar_visible(true, true, 1.0, 2.0, false, false));
+        // Each single gate hides the bar.
+        assert!(!reload_bar_visible(false, true, 1.0, 2.0, false, false));
+        assert!(!reload_bar_visible(true, false, 1.0, 2.0, false, false));
+        assert!(!reload_bar_visible(true, true, 1.0, 2.0, true, false));
+        assert!(!reload_bar_visible(true, true, 1.0, 2.0, false, true));
+        // Invalid / absent reloading hides the bar.
+        for bad in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                !reload_bar_visible(true, true, bad, 2.0, false, false),
+                "reloading={bad}"
+            );
+        }
+        // Invalid total reload duration hides the bar.
+        for bad in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                !reload_bar_visible(true, true, 1.0, bad, false, false),
+                "reload_s={bad}"
+            );
+        }
+        // Tiny positive remaining still counts as reloading.
+        assert!(reload_bar_visible(true, true, 0.001, 2.0, false, false));
+        // Deterministic.
+        let a = reload_bar_visible(true, true, 0.75, 1.5, false, false);
+        let b = reload_bar_visible(true, true, 0.75, 1.5, false, false);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn reload_bar_constants_and_colors() {
+        let width = RELOAD_BAR_WIDTH_PX;
+        let height = RELOAD_BAR_HEIGHT_PX;
+        let offset_y = RELOAD_BAR_OFFSET_Y_PX;
+        assert!(width.is_finite() && width > 0.0);
+        assert!(height.is_finite() && height > 0.0);
+        assert!(height < width);
+        assert!(offset_y.is_finite() && offset_y > 0.0);
+        let fill = RELOAD_BAR_COLOR.to_srgba();
+        assert!(fill.red > fill.green && fill.green > fill.blue);
+        assert!(fill.alpha > 0.0 && fill.alpha.is_finite());
+        assert!(fill.red.is_finite() && fill.green.is_finite() && fill.blue.is_finite());
+        let back = RELOAD_BAR_BACKDROP_COLOR.to_srgba();
+        assert!(back.alpha > 0.0 && back.alpha < 1.0);
+        assert!(
+            back.red.is_finite()
+                && back.green.is_finite()
+                && back.blue.is_finite()
+                && back.alpha.is_finite()
+        );
+        assert_ne!(RELOAD_BAR_COLOR, RELOAD_BAR_BACKDROP_COLOR);
+        let fill_again = RELOAD_BAR_COLOR.to_srgba();
+        assert_eq!(
+            (fill.red, fill.green, fill.blue, fill.alpha),
+            (
+                fill_again.red,
+                fill_again.green,
+                fill_again.blue,
+                fill_again.alpha
+            )
+        );
     }
 }
