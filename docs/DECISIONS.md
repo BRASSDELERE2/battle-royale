@@ -211,9 +211,12 @@
   `With/Without` queries. VFX polish (#421) reuses only existing pooled
   events: `LootDespawn` emits `grapple_spark` + `dust_puff(3)` at
   `loot_vanish_pos` (dequantized anchor + 0.30 m, matching crate hover)
-  and each local shot emits one `dust_puff(1)` at `muzzle_smoke_pos` =
+  and each local shot emits one `muzzle_smoke` wisp at `muzzle_smoke_pos` =
   origin + casing offset + normalized aim * 0.35 m (zero/NaN aim falls
-  back to -Z). Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
+  back to -Z). Muzzle smoke has its own `ParticleKind::MuzzleSmoke` (idx 5,
+  params -1.0/1.8/2.2/0.035: rises, drag, grows, 0.7 s life) and sixth
+  translucent warm material (0.86, 0.82, 0.74, alpha 0.38), separate from
+  the pale terrain dust. Nameplates (`NAMEPLATE_SLOTS = 8`, #409) and the single
   Tab scoreboard panel (#413) live in `hud.rs`, plus one zone wall
   entity (#406). Ambient dust motes (#431, `ambient_fx.rs`) are a single
   merged mesh of `MOTE_COUNT = 36` tiny additive unlit cubes (288 verts,

@@ -1,7 +1,9 @@
 //! Combat VFX juice: pooled voxel-chip particles, muzzle-flash quads on the
 //! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, landing
 //! dust, remote footstep dust, grapple attach sparks, ejected brass shell
-//! casings on local fire, and pooled scorch decals left where bullets strike
+//! casings on local fire, warm rising muzzle smoke on local fire (its own
+//! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
+//! from the pale terrain dust), and pooled scorch decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
 //! z-fighting, round-robin recycled, never density-scaled). Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
@@ -98,6 +100,9 @@ pub enum ParticleKind {
     /// Small brass shell casing ejected from the local gun on each shot
     /// (gravity, light drag, tumbling).
     Casing,
+    /// Warm pale gun-smoke cube that rises and grows: negative gravity
+    /// (upward drift), light drag, short growing-then-shrinking life.
+    MuzzleSmoke,
 }
 
 impl ParticleKind {
@@ -108,6 +113,7 @@ impl ParticleKind {
             ParticleKind::Spark => 2,
             ParticleKind::DeathChip => 3,
             ParticleKind::Casing => 4,
+            ParticleKind::MuzzleSmoke => 5,
         }
     }
     /// (gravity m/s^2, drag 1/s, grow factor, base size m)
@@ -118,6 +124,7 @@ impl ParticleKind {
             ParticleKind::Spark => (4.0, 0.8, 1.0, 0.04),
             ParticleKind::DeathChip => (6.0, 1.2, 1.0, 0.08),
             ParticleKind::Casing => (9.8, 0.35, 1.0, 0.03),
+            ParticleKind::MuzzleSmoke => (-1.0, 1.8, 2.2, 0.035),
         }
     }
 }
@@ -225,6 +232,11 @@ pub enum VfxEvent {
         pos: Vec3,
         normal: Vec3,
     },
+    /// One warm rising muzzle-smoke wisp spawned at `pos` (one per local
+    /// shot, independent of `vfx_density`).
+    MuzzleSmoke {
+        pos: Vec3,
+    },
 }
 
 impl VfxQueue {
@@ -256,6 +268,11 @@ impl VfxQueue {
     /// surface `normal` (one per world hit, independent of `vfx_density`).
     pub fn impact_decal(&mut self, pos: Vec3, normal: Vec3) {
         self.events.push(VfxEvent::ImpactDecal { pos, normal });
+    }
+    /// Queue one warm rising muzzle-smoke wisp at `pos` (one per local
+    /// shot, independent of `vfx_density`).
+    pub fn muzzle_smoke(&mut self, pos: Vec3) {
+        self.events.push(VfxEvent::MuzzleSmoke { pos });
     }
 }
 
@@ -417,6 +434,24 @@ pub fn footstep_dust_count(sprint: bool) -> u32 {
 /// it quickly under sustained fire.
 pub const CASING_LIFETIME_S: f32 = 0.9;
 
+/// Lifetime of one muzzle-smoke wisp in seconds. Shorter than terrain dust
+/// (0.45-0.9 s) so gun smoke reads as a quick warm puff that swells and
+/// clears between shots instead of lingering like a dust cloud.
+pub const MUZZLE_SMOKE_LIFE_S: f32 = 0.7;
+
+/// Initial upward speed (m/s) of a muzzle-smoke wisp, plus the magnitude of
+/// its random lateral drift per axis.
+const MUZZLE_SMOKE_RISE: f32 = 0.55;
+const MUZZLE_SMOKE_DRIFT: f32 = 0.25;
+
+/// Initial size multiplier over [`ParticleKind::MuzzleSmoke`]'s base size so
+/// the wisp starts visibly bigger than a dust grain at the muzzle.
+const MUZZLE_SMOKE_INITIAL_SIZE_SCALE: f32 = 1.4;
+
+/// Deterministic-ish tumble rate (rad/s, YXZ euler) range for a wisp; drawn
+/// from the shared VFX RNG so each shot's smoke rolls slightly differently.
+const MUZZLE_SMOKE_SPIN: f32 = 2.5;
+
 /// Deterministic tumble rate (rad/s, YXZ euler) applied to every casing so
 /// ejected shells visibly spin without consuming RNG (the ejection
 /// velocity stays exactly what the caller passed in).
@@ -482,7 +517,8 @@ fn setup_vfx_pool(
     };
     // Index by ParticleKind::idx: impact chips (warm emissive), dust
     // (pale translucent), sparks (hot additive), death chips (dark red),
-    // casings (brass, lit opaque so they glint under scene lights).
+    // casings (brass, lit opaque so they glint under scene lights), muzzle
+    // smoke (warm pale translucent, lit so it differs from the grey dust).
     pool.materials = vec![
         mat(
             &mut materials,
@@ -518,6 +554,13 @@ fn setup_vfx_pool(
             Color::BLACK,
             AlphaMode::Opaque,
             1.0,
+        ),
+        mat(
+            &mut materials,
+            Color::srgb(0.86, 0.82, 0.74),
+            Color::BLACK,
+            AlphaMode::Blend,
+            0.38,
         ),
     ];
     for i in 0..PARTICLE_POOL {
@@ -1042,6 +1085,12 @@ fn emit_event(
             // scorch marks are deliberately NOT scaled by `vfx_density`.
             place_decal(pool, transforms, visibility, pos, normal);
         }
+        VfxEvent::MuzzleSmoke { pos } => {
+            // Exactly ONE wisp per local shot at every quality preset, like
+            // casings: the gun smoke is deliberately NOT scaled by
+            // `vfx_density` (a missing wisp on Low would read as a bug).
+            emit_muzzle_smoke(pool, state, mesh_mats, pos);
+        }
     }
 }
 
@@ -1166,6 +1215,38 @@ fn emit_casing(
     );
 }
 
+/// Emit one warm muzzle-smoke wisp with a gentle upward rise, slight random
+/// lateral drift, a short fixed life and a slightly oversized start so it
+/// swells and clears faster than terrain dust.
+fn emit_muzzle_smoke(
+    pool: &mut VfxPool,
+    state: &mut VfxState,
+    mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
+    pos: Vec3,
+) {
+    let (_, _, _, base_size) = ParticleKind::MuzzleSmoke.params();
+    let vel = Vec3::new(
+        state.range(-MUZZLE_SMOKE_DRIFT, MUZZLE_SMOKE_DRIFT),
+        MUZZLE_SMOKE_RISE,
+        state.range(-MUZZLE_SMOKE_DRIFT, MUZZLE_SMOKE_DRIFT),
+    );
+    let spin = Vec3::new(
+        state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
+        state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
+        state.range(-MUZZLE_SMOKE_SPIN, MUZZLE_SMOKE_SPIN),
+    );
+    emit_particle(
+        pool,
+        mesh_mats,
+        ParticleKind::MuzzleSmoke,
+        pos,
+        vel,
+        MUZZLE_SMOKE_LIFE_S,
+        base_size * MUZZLE_SMOKE_INITIAL_SIZE_SCALE,
+        spin,
+    );
+}
+
 fn emit_burst(
     pool: &mut VfxPool,
     state: &mut VfxState,
@@ -1184,8 +1265,11 @@ fn emit_burst(
         ParticleKind::Dust => (0.45, 0.9),
         ParticleKind::Spark => (0.15, 0.35),
         ParticleKind::DeathChip => (0.4, 0.8),
-        // Casings are emitted one-by-one via `emit_casing`, never in bursts.
-        ParticleKind::Casing => (CASING_LIFETIME_S, CASING_LIFETIME_S),
+        // Casings and muzzle smoke are emitted one-by-one via `emit_casing`
+        // / `emit_muzzle_smoke`, never in bursts.
+        ParticleKind::Casing | ParticleKind::MuzzleSmoke => {
+            (MUZZLE_SMOKE_LIFE_S, MUZZLE_SMOKE_LIFE_S)
+        }
     };
     for _ in 0..count {
         let dir = state.dir_sphere();
@@ -1193,7 +1277,9 @@ fn emit_burst(
             + match kind {
                 ParticleKind::ImpactChip | ParticleKind::DeathChip => Vec3::Y * 0.8,
                 ParticleKind::Dust => Vec3::Y * 0.35,
-                ParticleKind::Spark | ParticleKind::Casing => Vec3::ZERO,
+                ParticleKind::Spark | ParticleKind::Casing | ParticleKind::MuzzleSmoke => {
+                    Vec3::ZERO
+                }
             };
         let pos = center + dir * state.range(0.0, 0.08);
         let life = state.range(life_range.0, life_range.1);
@@ -1609,5 +1695,50 @@ mod tests {
             shotgun.outer_base[0] > shotgun.outer_base[2],
             "shotgun flash should read hot orange (red > blue)"
         );
+    }
+
+    #[test]
+    fn muzzle_smoke_kind_has_own_slot_and_sane_params() {
+        assert_eq!(ParticleKind::MuzzleSmoke.idx(), 5);
+        let others = [
+            ParticleKind::ImpactChip,
+            ParticleKind::Dust,
+            ParticleKind::Spark,
+            ParticleKind::DeathChip,
+            ParticleKind::Casing,
+        ];
+        for other in others {
+            assert_ne!(ParticleKind::MuzzleSmoke, other);
+            assert_ne!(ParticleKind::MuzzleSmoke.idx(), other.idx());
+        }
+        let (grav, drag, grow, size) = ParticleKind::MuzzleSmoke.params();
+        assert!(grav.is_finite() && drag.is_finite() && grow.is_finite() && size.is_finite());
+        assert!(grav < 0.0, "muzzle smoke must rise (negative gravity)");
+        assert!(drag > 0.0, "muzzle smoke must be damped by drag");
+        assert!(grow > 1.0, "muzzle smoke must swell before fading");
+        assert!(
+            (0.02..0.06).contains(&size),
+            "base size {size} out of range"
+        );
+        // Compound with is_finite() so the checks are not linted as constant.
+        assert!(
+            MUZZLE_SMOKE_LIFE_S.is_finite()
+                && MUZZLE_SMOKE_LIFE_S > 0.1
+                && MUZZLE_SMOKE_LIFE_S < 0.9,
+            "life must be finite and shorter than terrain dust"
+        );
+        assert!(MUZZLE_SMOKE_RISE.is_finite() && MUZZLE_SMOKE_RISE > 0.0);
+    }
+
+    #[test]
+    fn muzzle_smoke_event_queues_one_wisp_with_pos() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(-0.75, 1.6, 2.25);
+        q.muzzle_smoke(pos);
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::MuzzleSmoke { pos: p } => assert_eq!(p, pos),
+            other => panic!("expected MuzzleSmoke, got {other:?}"),
+        }
     }
 }
