@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#583)
+## Client feature/graphics pass (2026-12-15, PRs #394-#589)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1546,6 +1546,94 @@
   `hit_pop_weapon_scale_per_weapon_and_catalog`,
   `hit_pop_for_records_weapon_scale` and
   `hit_pop_scaled_curve_stays_finite_and_bounded_for_bad_scales`.
+- **Per-weapon scorch decal scale (#585)**: `vfx.rs` gains pure
+  `pub fn decal_weapon_scale(weapon_id: &str) -> f32` (sniper 1.35,
+  shotgun 1.3, lmg 1.15, smg 0.85, rifle/unknown/empty 1.0; always finite
+  in `[0.5, 1.5]`). `VfxEvent::ImpactDecal { pos, normal, size_scale }`
+  carries the scale. The legacy `VfxQueue::impact_decal(pos, normal)` keeps
+  its signature and pushes `size_scale: 1.0`; new
+  `VfxQueue::impact_decal_for(pos, normal, weapon_id)` pushes
+  `decal_weapon_scale(weapon_id)`. `emit_event` destructures `size_scale`
+  and passes it to `place_decal`, which sanitizes it through
+  `sanitize_impact_scale` (non-finite -> 1.0, clamp `0.5..=1.5`) and uses
+  `size = decal_size(jitter01) * scale`, storing `base_scale = size`; fade
+  shrink, spin, jitter, draw order, one decal per world hit and
+  non-density scaling are unchanged. `game.rs` local fire world-hit path
+  calls `vfx_q.impact_decal_for(hit.point, hit.normal, &local.weapon.id)`
+  while the remote-fire legacy `impact_decal` call stays unchanged
+  (neutral 1.0). Module docs updated; tests
+  `decal_weapon_scale_per_weapon_and_catalog`,
+  `impact_decal_for_records_weapon_scale`,
+  `decal_weapon_scale_keeps_scaled_size_bounded` and the updated
+  `impact_decal_queues_one_event_with_pos_and_normal`.
+- **Graphics hotkey confirmation toast (#586)**: `render.rs` gains
+  `pub const RENDER_TOAST_S: f32 = 1.2`, `pub const RENDER_TOAST_FADE_S:
+  f32 = 0.4` and `pub const RENDER_TOAST_BOTTOM_PX: f32 = 136.0`, plus pure
+  helpers `quality_toast_line(preset)` (`QUALITY LOW`/`MEDIUM`/`HIGH`),
+  `aa_toast_line(mode)` (`AA OFF`/`FSR1`/`SMAA`/`TAA`/`FXAA`),
+  `cas_toast_line(on)` (`CAS ON`/`CAS OFF`), `wireframe_toast_line(on)`
+  (`WIREFRAME ON`/`WIREFRAME OFF`), `fog_toast_line(idx)` (`FOG PRESET`/
+  `FOG CLEAR`/`FOG DENSE`, wrapping modulo `FOG_CYCLE_LEN`) and
+  `render_toast_alpha(timer)` (non-finite or `<= 0` -> 0, else
+  `(timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`). Resource
+  `RenderToast { timer, text }` and marker `RenderToastText` back one
+  pooled node: Startup `spawn_render_toast` spawns a single hidden
+  bottom-centre UI text node named `RenderToast` at bottom
+  `RENDER_TOAST_BOTTOM_PX` (above the audio toast at 104 px and the
+  screenshot toast at 72 px), 18 px white with a `TextShadow`.
+  `update_render_toast` mirrors `update_audio_toast` (fades alpha, hides
+  and clears the timer at zero). `handle_keys` takes
+  `mut toast: Option<ResMut<RenderToast>>` and arms the toast text/timer
+  after each F2-F6 mutation and log; `install` calls
+  `init_resource::<RenderToast>()`, adds `spawn_render_toast` to the
+  chained Startup tuple and registers
+  `update_render_toast.after(handle_keys)` in Update. Module docs updated;
+  tests `render_toast_line_helpers_format_all_values`,
+  `render_toast_alpha_fades_and_guards` and
+  `handle_keys_arms_render_toast_and_keeps_settings`.
+- **Sun-disc warm tint pulse (#587)**: `sky.rs` gains
+  `pub const SUN_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0]` and
+  `pub const SUN_TINT_WARM_RGB: [f32; 3] = [1.06, 1.0, 0.86]`, plus pure
+  `pub fn sun_pulse_tint(t: f32) -> [f32; 3]`: with
+  `s = 0.5 + 0.5 * sin(t * SUN_PULSE_RATE)` it lerps each channel from
+  neutral to warm in sync with `sun_pulse_scale`; non-finite `t` returns
+  neutral, and finite results stay bounded with `r >= g >= b`.
+  `pulse_sun_disc` now also writes the sun material `base_color` as
+  `Color::linear_rgba(tint[0], tint[1], tint[2], 1.0)` via
+  `Option<ResMut<Assets<StandardMaterial>>>` and a
+  `MeshMaterial3d<StandardMaterial>` query (only when changed). The sun
+  material spawns with an explicit neutral rest colour (visually identical
+  to the previous white) and baked vertex core/halo colours are untouched.
+  `pulse_sun_disc` doc and module docs updated; tests
+  `sun_pulse_tint_warms_at_crest_and_cools_at_trough` and
+  `sun_pulse_tint_syncs_with_scale_pulse`.
+- **Reload bar completion fill colour (#588)**: `hud.rs` gains
+  `pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72,
+  1.0);` next to `RELOAD_BAR_COLOR`, plus pure
+  `pub fn reload_bar_fill_color(progress: f32) -> Color` that per-channel
+  sRGB-lerps from `RELOAD_BAR_COLOR` (progress 0) to
+  `RELOAD_BAR_DONE_COLOR` (progress 1); non-finite `progress` -> start
+  colour, finite progress clamped `0..=1`. `update_reload_bar` queries
+  `(&mut Node, &mut BackgroundColor)` on the fill (via the documented
+  `ReloadBarFillQuery` type alias) and sets
+  `bg.0 = reload_bar_fill_color(progress)`; hidden frames reset progress
+  to 0.0 (start amber). Module docs, component doc and spawn comment
+  updated; tests `reload_bar_fill_color_brightens_toward_completion` and
+  `reload_bar_done_color_is_finite_and_distinct`.
+- **Equip toast weapon tint (#589)**: `hud.rs` gains pure
+  `pub fn equip_toast_color(weapon_id: &str, alpha: f32) -> Color`: it
+  takes the sRGB base triple from `crate::game::tracer_tint(weapon_id).base`
+  and returns `Color::srgba(base[0], base[1], base[2], a)` where non-finite
+  `alpha` collapses to 0.0 and finite `alpha` clamps `0.0..=1.0` (output
+  always finite). Unknown/empty ids fall back to the rifle amber tint
+  (`[1.0, 0.85, 0.40]`): sniper pale cyan, shotgun orange, SMG yellow,
+  LMG red-orange. The `update_hud` equip-toast loop now sets the text
+  colour through
+  `equip_toast_color(&local.weapon.id, equip_toast_alpha(hud.equip_toast_timer, EQUIP_TOAST_S))`
+  instead of a fixed warm gold, with the same timer, fade, line text and
+  pooling; module docs and the update comment updated; tests
+  `equip_toast_color_matches_weapon_tracer_tint_and_alpha_guards` and
+  `equip_toast_color_fades_with_equip_toast_alpha`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
