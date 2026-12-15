@@ -2004,6 +2004,54 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_three_zeroed_players_exact_bytes() {
+        // Snapshot three zeroed players: tags + zero time + players
+        // len 3 + twelve zero bytes per player = forty-three bytes.
+        let zeroed = SnapshotPlayer {
+            id: 0,
+            pos_cm: [0, 0, 0],
+            vel_q: [0, 0, 0],
+            yaw_q: 0,
+            health: 0,
+            shield: 0,
+            move_state: 0,
+            grappling: false,
+        };
+        let msg = ServerMsg::Snapshot {
+            server_time: 0.0,
+            players: vec![zeroed.clone(), zeroed.clone(), zeroed],
+        };
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 2, 0, 0, 0, 0, 3];
+        expected.extend([0_u8; 36]);
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
+    fn loot_spawn_two_nonzero_items_exact_bytes() {
+        // Reliable(LootSpawn) two identical nonzero items (loot
+        // 300, weapon "x", pos [300,-1,0], ammo 300): tags + items
+        // len 2 + ten payload bytes per item = twenty-four bytes.
+        let item = LootItem {
+            loot_id: 300,
+            weapon_id: "x".to_string(),
+            pos_cm: [300, -1, 0],
+            ammo_left: 300,
+        };
+        let msg = ServerMsg::Reliable(ReliableServerEvent::LootSpawn {
+            items: vec![item.clone(), item],
+        });
+        let bytes = encode_server(&msg);
+        let mut expected = vec![2, 4, 14, 2];
+        for _ in 0..2 {
+            expected.extend([0xAC, 0x02, 1, 120, 0xD8, 0x04, 0x01, 0x00, 0xAC, 0x02]);
+        }
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
