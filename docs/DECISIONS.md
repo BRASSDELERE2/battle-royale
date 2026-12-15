@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#672)
+## Client feature/graphics pass (2026-12-15, PRs #394-#674)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2481,6 +2481,41 @@
   updated for the switch pop; tests `weapon_slots_font_size_pops_and_decays`
   and `weapon_slots_font_size_matches_spawn_base` added (580 tests passed
   at merge).
+- **Per-weapon scorch decal lifetime scaling (#674)**: `vfx.rs` gains pure
+  `pub fn decal_fade_scale_scaled(age: f32, life_scale: f32) -> f32` right
+  after the unchanged `decal_fade_scale` (marked `#[allow(dead_code)]`
+  since runtime uses the scaled form): non-finite `age` returns 0.0;
+  `b = sanitize_impact_scale(life_scale)` (non-finite falls back to 1.0,
+  finite clamps to 0.5..1.5); `hold = DECAL_HOLD_S * b` and
+  `fade = DECAL_FADE_S * b` (unchanged `DECAL_HOLD_S = 10.0`,
+  `DECAL_FADE_S = 2.0`, `DECAL_LIFETIME_S = 12.0`); `age <= hold` returns
+  1.0, `age >= hold + fade` returns 0.0, else
+  `1.0 - (age - hold) / fade`; at `life_scale == 1.0` it equals
+  `decal_fade_scale(age)` exactly. Pure
+  `pub fn decal_life_scale(weapon_id: &str) -> f32` right after
+  `decal_weapon_scale`: sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85,
+  rifle/unknown/empty 1.0 (always finite and positive, bounded in
+  `[0.8, 1.3]`); both hold and fade windows scale, so sniper is
+  12.5 s + 2.5 s = 15 s total and smg 8.5 s + 1.7 s = 10.2 s total.
+  `Decal` gains `life_scale: f32` (pool init 1.0) and
+  `VfxEvent::ImpactDecal` gains `life_scale: f32`; legacy
+  `impact_decal(pos, normal)` queues `size_scale: 1.0, life_scale: 1.0`
+  while `impact_decal_for(pos, normal, weapon_id)` queues
+  `decal_weapon_scale(weapon_id)` and `decal_life_scale(weapon_id)`.
+  `place_decal` takes a trailing `life_scale: f32`, sanitizes and stores
+  it, and the decal update loop now computes
+  `let s = decal_fade_scale_scaled(d.age, d.life_scale);` (deactivates
+  when `s <= 0`, scales `d.base_scale * s`). Decal size scale,
+  jitter/spin/placement, the unchanged one-decal-per-hit
+  non-density-scaled rule, pooling and base constants stay unchanged.
+  Module/struct/event/queue docs and `decal_weapon_scale` doc updated;
+  tests `decal_life_scale_biases_heavy_and_smg`,
+  `decal_fade_scale_scaled_matches_base_at_one` and
+  `decal_fade_scale_scaled_scales_hold_and_fade` added, and
+  `impact_decal_queues_one_event_with_pos_and_normal` and
+  `impact_decal_for_records_weapon_scale` updated for `life_scale`
+  (sniper 1.35/1.25, smg 0.85/0.85, legacy/unknown/empty 1.0/1.0,
+  deterministic repeats) (583 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
