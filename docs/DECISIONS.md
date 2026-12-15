@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#563)
+## Client feature/graphics pass (2026-12-15, PRs #394-#565)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1303,6 +1303,27 @@
   hotkeys. Tests `settings_hotkeys_hint_lists_f2_to_f8_in_order` and
   `settings_header_hint_lists_f2_to_f8_in_each_fallback_branch` pin the
   hint string, key order, single-line ASCII output and each header branch.
+- **F7/F8 audio toggle toast (#565)**: `AUDIO_TOAST_S = 1.2` and
+  `AUDIO_TOAST_FADE_S = 0.4` in `audio.rs`, with pure
+  `pub fn mute_toast_line(muted: bool) -> String` returning `AUDIO MUTED`
+  / `AUDIO ON`, `pub fn gizmos_toast_line(on: bool) -> String` returning
+  `AUDIO DEBUG ON` / `AUDIO DEBUG OFF`, and
+  `pub fn audio_toast_alpha(timer) -> f32` returning 0.0 for non-finite or
+  non-positive timers and `(timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)`
+  otherwise (full opacity until the 0.4 s tail, then linear fade).
+  `AudioToast { timer, text }` resource plus private `AudioToastText`
+  marker; Startup `spawn_audio_toast` spawns one pooled, initially hidden
+  bottom-centre text node (18 px white with `TextShadow`, centred,
+  absolute bottom 104 px above the 72 px screenshot toast, `Name`
+  "AudioToast"). `audio_keys` takes `mut toast: Option<ResMut<AudioToast>>`
+  and each F7/F8 press still toggles mute/gizmo debug unchanged and arms
+  the toast text and `AUDIO_TOAST_S` timer. The chained
+  `update_audio_toast` ages the timer (finite positive `dt` guard,
+  non-finite timer -> 0.0), applies alpha via `TextColor`, updates text
+  only when changed and hides at zero. `install` adds the resource,
+  Startup `(spawn_audio_listener, spawn_audio_toast)` and Update
+  `(audio_keys, update_audio_toast).chain()`. Module docs updated; tests
+  `audio_toast_lines_and_alpha` and `audio_keys_toggles_and_arms_toast`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

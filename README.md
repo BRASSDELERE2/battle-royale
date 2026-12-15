@@ -162,6 +162,10 @@ Working, in the current build:
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored) and shows a brief bottom-centre `Screenshot saved:
   shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s.
+  Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
+  (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
+  1.2 s, fading out over its final 0.4 s, positioned above the F12
+  screenshot toast (bottom 104 px vs 72 px).
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
