@@ -112,6 +112,11 @@
 //!   change: from the 92 px base ([`COUNTDOWN_BASE_FONT_PX`]) up to ~112 px
 //!   (peak 112.24 px, [`COUNTDOWN_POP_SCALE_AMP`]), decaying linearly back
 //!   to 92 px over [`COUNTDOWN_POP_S`] ([`countdown_font_size`]).
+//! - Death screen: the pooled centre `YOU DIED` text (`DeathText`, death red
+//!   [`DEATH_TEXT_RGB`]) is hidden while alive and fades its alpha linearly
+//!   from 0 to 1 over the first [`DEATH_FADE_S`] (0.45 s) after local death
+//!   ([`death_fade_alpha`] / [`death_color`]), then stays fully opaque;
+//!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
@@ -529,6 +534,10 @@ pub struct HudState {
     /// Whether the reload progress bar was visible on the previous frame
     /// (arms the completion flash on the visible -> hidden edge).
     reload_was_visible: bool,
+    /// Seconds since local death, clamped to [`DEATH_FADE_S`]; 0.0 while
+    /// alive. Drives the centre death screen's fade-in alpha
+    /// ([`death_color`]).
+    death_fade_timer: f32,
 }
 
 impl Default for HudState {
@@ -564,6 +573,7 @@ impl Default for HudState {
             fight_banner_timer: 0.0,
             reload_flash_timer: 0.0,
             reload_was_visible: false,
+            death_fade_timer: 0.0,
         }
     }
 }
@@ -1209,6 +1219,40 @@ pub fn countdown_font_size(pop_timer: f32) -> f32 {
     }
     let t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0);
     COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)
+}
+
+/// Centre death screen fade-in duration (seconds) after local death: the
+/// pooled death text (`DeathText`) ramps its alpha linearly from 0 to 1 over
+/// this window, then stays fully opaque ([`death_fade_alpha`] /
+/// [`death_color`]).
+pub const DEATH_FADE_S: f32 = 0.45;
+/// Centre death screen red (`YOU DIED` + cause / placement line), matching
+/// the original spawn colour; [`death_color`] applies the fade-in alpha to
+/// this fixed hue.
+pub const DEATH_TEXT_RGB: [f32; 3] = [1.0, 0.25, 0.2];
+
+/// Fade-in alpha for the centre death screen `elapsed` seconds after local
+/// death: non-finite or non-positive elapsed returns 0.0 (fully
+/// transparent); otherwise `(elapsed / DEATH_FADE_S).clamp(0.0, 1.0)` -
+/// linear ramp to fully opaque after [`DEATH_FADE_S`] (0.45 s). Bounded
+/// `0.0..=1.0`, finite and deterministic. Pure.
+pub fn death_fade_alpha(elapsed: f32) -> f32 {
+    if !elapsed.is_finite() || elapsed <= 0.0 {
+        return 0.0;
+    }
+    (elapsed / DEATH_FADE_S).clamp(0.0, 1.0)
+}
+
+/// Colour of the centre death screen at `elapsed` seconds after local
+/// death: [`DEATH_TEXT_RGB`] at [`death_fade_alpha`]`(elapsed)` opacity.
+/// Always finite and deterministic; alpha in `0.0..=1.0`. Pure.
+pub fn death_color(elapsed: f32) -> Color {
+    Color::srgba(
+        DEATH_TEXT_RGB[0],
+        DEATH_TEXT_RGB[1],
+        DEATH_TEXT_RGB[2],
+        death_fade_alpha(elapsed),
+    )
 }
 
 /// Crosshair tick gap: distance in HUD px from the screen centre to each
@@ -2909,7 +2953,7 @@ fn spawn_hud(mut commands: Commands) {
         "death",
         abs(Val::Percent(40.0), Val::Percent(40.0), Val::Auto, Val::Auto),
         28.0,
-        Color::srgb(1.0, 0.25, 0.2),
+        death_color(DEATH_FADE_S),
     );
     commands.entity(e).insert(DeathText);
     commands.entity(e).insert(Visibility::Hidden);
@@ -3074,6 +3118,14 @@ fn update_hud(
 ) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
+    // Centre death screen fade-in clock: reset while alive, otherwise
+    // advance dead-time and clamp to DEATH_FADE_S (non-finite/negative dt
+    // leaves the timer unchanged).
+    if local.state.alive {
+        hud.death_fade_timer = 0.0;
+    } else if dt.is_finite() && dt > 0.0 {
+        hud.death_fade_timer = (hud.death_fade_timer + dt).min(DEATH_FADE_S);
+    }
     // F10: hide/show the whole in-game HUD so players can take clean
     // screenshots; pressing F10 again restores it.
     if keys.just_pressed(KeyCode::F10) {
@@ -3799,6 +3851,11 @@ fn update_hud(
                 && **text != *s
             {
                 **text = s.clone();
+            }
+            // Fade in from transparent over the first DEATH_FADE_S seconds
+            // after death; stays opaque afterwards.
+            if let Some(mut c) = color {
+                c.0 = death_color(hud.death_fade_timer);
             }
             show = show && death_line.is_some();
         } else if help.is_some() {
@@ -6395,6 +6452,111 @@ mod tests {
             );
             if timer <= 0.0 || timer.is_nan() {
                 assert_eq!(c.alpha, 0.0, "timer={timer}");
+            }
+        }
+    }
+
+    #[test]
+    fn death_fade_alpha_ramps_and_guards() {
+        let fade_s = DEATH_FADE_S;
+        assert!(
+            fade_s.is_finite() && fade_s > 0.0 && fade_s < 1.0,
+            "fade_s={fade_s}"
+        );
+        let rgb = DEATH_TEXT_RGB;
+        for c in rgb {
+            assert!(c.is_finite(), "rgb channel={c}");
+        }
+        assert!(rgb[0] > rgb[1] && rgb[0] > rgb[2], "rgb={rgb:?}");
+
+        assert_eq!(death_fade_alpha(0.0), 0.0);
+        assert_eq!(death_fade_alpha(-0.2), 0.0);
+        assert_eq!(death_fade_alpha(f32::NAN), 0.0);
+        assert_eq!(death_fade_alpha(f32::INFINITY), 0.0);
+        assert_eq!(death_fade_alpha(f32::NEG_INFINITY), 0.0);
+        assert!(
+            (death_fade_alpha(fade_s) - 1.0).abs() < 1e-6,
+            "full={}",
+            death_fade_alpha(fade_s)
+        );
+        let half = death_fade_alpha(fade_s * 0.5);
+        assert!((half - 0.5).abs() < 1e-4, "half={half}");
+        let long = death_fade_alpha(fade_s * 2.0);
+        assert!((long - 1.0).abs() < 1e-6, "long={long}");
+        assert_eq!(long, 1.0);
+
+        let mut prev = -1.0f32;
+        for i in 0..=100 {
+            let elapsed = fade_s * i as f32 / 100.0;
+            let a = death_fade_alpha(elapsed);
+            assert!(a.is_finite(), "i={i} alpha={a}");
+            assert!((0.0..=1.0).contains(&a), "i={i} alpha={a}");
+            assert!(a >= prev, "i={i} alpha={a} prev={prev}");
+            assert_eq!(a, death_fade_alpha(elapsed), "i={i} not deterministic");
+            prev = a;
+        }
+    }
+
+    #[test]
+    fn death_color_fades_in_red() {
+        let fade_s = DEATH_FADE_S;
+        let rgb = DEATH_TEXT_RGB;
+
+        let full = death_color(fade_s).to_srgba();
+        for (got, want) in [
+            (full.red, rgb[0]),
+            (full.green, rgb[1]),
+            (full.blue, rgb[2]),
+        ] {
+            assert!(got.is_finite(), "full channel={got}");
+            assert!(
+                (got - want).abs() < 1e-4,
+                "full channel got={got} want={want}"
+            );
+        }
+        assert!((full.alpha - 1.0).abs() < 1e-5, "full alpha={}", full.alpha);
+
+        let start = death_color(0.0).to_srgba();
+        assert_eq!(start.alpha, 0.0);
+        for (got, want) in [
+            (start.red, rgb[0]),
+            (start.green, rgb[1]),
+            (start.blue, rgb[2]),
+        ] {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "start channel got={got} want={want}"
+            );
+        }
+
+        let half = death_color(fade_s * 0.5).to_srgba();
+        assert!((half.alpha - 0.5).abs() < 1e-4, "half alpha={}", half.alpha);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            let c = death_color(bad).to_srgba();
+            assert_eq!(c.alpha, 0.0, "bad={bad}");
+        }
+
+        // Deterministic.
+        assert_eq!(death_color(fade_s * 0.25), death_color(fade_s * 0.25));
+
+        // Sweep: alpha tracks the helper, rgb stays constant.
+        for i in 0..50 {
+            let elapsed = fade_s * 2.0 * i as f32 / 50.0;
+            let c = death_color(elapsed).to_srgba();
+            let a = death_fade_alpha(elapsed);
+            assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+            assert!(
+                (c.alpha - a).abs() < 1e-5,
+                "i={i} elapsed={elapsed} alpha={} want={a}",
+                c.alpha
+            );
+            assert!((0.0..=1.0).contains(&c.alpha), "i={i} alpha={}", c.alpha);
+            for (got, want) in [(c.red, rgb[0]), (c.green, rgb[1]), (c.blue, rgb[2])] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "i={i} channel got={got} want={want}"
+                );
             }
         }
     }
