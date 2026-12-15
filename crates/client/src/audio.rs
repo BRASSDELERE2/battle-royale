@@ -6,9 +6,11 @@
 //!   smoothing, ducking, variation), a seedling `SpatialListener3D` entity
 //!   synced from the camera, F7 mute / F8 gizmo-debug toggles (each with a
 //!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
-//!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — whose fade-out
-//!   envelope carries a gentle breathing alpha pulse,
-//!   [`audio_toast_pulse_alpha`]), and [`AudioStats`] counters for the debug
+//!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — tinted per state by
+//!   [`audio_toast_tint_rgb`] (warm coral muted, green on, cyan debug on,
+//!   cool grey debug off) and whose fade-out envelope carries a gentle
+//!   breathing alpha pulse, [`audio_toast_pulse_alpha`]), and [`AudioStats`]
+//!   counters for the debug
 //!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
 //!   (plan ASSETS: sounds are downloaded, never created; see
@@ -1719,6 +1721,27 @@ pub const AUDIO_TOAST_PULSE_MIN: f32 = 0.78;
 /// so the factor is `AUDIO_TOAST_PULSE_MIN` at `s = 0` and `1.0` at `s = 1`.
 pub const AUDIO_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 
+/// Text tint RGB for the audio toast while master audio is muted (warm
+/// coral; shown for `AUDIO MUTED`). Applied with the breathing fade alpha
+/// from [`audio_toast_pulse_alpha`].
+pub const AUDIO_TOAST_MUTED_RGB: [f32; 3] = [1.0, 0.62, 0.5];
+
+/// Text tint RGB for the audio toast while master audio is on (green; shown
+/// for `AUDIO ON`).
+pub const AUDIO_TOAST_ON_RGB: [f32; 3] = [0.62, 1.0, 0.72];
+
+/// Text tint RGB for the audio toast while gizmo debug drawing is on (cyan;
+/// shown for `AUDIO DEBUG ON`).
+pub const AUDIO_TOAST_DEBUG_ON_RGB: [f32; 3] = [0.55, 0.9, 1.0];
+
+/// Text tint RGB for the audio toast while gizmo debug drawing is off (cool
+/// grey; shown for `AUDIO DEBUG OFF`).
+pub const AUDIO_TOAST_DEBUG_OFF_RGB: [f32; 3] = [0.82, 0.86, 0.92];
+
+/// White fallback text tint RGB for the audio toast when its text is empty
+/// or unrecognised.
+pub const AUDIO_TOAST_DEFAULT_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+
 /// Text shown in the audio toast after F7 toggles master mute.
 pub fn mute_toast_line(muted: bool) -> String {
     if muted {
@@ -1765,6 +1788,22 @@ pub fn audio_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)
 }
 
+/// Text tint RGB for the audio toggle toast line `text`: `AUDIO MUTED` ->
+/// [`AUDIO_TOAST_MUTED_RGB`], `AUDIO ON` -> [`AUDIO_TOAST_ON_RGB`],
+/// `AUDIO DEBUG ON` -> [`AUDIO_TOAST_DEBUG_ON_RGB`], `AUDIO DEBUG OFF` ->
+/// [`AUDIO_TOAST_DEBUG_OFF_RGB`]; empty or unrecognised text falls back to
+/// white [`AUDIO_TOAST_DEFAULT_RGB`]. Exact-line match (case-sensitive).
+/// Every component is finite and in `0.0..=1.0`; deterministic. Pure.
+pub fn audio_toast_tint_rgb(text: &str) -> [f32; 3] {
+    match text {
+        "AUDIO MUTED" => AUDIO_TOAST_MUTED_RGB,
+        "AUDIO ON" => AUDIO_TOAST_ON_RGB,
+        "AUDIO DEBUG ON" => AUDIO_TOAST_DEBUG_ON_RGB,
+        "AUDIO DEBUG OFF" => AUDIO_TOAST_DEBUG_OFF_RGB,
+        _ => AUDIO_TOAST_DEFAULT_RGB,
+    }
+}
+
 /// State of the bottom-centre audio toggle confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -1809,10 +1848,10 @@ fn spawn_audio_toast(mut commands: Commands) {
 }
 
 /// Update: count down the toast timer, show the pooled text node with the
-/// armed line while visible, and fade its alpha out over the final
-/// [`AUDIO_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
-/// ([`audio_toast_pulse_alpha`]) driven by elapsed time. Hidden whenever
-/// the timer is zero.
+/// armed line while visible, tint it per state via [`audio_toast_tint_rgb`],
+/// and fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with
+/// a gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
+/// elapsed time. Hidden whenever the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
     mut toast: ResMut<AudioToast>,
@@ -1832,11 +1871,12 @@ fn update_audio_toast(
         }
         return;
     }
+    let tint = audio_toast_tint_rgb(&toast.text);
     for (mut text, mut vis, mut color) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
-        color.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+        color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
         *vis = Visibility::Inherited;
     }
 }
@@ -2819,6 +2859,134 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    fn audio_toast_tint_maps_each_state() {
+        // Each F7/F8 toast line maps to its dedicated state tint.
+        assert_eq!(
+            audio_toast_tint_rgb(&mute_toast_line(true)),
+            AUDIO_TOAST_MUTED_RGB
+        );
+        assert_eq!(
+            audio_toast_tint_rgb(&mute_toast_line(false)),
+            AUDIO_TOAST_ON_RGB
+        );
+        assert_eq!(
+            audio_toast_tint_rgb(&gizmos_toast_line(true)),
+            AUDIO_TOAST_DEBUG_ON_RGB
+        );
+        assert_eq!(
+            audio_toast_tint_rgb(&gizmos_toast_line(false)),
+            AUDIO_TOAST_DEBUG_OFF_RGB
+        );
+
+        // Empty or unrecognised text (including wrong case or trailing
+        // whitespace) falls back to white.
+        for text in [
+            "",
+            "SOMETHING",
+            "audio muted",
+            "audio on",
+            "audio debug on",
+            "audio debug off",
+            "AUDIO MUTED ",
+            " AUDIO ON",
+        ] {
+            assert_eq!(
+                audio_toast_tint_rgb(text),
+                AUDIO_TOAST_DEFAULT_RGB,
+                "fallback for {text:?}"
+            );
+        }
+
+        // All five constants are finite, in [0, 1], and deterministic.
+        let tints = [
+            AUDIO_TOAST_MUTED_RGB,
+            AUDIO_TOAST_ON_RGB,
+            AUDIO_TOAST_DEBUG_ON_RGB,
+            AUDIO_TOAST_DEBUG_OFF_RGB,
+            AUDIO_TOAST_DEFAULT_RGB,
+        ];
+        for tint in tints {
+            for c in tint {
+                assert!(c.is_finite(), "non-finite tint component {c}");
+                assert!((0.0..=1.0).contains(&c), "out-of-range tint component {c}");
+            }
+        }
+        assert_eq!(AUDIO_TOAST_DEFAULT_RGB, [1.0, 1.0, 1.0]);
+
+        // Each state tint is distinct from white and from every other tint.
+        let state_tints = [
+            ("muted", AUDIO_TOAST_MUTED_RGB),
+            ("on", AUDIO_TOAST_ON_RGB),
+            ("debug_on", AUDIO_TOAST_DEBUG_ON_RGB),
+            ("debug_off", AUDIO_TOAST_DEBUG_OFF_RGB),
+        ];
+        for (i, (name_a, a)) in state_tints.iter().enumerate() {
+            assert_ne!(*a, AUDIO_TOAST_DEFAULT_RGB, "{name_a} matches default");
+            for (name_b, b) in &state_tints[i + 1..] {
+                assert_ne!(a, b, "{name_a} tint matches {name_b}");
+            }
+        }
+
+        // Pure and deterministic across repeated calls.
+        for line in [
+            mute_toast_line(true),
+            mute_toast_line(false),
+            gizmos_toast_line(true),
+            gizmos_toast_line(false),
+            String::new(),
+        ] {
+            assert_eq!(audio_toast_tint_rgb(&line), audio_toast_tint_rgb(&line));
+        }
+    }
+
+    #[test]
+    fn audio_toast_tint_keeps_pulse_alpha() {
+        let timer = AUDIO_TOAST_S;
+        let t = 0.3;
+        let alpha = audio_toast_pulse_alpha(timer, t);
+        assert!(alpha.is_finite() && (0.0..=1.0).contains(&alpha));
+
+        // The tinted colour keeps the tint RGB and carries only the pulse
+        // alpha as its opacity.
+        for tint in [AUDIO_TOAST_MUTED_RGB, AUDIO_TOAST_DEBUG_ON_RGB] {
+            let c = Color::srgba(tint[0], tint[1], tint[2], alpha).to_srgba();
+            assert!(
+                (c.red - tint[0]).abs() < 1e-5,
+                "red {} vs {}",
+                c.red,
+                tint[0]
+            );
+            assert!(
+                (c.green - tint[1]).abs() < 1e-5,
+                "green {} vs {}",
+                c.green,
+                tint[1]
+            );
+            assert!(
+                (c.blue - tint[2]).abs() < 1e-5,
+                "blue {} vs {}",
+                c.blue,
+                tint[2]
+            );
+            assert!(
+                (c.alpha - alpha).abs() < 1e-5,
+                "alpha {} vs {alpha}",
+                c.alpha
+            );
+        }
+
+        // In the fade tail the tinted toast never exceeds the faded envelope.
+        let fade_timer = AUDIO_TOAST_FADE_S * 0.25;
+        for t in [0.0, 0.3, 1.0, 2.7] {
+            let fade_alpha = audio_toast_pulse_alpha(fade_timer, t);
+            assert!(
+                fade_alpha <= 0.25 + 1e-5,
+                "fade alpha {fade_alpha} at t {t} exceeds 0.25 envelope"
+            );
+        }
     }
 
     fn audio_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
