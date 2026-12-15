@@ -20,6 +20,11 @@
 //! preset for screenshots/benches. `BR_TEST_VFX=1` is a screenshot aid:
 //! continuous demo bursts + muzzle flash + tracer in front of the camera
 //! (the headless screenshot driver has no input to fire with).
+//!
+//! Muzzle-flash tint: the shared outer/core muzzle materials are recolorized
+//! in place (no new assets, entities, or draw calls) whenever the equipped
+//! weapon changes, so the flash matches that weapon's tracer tint
+//! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`].
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -31,7 +36,7 @@ use bevy::render::render_resource::PrimitiveTopology;
 use glam::Vec3;
 use shared::movement::{GrapplePhase, MoveState};
 
-use crate::game::{LocalPlayer, VIEWMODEL_LAYER, WorldCamera};
+use crate::game::{LocalPlayer, VIEWMODEL_LAYER, WorldCamera, tracer_tint};
 use crate::render::QualitySettings;
 
 /// Hard caps. Total VFX-owned entities = PARTICLE_POOL + tracer pool
@@ -155,6 +160,12 @@ pub struct VfxPool {
     /// Pre-made materials per ParticleKind (shared, never cloned per emit).
     pub materials: Vec<Handle<StandardMaterial>>,
     pub muzzle: Vec<Entity>,
+    /// Shared outer-quad muzzle-flash material (two of the three pooled
+    /// muzzle entities), recolored in place on weapon change.
+    pub muzzle_mat: Option<Handle<StandardMaterial>>,
+    /// Shared hot-core muzzle-flash material (the third pooled entity),
+    /// recolored in place on weapon change.
+    pub core_mat: Option<Handle<StandardMaterial>>,
     pub hit_pops: Vec<HitPop>,
     /// Pre-spawned scorch decal entities (fixed `DECAL_POOL` size).
     pub decals: Vec<Entity>,
@@ -256,6 +267,10 @@ pub struct VfxState {
     pub test_vfx: bool,
     pub density_override: Option<f32>,
     pub was_grapple_attached: bool,
+    /// Weapon id the shared muzzle-flash materials are currently tinted
+    /// for. Seeded to `"rifle"` because `setup_vfx_pool` builds the
+    /// materials from `muzzle_flash_colors("rifle")`.
+    pub applied_muzzle_weapon: Option<String>,
 }
 
 impl Default for VfxState {
@@ -269,7 +284,48 @@ impl Default for VfxState {
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok()),
             was_grapple_attached: false,
+            applied_muzzle_weapon: Some("rifle".to_string()),
         }
+    }
+}
+
+/// Base + emissive color triples (sRGB, HDR-ish emissive above 1.0 where it
+/// matters) for the two shared muzzle-flash materials.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MuzzleFlashColors {
+    /// Outer crossed-quad base color.
+    pub outer_base: [f32; 3],
+    /// Outer crossed-quad emissive.
+    pub outer_emissive: [f32; 3],
+    /// Hot-core base color (whiter than the outer flash).
+    pub core_base: [f32; 3],
+    /// Hot-core emissive (hotter than the outer flash).
+    pub core_emissive: [f32; 3],
+}
+
+/// Muzzle-flash color table keyed by weapon id, derived from the same
+/// [`crate::game::tracer_tint`] row the tracer uses so flash and tracer
+/// match per weapon.
+///
+/// - `outer_base = tint.base`, `outer_emissive = tint.emissive`
+/// - `core_base = lerp(tint.base, [1, 1, 1], 0.5)` per channel (whiter/hotter
+///   center)
+/// - `core_emissive = tint.emissive * 1.25` per channel (extra heat)
+///
+/// Unknown ids fall back to the rifle row, exactly like `tracer_tint`.
+pub fn muzzle_flash_colors(weapon_id: &str) -> MuzzleFlashColors {
+    let tint = tracer_tint(weapon_id);
+    let mid = |c: f32| c + (1.0 - c) * 0.5;
+    let hot = |c: f32| c * 1.25;
+    MuzzleFlashColors {
+        outer_base: tint.base,
+        outer_emissive: tint.emissive,
+        core_base: [mid(tint.base[0]), mid(tint.base[1]), mid(tint.base[2])],
+        core_emissive: [
+            hot(tint.emissive[0]),
+            hot(tint.emissive[1]),
+            hot(tint.emissive[2]),
+        ],
     }
 }
 
@@ -487,20 +543,42 @@ fn setup_vfx_pool(
     // viewmodel layer (FOV 55 pass) so it hugs the gun like the viewmodel
     // parts do. Unlit additive; positioned each frame in update_vfx from
     // the world camera eye (same anchor math as game::update_viewmodel).
+    // Seeded with the rifle row of `muzzle_flash_colors`; `update_vfx`
+    // recolors these two shared materials in place to the equipped weapon's
+    // tracer tint whenever the weapon changes.
+    let rifle_flash = muzzle_flash_colors("rifle");
     let muzzle_mat = mat(
         &mut materials,
-        Color::srgb(1.0, 0.55, 0.15),
-        Color::srgb(1.8, 0.85, 0.25),
+        Color::srgb(
+            rifle_flash.outer_base[0],
+            rifle_flash.outer_base[1],
+            rifle_flash.outer_base[2],
+        ),
+        Color::srgb(
+            rifle_flash.outer_emissive[0],
+            rifle_flash.outer_emissive[1],
+            rifle_flash.outer_emissive[2],
+        ),
         AlphaMode::Add,
         0.85,
     );
     let core_mat = mat(
         &mut materials,
-        Color::srgb(1.0, 0.9, 0.6),
-        Color::srgb(2.0, 1.5, 0.7),
+        Color::srgb(
+            rifle_flash.core_base[0],
+            rifle_flash.core_base[1],
+            rifle_flash.core_base[2],
+        ),
+        Color::srgb(
+            rifle_flash.core_emissive[0],
+            rifle_flash.core_emissive[1],
+            rifle_flash.core_emissive[2],
+        ),
         AlphaMode::Add,
         0.95,
     );
+    pool.muzzle_mat = Some(muzzle_mat.clone());
+    pool.core_mat = Some(core_mat.clone());
     for (i, m) in [&muzzle_mat, &muzzle_mat, &core_mat].iter().enumerate() {
         pool.muzzle.push(
             commands
@@ -609,9 +687,41 @@ fn update_vfx(
     mut transforms: Query<(&mut Transform, Option<&WorldCamera>)>,
     mut visibility: Query<&mut Visibility>,
     mut mesh_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let dt = time.delta_secs().min(0.05);
     state.frame = state.frame.wrapping_add(1);
+    // Recolor the shared muzzle-flash materials in place when the equipped
+    // weapon changes (one string compare per frame; alloc only on change).
+    if state.applied_muzzle_weapon.as_deref() != Some(local.weapon.id.as_str()) {
+        let c = muzzle_flash_colors(&local.weapon.id);
+        // Clone handles out of the pool first so `pool` is not borrowed
+        // across the material mutations.
+        let outer = pool.muzzle_mat.clone();
+        let core = pool.core_mat.clone();
+        if let Some(h) = outer
+            && let Some(mut m) = materials.get_mut(&h)
+        {
+            // Preserve each material's configured opacity (base alpha).
+            let a = m.base_color.to_srgba().alpha;
+            m.base_color = Color::srgba(c.outer_base[0], c.outer_base[1], c.outer_base[2], a);
+            m.emissive = Color::srgb(
+                c.outer_emissive[0],
+                c.outer_emissive[1],
+                c.outer_emissive[2],
+            )
+            .into();
+        }
+        if let Some(h) = core
+            && let Some(mut m) = materials.get_mut(&h)
+        {
+            let a = m.base_color.to_srgba().alpha;
+            m.base_color = Color::srgba(c.core_base[0], c.core_base[1], c.core_base[2], a);
+            m.emissive =
+                Color::srgb(c.core_emissive[0], c.core_emissive[1], c.core_emissive[2]).into();
+        }
+        state.applied_muzzle_weapon = Some(local.weapon.id.clone());
+    }
     let user_density = user_settings
         .as_deref()
         .and_then(|u| u.persisted.vfx_density.to_multiplier());
@@ -1436,5 +1546,68 @@ mod tests {
             }
             other => panic!("expected ImpactDecal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn muzzle_flash_colors_match_tracer_tint_and_hot_core() {
+        for id in ["rifle", "shotgun", "sniper", "smg", "lmg"] {
+            let tint = tracer_tint(id);
+            let c = muzzle_flash_colors(id);
+            assert_eq!(c.outer_base, tint.base, "{id} outer_base");
+            assert_eq!(c.outer_emissive, tint.emissive, "{id} outer_emissive");
+            for ch in 0..3 {
+                let mid = tint.base[ch] + (1.0 - tint.base[ch]) * 0.5;
+                assert!(
+                    (c.core_base[ch] - mid).abs() < 1e-5,
+                    "{id} core_base[{ch}]: {} vs {mid}",
+                    c.core_base[ch]
+                );
+                let hot = tint.emissive[ch] * 1.25;
+                assert!(
+                    (c.core_emissive[ch] - hot).abs() < 1e-4,
+                    "{id} core_emissive[{ch}]: {} vs {hot}",
+                    c.core_emissive[ch]
+                );
+            }
+            for ch in c
+                .outer_base
+                .into_iter()
+                .chain(c.outer_emissive)
+                .chain(c.core_base)
+                .chain(c.core_emissive)
+            {
+                assert!(ch.is_finite() && ch >= 0.0, "{id} bad channel {ch}");
+            }
+        }
+        // Unknown ids fall back to the rifle row, like tracer_tint.
+        assert_eq!(
+            muzzle_flash_colors("plasma-launcher"),
+            muzzle_flash_colors("rifle")
+        );
+    }
+
+    #[test]
+    fn muzzle_flash_colors_are_distinct_per_weapon() {
+        let ids = ["rifle", "shotgun", "sniper", "smg", "lmg"];
+        let colors: Vec<MuzzleFlashColors> = ids.iter().map(|id| muzzle_flash_colors(id)).collect();
+        for i in 0..colors.len() {
+            for j in (i + 1)..colors.len() {
+                assert_ne!(
+                    colors[i].outer_base, colors[j].outer_base,
+                    "{} and {} share an outer_base tint",
+                    ids[i], ids[j]
+                );
+            }
+        }
+        let sniper = muzzle_flash_colors("sniper");
+        assert!(
+            sniper.core_base[2] > sniper.core_base[0],
+            "sniper core should read cold (blue > red)"
+        );
+        let shotgun = muzzle_flash_colors("shotgun");
+        assert!(
+            shotgun.outer_base[0] > shotgun.outer_base[2],
+            "shotgun flash should read hot orange (red > blue)"
+        );
     }
 }
