@@ -70,8 +70,12 @@
 //! chips while the SMG throws a smaller, softer, thinner burst. The chip count
 //! follows the same sanitized per-weapon scale via [`impact_chip_count_for`]
 //! (base 12 on players, 8 on world hits), still multiplied by `vfx_density`
-//! at emit; rifle/unknown ids keep the historical base counts and the dust
-//! puff stays neutral.
+//! at emit; rifle/unknown ids keep the historical base counts. The 3-cube
+//! dust puff's size now follows the same per-weapon impact scale at half
+//! strength via [`impact_dust_scale`] (sniper kicks up bigger dust, the SMG
+//! smaller, rifle/unknown exactly 1.0), while the dust count (3,
+//! density-scaled), the dust speed (0.8) and the chip behavior stay as
+//! before.
 //!
 //! Footstep dust: local and remote stride puffs use [`footstep_dust_count`]
 //! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
@@ -395,8 +399,10 @@ pub enum VfxEvent {
     /// back to 1.0, finite values clamp to `[0.5, 1.5]`) and scales the
     /// chips only: size and speed directly, and the chip count through
     /// [`impact_chip_count_for`] before `vfx_density` scaling. The dust puff
-    /// stays neutral. The legacy [`VfxQueue::impact_burst`] API always sends
-    /// 1.0.
+    /// size is scaled by the dampened [`impact_dust_scale`]`(size_scale)`
+    /// (bounded `[0.75, 1.25]`, rifle/unknown 1.0), while the dust speed and
+    /// count stay unchanged. The legacy [`VfxQueue::impact_burst`] API always
+    /// sends 1.0.
     ImpactBurst {
         pos: Vec3,
         on_player: bool,
@@ -515,7 +521,9 @@ impl VfxQueue {
     /// Queue an impact burst at `pos` for `weapon_id`, carrying its
     /// [`impact_burst_scale`] in the event (still density-scaled chips/dust;
     /// the scale affects chip size, speed and, via [`impact_chip_count_for`],
-    /// chip count, while the dust puff stays neutral).
+    /// chip count, while the dust puff's size follows the same scale at half
+    /// strength via [`impact_dust_scale`], keeping its count and speed
+    /// unchanged).
     pub fn impact_burst_for(&mut self, pos: Vec3, on_player: bool, weapon_id: &str) {
         self.last_impact = Some(pos);
         self.events.push(VfxEvent::ImpactBurst {
@@ -1135,6 +1143,23 @@ pub fn impact_chip_count_for(on_player: bool, size_scale: f32) -> u32 {
     let scale = sanitize_impact_scale(size_scale);
     let base = if on_player { 12 } else { 8 };
     ((base as f32 * scale).round() as u32).max(1)
+}
+
+/// Fraction of the per-weapon impact size deviation applied to the
+/// impact dust puff: chips use the full `impact_burst_scale`, dust uses
+/// half the deviation so heavy hits kick up slightly bigger dust without
+/// matching the chip exaggeration.
+pub const IMPACT_DUST_SCALE_DAMP: f32 = 0.5;
+
+/// Per-weapon size multiplier for the pooled impact dust puff:
+/// `1.0 + (sanitize_impact_scale(size_scale) - 1.0) * IMPACT_DUST_SCALE_DAMP`.
+/// Scale 1.0 (rifle/unknown/empty ids) returns exactly 1.0; non-finite
+/// input falls back to 1.0 via `sanitize_impact_scale`; finite values are
+/// bounded [0.75, 1.25] (sniper 1.4 -> 1.2, smg 0.8 -> 0.9). Always
+/// finite and positive, deterministic. Pure.
+pub fn impact_dust_scale(size_scale: f32) -> f32 {
+    let scale = sanitize_impact_scale(size_scale);
+    1.0 + (scale - 1.0) * IMPACT_DUST_SCALE_DAMP
 }
 
 /// Spark burst speed (m/s) for a hit pop. Killing blows spray sparks faster.
@@ -1905,7 +1930,7 @@ fn emit_event(
                 ParticleKind::Dust,
                 dust,
                 0.8,
-                1.0,
+                impact_dust_scale(size_scale),
             );
         }
         VfxEvent::HitPop {
@@ -4656,6 +4681,86 @@ mod tests {
                     "{id} on_player={on_player} scale={s} gave bad count {n}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn impact_dust_scale_dampens_weapon_scale_and_guards() {
+        let damp = IMPACT_DUST_SCALE_DAMP;
+        assert!(damp.is_finite() && damp > 0.0 && damp < 1.0);
+        assert!((damp - 0.5).abs() < 1e-6);
+        // Scale 1.0 (rifle/unknown/empty) stays exactly 1.0.
+        assert_eq!(impact_dust_scale(1.0), 1.0);
+        // Damped per-weapon deviations.
+        assert!((impact_dust_scale(1.4) - 1.2).abs() < 1e-6);
+        assert!((impact_dust_scale(1.3) - 1.15).abs() < 1e-6);
+        assert!((impact_dust_scale(1.15) - 1.075).abs() < 1e-6);
+        assert!((impact_dust_scale(0.8) - 0.9).abs() < 1e-6);
+        assert!((impact_dust_scale(0.5) - 0.75).abs() < 1e-6);
+        assert!((impact_dust_scale(1.5) - 1.25).abs() < 1e-6);
+        // Non-finite scales fall back to 1.0 exactly.
+        assert_eq!(impact_dust_scale(f32::NAN), 1.0);
+        assert_eq!(impact_dust_scale(f32::INFINITY), 1.0);
+        assert_eq!(impact_dust_scale(f32::NEG_INFINITY), 1.0);
+        // Finite out-of-range scales clamp to [0.5, 1.5] -> [0.75, 1.25].
+        assert!((impact_dust_scale(0.0) - 0.75).abs() < 1e-6);
+        assert!((impact_dust_scale(-3.0) - 0.75).abs() < 1e-6);
+        assert!((impact_dust_scale(9.0) - 1.25).abs() < 1e-6);
+        // 100-sample sweep over [0.5, 1.5]: finite, bounded, non-decreasing,
+        // deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let scale = 0.5 + (i as f32 / 99.0);
+            assert!((0.5..=1.5).contains(&scale));
+            let s = impact_dust_scale(scale);
+            assert!(s.is_finite(), "scale {scale} gave non-finite dust {s}");
+            assert!(
+                (0.75 - 1e-6..=1.25 + 1e-6).contains(&s),
+                "scale {scale} gave out-of-range dust {s}"
+            );
+            assert!(s >= prev, "non-monotonic at scale {scale}: {s} < {prev}");
+            assert_eq!(s, impact_dust_scale(scale), "deterministic");
+            prev = s;
+        }
+        // Per-weapon: rifle/empty/unknown stay 1.0, sniper bigger, smg
+        // smaller, all finite and within [0.75, 1.25].
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in ids {
+            let chip = impact_burst_scale(id);
+            let dust = impact_dust_scale(chip);
+            assert!(
+                dust.is_finite() && (0.75..=1.25).contains(&dust),
+                "{id} scale {chip} gave bad dust scale {dust}"
+            );
+            match id {
+                "rifle" | "" | "unknown" => assert!((dust - 1.0).abs() < 1e-6, "{id} gave {dust}"),
+                "sniper" => assert!(dust > 1.0 && (dust - 1.2).abs() < 1e-6),
+                "smg" => assert!(dust < 1.0 && (dust - 0.9).abs() < 1e-6),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn impact_dust_scale_deviation_is_half_the_chip_scale() {
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let chip = impact_burst_scale(id);
+            let dust = impact_dust_scale(chip);
+            if chip > 1.0 {
+                assert!(
+                    dust > 1.0 && dust < chip,
+                    "{id}: expected 1.0 < dust {dust} < chip {chip}"
+                );
+            } else {
+                assert!(
+                    chip < 1.0 && dust > chip && dust < 1.0,
+                    "{id}: expected chip {chip} < dust {dust} < 1.0"
+                );
+            }
+            assert!(
+                ((dust - 1.0) - (chip - 1.0) * 0.5).abs() < 1e-6,
+                "{id}: dust {dust} deviation is not half of chip {chip}"
+            );
         }
     }
 
