@@ -41,6 +41,12 @@
 //! weight is exactly `0.0` at rest, leaving the resting pose and rotation
 //! bit-identical.
 //!
+//! Viewmodel dry-fire click: the empty-click down/back nudge comes from
+//! [`dry_fire_kick_offset`] scaled per weapon by [`viewmodel_dry_fire_scale`]
+//! via [`viewmodel_dry_fire_offset`] (sniper deepest, lmg and shotgun close
+//! behind, smg shallowest, rifle baseline). At rest the offset is exactly
+//! `(0.0, 0.0)`, leaving the resting pose bit-identical.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -3397,6 +3403,33 @@ pub fn dry_fire_kick_offset(kick: f32) -> (f32, f32) {
     (k * DRY_FIRE_DIP_M, k * DRY_FIRE_BACK_M)
 }
 
+/// Per-weapon viewmodel dry-fire kick amplitude multiplier (downward dip
+/// and rearward pull scale together): sniper 1.25 (heaviest click), lmg
+/// 1.15, shotgun 1.1, smg 0.85 (lightest), rifle 1.0 baseline and fallback
+/// for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_dry_fire_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon dry-fire viewmodel offset `(down_m, back_m)` for `kick`: the
+/// [`dry_fire_kick_offset`] result multiplied componentwise by
+/// [`viewmodel_dry_fire_scale`]`(weapon_id)`. Preserves every guard of
+/// `dry_fire_kick_offset`: non-finite kick yields `(0.0, 0.0)`, kick <= 0
+/// yields `(0.0, 0.0)` and kick clamps to `0.0..=1.0`; otherwise bounded
+/// `down_m <= DRY_FIRE_DIP_M * 1.5`, `back_m <= DRY_FIRE_BACK_M * 1.5`.
+/// Finite and deterministic. Pure.
+pub fn viewmodel_dry_fire_offset(kick: f32, weapon_id: &str) -> (f32, f32) {
+    let (down, back) = dry_fire_kick_offset(kick);
+    let scale = viewmodel_dry_fire_scale(weapon_id);
+    (down * scale, back * scale)
+}
+
 // ---------------------------------------------------------------------------
 // Walk bob: subtle vertical head bob shared by the world and viewmodel camera
 // ---------------------------------------------------------------------------
@@ -4641,9 +4674,11 @@ fn update_viewmodel(
     let (dip, roll) =
         viewmodel_reload_pose(local.reloading, local.weapon.reload_s, &local.weapon.id);
     // Dry-fire dip: viewmodel-only down/back nudge (no camera or rotation
-    // change). Both terms are exactly 0.0 at rest, leaving `base`
-    // bit-identical when the player is not dry-firing.
-    let (dry_down, dry_back) = dry_fire_kick_offset(local.dry_fire_kick);
+    // change). Amplitude scales per weapon via `viewmodel_dry_fire_offset`
+    // so heavy guns (sniper/lmg/shotgun) click down/back deeper while the
+    // SMG stays shallower (rifle baseline). Both terms are exactly 0.0 at
+    // rest, leaving `base` bit-identical when the player is not dry-firing.
+    let (dry_down, dry_back) = viewmodel_dry_fire_offset(local.dry_fire_kick, &local.weapon.id);
     // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The
     // weight scales per equipped weapon (heavy guns deeper carry pose, SMG
     // shallower; easing rate/constants unchanged), and is exactly 0.0 at
@@ -7691,6 +7726,169 @@ mod tests {
             prev = kick;
         }
         assert_eq!(kick, 0.0);
+    }
+
+    #[test]
+    fn viewmodel_dry_fire_scale_per_weapon_and_catalog() {
+        // Rifle is the baseline and unknown/empty ids fall back to it.
+        assert_eq!(viewmodel_dry_fire_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_dry_fire_scale(""), 1.0);
+        assert_eq!(viewmodel_dry_fire_scale("plasma-launcher"), 1.0);
+
+        // Heavy guns click deeper, SMG shallower.
+        let sniper = viewmodel_dry_fire_scale("sniper");
+        let lmg = viewmodel_dry_fire_scale("lmg");
+        let shotgun = viewmodel_dry_fire_scale("shotgun");
+        let smg = viewmodel_dry_fire_scale("smg");
+        let rifle = viewmodel_dry_fire_scale("rifle");
+        assert!((sniper - 1.25).abs() < 1e-6);
+        assert!((lmg - 1.15).abs() < 1e-6);
+        assert!((shotgun - 1.1).abs() < 1e-6);
+        assert!((smg - 0.85).abs() < 1e-6);
+
+        // Strict ordering from lightest to heaviest click.
+        assert!(smg < rifle);
+        assert!(rifle < shotgun);
+        assert!(shotgun < lmg);
+        assert!(lmg < sniper);
+
+        // Every catalog weapon gets a finite, positive, bounded multiplier.
+        for w in weapon_catalog() {
+            let s = viewmodel_dry_fire_scale(&w.id);
+            assert!(
+                s.is_finite() && s > 0.0 && (0.5..=1.5).contains(&s),
+                "{} gave {s}",
+                w.id
+            );
+            // Deterministic.
+            assert_eq!(s, viewmodel_dry_fire_scale(&w.id));
+        }
+        // Deterministic for arbitrary ids too.
+        for id in ["", "rifle", "sniper", "lmg", "shotgun", "smg", "unknown"] {
+            assert_eq!(viewmodel_dry_fire_scale(id), viewmodel_dry_fire_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_dry_fire_offset_scales_per_weapon_and_guards() {
+        // Resting kick 0.0 gives exactly (0.0, 0.0) for every catalog weapon.
+        for w in weapon_catalog() {
+            assert_eq!(
+                viewmodel_dry_fire_offset(0.0, &w.id),
+                (0.0, 0.0),
+                "{}",
+                w.id
+            );
+        }
+        // Negative kick clamps to zero exactly.
+        for w in weapon_catalog() {
+            assert_eq!(viewmodel_dry_fire_offset(-0.5, &w.id), (0.0, 0.0));
+        }
+        // Non-finite kicks never reach the viewmodel offset.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for w in weapon_catalog() {
+                assert_eq!(
+                    viewmodel_dry_fire_offset(bad, &w.id),
+                    (0.0, 0.0),
+                    "kick {bad} {}",
+                    w.id
+                );
+            }
+        }
+
+        // Full kick scales both dip and back pull by the weapon multiplier.
+        for id in [
+            "rifle",
+            "sniper",
+            "lmg",
+            "shotgun",
+            "smg",
+            "plasma-launcher",
+        ] {
+            let scale = viewmodel_dry_fire_scale(id);
+            let (down, back) = viewmodel_dry_fire_offset(1.0, id);
+            assert!(
+                (down - DRY_FIRE_DIP_M * scale).abs() < 1e-6,
+                "{id} down {down}"
+            );
+            assert!(
+                (back - DRY_FIRE_BACK_M * scale).abs() < 1e-6,
+                "{id} back {back}"
+            );
+            // Half kick gives half of the full-kick values.
+            let (half_down, half_back) = viewmodel_dry_fire_offset(0.5, id);
+            assert!(
+                (half_down - down * 0.5).abs() < 1e-6,
+                "{id} half down {half_down}"
+            );
+            assert!(
+                (half_back - back * 0.5).abs() < 1e-6,
+                "{id} half back {half_back}"
+            );
+            // Above-one kick clamps to the full-kick values.
+            let (over_down, over_back) = viewmodel_dry_fire_offset(2.0, id);
+            assert!(
+                (over_down - down).abs() < 1e-6,
+                "{id} over down {over_down}"
+            );
+            assert!(
+                (over_back - back).abs() < 1e-6,
+                "{id} over back {over_back}"
+            );
+        }
+
+        // At full kick sniper clicks deeper than rifle, which is deeper than smg.
+        let (sniper_down, sniper_back) = viewmodel_dry_fire_offset(1.0, "sniper");
+        let (rifle_down, rifle_back) = viewmodel_dry_fire_offset(1.0, "rifle");
+        let (smg_down, smg_back) = viewmodel_dry_fire_offset(1.0, "smg");
+        assert!(sniper_down > rifle_down && sniper_back > rifle_back);
+        assert!(rifle_down > smg_down && rifle_back > smg_back);
+        // Sniper/SMG amplitude ratio matches their scale ratio.
+        let expected_ratio = 1.25 / 0.85;
+        assert!((sniper_down / smg_down - expected_ratio).abs() < 1e-4);
+        assert!((sniper_back / smg_back - expected_ratio).abs() < 1e-4);
+
+        // Sweep kick 0..=1 for sniper and smg: finite, non-negative, bounded,
+        // and equal to the unscaled offset times the weapon scale.
+        for id in ["sniper", "smg"] {
+            let scale = viewmodel_dry_fire_scale(id);
+            for i in 0..=100 {
+                let kick = i as f32 / 100.0;
+                let (down, back) = viewmodel_dry_fire_offset(kick, id);
+                assert!(
+                    down.is_finite() && back.is_finite() && down >= 0.0 && back >= 0.0,
+                    "{id}/{kick} -> ({down}, {back})"
+                );
+                assert!(
+                    down <= DRY_FIRE_DIP_M * 1.5 + 1e-6,
+                    "{id}/{kick} down {down}"
+                );
+                assert!(
+                    back <= DRY_FIRE_BACK_M * 1.5 + 1e-6,
+                    "{id}/{kick} back {back}"
+                );
+                let (base_down, base_back) = dry_fire_kick_offset(kick);
+                assert!(
+                    (down - base_down * scale).abs() < 1e-6,
+                    "{id}/{kick} down {down}"
+                );
+                assert!(
+                    (back - base_back * scale).abs() < 1e-6,
+                    "{id}/{kick} back {back}"
+                );
+                // Deterministic.
+                let again = viewmodel_dry_fire_offset(kick, id);
+                assert_eq!((down, back), again);
+            }
+            // Rifle result equals the unscaled offset.
+            for i in 0..=100 {
+                let kick = i as f32 / 100.0;
+                let (down, back) = viewmodel_dry_fire_offset(kick, "rifle");
+                let (base_down, base_back) = dry_fire_kick_offset(kick);
+                assert!((down - base_down).abs() < 1e-6, "rifle/{kick} down {down}");
+                assert!((back - base_back).abs() < 1e-6, "rifle/{kick} back {back}");
+            }
+        }
     }
 
     #[test]
