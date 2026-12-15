@@ -23,6 +23,12 @@
 //! baseline). Both weights are exactly `0.0` at rest, leaving the resting
 //! viewmodel pose and rotation unchanged.
 //!
+//! Viewmodel weapon switch: the dip/pull-back/roll weight comes from
+//! [`viewmodel_switch_pose`], i.e. [`switch_dip`] scaled per newly equipped
+//! weapon by [`viewmodel_switch_scale`] (sniper deepest swing, lmg and
+//! shotgun close behind, smg shallowest, rifle baseline). At rest the weight
+//! is exactly `0.0`, leaving the resting pose and rotation bit-identical.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -4251,6 +4257,29 @@ fn switch_dip(timer: f32, duration: f32) -> f32 {
     (std::f32::consts::PI * p).sin().clamp(0.0, 1.0)
 }
 
+/// Per-weapon viewmodel weapon-switch amplitude multiplier (switch dip,
+/// pull-back and roll scale together): sniper 1.2 (deepest swing),
+/// lmg 1.15, shotgun 1.1, smg 0.85 (shallowest), rifle 1.0 baseline and
+/// fallback for unknown/empty ids. Always finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_switch_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.2,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon viewmodel switch weight at the current switch `timer`
+/// (seconds remaining on `duration`): `switch_dip(timer, duration) *
+/// viewmodel_switch_scale(weapon_id)`. Exactly `0.0` when at rest or for
+/// invalid/non-finite timer/duration inputs (rest pose unchanged);
+/// otherwise bounded `0.0..=1.5`. Finite and deterministic. Pure.
+pub fn viewmodel_switch_pose(switch_timer: f32, duration: f32, weapon_id: &str) -> f32 {
+    switch_dip(switch_timer, duration) * viewmodel_switch_scale(weapon_id)
+}
+
 /// Advance the switch timer by one frame and restart it when the
 /// equipped weapon id changes.
 ///
@@ -4454,7 +4483,10 @@ fn update_viewmodel(
     if viewmodel.last_weapon.as_deref() != Some(local.weapon.id.as_str()) {
         viewmodel.last_weapon = Some(local.weapon.id.clone());
     }
-    let sw = switch_dip(switch_timer, SWITCH_ANIM_S);
+    // Switch weight scales per newly equipped weapon (heavy guns swing
+    // deeper, SMG shallower; exactly 0.0 at rest keeps the resting
+    // pose/rotation identical).
+    let sw = viewmodel_switch_pose(switch_timer, SWITCH_ANIM_S, &local.weapon.id);
 
     // Strafe inertia: lag the weapon slightly opposite lateral motion,
     // easing back to 0.0 at rest or when dead.
@@ -5825,6 +5857,133 @@ mod tests {
             let d = switch_dip(t, SWITCH_ANIM_S);
             assert!(d.is_finite(), "switch_dip({t}) = {d} not finite");
             assert!((0.0..=1.0).contains(&d), "switch_dip({t}) = {d}");
+        }
+    }
+
+    #[test]
+    fn viewmodel_switch_scale_per_weapon_and_catalog() {
+        assert_eq!(viewmodel_switch_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_switch_scale(""), 1.0);
+        assert_eq!(viewmodel_switch_scale("plasma-launcher"), 1.0);
+        assert!((viewmodel_switch_scale("sniper") - 1.2).abs() < 1e-6);
+        assert!((viewmodel_switch_scale("lmg") - 1.15).abs() < 1e-6);
+        assert!((viewmodel_switch_scale("shotgun") - 1.1).abs() < 1e-6);
+        assert!((viewmodel_switch_scale("smg") - 0.85).abs() < 1e-6);
+        let smg = viewmodel_switch_scale("smg");
+        let rifle = viewmodel_switch_scale("rifle");
+        let shotgun = viewmodel_switch_scale("shotgun");
+        let lmg = viewmodel_switch_scale("lmg");
+        let sniper = viewmodel_switch_scale("sniper");
+        assert!(smg < rifle && rifle < shotgun && shotgun < lmg && lmg < sniper);
+        // Every catalog weapon gets a finite multiplier in [0.5, 1.5].
+        for w in weapon_catalog() {
+            let s = viewmodel_switch_scale(&w.id);
+            assert!(s.is_finite(), "scale for {} not finite", w.id);
+            assert!((0.5..=1.5).contains(&s), "scale for {} = {s}", w.id);
+            assert!(s > 0.0, "scale for {} = {s}", w.id);
+            assert_eq!(s, viewmodel_switch_scale(&w.id));
+        }
+        // Deterministic for arbitrary ids.
+        for id in [
+            "",
+            "rifle",
+            "sniper",
+            "lmg",
+            "shotgun",
+            "smg",
+            "plasma-launcher",
+        ] {
+            assert_eq!(viewmodel_switch_scale(id), viewmodel_switch_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_switch_pose_scales_weight_per_weapon() {
+        // Rest / invalid timer or duration inputs must give exactly 0.0 for
+        // every catalog weapon (the resting pose is untouched).
+        let bad_timers = [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for w in weapon_catalog() {
+            for &timer in &bad_timers {
+                assert_eq!(
+                    viewmodel_switch_pose(timer, SWITCH_ANIM_S, &w.id),
+                    0.0,
+                    "weapon {} timer {timer}",
+                    w.id
+                );
+            }
+            for dur in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_switch_pose(0.1, dur, &w.id),
+                    0.0,
+                    "weapon {} duration {dur}",
+                    w.id
+                );
+            }
+            // Switch instant and stale out-of-window timers (p == 0).
+            assert_eq!(
+                viewmodel_switch_pose(SWITCH_ANIM_S, SWITCH_ANIM_S, &w.id),
+                0.0
+            );
+            assert_eq!(
+                viewmodel_switch_pose(SWITCH_ANIM_S * 2.0, SWITCH_ANIM_S, &w.id),
+                0.0
+            );
+        }
+        // Midpoint: peak dip of 1.0 times the per-weapon scale.
+        let mid = SWITCH_ANIM_S * 0.5;
+        for w in weapon_catalog() {
+            let weight = viewmodel_switch_pose(mid, SWITCH_ANIM_S, &w.id);
+            let scale = viewmodel_switch_scale(&w.id);
+            assert!(
+                (weight - scale).abs() < 1e-5,
+                "midpoint weight {weight} != scale {scale} for {}",
+                w.id
+            );
+        }
+        let sniper_mid = viewmodel_switch_pose(mid, SWITCH_ANIM_S, "sniper");
+        let rifle_mid = viewmodel_switch_pose(mid, SWITCH_ANIM_S, "rifle");
+        let smg_mid = viewmodel_switch_pose(mid, SWITCH_ANIM_S, "smg");
+        assert!(sniper_mid > rifle_mid && rifle_mid > smg_mid);
+        let ratio = sniper_mid / smg_mid;
+        let expected_ratio = 1.2 / 0.85;
+        assert!(
+            (ratio - expected_ratio).abs() < 1e-4,
+            "sniper/smg ratio {ratio} != {expected_ratio}"
+        );
+        // Sweep the switch window for the deepest and shallowest weapons.
+        for id in ["sniper", "smg"] {
+            let scale = viewmodel_switch_scale(id);
+            for i in 0..100 {
+                let t = SWITCH_ANIM_S - (SWITCH_ANIM_S - 0.01) * (i as f32 / 99.0);
+                let w = viewmodel_switch_pose(t, SWITCH_ANIM_S, id);
+                assert!(w.is_finite(), "{id} weight at {t} not finite");
+                assert!(
+                    (0.0..=1.5 + 1e-5).contains(&w),
+                    "{id} weight at {t} = {w} out of bounds"
+                );
+                let expected = switch_dip(t, SWITCH_ANIM_S) * scale;
+                assert!(
+                    (w - expected).abs() < 1e-6,
+                    "{id} weight {w} != {expected} at {t}"
+                );
+                // Symmetric around the midpoint for in-window mirrors.
+                let mirrored_t = SWITCH_ANIM_S - t;
+                if (0.0..=SWITCH_ANIM_S).contains(&mirrored_t) {
+                    let mirrored = viewmodel_switch_pose(mirrored_t, SWITCH_ANIM_S, id);
+                    assert!(
+                        (w - mirrored).abs() < 1e-5,
+                        "{id} asymmetric at {t}: {w} vs {mirrored}"
+                    );
+                }
+                // Deterministic and rifle tracks the unscaled dip exactly.
+                assert_eq!(w, viewmodel_switch_pose(t, SWITCH_ANIM_S, id));
+                let rifle = viewmodel_switch_pose(t, SWITCH_ANIM_S, "rifle");
+                let plain = switch_dip(t, SWITCH_ANIM_S);
+                assert!(
+                    (rifle - plain).abs() < 1e-6,
+                    "rifle weight {rifle} != switch_dip {plain} at {t}"
+                );
+            }
         }
     }
 
