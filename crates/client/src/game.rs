@@ -311,6 +311,11 @@ pub struct LocalPlayer {
     /// Rolled into the first-person camera by [`slide_camera_roll`] in
     /// `update_camera` so the world and viewmodel cameras lean together.
     pub slide_tilt: f32,
+    /// Accumulated seconds toward the next slide dust puff while the local
+    /// player is sliding on the ground (scaled by [`SLIDE_DUST_INTERVAL_S`]):
+    /// stepped by [`slide_dust_step`] each fixed tick in a slide-dust trail
+    /// block, reset to `0.0` whenever the player is not sliding.
+    pub slide_dust_timer: f32,
     /// Dry-fire viewmodel kick weight (`0.0..=1.0`): set to `1.0` on a
     /// dry-fire edge (trigger pulled with an empty magazine or mid-reload)
     /// and decayed to zero in ~143 ms by [`dry_fire_kick_decay`] in
@@ -1082,6 +1087,7 @@ pub fn install(app: &mut App) {
             hit_flinch: 0.0,
             land_dip: 0.0,
             slide_tilt: 0.0,
+            slide_dust_timer: 0.0,
             dry_fire_kick: 0.0,
             strafe_lean: 0.0,
             muzzle_timer: 0.0,
@@ -1998,6 +2004,21 @@ fn fixed_tick(
         // Landing camera dip: kick the eye down proportional to the
         // pre-contact descent speed; gentle step-downs scale to 0.
         local.land_dip = landing_dip_scale(local.prev_vy);
+    }
+    // Slide dust trail: pooled puffs behind the player while sliding on the
+    // ground, every SLIDE_DUST_INTERVAL_S seconds.
+    let sliding =
+        predicted.move_state == MoveState::Sliding && predicted.grounded && predicted.alive;
+    let (next_slide_dust, emit_slide_dust) = slide_dust_step(local.slide_dust_timer, dt, sliding);
+    local.slide_dust_timer = next_slide_dust;
+    if emit_slide_dust {
+        let hs = Vec3::new(predicted.vel.x, 0.0, predicted.vel.z);
+        let behind = if hs.length_squared() > 1e-6 {
+            hs.normalize() * SLIDE_DUST_BEHIND_M
+        } else {
+            Vec3::ZERO
+        };
+        vfx_q.dust_puff(predicted.pos - behind + Vec3::Y * 0.05, SLIDE_DUST_COUNT);
     }
     local.prev_grounded = predicted.grounded;
     local.prev_vy = predicted.vel.y;
@@ -3296,6 +3317,57 @@ pub fn slide_camera_roll(tilt: f32) -> f32 {
         return 0.0;
     }
     tilt.clamp(0.0, 1.0) * SLIDE_ROLL_RAD
+}
+
+// ---------------------------------------------------------------------------
+// Slide dust trail: pooled dust puffs kicked up behind the player while sliding
+// ---------------------------------------------------------------------------
+
+/// Time between slide dust trail puffs (seconds) while the local player is
+/// sliding on the ground: a puff every 0.08 s (~12.5 puffs/s).
+pub const SLIDE_DUST_INTERVAL_S: f32 = 0.08;
+/// Base dust particles per slide trail puff (scaled by vfx density like the
+/// landing and footstep dust counts).
+pub const SLIDE_DUST_COUNT: u32 = 2;
+/// How far behind the player (metres) along horizontal velocity each slide
+/// trail puff spawns, so the trail reads as kicked up behind the player.
+pub const SLIDE_DUST_BEHIND_M: f32 = 0.25;
+
+/// Advance the slide-dust cadence by `dt`: returns `(new_timer, emit)`.
+///
+/// - not sliding -> `(0.0, false)` (resets the timer);
+/// - non-finite timer -> treated as 0.0; finite timer clamped to
+///   `0.0..=SLIDE_DUST_INTERVAL_S`;
+/// - non-finite or non-positive `dt` -> `(clamped_timer, false)`;
+/// - otherwise accumulates `dt`; when the sum reaches
+///   [`SLIDE_DUST_INTERVAL_S`], emit once and keep the remainder modulo the
+///   interval (so a large `dt` emits at most once per call and the timer
+///   stays bounded); non-finite sum falls back to `(0.0, true)`.
+///
+/// Always returns a finite timer in `0.0..=SLIDE_DUST_INTERVAL_S` and
+/// emits at most once per call.
+pub fn slide_dust_step(timer: f32, dt: f32, sliding: bool) -> (f32, bool) {
+    if !sliding {
+        return (0.0, false);
+    }
+    let t = if timer.is_finite() {
+        timer.clamp(0.0, SLIDE_DUST_INTERVAL_S)
+    } else {
+        0.0
+    };
+    if !dt.is_finite() || dt <= 0.0 {
+        return (t, false);
+    }
+    let next = t + dt;
+    if !next.is_finite() {
+        return (0.0, true);
+    }
+    if next >= SLIDE_DUST_INTERVAL_S {
+        let rem = (next - SLIDE_DUST_INTERVAL_S) % SLIDE_DUST_INTERVAL_S;
+        (if rem.is_finite() { rem } else { 0.0 }, true)
+    } else {
+        (next, false)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -7820,5 +7892,205 @@ mod tests {
                 "sweep frame {frame} left bounds: {lag}"
             );
         }
+    }
+
+    #[test]
+    fn slide_dust_step_cadence_and_guards() {
+        assert_eq!(SLIDE_DUST_INTERVAL_S, 0.08);
+        assert_eq!(SLIDE_DUST_COUNT, 2);
+        assert_eq!(SLIDE_DUST_BEHIND_M, 0.25);
+
+        let eps = 1e-6;
+        let (t, emit) = slide_dust_step(0.05, 0.02, false);
+        assert_eq!((t, emit), (0.0, false));
+
+        let (t, emit) = slide_dust_step(0.05, 0.02, true);
+        assert!(!emit);
+        assert!((t - 0.07).abs() < eps, "timer {t}");
+
+        let (t, emit) = slide_dust_step(0.07, 0.02, true);
+        assert!(emit);
+        assert!((t - 0.01).abs() < eps, "timer {t}");
+
+        // Four 0.02 s steps from zero accumulate to the 0.08 s interval and
+        // emit on the fourth step with the timer wrapped back to ~0.0.
+        let mut timer = 0.0_f32;
+        let mut emits = Vec::new();
+        for _ in 0..4 {
+            let (next, emit) = slide_dust_step(timer, 0.02, true);
+            assert!(next.is_finite() && (0.0..=SLIDE_DUST_INTERVAL_S + eps).contains(&next));
+            timer = next;
+            emits.push((emit, timer));
+        }
+        assert!(!emits[0].0);
+        assert!((emits[0].1 - 0.02).abs() < eps);
+        assert!(!emits[1].0);
+        assert!((emits[1].1 - 0.04).abs() < eps);
+        assert!(!emits[2].0);
+        assert!((emits[2].1 - 0.06).abs() < eps);
+        assert!(emits[3].0);
+        assert!(emits[3].1.abs() < eps, "final timer {}", emits[3].1);
+
+        // Non-positive/non-finite dt leaves the sanitized timer unchanged and
+        // never emits.
+        for bad_dt in [
+            0.0_f32,
+            -0.0,
+            -1.0,
+            -0.02,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let (t, emit) = slide_dust_step(0.05, bad_dt, true);
+            assert!(!emit, "dt {bad_dt}");
+            assert!((t - 0.05).abs() < eps, "dt {bad_dt} gave {t}");
+            let (t, emit) = slide_dust_step(5.0, bad_dt, true);
+            assert!(!emit, "dt {bad_dt} clamped");
+            assert!(
+                (t - SLIDE_DUST_INTERVAL_S).abs() < eps,
+                "dt {bad_dt} gave {t}"
+            );
+            let (t, emit) = slide_dust_step(f32::NAN, bad_dt, true);
+            assert!(!emit, "dt {bad_dt} nan timer");
+            assert_eq!(t, 0.0);
+        }
+
+        // Non-finite timers are treated as 0.0 before accumulating dt.
+        for bad_timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (t, emit) = slide_dust_step(bad_timer, 0.02, true);
+            assert!(!emit, "timer {bad_timer}");
+            assert!((t - 0.02).abs() < eps, "timer {bad_timer} gave {t}");
+        }
+
+        // Out-of-range finite timers clamp into 0.0..=SLIDE_DUST_INTERVAL_S.
+        let (t, emit) = slide_dust_step(-0.5, 0.02, true);
+        assert!(!emit);
+        assert!((t - 0.02).abs() < eps, "negative timer gave {t}");
+        let (t, emit) = slide_dust_step(5.0, 0.02, true);
+        assert!(emit);
+        assert!(t.is_finite() && (0.0..=SLIDE_DUST_INTERVAL_S + eps).contains(&t));
+
+        // Latching intervals.
+        let (t, emit) = slide_dust_step(0.0, 0.08, true);
+        assert!(emit);
+        assert!(t.abs() < eps, "dt 0.08 gave {t}");
+        let (t, emit) = slide_dust_step(0.0, 0.1, true);
+        assert!(emit);
+        assert!((t - 0.02).abs() < eps, "dt 0.1 gave {t}");
+        // A huge finite dt emits at most once and keeps a bounded timer.
+        let (t, emit) = slide_dust_step(0.07, 1e9, true);
+        assert!(emit);
+        assert!(t.is_finite() && (0.0..=SLIDE_DUST_INTERVAL_S + eps).contains(&t));
+
+        // Deterministic: repeating the same call yields identical results.
+        for &(timer, dt, sliding) in &[
+            (0.0_f32, 0.03_f32, true),
+            (0.07, 0.02, true),
+            (0.05, 0.02, false),
+            (f32::NAN, 0.02, true),
+            (0.0, -1.0, true),
+        ] {
+            assert_eq!(
+                slide_dust_step(timer, dt, sliding),
+                slide_dust_step(timer, dt, sliding)
+            );
+        }
+
+        // Outputs stay finite and bounded across a sweep of inputs.
+        for &timer in &[
+            f32::NEG_INFINITY,
+            -2.0,
+            -0.0,
+            0.0,
+            0.01,
+            0.079,
+            0.08,
+            0.5,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            for &dt in &[
+                f32::NEG_INFINITY,
+                -1.0,
+                0.0,
+                1.0 / 60.0,
+                0.02,
+                0.08,
+                0.5,
+                100.0,
+                f32::INFINITY,
+                f32::NAN,
+            ] {
+                for sliding in [false, true] {
+                    let (t, emit) = slide_dust_step(timer, dt, sliding);
+                    assert!(
+                        t.is_finite(),
+                        "timer {timer} dt {dt} sliding {sliding} gave {t}"
+                    );
+                    assert!(
+                        (0.0..=SLIDE_DUST_INTERVAL_S + eps).contains(&t),
+                        "timer {timer} dt {dt} sliding {sliding} gave {t}"
+                    );
+                    if !sliding {
+                        assert_eq!(t, 0.0);
+                        assert!(!emit);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slide_dust_step_emits_periodically_at_60hz() {
+        let dt = 1.0_f32 / 60.0;
+        let mut timer = 0.0_f32;
+        let mut emit_count = 0u32;
+        for frame in 0..60 {
+            let (next, emit) = slide_dust_step(timer, dt, true);
+            assert!(next.is_finite(), "frame {frame} gave {next}");
+            assert!(
+                (0.0..=SLIDE_DUST_INTERVAL_S).contains(&next),
+                "frame {frame} timer {next} left bounds"
+            );
+            if emit {
+                emit_count += 1;
+                // On emit the timer wrapped modulo the interval, so the
+                // remainder is strictly less than one frame step.
+                assert!(next <= dt + 1e-6, "frame {frame} emit kept timer {next}");
+            } else {
+                assert!(
+                    next > timer || next == 0.0,
+                    "frame {frame} non-emit did not advance: {timer} -> {next}"
+                );
+            }
+            timer = next;
+        }
+        assert!(
+            (10..=14).contains(&emit_count),
+            "60 Hz over 1 s emitted {emit_count} slide puffs"
+        );
+
+        // Leaving the slide resets the timer and never emits.
+        for _ in 0..10 {
+            let (next, emit) = slide_dust_step(timer, dt, false);
+            assert_eq!((next, emit), (0.0, false));
+            timer = next;
+        }
+
+        // Restarting a slide emits again within the first few frames.
+        let mut restart_emits = 0u32;
+        for _ in 0..6 {
+            let (next, emit) = slide_dust_step(timer, dt, true);
+            assert!(next.is_finite() && (0.0..=SLIDE_DUST_INTERVAL_S).contains(&next));
+            timer = next;
+            if emit {
+                restart_emits += 1;
+            }
+        }
+        assert_eq!(
+            restart_emits, 1,
+            "restart did not emit once within 6 frames"
+        );
     }
 }
