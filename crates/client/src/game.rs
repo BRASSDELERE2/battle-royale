@@ -10,6 +10,11 @@
 //! between a warm base orange and a brighter gold glow via
 //! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
 //!
+//! Viewmodel walk bob: the first-person weapon's horizontal and vertical bob
+//! offsets come from [`viewmodel_bob_offsets`], whose amplitude is scaled per
+//! weapon by [`viewmodel_bob_scale`] (sniper steadiest, SMG liveliest, rifle
+//! baseline); the shared camera bob and idle sway are independent of weapon.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size and total damage per shot (`damage * pellets`).
@@ -3211,6 +3216,45 @@ pub fn viewmodel_kick_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Per-weapon viewmodel walk-bob amplitude multiplier: sniper 0.75
+/// (heaviest, steadiest), lmg 0.85, shotgun 0.9, smg 1.15 (lightest,
+/// liveliest), rifle 1.0 and fallback for unknown/empty ids. Always
+/// finite and in [0.5, 1.5]. Pure.
+pub fn viewmodel_bob_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.75,
+        "lmg" => 0.85,
+        "shotgun" => 0.9,
+        "smg" => 1.15,
+        _ => 1.0,
+    }
+}
+
+/// Horizontal and vertical viewmodel walk-bob offsets `(bob_x, bob_y)` in
+/// metres for `bob_phase`, horizontal `speed` (m/s) and `weapon_id`:
+/// `amt = (speed / 7.0).clamp(0.0, 1.0)` (non-finite speed -> 0.0),
+/// `scale = viewmodel_bob_scale(weapon_id)`,
+/// `bob_x = sin(bob_phase) * 0.008 * amt * scale`,
+/// `bob_y = sin(bob_phase * 2.0) * 0.012 * amt * scale`.
+/// Non-finite `bob_phase` yields `(0.0, 0.0)`. Always finite and bounded
+/// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`). Pure.
+pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f32, f32) {
+    if !bob_phase.is_finite() {
+        return (0.0, 0.0);
+    }
+    let speed = if speed.is_finite() {
+        speed.max(0.0)
+    } else {
+        0.0
+    };
+    let amt = (speed / 7.0).clamp(0.0, 1.0);
+    let scale = viewmodel_bob_scale(weapon_id);
+    (
+        bob_phase.sin() * 0.008 * amt * scale,
+        (bob_phase * 2.0).sin() * 0.012 * amt * scale,
+    )
+}
+
 /// Per-weapon multiplier for the camera recoil punch, keyed by weapon id.
 /// Heavy single-shot guns (sniper, shotgun) punch at full weight, the
 /// fast-firing SMG is noticeably softer so sustained spray does not walk
@@ -4373,8 +4417,10 @@ fn update_viewmodel(
     let (fwd, right, up) = camera_basis(&cam_tf);
     let speed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
     let bob_amt = (speed / 7.0).clamp(0.0, 1.0);
-    let bob_y = (local.bob_phase * 2.0).sin() * 0.012 * bob_amt;
-    let bob_x = local.bob_phase.sin() * 0.008 * bob_amt;
+    // Walk-bob amplitude scales per weapon (heavy guns steadier, SMG
+    // livelier) while the shared camera bob and idle sway below stay
+    // unchanged.
+    let (bob_x, bob_y) = viewmodel_bob_offsets(local.bob_phase, speed, &local.weapon.id);
     // Idle breathing sway: a tiny slow Lissajous drift while standing
     // still, fading linearly to exactly zero as movement reaches sprint
     // speed (where the walk bob above dominates). Zero at `bob_amt == 1.0`,
@@ -7311,6 +7357,129 @@ mod tests {
         // Deterministic: repeated calls return bit-identical values.
         for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown"] {
             assert_eq!(viewmodel_kick_scale(id), viewmodel_kick_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_bob_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_bob_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_bob_scale(""), 1.0);
+        assert_eq!(viewmodel_bob_scale("plasma-launcher"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_bob_scale("sniper");
+        let lmg = viewmodel_bob_scale("lmg");
+        let shotgun = viewmodel_bob_scale("shotgun");
+        let smg = viewmodel_bob_scale("smg");
+        assert!((sniper - 0.75).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 0.85).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 1.15).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns sway the weapon less, the SMG more.
+        let rifle = viewmodel_bob_scale("rifle");
+        assert!(sniper < lmg, "sniper {sniper} lmg {lmg}");
+        assert!(lmg < shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun < rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle < smg, "rifle {rifle} smg {smg}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_bob_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(viewmodel_bob_scale(id), viewmodel_bob_scale(id));
+        }
+    }
+
+    #[test]
+    fn viewmodel_bob_offsets_scale_with_weapon_and_guard() {
+        // At rest the bob offsets are exactly zero for every catalog weapon
+        // and for any phase.
+        for w in weapon_catalog() {
+            for i in 0..50 {
+                let phase = i as f32 * 0.13;
+                assert_eq!(
+                    viewmodel_bob_offsets(phase, 0.0, &w.id),
+                    (0.0, 0.0),
+                    "{}",
+                    w.id
+                );
+            }
+        }
+        // At full speed and phase PI/2: horizontal bob peaks at
+        // 0.008 * scale and vertical bob is 0 (sin(PI) == 0).
+        let full = 7.0_f32;
+        let phase_x = std::f32::consts::FRAC_PI_2;
+        for w in weapon_catalog() {
+            let (x, y) = viewmodel_bob_offsets(phase_x, full, &w.id);
+            let expected_x = 0.008 * viewmodel_bob_scale(&w.id);
+            assert!(
+                (x - expected_x).abs() < 1e-6,
+                "{} x {x} vs {expected_x}",
+                w.id
+            );
+            assert!(y.abs() < 1e-6, "{} y {y}", w.id);
+        }
+        // At phase PI/4 the sniper's bob amplitudes are smaller than the
+        // SMG's by exactly 0.75 / 1.15.
+        let phase_diag = std::f32::consts::FRAC_PI_4;
+        let (sx, sy) = viewmodel_bob_offsets(phase_diag, full, "sniper");
+        let (mx, my) = viewmodel_bob_offsets(phase_diag, full, "smg");
+        let ratio = 0.75_f32 / 1.15_f32;
+        assert!(
+            (sx / mx - ratio).abs() < 1e-5,
+            "x ratio {} vs {ratio}",
+            sx / mx
+        );
+        assert!(
+            (sy / my - ratio).abs() < 1e-5,
+            "y ratio {} vs {ratio}",
+            sy / my
+        );
+        assert!(sx.abs() < mx.abs() && sy.abs() < my.abs());
+        // Speed above the 7.0 m/s reference clamps to the same offsets.
+        for id in ["sniper", "lmg", "shotgun", "rifle", "smg"] {
+            assert_eq!(
+                viewmodel_bob_offsets(phase_diag, 100.0, id),
+                viewmodel_bob_offsets(phase_diag, full, id),
+                "{id}"
+            );
+        }
+        // Negative speed -> zero offsets.
+        assert_eq!(viewmodel_bob_offsets(phase_diag, -5.0, "smg"), (0.0, 0.0));
+        // Non-finite phase -> zero offsets even at full speed.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(viewmodel_bob_offsets(bad, full, "smg"), (0.0, 0.0), "{bad}");
+        }
+        // Non-finite speed -> zero offsets.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_bob_offsets(phase_diag, bad, "smg"),
+                (0.0, 0.0),
+                "{bad}"
+            );
+        }
+        // Sweep 200 phases at full speed for the steadiest and liveliest
+        // weapons: always finite, within the 1.5x bound, and deterministic.
+        for id in ["sniper", "smg"] {
+            for i in 0..200 {
+                let phase = i as f32 * 0.17;
+                let (x, y) = viewmodel_bob_offsets(phase, full, id);
+                assert!(
+                    x.is_finite() && y.is_finite(),
+                    "{id} phase {phase}: {x}, {y}"
+                );
+                assert!(x.abs() <= 0.008 * 1.5 + 1e-6, "{id} x {x}");
+                assert!(y.abs() <= 0.012 * 1.5 + 1e-6, "{id} y {y}");
+                assert_eq!(
+                    viewmodel_bob_offsets(phase, full, id),
+                    viewmodel_bob_offsets(phase, full, id),
+                    "{id} phase {phase}"
+                );
+            }
         }
     }
 
