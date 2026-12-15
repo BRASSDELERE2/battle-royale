@@ -1850,6 +1850,29 @@ mod tests {
     }
 
     #[test]
+    fn fire_nonzero_exact_bytes() {
+        // Fire seq 300, time 1.5, origin (1,2,-1), dir (0,1,0),
+        // weapon "x": client tag + Fire variant (2) + varint +
+        // floats + string payload = thirty-four bytes.
+        let msg = ClientMsg::Fire {
+            seq: 300,
+            server_time_estimate: 1.5,
+            origin: Vec3::new(1.0, 2.0, -1.0),
+            dir: Vec3::new(0.0, 1.0, 0.0),
+            weapon_id: "x".to_string(),
+        };
+        let bytes = encode_client(&msg);
+        assert_eq!(
+            bytes,
+            [
+                1, 2, 0xAC, 0x02, 0, 0, 0xC0, 0x3F, 0, 0, 0x80, 0x3F, 0, 0, 0, 0x40, 0, 0,
+                0x80, 0xBF, 0, 0, 0, 0, 0, 0, 0x80, 0x3F, 0, 0, 0, 0, 1, 120
+            ]
+        );
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
