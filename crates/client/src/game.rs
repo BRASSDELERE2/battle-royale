@@ -160,7 +160,10 @@ pub fn validation_spawns_on_grid(
 const MOUSE_SENS: f32 = 0.0022;
 const TRACER_POOL: usize = 32;
 const TRACER_LIFE_S: f32 = 0.12;
-const HITMARKER_S: f32 = 0.1;
+/// Hitmarker lifetime (seconds) after a confirmed hit. Public so `hud.rs`
+/// can pin its crosshair hit-pop decay window (`CROSS_HIT_POP_S`) to this
+/// value: the pop must end exactly as the hitmarker clears.
+pub const HITMARKER_S: f32 = 0.1;
 const RECON_DECAY_S: f32 = 0.1;
 /// Remote interpolation delay: snapshots are sampled at
 /// `render_t - INTERP_DELAY_S` by `update_remotes`. Public so `hud.rs`
@@ -5502,5 +5505,35 @@ mod tests {
         assert!(!crossed_into_low_health(40.0, f32::NAN, 100.0));
         assert!(!crossed_into_low_health(f32::INFINITY, 25.0, 100.0));
         assert!(!crossed_into_low_health(40.0, f32::NEG_INFINITY, 100.0));
+    }
+
+    #[test]
+    fn low_health_threshold_matches_hud() {
+        // The low-health warning cue (game.rs) must fire on the same health
+        // fraction as the HUD vignette/colour warning (hud.rs); drift would
+        // desync audio from what the player sees.
+        assert_eq!(LOW_HEALTH_FRAC, crate::hud::LOW_HP_FRAC);
+    }
+
+    #[test]
+    fn landing_thresholds_match_dust() {
+        // Landing camera dip (game.rs) and landing dust (vfx.rs) trigger on
+        // the same landing edge; drift would dip without dust or vice versa.
+        assert_eq!(LAND_DIP_MIN_VY, crate::vfx::LANDING_DUST_MIN_VY);
+    }
+
+    #[test]
+    fn loot_vanish_lift_matches_crate_hover() {
+        // The loot vanish burst spawns at the crate hover height (loot_visual.rs);
+        // drift would make the burst pop off the crate before it vanishes.
+        assert_eq!(LOOT_VANISH_LIFT_Y, crate::loot_visual::LOOT_HOVER_Y);
+    }
+
+    #[test]
+    fn default_fov_matches_menu_setting() {
+        // The menu's default world FOV (menu.rs, degrees) must equal the
+        // historical world camera FOV (game.rs, radians); drift would make a
+        // fresh/default settings file change the view on first launch.
+        assert!((crate::menu::WORLD_FOV_DEFAULT_DEG.to_radians() - WORLD_FOV_RAD).abs() < 1e-6);
     }
 }
