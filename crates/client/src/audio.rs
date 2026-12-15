@@ -6,8 +6,10 @@
 //!   smoothing, ducking, variation), a seedling `SpatialListener3D` entity
 //!   synced from the camera, F7 mute / F8 gizmo-debug toggles (each with a
 //!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
-//!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`), and [`AudioStats`]
-//!   counters for the debug overlay.
+//!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — whose fade-out
+//!   envelope carries a gentle breathing alpha pulse,
+//!   [`audio_toast_pulse_alpha`]), and [`AudioStats`] counters for the debug
+//!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
 //!   (plan ASSETS: sounds are downloaded, never created; see
 //!   `assets/MISSING.md` for the gaps). [`AudioSettings::playback_enabled`]
@@ -1707,6 +1709,16 @@ pub const AUDIO_TOAST_S: f32 = 1.2;
 /// fades linearly to zero alpha over the last [`AUDIO_TOAST_FADE_S`] seconds.
 pub const AUDIO_TOAST_FADE_S: f32 = 0.4;
 
+/// Trough opacity factor of the audio toggle toast's breathing pulse: while
+/// visible, the toast alpha oscillates between `AUDIO_TOAST_PULSE_MIN` times
+/// and `1.0` times the fade envelope [`audio_toast_alpha`].
+pub const AUDIO_TOAST_PULSE_MIN: f32 = 0.78;
+
+/// Angular rate of the audio toggle toast's breathing pulse, in radians per
+/// second. The pulse uses `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)`,
+/// so the factor is `AUDIO_TOAST_PULSE_MIN` at `s = 0` and `1.0` at `s = 1`.
+pub const AUDIO_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+
 /// Text shown in the audio toast after F7 toggles master mute.
 pub fn mute_toast_line(muted: bool) -> String {
     if muted {
@@ -1734,6 +1746,23 @@ pub fn audio_toast_alpha(timer: f32) -> f32 {
         return 0.0;
     }
     (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)
+}
+
+/// Animated alpha for the audio toggle confirmation toast: the fade
+/// envelope [`audio_toast_alpha`]`(timer)` multiplied by a breathing
+/// factor in [`AUDIO_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the fade tail and is
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn audio_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
+    let base = audio_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * AUDIO_TOAST_PULSE_RAD_PER_S).sin();
+    base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)
 }
 
 /// State of the bottom-centre audio toggle confirmation toast. `timer` is
@@ -1781,7 +1810,9 @@ fn spawn_audio_toast(mut commands: Commands) {
 
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, and fade its alpha out over the final
-/// [`AUDIO_TOAST_FADE_S`] seconds. Hidden whenever the timer is zero.
+/// [`AUDIO_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
+/// ([`audio_toast_pulse_alpha`]) driven by elapsed time. Hidden whenever
+/// the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
     mut toast: ResMut<AudioToast>,
@@ -1793,7 +1824,8 @@ fn update_audio_toast(
     } else if !toast.timer.is_finite() {
         toast.timer = 0.0;
     }
-    let alpha = audio_toast_alpha(toast.timer);
+    let t = time.elapsed_secs();
+    let alpha = audio_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -2682,6 +2714,111 @@ mod tests {
             assert_eq!(alpha, audio_toast_alpha(timer));
             previous = alpha;
         }
+    }
+
+    #[test]
+    fn audio_toast_pulse_alpha_breathes_within_fade_envelope() {
+        use std::f32::consts::{PI, TAU};
+
+        // Pulse constants are sane (bound to locals to avoid const assertions).
+        let pulse_min = AUDIO_TOAST_PULSE_MIN;
+        let pulse_rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        assert!(pulse_min > 0.0 && pulse_min < 1.0);
+        assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+
+        // Invalid or expired timers always hide the toast, for any t.
+        for bad_timer in [0.0, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [0.0, 0.3, 1.0, f32::NAN, f32::INFINITY] {
+                assert_eq!(audio_toast_pulse_alpha(bad_timer, t), 0.0);
+            }
+        }
+
+        // Crest and trough at timer = AUDIO_TOAST_S match the envelope.
+        let base = audio_toast_alpha(AUDIO_TOAST_S);
+        assert_eq!(base, 1.0);
+        let crest_t = 0.5 * PI / pulse_rate;
+        let trough_t = 1.5 * PI / pulse_rate;
+        let crest = audio_toast_pulse_alpha(AUDIO_TOAST_S, crest_t);
+        let trough = audio_toast_pulse_alpha(AUDIO_TOAST_S, trough_t);
+        assert!((crest - base).abs() < 1e-5, "crest {crest}");
+        assert!((trough - base * pulse_min).abs() < 1e-5, "trough {trough}");
+
+        // Non-finite t falls back to the midpoint factor.
+        let mid = base * (pulse_min + (1.0 - pulse_min) * 0.5);
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = audio_toast_pulse_alpha(AUDIO_TOAST_S, bad_t);
+            assert!((alpha - mid).abs() < 1e-5, "bad t {bad_t}: {alpha}");
+        }
+
+        // Periodic in t with TAU / RATE.
+        let period = TAU / pulse_rate;
+        for i in 0..20 {
+            let t = i as f32 * 0.17;
+            let a = audio_toast_pulse_alpha(AUDIO_TOAST_S, t);
+            let b = audio_toast_pulse_alpha(AUDIO_TOAST_S, t + period);
+            assert!((a - b).abs() < 1e-4, "period drift at t {t}: {a} vs {b}");
+        }
+
+        // Sweep: finite, within [base * MIN, base], deterministic.
+        let lower = base * pulse_min - 1e-5;
+        let upper = base + 1e-5;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = audio_toast_pulse_alpha(AUDIO_TOAST_S, t);
+            assert!(alpha.is_finite());
+            assert!(alpha >= lower && alpha <= upper, "alpha {alpha} at t {t}");
+            assert_eq!(alpha, audio_toast_pulse_alpha(AUDIO_TOAST_S, t));
+        }
+
+        // Fade tail respected: half-way through the fade the pulse never
+        // exceeds the 0.5 fade envelope.
+        let fade_timer = AUDIO_TOAST_FADE_S * 0.5;
+        assert!((audio_toast_alpha(fade_timer) - 0.5).abs() < 1e-5);
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let alpha = audio_toast_pulse_alpha(fade_timer, t);
+            assert!(alpha.is_finite());
+            assert!(
+                (0.0..=0.5 + 1e-5).contains(&alpha),
+                "alpha {alpha} at t {t}"
+            );
+            assert_eq!(alpha, audio_toast_pulse_alpha(fade_timer, t));
+        }
+    }
+
+    #[test]
+    fn audio_toast_pulse_alpha_keeps_fade_envelope_bounds() {
+        use std::f32::consts::PI;
+
+        let pulse_min = AUDIO_TOAST_PULSE_MIN;
+        let pulse_rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        let timers = [1.2, 0.8, 0.4, 0.2, 0.05, 0.0, -0.1, f32::NAN];
+        let ts = [0.0, 0.3, 1.0, 2.7];
+        for timer in timers {
+            let base = audio_toast_alpha(timer);
+            for t in ts {
+                let alpha = audio_toast_pulse_alpha(timer, t);
+                assert!(alpha.is_finite(), "non-finite at timer {timer}, t {t}");
+                assert!(alpha >= 0.0, "negative at timer {timer}, t {t}: {alpha}");
+                assert!(
+                    alpha <= base + 1e-5,
+                    "exceeds envelope at timer {timer}, t {t}: {alpha} > {base}"
+                );
+                assert_eq!(alpha, audio_toast_pulse_alpha(timer, t));
+            }
+        }
+
+        // At and above the fade tail the crest still reaches full opacity.
+        let crest_t = 0.5 * PI / pulse_rate;
+        for timer in [AUDIO_TOAST_FADE_S, 0.8, AUDIO_TOAST_S] {
+            let alpha = audio_toast_pulse_alpha(timer, crest_t);
+            assert!(
+                (alpha - 1.0).abs() < 1e-5,
+                "crest at timer {timer}: {alpha}"
+            );
+        }
+        assert!(pulse_min > 0.0 && pulse_min < 1.0);
+        assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
     }
 
     fn audio_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
