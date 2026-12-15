@@ -10,7 +10,9 @@
 //! [`loot_bob_for`] so heavy weapons bob a little higher and the SMG lower)
 //! and wobbles gently on two
 //! phase-shifted local axes (up to ~4 degrees per axis, [`LOOT_WOBBLE_AMP_RAD`]
-//! at [`LOOT_WOBBLE_RATE`] rad/s) so it feels buoyant instead of rigidly
+//! at [`LOOT_WOBBLE_RATE`] rad/s), with the wobble amplitude scaled per weapon
+//! by [`loot_wobble_weapon_scale`] via [`loot_wobble_for`] so heavy weapons
+//! rock calmer and the SMG livelier, so it feels buoyant instead of rigidly
 //! spinning.
 //!
 //! Pooling contract (same as vfx.rs): every crate entity is spawned once at
@@ -227,6 +229,34 @@ pub fn loot_wobble(t: f32, phase: f32) -> (f32, f32) {
     let tilt_x = (t * LOOT_WOBBLE_RATE + phase).sin() * LOOT_WOBBLE_AMP_RAD;
     let tilt_z = (t * LOOT_WOBBLE_RATE * 1.7 + phase * 1.3 + 0.9).sin() * LOOT_WOBBLE_AMP_RAD * 0.7;
     (tilt_x, tilt_z)
+}
+
+/// Per-weapon amplitude multiplier for the hover wobble: sniper 0.8,
+/// lmg 0.9, shotgun 0.95, smg 1.25, rifle and unknown/empty ids 1.0.
+/// Heavy weapons wobble calmer while the SMG's crate rocks livelier,
+/// matching the per-weapon spin/highlight tempo series. Always finite
+/// and positive, bounded [0.7, 1.3]. Pure.
+pub fn loot_wobble_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "lmg" => 0.9,
+        "shotgun" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon hover tilt `(tilt_x, tilt_z)` in radians for a slot at time
+/// `t`: [`loot_wobble`]`(t, phase)` scaled component-wise by
+/// [`loot_wobble_weapon_scale`]`(weapon_id)`. Non-finite `t` or `phase`
+/// still returns `(0.0, 0.0)`; rifle and unknown/empty ids reproduce
+/// [`loot_wobble`] exactly. Bounded by `LOOT_WOBBLE_AMP_RAD * scale` on X
+/// and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale` on Z, finite and
+/// deterministic. Pure.
+pub fn loot_wobble_for(t: f32, phase: f32, weapon_id: &str) -> (f32, f32) {
+    let (x, z) = loot_wobble(t, phase);
+    let scale = loot_wobble_weapon_scale(weapon_id);
+    (x * scale, z * scale)
 }
 
 /// Per-weapon loot beacon base scale relative to the pooled beam mesh
@@ -633,7 +663,9 @@ fn update_loot_visuals(
             let lift = loot_highlight_lift_for(&item.weapon_id, highlighted, t);
             tf.translation =
                 anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
-            let (tilt_x, tilt_z) = loot_wobble(t, phase);
+            // Hover wobble amplitude scales per weapon: heavy crates rock
+            // calmer while the SMG tips livelier (rifle stays on baseline).
+            let (tilt_x, tilt_z) = loot_wobble_for(t, phase, &item.weapon_id);
             tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
@@ -1390,6 +1422,120 @@ mod tests {
             * Quat::from_rotation_z(z);
         assert!((q.length() - 1.0).abs() < 1e-4);
         assert!(q.is_near_identity(), "expected identity, got {q:?}");
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time scale bounds is the test's intent
+    fn loot_wobble_weapon_scale_biases_heavy_and_smg() {
+        let scale_min = 0.7;
+        let scale_max = 1.3;
+        let cases = [
+            ("sniper", 0.8),
+            ("lmg", 0.9),
+            ("shotgun", 0.95),
+            ("rifle", 1.0),
+            ("smg", 1.25),
+            ("", 1.0),
+            ("railgun", 1.0),
+        ];
+        for (id, expected) in cases {
+            let scale = loot_wobble_weapon_scale(id);
+            assert!(
+                (scale - expected).abs() < 1e-6,
+                "{id}: expected {expected}, got {scale}"
+            );
+            assert!(scale.is_finite() && scale > 0.0, "{id}: scale {scale}");
+            assert!(
+                (scale_min..=scale_max).contains(&scale),
+                "{id}: scale {scale} out of [{scale_min}, {scale_max}]"
+            );
+            assert_eq!(
+                scale,
+                loot_wobble_weapon_scale(id),
+                "{id}: scale not deterministic"
+            );
+        }
+        let sniper = loot_wobble_weapon_scale("sniper");
+        let lmg = loot_wobble_weapon_scale("lmg");
+        let shotgun = loot_wobble_weapon_scale("shotgun");
+        let rifle = loot_wobble_weapon_scale("rifle");
+        let smg = loot_wobble_weapon_scale("smg");
+        assert!(smg > rifle);
+        assert!(rifle > shotgun);
+        assert!(shotgun > lmg);
+        assert!(lmg > sniper);
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the compile-time wobble bounds is the test's intent
+    fn loot_wobble_for_scales_tilt_by_weapon() {
+        let amp = LOOT_WOBBLE_AMP_RAD;
+        let z_amp = LOOT_WOBBLE_AMP_RAD * 0.7;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"];
+        let samples = [(0.4_f32, 1.3_f32), (1.1, 0.0), (7.7, 2.5)];
+        for id in ids {
+            let scale = loot_wobble_weapon_scale(id);
+            for (t, phase) in samples {
+                let (bx, bz) = loot_wobble(t, phase);
+                let (x, z) = loot_wobble_for(t, phase, id);
+                assert!(
+                    (x - bx * scale).abs() < 1e-6,
+                    "{id}: tilt_x {x} != {} at t={t} phase={phase}",
+                    bx * scale
+                );
+                assert!(
+                    (z - bz * scale).abs() < 1e-6,
+                    "{id}: tilt_z {z} != {} at t={t} phase={phase}",
+                    bz * scale
+                );
+                if matches!(id, "rifle" | "" | "railgun") {
+                    assert!(
+                        (x - bx).abs() < 1e-6 && (z - bz).abs() < 1e-6,
+                        "{id}: baseline mismatch at t={t} phase={phase}"
+                    );
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_wobble_for(bad, 0.5, id),
+                    (0.0, 0.0),
+                    "{id}: non-finite t={bad}"
+                );
+                assert_eq!(
+                    loot_wobble_for(0.5, bad, id),
+                    (0.0, 0.0),
+                    "{id}: non-finite phase={bad}"
+                );
+            }
+        }
+        // Sniper bounds: the calmest wobble never exceeds its scaled envelope.
+        let sniper_scale = loot_wobble_weapon_scale("sniper");
+        let sniper_x_max = amp * sniper_scale + 1e-5;
+        let sniper_z_max = z_amp * sniper_scale + 1e-5;
+        for i in 0..100 {
+            let t = i as f32 * 0.04;
+            let (x, z) = loot_wobble_for(t, 0.7, "sniper");
+            assert!(x.abs() <= sniper_x_max, "sniper tilt_x {x} at t={t}");
+            assert!(z.abs() <= sniper_z_max, "sniper tilt_z {z} at t={t}");
+        }
+        // 100-sample sweep for sniper and smg: bounded, finite, deterministic.
+        for id in ["sniper", "smg"] {
+            let scale = loot_wobble_weapon_scale(id);
+            let x_max = amp * scale + 1e-5;
+            let z_max = z_amp * scale + 1e-5;
+            for i in 0..100 {
+                let t = i as f32 * (4.0 / 99.0);
+                let (x, z) = loot_wobble_for(t, 0.7, id);
+                assert!(x.is_finite() && z.is_finite(), "{id}: non-finite at t={t}");
+                assert!(x.abs() <= x_max, "{id}: tilt_x {x} out of {x_max} at t={t}");
+                assert!(z.abs() <= z_max, "{id}: tilt_z {z} out of {z_max} at t={t}");
+                assert_eq!(
+                    loot_wobble_for(t, 0.7, id),
+                    (x, z),
+                    "{id}: not deterministic at t={t}"
+                );
+            }
+        }
     }
 
     #[test]
