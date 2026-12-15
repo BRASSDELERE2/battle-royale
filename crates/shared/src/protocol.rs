@@ -1816,6 +1816,19 @@ mod tests {
     }
 
     #[test]
+    fn hello_300_x_exact_bytes() {
+        // Hello version 300 name "x": client tag + Hello variant
+        // (0) + version varint 300 + name len 1 + 'x' = six bytes.
+        let msg = ClientMsg::Hello {
+            version: 300,
+            name: "x".to_string(),
+        };
+        let bytes = encode_client(&msg);
+        assert_eq!(bytes, [1, 0, 0xAC, 0x02, 1, 120]);
+        assert_eq!(decode_client(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
