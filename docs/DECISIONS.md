@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#591)
+## Client feature/graphics pass (2026-12-15, PRs #394-#593)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1654,6 +1654,19 @@
   `casing_for_records_weapon_size_scale`,
   `casing_size_scale_keeps_scaled_size_bounded` and the updated
   `casing_event_queues_one_event_with_pos_and_vel`.
+- **Settings live-state header (#593)**: `menu.rs` gains pure
+  `pub fn settings_live_hotkey_line(q: &QualitySettings) -> String`
+  returning `CAS {on|off} | wireframe {on|off} | fog {preset|clear|dense}`,
+  with `q.fog_density_idx` wrapping modulo `crate::render::FOG_CYCLE_LEN`
+  (0 preset, 1 clear, else dense). `settings_header_line`'s live branch
+  `(Some(q), Some(p))` appends ` | {settings_live_hotkey_line(q)}` after
+  the `Quality {..} | AA {..} | scale {:.2} | {w}x{h}
+  {fullscreen|windowed}` prefix so the header stays single-line; both
+  fallback branches `(Some(q), None)` and `(None, _)` are byte-identical
+  (hotkey hint on a second line). Module docs and the
+  `settings_header_line` doc comment updated; tests
+  `settings_live_hotkey_line_reflects_toggles_and_fog_wrap` and
+  `settings_header_line_live_branch_includes_hotkey_state`.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
