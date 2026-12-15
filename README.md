@@ -202,8 +202,10 @@ Working, in the current build:
   speed, High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
-  the shrinking radius (live matches only, pulsing while you are outside
-  it), floating weapon crates over floor loot tinted per weapon with
+  the shrinking radius (live matches only, breathing gently between 88%
+  and 100% opacity at 0.9 rad/s while you are inside it and pulsing more
+  strongly between 65% and 100% at 5 rad/s while you are outside it),
+  floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (the nearest crate inside
   pickup range scales up 1.18x and its beacon beam widens to 1.6x to
   highlight it, and both pulse gently by +-8% at 4 rad/s), and drifting warm dust motes

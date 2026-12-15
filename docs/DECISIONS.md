@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#489)
+## Client feature/graphics pass (2026-12-15, PRs #394-#491)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -301,7 +301,7 @@
   vertical faces by `normal.dot(SUN_POSITION.normalize())` and a second
   high translucent wispy layer drifts at its own speed; both are merged
   unlit meshes with `fog_enabled: false`.
-- **Zone boundary wall (#406, #411)**: one unit cylinder scaled to the
+- **Zone boundary wall (#406, #411, #491)**: one unit cylinder scaled to the
   authoritative `LocalPlayer.zone_radius` at the client mirror of the
   server's `zone_centre_for(grid)`. The two formulas must stay in
   lockstep. Hidden unless `lobby_state == 2` with a finite positive
@@ -309,7 +309,17 @@
   (`is_outside_zone`: horizontal XZ distance strictly past the radius,
   matching `ZoneState::is_outside`), the material's base-colour alpha
   pulses between 0.65 and 1.0 at 5 rad/s on top of the baked vertex
-  alpha fade.
+  alpha fade. Inside-zone breath (#491): `ZONE_WALL_INSIDE_MIN_ALPHA =
+  0.88`, `ZONE_WALL_INSIDE_RAD_PER_S = 0.9`; pure `wall_inside_pulse(t)`
+  = `MIN + (1 - MIN) * (0.5 + 0.5 * sin(t * RATE))`, bounded 0.88..1.0
+  with non-finite `t` -> 1.0; `wall_shimmer_alpha(t, outside)` returns
+  that gentle breath while inside the zone and still delegates to the
+  strong `wall_alpha_pulse(t, true)` while outside (non-finite `t` ->
+  1.0 on both sides). `update_zone_wall` now calls
+  `wall_shimmer_alpha(time.elapsed_secs(), outside)` instead of
+  `wall_alpha_pulse`; `wall_alpha_pulse` and its tests are unchanged.
+  Tests `wall_inside_pulse_is_bounded_periodic_and_safe` and
+  `wall_shimmer_alpha_weak_inside_strong_outside`.
 - **HUD additions**: 4-tick dynamic spread crosshair (#396: gap grows
   with speed, recoil, muzzle heat, airborne and reload, capped at
   26 px) plus a hit pop (#415: confirmed hits add up to 5 px extra gap
