@@ -56,7 +56,14 @@
 //! non-highlighted slots have exactly 0.0 lift, so their crate and beam
 //! transforms are untouched, and the beam stays steady relative to the
 //! crate's own bob while sharing only the highlight lift. The highlighted
-//! slot is picked per frame with an allocation-free iterator.
+//! slot is picked per frame with an allocation-free iterator. The highlight
+//! breath itself is per-weapon ([`loot_highlight_rate_scale`],
+//! [`loot_highlight_amp_scale`]): heavy weapons (sniper, LMG) breathe slower
+//! and deeper while the SMG breathes quicker and shallower, matching the
+//! per-weapon bob/spin/beam feel series, and the rifle (plus unknown/empty
+//! ids) keeps the uniform baseline breath exactly. The crate scale/lift and
+//! beam scale of the highlighted slot use [`loot_highlight_scale_for`],
+//! [`loot_highlight_lift_for`] and [`loot_highlight_beam_scale_for`].
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -108,6 +115,17 @@ pub const LOOT_HIGHLIGHT_PULSE_AMP: f32 = 0.08;
 /// i.e. 0..2*LOOT_HIGHLIGHT_LIFT_M (0..0.08 m), in sync with the highlight
 /// scale pulse. Non-highlighted slots never lift.
 pub const LOOT_HIGHLIGHT_LIFT_M: f32 = 0.04;
+/// Bounds of the per-weapon highlight pulse rate scale (slowest heavy
+/// weapon to quickest SMG).
+#[allow(dead_code)] // documented bounds asserted by tests, mirroring the helper docs
+pub const LOOT_HIGHLIGHT_RATE_SCALE_MIN: f32 = 0.6;
+#[allow(dead_code)]
+pub const LOOT_HIGHLIGHT_RATE_SCALE_MAX: f32 = 1.4;
+/// Bounds of the per-weapon highlight pulse amplitude scale.
+#[allow(dead_code)]
+pub const LOOT_HIGHLIGHT_AMP_SCALE_MIN: f32 = 0.7;
+#[allow(dead_code)]
+pub const LOOT_HIGHLIGHT_AMP_SCALE_MAX: f32 = 1.3;
 
 /// Weapon ids with a dedicated crate material, in `LootVisualAssets::materials`
 /// order. Mirrors the viewmodel finish table; unknown ids fall back to slot 0
@@ -332,6 +350,7 @@ pub fn loot_highlight_beam_scale(highlighted: bool) -> Vec3 {
 /// [`LOOT_HIGHLIGHT_PULSE_RATE`] scaled to `+/-` [`LOOT_HIGHLIGHT_PULSE_AMP`],
 /// so the result is bounded in `[-AMP, AMP]`. Non-finite `t` returns 0.0
 /// (no pulse, caller falls back to the static highlight scale).
+#[allow(dead_code)] // weapon-agnostic baseline API kept for compatibility and tests
 pub fn loot_highlight_pulse(t: f32) -> f32 {
     if !t.is_finite() {
         return 0.0;
@@ -345,6 +364,7 @@ pub fn loot_highlight_pulse(t: f32) -> f32 {
 /// (0..=2*LOOT_HIGHLIGHT_LIFT_M, same sine phase as the scale pulse).
 /// Non-finite `t` drops the pulse and yields the static `LOOT_HIGHLIGHT_LIFT_M`.
 /// Always finite, non-negative and deterministic. Pure.
+#[allow(dead_code)] // weapon-agnostic baseline API kept for compatibility and tests
 pub fn loot_highlight_lift(highlighted: bool, t: f32) -> f32 {
     if !highlighted {
         return 0.0;
@@ -358,6 +378,7 @@ pub fn loot_highlight_lift(highlighted: bool, t: f32) -> f32 {
 /// `t` drops the pulse and yields the static highlighted base. Pairs with
 /// [`loot_highlight_lift`], which shares this pulse's phase so the
 /// highlighted crate and beam rise as they grow.
+#[allow(dead_code)] // weapon-agnostic baseline API kept for compatibility and tests
 pub fn loot_highlight_scale_at(highlighted: bool, t: f32) -> f32 {
     if !highlighted {
         return 1.0;
@@ -372,6 +393,7 @@ pub fn loot_highlight_scale_at(highlighted: bool, t: f32) -> f32 {
 /// also modulates slightly in height along with its X/Z width; this keeps
 /// the pulse uniform and simple. Non-finite `t` drops the pulse and yields
 /// the static highlighted base.
+#[allow(dead_code)] // weapon-agnostic baseline API kept for compatibility and tests
 pub fn loot_highlight_beam_scale_at(highlighted: bool, t: f32) -> Vec3 {
     if !highlighted {
         return Vec3::ONE;
@@ -379,11 +401,91 @@ pub fn loot_highlight_beam_scale_at(highlighted: bool, t: f32) -> Vec3 {
     loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse(t))
 }
 
-/// Final marker-beam scale for a slot: the existing highlight breathing
-/// scale [`loot_highlight_beam_scale_at`] multiplied componentwise by the
+/// Final marker-beam scale for a slot: the per-weapon highlight breathing
+/// scale [`loot_highlight_beam_scale_for`] multiplied componentwise by the
 /// weapon's base beacon scale [`loot_beam_weapon_scale`]. Pure.
 pub fn loot_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
-    loot_highlight_beam_scale_at(highlighted, t) * loot_beam_weapon_scale(weapon_id)
+    loot_highlight_beam_scale_for(weapon_id, highlighted, t) * loot_beam_weapon_scale(weapon_id)
+}
+
+/// Per-weapon rate multiplier for the highlighted-loot breath: sniper
+/// 0.7, lmg 0.85, shotgun 0.9, smg 1.3, rifle and unknown/empty ids 1.0.
+/// Heavy weapons breathe slower and the SMG quicker. Always finite and
+/// positive, bounded in [`LOOT_HIGHLIGHT_RATE_SCALE_MIN`]..=
+/// [`LOOT_HIGHLIGHT_RATE_SCALE_MAX`]. Pure.
+pub fn loot_highlight_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.7,
+        "lmg" => 0.85,
+        "shotgun" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon amplitude multiplier for the highlighted-loot breath:
+/// sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.8, rifle and unknown/empty
+/// ids 1.0. Heavy weapons breathe deeper and the SMG shallower. Always
+/// finite and positive, bounded in [`LOOT_HIGHLIGHT_AMP_SCALE_MIN`]..=
+/// [`LOOT_HIGHLIGHT_AMP_SCALE_MAX`]. Pure.
+pub fn loot_highlight_amp_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "shotgun" => 1.15,
+        "lmg" => 1.1,
+        "smg" => 0.8,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon highlight breath at time `t`: non-finite `t` returns 0.0;
+/// otherwise `(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin()
+/// * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)`. Bounded
+/// in `[-(AMP * amp), AMP * amp]`; rifle/unknown/empty ids reproduce
+/// [`loot_highlight_pulse`] exactly. Pure.
+pub fn loot_highlight_pulse_for(weapon_id: &str, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    (t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin()
+        * LOOT_HIGHLIGHT_PULSE_AMP
+        * loot_highlight_amp_scale(weapon_id)
+}
+
+/// Per-weapon upward hover lift (metres): non-highlighted slots return
+/// exactly 0.0; highlighted slots return
+/// `LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for(weapon_id, t) / (LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)))`
+/// (0..=2*LOOT_HIGHLIGHT_LIFT_M, crest/trough at the weapon's own tempo).
+/// Non-finite `t` yields the static `LOOT_HIGHLIGHT_LIFT_M`. Always finite,
+/// non-negative, deterministic. Pure.
+pub fn loot_highlight_lift_for(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 0.0;
+    }
+    let amp = LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id);
+    LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for(weapon_id, t) / amp)
+}
+
+/// Per-weapon time-varying crate scale: non-highlighted slots stay at
+/// exactly `1.0`; highlighted slots breathe around [`LOOT_HIGHLIGHT_SCALE`]
+/// by `1.0 + loot_highlight_pulse_for(weapon_id, t)`. Non-finite `t`
+/// yields the static highlighted base. Pure.
+pub fn loot_highlight_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 1.0;
+    }
+    loot_highlight_scale(true) * (1.0 + loot_highlight_pulse_for(weapon_id, t))
+}
+
+/// Per-weapon time-varying marker-beam scale: non-highlighted slots stay
+/// at exactly `Vec3::ONE`; highlighted slots breathe
+/// [`LOOT_HIGHLIGHT_BEAM_SCALE`] by `1.0 + loot_highlight_pulse_for(weapon_id, t)`.
+/// Non-finite `t` yields the static highlighted base. Pure.
+pub fn loot_highlight_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
+    if !highlighted {
+        return Vec3::ONE;
+    }
+    loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse_for(weapon_id, t))
 }
 
 pub fn install(app: &mut App) {
@@ -525,14 +627,17 @@ fn update_loot_visuals(
             let phase = i as f32 * 0.9;
             let anchor = loot_world_pos(item.pos_cm);
             let highlighted = nearest == Some(i);
-            let lift = loot_highlight_lift(highlighted, t);
+            // The highlighted slot's crate, lift and beam breathe together at
+            // the weapon's own highlight tempo and depth; all other slots get
+            // exactly zero lift and unit highlight scales.
+            let lift = loot_highlight_lift_for(&item.weapon_id, highlighted, t);
             tf.translation =
                 anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
             let (tilt_x, tilt_z) = loot_wobble(t, phase);
             tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
-            tf.scale = Vec3::splat(loot_highlight_scale_at(highlighted, t));
+            tf.scale = Vec3::splat(loot_highlight_scale_for(&item.weapon_id, highlighted, t));
             *vis = Visibility::Inherited;
             btf.translation = Vec3::new(
                 anchor.x,
@@ -1426,9 +1531,18 @@ mod tests {
                 );
                 assert_eq!(
                     loot_beam_scale_for(id, true, t),
-                    loot_highlight_beam_scale_at(true, t) * weapon,
+                    loot_highlight_beam_scale_for(id, true, t) * weapon,
                     "{id} highlighted mismatch at t={t}"
                 );
+                if id == "rifle" {
+                    // The rifle keeps the uniform (weapon-agnostic) breath
+                    // exactly, so the old highlight factor still reproduces it.
+                    assert_eq!(
+                        loot_beam_scale_for(id, true, t),
+                        loot_highlight_beam_scale_at(true, t) * weapon,
+                        "rifle should reproduce the uniform highlight breath at t={t}"
+                    );
+                }
             }
             // Non-finite t drops the pulse, keeping the static highlight base.
             for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -1455,8 +1569,13 @@ mod tests {
                 }
             }
         }
-        // Sniper highlighted beacon is larger than rifle's on every axis.
-        for t in [0.0, 0.4, 1.7] {
+        // Sniper highlighted beacon is larger than rifle's on every axis at
+        // the shared baseline and at both weapons' own pulse crests. (At an
+        // arbitrary time the per-weapon breath can put the sniper in its
+        // deeper trough while the rifle is at its shallower crest.)
+        let sniper_crest_t = std::f32::consts::FRAC_PI_2 / (LOOT_HIGHLIGHT_PULSE_RATE * 0.7);
+        let rifle_crest_t = std::f32::consts::FRAC_PI_2 / LOOT_HIGHLIGHT_PULSE_RATE;
+        for t in [0.0, 0.4, sniper_crest_t, rifle_crest_t] {
             let sniper = loot_beam_scale_for("sniper", true, t);
             let rifle = loot_beam_scale_for("rifle", true, t);
             assert!(
@@ -1479,5 +1598,255 @@ mod tests {
             loot_highlight_beam_scale(true) * sniper
         );
         assert_eq!(loot_beam_scale_for("sniper", false, f32::NAN), sniper);
+    }
+
+    #[test]
+    fn loot_highlight_weapon_scales_bias_heavy_and_smg() {
+        let rate_min = LOOT_HIGHLIGHT_RATE_SCALE_MIN;
+        let rate_max = LOOT_HIGHLIGHT_RATE_SCALE_MAX;
+        let amp_min = LOOT_HIGHLIGHT_AMP_SCALE_MIN;
+        let amp_max = LOOT_HIGHLIGHT_AMP_SCALE_MAX;
+
+        let rate_cases = [
+            ("sniper", 0.7),
+            ("lmg", 0.85),
+            ("shotgun", 0.9),
+            ("rifle", 1.0),
+            ("smg", 1.3),
+            ("", 1.0),
+            ("railgun", 1.0),
+        ];
+        for (id, expected) in rate_cases {
+            let rate = loot_highlight_rate_scale(id);
+            assert!(
+                (rate - expected).abs() < 1e-6,
+                "{id}: rate scale {rate} != {expected}"
+            );
+            assert!(rate.is_finite() && rate > 0.0, "{id}: rate {rate} invalid");
+            assert!(
+                (rate_min..=rate_max).contains(&rate),
+                "{id}: rate {rate} out of [{rate_min}, {rate_max}]"
+            );
+            assert_eq!(
+                rate,
+                loot_highlight_rate_scale(id),
+                "{id} not deterministic"
+            );
+        }
+
+        let amp_cases = [
+            ("sniper", 1.25),
+            ("shotgun", 1.15),
+            ("lmg", 1.1),
+            ("rifle", 1.0),
+            ("smg", 0.8),
+            ("", 1.0),
+            ("railgun", 1.0),
+        ];
+        for (id, expected) in amp_cases {
+            let amp = loot_highlight_amp_scale(id);
+            assert!(
+                (amp - expected).abs() < 1e-6,
+                "{id}: amp scale {amp} != {expected}"
+            );
+            assert!(amp.is_finite() && amp > 0.0, "{id}: amp {amp} invalid");
+            assert!(
+                (amp_min..=amp_max).contains(&amp),
+                "{id}: amp {amp} out of [{amp_min}, {amp_max}]"
+            );
+            assert_eq!(amp, loot_highlight_amp_scale(id), "{id} not deterministic");
+        }
+
+        // Depth ordering: heavy weapons breathe deeper, SMG shallower.
+        assert!(
+            loot_highlight_amp_scale("sniper") > loot_highlight_amp_scale("shotgun")
+                && loot_highlight_amp_scale("shotgun") > loot_highlight_amp_scale("lmg")
+                && loot_highlight_amp_scale("lmg") > loot_highlight_amp_scale("rifle")
+                && loot_highlight_amp_scale("rifle") > loot_highlight_amp_scale("smg")
+        );
+        // Tempo ordering: SMG quickest, heavy weapons slowest.
+        assert!(
+            loot_highlight_rate_scale("smg") > loot_highlight_rate_scale("rifle")
+                && loot_highlight_rate_scale("rifle") > loot_highlight_rate_scale("shotgun")
+                && loot_highlight_rate_scale("shotgun") > loot_highlight_rate_scale("lmg")
+                && loot_highlight_rate_scale("lmg") > loot_highlight_rate_scale("sniper")
+        );
+    }
+
+    #[test]
+    fn loot_highlight_pulse_for_respects_weapon_tempo_and_amp() {
+        let rate = LOOT_HIGHLIGHT_PULSE_RATE;
+        let amp = LOOT_HIGHLIGHT_PULSE_AMP;
+        let amp_max_scale = LOOT_HIGHLIGHT_AMP_SCALE_MAX;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"];
+        for id in ids {
+            for t in [0.0, 0.15, 0.4, 0.9, 2.7] {
+                let expected = (t * rate * loot_highlight_rate_scale(id)).sin()
+                    * amp
+                    * loot_highlight_amp_scale(id);
+                let got = loot_highlight_pulse_for(id, t);
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "{id} t={t}: pulse {got} != {expected}"
+                );
+                if matches!(id, "rifle" | "" | "railgun") {
+                    assert!(
+                        (got - loot_highlight_pulse(t)).abs() < 1e-6,
+                        "{id} t={t}: pulse {got} != uniform {}",
+                        loot_highlight_pulse(t)
+                    );
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_highlight_pulse_for(id, bad),
+                    0.0,
+                    "{id}: non-finite t {bad} must drop the pulse"
+                );
+            }
+            // 200-sample sweep over four seconds: bounded by the deepest
+            // per-weapon amplitude and deterministic.
+            for i in 0..200 {
+                let t = i as f32 * (4.0 / 199.0);
+                let p = loot_highlight_pulse_for(id, t);
+                assert!(p.is_finite(), "{id} t={t}: pulse {p} not finite");
+                assert!(
+                    p.abs() <= amp * amp_max_scale + 1e-6,
+                    "{id} t={t}: pulse {p} exceeds bound {}",
+                    amp * amp_max_scale
+                );
+                assert_eq!(p, loot_highlight_pulse_for(id, t), "{id} not deterministic");
+            }
+        }
+        // Each weapon peaks at its own tempo with its own depth.
+        let sniper_peak_t = std::f32::consts::FRAC_PI_2 / (rate * 0.7);
+        let sniper_peak = loot_highlight_pulse_for("sniper", sniper_peak_t);
+        assert!(
+            (sniper_peak - amp * 1.25).abs() < 1e-4,
+            "sniper peak {sniper_peak} != {}",
+            amp * 1.25
+        );
+        let smg_peak_t = std::f32::consts::FRAC_PI_2 / (rate * 1.3);
+        let smg_peak = loot_highlight_pulse_for("smg", smg_peak_t);
+        assert!(
+            (smg_peak - amp * 0.8).abs() < 1e-4,
+            "smg peak {smg_peak} != {}",
+            amp * 0.8
+        );
+        assert!(sniper_peak > smg_peak);
+    }
+
+    #[test]
+    fn loot_highlight_for_helpers_scale_beam_and_lift_per_weapon() {
+        let rate = LOOT_HIGHLIGHT_PULSE_RATE;
+        let amp = LOOT_HIGHLIGHT_PULSE_AMP;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"];
+        for id in ids {
+            for t in [0.0, 0.15, 0.4, 0.9, 2.7] {
+                // Non-highlighted slots are untouched regardless of weapon.
+                assert_eq!(loot_highlight_scale_for(id, false, t), 1.0);
+                assert_eq!(loot_highlight_beam_scale_for(id, false, t), Vec3::ONE);
+                assert_eq!(loot_highlight_lift_for(id, false, t), 0.0);
+                // Highlighted outputs are finite, positive and deterministic.
+                let scale = loot_highlight_scale_for(id, true, t);
+                let beam = loot_highlight_beam_scale_for(id, true, t);
+                let lift = loot_highlight_lift_for(id, true, t);
+                assert!(scale.is_finite() && scale > 0.0, "{id} scale {scale}");
+                for c in [beam.x, beam.y, beam.z] {
+                    assert!(c.is_finite() && c > 0.0, "{id} beam component {c}");
+                }
+                assert!(lift.is_finite() && lift >= 0.0, "{id} lift {lift}");
+                assert_eq!(scale, loot_highlight_scale_for(id, true, t));
+                assert_eq!(beam, loot_highlight_beam_scale_for(id, true, t));
+                assert_eq!(lift, loot_highlight_lift_for(id, true, t));
+                if matches!(id, "rifle" | "" | "railgun") {
+                    assert!(
+                        (scale - loot_highlight_scale_at(true, t)).abs() < 1e-6,
+                        "{id} t={t}: scale {scale} != uniform"
+                    );
+                    assert!(
+                        (beam - loot_highlight_beam_scale_at(true, t)).length() < 1e-6,
+                        "{id} t={t}: beam {beam:?} != uniform"
+                    );
+                    assert!(
+                        (lift - loot_highlight_lift(true, t)).abs() < 1e-6,
+                        "{id} t={t}: lift {lift} != uniform"
+                    );
+                }
+            }
+            // Non-finite t for the highlighted slot yields the static bases.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_highlight_scale_for(id, true, bad),
+                    LOOT_HIGHLIGHT_SCALE
+                );
+                assert_eq!(
+                    loot_highlight_beam_scale_for(id, true, bad),
+                    LOOT_HIGHLIGHT_BEAM_SCALE
+                );
+                assert_eq!(
+                    loot_highlight_lift_for(id, true, bad),
+                    LOOT_HIGHLIGHT_LIFT_M
+                );
+                assert_eq!(loot_highlight_scale_for(id, false, bad), 1.0);
+                assert_eq!(loot_highlight_beam_scale_for(id, false, bad), Vec3::ONE);
+                assert_eq!(loot_highlight_lift_for(id, false, bad), 0.0);
+            }
+        }
+
+        // Sniper crest: slowest, deepest breath (amp 1.25) hits +10%.
+        let sniper_crest_t = std::f32::consts::FRAC_PI_2 / (rate * 0.7);
+        let crest_amp = amp * 1.25;
+        let sniper_crest_scale = loot_highlight_scale_for("sniper", true, sniper_crest_t);
+        assert!(
+            (sniper_crest_scale - LOOT_HIGHLIGHT_SCALE * (1.0 + crest_amp)).abs() < 1e-4,
+            "sniper crest scale {sniper_crest_scale}"
+        );
+        let sniper_crest_beam = loot_highlight_beam_scale_for("sniper", true, sniper_crest_t);
+        assert!(
+            (sniper_crest_beam - LOOT_HIGHLIGHT_BEAM_SCALE * (1.0 + crest_amp)).length() < 1e-4,
+            "sniper crest beam {sniper_crest_beam:?}"
+        );
+        let sniper_crest_lift = loot_highlight_lift_for("sniper", true, sniper_crest_t);
+        assert!(
+            (sniper_crest_lift - 2.0 * LOOT_HIGHLIGHT_LIFT_M).abs() < 1e-4,
+            "sniper crest lift {sniper_crest_lift}"
+        );
+        // Sniper trough (3*pi/2 at its own slow tempo): lift collapses to ~0
+        // and scale dips by the same depth.
+        let sniper_trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / (rate * 0.7);
+        let sniper_trough_lift = loot_highlight_lift_for("sniper", true, sniper_trough_t);
+        assert!(
+            sniper_trough_lift.abs() < 1e-4,
+            "sniper trough lift {sniper_trough_lift}"
+        );
+        let sniper_trough_scale = loot_highlight_scale_for("sniper", true, sniper_trough_t);
+        assert!(
+            (sniper_trough_scale - LOOT_HIGHLIGHT_SCALE * (1.0 - crest_amp)).abs() < 1e-4,
+            "sniper trough scale {sniper_trough_scale}"
+        );
+        // SMG crest: quickest, shallowest breath (amp 0.8) hits +6.4%.
+        let smg_crest_t = std::f32::consts::FRAC_PI_2 / (rate * 1.3);
+        let smg_crest_scale = loot_highlight_scale_for("smg", true, smg_crest_t);
+        assert!(
+            (smg_crest_scale - LOOT_HIGHLIGHT_SCALE * (1.0 + amp * 0.8)).abs() < 1e-4,
+            "smg crest scale {smg_crest_scale}"
+        );
+        let rifle_crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let rifle_crest_scale = loot_highlight_scale_for("rifle", true, rifle_crest_t);
+        // Peak glow ordering: sniper (deepest, +10%) > rifle baseline (+8%)
+        // > SMG (quickest but shallowest, +6.4%).
+        assert!(
+            sniper_crest_scale > rifle_crest_scale,
+            "sniper crest {sniper_crest_scale} should be deeper than rifle {rifle_crest_scale}"
+        );
+        assert!(
+            smg_crest_scale < sniper_crest_scale,
+            "smg crest {smg_crest_scale} should be shallower than sniper {sniper_crest_scale}"
+        );
+        assert!(
+            smg_crest_scale < rifle_crest_scale,
+            "smg crest {smg_crest_scale} should be shallower than rifle {rifle_crest_scale}"
+        );
     }
 }
