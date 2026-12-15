@@ -77,6 +77,13 @@
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
+//! - Cursor-unlocked resume hint: pressing Esc in a live match unlocks the
+//!   cursor (`CameraState.locked == false`) and the next left click relocks
+//!   it; one pre-spawned pooled root text node ([`ResumeHint`], hidden by
+//!   default) shows `CLICK TO CAPTURE MOUSE` only while a live match is
+//!   running, the local player is alive, the cursor is unlocked, and neither
+//!   a menu screen nor the F10 HUD toggle is hiding the HUD
+//!   ([`resume_hint_visible`]).
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -695,6 +702,20 @@ pub fn scoreboard_visible(tab_held: bool, match_live: bool) -> bool {
 /// with F10. Pure (unit-tested).
 pub fn hud_visible(menu_open: bool, hud_hidden: bool) -> bool {
     !(menu_open || hud_hidden)
+}
+
+/// Whether the cursor-unlocked resume hint should show: only while a live
+/// match is running (`live`), the local player is alive, the cursor is
+/// unlocked (`!locked`), and neither the menu nor the F10 HUD toggle is
+/// hiding the HUD. Pure.
+pub fn resume_hint_visible(
+    menu_open: bool,
+    hud_hidden: bool,
+    locked: bool,
+    live: bool,
+    alive: bool,
+) -> bool {
+    !menu_open && !hud_hidden && !locked && live && alive
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -1543,6 +1564,11 @@ struct DebugText;
 struct DeathText;
 #[derive(Component)]
 struct HelpText;
+/// Marker on the single pooled root label that tells the player to left
+/// click to recapture the mouse after Esc unlocked the cursor mid-match.
+/// Driven by `update_resume_hint` (not part of `HudTextRow`).
+#[derive(Component)]
+struct ResumeHint;
 #[derive(Component)]
 struct TokenText;
 #[derive(Component)]
@@ -1642,7 +1668,14 @@ struct CrosshairTickRow<'w> {
 pub fn install(app: &mut App) {
     app.init_resource::<HudState>()
         .add_systems(Startup, spawn_hud)
-        .add_systems(Update, (update_hud, update_nameplates.after(update_hud)));
+        .add_systems(
+            Update,
+            (
+                update_hud,
+                update_nameplates.after(update_hud),
+                update_resume_hint.after(update_hud),
+            ),
+        );
 }
 
 fn text_node(
@@ -2081,6 +2114,18 @@ fn spawn_hud(mut commands: Commands) {
         Color::srgb(0.85, 0.85, 0.85),
     );
     commands.entity(e).insert(HelpText);
+    commands.entity(e).insert(Visibility::Hidden);
+    // Cursor-unlocked resume hint: shown when Esc releases the mouse in a
+    // live match; hidden by update_resume_hint otherwise. Root node (no
+    // parent panel) so the F10/menu panel gate never hides it implicitly.
+    let e = text_node(
+        &mut commands,
+        "CLICK TO CAPTURE MOUSE",
+        abs(Val::Percent(38.0), Val::Percent(60.0), Val::Auto, Val::Auto),
+        18.0,
+        Color::srgb(1.0, 0.88, 0.45),
+    );
+    commands.entity(e).insert(ResumeHint);
     commands.entity(e).insert(Visibility::Hidden);
 
     // Tab-held scoreboard overlay: one pooled panel spawned once, hidden
@@ -2914,6 +2959,34 @@ type WorldCameraQuery<'w, 's> = Query<
     (&'static Camera, &'static GlobalTransform),
     (With<WorldCamera>, Without<ViewmodelCamera>),
 >;
+
+/// Show the pooled cursor-unlocked resume hint only when the pure
+/// [`resume_hint_visible`] rule holds; hides it otherwise (menu open, F10
+/// HUD toggle off, cursor locked, not in a live match, or local player dead).
+fn update_resume_hint(
+    cam: Option<Res<CameraState>>,
+    local: Option<Res<LocalPlayer>>,
+    menu: Option<Res<crate::menu::MenuState>>,
+    hud: Option<Res<HudState>>,
+    mut hints: Query<&mut Visibility, With<ResumeHint>>,
+) {
+    let menu_open = menu
+        .as_deref()
+        .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    let hud_hidden = hud.as_deref().is_some_and(|h| h.hud_hidden);
+    let locked = cam.as_deref().is_none_or(|c| c.locked);
+    let (live, alive) = local
+        .as_deref()
+        .map_or((false, false), |l| (l.lobby_state == 2, l.state.alive));
+    let visible = resume_hint_visible(menu_open, hud_hidden, locked, live, alive);
+    for mut vis in &mut hints {
+        *vis = if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+}
 
 #[allow(clippy::too_many_arguments)] // Bevy system params (ECS-injected)
 fn update_nameplates(
@@ -5836,5 +5909,39 @@ mod tests {
                 "{name} not finite/opaque: {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn resume_hint_visible_only_unlocked_live_alive_with_hud_shown() {
+        // Exhaustive truth table over all 32 combinations, packed into bits:
+        // bit 0 = menu_open, bit 1 = hud_hidden, bit 2 = locked,
+        // bit 3 = live, bit 4 = alive.
+        for bits in 0u8..32 {
+            let menu_open = bits & 1 != 0;
+            let hud_hidden = bits & 2 != 0;
+            let locked = bits & 4 != 0;
+            let live = bits & 8 != 0;
+            let alive = bits & 16 != 0;
+            let expected = !menu_open && !hud_hidden && !locked && live && alive;
+            let got = resume_hint_visible(menu_open, hud_hidden, locked, live, alive);
+            assert_eq!(
+                got, expected,
+                "bits={bits:05b} menu_open={menu_open} hud_hidden={hud_hidden} \
+                 locked={locked} live={live} alive={alive}"
+            );
+            // Deterministic: repeated calls agree.
+            assert_eq!(
+                got,
+                resume_hint_visible(menu_open, hud_hidden, locked, live, alive)
+            );
+        }
+        // Unlocked cursor in a live match while alive with HUD shown: visible.
+        assert!(resume_hint_visible(false, false, false, true, true));
+        // Each single blocker hides the hint.
+        assert!(!resume_hint_visible(true, false, false, true, true));
+        assert!(!resume_hint_visible(false, true, false, true, true));
+        assert!(!resume_hint_visible(false, false, true, true, true));
+        assert!(!resume_hint_visible(false, false, false, false, true));
+        assert!(!resume_hint_visible(false, false, false, true, false));
     }
 }
