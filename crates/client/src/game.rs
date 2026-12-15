@@ -11,9 +11,10 @@
 //! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
 //!
 //! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
-//! [`muzzle_light_color`] and its peak intensity from [`muzzle_light_scale`]
-//! via [`muzzle_light_intensity`], so heavy guns (sniper, shotgun, lmg) flash
-//! brighter and the smg softer; intensity decays linearly over 0.08 s.
+//! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
+//! intensity from [`muzzle_light_scale`] via [`muzzle_light_intensity`], so
+//! heavy guns (sniper, shotgun, lmg) flash brighter and wider and the smg
+//! softer and tighter; intensity decays linearly over 0.08 s.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -877,6 +878,23 @@ pub fn muzzle_light_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Muzzle `PointLight` range in metres at the rifle baseline (the historical
+/// static range of 8.0 m), preserving the default weapon's look.
+pub const MUZZLE_LIGHT_BASE_RANGE_M: f32 = 8.0;
+
+/// Per-weapon muzzle PointLight range in metres: sniper 10.0, shotgun
+/// 9.0, lmg 8.8, rifle 8.0 baseline (also fallback for unknown/empty ids),
+/// smg 6.5. Always finite and in [5.0, 12.0].
+pub fn muzzle_light_range(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 10.0,
+        "shotgun" => 9.0,
+        "lmg" => 8.8,
+        "smg" => 6.5,
+        _ => MUZZLE_LIGHT_BASE_RANGE_M,
+    }
+}
+
 /// Muzzle `PointLight` intensity for a weapon at `timer` seconds remaining
 /// in the 0.08 s flash window: 0.0 when `timer` is non-finite or not
 /// positive, otherwise `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale`
@@ -1427,11 +1445,12 @@ fn setup_visuals(
         commands
             .spawn((
                 PointLight {
-                    // Seeded with the rifle's tracer base; recolored in
-                    // place on weapon switches with the finish and tracer.
+                    // Seeded with the rifle's tracer base and range; recoloured
+                    // and re-ranged in place on weapon switches with the finish
+                    // and tracer.
                     color: muzzle_light_color("rifle"),
                     intensity: 0.0,
-                    range: 8.0,
+                    range: MUZZLE_LIGHT_BASE_RANGE_M,
                     ..default()
                 },
                 Transform::from_xyz(0.0, -100.0, 0.0),
@@ -4217,12 +4236,14 @@ fn update_viewmodel(
     // equipped weapon's finish. Steady state is one string compare.
     if viewmodel.applied_finish.as_deref() != Some(local.weapon.id.as_str()) {
         apply_weapon_finish(&mut viewmodel, &mut materials, &local.weapon.id);
-        // Keep the muzzle light in the same per-weapon hue as the tracer
-        // and muzzle-flash materials (seeded for the rifle in setup).
+        // Keep the muzzle light in the same per-weapon hue, reach and
+        // intensity family as the tracer and muzzle-flash materials (seeded
+        // for the rifle in setup).
         if let Some(light_e) = viewmodel.muzzle_light
             && let Ok(mut pl) = lights.get_mut(light_e)
         {
             pl.color = muzzle_light_color(&local.weapon.id);
+            pl.range = muzzle_light_range(&local.weapon.id);
         }
     }
     // Weapon switch / pickup: advance the dip/raise timer and restart it
@@ -5174,6 +5195,72 @@ mod tests {
                 assert!(v >= 0.0, "{id} @ {timer} negative");
                 assert_eq!(v, muzzle_light_intensity(id, timer), "{id} @ {timer}");
             }
+        }
+    }
+
+    #[test]
+    fn muzzle_light_range_per_weapon_and_catalog() {
+        assert_eq!(MUZZLE_LIGHT_BASE_RANGE_M, 8.0);
+        let base = std::hint::black_box(MUZZLE_LIGHT_BASE_RANGE_M);
+        assert!(base.is_finite());
+        assert!(base > 0.0);
+        assert_eq!(muzzle_light_range("rifle"), 8.0);
+        assert_eq!(muzzle_light_range("plasma-launcher"), 8.0);
+        assert_eq!(muzzle_light_range(""), 8.0);
+        assert!((muzzle_light_range("sniper") - 10.0).abs() < 1e-6);
+        assert!((muzzle_light_range("shotgun") - 9.0).abs() < 1e-6);
+        assert!((muzzle_light_range("lmg") - 8.8).abs() < 1e-6);
+        assert!((muzzle_light_range("smg") - 6.5).abs() < 1e-6);
+        // Heavier guns reach wider; the smg is the tightest.
+        let smg = muzzle_light_range("smg");
+        let rifle = muzzle_light_range("rifle");
+        let lmg = muzzle_light_range("lmg");
+        let shotgun = muzzle_light_range("shotgun");
+        let sniper = muzzle_light_range("sniper");
+        assert!(smg < rifle && rifle < lmg && lmg < shotgun && shotgun < sniper);
+        for w in weapon_catalog() {
+            let r = muzzle_light_range(&w.id);
+            assert!(r.is_finite(), "{} range not finite", w.id);
+            assert!((5.0..=12.0).contains(&r), "{} range {r} out of range", w.id);
+            assert!(r > 0.0, "{} range not positive", w.id);
+        }
+        // Deterministic across repeated calls.
+        for id in ["rifle", "smg", "lmg", "shotgun", "sniper", "unknown"] {
+            assert_eq!(muzzle_light_range(id), muzzle_light_range(id));
+        }
+    }
+
+    #[test]
+    fn muzzle_light_range_aligns_with_intensity_weights() {
+        for id in ["smg", "rifle", "lmg", "shotgun", "sniper"] {
+            let r = muzzle_light_range(id);
+            assert!(r.is_finite(), "{id} range not finite");
+            assert!(r > 0.0, "{id} range not positive");
+        }
+        let order = ["smg", "rifle", "lmg", "shotgun", "sniper"];
+        for pair in order.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let ra = muzzle_light_range(a);
+            let rb = muzzle_light_range(b);
+            let sa = muzzle_light_scale(a);
+            let sb = muzzle_light_scale(b);
+            let ia = muzzle_light_intensity(a, 0.08);
+            let ib = muzzle_light_intensity(b, 0.08);
+            assert!(ra < rb, "range order {a} < {b}");
+            assert!(sa < sb, "scale order {a} < {b}");
+            assert!(ia < ib, "intensity order {a} < {b}");
+        }
+        let lo = 0.75 * MUZZLE_LIGHT_BASE_RANGE_M;
+        let hi = 1.25 * MUZZLE_LIGHT_BASE_RANGE_M;
+        for w in weapon_catalog() {
+            let r = muzzle_light_range(&w.id);
+            assert!(r.is_finite(), "{} range not finite", w.id);
+            assert!(r > 0.0, "{} range not positive", w.id);
+            assert!(
+                (lo..=hi).contains(&r),
+                "{} range {r} outside [{lo}, {hi}]",
+                w.id
+            );
         }
     }
 
