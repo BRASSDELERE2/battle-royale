@@ -467,6 +467,57 @@ pub fn footstep_dust_count(sprint: bool) -> u32 {
     if sprint { 4 } else { 2 }
 }
 
+/// Duration (seconds) of a non-lethal hit-pop flash.
+pub const HIT_POP_LIFE_S: f32 = 0.16;
+/// Duration (seconds) of a killing-blow hit-pop flash: half again as long
+/// as a normal hit so the final marker lingers and reads clearly.
+pub const KILL_POP_LIFE_S: f32 = 0.24;
+
+/// Lifetime (seconds) for a hit pop, based on whether the hit killed.
+pub fn hit_pop_life(killed: bool) -> f32 {
+    if killed {
+        KILL_POP_LIFE_S
+    } else {
+        HIT_POP_LIFE_S
+    }
+}
+
+/// Peak-scale multiplier for a hit pop before the expansion/fade curve is
+/// applied. Killing blows pop noticeably larger (1.0 vs 0.55).
+pub fn hit_pop_base_scale(killed: bool) -> f32 {
+    if killed { 1.0 } else { 0.55 }
+}
+
+/// Tumble rates `(yaw, pitch)` in rad/s multipliers (scaled by normalized
+/// pop age `t`) for a hit pop. Killing blows spin faster than normal hits.
+pub fn hit_pop_spin_rates(killed: bool) -> (f32, f32) {
+    if killed { (2.2, 3.4) } else { (1.2, 2.0) }
+}
+
+/// Scale of a hit pop at normalized age `t` in `0..=1` (clamped; non-finite
+/// `t` is treated as `0.0`). The curve expands quickly then shrinks out:
+/// `base * (0.3 + 1.1 * t) * max(1.0 - t * t, 0.05)`, where `base` comes
+/// from [`hit_pop_base_scale`].
+pub fn hit_pop_scale(killed: bool, t: f32) -> f32 {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    hit_pop_base_scale(killed) * (0.3 + 1.1 * t) * (1.0 - t * t).max(0.05)
+}
+
+/// Base spark count for a hit pop before density scaling. Killing blows
+/// throw a denser burst than normal hits.
+pub fn hit_pop_spark_base(killed: bool) -> u32 {
+    if killed { 12 } else { 5 }
+}
+
+/// Spark burst speed (m/s) for a hit pop. Killing blows spray sparks faster.
+pub fn hit_pop_spark_speed(killed: bool) -> f32 {
+    if killed { 2.8 } else { 1.8 }
+}
+
 /// Lifetime of an ejected brass casing in seconds. Long enough to see it
 /// tumble out of view, short enough that the shared particle pool recycles
 /// it quickly under sustained fire.
@@ -957,7 +1008,7 @@ fn update_vfx(
             continue;
         }
         hp.age += dt;
-        let life = 0.16;
+        let life = hit_pop_life(hp.killed);
         if hp.age >= life {
             hp.active = false;
             if let Ok(mut v) = visibility.get_mut(hp.entity) {
@@ -966,11 +1017,11 @@ fn update_vfx(
             continue;
         }
         let t = hp.age / life;
-        let base = if hp.killed { 0.85 } else { 0.55 };
-        let s = base * (0.3 + 1.1 * t) * (1.0 - t * t).max(0.05);
+        let s = hit_pop_scale(hp.killed, t);
         if let Ok((mut tf, _)) = transforms.get_mut(hp.entity) {
             tf.translation = hp.pos;
-            tf.rotation = Quat::from_euler(bevy::math::EulerRot::YXZ, t * 1.2, t * 2.0, 0.0);
+            let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
+            tf.rotation = Quat::from_euler(bevy::math::EulerRot::YXZ, t * yaw, t * pitch, 0.0);
             tf.scale = Vec3::splat(s.max(0.01));
         }
         if let Ok(mut v) = visibility.get_mut(hp.entity) {
@@ -1079,7 +1130,7 @@ fn emit_event(
             if pos != Vec3::ZERO {
                 fire_hit_pop(pool, pos, killed);
             }
-            let sparks = scaled_count(5, density);
+            let sparks = scaled_count(hit_pop_spark_base(killed), density);
             emit_burst(
                 pool,
                 state,
@@ -1087,7 +1138,7 @@ fn emit_event(
                 pos,
                 ParticleKind::Spark,
                 sparks,
-                1.8,
+                hit_pop_spark_speed(killed),
             );
         }
         VfxEvent::DeathPuff { pos } => {
@@ -1881,5 +1932,73 @@ mod tests {
             VfxEvent::MuzzleSmoke { pos: p } => assert_eq!(p, pos),
             other => panic!("expected MuzzleSmoke, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn hit_pop_kill_profile_helpers() {
+        assert_eq!(HIT_POP_LIFE_S, 0.16);
+        assert_eq!(KILL_POP_LIFE_S, 0.24);
+        assert_eq!(hit_pop_life(true), KILL_POP_LIFE_S);
+        assert_eq!(hit_pop_life(false), HIT_POP_LIFE_S);
+        assert!(hit_pop_life(true) > hit_pop_life(false));
+        assert!(hit_pop_life(true).is_finite() && hit_pop_life(true) > 0.0);
+        assert!(hit_pop_life(false).is_finite() && hit_pop_life(false) > 0.0);
+
+        assert_eq!(hit_pop_base_scale(true), 1.0);
+        assert_eq!(hit_pop_base_scale(false), 0.55);
+        assert!(hit_pop_base_scale(true) > hit_pop_base_scale(false));
+        assert!(hit_pop_base_scale(true).is_finite() && hit_pop_base_scale(true) > 0.0);
+        assert!(hit_pop_base_scale(false).is_finite() && hit_pop_base_scale(false) > 0.0);
+
+        assert_eq!(hit_pop_spin_rates(true), (2.2, 3.4));
+        assert_eq!(hit_pop_spin_rates(false), (1.2, 2.0));
+        let (kill_yaw, kill_pitch) = hit_pop_spin_rates(true);
+        let (hit_yaw, hit_pitch) = hit_pop_spin_rates(false);
+        assert!(kill_yaw > hit_yaw && kill_pitch > hit_pitch);
+        assert!(kill_yaw.is_finite() && kill_yaw > 0.0);
+        assert!(kill_pitch.is_finite() && kill_pitch > 0.0);
+        assert!(hit_yaw.is_finite() && hit_yaw > 0.0);
+        assert!(hit_pitch.is_finite() && hit_pitch > 0.0);
+
+        assert_eq!(hit_pop_spark_base(true), 12);
+        assert_eq!(hit_pop_spark_base(false), 5);
+        assert!(hit_pop_spark_base(true) > hit_pop_spark_base(false));
+
+        assert_eq!(hit_pop_spark_speed(true), 2.8);
+        assert_eq!(hit_pop_spark_speed(false), 1.8);
+        assert!(hit_pop_spark_speed(true) > hit_pop_spark_speed(false));
+        assert!(hit_pop_spark_speed(true).is_finite() && hit_pop_spark_speed(true) > 0.0);
+        assert!(hit_pop_spark_speed(false).is_finite() && hit_pop_spark_speed(false) > 0.0);
+    }
+
+    #[test]
+    fn hit_pop_scale_curve_bounds_and_kill_boost() {
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let hit = hit_pop_scale(false, t);
+            let kill = hit_pop_scale(true, t);
+            assert!(hit.is_finite() && hit > 0.0, "normal scale at t={t}: {hit}");
+            assert!(
+                kill.is_finite() && kill > 0.0,
+                "kill scale at t={t}: {kill}"
+            );
+            assert!(
+                kill > hit,
+                "kill scale {kill} should exceed hit {hit} at t={t}"
+            );
+        }
+
+        // t = 0: base * 0.3; t = 1: base * 1.4 * 0.05 (floor kicks in).
+        for (killed, base) in [(false, 0.55_f32), (true, 1.0_f32)] {
+            assert!((hit_pop_scale(killed, 0.0) - base * 0.3).abs() < 1e-6);
+            assert!((hit_pop_scale(killed, 1.0) - base * 1.4 * 0.05).abs() < 1e-6);
+            // Out-of-range and non-finite t follow the clamp rules.
+            assert!((hit_pop_scale(killed, -1.0) - hit_pop_scale(killed, 0.0)).abs() < 1e-6);
+            assert!((hit_pop_scale(killed, 2.0) - hit_pop_scale(killed, 1.0)).abs() < 1e-6);
+            assert!((hit_pop_scale(killed, f32::NAN) - hit_pop_scale(killed, 0.0)).abs() < 1e-6);
+        }
+
+        // Normal hit at mid-life matches the old inline formula exactly.
+        let old_mid = 0.55 * (0.3 + 1.1 * 0.5) * (1.0 - 0.25);
+        assert!((hit_pop_scale(false, 0.5) - old_mid).abs() < 1e-6);
     }
 }
