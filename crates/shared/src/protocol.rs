@@ -1759,6 +1759,33 @@ mod tests {
     }
 
     #[test]
+    fn ack_mid_nonzero_exact_bytes() {
+        // Ack(AckState) mid values: server tag + Ack variant (1) +
+        // seq/pos/vel/yaw varints + move/grapple/health/shield
+        // bytes + alive true = twenty bytes.
+        let msg = ServerMsg::Ack(AckState {
+            last_seq: 300,
+            pos_cm: [300, -1, 0],
+            vel_q: [1000, -1000, 0],
+            yaw_q: 300,
+            move_state: 1,
+            grapple_phase: 2,
+            health: 100,
+            shield: 50,
+            alive: true,
+        });
+        let bytes = encode_server(&msg);
+        assert_eq!(
+            bytes,
+            [
+                2, 1, 0xAC, 0x02, 0xD8, 0x04, 0x01, 0x00, 0xD0, 0x0F, 0xCF, 0x0F, 0x00,
+                0xAC, 0x02, 1, 2, 100, 50, 1
+            ]
+        );
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
     fn lobby_ammo_round_trip() {
         for msg in [
             ServerMsg::Reliable(ReliableServerEvent::LobbyUpdate {
