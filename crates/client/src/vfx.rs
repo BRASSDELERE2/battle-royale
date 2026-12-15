@@ -1,9 +1,12 @@
 //! Combat VFX juice: pooled voxel-chip particles, muzzle-flash quads on the
 //! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, landing
 //! dust, remote footstep dust, grapple attach sparks, ejected brass shell
-//! casings on local fire. Emission sites live in `game.rs` (fire / impact /
-//! HitConfirm / Death / GrappleConfirm, local landing, remote footstep and
-//! landing edges, remote-death edge); this module owns all entities.
+//! casings on local fire, and pooled scorch decals left where bullets strike
+//! world geometry (lifted off the surface along the hit normal to avoid
+//! z-fighting, round-robin recycled, never density-scaled). Emission sites
+//! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
+//! local landing, remote footstep and landing edges, remote-death edge,
+//! local and remote shot world hits); this module owns all entities.
 //!
 //! Pooling contract (plan: no per-frame allocs): every entity is spawned
 //! once at Startup into fixed-size pools and recycled round-robin. Runtime
@@ -18,10 +21,13 @@
 //! continuous demo bursts + muzzle flash + tracer in front of the camera
 //! (the headless screenshot driver has no input to fire with).
 
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::light::NotShadowCaster;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::material::AlphaMode;
+use bevy::mesh::Indices;
 use bevy::prelude::*;
+use bevy::render::render_resource::PrimitiveTopology;
 use glam::Vec3;
 use shared::movement::{GrapplePhase, MoveState};
 
@@ -29,11 +35,50 @@ use crate::game::{LocalPlayer, VIEWMODEL_LAYER, WorldCamera};
 use crate::render::QualitySettings;
 
 /// Hard caps. Total VFX-owned entities = PARTICLE_POOL + tracer pool
-/// (game.rs, 32) + HIT_POP_SLOTS + MUZZLE_ENTITIES. All pre-spawned.
+/// (game.rs, 32) + HIT_POP_SLOTS + MUZZLE_ENTITIES + DECAL_POOL. All
+/// pre-spawned.
 pub const PARTICLE_POOL: usize = 192;
 pub const HIT_POP_SLOTS: usize = 4;
 pub const MUZZLE_ENTITIES: usize = 3;
-pub const VFX_ENTITY_CAP: usize = PARTICLE_POOL + HIT_POP_SLOTS + MUZZLE_ENTITIES + 32;
+/// Pooled scorch decals left on world geometry by bullet impacts.
+pub const DECAL_POOL: usize = 48;
+pub const VFX_ENTITY_CAP: usize = PARTICLE_POOL + HIT_POP_SLOTS + MUZZLE_ENTITIES + DECAL_POOL + 32;
+
+/// Edge length (m) of the square scorch decal quad.
+pub const DECAL_SIZE_M: f32 = 0.14;
+/// Lift (m) along the surface normal to keep the decal off the voxel face
+/// and avoid z-fighting.
+pub const DECAL_SURFACE_OFFSET_M: f32 = 0.012;
+
+/// World placement for a scorch decal stuck to a surface hit at `point`
+/// with outward `normal`.
+///
+/// - `normal` is normalized; zero, non-finite or sub-epsilon normals fall
+///   back to `+Y`.
+/// - `point` must be finite; otherwise it falls back to `Vec3::ZERO` so the
+///   resulting transform is always finite.
+/// - position = `point + n * DECAL_SURFACE_OFFSET_M`.
+/// - rotation maps the quad's default `+Y` facing onto `n`
+///   (`Quat::from_rotation_arc(Vec3::Y, n)`).
+///
+/// Pure and deterministic, so it is unit-tested directly.
+pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
+    let n = if normal.is_finite() && normal.length_squared() > 1e-12 {
+        normal.normalize()
+    } else {
+        Vec3::Y
+    };
+    let base = if point.is_finite() { point } else { Vec3::ZERO };
+    let pos = base + n * DECAL_SURFACE_OFFSET_M;
+    let rot = Quat::from_rotation_arc(Vec3::Y, n);
+    (pos, rot)
+}
+
+/// Next round-robin scorch decal slot: `(next + 1) % DECAL_POOL`. Wraps
+/// from the last slot back to 0 so the fixed pool is recycled forever.
+pub fn decal_next_slot(next: usize) -> usize {
+    (next + 1) % DECAL_POOL
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
@@ -111,6 +156,10 @@ pub struct VfxPool {
     pub materials: Vec<Handle<StandardMaterial>>,
     pub muzzle: Vec<Entity>,
     pub hit_pops: Vec<HitPop>,
+    /// Pre-spawned scorch decal entities (fixed `DECAL_POOL` size).
+    pub decals: Vec<Entity>,
+    /// Round-robin cursor into `decals`.
+    pub next_decal: usize,
     pub spawned_totals: Vec<u32>,
 }
 
@@ -159,6 +208,12 @@ pub enum VfxEvent {
         pos: Vec3,
         vel: Vec3,
     },
+    /// One scorch decal aligned to the world surface hit at `pos` with
+    /// outward `normal` (see [`decal_placement`]). Not density-scaled.
+    ImpactDecal {
+        pos: Vec3,
+        normal: Vec3,
+    },
 }
 
 impl VfxQueue {
@@ -185,6 +240,11 @@ impl VfxQueue {
     /// `vel` (one per trigger pull, independent of `vfx_density`).
     pub fn casing(&mut self, pos: Vec3, vel: Vec3) {
         self.events.push(VfxEvent::Casing { pos, vel });
+    }
+    /// Queue one scorch decal at a world-surface hit `pos` with outward
+    /// surface `normal` (one per world hit, independent of `vfx_density`).
+    pub fn impact_decal(&mut self, pos: Vec3, normal: Vec3) {
+        self.events.push(VfxEvent::ImpactDecal { pos, normal });
     }
 }
 
@@ -484,9 +544,51 @@ fn setup_vfx_pool(
             active: false,
         });
     }
+    // Scorch decals: unit quad lying in the XZ plane facing +Y (positions
+    // [-0.5, 0.5], indices wound CCW seen from +Y), scaled to DECAL_SIZE_M
+    // via each decal's Transform. Dark unlit translucent material; hidden
+    // until a bullet hits world geometry, then placed by `place_decal`.
+    let decal_mesh = meshes.add({
+        let positions: Vec<[f32; 3]> = vec![
+            [-0.5, 0.0, -0.5],
+            [0.5, 0.0, -0.5],
+            [0.5, 0.0, 0.5],
+            [-0.5, 0.0, 0.5],
+        ];
+        let normals: Vec<[f32; 3]> = vec![[0.0, 1.0, 0.0]; 4];
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(vec![0, 2, 1, 0, 3, 2]))
+    });
+    let decal_mat = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.05, 0.04, 0.035, 0.55),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    for i in 0..DECAL_POOL {
+        let e = commands
+            .spawn((
+                Mesh3d(decal_mesh.clone()),
+                MeshMaterial3d(decal_mat.clone()),
+                Transform::from_xyz(0.0, -100.0, 0.0),
+                Visibility::Hidden,
+                NotShadowCaster,
+                NotShadowReceiver,
+                Name::new(format!("Decal{i}")),
+            ))
+            .id();
+        pool.decals.push(e);
+    }
+
     eprintln!(
         "vfx: pooled entities particle={PARTICLE_POOL} muzzle={MUZZLE_ENTITIES} \
-         hitpop={HIT_POP_SLOTS} tracer=32 cap={VFX_ENTITY_CAP} (all pre-spawned, no runtime spawn)"
+         hitpop={HIT_POP_SLOTS} decal={DECAL_POOL} tracer=32 cap={VFX_ENTITY_CAP} \
+         (all pre-spawned, no runtime spawn)"
     );
 }
 
@@ -523,7 +625,15 @@ fn update_vfx(
     // the steady-state drain allocates nothing.
     let n_events = queue.events.len();
     for ev in queue.events.iter().copied().take(n_events) {
-        emit_event(&ev, density, &mut pool, &mut state, &mut mesh_mats);
+        emit_event(
+            &ev,
+            density,
+            &mut pool,
+            &mut state,
+            &mut mesh_mats,
+            &mut transforms,
+            &mut visibility,
+        );
     }
     queue.events.clear();
     queue.frames_emitted = queue.frames_emitted.wrapping_add(n_events as u64);
@@ -749,12 +859,15 @@ fn update_muzzle(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_event(
     ev: &VfxEvent,
     density: f32,
     pool: &mut VfxPool,
     state: &mut VfxState,
     mesh_mats: &mut Query<&mut MeshMaterial3d<StandardMaterial>>,
+    transforms: &mut Query<(&mut Transform, Option<&WorldCamera>)>,
+    visibility: &mut Query<&mut Visibility>,
 ) {
     match *ev {
         VfxEvent::ImpactBurst { pos, on_player } => {
@@ -814,6 +927,40 @@ fn emit_event(
             // on Low would read as a bug, not as reduced juice).
             emit_casing(pool, mesh_mats, pos, vel);
         }
+        VfxEvent::ImpactDecal { pos, normal } => {
+            // Exactly ONE decal per world hit at every quality preset:
+            // scorch marks are deliberately NOT scaled by `vfx_density`.
+            place_decal(pool, transforms, visibility, pos, normal);
+        }
+    }
+}
+
+/// Claim the next round-robin decal slot and place its pre-spawned entity
+/// on the surface hit `(pos, normal)`. No spawn/despawn: only mutates the
+/// pooled entity's Transform and Visibility.
+fn place_decal(
+    pool: &mut VfxPool,
+    transforms: &mut Query<(&mut Transform, Option<&WorldCamera>)>,
+    visibility: &mut Query<&mut Visibility>,
+    pos: Vec3,
+    normal: Vec3,
+) {
+    if pool.decals.is_empty() {
+        return;
+    }
+    let slot = pool.next_decal % pool.decals.len();
+    pool.next_decal = decal_next_slot(slot);
+    let Some(&entity) = pool.decals.get(slot) else {
+        return;
+    };
+    let (translation, rotation) = decal_placement(pos, normal);
+    if let Ok((mut tf, _)) = transforms.get_mut(entity) {
+        tf.translation = translation;
+        tf.rotation = rotation;
+        tf.scale = Vec3::splat(DECAL_SIZE_M);
+    }
+    if let Ok(mut v) = visibility.get_mut(entity) {
+        *v = Visibility::Visible;
     }
 }
 
@@ -1046,8 +1193,8 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)] // pinning the compile-time VFX_ENTITY_CAP bound is the test's intent
     fn pool_cap_is_hard() {
-        assert_eq!(VFX_ENTITY_CAP, 192 + 4 + 3 + 32);
-        assert!(VFX_ENTITY_CAP < 256);
+        assert_eq!(VFX_ENTITY_CAP, 192 + 4 + 3 + 48 + 32);
+        assert!(VFX_ENTITY_CAP < 320);
     }
 
     #[test]
@@ -1178,6 +1325,116 @@ mod tests {
                 assert_eq!(v, vel);
             }
             other => panic!("expected Casing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decal_placement_up_normal_offsets_along_y() {
+        let point = Vec3::new(2.0, 3.0, -4.0);
+        let (pos, rot) = decal_placement(point, Vec3::Y);
+        let expected = point + Vec3::new(0.0, DECAL_SURFACE_OFFSET_M, 0.0);
+        assert!((pos - expected).length() < 1e-5);
+        let mapped = rot.mul_vec3(Vec3::Y);
+        assert!(
+            (mapped - Vec3::Y).length() < 1e-5,
+            "rotation should map +Y to +Y, got {mapped}"
+        );
+    }
+
+    #[test]
+    fn decal_placement_horizontal_and_oblique_normals_map_up_onto_normal() {
+        for normal in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::NEG_Z,
+            Vec3::Z,
+            Vec3::new(1.0, 1.0, 0.0).normalize(),
+            Vec3::new(-0.3, 0.8, 0.52).normalize(),
+        ] {
+            let n = normal.normalize();
+            let point = Vec3::new(1.0, -2.0, 0.5);
+            let (pos, rot) = decal_placement(point, n);
+            assert!(
+                (pos - (point + n * DECAL_SURFACE_OFFSET_M)).length() < 1e-5,
+                "offset wrong for normal {n}: {pos}"
+            );
+            let mapped = rot.mul_vec3(Vec3::Y);
+            assert!(
+                (mapped - n).length() < 1e-5,
+                "rotation should map +Y onto {n}, got {mapped}"
+            );
+            assert!(
+                pos.is_finite()
+                    && rot.x.is_finite()
+                    && rot.y.is_finite()
+                    && rot.z.is_finite()
+                    && rot.w.is_finite()
+            );
+        }
+    }
+
+    #[test]
+    fn decal_placement_degenerate_normals_and_points_stay_finite() {
+        let point = Vec3::new(4.0, 5.0, 6.0);
+        for bad in [
+            Vec3::ZERO,
+            Vec3::NAN,
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 1.0),
+        ] {
+            let (pos, rot) = decal_placement(point, bad);
+            let expected = point + Vec3::new(0.0, DECAL_SURFACE_OFFSET_M, 0.0);
+            assert!(
+                (pos - expected).length() < 1e-5,
+                "bad normal {bad:?} should fall back to +Y, got {pos}"
+            );
+            let mapped = rot.mul_vec3(Vec3::Y);
+            assert!((mapped - Vec3::Y).length() < 1e-5);
+        }
+        // Non-finite point falls back to ZERO, then offsets by +Y.
+        for bad_point in [
+            Vec3::NAN,
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        ] {
+            let (pos, rot) = decal_placement(bad_point, Vec3::Y);
+            assert!(pos.is_finite(), "non-finite pos for {bad_point:?}: {pos}");
+            assert!(
+                (pos - Vec3::new(0.0, DECAL_SURFACE_OFFSET_M, 0.0)).length() < 1e-5,
+                "expected +Y offset from origin, got {pos}"
+            );
+            assert!(rot.is_finite());
+        }
+    }
+
+    #[test]
+    fn decal_next_slot_round_robins_and_wraps() {
+        assert_eq!(decal_next_slot(0), 1);
+        assert_eq!(decal_next_slot(1), 2);
+        assert_eq!(decal_next_slot(DECAL_POOL - 1), 0);
+        assert_eq!(decal_next_slot(DECAL_POOL), 1);
+        // Deterministic cycle over the whole pool returns to the start.
+        let mut slot = 0;
+        for _ in 0..DECAL_POOL {
+            slot = decal_next_slot(slot);
+        }
+        assert_eq!(slot, 0);
+        assert_eq!(decal_next_slot(0), 1);
+    }
+
+    #[test]
+    fn impact_decal_queues_one_event_with_pos_and_normal() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.5, 2.0, -3.25);
+        let normal = Vec3::new(0.0, 0.0, -1.0);
+        q.impact_decal(pos, normal);
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::ImpactDecal { pos: p, normal: n } => {
+                assert_eq!(p, pos);
+                assert_eq!(n, normal);
+            }
+            other => panic!("expected ImpactDecal, got {other:?}"),
         }
     }
 }
