@@ -192,8 +192,16 @@ Working, in the current build:
   gate are respected), and its text is now tinted a soft success green
   (`[0.72, 1.0, 0.82]`) via `screenshot_toast_color` (alpha clamped
   0..=1, non-finite alpha -> 0), composed with that breathing pulse
-  alpha while its `Screenshot saved: shot_NNNN.png` line text, fade
-  envelope, hide gate, stacking position (72 px) and pooling are
+  alpha, and its font size now pops at arm time from the 18 px base
+  (`SCREENSHOT_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
+  `SCREENSHOT_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to
+  18 px over `SCREENSHOT_TOAST_POP_S = 0.24` s via
+  `screenshot_toast_font_size(timer)` (timers at or above the 1.4 s
+  lifetime clamp to the peak; non-positive or non-finite timers return
+  18 px; the fade tail rests at the base size), written to the pooled text
+  node's `TextFont` only when changed, while its `Screenshot saved:
+  shot_NNNN.png` line text, success-green tint, breathing pulse alpha,
+  fade envelope, hide gate, stacking position (72 px) and pooling are
   unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for

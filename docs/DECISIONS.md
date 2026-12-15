@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#716)
+## Client feature/graphics pass (2026-12-15, PRs #394-#718)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3019,6 +3019,27 @@
   F7/F8 key handling and hidden behaviour unchanged. Module/system docs
   updated; tests `audio_toast_font_size_matches_spawn_base` and
   `audio_toast_font_size_pops_and_decays` added (631 tests at merge).
+- **Screenshot toast font pop (#718)**: `screenshot_key.rs` adds constants
+  between `SCREENSHOT_TOAST_PULSE_RAD_PER_S` and `SCREENSHOT_TOAST_RGB`:
+  `SCREENSHOT_TOAST_BASE_FONT_PX = 18.0`, `SCREENSHOT_TOAST_POP_SCALE_AMP =
+  0.22`, `SCREENSHOT_TOAST_POP_S = 0.24`; pure
+  `screenshot_toast_font_size(timer)` right after
+  `screenshot_toast_pulse_alpha` returns the 18 px base for
+  non-positive/non-finite timers, else
+  `elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0)`, `t = (1.0 - elapsed /
+  SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0)` and `BASE * (1.0 + AMP * t)`
+  (peak 21.96 px at
+  `timer == SCREENSHOT_TOAST_S = 1.4`, timers above clamp to peak, linear
+  decay to 18 px over 0.24 s, base for the fade tail; bounded
+  18.0..=21.96, finite, deterministic). `spawn_screenshot_toast` spawns
+  `FontSize::Px(SCREENSHOT_TOAST_BASE_FONT_PX)`; `update_screenshot_toast`
+  query adds `&mut TextFont`, computes `next_size` once per frame and
+  writes `font.font_size` only when changed, with the hidden early-return
+  loop updated to the 4-tuple pattern. Success-green tint, breathing pulse
+  alpha, fade envelope, hide gate, 72 px stacking and pooling unchanged.
+  Module/system docs updated; tests
+  `screenshot_toast_font_size_matches_spawn_base` and
+  `screenshot_toast_font_size_pops_and_decays` added (635 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
