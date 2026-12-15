@@ -47,18 +47,20 @@
 //! modulated by [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`]
 //! and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`], and its base-colour rgb is
 //! multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so the electric-blue vertex
-//! colour shifts to a warm orange-red danger glow. The rgb shift is eased
-//! over [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade) instead of
-//! snapping at the boundary; the blend step ignores non-finite or
-//! non-positive `dt` and clamps non-finite/out-of-range blend state so the
-//! tint can never receive NaN or inf. Inside the zone the wall
-//! breathes gently via [`wall_inside_pulse`] between
+//! colour shifts to a warm orange-red danger glow. Both the rgb shift and
+//! the alpha pulse strength are eased with the same danger blend over
+//! [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade) instead of
+//! snapping at the boundary: the pulse strength interpolates from the gentle
+//! inside breath toward the strong outside pulse via
+//! [`wall_shimmer_alpha_blend`] in sync with the tint (boolean
+//! [`wall_shimmer_alpha`] keeps the unblended endpoints); the blend step
+//! ignores non-finite or non-positive `dt` and clamps non-finite/out-of-range
+//! blend state so the tint and alpha can never receive NaN or inf. Inside
+//! the zone the wall breathes gently via [`wall_inside_pulse`] between
 //! [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0 at
-//! [`ZONE_WALL_INSIDE_RAD_PER_S`] (composed by [`wall_shimmer_alpha`]) and
-//! the blend eases back to electric blue; non-finite time stays steady at
-//! 1.0. The alpha
-//! multiplier composes with the baked vertex-alpha fade, so the
-//! top-to-ground gradient is preserved.
+//! [`ZONE_WALL_INSIDE_RAD_PER_S`] and the blend eases back to electric blue;
+//! non-finite time stays steady at 1.0. The alpha multiplier composes with
+//! the baked vertex-alpha fade, so the top-to-ground gradient is preserved.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
@@ -242,19 +244,41 @@ pub fn wall_inside_pulse(t: f32) -> f32 {
     ZONE_WALL_INSIDE_MIN_ALPHA + (1.0 - ZONE_WALL_INSIDE_MIN_ALPHA) * s
 }
 
-/// Composed wall alpha multiplier: 1.0 for non-finite time; while outside
-/// the zone, the strong [`wall_alpha_pulse`] danger pulse; inside the zone,
-/// the subtle [`wall_inside_pulse`] breath. Multiplies the baked vertex
-/// alpha so the wall's top-to-ground fade stays intact.
-pub fn wall_shimmer_alpha(t: f32, outside: bool) -> f32 {
+/// Blended wall alpha multiplier at time `t` for danger blend `blend` in
+/// `0.0..=1.0`: `1.0` for non-finite `t`; non-finite `blend` falls back to
+/// `0.0` (inside breath) and finite values clamp. At blend `0.0` returns
+/// [`wall_inside_pulse`]`(t)`, at `1.0` returns [`wall_alpha_pulse`]`(t,
+/// true)`, and linearly interpolates the two multipliers in between, so
+/// the pulse strength eases in sync with the danger tint. Always finite
+/// and in `[min(inside, outside), max(inside, outside)]`; deterministic. Pure.
+pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
-    if outside {
-        wall_alpha_pulse(t, true)
+    let b = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
     } else {
-        wall_inside_pulse(t)
+        0.0
+    };
+    let inside = wall_inside_pulse(t);
+    if b <= 0.0 {
+        return inside;
     }
+    let outside = wall_alpha_pulse(t, true);
+    if b >= 1.0 {
+        return outside;
+    }
+    inside + (outside - inside) * b
+}
+
+/// Composed wall alpha multiplier: 1.0 for non-finite time; while outside
+/// the zone, the strong [`wall_alpha_pulse`] danger pulse; inside the zone,
+/// the subtle [`wall_inside_pulse`] breath. Multiplies the baked vertex
+/// alpha so the wall's top-to-ground fade stays intact. Delegates to
+/// [`wall_shimmer_alpha_blend`] at blend 1.0 / 0.0.
+#[allow(dead_code)] // boolean endpoint API kept for compatibility and tests; update uses the blend form
+pub fn wall_shimmer_alpha(t: f32, outside: bool) -> f32 {
+    wall_shimmer_alpha_blend(t, if outside { 1.0 } else { 0.0 })
 }
 
 /// Step the zone-wall danger tint blend toward its target: `1.0` while
@@ -373,15 +397,17 @@ pub fn spawn_zone_wall(
 /// material `base_color` via [`wall_base_color_blend`]: while the local
 /// player is inside the zone the wall stays electric blue and breathes
 /// gently; while they are outside it pulses strongly in alpha and shifts to
-/// the warm orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). The
-/// tint cross-fades instead of snapping: a per-system `Local<f32>` danger
-/// blend in `0.0..=1.0` is stepped toward 1.0 while outside / 0.0 while
-/// inside by [`wall_danger_blend_step`] using the frame delta at
-/// [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s transition; non-finite or
-/// non-positive `dt` leaves the blend unchanged, non-finite/out-of-range
-/// state is clamped), and the eased tint is rendered through
-/// [`wall_base_color_blend`]. Alpha pulses, geometry, winding and
-/// visibility rules are unchanged.
+/// the warm orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). Both the
+/// tint and the alpha pulse strength cross-fade instead of snapping: a
+/// per-system `Local<f32>` danger blend in `0.0..=1.0` is stepped toward
+/// 1.0 while outside / 0.0 while inside by [`wall_danger_blend_step`] using
+/// the frame delta at [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s
+/// transition; non-finite or non-positive `dt` leaves the blend unchanged,
+/// non-finite/out-of-range state is clamped), and the eased tint and pulse
+/// are rendered through [`wall_base_color_blend`] and
+/// [`wall_shimmer_alpha_blend`] with that same blend, so entering and
+/// leaving the zone transitions tint and pulse in sync. Geometry, winding
+/// and visibility rules are unchanged.
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
 pub fn update_zone_wall(
@@ -415,14 +441,14 @@ pub fn update_zone_wall(
     } else {
         None
     };
+    // Ease the danger tint and pulse strength toward the current side of the boundary.
+    let dt = time.delta_secs();
+    *blend = wall_danger_blend_step(*blend, outside, dt);
     let alpha = if scale.is_some() {
-        wall_shimmer_alpha(time.elapsed_secs(), outside)
+        wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)
     } else {
         1.0
     };
-    // Ease the danger tint toward the current side of the boundary.
-    let dt = time.delta_secs();
-    *blend = wall_danger_blend_step(*blend, outside, dt);
     // Loop-invariant: only tint/alpha the material while the wall is shown.
     let want = scale.map(|_| wall_base_color_blend(*blend, alpha));
     for (mut transform, mut visibility, material) in &mut walls {
@@ -785,6 +811,142 @@ mod tests {
         );
         assert!(outside_lo < ZONE_WALL_PULSE_MIN_ALPHA + 0.05);
         assert!(inside_lo < ZONE_WALL_INSIDE_MIN_ALPHA + 0.05);
+    }
+
+    #[test]
+    fn wall_shimmer_alpha_blend_eases_between_pulses() {
+        for t in [0.0, 0.3, 1.0, 2.7] {
+            let inside = wall_inside_pulse(t);
+            let outside = wall_alpha_pulse(t, true);
+            // Endpoints reproduce the two unblended pulses.
+            assert!((wall_shimmer_alpha_blend(t, 0.0) - inside).abs() < 1e-6);
+            assert!((wall_shimmer_alpha_blend(t, 1.0) - outside).abs() < 1e-6);
+            // Midpoint is a linear interpolation of the two multipliers.
+            let mid = 0.5 * (inside + outside);
+            assert!((wall_shimmer_alpha_blend(t, 0.5) - mid).abs() < 1e-5);
+            // Out-of-range blends clamp to the endpoints.
+            assert_eq!(wall_shimmer_alpha_blend(t, -0.5), inside);
+            assert_eq!(wall_shimmer_alpha_blend(t, 2.0), outside);
+            // Non-finite blend falls back to the inside breath.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(wall_shimmer_alpha_blend(t, bad), inside);
+            }
+            // Non-finite time returns exactly 1.0 for any blend.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for blend in [-0.5, 0.0, 0.25, 0.5, 1.0, 2.0] {
+                    assert_eq!(wall_shimmer_alpha_blend(bad_t, blend), 1.0);
+                }
+            }
+            // Boolean endpoint API still matches the blend endpoints and stays
+            // within the documented alpha range on both sides.
+            for outside_side in [false, true] {
+                let a = wall_shimmer_alpha(t, outside_side);
+                let e = wall_shimmer_alpha_blend(t, if outside_side { 1.0 } else { 0.0 });
+                assert!((a - e).abs() < 1e-6);
+                assert!(
+                    ((ZONE_WALL_PULSE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&a),
+                    "shimmer {a} out of range at t={t}"
+                );
+            }
+        }
+        // Sweep 101 blends at a fixed time: finite, bounded between the two
+        // endpoints, monotone in the blend direction, and deterministic.
+        let t = 0.7;
+        let inside = wall_inside_pulse(t);
+        let outside = wall_alpha_pulse(t, true);
+        let lo = inside.min(outside) - 1e-5;
+        let hi = inside.max(outside) + 1e-5;
+        let rising = outside >= inside;
+        let mut prev = wall_shimmer_alpha_blend(t, 0.0);
+        for i in 0..=100 {
+            let b = i as f32 / 100.0;
+            let a = wall_shimmer_alpha_blend(t, b);
+            assert!(a.is_finite(), "non-finite blended alpha at b={b}");
+            assert!((lo..=hi).contains(&a), "blended alpha {a} at b={b}");
+            if i == 0 {
+                assert!((a - inside).abs() < 1e-6);
+            } else if rising {
+                assert!(
+                    a >= prev - 1e-6,
+                    "blended alpha fell at b={b}: {prev} -> {a}"
+                );
+            } else {
+                assert!(
+                    a <= prev + 1e-6,
+                    "blended alpha rose at b={b}: {prev} -> {a}"
+                );
+            }
+            assert_eq!(a, wall_shimmer_alpha_blend(t, b));
+            prev = a;
+        }
+        assert!((prev - outside).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wall_shimmer_alpha_blend_tracks_eased_danger_blend() {
+        let t = 0.7;
+        let inside = wall_inside_pulse(t);
+        let outside = wall_alpha_pulse(t, true);
+        let lo = inside.min(outside) - 1e-5;
+        let hi = inside.max(outside) + 1e-5;
+        let dt = 1.0 / 60.0;
+        // Leaving the zone: blend eases 0.0 -> 1.0 over ~0.25 s.
+        let mut blend = 0.0;
+        let mut prev = blend;
+        for frame in 0..60 {
+            blend = wall_danger_blend_step(blend, true, dt);
+            assert!(blend >= prev - 1e-6, "blend fell at frame {frame}");
+            let alpha = wall_shimmer_alpha_blend(t, blend);
+            assert!(alpha.is_finite());
+            assert!((lo..=hi).contains(&alpha), "alpha {alpha} at frame {frame}");
+            if blend >= 1.0 - 1e-4 {
+                assert!(
+                    (alpha - outside).abs() < 1e-6,
+                    "outside alpha {alpha} != {outside} at frame {frame}"
+                );
+            }
+            prev = blend;
+        }
+        assert!(
+            (blend - 1.0).abs() < 1e-4,
+            "blend did not reach 1.0: {blend}"
+        );
+        // Returning inside: blend eases back to 0.0 and alpha to the breath.
+        for frame in 0..60 {
+            blend = wall_danger_blend_step(blend, false, dt);
+            let alpha = wall_shimmer_alpha_blend(t, blend);
+            assert!(alpha.is_finite());
+            assert!(
+                (lo..=hi).contains(&alpha),
+                "alpha {alpha} at return {frame}"
+            );
+            if blend <= 1e-4 {
+                assert!((alpha - inside).abs() < 1e-6);
+            }
+        }
+        assert!(
+            (blend - 0.0).abs() < 1e-4,
+            "blend did not return to 0.0: {blend}"
+        );
+        let alpha = wall_shimmer_alpha_blend(t, blend);
+        assert!((alpha - inside).abs() < 1e-6);
+        // Non-finite dt leaves the blend unchanged.
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_danger_blend_step(0.4, true, bad_dt), 0.4);
+            assert_eq!(wall_danger_blend_step(0.4, false, bad_dt), 0.4);
+        }
+        // Deterministic replay.
+        let mut b1 = 0.0;
+        let mut b2 = 0.0;
+        for _ in 0..30 {
+            b1 = wall_danger_blend_step(b1, true, dt);
+            b2 = wall_danger_blend_step(b2, true, dt);
+            assert_eq!(b1, b2);
+            assert_eq!(
+                wall_shimmer_alpha_blend(t, b1),
+                wall_shimmer_alpha_blend(t, b2)
+            );
+        }
     }
 
     #[test]
