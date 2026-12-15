@@ -3068,6 +3068,51 @@ fn sway_step(current: f32, target: f32, dt: f32) -> f32 {
     }
 }
 
+/// Peak right-axis amplitude (metres) of the idle breathing sway at a
+/// complete standstill. Tiny on purpose (~4 mm at ~0.5 m from the eye):
+/// enough to keep the weapon feeling held rather than frozen to the
+/// camera, without visibly disturbing the sight picture.
+pub const IDLE_SWAY_AMP_M: f32 = 0.004;
+/// Horizontal angular rate (radians/second) of the idle breathing drift.
+/// Deliberately different from [`IDLE_SWAY_RATE_Y`] so the combined
+/// motion traces a slow Lissajous figure-eight/ellipse instead of a flat
+/// straight-line wobble.
+pub const IDLE_SWAY_RATE_X: f32 = 1.3;
+/// Vertical angular rate (radians/second) of the idle breathing drift.
+/// Incommensurate with [`IDLE_SWAY_RATE_X`] so the pattern never repeats
+/// exactly and reads as organic breathing.
+pub const IDLE_SWAY_RATE_Y: f32 = 1.9;
+/// Vertical amplitude as a fraction of [`IDLE_SWAY_AMP_M`]: the chest
+/// rises a little less than the weapon drifts sideways, keeping the
+/// motion subtle in the sight line.
+pub const IDLE_SWAY_UP_FACTOR: f32 = 0.6;
+
+/// Idle breathing sway offsets `(right_m, up_m)` in the camera frame
+/// (metres) at elapsed time `t` seconds for movement amount
+/// `moving_amt` (`0.0` == standing still, `1.0` == full sprint).
+///
+/// Two different rates ([`IDLE_SWAY_RATE_X`] and [`IDLE_SWAY_RATE_Y`])
+/// produce a slow Lissajous figure-eight/elliptical drift. The offset is
+/// exactly zero at `t == 0.0` and scales linearly with `1 - moving_amt`,
+/// so it fades to exactly zero at full movement where the walk bob
+/// already dominates. Non-finite time yields `(0.0, 0.0)`. Non-finite
+/// movement is treated as fully moving (`1.0`) so a bad value can never
+/// add extra sway; out-of-range movement clamps into `0.0..=1.0`.
+pub fn idle_sway(t: f32, moving_amt: f32) -> (f32, f32) {
+    if !t.is_finite() {
+        return (0.0, 0.0);
+    }
+    let moving = if moving_amt.is_finite() {
+        moving_amt.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let scale = 1.0 - moving;
+    let right_m = (t * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * scale;
+    let up_m = (t * IDLE_SWAY_RATE_Y).sin() * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale;
+    (right_m, up_m)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_viewmodel(
     time: Res<Time>,
@@ -3162,6 +3207,11 @@ fn update_viewmodel(
     let bob_amt = (speed / 7.0).clamp(0.0, 1.0);
     let bob_y = (local.bob_phase * 2.0).sin() * 0.012 * bob_amt;
     let bob_x = local.bob_phase.sin() * 0.008 * bob_amt;
+    // Idle breathing sway: a tiny slow Lissajous drift while standing
+    // still, fading linearly to exactly zero as movement reaches sprint
+    // speed (where the walk bob above dominates). Zero at `bob_amt == 1.0`,
+    // so sprint poses are unchanged.
+    let (idle_r, idle_u) = idle_sway(time.elapsed_secs(), bob_amt);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
     // window (see `reload_dip`). It is exactly 0.0 when idle, so every
     // term below vanishes and the weapon sits at its unmodified rest
@@ -3183,7 +3233,11 @@ fn update_viewmodel(
         // Zero when aiming steady or on the first frame, so `base` is
         // bit-identical to the existing pose then.
         + right * sway_x
-        + up * sway_y;
+        + up * sway_y
+        // Idle breathing sway: vanishes at full movement (`idle_r` and
+        // `idle_u` are exactly 0.0 then), leaving sprint poses intact.
+        + right * idle_r
+        + up * idle_u;
     // Roll about the view axis (local -Z) and pitch the muzzle down
     // (negative local X): a small, camera-relative "magazine change"
     // cant applied to the rigid weapon pose. Identity when not reloading.
@@ -4714,5 +4768,51 @@ mod tests {
         assert_eq!(cycle_weapon_index(3, 3, -1), None);
         assert_eq!(cycle_weapon_index(3, 1, 0), None);
         assert_eq!(cycle_weapon_index(3, 0, 0), None);
+    }
+
+    #[test]
+    fn idle_sway_zero_at_t0_and_full_movement() {
+        // Rest pose at the origin of the breathing cycle.
+        assert_eq!(idle_sway(0.0, 0.0), (0.0, 0.0));
+        // Exactly zero at full sprint movement and above.
+        assert_eq!(idle_sway(2.5, 1.0), (0.0, 0.0));
+        assert_eq!(idle_sway(2.5, 99.0), (0.0, 0.0));
+        // Non-finite movement is treated as fully moving (no extra sway).
+        assert_eq!(idle_sway(2.5, f32::NAN), (0.0, 0.0));
+        // Non-finite time never produces sway or NaN.
+        assert_eq!(idle_sway(f32::NAN, 0.0), (0.0, 0.0));
+        assert_eq!(idle_sway(f32::INFINITY, 0.0), (0.0, 0.0));
+        assert_eq!(idle_sway(f32::NEG_INFINITY, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn idle_sway_bounded_and_scales_with_movement() {
+        let max_right = IDLE_SWAY_AMP_M;
+        let max_up = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR;
+        let mut peak_right = 0.0_f32;
+        let mut peak_up = 0.0_f32;
+        // Sweep 200 samples (~10 s of standing still).
+        for i in 0..200 {
+            let t = i as f32 * 0.05;
+            let (r, u) = idle_sway(t, 0.0);
+            assert!(r.is_finite() && u.is_finite(), "t {t} gave ({r}, {u})");
+            assert!(r.abs() <= max_right + 1e-6, "t {t} right {r}");
+            assert!(u.abs() <= max_up + 1e-6, "t {t} up {u}");
+            peak_right = peak_right.max(r.abs());
+            peak_up = peak_up.max(u.abs());
+        }
+        // Real motion on both axes, not a near-zero no-op.
+        assert!(peak_right > 0.5 * max_right, "peak right {peak_right}");
+        assert!(peak_up > 0.5 * max_up, "peak up {peak_up}");
+        // Linear fade: half movement is exactly half the idle amplitude.
+        let t = 0.8_f32;
+        let (r0, u0) = idle_sway(t, 0.0);
+        let (rh, uh) = idle_sway(t, 0.5);
+        assert!((rh - r0 * 0.5).abs() < 1e-6, "right half {rh} vs {r0}");
+        assert!((uh - u0 * 0.5).abs() < 1e-6, "up half {uh} vs {u0}");
+        // Negative movement clamps to the standing-still sway.
+        assert_eq!(idle_sway(t, -3.0), (r0, u0));
+        // Deterministic.
+        assert_eq!(idle_sway(t, 0.0), (r0, u0));
     }
 }
