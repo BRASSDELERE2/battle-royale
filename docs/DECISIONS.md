@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#744)
+## Client feature/graphics pass (2026-12-15, PRs #394-#746)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -360,6 +360,24 @@
   fwd / 0.02 m up unchanged). Tests
   `viewmodel_kick_scale_heavy_guns_kick_harder_than_light`,
   `viewmodel_kick_scale_changes_decay_window`.
+- **Per-weapon viewmodel recoil recovery (#746)**: `pub const
+  RECOIL_DECAY_PER_S: f32 = 5.0` and pure `viewmodel_kick_recovery_scale(weapon_id:
+  &str) -> f32` — sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (heavy weapons settle a little slower, the SMG
+  snaps back quicker; bounded [0.8, 1.3]). Pure `viewmodel_kick_decay(recoil,
+  dt, weapon_id) -> f32` clamps `recoil` to `0.0..=1.5` (non-finite -> 0.0),
+  returns the clamped weight unchanged for non-finite or non-positive `dt`,
+  and otherwise decays linearly at `RECOIL_DECAY_PER_S *
+  viewmodel_kick_recovery_scale(weapon_id)` per second floored at 0.0.
+  `update_viewmodel` now sets `local.recoil = viewmodel_kick_decay(local.recoil,
+  dt, &local.weapon.id)` (was `(local.recoil - dt * 5.0).max(0.0)`); the
+  `LocalPlayer::recoil` field doc and module docs gained a viewmodel recoil
+  kick paragraph, while `viewmodel_kick_scale` and the recoil pose offsets
+  stay unchanged. `viewmodel_kick_scale_changes_decay_window` now decays via
+  `viewmodel_kick_decay` (60 Hz settle frames: smg 6, lmg 11, rifle 13,
+  shotgun 17, sniper 20); tests `viewmodel_kick_recovery_scale_per_weapon_and_catalog`
+  and `viewmodel_kick_decay_scales_rate_and_guards` added. 664 tests at
+  merge.
 - **Auto-reload server sync (#428)**: `should_auto_reload(ammo,
   reloading, alive)` = `alive && ammo == 0 && reloading <= 0.0` (NaN is
   false). At that edge `fixed_tick` starts the local timer AND sends

@@ -623,7 +623,17 @@ Working, in the current build:
   trailing, LMG 1.15x, shotgun 1.1x, SMG 0.85x snappiest, rifle/unknown 1.0x),
   keeping every easing/target guard and the exact zero resting pose, and the
   viewmodel recoil kick is scaled per weapon (sniper 1.35, shotgun 1.25,
-  rifle 1.0 default, lmg 0.8, smg 0.55; still decays at 5/s), the viewmodel
+  rifle 1.0 default, lmg 0.8, smg 0.55) and now recovers at a per-weapon
+  rate: `viewmodel_kick_decay(recoil, dt, weapon_id)` decays linearly at
+  `RECOIL_DECAY_PER_S = 5.0` scaled by `viewmodel_kick_recovery_scale`
+  (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0;
+  heavy weapons settle a little slower, the SMG snaps back quicker),
+  clamping `recoil` to `0.0..=1.5`, mapping non-finite recoil to 0.0,
+  leaving the clamped weight unchanged on non-finite or non-positive `dt`
+  and flooring at 0.0, wired into `update_viewmodel` as
+  `local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id)`
+  while the initial kick weight `viewmodel_kick_scale` and the viewmodel
+  recoil pose offsets stay unchanged, the viewmodel
   walk-bob amplitude scales per weapon (sniper 0.75x steadiest, LMG 0.85x,
   shotgun 0.9x, SMG 1.15x
   liveliest, rifle/unknown 1.0x) while the camera bob stays unchanged, the
