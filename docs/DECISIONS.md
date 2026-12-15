@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#690)
+## Client feature/graphics pass (2026-12-15, PRs #394-#692)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2701,6 +2701,29 @@
   flash/dead/low-HP pulse colour and rests white when healthy; tests
   `health_line_color_rests_white_when_healthy` and
   `health_line_color_flashes_and_pulses_low_hp` added (600 tests passed at
+  merge).
+- **Zone shrink banner start font pop (#692)**: `hud.rs` gains
+  `ZONE_BANNER_BASE_FONT_PX = 26.0`, `ZONE_BANNER_POP_SCALE_AMP = 0.22`
+  and `ZONE_BANNER_POP_S = 0.3` right after `ZONE_BANNER_PULSE_RAD_PER_S`,
+  plus pure `pub fn zone_banner_font_size(timer: f32, duration: f32) ->
+  f32` right after `zone_banner_pulse_alpha`: non-finite `timer` or
+  `duration`, or either `<= 0.0`, returns 26.0 px; otherwise `elapsed =
+  (duration - timer).max(0.0)`, `t = (1.0 - elapsed / ZONE_BANNER_POP_S)
+  .clamp(0.0, 1.0)` and returns `26.0 * (1.0 + 0.22 * t)` - peak 31.72 px
+  right when the shrink banner arms (`timer == duration`, and `timer >
+  duration` clamps `elapsed` to 0 so it stays at the peak), decaying
+  linearly to 26 px over 0.3 s of banner age, then resting at 26 px;
+  bounded `26.0..=31.72`, finite and deterministic. The `panels_texts.p5()`
+  zone banner query gained `&mut TextFont`, and the visible branch of the
+  zone banner loop writes `TextFont.font_size =
+  FontSize::Px(zone_banner_font_size(hud.zone_banner_timer,
+  ZONE_BANNER_S))` only when it changed; `spawn_hud` spawns
+  `ZoneBannerText` with `ZONE_BANNER_BASE_FONT_PX` instead of the literal
+  26.0. The alpha pulse (`zone_banner_pulse_alpha`), fade envelope, orange
+  tint, text, position and visibility rule stay unchanged. Module docs and
+  banner loop comments updated; tests
+  `zone_banner_font_size_pops_and_decays` and
+  `zone_banner_font_size_matches_spawn_base` added (602 tests passed at
   merge).
 
 ## Milestones

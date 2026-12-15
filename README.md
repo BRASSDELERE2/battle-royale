@@ -372,6 +372,13 @@ Working, in the current build:
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
   server drops the zone radius, its alpha gently breathing between 78% and
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
+  and its font size now also pops from the 26 px base up to 31.72 px
+  (`26 * 1.22`) when the banner arms and decays linearly back to 26 px
+  over 0.3 s of banner age (`ZONE_BANNER_POP_S`; elapsed = duration -
+  timer, timer > duration clamps to the peak, non-finite or non-positive
+  inputs rest at the base) via `zone_banner_font_size`, while its alpha
+  pulse, fade envelope, orange tint, text, position and visibility stay
+  unchanged,
   the big gold centre countdown number now pops its font size on each tick
   change (3 -> 2 -> 1) from the 92 px base up to ~112 px
   (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
