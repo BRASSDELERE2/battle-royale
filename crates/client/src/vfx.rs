@@ -1,8 +1,9 @@
 //! Combat VFX juice: pooled voxel-chip particles, muzzle-flash quads on the
-//! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, grapple
-//! attach sparks. Emission sites live in `game.rs` (fire / impact /
-//! HitConfirm / Death / GrappleConfirm / remote-death edge); this module owns
-//! all entities.
+//! viewmodel pass, hit-confirm pop, death puff, sprint/slide dust, landing
+//! dust, remote footstep dust, grapple attach sparks. Emission sites live in
+//! `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm, local
+//! landing, remote footstep and landing edges, remote-death edge); this
+//! module owns all entities.
 //!
 //! Pooling contract (plan: no per-frame allocs): every entity is spawned
 //! once at Startup into fixed-size pools and recycled round-robin. Runtime
@@ -128,7 +129,6 @@ pub struct VfxQueue {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // DustPuff reserved for remote-player footstep dust (follow-up)
 pub enum VfxEvent {
     ImpactBurst { pos: Vec3, on_player: bool },
     HitPop { pos: Vec3, killed: bool },
@@ -148,6 +148,11 @@ impl VfxQueue {
     }
     pub fn death_puff(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::DeathPuff { pos });
+    }
+    /// Small ground-contact puff. `count` is a base count; `emit_event`
+    /// scales it by `vfx_density` like every other burst.
+    pub fn dust_puff(&mut self, pos: Vec3, count: u32) {
+        self.events.push(VfxEvent::DustPuff { pos, count });
     }
     pub fn grapple_spark(&mut self, pos: Vec3) {
         self.events.push(VfxEvent::GrappleSpark { pos });
@@ -222,6 +227,34 @@ fn density(settings: Option<&QualitySettings>, state: &VfxState) -> f32 {
 fn scaled_count(base: u32, density: f32) -> u32 {
     // Floor of 1 keeps effects readable at the 50% Low preset.
     ((base as f32 * density).round() as u32).max(1)
+}
+
+/// Vertical speed (m/s, negative = falling) at which a landing starts to
+/// raise dust. Walk-off step-downs land around 2 m/s (the audio `LandSoft`
+/// threshold) and puffs on every stair would read as noise; -4 m/s sits
+/// between the soft and hard landing sounds, so only real falls show.
+pub const LANDING_DUST_MIN_VY: f32 = -4.0;
+/// Normal jump landings should stay subtle; hard falls top out at 10.
+pub const LANDING_DUST_MIN_COUNT: u32 = 5;
+pub const LANDING_DUST_MAX_COUNT: u32 = 10;
+
+/// Base dust count for a landing from `prev_vy` (the previous tick/frame's
+/// vertical velocity, negative while falling). One cube per m/s of impact:
+/// a typical jump landing (~5 m/s) gives 5, a long fall saturates at 10.
+/// Rounded and clamped so harder falls never emit fewer cubes and dust
+/// never turns into impact chips. Returns 0 when gentler than
+/// [`LANDING_DUST_MIN_VY`] and for non-finite input.
+pub fn landing_dust_count(prev_vy: f32) -> u32 {
+    if !prev_vy.is_finite() || prev_vy > LANDING_DUST_MIN_VY {
+        return 0;
+    }
+    ((-prev_vy).round() as u32).clamp(LANDING_DUST_MIN_COUNT, LANDING_DUST_MAX_COUNT)
+}
+
+/// Base dust count for one remote footstep. Two cubes read the contact
+/// without leaving a trail; a sprint step kicks up double.
+pub fn footstep_dust_count(sprint: bool) -> u32 {
+    if sprint { 4 } else { 2 }
 }
 
 fn setup_vfx_pool(
@@ -766,6 +799,48 @@ fn emit_burst(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landing_dust_count_scales_from_fall_speed() {
+        // Gentler than the threshold (walk-off steps, stairs) or rising.
+        assert_eq!(landing_dust_count(0.0), 0);
+        assert_eq!(landing_dust_count(3.0), 0);
+        assert_eq!(landing_dust_count(-3.9), 0);
+        // At the threshold, rounded up into the minimum count.
+        assert_eq!(landing_dust_count(-4.0), 5);
+        // Typical jump landing (~-5 m/s).
+        assert_eq!(landing_dust_count(-5.0), 5);
+        // Harder falls give strictly more dust, capped at 10.
+        assert!(landing_dust_count(-7.0) > landing_dust_count(-5.0));
+        assert!(landing_dust_count(-9.0) > landing_dust_count(-7.0));
+        assert_eq!(landing_dust_count(-9.5), 10);
+        assert_eq!(landing_dust_count(-40.0), 10);
+        // Non-finite input never emits.
+        assert_eq!(landing_dust_count(f32::NAN), 0);
+        assert_eq!(landing_dust_count(f32::INFINITY), 0);
+        assert_eq!(landing_dust_count(f32::NEG_INFINITY), 0);
+    }
+
+    #[test]
+    fn footstep_dust_count_walk_and_sprint() {
+        assert_eq!(footstep_dust_count(false), 2);
+        assert_eq!(footstep_dust_count(true), 4);
+    }
+
+    #[test]
+    fn dust_puff_queues_one_event_with_pos_and_count() {
+        let mut q = VfxQueue::default();
+        let pos = Vec3::new(1.5, 2.0, -3.25);
+        q.dust_puff(pos, 7);
+        assert_eq!(q.events.len(), 1);
+        match q.events[0] {
+            VfxEvent::DustPuff { pos: p, count } => {
+                assert_eq!(p, pos);
+                assert_eq!(count, 7);
+            }
+            other => panic!("expected DustPuff, got {other:?}"),
+        }
+    }
 
     #[test]
     fn density_scaling_floors_at_one() {

@@ -38,6 +38,7 @@ use shared::voxel::VoxelGrid;
 use shared::world::WorldQuery;
 
 use crate::menu::{MenuScreen, MenuState};
+use crate::vfx::{footstep_dust_count, landing_dust_count};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -520,6 +521,13 @@ pub struct RemotePlayers {
     pub last_seen: HashMap<u16, f32>,
     pub entities: HashMap<u16, RemoteVisual>,
     pub step_scheds: HashMap<u16, FootstepScheduler>,
+    /// Last frame's grounded heuristic per remote, for landing edges.
+    pub grounded: HashMap<u16, bool>,
+    /// Last frame's replicated vertical speed per remote. This mirrors
+    /// `LocalPlayer::prev_vy`: a per-frame map, not a snapshot sample, so
+    /// it matches the per-frame grounded heuristic above (buffer samples
+    /// arrive at snapshot cadence, not render-frame cadence).
+    pub prev_vy: HashMap<u16, f32>,
 }
 
 /// Shared handles created once at Startup. Materials are shared per palette
@@ -1284,6 +1292,16 @@ fn fixed_tick(
             // attach edge handled by GrappleConfirm arm; nothing here
         }
     }
+    // Landing dust: same airborne -> grounded edge as the landing sound,
+    // but only for impacts hard enough to kick anything up. prev_vy is
+    // last tick's descent speed (pre-contact), so the count tracks the
+    // impact. Counts are base values; vfx.rs scales them by density.
+    if !local.prev_grounded && predicted.grounded && predicted.alive {
+        let count = landing_dust_count(local.prev_vy);
+        if count > 0 {
+            vfx_q.dust_puff(predicted.pos + Vec3::Y * 0.05, count);
+        }
+    }
     local.prev_grounded = predicted.grounded;
     local.prev_vy = predicted.vel.y;
     local.prev_move_state = predicted.move_state;
@@ -1981,6 +1999,8 @@ fn update_remotes(
             remotes.health.remove(&id);
             remotes.last_seen.remove(&id);
             remotes.step_scheds.remove(&id);
+            remotes.grounded.remove(&id);
+            remotes.prev_vy.remove(&id);
             continue;
         }
         let Some(buf) = remotes.buffers.get(&id) else {
@@ -1993,10 +2013,10 @@ fn update_remotes(
         let vel = buf.samples.last().map(|s| s.2).unwrap_or(Vec3::ZERO);
         // Remote footsteps derived locally from replicated state (plan
         // AUDIO network rules), aligned to the interpolated position.
+        let grounded = vel.y.abs() < 1.0;
+        let sprint = Vec3::new(vel.x, 0.0, vel.z).length() > 6.0;
         {
             let sched = remotes.step_scheds.entry(id).or_default();
-            let grounded = vel.y.abs() < 1.0;
-            let sprint = Vec3::new(vel.x, 0.0, vel.z).length() > 6.0;
             if let Some(cue) = sched.update(
                 pos,
                 vel,
@@ -2006,8 +2026,24 @@ fn update_remotes(
                 (time.elapsed_secs() * 60.0) as u64,
             ) {
                 audio_q.push(cue.with_priority(crate::audio::Priority::Low));
+                // Reuse the scheduler's stride event instead of adding a
+                // second timer: the puff lands on the exact contact frame
+                // and stays in sync with the footstep sound.
+                vfx_q.dust_puff(pos + Vec3::Y * 0.05, footstep_dust_count(sprint));
             }
         }
+        // Remote landing: airborne -> grounded edge. prev_vy is the last
+        // frame's replicated vertical speed, i.e. the descent speed just
+        // before contact (same source semantics as local.prev_vy).
+        let was_grounded = remotes.grounded.get(&id).copied().unwrap_or(false);
+        if !was_grounded && grounded {
+            let count = landing_dust_count(remotes.prev_vy.get(&id).copied().unwrap_or(0.0));
+            if count > 0 {
+                vfx_q.dust_puff(pos + Vec3::Y * 0.05, count);
+            }
+        }
+        remotes.grounded.insert(id, grounded);
+        remotes.prev_vy.insert(id, vel.y);
         let hspeed = Vec3::new(vel.x, 0.0, vel.z).length();
         let yaw = if hspeed > 0.1 {
             vel.x.atan2(vel.z) + std::f32::consts::PI
