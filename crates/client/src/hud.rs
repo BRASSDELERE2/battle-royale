@@ -38,6 +38,13 @@
 //!   magazine is low (at or below a quarter, at least 1), the ammo subline
 //!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
 //!   counter tells new players which key reloads.
+//! - Owned weapon slots: `LocalPlayer.owned_weapons` (server-synced, slot
+//!   order) and `LocalPlayer.ammo_by_weapon` (last known magazine per weapon
+//!   id) feed the bottom-right slot strip ([`weapon_slots_line`], e.g.
+//!   `[1 RIFLE 30]  2 SMG 18`): the active slot (`LocalPlayer.weapon.id`,
+//!   exact id match) is bracketed, each slot is numbered from 1 in slot
+//!   order with its trimmed upper-cased weapon name (falling back to the id)
+//!   and cached magazine (falling back to the weapon's `mag_size`).
 //! - Grapple: the bottom-right grapple status line ([`grapple_hud_line`])
 //!   shows `GRAPPLE REJECTED`, `GRAPPLE ATTACHED`, `GRAPPLE CD {s}s`, or
 //!   `GRAPPLE READY`; when ready with a valid finite aim anchor
@@ -1827,6 +1834,38 @@ pub fn ammo_reload_hint(live: bool, reloading: bool, low_ammo: bool, alive: bool
     }
 }
 
+/// Single-line HUD weapon-slot strip for the owned weapons in slot order:
+/// each slot is `{slot} {NAME} {ammo}` with a 1-based slot number, the
+/// weapon name trimmed and upper-cased (falling back to the trimmed and
+/// upper-cased weapon id when the name is blank), and the cached magazine
+/// `ammo`; the slot whose `id` equals `current_id` is wrapped in square
+/// brackets (`[1 RIFLE 30] 2 SMG 18`). The active-slot match is exact id
+/// equality (no trimming or case folding of either side). Segments are
+/// joined with two spaces; an empty `slots` slice yields an empty string.
+/// Never contains newlines or carriage returns; deterministic. Pure.
+pub fn weapon_slots_line(slots: &[(&str, &str, u32)], current_id: &str) -> String {
+    let mut out = String::new();
+    for (i, (id, name, ammo)) in slots.iter().enumerate() {
+        if i > 0 {
+            out.push_str("  ");
+        }
+        let trimmed_name = name.trim();
+        let label = if trimmed_name.is_empty() {
+            id.trim()
+        } else {
+            trimmed_name
+        }
+        .to_uppercase();
+        let slot = i + 1;
+        if *id == current_id {
+            out.push_str(&format!("[{slot} {label} {ammo}]"));
+        } else {
+            out.push_str(&format!("{slot} {label} {ammo}"));
+        }
+    }
+    out
+}
+
 /// Text of the bottom-right grapple status line.
 /// - `rejected_timer > 0.0` (finite only; NaN/negative/infinity not rejected)
 ///   -> `GRAPPLE REJECTED`;
@@ -1939,6 +1978,9 @@ struct HealthText;
 struct AmmoText;
 #[derive(Component)]
 struct AmmoSubText;
+/// Bottom-right owned-weapon slot strip (`[1 RIFLE 30]  2 SMG 18`).
+#[derive(Component)]
+struct WeaponSlotsText;
 /// One of the four centre crosshair ticks. `vertical` picks a tall thin
 /// bar (top/bottom), `positive` picks the +side of the axis.
 #[derive(Component)]
@@ -2045,6 +2087,7 @@ struct HudTextRow<'w> {
     health: Option<&'w HealthText>,
     ammo: Option<&'w AmmoText>,
     ammo_sub: Option<&'w AmmoSubText>,
+    weapon_slots: Option<&'w WeaponSlotsText>,
     hit: Option<&'w HitmarkerText>,
     hit_sub: Option<&'w HitSubText>,
     grapple: Option<&'w GrappleText>,
@@ -2288,6 +2331,16 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert(AmmoText);
     let e = child_text(&mut commands, br, "", 14.0, Color::srgb(0.8, 0.85, 0.9));
     commands.entity(e).insert(AmmoSubText);
+    let e = child_text(
+        &mut commands,
+        br,
+        "",
+        14.0,
+        Color::srgba(0.82, 0.88, 0.96, 0.92),
+    );
+    commands
+        .entity(e)
+        .insert((WeaponSlotsText, Name::new("HudWeaponSlots")));
     let r_track = track(&mut commands, br, 176.0, 8.0, "ReloadTrack");
     let r = fill_node(
         &mut commands,
@@ -3126,6 +3179,21 @@ fn update_hud(
         }
         sub
     });
+    let weapon_slots: Option<String> = refresh.then(|| {
+        let slots: Vec<(&str, &str, u32)> = local
+            .owned_weapons
+            .iter()
+            .map(|w| {
+                let ammo = local
+                    .ammo_by_weapon
+                    .get(&w.id)
+                    .copied()
+                    .unwrap_or(w.mag_size);
+                (w.id.as_str(), w.name.as_str(), ammo)
+            })
+            .collect();
+        weapon_slots_line(&slots, &local.weapon.id)
+    });
     let hit_sub: Option<String> = refresh.then(|| {
         if local.last_hit_killed {
             "ELIMINATED".to_string()
@@ -3262,6 +3330,7 @@ fn update_hud(
             health,
             ammo,
             ammo_sub: ammo_sub_m,
+            weapon_slots: weapon_slots_m,
             hit,
             hit_sub: hit_sub_m,
             grapple,
@@ -3294,6 +3363,12 @@ fn update_hud(
             }
         } else if ammo_sub_m.is_some() {
             if let Some(s) = &ammo_sub
+                && **text != *s
+            {
+                **text = s.clone();
+            }
+        } else if weapon_slots_m.is_some() {
+            if let Some(s) = &weapon_slots
                 && **text != *s
             {
                 **text = s.clone();
@@ -6292,6 +6367,115 @@ mod tests {
         assert_eq!(ammo_reload_hint(true, false, true, false), "");
         assert_eq!(ammo_reload_hint(false, false, true, true), "");
         assert_eq!(ammo_reload_hint(true, false, false, true), "");
+    }
+
+    #[test]
+    fn weapon_slots_line_formats_slots_and_marks_active() {
+        assert_eq!(weapon_slots_line(&[], "rifle"), "");
+        assert_eq!(
+            weapon_slots_line(&[("rifle", "Rifle", 30)], "rifle"),
+            "[1 RIFLE 30]"
+        );
+        assert_eq!(
+            weapon_slots_line(&[("rifle", "Rifle", 30)], "smg"),
+            "1 RIFLE 30"
+        );
+        let two = [("rifle", "Rifle", 30), ("smg", "SMG", 18)];
+        let rifle = weapon_slots_line(&two, "rifle");
+        assert_eq!(rifle, "[1 RIFLE 30]  2 SMG 18");
+        let smg = weapon_slots_line(&two, "smg");
+        assert_eq!(smg, "1 RIFLE 30  [2 SMG 18]");
+        let three = [
+            ("rifle", "Rifle", 30),
+            ("smg", "SMG", 18),
+            ("sniper", "Sniper", 5),
+        ];
+        let mid = weapon_slots_line(&three, "smg");
+        assert_eq!(mid, "1 RIFLE 30  [2 SMG 18]  3 SNIPER 5");
+        // Unknown / empty current id: nothing is bracketed.
+        assert_eq!(weapon_slots_line(&two, "unknown"), "1 RIFLE 30  2 SMG 18");
+        let none = weapon_slots_line(&two, "");
+        assert_eq!(none, "1 RIFLE 30  2 SMG 18");
+        for out in [&rifle, &smg, &mid, &none] {
+            assert!(!out.contains('\n') && !out.contains('\r'), "{out:?}");
+        }
+        // Deterministic: repeated calls agree.
+        assert_eq!(weapon_slots_line(&three, "smg"), mid);
+        assert_eq!(weapon_slots_line(&two, "rifle"), rifle);
+    }
+
+    #[test]
+    fn weapon_slots_line_trims_names_and_falls_back_to_id() {
+        // Names are trimmed and upper-cased; internal spaces are preserved.
+        assert_eq!(
+            weapon_slots_line(&[("lmg", "  Light Machine Gun  ", 75)], "lmg"),
+            "[1 LIGHT MACHINE GUN 75]"
+        );
+        // Blank name falls back to the trimmed, upper-cased id; ammo 0 is kept.
+        assert_eq!(
+            weapon_slots_line(&[(" smg ", "   ", 0)], " smg "),
+            "[1 SMG 0]"
+        );
+        assert_eq!(weapon_slots_line(&[(" smg ", "   ", 0)], "smg"), "1 SMG 0");
+        // Active-slot matching is exact id equality: trailing whitespace in
+        // the slot id does not match a trimmed current id (and vice versa).
+        assert_eq!(weapon_slots_line(&[("smg ", "SMG", 18)], "smg"), "1 SMG 18");
+        assert_eq!(weapon_slots_line(&[("smg", "SMG", 18)], "smg "), "1 SMG 18");
+        assert_eq!(
+            weapon_slots_line(&[("smg ", "SMG", 18)], "smg "),
+            "[1 SMG 18]"
+        );
+        // Every catalog weapon renders as a slot with its 1-based number,
+        // upper-cased name/id and ammo count; output is finite deterministic.
+        let catalog = crate::game::weapon_catalog();
+        assert!(!catalog.is_empty());
+        for w in &catalog {
+            let ammo = w.mag_size;
+            let out = weapon_slots_line(&[(&w.id, &w.name, ammo)], &w.id);
+            let label = if w.name.trim().is_empty() {
+                w.id.trim().to_uppercase()
+            } else {
+                w.name.trim().to_uppercase()
+            };
+            assert_eq!(out, format!("[1 {label} {ammo}]"));
+            assert_eq!(out, weapon_slots_line(&[(&w.id, &w.name, ammo)], &w.id));
+            assert!(!out.contains('\n') && !out.contains('\r'));
+        }
+    }
+
+    #[test]
+    fn weapon_slots_line_handles_many_slots() {
+        let catalog = crate::game::weapon_catalog();
+        assert!(catalog.len() >= 5, "catalog has {} weapons", catalog.len());
+        let five: Vec<_> = catalog.iter().take(5).collect();
+        let ammo = [30u32, 18, 5, 0, 40];
+        let slots: Vec<(&str, &str, u32)> = five
+            .iter()
+            .zip(ammo)
+            .map(|(w, a)| (w.id.as_str(), w.name.as_str(), a))
+            .collect();
+        let active = five[4].id.as_str();
+        let out = weapon_slots_line(&slots, active);
+        assert!(!out.contains('\n') && !out.contains('\r'), "{out:?}");
+        assert_eq!(out.matches("  ").count(), 4, "{out:?}");
+        assert_eq!(out.matches('[').count(), 1, "{out:?}");
+        assert_eq!(out.matches(']').count(), 1, "{out:?}");
+        assert!(out.starts_with("1 "), "{out:?}");
+        assert!(out.ends_with(']'), "{out:?}");
+        for (i, (w, a)) in five.iter().zip(ammo).enumerate() {
+            let label = if w.name.trim().is_empty() {
+                w.id.trim().to_uppercase()
+            } else {
+                w.name.trim().to_uppercase()
+            };
+            let seg = if i == 4 {
+                format!("[{0} {label} {a}]", i + 1)
+            } else {
+                format!("{0} {label} {a}", i + 1)
+            };
+            assert!(out.contains(&seg), "missing {seg:?} in {out:?}");
+        }
+        assert_eq!(out, weapon_slots_line(&slots, active));
     }
 
     /// Expected strip for a zone marker at pad index `idx` (0..=8, where
