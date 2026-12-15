@@ -45,7 +45,7 @@
 //! (`adapter_resolved = true`); `Auto` leaves the probe free and the
 //! settle-pin in [`sync_quality_with_user`] re-applies an explicit AA /
 //! render-scale after the probe resolves. Every settings change (menu
-//! rows and the in-game F2/F3 keys alike) is written back immediately;
+//! rows and the in-game F2-F8 graphics/audio hotkeys alike) is written back immediately;
 //! F11 toggles borderless fullscreen/windowed on every screen (including
 //! while the menu is `Hidden`) and saves the settings right away.
 //! A missing or corrupt file falls back to defaults without panicking.
@@ -130,6 +130,13 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
+}
+
+/// Compact list of the in-game graphics/audio hotkeys shown in the
+/// Settings screen hint, in key order F2..F8: quality, AA, CAS, wireframe,
+/// fog, mute, audio debug.
+pub fn settings_hotkeys_hint() -> &'static str {
+    "F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug"
 }
 
 /// Single-line hint shown in the main menu footer: navigation keys plus the
@@ -2162,7 +2169,10 @@ fn spawn_menu(
     label(
         &mut commands,
         settings_panel,
-        "Changes save automatically | F2/F3 also work in game",
+        &format!(
+            "Changes save automatically | In-game: {}",
+            settings_hotkeys_hint()
+        ),
         13.0,
         Color::srgb(0.60, 0.66, 0.78),
     );
@@ -2480,6 +2490,43 @@ fn setting_value_text(
     }
 }
 
+/// Header line shown at the top of the Settings screen. Pure (unit-tested):
+/// with both live quality settings and persisted settings it shows the
+/// current state values; otherwise it spells out the in-game F2-F8
+/// graphics/audio hotkey hint from [`settings_hotkeys_hint`] on a second
+/// line.
+fn settings_header_line(
+    quality: Option<&QualitySettings>,
+    persisted: Option<&PersistedSettings>,
+) -> String {
+    match (quality, persisted) {
+        (Some(q), Some(p)) => format!(
+            "Quality {} | AA {} | scale {:.2} | {}x{} {}",
+            setting_value_text(SettingKind::Quality, Some(p), Some(q), None),
+            q.aa_mode.name(),
+            q.render_scale,
+            p.res_w,
+            p.res_h,
+            if p.fullscreen {
+                "fullscreen"
+            } else {
+                "windowed"
+            },
+        ),
+        (Some(q), None) => format!(
+            "Quality: {}  AA: {}  render scale: {:.2}\n({} also work in game)",
+            crate::render::preset_name(q.preset),
+            q.aa_mode.name(),
+            q.render_scale,
+            settings_hotkeys_hint()
+        ),
+        (None, _) => format!(
+            "Quality: F2 cycle preset, F3 cycle AA\n({} also work in game)",
+            settings_hotkeys_hint()
+        ),
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn update_menu_texts(
     menu: Res<MenuState>,
@@ -2530,30 +2577,7 @@ fn update_menu_texts(
         )
     };
     let persisted = user.as_deref().map(|u| &u.persisted);
-    let settings_line = match (quality.as_deref(), persisted) {
-        (Some(q), Some(p)) => format!(
-            "Quality {} | AA {} | scale {:.2} | {}x{} {}",
-            setting_value_text(SettingKind::Quality, Some(p), Some(q), None),
-            q.aa_mode.name(),
-            q.render_scale,
-            p.res_w,
-            p.res_h,
-            if p.fullscreen {
-                "fullscreen"
-            } else {
-                "windowed"
-            },
-        ),
-        (Some(q), None) => format!(
-            "Quality: {}  AA: {}  render scale: {:.2}\n(F2 preset / F3 AA / F4 CAS also work in game)",
-            crate::render::preset_name(q.preset),
-            q.aa_mode.name(),
-            q.render_scale
-        ),
-        (None, _) => {
-            "Quality: F2 cycle preset, F3 cycle AA (F4 CAS, F5 wireframe, F6 fog)".to_string()
-        }
-    };
+    let settings_line = settings_header_line(quality.as_deref(), persisted);
     for (mut text, lobby, settings, value, roster, ended, credits_page) in texts.iter_mut() {
         if lobby.is_some() {
             if **text != lobby_line {
@@ -4173,5 +4197,115 @@ mod tests {
         app.update();
         assert_eq!(pending(&app), Some(MenuAction::Quality(-1)));
         assert_events(&mut app, &[SfxEvent::UiClick]);
+    }
+
+    #[test]
+    fn settings_hotkeys_hint_lists_f2_to_f8_in_order() {
+        let hint = settings_hotkeys_hint();
+        assert_eq!(
+            hint,
+            "F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug"
+        );
+        let expected = [
+            "F2 preset",
+            "F3 AA",
+            "F4 CAS",
+            "F5 wireframe",
+            "F6 fog",
+            "F7 mute",
+            "F8 audio debug",
+        ];
+        let mut cursor = 0usize;
+        for token in expected {
+            let rel = hint[cursor..]
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token} in: {hint}"));
+            cursor += rel + token.len();
+        }
+        let mut key_cursor = 0usize;
+        for key in ["F2", "F3", "F4", "F5", "F6", "F7", "F8"] {
+            let rel = hint[key_cursor..]
+                .find(key)
+                .unwrap_or_else(|| panic!("missing {key} in: {hint}"));
+            key_cursor += rel + key.len();
+        }
+        assert!(hint.is_ascii(), "hotkey hint must be ASCII: {hint}");
+        assert!(
+            !hint.contains('\n') && !hint.contains('\r'),
+            "hotkey hint must be a single line: {hint}"
+        );
+        assert_eq!(hint, settings_hotkeys_hint(), "deterministic");
+    }
+
+    #[test]
+    fn settings_header_hint_lists_f2_to_f8_in_each_fallback_branch() {
+        let hint = settings_hotkeys_hint();
+        let second_line = format!("({hint} also work in game)");
+        let q = QualitySettings::default();
+        let p = PersistedSettings::default();
+
+        let fallback = settings_header_line(None, None);
+        assert_eq!(
+            fallback,
+            format!("Quality: F2 cycle preset, F3 cycle AA\n{second_line}")
+        );
+        assert_eq!(
+            fallback,
+            settings_header_line(None, Some(&p)),
+            "quality-absent branch ignores persisted settings"
+        );
+        assert_eq!(fallback, settings_header_line(None, None), "deterministic");
+        assert!(
+            fallback.ends_with(&second_line),
+            "fallback second line must list all F2-F8 hotkeys: {fallback}"
+        );
+        let fallback_pos = |token: &str| {
+            fallback
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token} in: {fallback}"))
+        };
+        assert!(
+            fallback_pos("F2 preset") < fallback_pos("F3 AA")
+                && fallback_pos("F3 AA") < fallback_pos("F4 CAS")
+                && fallback_pos("F4 CAS") < fallback_pos("F5 wireframe")
+                && fallback_pos("F5 wireframe") < fallback_pos("F6 fog")
+                && fallback_pos("F6 fog") < fallback_pos("F7 mute")
+                && fallback_pos("F7 mute") < fallback_pos("F8 audio debug"),
+            "fallback hint must list F2-F8 in order: {fallback}"
+        );
+
+        let quality_only = settings_header_line(Some(&q), None);
+        let expected_first = format!(
+            "Quality: {}  AA: {}  render scale: {:.2}",
+            crate::render::preset_name(q.preset),
+            q.aa_mode.name(),
+            q.render_scale
+        );
+        assert_eq!(
+            quality_only,
+            format!("{expected_first}\n{second_line}"),
+            "quality-only branch must share the F2-F8 hotkey second line"
+        );
+        assert_eq!(
+            quality_only,
+            settings_header_line(Some(&q), None),
+            "deterministic"
+        );
+
+        // With both resources present the header shows live state values
+        // and stays one line (no hotkey list).
+        let both = settings_header_line(Some(&q), Some(&p));
+        assert!(
+            both.starts_with("Quality ") && both.contains("| AA "),
+            "state header must show quality and AA values: {both}"
+        );
+        assert!(
+            both.contains(&format!("| {}x{} ", p.res_w, p.res_h)),
+            "state header must show resolution: {both}"
+        );
+        assert!(
+            !both.contains('\n'),
+            "state header must stay a single line: {both}"
+        );
     }
 }
