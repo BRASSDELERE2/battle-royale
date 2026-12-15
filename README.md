@@ -153,7 +153,12 @@ Working, in the current build:
   shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
-  (0.97x) while pressed, staying 1.0x at rest or on inactive screens. In-match HUD:
+  (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
+  ArrowUp/ArrowDown row navigation plays the soft `UiHover` tick whenever
+  the selected row changes, and keyboard Enter/Space/ArrowLeft/ArrowRight
+  activations play the same `UiClick` as pointer clicks (once per frame,
+  only when they resolve to a real action; Esc/Back stays silent, and
+  single-row screens and screen-change resets stay quiet). In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
@@ -177,7 +182,9 @@ Working, in the current build:
   projected nameplates over visible
   remote players (id + health + rounded distance, nearest 5 m capped at
   80 m, colour-coded green/amber/red, pooled; labels fade gently toward
-  55% alpha between 40 m and 80 m),
+  55% alpha between 40 m and 80 m; when more than 8 remote candidates are
+  visible, the nearest 8 by distance fill the slots with ties going to the
+  lower id, so low ids never starve nearer players),
   shown only during a live match while the local player is alive (hidden in
   lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
@@ -228,7 +235,9 @@ Working, in the current build:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
   sniper 1.4x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.75x,
-  still decaying linearly over the 0.08 s flash;
+  still decaying linearly over the 0.08 s flash; the muzzle PointLight
+  range also scales per weapon from an 8.0 m base constant: sniper 10.0 m,
+  shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
   the base flash grows from 0.13 to 0.22 over its 0.08 s life before that
   multiplier), a reload
   dip/roll animation, a weapon switch raise animation, a camera look
@@ -321,7 +330,8 @@ Working, in the current build:
   with grapple attach), grapple release and cooldown-ready edges, shield
   break/damage, health damage and a low-health warning at 30% max health,
   plus a soft hover tick when the pointer enters a menu button on the
-  active screen (keyboard selection stays silent). Grapple sounds are
+  active screen (keyboard row navigation ticks identically and keyboard
+  activations click identically). Grapple sounds are
   generic RPG-audio candidates; slide-end, rope-travel and cooldown-ready
   cues now resolve to existing RPG-Audio candidate files in `audio.rs`
   (audition pending) while looping slide/grapple/zone cues and
