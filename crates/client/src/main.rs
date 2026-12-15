@@ -21,6 +21,7 @@ mod menu;
 mod render;
 mod sky;
 mod vfx;
+mod zone_fx;
 #[derive(Resource, Default)]
 struct PerfOverlay {
     frames: u32,
@@ -203,6 +204,7 @@ fn main() {
     render::install(&mut app);
     chunk_stream::install(&mut app);
     game::install(&mut app);
+    zone_fx::install(&mut app);
     vfx::install(&mut app);
     hud::install(&mut app);
     audio::install(&mut app);
