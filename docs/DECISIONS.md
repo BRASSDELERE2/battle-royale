@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#692)
+## Client feature/graphics pass (2026-12-15, PRs #394-#694)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -2725,6 +2725,24 @@
   `zone_banner_font_size_pops_and_decays` and
   `zone_banner_font_size_matches_spawn_base` added (602 tests passed at
   merge).
+- **Kill feed row arrival font pop (#694)**: `hud.rs` gains
+  `FEED_BASE_FONT_PX = 14.0`, `FEED_POP_SCALE_AMP = 0.2` (peak
+  `14 * 1.2 = 16.8 px`) and `FEED_POP_S = 0.2` right after
+  `FEED_FADE_IN_S`, plus pure `pub fn feed_font_size(age: f32) -> f32`
+  right after `feed_row_color`: non-finite age returns 14.0 px; otherwise
+  `t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0)` and it returns
+  `14.0 * (1.0 + 0.2 * t)` - peak 16.8 px at arrival (age 0, with negative
+  age clamping to the peak), decaying linearly to 14 px over 0.2 s and
+  resting at 14 px afterwards; bounded `14.0..=16.8`, finite and
+  deterministic. The `panels_texts.p4()` feed query gained `&mut
+  TextFont`, and the feed loop writes `TextFont.font_size =
+  FontSize::Px(feed_font_size(*age))` only when it changed inside the
+  `Some` entry branch after `feed_row_color`; feed rows spawn with
+  `FEED_BASE_FONT_PX` instead of the literal 14.0. The text, colour and
+  fade logic (`feed_fade_in_alpha`, `feed_row_color`, `FEED_TTL_S = 6.0`),
+  row stacking, visibility and pooling stay unchanged. Module docs and the
+  feed loop comment updated; tests `feed_font_size_pops_and_decays` and
+  `feed_font_size_matches_spawn_base` added (604 tests passed at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
