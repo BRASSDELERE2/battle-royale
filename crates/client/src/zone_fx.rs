@@ -34,9 +34,11 @@
 //! ([`is_outside_zone`], horizontal XZ distance past the radius, matching
 //! the server), the wall material's base-colour alpha is modulated by
 //! [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at
-//! [`ZONE_WALL_PULSE_RAD_PER_S`]; inside the zone it stays steady at 1.0.
-//! The multiplier composes with the baked vertex-alpha fade, so the
-//! top-to-ground gradient is preserved.
+//! [`ZONE_WALL_PULSE_RAD_PER_S`]. Inside the zone the wall breathes gently
+//! via [`wall_inside_pulse`] between [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0
+//! at [`ZONE_WALL_INSIDE_RAD_PER_S`] (composed by [`wall_shimmer_alpha`]);
+//! non-finite time stays steady at 1.0. The multiplier composes with the
+//! baked vertex-alpha fade, so the top-to-ground gradient is preserved.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
@@ -160,6 +162,13 @@ pub const ZONE_WALL_PULSE_MIN_ALPHA: f32 = 0.65;
 /// Angular rate (rad/s) of the outside-zone pulse.
 pub const ZONE_WALL_PULSE_RAD_PER_S: f32 = 5.0;
 
+/// Lowest alpha multiplier of the subtle inside-zone breath (the wall
+/// breathes gently between this and 1.0 while the local player is safe,
+/// keeping the boundary readable without strobing or covering the view).
+pub const ZONE_WALL_INSIDE_MIN_ALPHA: f32 = 0.88;
+/// Angular rate (rad/s) of the gentle inside-zone breath.
+pub const ZONE_WALL_INSIDE_RAD_PER_S: f32 = 0.9;
+
 /// True when `pos` lies outside the zone cylinder centred at `centre`
 /// with `radius`: horizontal XZ distance strictly greater than `radius`
 /// (vertical offset ignored — the zone is an infinite cylinder, matching
@@ -186,6 +195,32 @@ pub fn wall_alpha_pulse(t: f32, outside: bool) -> f32 {
     }
     let s = 0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin();
     ZONE_WALL_PULSE_MIN_ALPHA + (1.0 - ZONE_WALL_PULSE_MIN_ALPHA) * s
+}
+
+/// Alpha multiplier of the subtle inside-zone breath: 1.0 for non-finite
+/// time, otherwise a slow smooth sine between [`ZONE_WALL_INSIDE_MIN_ALPHA`]
+/// and 1.0 at [`ZONE_WALL_INSIDE_RAD_PER_S`]. Pure and deterministic.
+pub fn wall_inside_pulse(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * ZONE_WALL_INSIDE_RAD_PER_S).sin();
+    ZONE_WALL_INSIDE_MIN_ALPHA + (1.0 - ZONE_WALL_INSIDE_MIN_ALPHA) * s
+}
+
+/// Composed wall alpha multiplier: 1.0 for non-finite time; while outside
+/// the zone, the strong [`wall_alpha_pulse`] danger pulse; inside the zone,
+/// the subtle [`wall_inside_pulse`] breath. Multiplies the baked vertex
+/// alpha so the wall's top-to-ground fade stays intact.
+pub fn wall_shimmer_alpha(t: f32, outside: bool) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    if outside {
+        wall_alpha_pulse(t, true)
+    } else {
+        wall_inside_pulse(t)
+    }
 }
 
 /// Startup system: spawn the single zone-wall entity hidden at the origin.
@@ -218,8 +253,9 @@ pub fn spawn_zone_wall(
 }
 
 /// Update system: follow the local player's zone radius and lobby state,
-/// positioning the wall at the grid-centred zone origin and pulsing its
-/// alpha while the local player is outside the zone (danger warning).
+/// positioning the wall at the grid-centred zone origin and modulating its
+/// alpha: it breathes gently while the local player is inside the zone and
+/// pulses strongly while they are outside (danger warning).
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
 pub fn update_zone_wall(
@@ -253,7 +289,7 @@ pub fn update_zone_wall(
         None
     };
     let alpha = if scale.is_some() {
-        wall_alpha_pulse(time.elapsed_secs(), outside)
+        wall_shimmer_alpha(time.elapsed_secs(), outside)
     } else {
         1.0
     };
@@ -526,5 +562,97 @@ mod tests {
         // Non-finite time never pulses.
         assert_eq!(wall_alpha_pulse(f32::NAN, true), 1.0);
         assert_eq!(wall_alpha_pulse(f32::INFINITY, true), 1.0);
+    }
+
+    #[test]
+    fn wall_inside_pulse_is_bounded_periodic_and_safe() {
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let a = wall_inside_pulse(t);
+            assert!(a.is_finite(), "non-finite breath at t={t}");
+            assert!(
+                ((ZONE_WALL_INSIDE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&a),
+                "breath {a} out of range at t={t}"
+            );
+            // Deterministic.
+            assert_eq!(a, wall_inside_pulse(t));
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        assert!(lo < 0.90, "breath never dips: {lo}");
+        assert!(hi > 0.99, "breath never peaks: {hi}");
+        assert!(hi - lo >= 0.1, "breath range too narrow: {lo}..{hi}");
+        // Period TAU / RATE returns the same value.
+        let period = std::f32::consts::TAU / ZONE_WALL_INSIDE_RAD_PER_S;
+        for t in [0.0f32, 0.4, 1.7, 3.3] {
+            assert!((wall_inside_pulse(t + period) - wall_inside_pulse(t)).abs() < 1e-4);
+        }
+        // Exact trough and crest: sin = -1 at 3*PI/2, sin = 1 at PI/2.
+        let w = ZONE_WALL_INSIDE_RAD_PER_S;
+        let trough = wall_inside_pulse(1.5 * std::f32::consts::PI / w);
+        let crest = wall_inside_pulse(0.5 * std::f32::consts::PI / w);
+        assert!((trough - ZONE_WALL_INSIDE_MIN_ALPHA).abs() < 1e-4);
+        assert!((crest - 1.0).abs() < 1e-4);
+        // Non-finite time never pulses.
+        assert_eq!(wall_inside_pulse(f32::NAN), 1.0);
+        assert_eq!(wall_inside_pulse(f32::INFINITY), 1.0);
+        assert_eq!(wall_inside_pulse(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn wall_shimmer_alpha_weak_inside_strong_outside() {
+        // Non-finite time is steady 1.0 on both sides.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_shimmer_alpha(t, false), 1.0);
+            assert_eq!(wall_shimmer_alpha(t, true), 1.0);
+        }
+        // Inside delegates to the gentle breath, outside to the danger pulse.
+        for t in [0.0, 0.3, 1.0, 2.7, 7.5] {
+            let inside = wall_shimmer_alpha(t, false);
+            let outside = wall_shimmer_alpha(t, true);
+            assert_eq!(inside, wall_inside_pulse(t));
+            assert_eq!(outside, wall_alpha_pulse(t, true));
+            assert!(
+                ((ZONE_WALL_INSIDE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&inside),
+                "inside shimmer {inside} out of range at t={t}"
+            );
+            assert!(
+                ((ZONE_WALL_PULSE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&outside),
+                "outside shimmer {outside} out of range at t={t}"
+            );
+        }
+        // 200-sample sweep: both bounded, neither constant, outside dips lower.
+        let mut inside_lo = f32::INFINITY;
+        let mut inside_hi = f32::NEG_INFINITY;
+        let mut outside_lo = f32::INFINITY;
+        let mut outside_hi = f32::NEG_INFINITY;
+        for i in 0..200 {
+            let t = i as f32 * 0.037;
+            let inside = wall_shimmer_alpha(t, false);
+            let outside = wall_shimmer_alpha(t, true);
+            assert!(inside.is_finite() && outside.is_finite());
+            assert!(
+                ((ZONE_WALL_INSIDE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&inside),
+                "inside shimmer {inside} out of range at t={t}"
+            );
+            assert!(
+                ((ZONE_WALL_PULSE_MIN_ALPHA - 1e-5)..=(1.0 + 1e-5)).contains(&outside),
+                "outside shimmer {outside} out of range at t={t}"
+            );
+            inside_lo = inside_lo.min(inside);
+            inside_hi = inside_hi.max(inside);
+            outside_lo = outside_lo.min(outside);
+            outside_hi = outside_hi.max(outside);
+        }
+        assert!(inside_hi - inside_lo > 0.05, "inside shimmer is constant");
+        assert!(outside_hi - outside_lo > 0.1, "outside shimmer is constant");
+        assert!(
+            outside_lo < inside_lo,
+            "outside trough {outside_lo} should dip below inside trough {inside_lo}"
+        );
+        assert!(outside_lo < ZONE_WALL_PULSE_MIN_ALPHA + 0.05);
+        assert!(inside_lo < ZONE_WALL_INSIDE_MIN_ALPHA + 0.05);
     }
 }
