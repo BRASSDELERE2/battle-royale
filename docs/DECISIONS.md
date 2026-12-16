@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1022)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1024)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7237,6 +7237,32 @@
   updated; tests `feed_eased_slide_and_exit_settle_smoothly` and
   `feed_eased_slide_and_exit_match_legacy_and_settle_faster` added
   (existing hud tests unchanged; 972 tests at merge).
+- **Smoothstep-eased zone-wall danger blend (#1024)**: `zone_fx.rs` adds
+  documented public pure `wall_danger_blend_eased(blend: f32) -> f32` right
+  after `wall_danger_blend_step`: non-finite `blend` -> 0.0; else
+  `b = blend.clamp(0.0, 1.0)` and returns cubic smoothstep
+  `b * b * (3.0 - 2.0 * b)`. Exact endpoints/clamping (0.0 or negative ->
+  0.0, 1.0 or above -> 1.0), monotone non-decreasing, bounded `0.0..=1.0`,
+  finite, deterministic, symmetric about 0.5 (`eased(0.25) = 0.15625`,
+  `eased(0.5) = 0.5` equal to identity, `eased(0.75) = 0.84375`), below the
+  raw blend for `0 < b < 0.5` and above it for `0.5 < b < 1`, with zero
+  slope at neutral and at full danger so the tint and pulse-strength
+  crossfade eases in and out instead of stepping linearly. `update_zone_wall`
+  steps the raw `Local<f32>` blend linearly as before via
+  `*blend = wall_danger_blend_step(*blend, outside, dt);`
+  (`ZONE_WALL_DANGER_FADE_PER_S` 4.0/s, step timing and target unchanged),
+  then computes `let danger = wall_danger_blend_eased(*blend);` and passes
+  `danger` to both `wall_shimmer_alpha_blend(time.elapsed_secs(), danger)`
+  and `wall_base_color_flash_breath(danger, alpha, flash,
+  time.elapsed_secs())`. Hidden-wall handling, height breath, flash timers,
+  transform writes and material change checks are untouched; the legacy
+  linear helpers (`wall_danger_blend_step`, `wall_tint_rgb_blend`,
+  `wall_tint_breath_scale`, `wall_shimmer_alpha_blend`,
+  `wall_base_color_flash_breath`, ...) keep bodies/signatures unchanged.
+  Module docs, `update_zone_wall` doc and inline comment updated; tests
+  `wall_danger_blend_eased_smoothsteps_and_guards` and
+  `wall_danger_blend_eased_matches_identity_at_ends_and_smoothsteps_interior`
+  added (existing zone_fx tests unchanged; 974 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
