@@ -1156,23 +1156,38 @@ Working, in the current build:
   of the old inline orange colour, while its alpha pulse, fade envelope,
   text, base position and visibility stay unchanged,
   the big gold centre countdown number now pops its font size on each tick
-  change (3 -> 2 -> 1) from the 92 px base up to ~112 px
-  (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
-  (`COUNTDOWN_POP_S`), with a non-finite or non-positive pop timer resting
-  at 92 px, and its colour also flashes on each tick change from the
-  resting gold `COUNTDOWN_BASE_RGB = [0.95, 0.85, 0.40]` to the brighter
-  warm-white crest `COUNTDOWN_POP_CREST_RGB = [1.0, 0.97, 0.72]` and
-  decays linearly back to gold over the same `COUNTDOWN_POP_S` (0.25 s)
-  window via `countdown_color(pop_timer)` (`t = (pop_timer /
-  COUNTDOWN_POP_S).clamp(0, 1)`, per-channel sRGB lerp base -> crest;
-  non-finite or non-positive timers return the resting gold; over-long
-  timers clamp at the crest; midpoint `[0.975, 0.91, 0.56]` at t = 0.5;
-  opaque, bounded between base and crest), wired in `update_hud`'s
-  countdown branch alongside the font pop as `c.0 =
-  countdown_color(hud.countdown_pop_timer)`, with the countdown text
-  spawning with `countdown_color(0.0)` (identical RGB to the old literal)
-  and existing `countdown_num` / `countdown_font_size` unchanged, while
-  the number text/logic and visibility stay unchanged,
+  change (3 -> 2 -> 1) from the 92 px base (`COUNTDOWN_BASE_FONT_PX`) up
+  to 112.24 px (`92 * 1.22`), settling back to 92 px over
+  `COUNTDOWN_POP_S = 0.25` s along a quadratic ease-out via the pure guarded
+  `countdown_font_size_eased(pop_timer)`: non-finite or non-positive pop
+  timers rest at 92 px; otherwise `t = (pop_timer /
+  COUNTDOWN_POP_S).clamp(0, 1)`, `s = t * t`, and the size is
+  `92 * (1 + 0.22 * s)` (`COUNTDOWN_POP_SCALE_AMP = 0.22`), so the peak is
+  unchanged while the pop drops faster right after each tick and settles
+  with zero slope as the timer runs out; at half timer 97.06 px, quarter
+  timer 93.265 px, three-quarter timer 103.385 px; bounded 92..=112.24 px,
+  non-decreasing in timer, finite, deterministic and pure. Its colour also
+  flashes on each tick change from the resting gold
+  `COUNTDOWN_BASE_RGB = [0.95, 0.85, 0.40]` to the brighter warm-white
+  crest `COUNTDOWN_POP_CREST_RGB = [1.0, 0.97, 0.72]` and settles back to
+  gold over the same `COUNTDOWN_POP_S` (0.25 s) window via
+  `countdown_color_eased(pop_timer)`: same guards returning resting gold,
+  otherwise each sRGB channel is `base + (crest - base) * s` on the same
+  `s = t^2` (`t = (pop_timer / COUNTDOWN_POP_S).clamp(0, 1)`), always
+  opaque (alpha 1.0), bounded between base and crest, with half timer
+  `base + 0.25 * (crest - base)` per channel. Both eased curves equal the
+  legacy linear `countdown_font_size` / `countdown_color` at the endpoints
+  (`t = 0` rest at 92 px / gold, `t = 1` crest at 112.24 px / warm-white,
+  over-long timers clamping at the peak/crest), stay strictly between rest
+  and the legacy linear curve inside the window, and share the same `t^2`
+  envelope in lockstep. Wired in `update_hud`'s countdown branch as
+  `FontSize::Px(countdown_font_size_eased(hud.countdown_pop_timer))` and
+  `c.0 = countdown_color_eased(hud.countdown_pop_timer)`, with the
+  countdown text spawning with `countdown_color(0.0)` (identical RGB to
+  the old literal) and existing `countdown_num` unchanged; the legacy
+  linear `countdown_font_size` / `countdown_color` keep their
+  bodies/signatures unchanged with `#[allow(dead_code)]` compatibility
+  comments, while the number text/logic and visibility stay unchanged,
   a "FIGHT!" banner marks the transition
   from countdown to live, its alpha composing the fade envelope with a
   gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite
