@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#947)
+## Client feature/graphics pass (2026-12-15, PRs #394-#950)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5988,6 +5988,47 @@
   `menu_button_nudge_px_nudges_only_active_hover_or_selected` and
   `menu_button_nudge_px_matches_animated_scale_active_set` added (existing
   tests unchanged; 891 tests at merge).
+- **Low cloud layer alpha breath (#949)**: `sky.rs` adds documented public
+  `LOW_CLOUD_BREATH_MIN_ALPHA: f32 = 0.90` right after
+  `LOW_CLOUD_TINT_RAD_PER_S` (0.45), plus documented pure guarded
+  `pub fn low_cloud_alpha(t: f32) -> f32` right after `low_cloud_tint`:
+  non-finite `t` returns 1.0; otherwise `s = 0.5 + 0.5 * sin(t *
+  LOW_CLOUD_TINT_RAD_PER_S)` (same phase as `low_cloud_tint`, 0 at the
+  trough and 1 at the crest) and returns
+  `LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - LOW_CLOUD_BREATH_MIN_ALPHA) * s`,
+  so alpha is 0.90 at the neutral/cool tint trough and rises to 1.0 at the
+  warm tint crest; always finite and positive, bounded 0.90..=1.0,
+  periodic with `TAU / 0.45` (~13.96 s), deterministic. Wired in
+  `breathe_low_clouds` as `let alpha = low_cloud_alpha(t); let want =
+  Color::srgba(tint[0], tint[1], tint[2], alpha);` replacing the fixed
+  alpha 1.0, still written only when changed (non-finite time keeps the
+  neutral tint at alpha 1.0); drift, float, gust, mesh data, dome, sun and
+  high cloud layer unchanged. Module docs, `breathe_low_clouds` docs and
+  stale "fully opaque / alpha 1.0" wording corrected; tests
+  `low_cloud_alpha_breathes_bounded_and_guards` and
+  `low_cloud_alpha_periodic_and_never_vanishes` added (existing tests
+  unchanged; 893 tests at merge).
+- **Zone wall height breath (#950)**: `zone_fx.rs` adds documented public
+  `ZONE_WALL_HEIGHT_BREATH_AMP: f32 = 0.012` and
+  `ZONE_WALL_HEIGHT_BREATH_RAD_PER_S: f32 = 1.7` right after
+  `ZONE_WALL_INSIDE_RAD_PER_S`, plus documented pure guarded
+  `pub fn zone_wall_height_breath(t: f32) -> f32` right after
+  `zone_wall_visible`: non-finite `t` returns 1.0; otherwise `1.0 +
+  ZONE_WALL_HEIGHT_BREATH_AMP * sin(t *
+  ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)`, oscillating 0.988..=1.012
+  (+/-0.48 m over the 40 m wall) at 1.7 rad/s (~3.7 s cycle, `TAU / 1.7`);
+  always finite and positive, periodic, deterministic. Wired in
+  `update_zone_wall` via the loop-invariant `let height_breath = if
+  scale.is_some() { zone_wall_height_breath(time.elapsed_secs()) } else {
+  1.0 };` and `transform.scale = Vec3::new(scale.x, scale.y *
+  height_breath, scale.z);` so `scale.x`/`scale.z` stay bit-exact to the
+  server zone radius (horizontal boundary unchanged) and only vertical
+  height breathes; translation, visibility, colour/flash/blend/alpha
+  writes, close/breach flash timers and hidden branch unchanged. Module
+  docs gained a height-breath paragraph and const/helper docs added; tests
+  `zone_wall_height_breath_breathes_bounded_and_guards` and
+  `zone_wall_height_breath_scales_only_height_and_keeps_radius` added
+  (existing tests unchanged; 895 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
