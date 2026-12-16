@@ -2181,7 +2181,41 @@ Working, in the current build:
   (AMD MIT port, gated mode) and contrast-adaptive sharpening,
   switchable live with F3/F4. Only one temporal mode runs at a time.
   Render scale is a real internal resolution override upscaled by the
-  active resolve. The viewmodel gun renders on its own camera/FOV with
+  active resolve. CAS strength follows render scale through the pure
+  guarded `cas_strength_for_render_scale_eased(render_scale)` helper (cubic
+  smoothstep of the normalized legacy linear strength): non-finite
+  `render_scale` -> exactly 0.0 (safe no-sharpening fallback instead of
+  NaN), else `s = render_scale.clamp(0.5, 1.0)`, `raw = ((1.0 - s) *
+  2.4).clamp(0.0, 0.85)`, `w = (raw / 0.85).clamp(0.0, 1.0)` and returns
+  `0.85 * w * w * (3.0 - 2.0 * w)` (same 0.85 cap as legacy). Native
+  resolution and above (>= 1.0) -> 0.0 exactly with zero slope so
+  sharpening stays off and grows softly just below 1.0; saturation at
+  `render_scale <= 1 - 0.85 / 2.4 = 0.6458333` -> 0.85 within 1e-5. Exact
+  normalized weights: midpoint `w = 0.5` at scale `1.0 - 0.425 / 2.4 =
+  0.8229167` -> 0.425 equal to legacy; quarter `w = 0.25` at `1.0 - 0.2125
+  / 2.4 = 0.9114583` -> `0.85 * 0.15625 = 0.1328125` vs legacy linear
+  0.2125; three-quarter `w = 0.75` at `1.0 - 0.6375 / 2.4 = 0.734375` ->
+  `0.85 * 0.84375 = 0.7171875` vs legacy 0.6375. Canonical scales: 0.70 ->
+  ~0.7964 vs legacy 0.72 (stronger compensation at aggressive downscale),
+  0.85 -> ~0.3283 vs legacy 0.36 (slightly gentler moderate sharpening),
+  0.95 -> ~0.046 vs legacy 0.12 (near-native zero-slope suppression), 0.99
+  -> > 0.0 and <= 0.01, 1.0 -> 0.0 and 0.5 -> 0.85 matching legacy. Bounded
+  0.0..=0.85, continuous, non-increasing in `render_scale`, finite,
+  deterministic and pure. Runtime wiring: the F4 toggle info log formats
+  `cas_strength_for_render_scale_eased(settings.render_scale)` in `"CAS
+  sharpening -> {} (strength {:.2} at render_scale {:.2})"` and
+  `apply_quality_to_cameras` uses `let cas_strength =
+  cas_strength_for_render_scale_eased(settings.render_scale);` with the
+  unchanged `let cas_effective = settings.cas_enabled && cas_strength >
+  0.0;` and downstream CAS application. Still F4 opt-in default off, so
+  Low's default frame cost is unchanged; the legacy linear
+  `cas_strength_for_render_scale` keeps its body/signature unchanged (0.70
+  -> 0.72, 0.85 -> 0.36, 1.00 -> 0.0) and is marked
+  `#[allow(dead_code)]`. Module docs and both helper docs updated; tests
+  `cas_strength_eased_settles_smoothly` and
+  `cas_strength_eased_matches_legacy_and_smoothsteps_near_native` added
+  (existing `cas_strength_tied_to_render_scale` passes unchanged; 1024
+  tests at merge: 1022 baseline + 2). The viewmodel gun renders on its own camera/FOV with
   per-weapon color finishes (rifle/shotgun/sniper/smg/lmg body, barrel
   and grip materials recolored in place on switch, and the shared tracer,
   muzzle flash materials and muzzle light tinted per weapon, with tracer
