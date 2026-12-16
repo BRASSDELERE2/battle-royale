@@ -14,6 +14,15 @@
 //! shimmer ([`TRACER_SPARK_AMP`] = 0.10, [`TRACER_SPARK_CYCLES`] = 2.0),
 //! bounded 0.90..=1.45x, with non-finite `t01` falling back to 1.0. The factor
 //! is multiplied on top of the existing taper curve and per-weapon width/life.
+//! The shared tracer material's tint is also refreshed every frame in
+//! `update_viewmodel` via the pure guarded [`tracer_shimmered_tint`] helper,
+//! which scales each `base` and `emissive` rgb channel of the unchanged
+//! [`tracer_tint`]`(weapon_id)` by [`tracer_shimmer`]`(t)` (`1.0 +
+//! TRACER_SHIMMER_AMP * sin(t * TRACER_SHIMMER_RAD_PER_S)`,
+//! [`TRACER_SHIMMER_AMP`] = 0.12, [`TRACER_SHIMMER_RAD_PER_S`] = 29.0, bounded
+//! 0.88x..=1.12x, non-finite time -> 1.0, ~0.22 s cycle), so flying streaks
+//! glimmer like hot energy; static `tracer_tint`, `tint_tracer` and
+//! `apply_weapon_finish` behavior is unchanged.
 //!
 //! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
 //! between a warm base orange and a brighter gold glow via
@@ -345,6 +354,14 @@ pub const TRACER_SPARK_AMP: f32 = 0.10;
 /// Number of full sine cycles of the tracer spark shimmer across one
 /// tracer lifetime.
 pub const TRACER_SPARK_CYCLES: f32 = 2.0;
+/// Fractional amplitude of the live tracer-tint shimmer: the shared additive
+/// tracer material's base and emissive rgb are multiplied per frame by
+/// `tracer_shimmer(t)` swinging between `1.0 - AMP` (0.88x) and `1.0 + AMP`
+/// (1.12x), so flying streaks glimmer like hot energy.
+pub const TRACER_SHIMMER_AMP: f32 = 0.12;
+/// Angular rate (radians per second) of the live tracer-tint shimmer: a fast
+/// ~4.6-cycle-per-second glint at 29 rad/s.
+pub const TRACER_SHIMMER_RAD_PER_S: f32 = 29.0;
 /// Hitmarker lifetime (seconds) after a confirmed hit. Public so `hud.rs`
 /// can pin its crosshair hit-pop decay window (`CROSS_HIT_POP_S`) to this
 /// value: the pop must end exactly as the hitmarker clears.
@@ -1114,6 +1131,41 @@ pub fn tracer_tint(weapon_id: &str) -> TracerTint {
             base: [1.0, 0.85, 0.40],
             emissive: [1.60, 1.05, 0.35],
         },
+    }
+}
+
+/// Live tracer-tint shimmer multiplier at time `t` seconds: non-finite `t`
+/// returns 1.0 (no shimmer); otherwise `1.0 + TRACER_SHIMMER_AMP * sin(t *
+/// TRACER_SHIMMER_RAD_PER_S)`. Bounded `[1.0 - TRACER_SHIMMER_AMP, 1.0 +
+/// TRACER_SHIMMER_AMP]` (0.88..=1.12), positive, periodic with period
+/// `TAU / TRACER_SHIMMER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn tracer_shimmer(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + TRACER_SHIMMER_AMP * (t * TRACER_SHIMMER_RAD_PER_S).sin()
+}
+
+/// Shimmered tracer glow scheme for `weapon_id` at time `t` seconds:
+/// non-finite `t` returns the unchanged [`tracer_tint`]`(weapon_id)` exactly;
+/// otherwise both `base` and `emissive` rgb triples are scaled componentwise
+/// by [`tracer_shimmer`]`(t)` so the shared tracer material glimmers as
+/// streaks fly (sRGB values may reach slightly above 1.0 at the shimmer
+/// crest, like other HDR-tinted helpers in this crate). Always finite and
+/// deterministic. Pure.
+pub fn tracer_shimmered_tint(weapon_id: &str, t: f32) -> TracerTint {
+    let tint = tracer_tint(weapon_id);
+    if !t.is_finite() {
+        return tint;
+    }
+    let m = tracer_shimmer(t);
+    TracerTint {
+        base: [tint.base[0] * m, tint.base[1] * m, tint.base[2] * m],
+        emissive: [
+            tint.emissive[0] * m,
+            tint.emissive[1] * m,
+            tint.emissive[2] * m,
+        ],
     }
 }
 
@@ -5525,6 +5577,15 @@ fn update_viewmodel(
             pl.range = muzzle_light_range(&local.weapon.id);
         }
     }
+    // Live tracer shimmer: refresh the shared additive tracer material's
+    // base and emissive tint every frame so flying streaks glimmer.
+    if let Some(h) = viewmodel.tracer_mat.clone() {
+        tint_tracer(
+            &mut materials,
+            &h,
+            &tracer_shimmered_tint(&local.weapon.id, time.elapsed_secs()),
+        );
+    }
     // Weapon switch / pickup: advance the dip/raise timer and restart it
     // whenever the equipped id changed (keys 1/2/3, Q, pickups, server
     // WeaponState). `last_weapon` is only allocated on an actual change;
@@ -6838,6 +6899,140 @@ mod tests {
                     .iter()
                     .chain(t.emissive.iter())
                     .all(|c| c.is_finite())
+            );
+        }
+    }
+
+    #[test]
+    fn tracer_shimmer_bounded_guards_and_periodic() {
+        let amp = TRACER_SHIMMER_AMP;
+        let rate = TRACER_SHIMMER_RAD_PER_S;
+        assert!((amp - 0.12).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 29.0).abs() < 1e-6, "rate {rate}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 0.25);
+        assert!(rate.is_finite() && rate > 0.0);
+        // Non-finite elapsed time is guarded to the no-op multiplier.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(tracer_shimmer(bad), 1.0, "bad time {bad}");
+        }
+        assert!(
+            (tracer_shimmer(0.0) - 1.0).abs() < 1e-6,
+            "t=0 shimmer {}",
+            tracer_shimmer(0.0)
+        );
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        assert!(
+            (tracer_shimmer(crest_t) - (1.0 + amp)).abs() < 1e-5,
+            "crest shimmer {}",
+            tracer_shimmer(crest_t)
+        );
+        assert!(
+            (tracer_shimmer(trough_t) - (1.0 - amp)).abs() < 1e-5,
+            "trough shimmer {}",
+            tracer_shimmer(trough_t)
+        );
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        let drift = (tracer_shimmer(0.31 + period) - tracer_shimmer(0.31)).abs();
+        assert!(drift < 1e-4, "period drift {drift}");
+        // Sweep a full cycle: finite, positive, bounded and deterministic.
+        for i in 0..200 {
+            let t = period * (i as f32 / 199.0);
+            let s = tracer_shimmer(t);
+            assert!(s.is_finite(), "sweep t {t} not finite");
+            assert!(s > 0.0, "sweep t {t} shimmer {s} not positive");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&s),
+                "sweep t {t} shimmer {s} out of bounds"
+            );
+            assert_eq!(s, tracer_shimmer(t), "sweep t {t} nondeterministic");
+        }
+    }
+
+    #[test]
+    fn tracer_shimmered_tint_scales_tint_and_guards() {
+        let amp = TRACER_SHIMMER_AMP;
+        let rate = TRACER_SHIMMER_RAD_PER_S;
+        let crest = std::f32::consts::TAU / (4.0 * rate);
+        let trough = 3.0 * crest;
+        let ids = ["rifle", "shotgun", "sniper", "smg", "lmg", "", "railgun"];
+        for id in ids {
+            let base = tracer_tint(id);
+            for t in [0.0f32, 0.11, 0.31, crest, trough] {
+                let got = tracer_shimmered_tint(id, t);
+                let m = tracer_shimmer(t);
+                for ch in 0..3 {
+                    let got_base = got.base[ch];
+                    let got_em = got.emissive[ch];
+                    assert!(got_base.is_finite(), "{id} @ {t} base[{ch}] not finite");
+                    assert!(got_em.is_finite(), "{id} @ {t} emissive[{ch}] not finite");
+                    assert!(
+                        (got_base - base.base[ch] * m).abs() < 1e-5,
+                        "{id} @ {t} base[{ch}] {got_base} vs {}",
+                        base.base[ch] * m
+                    );
+                    assert!(
+                        (got_em - base.emissive[ch] * m).abs() < 1e-5,
+                        "{id} @ {t} emissive[{ch}] {got_em} vs {}",
+                        base.emissive[ch] * m
+                    );
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(tracer_shimmered_tint(id, bad), base, "{id} bad time {bad}");
+            }
+            let at_zero = tracer_shimmered_tint(id, 0.0);
+            let at_crest = tracer_shimmered_tint(id, crest);
+            let at_trough = tracer_shimmered_tint(id, trough);
+            for ch in 0..3 {
+                assert!(
+                    (at_zero.base[ch] - base.base[ch]).abs() < 1e-6,
+                    "{id} t=0 base[{ch}] {} vs {}",
+                    at_zero.base[ch],
+                    base.base[ch]
+                );
+                assert!(
+                    (at_zero.emissive[ch] - base.emissive[ch]).abs() < 1e-6,
+                    "{id} t=0 emissive[{ch}] {} vs {}",
+                    at_zero.emissive[ch],
+                    base.emissive[ch]
+                );
+                let crest_base = base.base[ch] * (1.0 + amp);
+                let crest_em = base.emissive[ch] * (1.0 + amp);
+                assert!(
+                    (at_crest.base[ch] - crest_base).abs() < 1e-5,
+                    "{id} crest base[{ch}] {} vs {crest_base}",
+                    at_crest.base[ch]
+                );
+                assert!(
+                    (at_crest.emissive[ch] - crest_em).abs() < 1e-5,
+                    "{id} crest emissive[{ch}] {} vs {crest_em}",
+                    at_crest.emissive[ch]
+                );
+                let trough_base = base.base[ch] * (1.0 - amp);
+                let trough_em = base.emissive[ch] * (1.0 - amp);
+                assert!(
+                    (at_trough.base[ch] - trough_base).abs() < 1e-5,
+                    "{id} trough base[{ch}] {} vs {trough_base}",
+                    at_trough.base[ch]
+                );
+                assert!(
+                    (at_trough.emissive[ch] - trough_em).abs() < 1e-5,
+                    "{id} trough emissive[{ch}] {} vs {trough_em}",
+                    at_trough.emissive[ch]
+                );
+            }
+            // Deterministic across repeated calls.
+            assert_eq!(
+                tracer_shimmered_tint(id, crest),
+                tracer_shimmered_tint(id, crest),
+                "{id} nondeterministic"
+            );
+            assert_eq!(
+                tracer_shimmered_tint(id, 0.11),
+                tracer_shimmered_tint(id, 0.11),
+                "{id} nondeterministic"
             );
         }
     }
