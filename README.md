@@ -1354,7 +1354,27 @@ Working, in the current build:
   `muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)` in
   `update_viewmodel` so the flash sparkles between 82% and 100% of its
   existing linear decay and never exceeds the per-weapon peak, while the
-  colour, range, scale and intensity helpers stay unchanged; the muzzle
+  static `muzzle_light_flicker` and `muzzle_light_flicker_warm_color`
+  helpers stay unchanged. The live flicker intensity and warm tint now share
+  a per-weapon flicker tempo via pure `muzzle_light_flicker_rate_scale(
+  weapon_id)` (sniper 0.8 -> 88 rad/s, shotgun 0.85 -> 93.5, lmg 0.9 -> 99,
+  smg 1.3 -> 143, rifle/unknown/empty 1.0 -> 110 rad/s; finite positive
+  bounded 0.75..=1.35), used by `muzzle_light_flicker_for(weapon_id, t)`
+  (non-finite `t` -> 1.0; otherwise `0.82 + 0.18 * (0.5 + 0.5 * sin(t * 110
+  * scale))`; bounded 0.82..=1.0; per-weapon period TAU/(110*scale); rifle
+  and unknown/empty ids reproduce `muzzle_light_flicker(t)` exactly) and
+  `muzzle_light_flicker_warm_color_for(weapon_id, t)` (non-finite `t` ->
+  exact `muzzle_light_color(weapon_id)`; otherwise the same 0.22 sRGB pull
+  toward `MUZZLE_LIGHT_FLICKER_WARM_RGB = [1.0, 0.93, 0.78]` driven by the
+  per-weapon flicker factor, alpha 1.0; rifle/unknown/empty ids delegate to
+  `muzzle_light_flicker_warm_color` exactly), wired in `update_viewmodel`
+  as `pl.intensity = muzzle_light_intensity(&local.weapon.id,
+  local.muzzle_timer) * muzzle_light_flicker_for(&local.weapon.id,
+  time.elapsed_secs())` and `let want =
+  muzzle_light_flicker_warm_color_for(&local.weapon.id,
+  time.elapsed_secs()); if pl.color != want { pl.color = want; }`, so heavy
+  guns flicker a touch lazier and the SMG quicker while intensity flicker
+  and warm tint stay in sync; the muzzle
   PointLight range also scales per weapon from an 8.0 m base constant:
   sniper 10.0 m, shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
   the base flash grows from 0.13 to 0.22 over its per-weapon flash window
