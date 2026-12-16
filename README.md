@@ -1040,7 +1040,21 @@ Working, in the current build:
   `vignette_rgba` alphas, shield blue tint and flash timing stay
   unchanged; while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
-  with a fresh hit flash still taking precedence. While health is low
+  with a fresh hit flash still taking precedence. A fresh shield hit's
+  flat blue flash now also breathes while it decays: pure guarded
+  `shield_flash_tint_at(t)` pulses each sRGB channel between
+  `SHIELD_FLASH_COLOR` `[0.55, 0.85, 1.0]` (trough) and
+  `SHIELD_FLASH_PULSE_COLOR` `[0.78, 0.94, 1.0]` (icy crest) at
+  `SHIELD_FLASH_PULSE_RAD_PER_S = 10.0` rad/s (~0.63 s cycle;
+  `s = 0.5 + 0.5 * sin(t * 10.0)`, non-finite `t` returns
+  `SHIELD_FLASH_COLOR` exactly, always opaque, finite, each channel
+  bounded between base and crest, periodic, deterministic), and pure
+  guarded `shield_fill_color_at(shield_frac, shield_flash, t)` returns
+  that pulse while the normalized flash exceeds `SHIELD_FLASH_TINT_MIN`
+  (0.05), otherwise delegating to the unchanged `shield_fill_color`
+  (low-shield pulse and normal colour preserved exactly); `update_hud`
+  calls `shield_fill_color_at` in place of `shield_fill_color`, while
+  health/vignette/flash decay and the legacy helpers stay unchanged. While health is low
   (above 0 and below 30%) the health bar pulses between deep red and
   warning red-orange, a fresh damage flash takes precedence in flat red,
   and an empty bar is shown deep red. The bottom-left `HP | SH` readout
