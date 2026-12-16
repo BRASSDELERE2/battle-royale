@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#954)
+## Client feature/graphics pass (2026-12-15, PRs #394-#956)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6077,6 +6077,34 @@
   tests `death_text_breath_scale_breathes_bounded_and_guards` and
   `death_text_breath_scale_is_periodic_and_centered` added (existing tests
   unchanged; 899 tests at merge).
+- **Shield flash colour pulse (#956)**: `hud.rs` adds documented public
+  `SHIELD_FLASH_PULSE_COLOR: Color = Color::srgb(0.78, 0.94, 1.0)` and
+  `SHIELD_FLASH_PULSE_RAD_PER_S: f32 = 10.0` right after
+  `SHIELD_FLASH_COLOR` (0.55, 0.85, 1.0), plus documented pure guarded
+  `pub fn shield_flash_tint_at(t: f32) -> Color` right after
+  `shield_fill_color`: non-finite `t` returns `SHIELD_FLASH_COLOR`
+  exactly (s = 0 fallback); otherwise
+  `s = 0.5 + 0.5 * sin(t * SHIELD_FLASH_PULSE_RAD_PER_S)` (10 rad/s,
+  ~0.63 s cycle) and each sRGB channel is lerped
+  `base + (crest - base) * s` from `SHIELD_FLASH_COLOR` (trough) toward
+  `SHIELD_FLASH_PULSE_COLOR` (icy crest); always opaque, finite, each
+  channel bounded between base and crest, periodic `TAU / 10`, and
+  deterministic. Documented pure guarded
+  `pub fn shield_fill_color_at(shield_frac: f32, shield_flash: f32, t:
+  f32) -> Color` normalizes `shield_flash` like `shield_fill_color`
+  (non-finite -> 0.0, clamp 0..=1); while it exceeds
+  `SHIELD_FLASH_TINT_MIN` (0.05) it returns `shield_flash_tint_at(t)`
+  (the pulsing flash colour), otherwise it delegates to the unchanged
+  `shield_fill_color(shield_frac, flash, t)` so the low-shield breathing
+  pulse and normal colour are preserved exactly. Wired in `update_hud` as
+  `let shield_color = shield_fill_color_at(sh_frac, hud.shield_flash, t);`
+  replacing the direct `shield_fill_color` call; the legacy
+  `shield_fill_color` body and health/vignette/flash decay/low-shield
+  pulse helpers are unchanged. Module docs (health/shield bar paragraph),
+  shield flash constant docs and helper docs updated; tests
+  `shield_flash_tint_at_pulses_bounded_and_guards` and
+  `shield_fill_color_at_pulses_flash_only_and_composes` added (existing
+  tests unchanged; 901 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
