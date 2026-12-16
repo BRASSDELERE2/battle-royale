@@ -51,15 +51,18 @@
 //! unchanged legacy [`render_toast_slide_px`] while sitting strictly inside
 //! it (smaller slide) mid-window. During the final fade tail
 //! the toast also drifts upward by up to [`RENDER_TOAST_EXIT_PX`] (6 px) as
-//! it fades out via the pure guarded [`render_toast_exit_px`] helper
-//! (0 while `timer >= RENDER_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
+//! it fades out via the pure guarded cubic smoothstep helper
+//! [`render_toast_exit_px_eased`] (0 while `timer >= RENDER_TOAST_FADE_S`,
+//! eased to 6 px at `timer <= 0` with zero slope at both ends of the tail,
 //! composed with the arm slide as `slide - exit` so positive Y stays
 //! downward). During those final [`RENDER_TOAST_FADE_S`] seconds its font
-//! size also recedes linearly by up to [`RENDER_TOAST_EXIT_SHRINK_FRAC`]
-//! (12%, 18 px -> 15.84 px) via the pure guarded
-//! [`render_toast_exit_shrink_scale`] multiplier composed with the unchanged
-//! [`render_toast_font_size_eased`] pop, in sync with the upward exit float
-//! and fade.
+//! size also recedes by up to [`RENDER_TOAST_EXIT_SHRINK_FRAC`] (12%, so
+//! 18 px becomes 15.84 px) along the same cubic smoothstep via the pure
+//! guarded [`render_toast_exit_shrink_scale_eased`] multiplier composed with
+//! the unchanged [`render_toast_font_size_eased`] pop, in sync with the
+//! upward exit float and fade. The legacy linear [`render_toast_exit_px`]
+//! and [`render_toast_exit_shrink_scale`] helpers stay unchanged for
+//! compatibility/tests.
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -492,15 +495,19 @@ pub const RENDER_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// Upward exit-float distance (HUD px) of the render toast during its final
 /// fade-out tail: as the toast fades over [`RENDER_TOAST_FADE_S`] it also
-/// drifts up by this many pixels from rest via [`render_toast_exit_px`], so
-/// it lifts away as it vanishes.
+/// drifts up by this many pixels from rest via the cubic smoothstep runtime
+/// helper [`render_toast_exit_px_eased`], so it lifts away as it vanishes
+/// with zero velocity at the start and end of the tail. The legacy linear
+/// [`render_toast_exit_px`] stays unchanged for compatibility/tests.
 pub const RENDER_TOAST_EXIT_PX: f32 = 6.0;
 
 /// Fractional font-size recede of the render-settings toast during its final
 /// fade-out tail: as the toast fades over [`RENDER_TOAST_FADE_S`] its font
-/// size also shrinks linearly by up to this fraction (12%, 18 px ->
-/// 15.84 px) via [`render_toast_exit_shrink_scale`], so it recedes softly as
-/// it lifts away.
+/// size also shrinks by up to this fraction (12%, so 18 px becomes 15.84 px)
+/// along the cubic smoothstep runtime helper
+/// [`render_toast_exit_shrink_scale_eased`], so it recedes softly as it
+/// lifts away. The legacy linear [`render_toast_exit_shrink_scale`] stays
+/// unchanged for compatibility/tests.
 pub const RENDER_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
 
 /// Vertical offset from the bottom of the screen for the render toast, in
@@ -696,13 +703,41 @@ pub fn render_toast_slide_px_eased(timer: f32) -> f32 {
 /// drifts linearly upward from 0 to `RENDER_TOAST_EXIT_PX` (6 px) as the
 /// timer runs from the start of the fade tail down to 0 (clamping at 6 px
 /// for negative timers). Always finite, bounded `0.0..=RENDER_TOAST_EXIT_PX`,
-/// non-increasing as `timer` grows, deterministic. Pure.
+/// non-increasing as `timer` grows, deterministic. Pure. The runtime drives
+/// the live node with the eased smoothstep [`render_toast_exit_px_eased`]
+/// instead; this legacy linear helper stays unchanged for
+/// compatibility/tests.
+#[allow(dead_code)] // legacy linear render-toast exit curve kept for compatibility and tests; runtime uses render_toast_exit_px_eased
 pub fn render_toast_exit_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
     }
     let remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S);
     RENDER_TOAST_EXIT_PX * (1.0 - remaining / RENDER_TOAST_FADE_S)
+}
+
+/// Eased (cubic smoothstep) variant of [`render_toast_exit_px`] driving the
+/// live render toast node's fade-tail upward drift: non-finite `timer`
+/// returns 0.0 (no drift); otherwise `remaining = timer.clamp(0.0,
+/// RENDER_TOAST_FADE_S)`, normalized exit progress `f = (1.0 - remaining /
+/// RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`, and smoothstep `s = f * f * (3.0 -
+/// 2.0 * f)`, returning `RENDER_TOAST_EXIT_PX * s`. Matches the legacy
+/// helper's hold and endpoints (0 px while `timer >= RENDER_TOAST_FADE_S`,
+/// full `RENDER_TOAST_EXIT_PX` = 6 px at `timer <= 0`, midpoint exactly
+/// unchanged at `f = 0.5`, `s = 0.5`, 3 px) while easing in and out of the
+/// tail with zero velocity at both ends: it trails the linear ramp in the
+/// first half (`f = 0.25`, `s = 0.15625`, 0.9375 px) and leads it in the
+/// third quarter (`f = 0.75`, `s = 0.84375`, 5.0625 px). Always finite,
+/// bounded `0.0..=RENDER_TOAST_EXIT_PX`, non-increasing as `timer` grows,
+/// deterministic. Pure.
+pub fn render_toast_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S);
+    let f = (1.0 - remaining / RENDER_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    RENDER_TOAST_EXIT_PX * s
 }
 
 /// Font-size recede multiplier of the render-settings toast during its
@@ -712,17 +747,45 @@ pub fn render_toast_exit_px(timer: f32) -> f32 {
 /// RENDER_TOAST_FADE_S)`, so the toast keeps full size while `timer >=
 /// RENDER_TOAST_FADE_S` and recedes linearly to `1.0 -
 /// RENDER_TOAST_EXIT_SHRINK_FRAC` (0.88) as the timer runs from the start of
-/// the fade tail down to 0 (clamping at 0.88 for negative timers).
-/// Multiplied with the unchanged [`render_toast_font_size`]`(timer)` pop when
-/// driving the pooled node's `FontSize`. Always finite, bounded
+/// the fade tail down to 0 (clamping at 0.88 for negative timers). The
+/// runtime drives the pooled node's `FontSize` with the eased smoothstep
+/// [`render_toast_exit_shrink_scale_eased`] composed with
+/// [`render_toast_font_size_eased`]; this legacy linear helper stays
+/// unchanged for compatibility/tests. Always finite, bounded
 /// `[1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
 /// non-decreasing as `timer` grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear render-toast exit shrink kept for compatibility and tests; runtime uses render_toast_exit_shrink_scale_eased
 pub fn render_toast_exit_shrink_scale(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 1.0;
     }
     let remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S);
     1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / RENDER_TOAST_FADE_S)
+}
+
+/// Eased (cubic smoothstep) variant of
+/// [`render_toast_exit_shrink_scale`] driving the live render toast node's
+/// fade-tail font-size recede: non-finite `timer` returns 1.0 (no shrink);
+/// otherwise same `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)`,
+/// normalized exit progress `f = (1.0 - remaining / RENDER_TOAST_FADE_S)`
+/// clamped to `0.0..=1.0`, and smoothstep `s = f * f * (3.0 - 2.0 * f)`,
+/// returning `1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC * s`. Matches the legacy
+/// helper's hold and endpoints (1.0 while `timer >= RENDER_TOAST_FADE_S`,
+/// `1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC` = 0.88 at `timer <= 0`, midpoint
+/// exactly unchanged at `f = 0.5`, `s = 0.5`, 0.94) while easing in and out
+/// of the tail with zero velocity at both ends: it trails the linear ramp
+/// in the first half (`f = 0.25`, `s = 0.15625`, 0.98125) and leads it in
+/// the third quarter (`f = 0.75`, `s = 0.84375`, 0.89875). Always finite,
+/// bounded `[1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0),
+/// positive, non-decreasing as `timer` grows, deterministic. Pure.
+pub fn render_toast_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S);
+    let f = (1.0 - remaining / RENDER_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC * s
 }
 
 /// Text tint RGB for the graphics hotkey toast line `text`: picks the
@@ -831,10 +894,15 @@ fn spawn_render_toast(mut commands: Commands) {
 /// over the same pop window, starting 8 px below rest at arm and settling
 /// quadratically up to 0 (matching the endpoints of the legacy linear
 /// [`render_toast_slide_px`]), and during the final fade tail drifts the
-/// text gently upward by up to 6 px ([`render_toast_exit_px`]) so it lifts
-/// away as it fades out. In sync with that exit float and fade, the font
-/// size also recedes linearly during the final fade tail by up to 12% via
-/// [`render_toast_exit_shrink_scale`] composed with the eased pop.
+/// text gently upward by up to 6 px ([`render_toast_exit_px_eased`]) along a
+/// cubic smoothstep so it lifts away as it fades out with zero velocity at
+/// the start and end of the tail (the legacy linear
+/// [`render_toast_exit_px`] stays unchanged for compatibility/tests). In
+/// sync with that exit float and fade, the font size also recedes by up to
+/// 12% via the cubic smoothstep
+/// [`render_toast_exit_shrink_scale_eased`] composed with the eased pop
+/// (the legacy linear [`render_toast_exit_shrink_scale`] stays unchanged
+/// for compatibility/tests).
 /// Hidden whenever the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
@@ -866,10 +934,11 @@ fn update_render_toast(
     }
     let tint = render_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(
-        render_toast_font_size_eased(toast.timer) * render_toast_exit_shrink_scale(toast.timer),
+        render_toast_font_size_eased(toast.timer)
+            * render_toast_exit_shrink_scale_eased(toast.timer),
     );
     let slide = render_toast_slide_px_eased(toast.timer);
-    let exit = render_toast_exit_px(toast.timer);
+    let exit = render_toast_exit_px_eased(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
@@ -3557,6 +3626,197 @@ mod tests {
                 "i={i}"
             );
         }
+    }
+
+    #[test]
+    fn render_toast_eased_exit_float_and_shrink_settle_smoothly() {
+        let fade = RENDER_TOAST_FADE_S;
+        let exit = RENDER_TOAST_EXIT_PX;
+        let frac = RENDER_TOAST_EXIT_SHRINK_FRAC;
+
+        // Non-finite timers return exact no-drift / no-shrink values.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(render_toast_exit_px_eased(timer), 0.0, "exit timer={timer}");
+            assert_eq!(
+                render_toast_exit_shrink_scale_eased(timer),
+                1.0,
+                "shrink timer={timer}"
+            );
+        }
+
+        // Hold at or above the fade tail: resting height and full size.
+        for timer in [fade, 1.2f32, 3.0] {
+            let e = render_toast_exit_px_eased(timer);
+            let s = render_toast_exit_shrink_scale_eased(timer);
+            assert!(e.abs() < 1e-6, "hold timer={timer} e={e}");
+            assert!((s - 1.0).abs() < 1e-6, "hold timer={timer} s={s}");
+        }
+
+        // Expiry clamps at the full exit float and recede.
+        for timer in [0.0f32, -0.2] {
+            let e = render_toast_exit_px_eased(timer);
+            let s = render_toast_exit_shrink_scale_eased(timer);
+            assert!((e - exit).abs() < 1e-6, "expiry timer={timer} e={e}");
+            assert!(
+                (s - (1.0 - frac)).abs() < 1e-6,
+                "expiry timer={timer} s={s}"
+            );
+        }
+
+        // Quarter progress (f = 0.25, smoothstep s = 0.15625): trails the
+        // linear ramp.
+        let quarter_timer = fade * 0.75;
+        let quarter_exit = render_toast_exit_px_eased(quarter_timer);
+        let quarter_shrink = render_toast_exit_shrink_scale_eased(quarter_timer);
+        assert!(
+            (quarter_exit - exit * 0.15625).abs() < 1e-4,
+            "quarter_exit={quarter_exit}"
+        );
+        assert!(
+            (quarter_shrink - (1.0 - frac * 0.15625)).abs() < 1e-5,
+            "quarter_shrink={quarter_shrink}"
+        );
+
+        // Halfway (f = 0.5, s = 0.5): midpoint preserved.
+        let half_timer = fade * 0.5;
+        let half_exit = render_toast_exit_px_eased(half_timer);
+        let half_shrink = render_toast_exit_shrink_scale_eased(half_timer);
+        assert!(
+            (half_exit - exit * 0.5).abs() < 1e-4,
+            "half_exit={half_exit}"
+        );
+        assert!(
+            (half_shrink - (1.0 - frac * 0.5)).abs() < 1e-5,
+            "half_shrink={half_shrink}"
+        );
+
+        // Three-quarter progress (f = 0.75, s = 0.84375): leads the linear
+        // ramp and approaches the endpoints with zero velocity.
+        let three_quarter_timer = fade * 0.25;
+        let three_quarter_exit = render_toast_exit_px_eased(three_quarter_timer);
+        let three_quarter_shrink = render_toast_exit_shrink_scale_eased(three_quarter_timer);
+        assert!(
+            (three_quarter_exit - exit * 0.84375).abs() < 1e-4,
+            "three_quarter_exit={three_quarter_exit}"
+        );
+        assert!(
+            (three_quarter_shrink - (1.0 - frac * 0.84375)).abs() < 1e-5,
+            "three_quarter_shrink={three_quarter_shrink}"
+        );
+
+        // 100-sample ascending sweep over the fade tail: finite, bounded,
+        // monotonic in timer, and deterministic.
+        let mut prev_exit = f32::INFINITY;
+        let mut prev_shrink = f32::NEG_INFINITY;
+        for i in 0..=99 {
+            let timer = fade * i as f32 / 99.0;
+            let e = render_toast_exit_px_eased(timer);
+            let s = render_toast_exit_shrink_scale_eased(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!((-1e-5..=exit + 1e-5).contains(&e), "i={i} e={e}");
+            assert!(e <= prev_exit + 1e-5, "i={i} prev={prev_exit} e={e}");
+            prev_exit = e;
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(s >= prev_shrink - 1e-5, "i={i} prev={prev_shrink} s={s}");
+            prev_shrink = s;
+            assert_eq!(
+                e.to_bits(),
+                render_toast_exit_px_eased(timer).to_bits(),
+                "i={i}"
+            );
+            assert_eq!(
+                s.to_bits(),
+                render_toast_exit_shrink_scale_eased(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = RENDER_TOAST_FADE_S;
+        let exit = RENDER_TOAST_EXIT_PX;
+        let frac = RENDER_TOAST_EXIT_SHRINK_FRAC;
+
+        // Hold and expiry endpoints match the legacy linear helpers.
+        for timer in [0.0f32, -0.2, fade, 1.2] {
+            let eased_exit = render_toast_exit_px_eased(timer);
+            let legacy_exit = render_toast_exit_px(timer);
+            let eased_shrink = render_toast_exit_shrink_scale_eased(timer);
+            let legacy_shrink = render_toast_exit_shrink_scale(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+
+        // Midpoint of the tail is preserved by the smoothstep.
+        let mid = fade * 0.5;
+        assert!(
+            (render_toast_exit_px_eased(mid) - render_toast_exit_px(mid)).abs() < 1e-5,
+            "mid exit"
+        );
+        assert!(
+            (render_toast_exit_px_eased(mid) - exit * 0.5).abs() < 1e-5,
+            "mid exit amount"
+        );
+        assert!(
+            (render_toast_exit_shrink_scale_eased(mid) - render_toast_exit_shrink_scale(mid)).abs()
+                < 1e-5,
+            "mid shrink"
+        );
+        assert!(
+            (render_toast_exit_shrink_scale_eased(mid) - (1.0 - frac * 0.5)).abs() < 1e-5,
+            "mid shrink amount"
+        );
+
+        // First half of the exit (f = 0.25): eased offset and shrink trail
+        // the linear ramp.
+        let early = fade * 0.75;
+        let eased_early_exit = render_toast_exit_px_eased(early);
+        let legacy_early_exit = render_toast_exit_px(early);
+        assert!(
+            eased_early_exit <= legacy_early_exit - 1e-3,
+            "eased={eased_early_exit} legacy={legacy_early_exit}"
+        );
+        let eased_early_shrink = render_toast_exit_shrink_scale_eased(early);
+        let legacy_early_shrink = render_toast_exit_shrink_scale(early);
+        assert!(
+            eased_early_shrink >= legacy_early_shrink + 1e-4,
+            "eased={eased_early_shrink} legacy={legacy_early_shrink}"
+        );
+
+        // Third quarter of the exit (f = 0.75): eased offset and shrink lead
+        // the linear ramp.
+        let late = fade * 0.25;
+        let eased_late_exit = render_toast_exit_px_eased(late);
+        let legacy_late_exit = render_toast_exit_px(late);
+        assert!(
+            eased_late_exit >= legacy_late_exit + 1e-3,
+            "eased={eased_late_exit} legacy={legacy_late_exit}"
+        );
+        let eased_late_shrink = render_toast_exit_shrink_scale_eased(late);
+        let legacy_late_shrink = render_toast_exit_shrink_scale(late);
+        assert!(
+            eased_late_shrink <= legacy_late_shrink - 1e-4,
+            "eased={eased_late_shrink} legacy={legacy_late_shrink}"
+        );
+
+        // Deterministic at an interior sample.
+        let probe = fade * 0.3;
+        assert_eq!(
+            render_toast_exit_px_eased(probe).to_bits(),
+            render_toast_exit_px_eased(probe).to_bits()
+        );
+        assert_eq!(
+            render_toast_exit_shrink_scale_eased(probe).to_bits(),
+            render_toast_exit_shrink_scale_eased(probe).to_bits()
+        );
     }
 
     #[test]
