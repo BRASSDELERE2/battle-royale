@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#973)
+## Client feature/graphics pass (2026-12-15, PRs #394-#975)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6373,6 +6373,35 @@
   `hitmarker_eased_pop_helpers_settle_quadratically` and
   `hitmarker_flash_color_eased_flashes_and_settles_quadratically` added
   (existing hitmarker tests unchanged; 920 tests at merge).
+- **Quadratic ease-out grapple attach wobble ring-down (#975)**:
+  `grapple_aim.rs` adds documented public pure
+  `pub fn grapple_anchor_attach_wobble_eased(age: f32) -> (f32, f32)` right
+  after legacy `grapple_anchor_attach_wobble`: exactly `(0.0, 0.0)` for
+  non-finite `age`, `age <= 0.0`, or once `age >=
+  GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s); otherwise `t = (age /
+  GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`,
+  `decay = rest * rest` and `phase = age *
+  GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S` (22.0), returning X tilt
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * sin(phase)` and Z tilt
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD *
+  GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE * decay * sin(phase * 1.3)`
+  (amp 0.35 rad, Z scale 0.6 -> 0.21 rad). It shares the phase, amplitudes
+  and window of the legacy linear helper, so inside the window the eased
+  result equals `grapple_anchor_attach_wobble(age)` scaled componentwise by
+  `rest`: the same oscillation rings down quadratically (faster right after
+  attach, equal endpoints, zero slope at the window end), bounded
+  `|tilt_x| <= 0.35 * rest^2 <= 0.35` and `|tilt_z| <= 0.35 * 0.6 *
+  rest^2 <= 0.21` rad, finite and deterministic. Runtime wiring:
+  `update_grapple_anchor` calls `let (wobble_x, wobble_z) =
+  grapple_anchor_attach_wobble_eased(*attach_age);` and layers it into
+  rotation as before; eased pop/glow calls, spin boost, marker scale, glow
+  colours and visibility are unchanged. Legacy linear
+  `grapple_anchor_attach_wobble` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]` as a compatibility/test curve. Module docs,
+  wobble constant docs and the `update_grapple_anchor` doc comment updated;
+  tests `grapple_anchor_attach_wobble_eased_rings_down_quadratically` and
+  `grapple_anchor_attach_wobble_eased_matches_legacy_at_ends_and_settles_faster`
+  added (existing grapple tests unchanged; 922 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
