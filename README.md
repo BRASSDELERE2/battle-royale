@@ -440,7 +440,19 @@ Working, in the current build:
   while the gap clamp is scaled by the same factor
   (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and `crosshair_hit_pop`,
   `crosshair_gap`, `crosshair_color`, the base hitmarker/subline font
-  pop helpers and the reload bar stay unchanged; the resting gap itself
+  pop helpers and the reload bar stay unchanged; kill confirms now also
+  boost the crosshair tick pop by `HIT_KILL_POP_BOOST` (1.25) via
+  `crosshair_hit_pop_event(hitmarker_timer, weapon_id, killed)` (body
+  hits delegate exactly to unchanged `crosshair_hit_pop_for`;
+  non-positive or non-finite timers still add 0.0 px; kill peaks at the
+  full 0.1 s window: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px;
+  absolute max sniper kill `CROSS_HIT_POP_PX` * 1.3 * 1.25 = 8.125 px),
+  and the gap overflow clamp uses
+  `crosshair_hit_pop_cap_for(weapon_id, killed)` (body cap
+  `CROSS_HIT_POP_PX * scale`, kill cap 1.25x; bounds 4.0..=8.125), both
+  wired in `update_hud` with `local.last_hit_killed` while the existing
+  `crosshair_hit_pop` / `crosshair_hit_pop_weapon_scale` /
+  `crosshair_hit_pop_for` stay unchanged; the resting gap itself
   also scales per weapon via `crosshair_rest_scale` / `crosshair_gap_for`
   (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px, lmg 1.1 = 6.6 px, smg
   0.85 = 5.1 px, rifle/unknown/empty 1.0 = 6 px), keeping the same
