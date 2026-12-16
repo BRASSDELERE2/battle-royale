@@ -907,7 +907,21 @@ Working, in the current build:
   hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id)` (the base
   helper, pulse/tint helpers and constants stay unchanged), while its
   breathing alpha pulse, fade envelope, weapon-tinted colour, stats text,
-  position and visibility stay unchanged;
+  position and visibility stay unchanged, and the toast also slides up
+  into place on arm via pure `equip_toast_slide_px(timer, duration)` with
+  `EQUIP_TOAST_SLIDE_PX = 12.0`: at arm (`timer = duration`, base 1.8 s) it
+  starts 12 px below rest and slides linearly to 0 over `EQUIP_TOAST_POP_S`
+  (0.25 s; settled by timer 1.55), written to the pooled node's
+  `UiTransform.translation` y as `+slide` (positive Y = downward, screen Y
+  grows downward) only when changed; non-finite timer/duration or
+  non-positive duration returns 0, timers past duration clamp at 12 px,
+  settled/expired/negative timers return 0, bounded 0..=12 px, non-decreasing
+  as timer grows toward arm, finite and deterministic; `spawn_hud`'s equip
+  toast insert adds `UiTransform::IDENTITY` and `update_hud`'s
+  `With<EquipToastText>` query (`p6`) gains `&mut UiTransform`, with its
+  hidden branch, timer arming and all other writes untouched (alpha pulse,
+  fade, tint breath, per-weapon pulse rate and per-weapon font pop
+  unchanged);
   the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
@@ -1582,7 +1596,17 @@ Working, in the current build:
   yields `Vec3::ZERO`; non-finite scale falls back to 1.0 and finite scales
   clamp to 0.5..1.5; scale 1.0 returns `spin` exactly), wired in
   `emit_muzzle_smoke` so heavy guns' bigger puffs tumble a little more while
-  the SMG's tighter wisp rolls less, while smoke size, lifetime
+  the SMG's tighter wisp rolls less, and the wisps' cumulative tumble angle
+  also eases off linearly over their life via
+  `muzzle_smoke_tumble_angle_scale(t01)` with
+  `MUZZLE_SMOKE_TUMBLE_DECAY = 0.45` (multiplier 1.0 at spawn down to 0.55 at
+  end of life, so the instantaneous rate runs 1.0x spin down to 0.1x and
+  stays positive so the tumble never reverses; non-finite `t01` returns 1.0;
+  bounded [0.55, 1.0], finite and deterministic), wired in `update_vfx`'s
+  `tumble_age` match for `ParticleKind::MuzzleSmoke` only while casings keep
+  their own `casing_tumble_angle_scale` easing and other particle kinds keep
+  constant-rate `p.age` tumble, so fresh gun smoke rolls livelier off the
+  muzzle and calms as it rises, while smoke size, lifetime
   (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`), plume velocity,
   particle params and other emitters remain unchanged, as do the
   one-wisp-per-shot rule and pooling; still one wisp per local shot and

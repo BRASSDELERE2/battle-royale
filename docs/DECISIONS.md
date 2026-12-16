@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#858)
+## Client feature/graphics pass (2026-12-15, PRs #394-#861)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4825,6 +4825,51 @@
   updated; tests `feed_slide_px_slides_in_and_guards` and
   `feed_slide_px_syncs_with_fade_in_window` added, existing tests
   unchanged (793 tests at merge).
+- **Equip toast settle-up slide (#860)**: `hud.rs` adds documented public
+  constant `EQUIP_TOAST_SLIDE_PX: f32 = 12.0` right after
+  `EQUIP_TOAST_POP_S` (0.25) and documented pure
+  `pub fn equip_toast_slide_px(timer: f32, duration: f32) -> f32` right after
+  `equip_toast_font_size_for`: non-finite `timer` or `duration`, or
+  non-positive `duration`, returns 0.0 (settled); otherwise `elapsed =
+  (duration - timer).max(0.0)` and `t = (elapsed / EQUIP_TOAST_POP_S)
+  .clamp(0.0, 1.0)`, returning `EQUIP_TOAST_SLIDE_PX * (1.0 - t)`. At arm
+  (`timer = duration`) the toast starts 12 px below its resting position and
+  slides linearly up to 0 by the end of `EQUIP_TOAST_POP_S` (timer `duration
+  - 0.25` = 1.55 s for the base 1.8 s duration); timers longer than duration
+  clamp at the full 12 px, settled/expired/negative timers return 0.0;
+  bounded `0.0..=12.0` px, non-decreasing as `timer` grows toward `duration`,
+  finite and deterministic. `spawn_hud`'s equip toast insert adds
+  `UiTransform::IDENTITY` alongside `EquipToastText`, `Visibility::Hidden`
+  and `Name::new("HudEquipToast")`; `update_hud`'s `With<EquipToastText>`
+  query (`p6`) was extended with `&mut UiTransform`, the visible branch
+  computes `slide = equip_toast_slide_px(hud.equip_toast_timer,
+  EQUIP_TOAST_S)` and writes `Val2::new(Val::Px(0.0), Val::Px(slide))` to
+  `tr.translation` only when changed (positive Y = downward because screen Y
+  grows downward); hidden branch, timer arming and all other writes
+  untouched. Module equip-toast bullet and loop comment updated; tests
+  `equip_toast_slide_px_slides_up_and_guards` and
+  `equip_toast_slide_px_syncs_with_pop_window` added, existing tests
+  unchanged (795 tests at merge).
+- **Muzzle smoke tumble decay (#861)**: `vfx.rs` adds documented public
+  constant `MUZZLE_SMOKE_TUMBLE_DECAY: f32 = 0.45` right after
+  `CASING_TUMBLE_DECAY` and documented pure
+  `pub fn muzzle_smoke_tumble_angle_scale(t01: f32) -> f32` right after
+  `casing_tumble_angle_scale`: non-finite `t01` returns 1.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY *
+  t`, easing linearly from 1.0 at spawn down to 0.55 at end of life (so the
+  instantaneous rate starts at 1.0x spin and ends at `1.0 - 2.0 * 0.45` =
+  0.1x, still positive so rotation never reverses); bounded [0.55, 1.0],
+  finite and deterministic. Wired in `update_vfx`'s particle transform block:
+  `tumble_age` is now a `match p.kind` where `ParticleKind::Casing => p.age *
+  casing_tumble_angle_scale(p.age / p.life)`, `ParticleKind::MuzzleSmoke =>
+  p.age * muzzle_smoke_tumble_angle_scale(p.age / p.life)`, `_ => p.age`;
+  casing behavior unchanged and all other kinds keep plain `p.age`
+  constant-rate tumble, while translation/scale/fade/velocity/drag/growth
+  stay untouched. Module muzzle-smoke paragraph, casing paragraph's
+  constant-rate note, and `ParticleKind::MuzzleSmoke` doc comment updated;
+  tests `muzzle_smoke_tumble_angle_scale_eases_and_guards` and
+  `muzzle_smoke_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added,
+  existing tests unchanged (797 tests at merge combined with #860).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
