@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#987)
+## Client feature/graphics pass (2026-12-15, PRs #394-#990)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6627,6 +6627,39 @@
   `muzzle_flash_size_eased_settles_quadratically` and
   `muzzle_flash_size_eased_matches_legacy_at_ends_and_composes_with_flicker_and_scale`
   added (existing vfx tests unchanged; 936 tests at merge).
+- **Quadratic ease-out owned-weapon slot strip switch-punch pop (#990)**:
+  `hud.rs` adds two documented public pure helpers right after their
+  legacy linear counterparts: `pub fn weapon_slots_font_size_eased(pop_timer:
+  f32) -> f32` and `pub fn weapon_slots_font_size_for_eased(pop_timer: f32,
+  weapon_id: &str) -> f32`. Guards: non-finite or non-positive `pop_timer`
+  returns `WEAPON_SLOTS_BASE_FONT_PX` (14 px); otherwise
+  `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)`
+  (`WEAPON_SLOTS_POP_S = 0.25` s) and `s = t * t`, with base size
+  `14.0 * (1.0 + 0.35 * s)` (`WEAPON_SLOTS_POP_SCALE_AMP = 0.35`) and
+  per-weapon size `14.0 * (1.0 + 0.35 * weapon_slots_pop_weapon_scale(
+  weapon_id) * s)` (sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85,
+  rifle/unknown/empty 1.0). Peaks unchanged: rifle 18.9 px, sniper 20.125
+  px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px; half-window values
+  rifle 15.225 px, sniper 15.53125 px, smg 15.04125 px; rifle quarter-window
+  14.30625 px, three-quarter-window 16.75625 px; settled 14 px.
+  `weapon_slots_font_size_for_eased` delegates exactly to
+  `weapon_slots_font_size_eased` for rifle/unknown/empty. The quadratic
+  ease settles faster right after the weapon switch, has zero slope as the
+  timer drains to 0, equals the legacy linear helpers at the endpoints,
+  sits strictly inside them between, is bounded `14.0..=peak`
+  (`14.0..=20.125` overall), non-decreasing in `pop_timer`, finite,
+  deterministic and pure. Runtime wiring in `update_hud`:
+  `weapon_slots_font_size_for_eased(hud.weapon_slots_pop_timer,
+  &local.weapon.id)` with the inline comment updated; weapon-slot
+  colour/reload/low-ammo pulse logic untouched. Legacy linear
+  `weapon_slots_font_size` / `weapon_slots_font_size_for` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. Module weapon-slot bullet and constant docs
+  (`WEAPON_SLOTS_BASE_FONT_PX`, `WEAPON_SLOTS_POP_SCALE_AMP`,
+  `WEAPON_SLOTS_POP_S`) updated; tests
+  `weapon_slots_eased_font_size_settles_quadratically` and
+  `weapon_slots_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing hud tests unchanged; 938 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -691,24 +691,34 @@ Working, in the current build:
   size), the active slot whose id exactly matches the equipped weapon
   bracketed, refreshed on the ~0.1 s HUD tick and hidden with the HUD;
   its font size also pops from the 14 px base up to ~19 px
-  (`14 * 1.35 = 18.9 px`) on each weapon switch, decaying linearly back
-  to 14 px over 0.25 s (`WEAPON_SLOTS_POP_S`), armed on the same
-  `weapon_changed` trigger as the equip toast (never on the first
-  observed frame; a non-finite or non-positive pop timer shows the base
-  size); that switch-punch font pop depth now scales per weapon via
-  `weapon_slots_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
-  lmg 1.1, smg 0.85, rifle/unknown/empty 1.0) through
-  `weapon_slots_font_size_for(pop_timer, weapon_id)`, which delegates
-  exactly to the unchanged `weapon_slots_font_size` for rifle/unknown/empty
-  ids; otherwise non-finite or non-positive timers return the 14 px base
+  (`14 * 1.35 = 18.9 px`) on each weapon switch and settles quadratically
+  back to 14 px over 0.25 s (`WEAPON_SLOTS_POP_S`) via the runtime eased
+  pure helpers `weapon_slots_font_size_eased(pop_timer)` and
+  `weapon_slots_font_size_for_eased(pop_timer, weapon_id)`, armed on the
+  same `weapon_changed` trigger as the equip toast (never on the first
+  observed frame); non-finite or non-positive timers return the 14 px base
   (`WEAPON_SLOTS_BASE_FONT_PX`) and finite timers use
-  `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` with size
-  `14.0 * (1.0 + 0.35 * scale * t)` (peaks: rifle 18.9 px, sniper 20.125
-  px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px; bounds
-  `14.0..=20.125`), wired in `update_hud`'s weapon-slots row with
-  `&local.weapon.id`, while the base helper, constants
-  (`WEAPON_SLOTS_BASE_FONT_PX = 14.0`, `WEAPON_SLOTS_POP_SCALE_AMP = 0.35`,
-  `WEAPON_SLOTS_POP_S = 0.25`) and strip text/colours stay unchanged;
+  `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` with quadratic
+  ease `s = t * t`, giving base size `14.0 * (1.0 + 0.35 * s)`; that
+  switch-punch font pop depth scales per weapon via
+  `weapon_slots_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
+  lmg 1.1, smg 0.85, rifle/unknown/empty 1.0) with size
+  `14.0 * (1.0 + 0.35 * scale * s)`, and `weapon_slots_font_size_for_eased`
+  delegates exactly to `weapon_slots_font_size_eased` for rifle/unknown/
+  empty ids; peaks are unchanged (rifle 18.9 px, sniper 20.125 px,
+  shotgun 19.635 px, lmg 19.39 px, smg 18.165 px) and half-window sizes
+  soften (rifle 15.225 px, sniper 15.53125 px, smg 15.04125 px; rifle
+  quarter-window 14.30625 px, three-quarter-window 16.75625 px), so the
+  eased curve settles faster right after the switch with zero slope as
+  the timer drains to 0, matches the legacy linear helpers at both
+  endpoints, stays strictly inside them between, is bounded
+  `14.0..=peak` (`14.0..=20.125` overall), non-decreasing in `pop_timer`
+  and deterministic, wired in `update_hud`'s weapon-slots row as
+  `weapon_slots_font_size_for_eased(hud.weapon_slots_pop_timer,
+  &local.weapon.id)`; the strip text/colours and the colour/reload/
+  low-ammo pulse logic stay unchanged, and the legacy linear
+  `weapon_slots_font_size` / `weapon_slots_font_size_for` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`;
   the strip colour now syncs with the ammo state via
   `weapon_slots_color` — amber `AMMO_RELOAD_COLOR` while reloading
   (winning over the low pulse), the same red-orange low-ammo pulse
