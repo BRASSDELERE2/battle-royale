@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#887)
+## Client feature/graphics pass (2026-12-15, PRs #394-#889)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5211,6 +5211,28 @@
   `audio_toast_exit_px_floats_during_fade_and_guards` and
   `audio_toast_exit_px_composes_with_slide_settle` added (existing tests
   unchanged; 825 tests at merge).
+- **Screenshot toast fade-tail exit float (#889)**: `screenshot_key.rs` adds
+  documented public constant `SCREENSHOT_TOAST_EXIT_PX: f32 = 6.0` right
+  after `SCREENSHOT_TOAST_SLIDE_PX` (8.0), plus documented pure guarded
+  `pub fn screenshot_toast_exit_px(timer: f32) -> f32` right after
+  `screenshot_toast_slide_px`: non-finite `timer` returns 0.0 exactly;
+  otherwise `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)` (`0.4`)
+  and it returns `SCREENSHOT_TOAST_EXIT_PX * (1.0 - remaining /
+  SCREENSHOT_TOAST_FADE_S)`, so it is 0 while `timer >= 0.4` (not yet fading)
+  and drifts linearly from 0 to 6 px as the timer runs from the start of the
+  fade tail down to 0, clamping at 6 px for negative timers. Always finite,
+  bounded `0.0..=6.0`, non-increasing as `timer` grows, deterministic. Wired
+  in `update_screenshot_toast`:
+  `let exit = screenshot_toast_exit_px(toast.timer);` and the per-node
+  translation becomes `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`
+  (positive Y = downward on screen, so subtracting `exit` lifts the text
+  upward as it fades; the arm settle slide window and the fade-tail exit do
+  not overlap). Timer countdown, alpha gate, line text, tint/colour
+  composition, font-size pop, visibility and pooling stay untouched. Module
+  screenshot-toast paragraph and `update_screenshot_toast` doc updated; tests
+  `screenshot_toast_exit_px_floats_during_fade_and_guards` and
+  `screenshot_toast_exit_px_composes_with_slide_settle` added (existing tests
+  unchanged; 827 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
