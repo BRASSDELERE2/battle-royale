@@ -319,6 +319,18 @@
 //!   non-finite elapsed returns 0 px, bounded `0.0..=DEATH_SLIDE_PX`, resting
 //!   at 0 afterwards; fade alpha/colour helpers are unchanged;
 //!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
+//!   After (and during) the fade-in the label's colour is refreshed every
+//!   frame via the pure guarded [`death_text_color_at`]`(elapsed, t)` helper:
+//!   `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 trough, 1
+//!   crest; 3.2 rad/s, ~1.96 s cycle), each sRGB channel of
+//!   `death_color(elapsed)` is pulled toward [`DEATH_TEXT_TINT_CREST_RGB`]
+//!   (hot orange-red `[1.0, 0.52, 0.42]`) by `DEATH_TEXT_BREATH_PULL * s`
+//!   (0.35 at crest), and the fade-envelope alpha is multiplied by
+//!   `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s`
+//!   (84%..100% of the fade alpha); non-finite `elapsed` or `t` returns the
+//!   unchanged `death_color(elapsed)` exactly; bounded between base and crest
+//!   per channel, alpha in 0..=fade alpha, periodic and deterministic; font
+//!   pop/slide/visibility/alive reset unchanged.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
@@ -2245,6 +2257,22 @@ pub const DEATH_POP_S: f32 = 0.45;
 /// slides linearly up to rest over [`DEATH_POP_S`] via [`death_slide_px`],
 /// in sync with the arm-time font-size pop as it fades in.
 pub const DEATH_SLIDE_PX: f32 = 10.0;
+/// Crest sRGB tint of the pooled death-screen `YOU DIED` label at the top of
+/// its breathing pulse: a brighter hot orange-red, interpolated from
+/// [`DEATH_TEXT_RGB`] (trough) by [`DEATH_TEXT_BREATH_PULL`] through
+/// [`death_text_color_at`].
+pub const DEATH_TEXT_TINT_CREST_RGB: [f32; 3] = [1.0, 0.52, 0.42];
+/// Fractional pull of each sRGB channel of [`death_color`] toward
+/// [`DEATH_TEXT_TINT_CREST_RGB`] at the breathing crest (35%); 0 at the
+/// trough, synchronized with [`death_text_color_at`]'s alpha breath.
+pub const DEATH_TEXT_BREATH_PULL: f32 = 0.35;
+/// Minimum alpha factor of the death-screen label's breathing envelope:
+/// the label's alpha oscillates between this fraction (0.84) and 100% of
+/// the [`death_fade_alpha`] fade envelope in sync with its tint breath.
+pub const DEATH_TEXT_BREATH_MIN_ALPHA: f32 = 0.84;
+/// Angular rate (radians per second) of the death-screen label's breathing
+/// pulse: one full cycle is about 1.96 s at 3.2 rad/s.
+pub const DEATH_TEXT_BREATH_RAD_PER_S: f32 = 3.2;
 
 /// Fade-in alpha for the centre death screen `elapsed` seconds after local
 /// death: non-finite or non-positive elapsed returns 0.0 (fully
@@ -2267,6 +2295,36 @@ pub fn death_color(elapsed: f32) -> Color {
         DEATH_TEXT_RGB[1],
         DEATH_TEXT_RGB[2],
         death_fade_alpha(elapsed),
+    )
+}
+
+/// Breathing colour of the death-screen `YOU DIED` label at dead-time
+/// `elapsed` seconds and wall-clock time `t` seconds: non-finite `elapsed`
+/// or `t` returns the unchanged [`death_color`]`(elapsed)` exactly (no
+/// pulse). Otherwise `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`
+/// (0 at the breath trough, 1 at the crest), `k = DEATH_TEXT_BREATH_PULL * s`,
+/// each sRGB channel of `death_color(elapsed)` is lerped
+/// `base + (crest - base) * k` toward [`DEATH_TEXT_TINT_CREST_RGB`], and the
+/// alpha is the [`death_fade_alpha`] envelope multiplied by the breathing
+/// factor `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) *
+/// s` (84%..=100% of the fade alpha), so the label warms and brightens at
+/// each breath crest and returns to its base red through the trough. Always
+/// finite, every channel bounded between base and crest, alpha in
+/// `0.0..=death_fade_alpha(elapsed)`, periodic with `TAU /
+/// DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn death_text_color_at(elapsed: f32, t: f32) -> Color {
+    if !elapsed.is_finite() || !t.is_finite() {
+        return death_color(elapsed);
+    }
+    let base = death_color(elapsed).to_srgba();
+    let s = 0.5 + 0.5 * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin();
+    let k = DEATH_TEXT_BREATH_PULL * s;
+    let breath = DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s;
+    Color::srgba(
+        base.red + (DEATH_TEXT_TINT_CREST_RGB[0] - base.red) * k,
+        base.green + (DEATH_TEXT_TINT_CREST_RGB[1] - base.green) * k,
+        base.blue + (DEATH_TEXT_TINT_CREST_RGB[2] - base.blue) * k,
+        base.alpha * breath,
     )
 }
 
@@ -6072,9 +6130,10 @@ fn update_hud(
                 **text = s.clone();
             }
             // Fade in from transparent over the first DEATH_FADE_S seconds
-            // after death; stays opaque afterwards.
+            // after death, with a gentle synchronized tint/alpha breathing
+            // pulse layered on the fade envelope for the whole death screen.
             if let Some(mut c) = color {
-                c.0 = death_color(hud.death_fade_timer);
+                c.0 = death_text_color_at(hud.death_fade_timer, t);
             }
             // Start-punch size pop: peaks at death and decays linearly back to
             // the base size over the death fade-in window.
@@ -12263,6 +12322,256 @@ mod tests {
                     "i={i} channel got={got} want={want}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn death_text_color_at_breathes_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let crest = DEATH_TEXT_TINT_CREST_RGB;
+        let pull = DEATH_TEXT_BREATH_PULL;
+        let min_a = DEATH_TEXT_BREATH_MIN_ALPHA;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let base_rgb = DEATH_TEXT_RGB;
+        let fade_s = DEATH_FADE_S;
+
+        assert!((pull - 0.35).abs() < 1e-6, "pull={pull}");
+        assert!((min_a - 0.84).abs() < 1e-6, "min_a={min_a}");
+        assert!((rate - 3.2).abs() < 1e-6, "rate={rate}");
+        assert!(pull > 0.0 && pull <= 1.0, "pull={pull}");
+        assert!(min_a > 0.5 && min_a < 1.0, "min_a={min_a}");
+        assert!(rate > 0.0, "rate={rate}");
+        for (i, &c) in crest.iter().enumerate() {
+            assert!(c.is_finite() && (0.0..=1.5).contains(&c), "crest[{i}]={c}");
+            assert!(
+                c >= base_rgb[i] - 1e-6,
+                "crest[{i}]={c} base={}",
+                base_rgb[i]
+            );
+        }
+
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        for elapsed in [0.1f32, 0.225, fade_s, 1.0] {
+            let base = death_color(elapsed).to_srgba();
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    death_text_color_at(elapsed, bad),
+                    death_color(elapsed),
+                    "elapsed={elapsed} bad_t={bad}"
+                );
+            }
+
+            let trough = death_text_color_at(elapsed, trough_t).to_srgba();
+            for (got, want) in [
+                (trough.red, base.red),
+                (trough.green, base.green),
+                (trough.blue, base.blue),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "elapsed={elapsed} trough got={got} want={want}"
+                );
+            }
+            assert!(
+                (trough.alpha - base.alpha * min_a).abs() < 1e-5,
+                "elapsed={elapsed} trough alpha={} want={}",
+                trough.alpha,
+                base.alpha * min_a
+            );
+
+            let hot = death_text_color_at(elapsed, crest_t).to_srgba();
+            for (i, (got, base_c)) in [
+                (hot.red, base.red),
+                (hot.green, base.green),
+                (hot.blue, base.blue),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let want = base_c + (crest[i] - base_c) * pull;
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "elapsed={elapsed} crest[{i}] got={got} want={want}"
+                );
+            }
+            assert!(
+                (hot.alpha - base.alpha).abs() < 1e-5,
+                "elapsed={elapsed} crest alpha={} want={}",
+                hot.alpha,
+                base.alpha
+            );
+
+            let mid = death_text_color_at(elapsed, 0.0).to_srgba();
+            for (i, (got, base_c)) in [
+                (mid.red, base.red),
+                (mid.green, base.green),
+                (mid.blue, base.blue),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let want = base_c + (crest[i] - base_c) * pull * 0.5;
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "elapsed={elapsed} mid[{i}] got={got} want={want}"
+                );
+            }
+            let want_mid_a = base.alpha * (min_a + (1.0 - min_a) * 0.5);
+            assert!(
+                (mid.alpha - want_mid_a).abs() < 1e-5,
+                "elapsed={elapsed} mid alpha={} want={want_mid_a}",
+                mid.alpha
+            );
+        }
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                death_text_color_at(bad, 0.19),
+                death_color(bad),
+                "bad_elapsed={bad}"
+            );
+        }
+
+        // Periodic over one full breath cycle.
+        let period = TAU / rate;
+        let a = death_text_color_at(0.45, 0.31).to_srgba();
+        let b = death_text_color_at(0.45, 0.31 + period).to_srgba();
+        for (got, want) in [
+            (a.red, b.red),
+            (a.green, b.green),
+            (a.blue, b.blue),
+            (a.alpha, b.alpha),
+        ] {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "period mismatch got={got} want={want}"
+            );
+        }
+
+        // 120-sample sweep over one cycle: finite, bounded, deterministic.
+        let base = death_color(0.45).to_srgba();
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = death_text_color_at(0.45, t).to_srgba();
+            assert!(
+                got.red.is_finite()
+                    && got.green.is_finite()
+                    && got.blue.is_finite()
+                    && got.alpha.is_finite(),
+                "i={i} t={t} got={got:?}"
+            );
+            for (i_ch, (c, base_c)) in [
+                (got.red, base.red),
+                (got.green, base.green),
+                (got.blue, base.blue),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let lo = base_c.min(crest[i_ch]) - 1e-5;
+                let hi = base_c.max(crest[i_ch]) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&c),
+                    "i={i} ch={i_ch} c={c} lo={lo} hi={hi}"
+                );
+            }
+            let a_lo = base.alpha * min_a - 1e-5;
+            let a_hi = base.alpha + 1e-5;
+            assert!(
+                (a_lo..=a_hi).contains(&got.alpha),
+                "i={i} t={t} alpha={} lo={a_lo} hi={a_hi}",
+                got.alpha
+            );
+            let again = death_text_color_at(0.45, t).to_srgba();
+            assert_eq!(got.red.to_bits(), again.red.to_bits(), "i={i} red");
+            assert_eq!(got.green.to_bits(), again.green.to_bits(), "i={i} green");
+            assert_eq!(got.blue.to_bits(), again.blue.to_bits(), "i={i} blue");
+            assert_eq!(got.alpha.to_bits(), again.alpha.to_bits(), "i={i} alpha");
+        }
+    }
+
+    #[test]
+    fn death_text_color_at_respects_fade_envelope() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest = DEATH_TEXT_TINT_CREST_RGB;
+        let pull = DEATH_TEXT_BREATH_PULL;
+        let min_a = DEATH_TEXT_BREATH_MIN_ALPHA;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let fade_s = DEATH_FADE_S;
+        let base_rgb = DEATH_TEXT_RGB;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+
+        for elapsed in [0.0f32, 1e-4, 0.1, 0.225, fade_s, 1.0] {
+            for t in [0.0f32, 0.19, 0.49, crest_t, trough_t] {
+                let a = death_text_color_at(elapsed, t).to_srgba().alpha;
+                let fade = death_fade_alpha(elapsed);
+                let s = 0.5 + 0.5 * (t * rate).sin();
+                let breath = min_a + (1.0 - min_a) * s;
+                assert!(
+                    (a - fade * breath).abs() < 1e-5,
+                    "elapsed={elapsed} t={t} a={a} want={}",
+                    fade * breath
+                );
+                assert!(
+                    a <= fade + 1e-5,
+                    "elapsed={elapsed} t={t} a={a} fade={fade}"
+                );
+                assert!(a >= 0.0, "elapsed={elapsed} t={t} a={a}");
+                if elapsed <= 0.0 {
+                    assert!(a.abs() < 1e-6, "elapsed={elapsed} t={t} a={a}");
+                }
+                if elapsed >= fade_s {
+                    assert!(
+                        (min_a - 1e-5..=1.0 + 1e-5).contains(&a),
+                        "elapsed={elapsed} t={t} a={a}"
+                    );
+                }
+            }
+        }
+
+        // Fixed breath phase, rising fade envelope: alpha non-decreasing.
+        let mut prev = -1.0f32;
+        for i in 0..50 {
+            let elapsed = fade_s * i as f32 / 49.0;
+            let a = death_text_color_at(elapsed, 0.19).to_srgba().alpha;
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                prev <= a + 1e-6,
+                "i={i} elapsed={elapsed} a={a} prev={prev}"
+            );
+            prev = a;
+        }
+
+        // Full lifetime: base red pulled fully by the crest factor at crest.
+        let got = death_text_color_at(1.0, crest_t).to_srgba();
+        for (i, (got_c, base_c)) in [
+            (got.red, base_rgb[0]),
+            (got.green, base_rgb[1]),
+            (got.blue, base_rgb[2]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let want = base_c + (crest[i] - base_c) * pull;
+            assert!(
+                (got_c - want).abs() < 1e-5,
+                "full[{i}] got={got_c} want={want}"
+            );
+        }
+        assert!((got.alpha - 1.0).abs() < 1e-5, "full alpha={}", got.alpha);
+
+        // Deterministic bits across repeated calls.
+        for (elapsed, t) in [(0.1f32, 0.19f32), (fade_s, 0.49), (1.0, crest_t)] {
+            let a = death_text_color_at(elapsed, t).to_srgba();
+            let b = death_text_color_at(elapsed, t).to_srgba();
+            assert_eq!(a.red.to_bits(), b.red.to_bits(), "red {elapsed} {t}");
+            assert_eq!(a.green.to_bits(), b.green.to_bits(), "green {elapsed} {t}");
+            assert_eq!(a.blue.to_bits(), b.blue.to_bits(), "blue {elapsed} {t}");
+            assert_eq!(a.alpha.to_bits(), b.alpha.to_bits(), "alpha {elapsed} {t}");
         }
     }
 
