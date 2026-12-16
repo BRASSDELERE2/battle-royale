@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#775)
+## Client feature/graphics pass (2026-12-15, PRs #394-#779)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3719,7 +3719,50 @@
   `wall_breach_flash_decays_from_peak_and_guards`,
   `wall_breach_edge_only_fires_on_inside_to_outside` and
   `wall_flash_combined_caps_takes_max_and_guards` added (existing tests
-  unchanged; 700 tests at merge).
+  unchanged; 702 tests at merge).
+- **Loot beacon shimmer (#778)**: `loot_visual.rs` adds
+  `pub const LOOT_BEAM_SHIMMER_AMP: f32 = 0.06` and
+  `pub const LOOT_BEAM_SHIMMER_RATE_RAD_PER_S: f32 = 2.6` right after
+  `LOOT_BEAM_BASE_ABOVE_HOVER_M` near the beam constants (before
+  `LOOT_HIGHLIGHT_SCALE`), plus pure
+  `pub fn loot_beam_shimmer(t: f32, phase: f32) -> f32` after
+  `loot_beam_scale_for`: returns exactly `1.0` for non-finite `t` or
+  `phase`; otherwise `1.0 + LOOT_BEAM_SHIMMER_AMP *
+  (t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase).sin()`, bounded
+  `0.94..=1.06`, positive, periodic with period
+  `TAU / LOOT_BEAM_SHIMMER_RATE_RAD_PER_S` (~2.4 s), finite and
+  deterministic. Wired in the `update_loot_visuals` loop:
+  `btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t) *
+  Vec3::splat(loot_beam_shimmer(t, phase))` using the existing per-slot
+  `phase = i as f32 * 0.9`, so every visible beacon shimmers gently out of
+  phase, layered uniformly across X/Y/Z on top of the per-weapon base beacon
+  scale and the highlighted-slot highlight breathing; beam position/height
+  centring, crate transforms, highlight lift/bob/spin/wobble and existing
+  helpers (`loot_beam_scale_for` etc.) stay unchanged. Module "Marker
+  beams"/"Pickup highlight" paragraphs and the loop comment updated; tests
+  `loot_beam_shimmer_bounded_guarded_and_periodic` and
+  `loot_beam_shimmer_layers_onto_beam_scale` added (existing tests
+  unchanged; 704 tests at merge).
+- **Ambient mote shared wind gust (#779)**: `ambient_fx.rs` adds
+  `pub const MOTE_GUST_AMP_M: f32 = 0.22`, `MOTE_GUST_Y_FACTOR: f32 =
+  0.25`, `MOTE_GUST_Z_FACTOR: f32 = 0.35` and `MOTE_GUST_RAD_PER_S: f32 =
+  0.32` right after `MOTE_SWAY_RATE_RAD_PER_S`, plus pure
+  `pub fn mote_gust(t: f32) -> Vec3` after `mote_sway`: non-finite `t` ->
+  `Vec3::ZERO`; otherwise with `p = t * MOTE_GUST_RAD_PER_S`,
+  `Vec3::new(p.sin(), (p * 2.0 + 0.7).sin() * MOTE_GUST_Y_FACTOR,
+  (p * 3.0 + 1.9).sin() * MOTE_GUST_Z_FACTOR) * MOTE_GUST_AMP_M`, bounded
+  `|x| <= 0.22` m, `|y| <= 0.055` m, `|z| <= 0.077` m, periodic with period
+  `TAU / 0.32` (~19.6 s), shared identically by every mote. Wired in
+  `mote_position`: `raw = mote_offset(index) + MOTE_DRIFT_MPS * t +
+  mote_sway(index, t) + mote_gust(t)` before the per-axis `wrap_axis`, so the
+  whole dust cloud surges gently together; module docs gained a "Shared
+  gust" paragraph after "Gentle sway" and the `mote_position` doc updated;
+  `update_motes` and `build_motes_mesh` stay unchanged. Existing composition
+  test `mote_sway_layers_onto_drift_in_mote_position` had only its expected
+  `raw` expression updated to include `+ mote_gust(t)` (all assertions
+  kept); tests `mote_gust_is_shared_bounded_periodic_and_guarded` and
+  `mote_position_includes_shared_gust_before_wrap` added (706 tests at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

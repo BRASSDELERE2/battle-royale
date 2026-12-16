@@ -963,7 +963,18 @@ Working, in the current build:
   scale 1.0 with zero lift and unit highlight beam, non-finite time yields
   the static bases (`LOOT_HIGHLIGHT_LIFT_M`, `LOOT_HIGHLIGHT_SCALE`,
   `LOOT_HIGHLIGHT_BEAM_SCALE`) and the old non-weapon helpers keep their
-  semantics; hovering crates
+  semantics; every visible loot beacon also carries a gentle per-slot
+  shimmer via `loot_beam_shimmer(t, phase)` = `1.0 + 0.06 * sin(t * 2.6 +
+  phase)` (`LOOT_BEAM_SHIMMER_AMP = 0.06`,
+  `LOOT_BEAM_SHIMMER_RATE_RAD_PER_S = 2.6`), returning exactly 1.0 for
+  non-finite time or phase, bounded 0.94..=1.06, positive and periodic with
+  period ~2.4 s, layered uniformly across X/Y/Z in the loot update loop as
+  `loot_beam_scale_for(...) * Vec3::splat(loot_beam_shimmer(t, phase))` with
+  the per-slot `phase = slot_index * 0.9` so neighbouring beacons shimmer
+  out of step on top of the per-weapon base beacon scale and the
+  highlighted-slot breathing, while beam position/height centring, crate
+  transforms, highlight lift/bob/spin/wobble and the existing helpers stay
+  unchanged; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin, and that wobble
   amplitude now scales per weapon via `loot_wobble_for(t, phase, weapon_id)` /
@@ -989,7 +1000,16 @@ Working, in the current build:
   contributing zero, added in `mote_position` before the existing box
   wrap/fade so the dust meanders instead of sliding in parallel lines
   while wrap, fade, twinkle, size twinkle, colour and the single pooled
-  mesh stay unchanged, and each mote carrying a fixed
+  mesh stay unchanged, and all motes now also share one slow wind-gust offset
+  via `mote_gust(t)` = `Vec3::new(p.sin(), (p * 2.0 + 0.7).sin() * 0.25,
+  (p * 3.0 + 1.9).sin() * 0.35) * 0.22` with `p = t * 0.32`
+  (`MOTE_GUST_AMP_M = 0.22`, `MOTE_GUST_Y_FACTOR = 0.25`,
+  `MOTE_GUST_Z_FACTOR = 0.35`, `MOTE_GUST_RAD_PER_S = 0.32` rad/s, ~19.6 s
+  cycle), zero for non-finite time and bounded to 0.22 m X, 0.055 m Y and
+  0.077 m Z, layered into `mote_position` after drift and per-mote sway and
+  before wrapping so the whole dust cloud surges gently together, with
+  per-mote sway/twinkle/tint and the mesh build unchanged, and each mote
+  carrying a fixed
   deterministic colour temperature interpolated from pale cool blue-white
   `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
   per-index hash `mote_color`, still combined with fade + twinkle and
