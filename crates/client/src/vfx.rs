@@ -154,8 +154,20 @@
 //! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
 //! are also slightly larger, [`FOOTSTEP_SPRINT_DUST_SCALE`] 1.2 vs the neutral
 //! walk 1.0) through [`VfxQueue::dust_puff_scaled`], so sprint strides kick up
-//! visibly more and bigger cubes. Walk strides, slide dust, grapple/death dust
-//! and fall-scaled landing dust are unchanged.
+//! visibly more and bigger cubes. Walk strides, slide dust and grapple/death
+//! dust are unchanged.
+//!
+//! Fall-scaled landing dust size: local and remote landings carry a cube size
+//! multiplier from the eased smoothstep runtime helper
+//! [`landing_dust_scale_eased`], which shares guards, thresholds and
+//! endpoints with the legacy linear [`landing_dust_scale`] (kept unchanged
+//! for compatibility and tests): neutral 1.0 when gentler than
+//! [`LANDING_DUST_MIN_VY`] or non-finite, 0.85 at -4 m/s, 1.15 at -8 m/s and
+//! 1.45 at -12 m/s and beyond. Gentle landings stay near the small size
+//! (0.94375 vs the legacy 1.0 at -6 m/s) while hard falls bloom to the full
+//! size late (1.35625 vs the legacy 1.3 at -10 m/s), with zero slope at both
+//! thresholds; landing dust counts, footstep dust, slide dust, camera dip and
+//! emit positions stay unchanged.
 //!
 //! Hit pops: the pooled hit-confirm diamond pop and its spark burst also carry
 //! a per-weapon `size_scale` (see [`hit_pop_weapon_scale`]), `life_scale`
@@ -771,8 +783,10 @@ pub enum VfxEvent {
     },
     /// Small ground-contact dust puff at `pos`. `count` is a base count
     /// scaled by `vfx_density` at emit. `size_scale` multiplies the cube
-    /// size only (see [`landing_dust_scale`]): it is sanitized at emit
-    /// (non-finite falls back to 1.0, finite values clamp to `[0.5, 1.5]`).
+    /// size only (see [`landing_dust_scale_eased`], the runtime landing-dust
+    /// size curve; the legacy linear [`landing_dust_scale`] stays for
+    /// compatibility and tests): it is sanitized at emit (non-finite falls
+    /// back to 1.0, finite values clamp to `[0.5, 1.5]`).
     /// The legacy [`VfxQueue::dust_puff`] API (walk strides, slides,
     /// grapple/death dust) always sends the neutral 1.0; fall-scaled landings
     /// and sprint strides use [`VfxQueue::dust_puff_scaled`].
@@ -926,8 +940,10 @@ impl VfxQueue {
         });
     }
     /// Small ground-contact puff with an explicit cube `size_scale`, used
-    /// for fall-speed-scaled landing puffs (see [`landing_dust_scale`]) and
-    /// sprint stride puffs (see [`footstep_dust_scale`]).
+    /// for fall-speed-scaled landing puffs (see [`landing_dust_scale_eased`],
+    /// the eased smoothstep runtime helper; legacy linear
+    /// [`landing_dust_scale`] stays for compatibility and tests) and sprint
+    /// stride puffs (see [`footstep_dust_scale`]).
     /// The scale is stored raw here and sanitized at emit time by
     /// `emit_burst` via [`sanitize_impact_scale`] (non-finite falls back to
     /// 1.0, finite values clamp to `[0.5, 1.5]`).
@@ -1346,7 +1362,9 @@ fn scaled_count(base: u32, density: f32) -> u32 {
 /// Vertical speed (m/s, negative = falling) at which a landing starts to
 /// raise dust. Walk-off step-downs land around 2 m/s (the audio `LandSoft`
 /// threshold) and puffs on every stair would read as noise; -4 m/s sits
-/// between the soft and hard landing sounds, so only real falls show.
+/// between the soft and hard landing sounds, so only real falls show. Shared
+/// by [`landing_dust_count`], the legacy linear [`landing_dust_scale`] and
+/// the runtime eased [`landing_dust_scale_eased`].
 pub const LANDING_DUST_MIN_VY: f32 = -4.0;
 /// Normal jump landings should stay subtle; hard falls top out at 10.
 pub const LANDING_DUST_MIN_COUNT: u32 = 5;
@@ -1354,15 +1372,21 @@ pub const LANDING_DUST_MAX_COUNT: u32 = 10;
 
 /// Fall speed (m/s) at which landing dust reaches its maximum cube size
 /// ([`LANDING_DUST_MAX_SCALE`]). Faster impacts keep the max size; they do
-/// not grow the cubes without bound.
+/// not grow the cubes without bound. Both the legacy linear
+/// [`landing_dust_scale`] and the runtime eased [`landing_dust_scale_eased`]
+/// saturate here, with zero slope at this threshold on the eased curve.
 pub const LANDING_DUST_FULL_SPEED_MPS: f32 = 12.0;
 /// Cube size multiplier for landing dust right at [`LANDING_DUST_MIN_VY`]:
 /// slightly smaller than the neutral 1.0 footstep/stride puff so soft
-/// landings stay subtle.
+/// landings stay subtle. Start of both the legacy linear
+/// [`landing_dust_scale`] and the runtime eased [`landing_dust_scale_eased`]
+/// ramps (zero slope at the threshold on the eased curve).
 pub const LANDING_DUST_MIN_SCALE: f32 = 0.85;
 /// Cube size multiplier for landing dust at or above
 /// [`LANDING_DUST_FULL_SPEED_MPS`]. Stays below 1.5 so
-/// [`sanitize_impact_scale`] preserves the full range untouched.
+/// [`sanitize_impact_scale`] preserves the full range untouched. End of both
+/// the legacy linear [`landing_dust_scale`] and the runtime eased
+/// [`landing_dust_scale_eased`] ramps.
 pub const LANDING_DUST_MAX_SCALE: f32 = 1.45;
 
 /// Base dust count for a landing from `prev_vy` (the previous tick/frame's
@@ -1378,15 +1402,18 @@ pub fn landing_dust_count(prev_vy: f32) -> u32 {
     ((-prev_vy).round() as u32).clamp(LANDING_DUST_MIN_COUNT, LANDING_DUST_MAX_COUNT)
 }
 
-/// Cube size multiplier for landing dust from `prev_vy` (same fall-speed
-/// semantics as [`landing_dust_count`]). Harder falls kick up visibly bigger
-/// cubes: linear from [`LANDING_DUST_MIN_SCALE`] (0.85) at
-/// [`LANDING_DUST_MIN_VY`] (-4 m/s) up to [`LANDING_DUST_MAX_SCALE`] (1.45)
-/// at [`LANDING_DUST_FULL_SPEED_MPS`] (12 m/s), then saturating. Returns the
-/// neutral 1.0 when gentler than [`LANDING_DUST_MIN_VY`] or for non-finite
-/// input, mirroring [`landing_dust_count`]'s gating so no landing dust is
-/// scaled when none is emitted. Always finite and within
+/// Legacy linear cube size multiplier for landing dust from `prev_vy` (same
+/// fall-speed semantics as [`landing_dust_count`]), kept unchanged for
+/// compatibility and tests; the runtime uses [`landing_dust_scale_eased`].
+/// Harder falls kick up visibly bigger cubes: linear from
+/// [`LANDING_DUST_MIN_SCALE`] (0.85) at [`LANDING_DUST_MIN_VY`] (-4 m/s) up
+/// to [`LANDING_DUST_MAX_SCALE`] (1.45) at [`LANDING_DUST_FULL_SPEED_MPS`]
+/// (12 m/s), then saturating. Returns the neutral 1.0 when gentler than
+/// [`LANDING_DUST_MIN_VY`] or for non-finite input, mirroring
+/// [`landing_dust_count`]'s gating so no landing dust is scaled when none is
+/// emitted. Always finite and within
 /// `[LANDING_DUST_MIN_SCALE, LANDING_DUST_MAX_SCALE]` for real landings.
+#[allow(dead_code)] // legacy linear landing-dust size curve kept for compatibility and tests; runtime uses landing_dust_scale_eased
 pub fn landing_dust_scale(prev_vy: f32) -> f32 {
     if !prev_vy.is_finite() || prev_vy > LANDING_DUST_MIN_VY {
         return 1.0;
@@ -1395,6 +1422,36 @@ pub fn landing_dust_scale(prev_vy: f32) -> f32 {
     let lo = -LANDING_DUST_MIN_VY;
     let t = ((speed - lo) / (LANDING_DUST_FULL_SPEED_MPS - lo)).clamp(0.0, 1.0);
     LANDING_DUST_MIN_SCALE + (LANDING_DUST_MAX_SCALE - LANDING_DUST_MIN_SCALE) * t
+}
+
+/// Eased cube size multiplier for landing dust from `prev_vy`: the runtime
+/// landing-dust size curve.
+///
+/// Same guards, thresholds and endpoints as the legacy linear
+/// [`landing_dust_scale`] (non-finite input and speeds gentler than
+/// [`LANDING_DUST_MIN_VY`] give the neutral 1.0, mirroring
+/// [`landing_dust_count`]'s zero-dust gating; `prev_vy` at or below
+/// [`LANDING_DUST_MIN_VY`] ramps from [`LANDING_DUST_MIN_SCALE`] 0.85 up to
+/// [`LANDING_DUST_MAX_SCALE`] 1.45 at [`LANDING_DUST_FULL_SPEED_MPS`] and
+/// saturates beyond), but the normalized ramp `t` is eased with the cubic
+/// smoothstep `s = t * t * (3.0 - 2.0 * t)` instead of staying linear.
+/// Endpoints and midpoint are preserved (0.85 at -4 m/s, 1.15 at -8 m/s,
+/// 1.45 at -12 m/s and beyond), gentle landings stay near the small size
+/// (0.87578125 vs the legacy 0.925 at -5 m/s; 0.94375 vs 1.0 at -6 m/s) and
+/// hard falls bloom to the full size late (1.35625 vs 1.3 at -10 m/s); both
+/// thresholds have zero slope, and the curve is non-decreasing as the fall
+/// gets harder. Always finite, bounded
+/// `[LANDING_DUST_MIN_SCALE, LANDING_DUST_MAX_SCALE]` for real landings,
+/// deterministic. Pure.
+pub fn landing_dust_scale_eased(prev_vy: f32) -> f32 {
+    if !prev_vy.is_finite() || prev_vy > LANDING_DUST_MIN_VY {
+        return 1.0;
+    }
+    let speed = (-prev_vy).min(LANDING_DUST_FULL_SPEED_MPS);
+    let lo = -LANDING_DUST_MIN_VY;
+    let t = ((speed - lo) / (LANDING_DUST_FULL_SPEED_MPS - lo)).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    LANDING_DUST_MIN_SCALE + (LANDING_DUST_MAX_SCALE - LANDING_DUST_MIN_SCALE) * s
 }
 
 /// Base dust count for one remote footstep. Two cubes read the contact
@@ -3424,6 +3481,107 @@ mod tests {
         let min_scale = LANDING_DUST_MIN_SCALE;
         assert!(min_scale > 0.5);
         assert!(max_scale <= 1.5);
+    }
+
+    #[test]
+    fn landing_dust_scale_eased_settles_smoothly() {
+        let min_vy = LANDING_DUST_MIN_VY;
+        let full = LANDING_DUST_FULL_SPEED_MPS;
+        let min_scale = LANDING_DUST_MIN_SCALE;
+        let max_scale = LANDING_DUST_MAX_SCALE;
+        assert!((min_vy + 4.0).abs() < 1e-6);
+        assert!((full - 12.0).abs() < 1e-6);
+        assert!((min_scale - 0.85).abs() < 1e-5);
+        assert!((max_scale - 1.45).abs() < 1e-5);
+        // Gating unchanged: non-finite and gentler-than-threshold speeds give
+        // the neutral 1.0 exactly, matching landing_dust_count == 0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(landing_dust_scale_eased(bad), 1.0, "vy {bad}");
+        }
+        for gentle in [min_vy + 0.5, 0.0, 5.0] {
+            assert_eq!(landing_dust_scale_eased(gentle), 1.0, "vy {gentle}");
+            assert_eq!(landing_dust_count(gentle), 0, "vy {gentle}");
+        }
+        // Endpoints and smoothstep interior values (0.85 at -4 m/s, 1.45 at
+        // -12 m/s, span 0.6 over the 8 m/s ramp).
+        assert!((landing_dust_scale_eased(min_vy) - min_scale).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-5.0) - 0.87578125).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-6.0) - 0.94375).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-8.0) - 1.15).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-10.0) - 1.35625).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-full) - max_scale).abs() < 1e-5);
+        assert!((landing_dust_scale_eased(-40.0) - max_scale).abs() < 1e-5);
+        // Zero slope at both thresholds: just inside the ramp the eased curve
+        // stays very close to the endpoint values.
+        assert!((landing_dust_scale_eased(min_vy - 0.01) - min_scale).abs() < 1e-4);
+        assert!((landing_dust_scale_eased(-full + 0.01) - max_scale).abs() < 1e-4);
+        // Sweep from gently falling to well past terminal speed: finite,
+        // exact neutral above the threshold, bounded and non-decreasing as
+        // the fall gets harder below it, and bit-deterministic.
+        let mut prev_below: Option<f32> = None;
+        for i in 0..=99 {
+            let prev_vy = -3.0 - (i as f32) * 0.2;
+            let s = landing_dust_scale_eased(prev_vy);
+            assert!(s.is_finite(), "non-finite scale at prev_vy={prev_vy}");
+            assert_eq!(
+                s.to_bits(),
+                landing_dust_scale_eased(prev_vy).to_bits(),
+                "not deterministic at prev_vy={prev_vy}"
+            );
+            if prev_vy > min_vy {
+                assert_eq!(s, 1.0, "ungated neutral at prev_vy={prev_vy}");
+                prev_below = None;
+            } else {
+                assert!(s >= min_scale - 1e-5, "below min at prev_vy={prev_vy}");
+                assert!(s <= max_scale + 1e-5, "above max at prev_vy={prev_vy}");
+                if let Some(prev) = prev_below {
+                    assert!(s >= prev - 1e-7, "scale decreased at prev_vy={prev_vy}");
+                }
+                prev_below = Some(s);
+            }
+        }
+    }
+
+    #[test]
+    fn landing_dust_scale_eased_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let min_vy = LANDING_DUST_MIN_VY;
+        let full = LANDING_DUST_FULL_SPEED_MPS;
+        let min_scale = LANDING_DUST_MIN_SCALE;
+        let max_scale = LANDING_DUST_MAX_SCALE;
+        // Endpoints and guards match the legacy linear curve.
+        for vy in [3.0f32, 0.0, -3.9, min_vy, -full, -40.0] {
+            let eased = landing_dust_scale_eased(vy);
+            let legacy = landing_dust_scale(vy);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint mismatch at vy={vy}: eased={eased} legacy={legacy}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(landing_dust_scale_eased(bad), 1.0, "vy {bad}");
+            assert_eq!(landing_dust_scale(bad), 1.0, "vy {bad}");
+        }
+        // Midpoint preserved (-8 m/s, t=0.5, s=0.5).
+        let mid_vy = 0.5 * (min_vy - full);
+        assert!((mid_vy + 8.0).abs() < 1e-6);
+        assert!((landing_dust_scale_eased(-8.0) - landing_dust_scale(-8.0)).abs() < 1e-5);
+        // Gentle quarter (-6 m/s, t=0.25): eased softens below legacy.
+        let quarter_vy = -6.0;
+        let quarter_eased = landing_dust_scale_eased(quarter_vy);
+        let quarter_legacy = landing_dust_scale(quarter_vy);
+        assert!(quarter_eased <= quarter_legacy - 1e-3);
+        assert!(quarter_eased >= min_scale - 1e-5);
+        // Hard three-quarter (-10 m/s, t=0.75): eased ramps above legacy.
+        let three_quarter_vy = -10.0;
+        let three_quarter_eased = landing_dust_scale_eased(three_quarter_vy);
+        let three_quarter_legacy = landing_dust_scale(three_quarter_vy);
+        assert!(three_quarter_eased >= three_quarter_legacy + 1e-3);
+        assert!(three_quarter_eased <= max_scale + 1e-5);
+        // Deterministic.
+        assert_eq!(
+            landing_dust_scale_eased(-7.3).to_bits(),
+            landing_dust_scale_eased(-7.3).to_bits()
+        );
     }
 
     #[test]

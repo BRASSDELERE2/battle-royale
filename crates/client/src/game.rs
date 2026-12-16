@@ -150,6 +150,17 @@
 //! quarters of the full fraction). Decay rates, guards, thresholds and all
 //! camera/viewmodel offsets stay unchanged.
 //!
+//! Landing dust cube size: local and remote landing puffs take their size
+//! multiplier from the eased smoothstep runtime helper
+//! [`landing_dust_scale_eased`] in vfx.rs (sharing guards and the -4/-12 m/s
+//! thresholds with the legacy linear `landing_dust_scale`, which stays
+//! unchanged for compatibility and tests). Gentle landings stay near the
+//! small size (0.87578125 vs the legacy 0.925 at -5 m/s) while hard falls
+//! bloom to the full size late (1.35625 vs the legacy 1.3 at -10 m/s), with
+//! endpoints and midpoint preserved. Dust counts ([`landing_dust_count`]),
+//! footstep dust, the landing camera dip ([`landing_dip_scale_eased`]) and
+//! emit positions stay unchanged.
+//!
 //! Viewmodel recoil kick: each local shot sets [`LocalPlayer::recoil`] from
 //! [`viewmodel_kick_scale`] (sniper 1.35, shotgun 1.25, lmg 0.8, smg 0.55,
 //! rifle/unknown 1.0) and `update_viewmodel` settles it via
@@ -261,7 +272,7 @@ use shared::world::WorldQuery;
 use crate::menu::{MenuScreen, MenuState};
 use crate::vfx::{
     casing_eject_for, footstep_dust_count, footstep_dust_scale, landing_dust_count,
-    landing_dust_scale,
+    landing_dust_scale_eased,
 };
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -2738,17 +2749,21 @@ fn fixed_tick(
     }
     // Landing dust: same airborne -> grounded edge as the landing sound,
     // but only for impacts hard enough to kick anything up. prev_vy is
-    // last tick's descent speed (pre-contact), so both the cube count and
-    // the puff size track the impact (harder falls kick up more, bigger
-    // cubes; gentler landings keep the small near-threshold size). Counts
-    // are base values; vfx.rs scales them by density.
+    // last tick's descent speed (pre-contact), so the cube count and the
+    // puff size both track the impact. Counts are base values; vfx.rs scales
+    // them by density. The puff size uses the eased smoothstep ramp
+    // (`landing_dust_scale_eased`, same guards and -4/-12 m/s thresholds as
+    // the legacy linear `landing_dust_scale`, which stays for compatibility
+    // and tests): gentle landings stay near the small size and hard falls
+    // bloom to the full size late. Footstep dust, the landing camera dip
+    // (`landing_dip_scale_eased`) and emit positions are unchanged.
     if !local.prev_grounded && predicted.grounded && predicted.alive {
         let count = landing_dust_count(local.prev_vy);
         if count > 0 {
             vfx_q.dust_puff_scaled(
                 predicted.pos + Vec3::Y * 0.05,
                 count,
-                landing_dust_scale(local.prev_vy),
+                landing_dust_scale_eased(local.prev_vy),
             );
         }
         // Landing camera dip: kick the eye down proportional to the
@@ -3652,13 +3667,19 @@ fn update_remotes(
         // Remote landing: airborne -> grounded edge. prev_vy is the last
         // frame's replicated vertical speed, i.e. the descent speed just
         // before contact (same source semantics as local.prev_vy), driving
-        // both the dust count and the fall-speed-scaled puff size.
+        // both the dust count and the fall-speed-scaled puff size through
+        // the eased smoothstep ramp (`landing_dust_scale_eased`), matching
+        // the local landing dust curve.
         let was_grounded = remotes.grounded.get(&id).copied().unwrap_or(false);
         if !was_grounded && grounded {
             let prev_vy = remotes.prev_vy.get(&id).copied().unwrap_or(0.0);
             let count = landing_dust_count(prev_vy);
             if count > 0 {
-                vfx_q.dust_puff_scaled(pos + Vec3::Y * 0.05, count, landing_dust_scale(prev_vy));
+                vfx_q.dust_puff_scaled(
+                    pos + Vec3::Y * 0.05,
+                    count,
+                    landing_dust_scale_eased(prev_vy),
+                );
             }
         }
         remotes.grounded.insert(id, grounded);
