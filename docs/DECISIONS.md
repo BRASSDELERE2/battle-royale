@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1059)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1061)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8003,6 +8003,55 @@
   (existing legacy tests `viewmodel_bob_scale_per_weapon_and_catalog` and
   `viewmodel_bob_offsets_scale_with_weapon_and_guard` pass unchanged; 1012
   tests at merge: 1010 baseline + 2).
+- **Cubic smoothstep eased reload-bar fill colour ramp (#1061)**: `hud.rs`
+  adds documented public pure `reload_bar_color_weight_eased(progress)` right
+  before the legacy `reload_bar_fill_color`: non-finite `progress` -> 0.0;
+  else `p = progress.clamp(0.0, 1.0)` and cubic smoothstep
+  `p * p * (3.0 - 2.0 * p)` (guards: non-finite or `<= 0` -> 0.0, `>= 1` ->
+  1.0; `0.25` -> `0.15625`, `0.5` -> `0.5`, `0.75` -> `0.84375`, near start
+  `0.01` -> ~0.000298 (`<= 1e-3`), near end `0.99` -> ~0.999702 (`>= 0.999`);
+  bounded `0.0..=1.0`, non-decreasing, zero slope at empty and full reload
+  progress, finite/deterministic/pure), and
+  `reload_bar_fill_color_eased(progress)` right after the legacy linear
+  mirror: sanitises progress exactly like legacy (non-finite -> 0.0, finite
+  clamped `0..=1`), `w = reload_bar_color_weight_eased(progress)`, and
+  per-channel sRGB-lerps `lo + (hi - lo) * w` from `RELOAD_BAR_COLOR`
+  `(1.0, 0.78, 0.32, 0.95)` to `RELOAD_BAR_DONE_COLOR`
+  `(1.0, 0.95, 0.72, 1.0)` including alpha. Endpoints (0.0, 1.0) and
+  midpoint (0.5) match the legacy linear fill exactly; at progress `0.25`
+  (weight `0.15625`) red `1.0`, green `0.8065625` (legacy `0.8225`), blue
+  `0.3825` (legacy `0.42`), alpha `0.9578125` (legacy `0.9625`), and at
+  `0.75` (weight `0.84375`) green `0.9234375` (legacy `0.9075`), blue
+  `0.6575` (legacy `0.62`), alpha `0.9921875` (legacy `0.9875`) - the eased
+  ramp holds the warm amber a little longer near the start and settles more
+  gently into the bright pale gold near completion; non-finite progress ->
+  legacy start colour, bounded per channel between the start and done
+  channels, finite/deterministic/pure. `reload_bar_live_color_eased(progress,
+  t)` right after the legacy linear `reload_bar_live_color` takes
+  `base = reload_bar_fill_color_eased(progress).to_srgba()`, `m =
+  reload_bar_breath_scale(t)` (unchanged: non-finite `t` -> 1.0; else `s =
+  0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` at rate 5.0 rad/s and
+  `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)` with amp 0.10, 0.90x at trough
+  to 1.0x at crest, 0.95x at `t = 0`) and returns
+  `Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)`:
+  non-finite `t` -> `m = 1.0` reproduces
+  the eased fill colour; parity with the legacy live colour at progress 0.0,
+  0.5, 1.0 for finite `t`; at progress `0.25` with `t = 0` eased green
+  `0.7662344` vs legacy `0.781375` and blue `0.363375` vs legacy `0.399`
+  (dimmer/warmer toward start), at `0.75` green `0.8772656` vs legacy
+  `0.862125` and blue `0.624625` vs legacy `0.589` (brighter toward done),
+  alpha preserved, RGB bounded `0.0..=1.0`, finite/deterministic/pure.
+  Runtime `update_reload_bar` sets the fill colour via
+  `reload_bar_live_color_eased(progress, time.elapsed_secs())` while
+  reloading (non-flash visible frames). Legacy linear
+  `reload_bar_fill_color` and `reload_bar_live_color` keep their
+  bodies/signatures unchanged (the latter marked `#[allow(dead_code)]` for
+  compatibility and tests). Module reload-bar bullet,
+  `RELOAD_BAR_COLOR`/`RELOAD_BAR_DONE_COLOR` docs and helper docs updated;
+  tests `reload_bar_color_eased_settles_smoothly` and
+  `reload_bar_live_color_eased_matches_legacy_and_smoothsteps_interior`
+  added (existing reload-bar and ammo-bar tests unchanged; 1014 tests at
+  merge: 1012 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
