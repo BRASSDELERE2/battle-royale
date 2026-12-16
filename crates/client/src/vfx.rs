@@ -103,7 +103,14 @@
 //! damped scale via [`impact_dust_speed`] (base
 //! [`IMPACT_DUST_BASE_SPEED`] = 0.8 m/s, sniper 0.96, SMG 0.72,
 //! rifle/unknown exactly 0.8), while the dust count (3, density-scaled) and
-//! the chip behavior stay as before.
+//! the chip behavior stay as before. Impact and death voxel chips also ease
+//! their cumulative tumble angle linearly over life via
+//! [`chip_tumble_angle_scale`]`(t01)`, shedding [`CHIP_TUMBLE_DECAY`] = 0.4 of
+//! their angular sweep by the end of life (multiplier 1.0 -> 0.6,
+//! instantaneous rate 1.0x -> 0.2x spin, still positive so the tumble never
+//! reverses), so flying debris spins fastest right at impact and settles into
+//! a calmer tumble as it falls, while casings and muzzle smoke keep their own
+//! easing and dust/sparks keep constant-rate tumble.
 //!
 //! Footstep dust: local and remote stride puffs use [`footstep_dust_count`]
 //! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
@@ -301,13 +308,16 @@ pub fn decal_spawn_pop(age: f32) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
-    /// Warm voxel chips flying off an impact point (gravity, tumble).
+    /// Warm voxel chips flying off an impact point (gravity, tumble that
+    /// eases off over life via [`chip_tumble_angle_scale`] so debris spins
+    /// fastest at impact and settles as it falls).
     ImpactChip,
     /// Pale expanding cubes (gravity-less, drag, grow-then-shrink).
     Dust,
     /// Small bright fast sparks (grapple attach).
     Spark,
-    /// Red/dark chips for death puffs (bigger, mixed with dust).
+    /// Red/dark chips for death puffs (bigger, mixed with dust, tumble eased
+    /// over life via [`chip_tumble_angle_scale`] like impact chips).
     DeathChip,
     /// Small brass shell casing ejected from the local gun on each shot
     /// (gravity, light drag, tumbling that eases off over its life via
@@ -1361,6 +1371,15 @@ pub const CASING_TUMBLE_DECAY: f32 = 0.35;
 /// = 0.1x, still positive so the tumble never reverses).
 pub const MUZZLE_SMOKE_TUMBLE_DECAY: f32 = 0.45;
 
+/// Fraction of its total tumble angle an impact or death voxel chip sheds by
+/// the end of its life: the cumulative tumble multiplier eases linearly from
+/// 1.0 at spawn to `1.0 - CHIP_TUMBLE_DECAY` (0.6) at the end of life via
+/// [`chip_tumble_angle_scale`], so flying debris spins fastest at impact and
+/// settles into a calmer tumble as it falls (instantaneous rate starts at
+/// 1.0x spin and ends at `1.0 - 2.0 * CHIP_TUMBLE_DECAY` = 0.2x, still
+/// positive so the tumble never reverses).
+pub const CHIP_TUMBLE_DECAY: f32 = 0.4;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1501,6 +1520,26 @@ pub fn muzzle_smoke_tumble_angle_scale(t01: f32) -> f32 {
     }
     let t = t01.clamp(0.0, 1.0);
     1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t
+}
+
+/// Cumulative tumble-angle multiplier for an impact or death voxel chip at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life): non-finite
+/// input returns 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and
+/// returns `1.0 - CHIP_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn
+/// down to `1.0 - CHIP_TUMBLE_DECAY` (0.6) at the end of life. Multiplying a
+/// chip's `spin * age` rotation angles by this factor keeps the rotation
+/// continuous and monotonic (instantaneous rate starts at 1.0x spin and ends
+/// at `1.0 - 2.0 * CHIP_TUMBLE_DECAY` = 0.2x at the end), so debris spins
+/// fastest at impact and settles into a calmer tumble as it falls; casings
+/// and muzzle-smoke wisps keep their own easing helpers and dust/sparks keep
+/// their constant-rate tumble unchanged. Always finite and in
+/// `[1.0 - CHIP_TUMBLE_DECAY, 1.0]` = [0.6, 1.0]; deterministic. Pure.
+pub fn chip_tumble_angle_scale(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - CHIP_TUMBLE_DECAY * t
 }
 
 fn setup_vfx_pool(
@@ -1929,13 +1968,17 @@ fn update_vfx(
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
-            // Ejected casings and muzzle-smoke wisps ease off their tumble spin
-            // over life so brass slows into a weightier roll and fresh smoke
-            // calms as it rises; other kinds keep constant-rate tumble.
+            // Ejected casings, muzzle-smoke wisps and impact/death voxel chips
+            // ease off their tumble spin over life so brass slows into a
+            // weightier roll, fresh smoke calms as it rises and flying debris
+            // settles as it falls; dust and sparks keep constant-rate tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
                     p.age * muzzle_smoke_tumble_angle_scale(p.age / p.life)
+                }
+                ParticleKind::ImpactChip | ParticleKind::DeathChip => {
+                    p.age * chip_tumble_angle_scale(p.age / p.life)
                 }
                 _ => p.age,
             };
@@ -3655,6 +3698,138 @@ mod tests {
         for i in 0..=100 {
             let t01 = i as f32 / 100.0;
             let sweep = age * t01 * muzzle_smoke_tumble_angle_scale(t01);
+            assert!(
+                sweep > prev_sweep,
+                "cumulative angle did not increase at t01={t01}: {sweep} <= {prev_sweep}"
+            );
+            prev_sweep = sweep;
+        }
+        // Deterministic.
+        assert_eq!(eased_end, eased_end_via_helper);
+    }
+
+    #[test]
+    fn chip_tumble_angle_scale_eases_and_guards() {
+        let decay = CHIP_TUMBLE_DECAY;
+        assert!((decay - 0.4).abs() < 1e-6, "decay was {decay}");
+        let floor = 1.0 - decay;
+        assert!((floor - 0.6).abs() < 1e-6, "floor was {floor}");
+        // Non-finite inputs fall back to no easing.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(chip_tumble_angle_scale(bad), 1.0, "bad input {bad}");
+        }
+        assert!((chip_tumble_angle_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(0.5) - (1.0 - decay * 0.5)).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(0.5) - 0.8).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(1.0) - floor).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(1.0) - 0.6).abs() < 1e-6);
+        // Out-of-range finite inputs clamp to [0, 1].
+        assert!((chip_tumble_angle_scale(-0.5) - 1.0).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(2.0) - floor).abs() < 1e-6);
+        // Deterministic.
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert_eq!(chip_tumble_angle_scale(t), chip_tumble_angle_scale(t));
+        }
+        // Sweep: finite, bounded, non-increasing, and cumulative tumble
+        // angle strictly increasing (continuous monotonic rotation).
+        let samples = 100;
+        let mut prev_scale = f32::INFINITY;
+        let mut prev_angle = -1.0_f32;
+        for i in 0..=samples {
+            let t01 = i as f32 / samples as f32;
+            let scale = chip_tumble_angle_scale(t01);
+            assert!(scale.is_finite(), "non-finite scale at t01={t01}");
+            assert!(
+                scale >= floor - 1e-6 && scale <= 1.0 + 1e-6,
+                "scale {scale} out of bounds at t01={t01}"
+            );
+            assert!(
+                scale <= prev_scale,
+                "scale increased at t01={t01}: {scale} > {prev_scale}"
+            );
+            prev_scale = scale;
+            let angle = t01 * scale;
+            assert!(
+                angle > prev_angle,
+                "cumulative angle did not increase at t01={t01}: {angle} <= {prev_angle}"
+            );
+            prev_angle = angle;
+        }
+    }
+
+    #[test]
+    fn chip_tumble_angle_scale_keeps_spawn_and_monotonic_rotation() {
+        let decay = CHIP_TUMBLE_DECAY;
+        let floor = 1.0 - decay;
+        // Spawn scale is exactly 1.0 so a fresh chip's rotation equals the
+        // old constant-rate formula.
+        assert_eq!(chip_tumble_angle_scale(0.0), 1.0);
+        assert!((chip_tumble_angle_scale(1.0) - (1.0 - decay)).abs() < 1e-6);
+        assert!((chip_tumble_angle_scale(1.0) - 0.6).abs() < 1e-6);
+        // Instantaneous angular rate at end of life stays positive so the
+        // rotation never reverses: 1.0 - 2.0 * decay = 0.2.
+        let end_rate = 1.0 - 2.0 * decay;
+        assert!(end_rate > 0.0, "end rate {end_rate} should be positive");
+        assert!((end_rate - 0.2).abs() < 1e-6, "end rate was {end_rate}");
+        // Small non-wrapping probe spin: uneased axis angles <= 0.54 rad, well
+        // below half a turn, so the geodesic angle from identity is monotonic.
+        let spin = Vec3::new(3.0, 2.0, 2.5);
+        let age = 0.18;
+        let uneased = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age,
+            spin.y * age,
+            spin.z * age,
+        );
+        let eased_end = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age * floor,
+            spin.y * age * floor,
+            spin.z * age * floor,
+        );
+        for q in [uneased, eased_end] {
+            assert!(
+                q.is_finite(),
+                "chip rotation quaternion should be finite: {q:?}"
+            );
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "rotations should be unit length, got {}",
+                q.length_squared()
+            );
+        }
+        let scale_at_end = chip_tumble_angle_scale(1.0);
+        let eased_end_via_helper = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age * scale_at_end,
+            spin.y * age * scale_at_end,
+            spin.z * age * scale_at_end,
+        );
+        assert!(
+            (eased_end.dot(eased_end_via_helper) - 1.0).abs() < 1e-6,
+            "eased end quaternion should match helper scale"
+        );
+        let angle_from_identity = |q: Quat| 2.0 * q.w.abs().clamp(-1.0, 1.0).acos();
+        let uneased_angle = angle_from_identity(uneased);
+        let eased_end_angle = angle_from_identity(eased_end);
+        assert!(
+            uneased_angle.is_finite() && eased_end_angle.is_finite(),
+            "angles should be finite: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        assert!(
+            eased_end_angle < uneased_angle,
+            "eased end angle {eased_end_angle} should be smaller than uneased {uneased_angle}"
+        );
+        assert!(
+            uneased_angle - eased_end_angle > 1e-3,
+            "chip should visibly settle: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        // Cumulative angle sweep strictly increasing over 100 samples.
+        let mut prev_sweep = -1.0_f32;
+        for i in 0..=100 {
+            let t01 = i as f32 / 100.0;
+            let sweep = age * t01 * chip_tumble_angle_scale(t01);
             assert!(
                 sweep > prev_sweep,
                 "cumulative angle did not increase at t01={t01}: {sweep} <= {prev_sweep}"
