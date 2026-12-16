@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#952)
+## Client feature/graphics pass (2026-12-15, PRs #394-#954)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6056,6 +6056,27 @@
   tests `decal_fade_scale_scaled_eased_holds_then_melts_and_guards` and
   `decal_fade_scale_scaled_eased_stays_above_linear_and_melts_faster`
   added (existing tests unchanged; 897 tests at merge).
+- **Death-screen text scale breath (#954)**: `hud.rs` adds documented public
+  `DEATH_TEXT_BREATH_SCALE_AMP: f32 = 0.02` right after
+  `DEATH_TEXT_BREATH_RAD_PER_S` (3.2), plus documented pure guarded
+  `pub fn death_text_breath_scale(t: f32) -> f32` right after
+  `death_text_color_at`: non-finite `t` returns 1.0 exactly; otherwise
+  `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t *
+  DEATH_TEXT_BREATH_RAD_PER_S)` (`1.0 + 0.02 * sin(t * 3.2)`), oscillating
+  0.98..=1.02 at the same 3.2 rad/s phase as the tint/alpha breath (crest
+  1.02 with warm bright tint and full fade alpha; trough 0.98 with base
+  death red at 84% fade alpha); always finite and positive, bounded
+  `0.98..=1.02`, periodic with `TAU / 3.2` (~1.96 s), deterministic. Wired
+  in `update_hud`'s death text branch inside `if let Some(mut tr) = tr`
+  alongside the unchanged settle slide translation as `let scale =
+  Vec2::splat(death_text_breath_scale(t)); if tr.scale != scale { tr.scale =
+  scale; }` (written only when changed); colour pulse
+  (`death_text_color_at`), font pop (`death_font_size`), settle slide
+  (`death_slide_px`), text, visibility and alive reset unchanged. Module
+  docs death-screen bullet, loop comment and constant/helper docs updated;
+  tests `death_text_breath_scale_breathes_bounded_and_guards` and
+  `death_text_breath_scale_is_periodic_and_centered` added (existing tests
+  unchanged; 899 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

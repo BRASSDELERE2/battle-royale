@@ -1009,7 +1009,23 @@ Working, in the current build:
   `death_color(hud.death_fade_timer)`, while the static `death_color` /
   `death_fade_alpha` / `death_font_size` / `death_slide_px` helpers,
   font-size pop, slide-up, visibility and alive reset (`death_fade_timer =
-  0.0`) stay unchanged.
+  0.0`) stay unchanged. In sync with that tint/alpha pulse the label's
+  `UiTransform.scale` also breathes via the pure guarded
+  `death_text_breath_scale(t)` helper (`DEATH_TEXT_BREATH_SCALE_AMP = 0.02`,
+  documented right after `DEATH_TEXT_BREATH_RAD_PER_S`): non-finite `t`
+  returns 1.0 exactly; otherwise `1.0 + DEATH_TEXT_BREATH_SCALE_AMP *
+  sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`, i.e. `1.0 + 0.02 * sin(t * 3.2)`,
+  oscillating 0.98..=1.02 at the same 3.2 rad/s phase as the tint/alpha
+  breath, so the crest (1.02) lines up with the warm bright tint and full
+  fade alpha while the trough (0.98) sits at the base death red and 84% fade
+  alpha; always finite and positive, bounded `0.98..=1.02`, periodic with
+  `TAU / 3.2` (~1.96 s), deterministic. It is wired in `update_hud`'s death
+  text branch (inside `if let Some(mut tr) = tr`, alongside the unchanged
+  settle slide translation) as `let scale =
+  Vec2::splat(death_text_breath_scale(t)); if tr.scale != scale { tr.scale =
+  scale; }`, so `UiTransform.scale` is written only when changed; the
+  translation settle slide, colour pulse (`death_text_color_at`), font pop
+  (`death_font_size`), text, visibility and alive reset stay unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red
