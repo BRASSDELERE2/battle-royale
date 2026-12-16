@@ -2134,8 +2134,10 @@ Working, in the current build:
   fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop via
   `let spawn_pop = match p.kind { ParticleKind::Spark =>
   spark_spawn_pop(p.age), ParticleKind::Casing => casing_spawn_pop(p.age),
+  ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
   _ => 1.0 };` then `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`,
-  so sparks keep their pop, muzzle smoke, chips, dust puffs and hit pops
+  so sparks keep their pop, casings keep theirs and fresh chips get the chip
+  pop below, while muzzle smoke, dust puffs, hit pops and all other kinds
   multiply by exactly 1.0 and stay unchanged, and tumble easing, physics,
   hide-when-expired, emitters, decals, muzzle flashes and pooling are
   untouched. Fresh brass casings also play a brief one-shot spawn scale pop
@@ -2146,8 +2148,19 @@ Working, in the current build:
   always finite, bounded 1.0..=1.22, non-increasing as `age` grows,
   deterministic), multiplied with the unchanged casing shrink curve
   `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop for
-  `ParticleKind::Casing` only, so dust, muzzle smoke, chips, hit pops,
-  decals, physics, tumble easing and emission are unchanged.
+  `ParticleKind::Casing` only, so dust, muzzle smoke, hit pops, decals,
+  physics, tumble easing and emission are unchanged. Fresh voxel chips
+  (impact and death debris) also play a brief one-shot spawn scale pop via
+  the pure guarded `chip_spawn_pop(age)` helper (`CHIP_SPAWN_POP_S = 0.05`
+  s, `CHIP_SPAWN_POP_AMP = 0.28`): 1.28x their shrink-curve size at spawn
+  (`age <= 0.0`), decaying linearly back to 1.0x by 0.05 s (non-finite `age`
+  or `age >= 0.05` returns 1.0; bounded 1.0..=1.28, non-increasing as `age`
+  grows, finite and deterministic), multiplied with the unchanged chip
+  shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle
+  loop for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only (sparks
+  keep `spark_spawn_pop`, casings keep `casing_spawn_pop`, and dust, muzzle
+  smoke and hit pops multiply by 1.0), so tumble easing, physics, emission
+  and all other particle kinds are unchanged.
   While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
