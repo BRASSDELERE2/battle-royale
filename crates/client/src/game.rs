@@ -209,6 +209,22 @@
 //! `punch_decay`, `hit_flinch_decay`, `hit_flinch_decay_for`, `land_dip_decay`,
 //! `land_dip_decay_for`) stay unchanged for compatibility and tests.
 //!
+//! Eased camera motion curves: the first-person walk-bob amplitude and strafe
+//! bank target use cubic smoothstep responses (`s = t * t * (3.0 - 2.0 * t)`)
+//! via [`camera_bob_weight_eased`] / [`camera_bob_offset_eased`] and
+//! [`strafe_lean_target_eased`] (wired in `update_camera`). Guards, endpoints
+//! and midpoints are preserved (rest, dead, non-finite and non-positive
+//! `sprint_speed` give `0.0`; full sprint and beyond give the full amplitude
+//! or roll; half speed gives the same value as the legacy linear curve), while
+//! both curves have zero slope at rest and at full sprint / the lateral clamp
+//! ends, so gentle walks and strafes soften (quarter sprint bob weight 0.15625
+//! vs 0.25, quarter-reference bank 0.15625 vs 0.25 of the peak) and near-max
+//! motion settles in sooner (three-quarter bob weight 0.84375 vs 0.75,
+//! three-quarter-reference bank 0.84375 vs 0.75). The per-frame smoothing
+//! (`strafe_lean_step_for`), raw weights and legacy linear
+//! [`camera_bob_offset`] / [`strafe_lean_target`] curves stay unchanged for
+//! compatibility and tests.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size, total damage per shot (`damage * pellets`), fire
@@ -656,7 +672,7 @@ pub struct LocalPlayer {
     pub dry_fire_kick: f32,
     /// Smoothed strafe camera bank roll (radians, within
     /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`): eased toward
-    /// `strafe_lean_target(strafe_lateral_speed(vel, yaw))` each frame in
+    /// `strafe_lean_target_eased(strafe_lateral_speed(vel, yaw))` each frame in
     /// `update_camera` via [`strafe_lean_step_for`] (which delegates to
     /// [`strafe_lean_step`] with `dt` scaled by the per-weapon
     /// [`strafe_lean_response_scale`], so heavy weapons bank slower and the SMG
@@ -684,9 +700,10 @@ pub struct LocalPlayer {
     pub pending_tracers: Vec<(Vec3, Vec3, f32, f32)>,
     /// Accumulated walk-bob phase (radians): advanced in `fixed_tick` by
     /// horizontal speed * dt * 1.6. The viewmodel uses `(bob_phase * 2.0).sin()`
-    /// for its vertical bob, and [`camera_bob_offset`] uses the same phase so
-    /// the first-person eye and weapon bob together (up to
-    /// [`CAMERA_BOB_AMP_M`] at full sprint, zero at rest or when dead).
+    /// for its vertical bob, and [`camera_bob_offset_eased`] uses the same phase
+    /// so the first-person eye and weapon bob together (up to
+    /// [`CAMERA_BOB_AMP_M`] at full sprint via the cubic smoothstep
+    /// [`camera_bob_weight_eased`], zero at rest or when dead).
     pub bob_phase: f32,
     pub step_sched: FootstepScheduler,
     pub prev_grounded: bool,
@@ -4483,16 +4500,38 @@ pub fn viewmodel_dry_fire_offset(kick: f32, weapon_id: &str) -> (f32, f32) {
 
 /// Maximum vertical eye offset (metres) of the walk bob at full sprint: a
 /// subtle ~8 mm rise/fall that gives walking and sprinting a touch of head-bob
-/// weight without disturbing aim. Scales linearly with horizontal speed and
-/// is zero at rest, when dead, or for degenerate inputs.
+/// weight without disturbing aim. The runtime display amplitude is eased with
+/// horizontal speed through the cubic smoothstep [`camera_bob_weight_eased`]
+/// (wired via [`camera_bob_offset_eased`]), so it settles gently at rest and
+/// at full sprint while matching the linear endpoints; the legacy linear
+/// [`camera_bob_offset`] curve stays unchanged for compatibility and tests. At
+/// rest, when dead, or for degenerate inputs the offset is exactly zero.
 pub const CAMERA_BOB_AMP_M: f32 = 0.008;
+
+/// Eased walk-bob amplitude weight in `0.0..=1.0` for horizontal `speed` and
+/// `sprint_speed`: normalize `s = (speed.max(0.0) / sprint_speed).clamp(0, 1)`
+/// and apply the cubic smoothstep `s * s * (3.0 - 2.0 * s)`, so the bob fades
+/// in with zero slope at rest and flattens with zero slope at full sprint
+/// while keeping the linear curve's midpoint (`0.5 -> 0.5`). Non-finite
+/// `speed` or `sprint_speed` or `sprint_speed <= 0.0` yield `0.0`; `speed <= 0`
+/// yields `0.0` and `speed >= sprint_speed` yields `1.0`. Always finite and
+/// bounded `0.0..=1.0`, non-decreasing in `speed`; pure and deterministic.
+pub fn camera_bob_weight_eased(speed: f32, sprint_speed: f32) -> f32 {
+    if !speed.is_finite() || !sprint_speed.is_finite() || sprint_speed <= 0.0 {
+        return 0.0;
+    }
+    let s = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0);
+    s * s * (3.0 - 2.0 * s)
+}
 
 /// Vertical eye-bob offset in metres for the shared first-person camera:
 /// `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * (speed / sprint_speed).clamp(0, 1)`
 /// while alive, exactly 0.0 when not alive, at zero/negative speed, or for
 /// non-finite inputs or non-positive sprint_speed. Phase matches the
 /// viewmodel's vertical bob (`bob_phase * 2.0`) so head and weapon ride
-/// together; bounded `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`.
+/// together; bounded `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`. Legacy linear
+/// speed scaling kept unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy linear camera bob curve kept for compatibility and tests; runtime uses camera_bob_offset_eased
 pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
     if !alive
         || !bob_phase.is_finite()
@@ -4504,6 +4543,26 @@ pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: b
     }
     let amt = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0);
     (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * amt
+}
+
+/// Vertical eye-bob offset in metres for the shared first-person camera with
+/// the cubic smoothstep speed response: same guards and phase as
+/// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
+/// non-positive sprint_speed yield exactly `0.0`), then
+/// `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)`.
+/// Zero slope in speed at rest and at full sprint (`0.5` weight at half
+/// sprint, `0.15625` at quarter, `0.84375` at three-quarter), bounded
+/// `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`; pure and deterministic.
+pub fn camera_bob_offset_eased(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
+    if !alive
+        || !bob_phase.is_finite()
+        || !speed.is_finite()
+        || !sprint_speed.is_finite()
+        || sprint_speed <= 0.0
+    {
+        return 0.0;
+    }
+    (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
 }
 
 // ---------------------------------------------------------------------------
@@ -4871,6 +4930,9 @@ pub fn footstep_sprinting(horizontal_speed: f32) -> bool {
 pub const STRAFE_ROLL_RAD: f32 = 0.02;
 /// Lateral speed (m/s) relative to the camera yaw that produces the full
 /// [`STRAFE_ROLL_RAD`] bank. Above this speed the target clamps to the peak.
+/// The runtime target eases toward this peak through the cubic smoothstep
+/// [`strafe_lean_target_eased`] (zero slope at rest and at the clamp ends)
+/// while the legacy linear [`strafe_lean_target`] stays unchanged.
 pub const STRAFE_REF_SPEED_MPS: f32 = 5.0;
 /// Exponential smoothing rate (weight per second) of
 /// [`LocalPlayer::strafe_lean`]: at 9.0 /s the bank eases to ~90% of the way
@@ -4896,12 +4958,32 @@ pub fn strafe_lateral_speed(vel: Vec3, yaw: f32) -> f32 {
 /// Target strafe bank roll (radians) for a signed lateral speed: scale by
 /// `1.0 / STRAFE_REF_SPEED_MPS`, clamp to `-1.0..=1.0`, and multiply by
 /// [`STRAFE_ROLL_RAD`]. Non-finite speeds yield `0.0`; the result is always
-/// finite and within `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`.
+/// finite and within `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`. Legacy linear
+/// curve kept unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy linear strafe bank curve kept for compatibility and tests; runtime uses strafe_lean_target_eased
 pub fn strafe_lean_target(lateral_speed: f32) -> f32 {
     if !lateral_speed.is_finite() {
         return 0.0;
     }
     (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0) * STRAFE_ROLL_RAD
+}
+
+/// Target strafe bank roll (radians) for a signed lateral speed using the
+/// cubic smoothstep response: normalize
+/// `r = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0)`, then
+/// `r * |r| * (3.0 - 2.0 * |r|) * STRAFE_ROLL_RAD`, an odd-symmetric
+/// smoothstep with zero slope at zero lateral speed and at the clamp ends
+/// (`±STRAFE_REF_SPEED_MPS`). Non-finite speeds yield exactly `0.0`, as does
+/// zero speed; the result is always finite, within
+/// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`, odd-symmetric and non-decreasing in
+/// `lateral_speed`; pure and deterministic.
+pub fn strafe_lean_target_eased(lateral_speed: f32) -> f32 {
+    if !lateral_speed.is_finite() {
+        return 0.0;
+    }
+    let r = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0);
+    let a = r.abs();
+    r * a * (3.0 - 2.0 * a) * STRAFE_ROLL_RAD
 }
 
 /// Advance the strafe bank roll one frame toward `target` over `dt` seconds:
@@ -5563,11 +5645,14 @@ fn update_camera(
     // through the cubic smoothstep `land_dip_weight_eased` (smoothstep(0) is
     // exactly 0.0), so at land_dip 0.0 the dip offset is exactly 0.0, and the
     // bob is exactly 0.0 at rest, when dead, or for non-finite inputs so the
-    // eye is unchanged.
+    // eye is unchanged. The walk-bob amplitude uses the cubic smoothstep
+    // `camera_bob_weight_eased` via `camera_bob_offset_eased`, easing the
+    // display amplitude to zero slope at rest and at full sprint while the
+    // legacy linear `camera_bob_offset` curve stays unchanged.
     let punch_w = cam_punch_weight_eased(local.cam_punch);
     let flinch_w = hit_flinch_weight_eased(local.hit_flinch);
     let dip_w = land_dip_weight_eased(local.land_dip);
-    let bob = camera_bob_offset(
+    let bob = camera_bob_offset_eased(
         local.bob_phase,
         hspeed,
         world.cfg.sprint_speed,
@@ -5578,11 +5663,14 @@ fn update_camera(
     // Strafe bank: ease the camera roll slightly into sideways movement
     // relative to the view yaw, relaxing back to upright when not strafing or
     // when dead. The easing rate scales per weapon (heavy guns bank a little
-    // slower, the SMG snappier, rifle baseline). At rest strafe_lean is exactly
-    // 0.0.
+    // slower, the SMG snappier, rifle baseline), and the bank target uses the
+    // cubic smoothstep `strafe_lean_target_eased`, so the target roll eases
+    // with zero slope at rest and at the lateral speed clamp endpoints while
+    // the per-frame smoothing and raw weights stay unchanged. At rest
+    // strafe_lean is exactly 0.0.
     let lateral = strafe_lateral_speed(local.state.vel, cam.yaw);
     let lean_target = if local.state.alive {
-        strafe_lean_target(lateral)
+        strafe_lean_target_eased(lateral)
     } else {
         0.0
     };
@@ -13623,6 +13711,294 @@ mod tests {
             let phase = i as f32 * 0.11;
             assert_eq!(camera_bob_offset(phase, 0.0, sprint, true), 0.0);
         }
+    }
+
+    #[test]
+    fn camera_motion_weight_eased_settles_smoothly() {
+        // Walk-bob amplitude weight: cubic smoothstep over normalized speed.
+        let sprint = 10.0_f32;
+        assert!(sprint > 0.0 && sprint.is_finite());
+
+        for &(speed, sprint_speed) in &[
+            (f32::NAN, sprint),
+            (sprint, f32::NAN),
+            (sprint, f32::INFINITY),
+            (f32::NEG_INFINITY, sprint),
+            (sprint, 0.0),
+            (sprint, -5.0),
+            (0.0, sprint),
+            (-3.0, sprint),
+        ] {
+            assert_eq!(
+                camera_bob_weight_eased(speed, sprint_speed),
+                0.0,
+                "speed {speed} sprint {sprint_speed}"
+            );
+        }
+
+        let quarter = camera_bob_weight_eased(sprint * 0.25, sprint);
+        assert!((quarter - 0.15625).abs() < 1e-5, "quarter gave {quarter}");
+        let half = camera_bob_weight_eased(sprint * 0.5, sprint);
+        assert!((half - 0.5).abs() < 1e-5, "half gave {half}");
+        let three_quarter = camera_bob_weight_eased(sprint * 0.75, sprint);
+        assert!(
+            (three_quarter - 0.84375).abs() < 1e-5,
+            "three-quarter gave {three_quarter}"
+        );
+        let full = camera_bob_weight_eased(sprint, sprint);
+        assert!((full - 1.0).abs() < 1e-5, "full gave {full}");
+        let over = camera_bob_weight_eased(sprint * 2.5, sprint);
+        assert!((over - 1.0).abs() < 1e-5, "over gave {over}");
+
+        // Zero slope near rest and near full sprint.
+        let near_rest = camera_bob_weight_eased(sprint * 0.01, sprint);
+        assert!(
+            (0.0..=1e-3).contains(&near_rest),
+            "near rest gave {near_rest}"
+        );
+        let near_full = camera_bob_weight_eased(sprint * 0.99, sprint);
+        assert!(
+            (0.999..=1.0 + 1e-5).contains(&near_full),
+            "near full gave {near_full}"
+        );
+
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..100 {
+            let s = i as f32 / 99.0;
+            let speed = s * sprint;
+            let v = camera_bob_weight_eased(speed, sprint);
+            assert!(v.is_finite(), "speed {speed} gave {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "speed {speed} gave {v}");
+            assert!(v >= prev - 1e-5, "speed {speed}: {v} fell below {prev}");
+            prev = v;
+        }
+
+        assert_eq!(
+            camera_bob_weight_eased(3.0, sprint).to_bits(),
+            camera_bob_weight_eased(3.0, sprint).to_bits()
+        );
+
+        // Strafe-bank target: odd-symmetric cubic smoothstep roll.
+        let roll = STRAFE_ROLL_RAD;
+        let ref_speed = STRAFE_REF_SPEED_MPS;
+        assert!((roll - 0.02).abs() < 1e-6, "roll {roll}");
+        assert!((ref_speed - 5.0).abs() < 1e-6, "ref {ref_speed}");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(strafe_lean_target_eased(bad), 0.0, "speed {bad}");
+        }
+        assert_eq!(strafe_lean_target_eased(0.0), 0.0);
+
+        for (frac, expected) in [
+            (0.25_f32, 0.15625_f32),
+            (0.5, 0.5),
+            (0.75, 0.84375),
+            (1.0, 1.0),
+            (10.0, 1.0),
+        ] {
+            let got = strafe_lean_target_eased(ref_speed * frac);
+            let want = expected * roll;
+            assert!((got - want).abs() < 1e-6, "frac {frac}: {got} vs {want}");
+        }
+
+        // Odd symmetry: negative lateral speeds mirror positive ones.
+        for x in [0.5_f32, 1.25, 2.5, 3.75, 5.0, 7.5] {
+            let pos = strafe_lean_target_eased(x);
+            let neg = strafe_lean_target_eased(-x);
+            assert!((pos + neg).abs() < 1e-6, "x {x}: pos {pos} neg {neg}");
+        }
+
+        // Zero slope near rest and near the reference clamp.
+        let near_rest = strafe_lean_target_eased(ref_speed * 0.01);
+        assert!(near_rest.abs() <= 1e-3 * roll, "near rest gave {near_rest}");
+        let near_full = strafe_lean_target_eased(ref_speed * 0.99);
+        assert!(
+            (0.999 * roll..=roll + 1e-5).contains(&near_full),
+            "near full gave {near_full}"
+        );
+
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..100 {
+            let s = -2.0 + 4.0 * i as f32 / 99.0;
+            let lateral = s * ref_speed;
+            let v = strafe_lean_target_eased(lateral);
+            assert!(v.is_finite(), "lateral {lateral} gave {v}");
+            assert!(
+                (-roll - 1e-5..=roll + 1e-5).contains(&v),
+                "lateral {lateral} gave {v}"
+            );
+            assert!(v >= prev - 1e-5, "lateral {lateral}: {v} fell below {prev}");
+            prev = v;
+        }
+
+        assert_eq!(
+            strafe_lean_target_eased(1.234).to_bits(),
+            strafe_lean_target_eased(1.234).to_bits()
+        );
+    }
+
+    #[test]
+    fn camera_motion_eased_matches_legacy_and_smoothsteps_interior() {
+        use std::f32::consts::FRAC_PI_4;
+
+        let sprint = 10.0_f32;
+        let phase = FRAC_PI_4;
+        let amp = CAMERA_BOB_AMP_M;
+        assert!((amp - 0.008).abs() < 1e-6, "amp {amp}");
+        assert!(((phase * 2.0).sin() - 1.0).abs() < 1e-6);
+
+        // Endpoints and guards match the legacy linear bob exactly (within 1e-6).
+        let cases = [
+            (0.0_f32, sprint, true),
+            (sprint, sprint, true),
+            (sprint * 2.5, sprint, true),
+            (sprint, 0.0, true),
+            (sprint, -5.0, true),
+            (f32::NAN, sprint, true),
+            (sprint, f32::NAN, true),
+            (f32::INFINITY, sprint, true),
+            (sprint, sprint, false),
+            (0.3, 0.0, true),
+            (0.3, -2.0, true),
+        ];
+        for &(speed, sprint_speed, alive) in &cases {
+            let eased = camera_bob_offset_eased(phase, speed, sprint_speed, alive);
+            let legacy = camera_bob_offset(phase, speed, sprint_speed, alive);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "speed {speed} sprint {sprint_speed} alive {alive}: {eased} vs {legacy}"
+            );
+        }
+
+        // Midpoint parity, interior smoothstep deviations at peak phase.
+        let eased_mid = camera_bob_offset_eased(phase, sprint * 0.5, sprint, true);
+        let legacy_mid = camera_bob_offset(phase, sprint * 0.5, sprint, true);
+        assert!(
+            (eased_mid - legacy_mid).abs() < 1e-6,
+            "midpoint: {eased_mid} vs {legacy_mid}"
+        );
+
+        let eased_quarter = camera_bob_offset_eased(phase, sprint * 0.25, sprint, true);
+        let legacy_quarter = camera_bob_offset(phase, sprint * 0.25, sprint, true);
+        assert!(
+            eased_quarter <= legacy_quarter - 1e-4,
+            "quarter: {eased_quarter} vs {legacy_quarter}"
+        );
+        assert!(
+            (eased_quarter - 0.00125).abs() < 1e-5,
+            "quarter {eased_quarter}"
+        );
+
+        let eased_three = camera_bob_offset_eased(phase, sprint * 0.75, sprint, true);
+        let legacy_three = camera_bob_offset(phase, sprint * 0.75, sprint, true);
+        assert!(
+            eased_three >= legacy_three + 1e-4,
+            "three-quarter: {eased_three} vs {legacy_three}"
+        );
+        assert!(
+            (eased_three - 0.00675).abs() < 1e-5,
+            "three-quarter {eased_three}"
+        );
+
+        // Trough phase at quarter sprint: eased magnitude is closer to zero.
+        let trough_phase = 3.0 * FRAC_PI_4;
+        let eased_trough = camera_bob_offset_eased(trough_phase, sprint * 0.25, sprint, true);
+        let legacy_trough = camera_bob_offset(trough_phase, sprint * 0.25, sprint, true);
+        assert!(
+            eased_trough >= legacy_trough + 1e-4,
+            "trough: {eased_trough} vs {legacy_trough}"
+        );
+
+        // Bounded by the amplitude across phases and speeds.
+        for i in 0..100 {
+            let ph = i as f32 * 0.13;
+            for &frac in &[0.0_f32, 0.25, 0.5, 0.75, 1.0, 2.5] {
+                let off = camera_bob_offset_eased(ph, sprint * frac, sprint, true);
+                assert!(off.is_finite(), "phase {ph} frac {frac} gave {off}");
+                assert!(
+                    (-amp..=amp).contains(&off),
+                    "phase {ph} frac {frac} gave {off}"
+                );
+            }
+        }
+
+        assert_eq!(
+            camera_bob_offset_eased(0.37, sprint * 0.4, sprint, true).to_bits(),
+            camera_bob_offset_eased(0.37, sprint * 0.4, sprint, true).to_bits()
+        );
+
+        // Strafe bank eased target vs legacy linear curve.
+        let roll = STRAFE_ROLL_RAD;
+        let ref_speed = STRAFE_REF_SPEED_MPS;
+        for &speed in &[
+            0.0_f32,
+            ref_speed,
+            -ref_speed,
+            ref_speed * 50.0,
+            -ref_speed * 50.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let eased = strafe_lean_target_eased(speed);
+            let legacy = strafe_lean_target(speed);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "speed {speed}: {eased} vs {legacy}"
+            );
+        }
+
+        for &sign in &[1.0_f32, -1.0] {
+            let mid = sign * ref_speed * 0.5;
+            let eased = strafe_lean_target_eased(mid);
+            let legacy = strafe_lean_target(mid);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "midpoint {mid}: {eased} vs {legacy}"
+            );
+        }
+
+        let eased_qp = strafe_lean_target_eased(ref_speed * 0.25);
+        let legacy_qp = strafe_lean_target(ref_speed * 0.25);
+        assert!(
+            eased_qp <= legacy_qp - 1e-4,
+            "quarter pos: {eased_qp} vs {legacy_qp}"
+        );
+        assert!((eased_qp - 0.003125).abs() < 1e-5, "quarter pos {eased_qp}");
+
+        let eased_qn = strafe_lean_target_eased(-ref_speed * 0.25);
+        let legacy_qn = strafe_lean_target(-ref_speed * 0.25);
+        assert!(
+            eased_qn >= legacy_qn + 1e-4,
+            "quarter neg: {eased_qn} vs {legacy_qn}"
+        );
+        assert!((eased_qn + 0.003125).abs() < 1e-5, "quarter neg {eased_qn}");
+
+        let eased_tp = strafe_lean_target_eased(ref_speed * 0.75);
+        let legacy_tp = strafe_lean_target(ref_speed * 0.75);
+        assert!(
+            eased_tp >= legacy_tp + 1e-4,
+            "three-quarter pos: {eased_tp} vs {legacy_tp}"
+        );
+
+        let eased_tn = strafe_lean_target_eased(-ref_speed * 0.75);
+        let legacy_tn = strafe_lean_target(-ref_speed * 0.75);
+        assert!(
+            eased_tn <= legacy_tn - 1e-4,
+            "three-quarter neg: {eased_tn} vs {legacy_tn}"
+        );
+
+        for i in 0..200 {
+            let turn = -2.0 + 4.0 * i as f32 / 199.0;
+            let r = strafe_lean_target_eased(turn * ref_speed);
+            assert!(r.is_finite(), "turn {turn} gave {r}");
+            assert!((-roll..=roll).contains(&r), "turn {turn} gave {r}");
+        }
+
+        assert_eq!(
+            strafe_lean_target_eased(1.234).to_bits(),
+            strafe_lean_target_eased(1.234).to_bits()
+        );
     }
 
     #[test]
