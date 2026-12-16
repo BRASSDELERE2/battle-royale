@@ -62,10 +62,18 @@
 //! a subtle warm tint ([`SUN_TINT_WARM_RGB`], crest) — red rises and
 //! blue drops slightly, so the additive glare swells and warms at the
 //! crest while multiplying the baked vertex core/halo colours (which
-//! stay untouched). The disc's translation and orientation (and the dome
-//! and cloud layers) stay untouched, so the glare subtly shimmers and
-//! warms without visibly moving the sun; a non-finite clock falls back
-//! to neutral tint and resting scale.
+//! stay untouched). A secondary quick glare flicker from the pure
+//! guarded [`sun_glare_flicker`] helper (`1.0 + SUN_GLARE_FLICKER_AMP *
+//! sin(t * SUN_GLARE_FLICKER_RAD_PER_S)`, `SUN_GLARE_FLICKER_AMP` =
+//! 0.035, `SUN_GLARE_FLICKER_RAD_PER_S` = 4.3, bounded 0.965..=1.035;
+//! non-finite `t` -> 1.0) is layered onto both the scale and the warm
+//! tint by [`sun_pulse_scale_at`] and [`sun_pulse_tint_at`], which
+//! multiply the unchanged [`sun_pulse_scale`] / [`sun_pulse_tint`] base
+//! values by the flicker; `pulse_sun_disc` uses the `_at` wrappers so
+//! the glare glints like a hot light source. The disc's translation and
+//! orientation (and the dome and cloud layers) stay untouched, so the
+//! glare subtly shimmers and warms without visibly moving the sun; a
+//! non-finite clock still falls back to neutral tint and resting scale.
 //!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
@@ -164,6 +172,16 @@ pub const SUN_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 /// crest: red rises and blue drops slightly, so the additive glow warms
 /// as the disc swells ([`sun_pulse_tint`]).
 pub const SUN_TINT_WARM_RGB: [f32; 3] = [1.06, 1.0, 0.86];
+/// Fractional amplitude of the secondary quick glare flicker layered onto the
+/// sun disc's slow breathing pulse: the flicker multiplier swings between
+/// `1.0 - SUN_GLARE_FLICKER_AMP` (0.965x) and `1.0 + SUN_GLARE_FLICKER_AMP`
+/// (1.035x) via [`sun_glare_flicker`], giving the additive solar glare a
+/// lively hot-light glint on top of the gentle 0.8 rad/s pulse.
+pub const SUN_GLARE_FLICKER_AMP: f32 = 0.035;
+/// Angular rate (radians per second) of the secondary sun glare flicker
+/// (~1.46 s per full cycle at 4.3 rad/s, much quicker than the 0.8 rad/s
+/// base sun pulse).
+pub const SUN_GLARE_FLICKER_RAD_PER_S: f32 = 4.3;
 
 /// White-hot disc centre (linear HDR RGBA; channels above 1.0 tonemap
 /// to a white core like the rest of the scene).
@@ -564,6 +582,50 @@ pub fn sun_pulse_tint(t: f32) -> [f32; 3] {
         SUN_TINT_NEUTRAL_RGB[1] + (SUN_TINT_WARM_RGB[1] - SUN_TINT_NEUTRAL_RGB[1]) * s,
         SUN_TINT_NEUTRAL_RGB[2] + (SUN_TINT_WARM_RGB[2] - SUN_TINT_NEUTRAL_RGB[2]) * s,
     ]
+}
+
+/// Quick secondary sun glare flicker multiplier at time `t` seconds:
+/// non-finite `t` returns 1.0 (no flicker); otherwise `1.0 +
+/// SUN_GLARE_FLICKER_AMP * sin(t * SUN_GLARE_FLICKER_RAD_PER_S)`. Bounded
+/// `[1.0 - SUN_GLARE_FLICKER_AMP, 1.0 + SUN_GLARE_FLICKER_AMP]`
+/// (0.965..=1.035), positive, periodic with period
+/// `TAU / SUN_GLARE_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn sun_glare_flicker(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + SUN_GLARE_FLICKER_AMP * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin()
+}
+
+/// Final sun-disc uniform scale at time `t` seconds: the unchanged
+/// [`sun_pulse_scale`]`(t)` multiplied by [`sun_glare_flicker`]`(t)` so the
+/// slow breathing pulse carries the quick glare glint. Non-finite `t`
+/// returns exactly 1.0 (resting scale, same as the base helper); otherwise
+/// always finite positive and bounded in `[(1.0 - SUN_PULSE_AMP) * (1.0 -
+/// SUN_GLARE_FLICKER_AMP), (1.0 + SUN_PULSE_AMP) * (1.0 +
+/// SUN_GLARE_FLICKER_AMP)]` (about 0.9505..=1.0505). Pure.
+pub fn sun_pulse_scale_at(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    sun_pulse_scale(t) * sun_glare_flicker(t)
+}
+
+/// Final linear RGB sun-disc material tint at time `t` seconds: each channel
+/// of the unchanged [`sun_pulse_tint`]`(t)` multiplied by
+/// [`sun_glare_flicker`]`(t)` so the warming pulse also glints brighter and
+/// dimmer at the fast flicker rate. Non-finite `t` returns
+/// [`SUN_TINT_NEUTRAL_RGB`] exactly (same fallback as the base helper);
+/// otherwise always finite and positive, each channel bounded between
+/// `min(neutral, warm) * (1.0 - AMP)` and `max(neutral, warm) * (1.0 + AMP)`
+/// (roughly 0.830..=1.097). Pure.
+pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SUN_TINT_NEUTRAL_RGB;
+    }
+    let base = sun_pulse_tint(t);
+    let f = sun_glare_flicker(t);
+    [base[0] * f, base[1] * f, base[2] * f]
 }
 
 /// Base-alpha multiplier for the high wispy cloud layer at time `t`
@@ -1034,11 +1096,13 @@ fn drift_clouds(
 }
 
 /// Gently breathe the sun disc: scale every [`SunDisc`] entity
-/// uniformly by [`sun_pulse_scale`] and tint its shared material's
-/// `base_color` by [`sun_pulse_tint`] at the current elapsed time, so the
+/// uniformly by [`sun_pulse_scale_at`] and tint its shared material's
+/// `base_color` by [`sun_pulse_tint_at`] at the current elapsed time, so the
 /// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) and warms at
 /// the crest (neutral white at the trough, multiplying the baked vertex
-/// core/halo colours). Translation and rotation are left untouched, so
+/// core/halo colours), with the quick glare flicker from
+/// [`sun_glare_flicker`] layered onto both the scale and the warm tint by
+/// the `_at` wrappers. Translation and rotation are left untouched, so
 /// the sun never visibly moves; the computed scale is always finite and
 /// a non-finite clock falls back to neutral tint. Uses
 /// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
@@ -1050,8 +1114,8 @@ fn pulse_sun_disc(
     mut suns: Query<(&mut Transform, &MeshMaterial3d<StandardMaterial>), With<SunDisc>>,
 ) {
     let t = time.elapsed_secs();
-    let scale = Vec3::splat(sun_pulse_scale(t));
-    let tint = sun_pulse_tint(t);
+    let scale = Vec3::splat(sun_pulse_scale_at(t));
+    let tint = sun_pulse_tint_at(t);
     let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
     for (mut transform, mat_handle) in &mut suns {
         transform.scale = scale;
@@ -1789,6 +1853,134 @@ mod tests {
                 assert!((a[i] - b[i]).abs() < 1e-4);
             }
         }
+    }
+
+    #[test]
+    fn sun_glare_flicker_bounded_guards_and_periodic() {
+        let amp = SUN_GLARE_FLICKER_AMP;
+        let rate = SUN_GLARE_FLICKER_RAD_PER_S;
+        assert!((amp - 0.035).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 4.3).abs() < 1e-6, "rate {rate}");
+        assert!(amp > 0.0 && amp < 0.1, "amp out of range: {amp}");
+        assert!(rate > SUN_PULSE_RATE, "flicker rate {rate} not quicker");
+        // Non-finite time disables the flicker exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sun_glare_flicker(bad), 1.0);
+        }
+        // t = 0 is the midpoint of the flicker range.
+        assert!((sun_glare_flicker(0.0) - 1.0).abs() < 1e-6);
+        // Crest and trough of the sine.
+        let t_crest = std::f32::consts::TAU / (4.0 * rate);
+        let t_trough = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        assert!(
+            (sun_glare_flicker(t_crest) - (1.0 + amp)).abs() < 1e-5,
+            "crest {} vs {}",
+            sun_glare_flicker(t_crest),
+            1.0 + amp
+        );
+        assert!(
+            (sun_glare_flicker(t_trough) - (1.0 - amp)).abs() < 1e-5,
+            "trough {} vs {}",
+            sun_glare_flicker(t_trough),
+            1.0 - amp
+        );
+        // Periodic with period TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        assert!(
+            (sun_glare_flicker(0.31 + period) - sun_glare_flicker(0.31)).abs() < 1e-4,
+            "flicker not periodic"
+        );
+        // Bounded, positive, finite and deterministic across a full cycle.
+        let lo = 1.0 - amp - 1e-6;
+        let hi = 1.0 + amp + 1e-6;
+        for i in 0..200 {
+            let t = i as f32 * period / 200.0;
+            let f = sun_glare_flicker(t);
+            assert!(f.is_finite(), "non-finite flicker {f} at t={t}");
+            assert!((lo..=hi).contains(&f), "flicker {f} out of bounds at t={t}");
+            assert!(f > 0.0, "non-positive flicker {f} at t={t}");
+            assert_eq!(f, sun_glare_flicker(t));
+        }
+    }
+
+    #[test]
+    fn sun_pulse_layers_flicker_onto_base_pulse() {
+        let tau = std::f32::consts::TAU;
+        let amp = SUN_GLARE_FLICKER_AMP;
+        let rate = SUN_GLARE_FLICKER_RAD_PER_S;
+        let crest = tau / (4.0 * rate);
+        for t in [0.0f32, 0.31, 1.2, crest, 3.0 * crest, 7.5] {
+            let f = sun_glare_flicker(t);
+            assert!(
+                (sun_pulse_scale_at(t) - sun_pulse_scale(t) * f).abs() < 1e-6,
+                "scale_at mismatch at t={t}"
+            );
+            let base = sun_pulse_tint(t);
+            let tint = sun_pulse_tint_at(t);
+            for ch in 0..3 {
+                assert!(
+                    (tint[ch] - base[ch] * f).abs() < 1e-6,
+                    "tint_at mismatch at t={t} channel {ch}"
+                );
+                assert!(tint[ch].is_finite() && tint[ch] > 0.0);
+            }
+        }
+        // Sweep 1.5 base cycles: bounded, positive, finite, deterministic.
+        let scale_lo = (1.0 - SUN_PULSE_AMP) * (1.0 - amp) - 1e-5;
+        let scale_hi = (1.0 + SUN_PULSE_AMP) * (1.0 + amp) + 1e-5;
+        for i in 0..150 {
+            let t = i as f32 * tau * 1.5 / 150.0;
+            let s = sun_pulse_scale_at(t);
+            assert!(s.is_finite() && s > 0.0, "bad scale_at {s} at t={t}");
+            assert!(
+                (scale_lo..=scale_hi).contains(&s),
+                "scale_at {s} out of bounds at t={t}"
+            );
+            let tint = sun_pulse_tint_at(t);
+            for ch in 0..3 {
+                let lo = SUN_TINT_NEUTRAL_RGB[ch].min(SUN_TINT_WARM_RGB[ch]) * (1.0 - amp) - 1e-5;
+                let hi = SUN_TINT_NEUTRAL_RGB[ch].max(SUN_TINT_WARM_RGB[ch]) * (1.0 + amp) + 1e-5;
+                assert!(
+                    tint[ch].is_finite() && tint[ch] > 0.0,
+                    "bad tint_at channel {ch} at t={t}"
+                );
+                assert!(
+                    (lo..=hi).contains(&tint[ch]),
+                    "tint_at channel {ch} value {} out of bounds at t={t}",
+                    tint[ch]
+                );
+            }
+            assert_eq!(s, sun_pulse_scale_at(t));
+            assert_eq!(tint, sun_pulse_tint_at(t));
+        }
+        // Non-finite time falls back to rest scale and neutral tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sun_pulse_scale_at(bad), 1.0);
+            let tint = sun_pulse_tint_at(bad);
+            for ch in 0..3 {
+                assert!((tint[ch] - SUN_TINT_NEUTRAL_RGB[ch]).abs() < 1e-6);
+            }
+        }
+        // At t = 0 both sines vanish, so the wrappers match the base pulse:
+        // resting scale 1.0 and the base midpoint tint (neutral-to-warm lerp
+        // at s = 0.5), not the trough neutral.
+        assert!((sun_pulse_scale_at(0.0) - 1.0).abs() < 1e-6);
+        let rest_tint = sun_pulse_tint_at(0.0);
+        let base_mid = sun_pulse_tint(0.0);
+        for ch in 0..3 {
+            assert!(
+                (rest_tint[ch] - base_mid[ch]).abs() < 1e-6,
+                "tint_at(0) channel {ch} {} vs base {}",
+                rest_tint[ch],
+                base_mid[ch]
+            );
+        }
+        // The quick flicker swings further from 1.0 than the slow base pulse
+        // at the flicker's crest.
+        assert!(
+            (sun_glare_flicker(crest) - 1.0).abs() > (sun_pulse_scale(crest) - 1.0).abs(),
+            "flicker contribution is not larger than the base pulse"
+        );
     }
 
     #[test]
