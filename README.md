@@ -2272,7 +2272,24 @@ Working, in the current build:
   starts 1.25x its spawn size then swells and shrinks as before while
   sparks, casings and chips keep their own pops, muzzle smoke and hit pops
   multiply by 1.0, and decals, physics, tumble easing, emission and all
-  other particle kinds are unchanged.
+  other particle kinds are unchanged. Fresh muzzle-smoke wisps also play a
+  brief one-shot spawn scale pop via the pure guarded
+  `muzzle_smoke_spawn_pop(age)` helper (`MUZZLE_SMOKE_SPAWN_POP_S = 0.05`
+  s, `MUZZLE_SMOKE_SPAWN_POP_AMP = 0.20`): 1.20x their normal size right at
+  emission (`age <= 0.0`), decaying linearly back to 1.0x by 0.05 s
+  (non-finite `age` or `age >= 0.05` returns 1.0; always finite, bounded
+  1.0..=1.20, non-increasing as `age` grows, deterministic), multiplied
+  with the unchanged smoke swell-then-shrink curve (grow 2.2: `p.size *
+  (1.0 + (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in
+  `update_vfx`'s particle loop for `ParticleKind::MuzzleSmoke` only via
+  the now-exhaustive six-variant `spawn_pop` match (Spark, Casing,
+  ImpactChip | DeathChip, Dust, MuzzleSmoke; the previously unreachable
+  `_ => 1.0` wildcard arm was removed) with
+  `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, so a fresh wisp
+  starts 1.20x its spawn size then swells and shrinks as before while
+  sparks, casings, chips and dust keep their own pops, and hit pops,
+  decals, physics, tumble easing, emission and all other particle kinds
+  are unchanged.
   While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the

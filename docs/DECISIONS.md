@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#943)
+## Client feature/graphics pass (2026-12-15, PRs #394-#945)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5940,6 +5940,32 @@
   `feed_exit_shrink_scale_recedes_and_guards` and
   `feed_exit_shrink_scale_composes_with_font_pop_and_exit` added (existing
   tests unchanged; 887 tests at merge).
+- **Muzzle-smoke spawn scale pop (#945)**: `vfx.rs` adds documented public
+  constants right after `DUST_SPAWN_POP_AMP`: `MUZZLE_SMOKE_SPAWN_POP_S:
+  f32 = 0.05` and `MUZZLE_SMOKE_SPAWN_POP_AMP: f32 = 0.20`, plus documented
+  pure guarded `pub fn muzzle_smoke_spawn_pop(age: f32) -> f32` right after
+  `dust_spawn_pop`: non-finite `age` or `age >= MUZZLE_SMOKE_SPAWN_POP_S`
+  returns 1.0; `age <= 0.0` returns `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP`
+  (1.20); otherwise `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * (1.0 - (age /
+  MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to
+  rest over 0.05 s in sync with the smoke fade shrink; bounded
+  `1.0..=1.20`, non-increasing as `age` grows, finite and deterministic.
+  Wired in `update_vfx`'s particle loop: the `spawn_pop` match now
+  explicitly covers all six `ParticleKind` variants (`Spark =>
+  spark_spawn_pop(p.age)`, `Casing => casing_spawn_pop(p.age)`,
+  `ImpactChip | DeathChip => chip_spawn_pop(p.age)`, `Dust =>
+  dust_spawn_pop(p.age)`, `MuzzleSmoke => muzzle_smoke_spawn_pop(p.age)`),
+  removing the previously unreachable `_ => 1.0` wildcard arm (behavior
+  identical), with `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`
+  layered on the unchanged smoke swell-then-shrink curve `p.size * (1.0 +
+  (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)` (grow 2.2),
+  so a fresh wisp starts 1.20x its spawn size then swells and shrinks as
+  before; sparks/casings/chips/dust keep their own pops, and hit pops,
+  decals, physics, tumble easing and emission are unchanged. Module header
+  muzzle-smoke spawn-pop paragraph, `ParticleKind::MuzzleSmoke` doc comment
+  and inline comments updated; tests `muzzle_smoke_spawn_pop_pops_and_settles`
+  and `muzzle_smoke_spawn_pop_composes_with_swell_shrink` added (existing
+  tests unchanged; 889 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
