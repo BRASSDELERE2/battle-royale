@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1069)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1071)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8195,6 +8195,46 @@
   `sway_target_eased_matches_legacy_and_smoothsteps_interior` added (existing
   legacy `sway_target_*`, `sway_step_*` and `viewmodel_sway_offsets_*` tests
   pass unchanged; 1022 tests at merge: 1020 baseline + 2).
+- **Cubic smoothstep eased CAS sharpening strength curve (#1071)**:
+  `render.rs` adds documented public pure
+  `cas_strength_for_render_scale_eased(render_scale: f32) -> f32` right
+  after the legacy linear `cas_strength_for_render_scale`: non-finite
+  `render_scale` -> exactly 0.0 (safe no-sharpening fallback instead of
+  NaN); else `s = render_scale.clamp(0.5, 1.0)`, `raw = ((1.0 - s) *
+  2.4).clamp(0.0, 0.85)`, `w = (raw / 0.85).clamp(0.0, 1.0)` and returns
+  `0.85 * w * w * (3.0 - 2.0 * w)` (cubic smoothstep of the normalized
+  legacy strength, same 0.85 cap). Properties/values: non-finite -> 0.0
+  exactly; `render_scale >= 1.0` -> 0.0 exactly with zero slope at native
+  (grows softly just below 1.0); saturation at `render_scale <= 1 -
+  0.85 / 2.4 = 0.6458333` -> 0.85 within 1e-5 (same cap as legacy);
+  midpoint normalized weight `w = 0.5` at scale `1.0 - 0.425 / 2.4 =
+  0.8229167` -> 0.425 equal to legacy; quarter weight `w = 0.25` at scale
+  `1.0 - 0.2125 / 2.4 = 0.9114583` -> `0.85 * 0.15625 = 0.1328125` vs
+  legacy linear 0.2125; three-quarter weight `w = 0.75` at scale `1.0 -
+  0.6375 / 2.4 = 0.734375` -> `0.85 * 0.84375 = 0.7171875` vs legacy
+  0.6375; canonical points: scale 0.70 -> ~0.7964 vs legacy 0.72 (stronger
+  compensation at aggressive downscale), scale 0.85 -> ~0.3283 vs legacy
+  0.36 (slightly gentler moderate sharpening), scale 0.95 -> ~0.046 vs
+  legacy 0.12 (near-native zero-slope suppression), scale 0.99 -> > 0.0
+  and <= 0.01, scale 1.0 -> 0.0 equal to legacy, scale 0.5 -> 0.85 equal
+  to legacy. Bounded 0.0..=0.85, continuous, non-increasing in
+  `render_scale`, finite, deterministic and pure. Runtime wiring: F4 CAS
+  toggle info log formats
+  `cas_strength_for_render_scale_eased(settings.render_scale)` in `"CAS
+  sharpening -> {} (strength {:.2} at render_scale {:.2})"`, and
+  `apply_quality_to_cameras` uses `let cas_strength =
+  cas_strength_for_render_scale_eased(settings.render_scale);` with the
+  unchanged `let cas_effective = settings.cas_enabled && cas_strength >
+  0.0;` and downstream CAS application; still F4 opt-in default off, so
+  Low's default frame cost is unchanged. Legacy linear
+  `cas_strength_for_render_scale` keeps its body/signature unchanged
+  (`((1.0 - render_scale.clamp(0.5, 1.0)) * 2.4).clamp(0.0, 0.85)`, 0.70
+  -> 0.72, 0.85 -> 0.36, 1.00 -> 0.0) and is marked `#[allow(dead_code)]`
+  for compatibility and tests; module docs and both helper docs updated.
+  Tests `cas_strength_eased_settles_smoothly` and
+  `cas_strength_eased_matches_legacy_and_smoothsteps_near_native` added
+  (existing `cas_strength_tied_to_render_scale` passes unchanged; 1024
+  tests at merge: 1022 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
