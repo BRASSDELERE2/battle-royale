@@ -159,6 +159,15 @@
 //! so the tumble never reverses), so fresh pops spin fastest as they punch out
 //! and settle as they shrink; pop scale, spin rates and per-weapon spin/life
 //! scales are unchanged.
+//!
+//! Spark spawn pop: fresh [`ParticleKind::Spark`] particles also play a brief
+//! one-shot spawn scale pop via the pure guarded [`spark_spawn_pop`]`(age)`
+//! helper: right at spawn they appear `1.0 + SPARK_SPAWN_POP_AMP` (1.35x) their
+//! normal shrink-curve size and decay linearly back to 1.0x over
+//! [`SPARK_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying the
+//! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
+//! for `ParticleKind::Spark` only; other particle kinds, tumble easing,
+//! gravity/drag, pooling and emission stay unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -377,7 +386,9 @@ pub enum ParticleKind {
     /// eased over life via [`dust_tumble_angle_scale`] so fresh puffs spin
     /// livelier when kicked up and settle as they swell and fade).
     Dust,
-    /// Small bright fast sparks (grapple attach).
+    /// Small bright fast sparks (grapple attach); fresh sparks play a brief
+    /// one-shot spawn scale pop via [`spark_spawn_pop`] layered on their shrink
+    /// curve.
     Spark,
     /// Red/dark chips for death puffs (bigger, mixed with dust, tumble eased
     /// over life via [`chip_tumble_angle_scale`] like impact chips).
@@ -1472,6 +1483,16 @@ pub const HIT_POP_TUMBLE_DECAY: f32 = 0.35;
 /// 0.1x, still positive so the rotation never reverses).
 pub const DUST_TUMBLE_DECAY: f32 = 0.45;
 
+/// Length (seconds of particle age) of the fresh-spark spawn scale pop:
+/// sparks appear `1.0 + SPARK_SPAWN_POP_AMP` their normal size and decay
+/// linearly back to 1.0x over this window via [`spark_spawn_pop`], in sync
+/// with the spark's fade shrink.
+pub const SPARK_SPAWN_POP_S: f32 = 0.06;
+/// Fractional start-size pop applied to fresh spark particles right at
+/// spawn: peak factor `1.0 + SPARK_SPAWN_POP_AMP` (1.35x), decaying linearly
+/// to 1.0 over [`SPARK_SPAWN_POP_S`].
+pub const SPARK_SPAWN_POP_AMP: f32 = 0.35;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1672,6 +1693,28 @@ pub fn dust_tumble_angle_scale(t01: f32) -> f32 {
     }
     let t = t01.clamp(0.0, 1.0);
     1.0 - DUST_TUMBLE_DECAY * t
+}
+
+/// One-shot spawn scale-pop factor for a spark particle at `age` seconds
+/// since emission: `1.0` for non-finite `age` or once `age >=
+/// SPARK_SPAWN_POP_S`; `1.0 + SPARK_SPAWN_POP_AMP` (1.35) at `age <= 0.0`;
+/// otherwise `1.0 + SPARK_SPAWN_POP_AMP * (1.0 - (age /
+/// SPARK_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to rest
+/// over 0.06 s in sync with the spark's fade shrink. Multiplied with the
+/// unchanged spark shrink curve (`p.size * fade.powf(0.4).max(0.05)`) when
+/// driving pooled spark transforms, so fresh sparks flash bigger at birth
+/// and settle quickly; other particle kinds multiply by exactly 1.0.
+/// Always finite, bounded `1.0..=1.0 + SPARK_SPAWN_POP_AMP` (1.0..=1.35),
+/// non-increasing as `age` grows, deterministic. Pure.
+pub fn spark_spawn_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= SPARK_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + SPARK_SPAWN_POP_AMP;
+    }
+    let t = (age / SPARK_SPAWN_POP_S).clamp(0.0, 1.0);
+    1.0 + SPARK_SPAWN_POP_AMP * (1.0 - t)
 }
 
 fn setup_vfx_pool(
@@ -2099,13 +2142,20 @@ fn update_vfx(
         } else {
             p.size * fade.powf(0.4).max(0.05)
         };
+        // Fresh sparks layer a brief one-shot spawn scale pop on top of their
+        // unchanged fade shrink curve; other particle kinds stay at 1.0x.
+        let spawn_pop = match p.kind {
+            ParticleKind::Spark => spark_spawn_pop(p.age),
+            _ => 1.0,
+        };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
             // Ejected casings, muzzle-smoke wisps, impact/death voxel chips and
             // dust puffs ease off their tumble spin over life so brass slows
             // into a weightier roll, fresh smoke calms as it rises, flying
             // debris settles as it falls and dust puffs settle as they swell
-            // and fade; sparks keep constant-rate tumble.
+            // and fade; fresh sparks' spawn pop rides on their shrink curve,
+            // while sparks keep constant-rate tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
@@ -2123,7 +2173,7 @@ fn update_vfx(
                 p.spin.y * tumble_age,
                 p.spin.z * tumble_age,
             );
-            tf.scale = Vec3::splat(s.max(0.004));
+            tf.scale = Vec3::splat((s * spawn_pop).max(0.004));
         }
         if let Ok(mut v) = visibility.get_mut(p.entity) {
             *v = Visibility::Visible;
@@ -4256,6 +4306,94 @@ mod tests {
         }
         // Deterministic.
         assert_eq!(eased_end, eased_end_via_helper);
+    }
+
+    #[test]
+    fn spark_spawn_pop_pops_and_settles() {
+        let s = SPARK_SPAWN_POP_S;
+        assert!((s - 0.06).abs() < 1e-6, "window was {s}");
+        let amp = SPARK_SPAWN_POP_AMP;
+        assert!((amp - 0.35).abs() < 1e-6, "amp was {amp}");
+        assert!(amp > 0.0 && amp <= 0.5, "amp {amp} out of sane range");
+        assert!(s > 0.0, "window {s} must be positive");
+        // Non-finite ages fall back to rest (1.0x).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(spark_spawn_pop(bad), 1.0, "bad input {bad}");
+        }
+        // Peak at and before spawn, then linear decay over the window.
+        assert!((spark_spawn_pop(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((spark_spawn_pop(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        assert!((spark_spawn_pop(0.0) - 1.35).abs() < 1e-6);
+        assert!((spark_spawn_pop(s) - 1.0).abs() < 1e-6);
+        assert!((spark_spawn_pop(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((spark_spawn_pop(s * 0.25) - (1.0 + amp * 0.75)).abs() < 1e-5);
+        assert!((spark_spawn_pop(s * 0.5) - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((spark_spawn_pop(s * 0.75) - (1.0 + amp * 0.25)).abs() < 1e-5);
+        // Just before the window closes the pop is nearly settled (continuous).
+        assert!((spark_spawn_pop(s - 1e-4) - 1.0).abs() < 0.002);
+        // Sweep: finite, bounded, non-increasing, deterministic.
+        let samples = 100;
+        let mut prev = f32::INFINITY;
+        for i in 0..=samples {
+            let age = s * i as f32 / samples as f32;
+            let a = spark_spawn_pop(age);
+            assert!(a.is_finite(), "non-finite pop at age={age}");
+            assert!(
+                a >= 1.0 - 1e-6 && a <= 1.0 + amp + 1e-5,
+                "pop {a} out of bounds at age={age}"
+            );
+            assert!(prev >= a - 1e-6, "pop increased at age={age}: {a} > {prev}");
+            prev = a;
+            assert_eq!(a.to_bits(), spark_spawn_pop(age).to_bits());
+        }
+    }
+
+    #[test]
+    fn spark_spawn_pop_composes_with_fade_shrink() {
+        let size = 0.04_f32;
+        let life = 0.25_f32;
+        let s = SPARK_SPAWN_POP_S;
+        let amp = SPARK_SPAWN_POP_AMP;
+        let baseline = |t: f32| size * (1.0 - t).clamp(0.0, 1.0).powf(0.4).max(0.05);
+        for age in [0.0_f32, 0.015, 0.03, 0.045, 0.06, 0.1] {
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let pop = spark_spawn_pop(age);
+            let scaled = base * pop;
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "scaled size {scaled} invalid at age={age}"
+            );
+            if age == 0.0 {
+                assert!((scaled - base * (1.0 + amp)).abs() < 1e-6);
+                assert!(scaled > base);
+            }
+            if age >= s {
+                assert_eq!(pop, 1.0);
+                assert!((scaled - base).abs() < 1e-6);
+            }
+        }
+        // Sweep across the whole pop window and past it.
+        let samples = 79;
+        for i in 0..=samples {
+            let age = s * 3.5 * i as f32 / samples as f32;
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let pop = spark_spawn_pop(age);
+            let scaled = base * pop;
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "scaled size {scaled} invalid at age={age}"
+            );
+            assert!(scaled >= base - 1e-6, "scale shrank at age={age}");
+            assert!(
+                scaled <= base * (1.0 + amp) + 1e-5,
+                "scale overshot at age={age}: {scaled}"
+            );
+            assert_eq!(scaled.to_bits(), (base * spark_spawn_pop(age)).to_bits());
+        }
+        // The fresh-spark pop is visibly bigger than the unpopped size.
+        assert!(baseline(0.0) * amp > 0.01);
     }
 
     #[test]
