@@ -1239,10 +1239,27 @@ Working, in the current build:
   server drops the zone radius, its alpha gently breathing between 78% and
   100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
   and its font size now also pops from the 26 px base up to 31.72 px
-  (`26 * 1.22`) when the banner arms and decays linearly back to 26 px
-  over 0.3 s of banner age (`ZONE_BANNER_POP_S`; elapsed = duration -
-  timer, timer > duration clamps to the peak, non-finite or non-positive
-  inputs rest at the base) via `zone_banner_font_size`; in sync with that
+  (`26 * 1.22`) when the banner arms and settles back to 26 px over 0.3 s
+  of banner age on a quadratic ease via pure guarded
+  `zone_banner_font_size_eased(timer, duration)`: non-finite timer or
+  duration, or timer <= 0, or duration <= 0, returns the base
+  `ZONE_BANNER_BASE_FONT_PX` (26 px); otherwise `elapsed = (duration -
+  timer).max(0)`, `t = (1 - elapsed / ZONE_BANNER_POP_S).clamp(0, 1)`
+  (`ZONE_BANNER_POP_S = 0.3`), `s = t^2`, returning
+  `26 * (1 + ZONE_BANNER_POP_SCALE_AMP * s)` (`ZONE_BANNER_POP_SCALE_AMP
+  = 0.22`). Arm-time peak is unchanged at 31.72 px when timer == duration
+  (over-armed timers with timer > duration clamp elapsed to 0, staying at
+  the peak); values include 27.43 px at half elapsed 0.15 s (`t = 0.5`,
+  `s = 0.25`), 29.2175 px at quarter elapsed 0.075 s (`t = 0.75`,
+  `s = 0.5625`), 26.3575 px at three-quarter elapsed 0.225 s (`t = 0.25`,
+  `s = 0.0625`) and 26 px once settled (elapsed >= 0.3 or timer <= 0).
+  The eased curve settles faster right after arming, has zero slope at
+  the end of the pop window, equals the legacy linear curve at both
+  endpoints and stays strictly inside it between them, always bounded
+  26.0..=31.72, non-decreasing as timer grows toward duration, finite and
+  deterministic; the legacy linear `zone_banner_font_size` body and
+  signature stay unchanged and it is marked `#[allow(dead_code)]`; in
+  sync with that
   pop the banner also slides down into place at arm via
   `zone_banner_slide_px(timer, duration)` (`ZONE_BANNER_SLIDE_PX = 10.0`):
   at arm (`timer = duration`, base 2.5 s) it starts 10 px above rest and
@@ -1271,12 +1288,17 @@ Working, in the current build:
   0.90 as timer runs from fade start down to 0, clamping at 0.90 for
   negative timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
   non-decreasing as timer grows, finite deterministic), multiplied with the
-  unchanged `zone_banner_font_size` pop in `update_hud`
-  (`FontSize::Px(zone_banner_font_size(hud.zone_banner_timer,
+  eased `zone_banner_font_size_eased(hud.zone_banner_timer, ZONE_BANNER_S)`
+  pop in `update_hud`
+  (`FontSize::Px(zone_banner_font_size_eased(hud.zone_banner_timer,
   ZONE_BANNER_S) * zone_banner_exit_shrink_scale(hud.zone_banner_timer))`),
   so the live size spans 23.4 px (expiry) .. 31.72 px (peak) and the 0.3 s
   pop settles at timer 2.2 before the 0.6 s fade tail starts; alpha pulse,
-  tint breath, text, slide, exit float and visibility are unchanged; the
+  tint breath, text, slide, exit float and visibility are unchanged (the
+  unchanged `zone_banner_exit_shrink_scale`, `zone_banner_slide_px`,
+  `zone_banner_exit_px` and `zone_banner_color_at` remain wired in the same
+  `update_hud` banner block, and the legacy linear `zone_banner_font_size`
+  stays marked with `#[allow(dead_code)]`); the
   0.3 s slide-in pop window (ends at timer 2.2) still never overlaps the
   0.6 s fade tail, and its tint now
   also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
