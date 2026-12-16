@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#829)
+## Client feature/graphics pass (2026-12-15, PRs #394-#831)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4417,6 +4417,30 @@
   `tracer_spark_scale_pops_shimmers_and_guards` and
   `tracer_spark_scale_boosts_spawn_and_respects_taper` added (existing
   tests unchanged; 760 tests at merge).
+- **HUD countdown tick colour flash (#831)**: `hud.rs` adds documented
+  public constants right after `COUNTDOWN_POP_S`:
+  `COUNTDOWN_BASE_RGB: [f32; 3] = [0.95, 0.85, 0.40]` (resting warm gold /
+  trough, matching the historical spawn colour) and
+  `COUNTDOWN_POP_CREST_RGB: [f32; 3] = [1.0, 0.97, 0.72]` (brighter
+  warm-white crest), plus pure `pub fn countdown_color(pop_timer: f32) ->
+  Color` right after `countdown_font_size`: non-finite or non-positive
+  timers return the resting gold `COUNTDOWN_BASE_RGB` exactly; otherwise
+  `t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0)` (`COUNTDOWN_POP_S` =
+  0.25) and each sRGB channel interpolates linearly from base (t = 0,
+  rest) to crest (t = 1, the tick flash peak), so the flash peaks right
+  when the displayed tick changes, decays linearly back to gold over
+  `COUNTDOWN_POP_S`, and clamps at the crest for over-long timers;
+  midpoint `[0.975, 0.91, 0.56]` at t = 0.5; always opaque, finite,
+  bounded between base and crest per channel, deterministic. Wired in
+  `update_hud`'s countdown branch right after the font-size pop:
+  `c.0 = countdown_color(hud.countdown_pop_timer);` (tick logic, visibility
+  and timer arming untouched); `spawn_hud` now spawns the countdown text
+  with `countdown_color(0.0)` (identical RGB to the old literal). Existing
+  `countdown_num` / `countdown_font_size` stay unchanged. Module countdown
+  bullet, constant/helper docs and branch comment updated; tests
+  `countdown_color_pops_and_guards` and
+  `countdown_color_windows_match_font_pop` added (existing tests
+  unchanged; 762 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
