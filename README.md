@@ -380,9 +380,21 @@ Working, in the current build:
   grows toward arm time. `spawn_audio_toast` adds `UiTransform::IDENTITY`
   to the pooled toast, and `update_audio_toast` writes the offset to the
   node's `UiTransform.translation` y as `+slide` (positive Y = downward,
-  since screen Y grows downward) only when changed. The toast's line text,
-  alpha pulse, fade envelope, tint helpers and colour composition, hide
-  gate, stacking position (104 px) and pooling are unchanged.
+  since screen Y grows downward) only when changed. During the final
+  `AUDIO_TOAST_FADE_S = 0.4` s fade-out tail the toast also drifts upward
+  by up to `AUDIO_TOAST_EXIT_PX = 6.0` px via pure guarded
+  `audio_toast_exit_px(timer)`: non-finite timers return 0, otherwise
+  `remaining = timer.clamp(0.0, 0.4)` and it returns
+  `6.0 * (1.0 - remaining / 0.4)`, so it is 0 while timer >= 0.4 (not yet
+  fading), drifts linearly up to 6 px as the timer runs down to 0, clamps at
+  6 px for negative timers, and is always finite, bounded 0..=6 px,
+  non-increasing as the timer grows and deterministic. `update_audio_toast`
+  composes the two as `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`
+  (positive Y = downward, so subtracting `exit` lifts the text upward as it
+  fades; the arm settle slide window and the fade-tail exit do not
+  overlap). The toast's line text, alpha pulse, fade envelope, tint helpers
+  and colour composition, font-size pop, hide gate, stacking position
+  (104 px) and pooling are unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
