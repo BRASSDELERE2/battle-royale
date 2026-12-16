@@ -483,9 +483,14 @@
 //!   the equipped weapon via [`own_kill_feed_line`] (`You > {WEAPON} > kill
 //!   confirmed`, falling back to `You > kill confirmed` for an empty or
 //!   whitespace-only weapon name), and rows are faded in briefly
-//!   over its first [`FEED_FADE_IN_S`] seconds via [`feed_fade_in_alpha`]
-//!   and faded out over its final [`FEED_FADE_S`] seconds via
-//!   [`feed_fade_alpha`] / [`feed_row_color`]. Each arriving row also pops
+//!   over its first [`FEED_FADE_IN_S`] seconds and faded out over its final
+//!   [`FEED_FADE_S`] seconds along cubic smoothstep curves via the guarded
+//!   runtime helpers [`feed_fade_in_alpha_eased`], [`feed_fade_alpha_eased`]
+//!   and [`feed_row_color_eased`] (dimmer early in the intro, brighter early
+//!   in the fade-out tail, with the linear midpoint preserved and zero slope
+//!   at both ends; the legacy linear [`feed_fade_in_alpha`],
+//!   [`feed_fade_alpha`] and [`feed_row_color`] helpers stay unchanged for
+//!   compatibility and tests). Each arriving row also pops
 //!   its font size from a 14 px base ([`FEED_BASE_FONT_PX`]) up to ~17 px
 //!   at arrival ([`FEED_POP_SCALE_AMP`]), settling back to 14 px over
 //!   [`FEED_POP_S`] seconds along the quadratic ease of the runtime
@@ -642,16 +647,22 @@ const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
 /// Kill-feed fade-out window (seconds): each pooled row stays fully opaque
-/// until `FEED_TTL_S - FEED_FADE_S`, then its alpha falls linearly to 0 at
-/// `FEED_TTL_S` (when the entry is popped). During this tail the eased
-/// runtime exit slide ([`feed_exit_px_eased`]) and font recede
+/// until `FEED_TTL_S - FEED_FADE_S`, then its alpha falls to 0 at
+/// `FEED_TTL_S` (when the entry is popped) along the cubic smoothstep of the
+/// runtime [`feed_fade_alpha_eased`] helper (zero velocity at the tail start
+/// and expiry, linear midpoint preserved; the legacy linear
+/// [`feed_fade_alpha`] stays for compatibility and tests). During this tail
+/// the eased runtime exit slide ([`feed_exit_px_eased`]) and font recede
 /// ([`feed_exit_shrink_scale_eased`]) follow a cubic smoothstep over the same
 /// window.
 pub const FEED_FADE_S: f32 = 1.0;
 /// Kill-feed intro fade-in window (seconds): a newly pushed row eases in
-/// linearly from alpha 0 at age 0 to alpha 1 at `FEED_FADE_IN_S`, then stays
-/// opaque until the final [`FEED_FADE_S`] fade-out. The eased runtime slide-in
-/// ([`feed_slide_px_eased`]) is synced to this same window.
+/// along the cubic smoothstep of the runtime [`feed_fade_in_alpha_eased`]
+/// helper from alpha 0 at age 0 to alpha 1 at `FEED_FADE_IN_S` (dimmer early,
+/// brighter late, linear midpoint preserved, zero slope at both ends), then
+/// stays opaque until the final [`FEED_FADE_S`] fade-out; the legacy linear
+/// [`feed_fade_in_alpha`] stays for compatibility and tests. The eased runtime
+/// slide-in ([`feed_slide_px_eased`]) is synced to this same window.
 pub const FEED_FADE_IN_S: f32 = 0.15;
 /// Horizontal slide-in distance (HUD px) of a newly arriving kill-feed row:
 /// right at arrival the row sits this far left of its resting position and
@@ -4958,7 +4969,9 @@ pub fn feed_color(kind: FeedKind) -> Color {
 /// (6.0 s) that means opaque through age 5.0 s, 0.5 at 5.5 s, 0.0 at 6.0 s
 /// and clamped 0 beyond. A short `ttl` (at most [`FEED_FADE_S`]) fades from
 /// age 0 instead of jumping. Always within `0.0..=1.0` and non-increasing
-/// in `age`. Pure, no alloc.
+/// in `age`. Pure, no alloc. Legacy linear curve kept for compatibility and
+/// tests; runtime `update_hud` uses [`feed_fade_alpha_eased`].
+#[allow(dead_code)] // legacy linear kill-feed fade curve kept for compatibility and tests; runtime uses feed_fade_alpha_eased
 pub fn feed_fade_alpha(age: f32, ttl: f32) -> f32 {
     if !age.is_finite() || !ttl.is_finite() || ttl <= 0.0 {
         return 0.0;
@@ -4971,16 +4984,71 @@ pub fn feed_fade_alpha(age: f32, ttl: f32) -> f32 {
     }
 }
 
+/// Eased fade-out opacity of a kill-feed row at `age` seconds old out of a
+/// total `ttl`, used by runtime `update_hud` via [`feed_row_color_eased`].
+///
+/// Identical guards to [`feed_fade_alpha`]: returns 0 when `age` or `ttl` is
+/// non-finite or `ttl <= 0`. The row is fully opaque (`1.0`) while
+/// `age <= (ttl - FEED_FADE_S).max(0.0)` (hold unchanged). Across the
+/// remaining tail `t = ((age - start) / (ttl - start)).clamp(0.0, 1.0)` and
+/// the alpha follows the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)` as
+/// `1.0 - s`: zero velocity at both the tail start and expiry, with the
+/// linear midpoint preserved. With [`FEED_TTL_S`] (6.0 s) that means opaque
+/// through age 5.0 s, 0.84375 at 5.25 s, 0.5 at 5.5 s, 0.15625 at 5.75 s,
+/// 0.0 at 6.0 s and clamped 0 beyond (brighter early in the tail and dimmer
+/// near expiry than the legacy linear ramp). A short `ttl` (at most
+/// [`FEED_FADE_S`]) eases from age 0: 0.5 s gives 1.0 at 0.0, 0.84375 at
+/// 0.125, 0.5 at 0.25, 0.15625 at 0.375 and 0.0 at 0.5. Always within
+/// `0.0..=1.0`, non-increasing in `age`, finite and deterministic. Pure, no
+/// alloc.
+pub fn feed_fade_alpha_eased(age: f32, ttl: f32) -> f32 {
+    if !age.is_finite() || !ttl.is_finite() || ttl <= 0.0 {
+        return 0.0;
+    }
+    let start = (ttl - FEED_FADE_S).max(0.0);
+    if age <= start {
+        1.0
+    } else {
+        let t = ((age - start) / (ttl - start)).clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        1.0 - s
+    }
+}
+
 /// Intro opacity of a kill-feed row at `age` seconds old: 0.0 at age 0,
 /// rising linearly to 1.0 at `FEED_FADE_IN_S` and staying 1.0 after.
 /// Non-finite or non-positive age returns 0.0 (non-finite kept out of the
 /// fade math; note +infinity returns 0.0 by this guard). Always finite in
-/// [0.0, 1.0] and non-decreasing across finite ages.
+/// [0.0, 1.0] and non-decreasing across finite ages. Legacy linear curve kept
+/// for compatibility and tests; runtime `update_hud` uses
+/// [`feed_fade_in_alpha_eased`].
+#[allow(dead_code)] // legacy linear kill-feed intro fade curve kept for compatibility and tests; runtime uses feed_fade_in_alpha_eased
 pub fn feed_fade_in_alpha(age: f32) -> f32 {
     if !age.is_finite() || age <= 0.0 {
         0.0
     } else {
         (age / FEED_FADE_IN_S).clamp(0.0, 1.0)
+    }
+}
+
+/// Eased intro opacity of a kill-feed row at `age` seconds old, used by
+/// runtime `update_hud` via [`feed_row_color_eased`].
+///
+/// Identical guards to [`feed_fade_in_alpha`]: non-finite or non-positive
+/// age returns 0.0. Otherwise `f = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)`
+/// and the opacity follows the cubic smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`, so it is 0.0 at age 0, rises to 1.0 at
+/// age [`FEED_FADE_IN_S`] (0.15 s) and stays 1.0 after. It eases with zero
+/// slope at both ends (dimmer early, brighter late than the legacy linear
+/// ramp) and preserves the linear midpoint: 0.0375 -> 0.15625, 0.075 -> 0.5,
+/// 0.1125 -> 0.84375. Always finite, bounded `0.0..=1.0`, non-decreasing
+/// across finite ages and deterministic. Pure, no alloc.
+pub fn feed_fade_in_alpha_eased(age: f32) -> f32 {
+    if !age.is_finite() || age <= 0.0 {
+        0.0
+    } else {
+        let f = (age / FEED_FADE_IN_S).clamp(0.0, 1.0);
+        f * f * (3.0 - 2.0 * f)
     }
 }
 
@@ -5130,10 +5198,28 @@ pub fn feed_exit_shrink_scale_eased(age: f32) -> f32 {
 /// [`feed_color`] with alpha from [`feed_fade_alpha`] at [`FEED_TTL_S`]
 /// multiplied by [`feed_fade_in_alpha`] (a brief [`FEED_FADE_IN_S`] intro
 /// fade-in plus the final [`FEED_FADE_S`] fade-out). Channels are preserved
-/// exactly by age; only alpha animates. Pure.
+/// exactly by age; only alpha animates. Pure. Legacy linear curves kept for
+/// compatibility and tests; runtime `update_hud` uses [`feed_row_color_eased`].
+#[allow(dead_code)] // legacy linear kill-feed row colour kept for compatibility and tests; runtime uses feed_row_color_eased
 pub fn feed_row_color(kind: FeedKind, age: f32) -> Color {
     let c = feed_color(kind).to_srgba();
     let alpha = feed_fade_alpha(age, FEED_TTL_S) * feed_fade_in_alpha(age);
+    Color::srgba(c.red, c.green, c.blue, alpha)
+}
+
+/// Eased runtime kill-feed row colour at `age` seconds old, used by
+/// `update_hud`: the kind's hue from [`feed_color`] with alpha from
+/// [`feed_fade_alpha_eased`] at [`FEED_TTL_S`] multiplied by
+/// [`feed_fade_in_alpha_eased`]. Composed alpha is 0.0 at age 0, eases up
+/// over the [`FEED_FADE_IN_S`] intro (0.0375 -> 0.15625, 0.075 -> 0.5,
+/// 0.1125 -> 0.84375), is fully opaque 1.0 from 0.15 s through 5.0 s, then
+/// falls along the smoothstep tail (5.25 -> 0.84375, 5.5 -> 0.5,
+/// 5.75 -> 0.15625, 6.0 -> 0.0), with zero alpha at/after 6.0 s and for
+/// non-finite age. Channels are preserved exactly by age; only alpha
+/// animates. Always finite in `0.0..=1.0`, deterministic, pure, no alloc.
+pub fn feed_row_color_eased(kind: FeedKind, age: f32) -> Color {
+    let c = feed_color(kind).to_srgba();
+    let alpha = feed_fade_alpha_eased(age, FEED_TTL_S) * feed_fade_in_alpha_eased(age);
     Color::srgba(c.red, c.green, c.blue, alpha)
 }
 
@@ -6869,10 +6955,13 @@ fn update_hud(
 
     // Pooled kill-feed rows (every frame, cheap): row `i` mirrors deque
     // index `i` (newest first at row 0). Text is only rewritten when the
-    // entry changed; colour follows the entry kind, eases in over its first
-    // `FEED_FADE_IN_S` seconds and fades its alpha over the entry's final
-    // `FEED_FADE_S` seconds (opaque from 0.15 s through age 5 s at the 6 s
-    // TTL), its font size pops up at arrival then settles back to the base
+    // entry changed; colour follows the entry kind and its alpha eases in
+    // over the first `FEED_FADE_IN_S` seconds and fades out over the entry's
+    // final `FEED_FADE_S` seconds along cubic smoothstep curves via
+    // `feed_row_color_eased` (dimmer early in the intro, brighter early in
+    // the tail, linear midpoint preserved, zero slope at both ends; opaque
+    // from 0.15 s through age 5 s at the 6 s TTL), its font size pops up at
+    // arrival then settles back to the base
     // size over `FEED_POP_S` seconds along the eased `feed_font_size_eased`
     // quadratic curve, and it slides in horizontally in sync
     // with the fade-in: `feed_slide_px_eased(age)` px left of rest at
@@ -6893,7 +6982,7 @@ fn update_hud(
             if **text != *msg {
                 **text = msg.clone();
             }
-            color.0 = feed_row_color(*kind, *age);
+            color.0 = feed_row_color_eased(*kind, *age);
             // Arrival size pop: peaks as the entry arrives and settles
             // quadratically back to the base size over the pop window. Synced
             // fade-tail font recede: fading rows shrink slightly along the
@@ -19419,6 +19508,377 @@ mod tests {
             prev = a;
         }
         assert!(FEED_FADE_IN_S.is_finite() && FEED_FADE_IN_S > 0.0);
+    }
+
+    #[test]
+    fn feed_eased_fade_alpha_and_row_color_settle_smoothly() {
+        let ttl = FEED_TTL_S;
+        let fade = FEED_FADE_S;
+        let fade_in = FEED_FADE_IN_S;
+        assert!((ttl - 6.0).abs() < 1e-6);
+        assert!((fade - 1.0).abs() < 1e-6);
+        assert!((fade_in - 0.15).abs() < 1e-6);
+        let start = ttl - fade;
+        assert!((start - 5.0).abs() < 1e-6);
+        // Eased fade-out guards: non-finite age and invalid TTL stay zero.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_fade_alpha_eased(age, ttl), 0.0, "age={age}");
+        }
+        for bad_ttl in [0.0f32, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(feed_fade_alpha_eased(2.5, bad_ttl), 0.0, "ttl={bad_ttl}");
+        }
+        // Hold and expiry endpoints unchanged from the linear curve.
+        for age in [0.0f32, 2.5, start] {
+            assert!(
+                (feed_fade_alpha_eased(age, ttl) - 1.0).abs() < 1e-6,
+                "age={age}"
+            );
+        }
+        for age in [ttl, ttl + 1.0] {
+            assert!(feed_fade_alpha_eased(age, ttl).abs() < 1e-6, "age={age}");
+        }
+        // Cubic smoothstep tail: brighter early, midpoint preserved, dimmer
+        // near expiry.
+        let early = feed_fade_alpha_eased(start + fade * 0.25, ttl);
+        assert!((early - 0.84375).abs() < 1e-5, "early={early}");
+        let mid = feed_fade_alpha_eased(start + fade * 0.5, ttl);
+        assert!((mid - 0.5).abs() < 1e-5, "mid={mid}");
+        let late = feed_fade_alpha_eased(start + fade * 0.75, ttl);
+        assert!((late - 0.15625).abs() < 1e-5, "late={late}");
+        // 100-sample ascending sweep across the tail: finite, bounded,
+        // non-increasing, and bit-for-bit deterministic.
+        let lo = -1e-5f32;
+        let hi = 1.0 + 1e-5;
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = start + fade * i as f32 / 99.0;
+            let v = feed_fade_alpha_eased(age, ttl);
+            assert!(v.is_finite() && (lo..=hi).contains(&v), "age={age} v={v}");
+            assert!(v <= prev + 1e-5, "age={age}: {v} rose above {prev}");
+            assert_eq!(
+                v.to_bits(),
+                feed_fade_alpha_eased(age, ttl).to_bits(),
+                "age={age}"
+            );
+            prev = v;
+        }
+        // Short TTL (at most FEED_FADE_S) eases from age 0.
+        let short = 0.5f32;
+        assert!((feed_fade_alpha_eased(0.0, short) - 1.0).abs() < 1e-6);
+        let q1 = feed_fade_alpha_eased(0.125, short);
+        assert!((q1 - 0.84375).abs() < 1e-5, "q1={q1}");
+        let h = feed_fade_alpha_eased(0.25, short);
+        assert!((h - 0.5).abs() < 1e-5, "h={h}");
+        let q3 = feed_fade_alpha_eased(0.375, short);
+        assert!((q3 - 0.15625).abs() < 1e-5, "q3={q3}");
+        assert!(feed_fade_alpha_eased(0.5, short).abs() < 1e-5);
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = short * i as f32 / 99.0;
+            let v = feed_fade_alpha_eased(age, short);
+            assert!(v.is_finite() && (lo..=hi).contains(&v), "age={age} v={v}");
+            assert!(v <= prev + 1e-5, "age={age}: {v} rose above {prev}");
+            assert_eq!(
+                v.to_bits(),
+                feed_fade_alpha_eased(age, short).to_bits(),
+                "age={age}"
+            );
+            prev = v;
+        }
+        // Eased fade-in guards: non-finite and non-positive ages stay zero.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(feed_fade_in_alpha_eased(age), 0.0, "age={age}");
+        }
+        for age in [fade_in, 0.5] {
+            let v = feed_fade_in_alpha_eased(age);
+            assert!((v - 1.0).abs() < 1e-6, "age={age} v={v}");
+        }
+        let in_mid = feed_fade_in_alpha_eased(fade_in * 0.5);
+        assert!((in_mid - 0.5).abs() < 1e-5, "in_mid={in_mid}");
+        let in_q1 = feed_fade_in_alpha_eased(fade_in * 0.25);
+        assert!((in_q1 - 0.15625).abs() < 1e-5, "in_q1={in_q1}");
+        let in_q3 = feed_fade_in_alpha_eased(fade_in * 0.75);
+        assert!((in_q3 - 0.84375).abs() < 1e-5, "in_q3={in_q3}");
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let age = fade_in * i as f32 / 99.0;
+            let v = feed_fade_in_alpha_eased(age);
+            assert!(v.is_finite() && (lo..=hi).contains(&v), "age={age} v={v}");
+            assert!(v >= prev - 1e-5, "age={age}: {v} fell below {prev}");
+            assert_eq!(
+                v.to_bits(),
+                feed_fade_in_alpha_eased(age).to_bits(),
+                "age={age}"
+            );
+            prev = v;
+        }
+        // Composed row colour: hue channels fixed, alpha is the product of
+        // the eased fade-out and eased intro.
+        let kinds = [FeedKind::OwnKill, FeedKind::Elimination, FeedKind::Pickup];
+        for kind in kinds {
+            let base = feed_color(kind).to_srgba();
+            for age in [
+                0.0f32,
+                0.0375,
+                0.075,
+                fade_in,
+                2.5,
+                start,
+                start + fade * 0.25,
+                start + fade * 0.5,
+                start + fade * 0.75,
+                ttl,
+                ttl + 1.0,
+            ] {
+                let c = feed_row_color_eased(kind, age).to_srgba();
+                assert!((c.red - base.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!((c.green - base.green).abs() < 1e-4, "{kind:?} age={age}");
+                assert!((c.blue - base.blue).abs() < 1e-4, "{kind:?} age={age}");
+                let expected = feed_fade_alpha_eased(age, ttl) * feed_fade_in_alpha_eased(age);
+                assert!(
+                    (c.alpha - expected).abs() < 1e-5,
+                    "{kind:?} age={age} a={}",
+                    c.alpha
+                );
+            }
+            assert_eq!(
+                feed_row_color_eased(kind, 0.0).to_srgba().alpha,
+                0.0,
+                "{kind:?}"
+            );
+            for age in [fade_in, 2.5] {
+                let a = feed_row_color_eased(kind, age).to_srgba().alpha;
+                assert!((a - 1.0).abs() < 1e-5, "{kind:?} age={age} a={a}");
+            }
+            for age in [0.075f32, start + fade * 0.5] {
+                let a = feed_row_color_eased(kind, age).to_srgba().alpha;
+                assert!((a - 0.5).abs() < 1e-5, "{kind:?} age={age} a={a}");
+            }
+            for age in [0.0375f32, start + fade * 0.75] {
+                let a = feed_row_color_eased(kind, age).to_srgba().alpha;
+                assert!((a - 0.15625).abs() < 1e-5, "{kind:?} age={age} a={a}");
+            }
+            let early_out = feed_row_color_eased(kind, start + fade * 0.25).to_srgba();
+            assert!(
+                (early_out.alpha - 0.84375).abs() < 1e-5,
+                "{kind:?}: {early_out:?}"
+            );
+            assert_eq!(
+                feed_row_color_eased(kind, ttl).to_srgba().alpha,
+                0.0,
+                "{kind:?}"
+            );
+            for age in [f32::NAN, f32::INFINITY] {
+                let c = feed_row_color_eased(kind, age).to_srgba();
+                assert!((c.red - base.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!((c.green - base.green).abs() < 1e-4, "{kind:?} age={age}");
+                assert!((c.blue - base.blue).abs() < 1e-4, "{kind:?} age={age}");
+                assert_eq!(c.alpha, 0.0, "{kind:?} age={age}");
+            }
+            // Deterministic repeated evaluations.
+            for age in [5.3f32, 0.05] {
+                let a = feed_row_color_eased(kind, age).to_srgba();
+                let b = feed_row_color_eased(kind, age).to_srgba();
+                assert_eq!(a.red.to_bits(), b.red.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.green.to_bits(), b.green.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.blue.to_bits(), b.blue.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.alpha.to_bits(), b.alpha.to_bits(), "{kind:?} age={age}");
+            }
+            assert_eq!(
+                feed_fade_alpha_eased(5.3, ttl).to_bits(),
+                feed_fade_alpha_eased(5.3, ttl).to_bits()
+            );
+            assert_eq!(
+                feed_fade_in_alpha_eased(0.05).to_bits(),
+                feed_fade_in_alpha_eased(0.05).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn feed_eased_fade_alpha_and_row_color_match_legacy_and_smoothstep_interior() {
+        let ttl = FEED_TTL_S;
+        let fade = FEED_FADE_S;
+        let fade_in = FEED_FADE_IN_S;
+        let start = ttl - fade;
+        // Alpha endpoints match the legacy linear curve.
+        for age in [0.0f32, 2.5, start, ttl, ttl + 1.0] {
+            let eased = feed_fade_alpha_eased(age, ttl);
+            let legacy = feed_fade_alpha(age, ttl);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "age={age} eased={eased} legacy={legacy}"
+            );
+        }
+        for (age, bad_ttl) in [(f32::NAN, ttl), (2.5, 0.0), (2.5, -1.0), (2.5, f32::NAN)] {
+            let eased = feed_fade_alpha_eased(age, bad_ttl);
+            let legacy = feed_fade_alpha(age, bad_ttl);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "age={age} ttl={bad_ttl} eased={eased} legacy={legacy}"
+            );
+        }
+        // Midpoint matches legacy; smoothstep holds higher early in the tail
+        // and falls lower near expiry.
+        let mid = start + fade * 0.5;
+        assert!(
+            (feed_fade_alpha_eased(mid, ttl) - feed_fade_alpha(mid, ttl)).abs() < 1e-5,
+            "mid={mid}"
+        );
+        let early = start + fade * 0.25;
+        assert!(
+            feed_fade_alpha_eased(early, ttl) >= feed_fade_alpha(early, ttl) + 1e-3,
+            "early={early}"
+        );
+        let late = start + fade * 0.75;
+        assert!(
+            feed_fade_alpha_eased(late, ttl) <= feed_fade_alpha(late, ttl) - 1e-3,
+            "late={late}"
+        );
+        // Short TTL (0.5 s): endpoints parity, quarter higher, three-quarter
+        // lower.
+        let short = 0.5f32;
+        for age in [0.0f32, 0.25, 0.5] {
+            let eased = feed_fade_alpha_eased(age, short);
+            let legacy = feed_fade_alpha(age, short);
+            assert!((eased - legacy).abs() < 1e-5, "age={age}");
+        }
+        assert!(feed_fade_alpha_eased(0.125, short) >= feed_fade_alpha(0.125, short) + 1e-3);
+        assert!(feed_fade_alpha_eased(0.375, short) <= feed_fade_alpha(0.375, short) - 1e-3);
+        // Fade-in endpoints, guards and non-finite ages match legacy.
+        for age in [
+            0.0f32,
+            -0.1,
+            fade_in,
+            0.5,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let eased = feed_fade_in_alpha_eased(age);
+            let legacy = feed_fade_in_alpha(age);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "age={age} eased={eased} legacy={legacy}"
+            );
+        }
+        let in_mid = fade_in * 0.5;
+        assert!(
+            (feed_fade_in_alpha_eased(in_mid) - feed_fade_in_alpha(in_mid)).abs() < 1e-5,
+            "in_mid={in_mid}"
+        );
+        let early_in = fade_in * 0.25;
+        assert!(
+            feed_fade_in_alpha_eased(early_in) <= feed_fade_in_alpha(early_in) - 1e-3,
+            "early_in={early_in}"
+        );
+        let late_in = fade_in * 0.75;
+        assert!(
+            feed_fade_in_alpha_eased(late_in) >= feed_fade_in_alpha(late_in) + 1e-3,
+            "late_in={late_in}"
+        );
+        // Row colour: endpoints and midpoints match legacy per channel;
+        // interiors curve above/below the linear alpha with fixed hue.
+        let kinds = [FeedKind::OwnKill, FeedKind::Elimination, FeedKind::Pickup];
+        for kind in kinds {
+            let base = feed_color(kind).to_srgba();
+            for age in [0.0f32, fade_in, 2.5, start, ttl] {
+                let eased = feed_row_color_eased(kind, age).to_srgba();
+                let legacy = feed_row_color(kind, age).to_srgba();
+                assert!((eased.red - legacy.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!(
+                    (eased.green - legacy.green).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!(
+                    (eased.blue - legacy.blue).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!((eased.red - base.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!(
+                    (eased.green - base.green).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!((eased.blue - base.blue).abs() < 1e-4, "{kind:?} age={age}");
+            }
+            for age in [0.075f32, start + fade * 0.5] {
+                let eased = feed_row_color_eased(kind, age).to_srgba();
+                let legacy = feed_row_color(kind, age).to_srgba();
+                assert!((eased.red - legacy.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!(
+                    (eased.green - legacy.green).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!(
+                    (eased.blue - legacy.blue).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!(
+                    (eased.alpha - legacy.alpha).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+            }
+            for age in [0.0375f32, 0.1125, 5.25, 5.75] {
+                let eased = feed_row_color_eased(kind, age).to_srgba();
+                let legacy = feed_row_color(kind, age).to_srgba();
+                assert!((eased.red - base.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!((eased.red - legacy.red).abs() < 1e-4, "{kind:?} age={age}");
+                assert!(
+                    (eased.green - base.green).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!(
+                    (eased.green - legacy.green).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+                assert!((eased.blue - base.blue).abs() < 1e-4, "{kind:?} age={age}");
+                assert!(
+                    (eased.blue - legacy.blue).abs() < 1e-4,
+                    "{kind:?} age={age}"
+                );
+            }
+            let early_in_col = feed_row_color_eased(kind, 0.0375).to_srgba();
+            let legacy_early_in = feed_row_color(kind, 0.0375).to_srgba();
+            assert!(
+                early_in_col.alpha <= legacy_early_in.alpha - 1e-3,
+                "{kind:?}: {:?}",
+                early_in_col
+            );
+            let late_in_col = feed_row_color_eased(kind, 0.1125).to_srgba();
+            let legacy_late_in = feed_row_color(kind, 0.1125).to_srgba();
+            assert!(
+                late_in_col.alpha >= legacy_late_in.alpha + 1e-3,
+                "{kind:?}: {:?}",
+                late_in_col
+            );
+            let early_out_col = feed_row_color_eased(kind, 5.25).to_srgba();
+            let legacy_early_out = feed_row_color(kind, 5.25).to_srgba();
+            assert!(
+                early_out_col.alpha >= legacy_early_out.alpha + 1e-3,
+                "{kind:?}: {:?}",
+                early_out_col
+            );
+            let late_out_col = feed_row_color_eased(kind, 5.75).to_srgba();
+            let legacy_late_out = feed_row_color(kind, 5.75).to_srgba();
+            assert!(
+                late_out_col.alpha <= legacy_late_out.alpha - 1e-3,
+                "{kind:?}: {:?}",
+                late_out_col
+            );
+            // Deterministic repeated evaluations.
+            for age in [5.7f32, 0.05] {
+                let a = feed_row_color_eased(kind, age).to_srgba();
+                let b = feed_row_color_eased(kind, age).to_srgba();
+                assert_eq!(a.red.to_bits(), b.red.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.green.to_bits(), b.green.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.blue.to_bits(), b.blue.to_bits(), "{kind:?} age={age}");
+                assert_eq!(a.alpha.to_bits(), b.alpha.to_bits(), "{kind:?} age={age}");
+            }
+            assert_eq!(
+                feed_fade_alpha_eased(0.05, ttl).to_bits(),
+                feed_fade_alpha_eased(0.05, ttl).to_bits()
+            );
+        }
     }
 
     #[test]
