@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#917)
+## Client feature/graphics pass (2026-12-15, PRs #394-#920)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5599,6 +5599,50 @@
   `loot_highlight_wobble_scale_boosts_only_highlighted` and
   `loot_highlight_wobble_scale_composes_with_wobble` added (existing tests
   unchanged; 857 tests at merge).
+- **Spark spawn scale pop (#919)**: `vfx.rs` adds documented public constants
+  right after `DUST_TUMBLE_DECAY`: `SPARK_SPAWN_POP_S: f32 = 0.06` and
+  `SPARK_SPAWN_POP_AMP: f32 = 0.35`, plus documented pure
+  `pub fn spark_spawn_pop(age: f32) -> f32` right after
+  `dust_tumble_angle_scale`: returns `1.0` for non-finite `age` or `age >=
+  SPARK_SPAWN_POP_S`; `1.0 + SPARK_SPAWN_POP_AMP` (1.35) at `age <= 0.0`;
+  otherwise `1.0 + SPARK_SPAWN_POP_AMP * (1.0 - (age /
+  SPARK_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to 1.0 over
+  0.06 s in sync with the spark's fade shrink; bounded `1.0..=1.35`,
+  non-increasing as `age` grows, finite and deterministic. Wired in
+  `update_vfx`'s particle loop: `let spawn_pop = match p.kind {
+  ParticleKind::Spark => spark_spawn_pop(p.age), _ => 1.0 };` and
+  `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, layered on the
+  unchanged spark shrink curve (`p.size * fade.powf(0.4).max(0.05)`); casings,
+  muzzle smoke, chips, dust puffs and hit pops multiply by exactly 1.0 and
+  stay unchanged, and tumble easing, physics, hide-when-expired, emitters,
+  decals, muzzle flashes and pooling are untouched. Module header spark
+  paragraph, `ParticleKind::Spark` doc comment and const/helper docs updated;
+  tests `spark_spawn_pop_pops_and_settles` and
+  `spark_spawn_pop_composes_with_fade_shrink` added (existing tests unchanged;
+  859 tests at merge).
+- **Menu backdrop overlay alpha breath (#920)**: `menu.rs` adds documented
+  public constants after `FOOTER_HINT_BREATH_RAD_PER_S`: `MENU_BACKDROP_RGB:
+  [f32; 3] = [0.03, 0.02, 0.015]`, `MENU_BACKDROP_ALPHA_BASE: f32 = 0.40`,
+  `MENU_BACKDROP_BREATH_AMP: f32 = 0.05` and
+  `MENU_BACKDROP_BREATH_RAD_PER_S: f32 = 0.9`, a `MenuBackdropOverlay` marker
+  component on the existing full-screen dark warm overlay spawn in
+  `spawn_menu` (initial `BackgroundColor(menu_backdrop_color(0.0))`), plus
+  documented pure `menu_backdrop_alpha(t: f32) -> f32` and
+  `menu_backdrop_color(t: f32) -> Color` after `footer_hint_color`:
+  non-finite `t` returns `MENU_BACKDROP_ALPHA_BASE` (0.40) exactly; otherwise
+  alpha = `0.40 + 0.05 * sin(t * 0.9)` (trough 0.35, crest 0.45, always
+  positive so the overlay never hides, periodic with `TAU / 0.9` ~6.98 s,
+  finite and deterministic); `menu_backdrop_color` wraps
+  `MENU_BACKDROP_RGB` with `menu_backdrop_alpha(t)` in `Color::srgba` and
+  non-finite `t` gives base alpha 0.40 with the fixed RGB. New system
+  `breathe_menu_backdrop` queries `&mut BackgroundColor` with
+  `With<MenuBackdropOverlay>` and writes `menu_backdrop_color(time.elapsed_secs())`
+  only when changed, registered in `install` right after `pulse_footer_hint`
+  in the chained Update tuple; dirt backdrop, footer, panels and other menu
+  elements unchanged. Module header menu backdrop note and const/helper/system
+  docs updated; tests `menu_backdrop_alpha_breathes_bounded_and_guards` and
+  `menu_backdrop_color_keeps_rgb_and_is_periodic` added (existing tests
+  unchanged; 861 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

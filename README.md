@@ -207,6 +207,23 @@ Working, in the current build:
   when changed, registered right after `pulse_wordmark` in the chained
   Update tuple; the spawn colour literal `Color::srgb(0.65, 0.65, 0.68)`,
   version label, wordmark/splash helpers and footer layout stay unchanged.
+  The full-screen dark warm backdrop overlay behind the menu content now
+  also gently breathes its alpha around `MENU_BACKDROP_ALPHA_BASE = 0.40`
+  by `+/-MENU_BACKDROP_BREATH_AMP` (0.05) at
+  `MENU_BACKDROP_BREATH_RAD_PER_S = 0.9` rad/s (~6.98 s cycle) via pure
+  guarded `menu_backdrop_alpha(t)` = `0.40 + 0.05 * sin(t * 0.9)`
+  (non-finite time returns base alpha 0.40 exactly; bounded 0.35..=0.45,
+  always positive so it never hides the overlay, periodic with `TAU / 0.9`,
+  finite and deterministic) and `menu_backdrop_color(t)` =
+  `Color::srgba` of fixed `MENU_BACKDROP_RGB = [0.03, 0.02, 0.015]` with
+  `menu_backdrop_alpha(t)` (non-finite time gives base alpha 0.40 exactly);
+  the existing overlay spawn in `spawn_menu` is tagged with the
+  `MenuBackdropOverlay` marker and starts at `menu_backdrop_color(0.0)`,
+  and the new `breathe_menu_backdrop` system writes
+  `BackgroundColor(menu_backdrop_color(time.elapsed_secs()))` only when
+  changed, registered right after `pulse_footer_hint` in the chained Update
+  tuple; dirt backdrop, footer, panels and other menu elements stay
+  unchanged.
   Splash text,
   re-roll logic
   (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
@@ -2058,7 +2075,20 @@ Working, in the current build:
   before `_ => p.age` while casings, muzzle smoke and chips keep their own
   easing arms and sparks stay constant-rate, so fresh dust puffs spin
   livelier when kicked up and settle into a calmer roll as they swell and
-  fade. While the grapple is ready,
+  fade. Fresh spark particles also play a brief one-shot spawn scale pop
+  via the pure guarded `spark_spawn_pop(age)` helper (`SPARK_SPAWN_POP_S =
+  0.06` s, `SPARK_SPAWN_POP_AMP = 0.35`): 1.35x their normal shrink-curve
+  size right at spawn (`age <= 0.0`), decaying linearly back to 1.0x by
+  0.06 s (non-finite `age` or `age >= 0.06` returns 1.0; always finite,
+  bounded 1.0..=1.35, non-increasing as `age` grows, deterministic),
+  multiplied with the unchanged spark shrink curve `p.size *
+  fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop for
+  `ParticleKind::Spark` only (`let spawn_pop = match p.kind {
+  ParticleKind::Spark => spark_spawn_pop(p.age), _ => 1.0 };` then
+  `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`), so casings,
+  muzzle smoke, chips, dust puffs and hit pops multiply by exactly 1.0 and
+  stay unchanged while tumble easing, physics, hide-when-expired, emitters,
+  decals, muzzle flashes and pooling are untouched. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
