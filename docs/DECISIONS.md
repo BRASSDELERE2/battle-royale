@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1002)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1005)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6880,6 +6880,41 @@
   comments updated; tests `equip_toast_eased_font_size_settles_quadratically`
   and `equip_toast_eased_matches_legacy_at_ends_and_settles_faster` added
   (existing hud tests unchanged; 952 tests at merge).
+- **Screenshot toast smoothstep exit float and shrink (#1005)**:
+  `screenshot_key.rs` adds two documented public pure helpers right after
+  their legacy linear counterparts:
+  `pub fn screenshot_toast_exit_px_eased(timer: f32) -> f32` and
+  `pub fn screenshot_toast_exit_shrink_scale_eased(timer: f32) -> f32`.
+  Guards: non-finite `timer` returns 0.0 (exit float) or 1.0 (shrink
+  multiplier). Otherwise `remaining = timer.clamp(0.0,
+  SCREENSHOT_TOAST_FADE_S)` (`SCREENSHOT_TOAST_FADE_S = 0.4`), fade-tail
+  progress `f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0,
+  1.0)`, cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`; exit float is
+  `SCREENSHOT_TOAST_EXIT_PX * s` (`SCREENSHOT_TOAST_EXIT_PX = 6.0`) and
+  shrink multiplier is `1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * s`
+  (`SCREENSHOT_TOAST_EXIT_SHRINK_FRAC = 0.12`). Hold and endpoints
+  unchanged: `timer >= 0.4` -> 0 px / 1.0, `timer <= 0` (negative timers
+  clamp) -> 6 px / 0.88. Equal to the legacy linear curves at the midpoint
+  (timer 0.2, `f = s = 0.5` -> 3.0 px / 0.94), trailing linear in the first
+  half (timer 0.3, `f = 0.25`, `s = 0.15625` -> 0.9375 px / 0.98125) and
+  leading it in the last quarter (timer 0.1, `f = 0.75`, `s = 0.84375` ->
+  5.0625 px / 0.89875), easing in and out with zero velocity at the start
+  of the tail and near expiry. Bounded `0.0..=6.0` / `0.88..=1.0`, exit
+  non-increasing and shrink non-decreasing as `timer` grows, finite,
+  deterministic and pure. Runtime wiring in `update_screenshot_toast`:
+  `FontSize::Px(screenshot_toast_font_size_eased(toast.timer) *
+  screenshot_toast_exit_shrink_scale_eased(toast.timer))` and
+  `let exit = screenshot_toast_exit_px_eased(toast.timer);` with
+  `screenshot_toast_slide_px_eased`, `slide - exit` composition and
+  alpha/fade/pulse/tint/hidden-branch logic unchanged. Legacy linear
+  `screenshot_toast_exit_px` and `screenshot_toast_exit_shrink_scale` keep
+  their bodies/signatures unchanged and are marked `#[allow(dead_code)]`.
+  Module docs, constant docs (`SCREENSHOT_TOAST_EXIT_PX`,
+  `SCREENSHOT_TOAST_EXIT_SHRINK_FRAC`), helper docs and
+  `update_screenshot_toast` doc comment updated; tests
+  `screenshot_toast_eased_exit_float_and_shrink_settle_smoothly` and
+  `screenshot_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing screenshot tests unchanged; 954 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
