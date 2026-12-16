@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#825)
+## Client feature/graphics pass (2026-12-15, PRs #394-#827)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4369,6 +4369,33 @@
   death-branch comment updated; tests `death_font_size_pops_and_decays` and
   `death_font_size_aligns_with_fade_window` added (existing tests
   unchanged; 756 tests at merge).
+- **HUD grapple READY breathing pulse (#827)**: `hud.rs` adds
+  `pub const GRAPPLE_READY_PULSE_COLOR: Color = Color::srgb(1.0, 0.9, 0.62)`
+  and `pub const GRAPPLE_READY_PULSE_RAD_PER_S: f32 = 3.0` right after
+  `GRAPPLE_REJECT_PULSE_RAD_PER_S`, plus pure `pub fn
+  grapple_ready_pulse_color(t: f32) -> Color` right after `grapple_line_color`:
+  non-finite `t` returns `GRAPPLE_READY_COLOR` ([1.0, 0.8, 0.4]) exactly;
+  otherwise `s = 0.5 + 0.5 * sin(t * GRAPPLE_READY_PULSE_RAD_PER_S)`
+  interpolates each sRGB channel from `GRAPPLE_READY_COLOR` (s = 0, trough)
+  to `GRAPPLE_READY_PULSE_COLOR` (s = 1, crest), giving the midpoint
+  `[1.0, 0.85, 0.51]` at t = 0 and period TAU/3.0 (opaque, finite,
+  deterministic, every channel bounded base..crest). Also pure `pub fn
+  grapple_line_color_at(phase: GrapplePhase, rejected_timer: f32, t: f32) ->
+  Color` right after it: when a rejection is active (`rejected_timer` finite
+  and positive) or the phase is not `Ready`, delegates exactly to unchanged
+  `grapple_line_color(phase, rejected_timer, t)` (rejection pulse between
+  `GRAPPLE_REJECT_COLOR` and `GRAPPLE_REJECT_PULSE_COLOR`, attached cyan
+  `GRAPPLE_ATTACHED_COLOR` and cooldown slate `GRAPPLE_COOLDOWN_COLOR`
+  unchanged); otherwise (Ready with no active rejection) returns
+  `grapple_ready_pulse_color(t)` so the ready line breathes gold. Wired in
+  `update_hud`'s grapple row: `c.0 = grapple_line_color_at(
+  local.state.grapple.phase, local.grapple_rejected_timer, t);` replaces
+  `grapple_line_color(...)`. Existing `grapple_line_color` body and tests
+  stay unchanged (doc notes the live-HUD delegation). Module grapple bullet,
+  constant/helper docs and `grapple_line_color` doc note updated; tests
+  `grapple_ready_pulse_color_breathes_and_guards` and
+  `grapple_line_color_at_breathes_only_ready_pulse` added (existing tests
+  unchanged; 758 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
