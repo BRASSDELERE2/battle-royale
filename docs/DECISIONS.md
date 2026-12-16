@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#962)
+## Client feature/graphics pass (2026-12-15, PRs #394-#965)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6190,6 +6190,50 @@
   `compass_warn_pulse_color_pulses_bounded_and_guards` and
   `compass_color_at_pulses_warning_only_outside_live` added (existing
   tests unchanged; 908 tests at merge).
+- **Quadratic ease-out decal spawn pop settle (#964)**: `vfx.rs` adds
+  documented public pure `pub fn decal_spawn_pop_eased(age: f32) -> f32` right
+  after the legacy `decal_spawn_pop` (`DECAL_SPAWN_POP_S = 0.08` s and
+  `DECAL_SPAWN_POP_AMP = 0.25` unchanged): `1.0` for non-finite `age` or
+  `age >= DECAL_SPAWN_POP_S`; `1.0 + DECAL_SPAWN_POP_AMP` (1.25) at `age <=
+  0.0`; otherwise `t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0)`, `rest =
+  1.0 - t` and returns `1.0 + DECAL_SPAWN_POP_AMP * rest * rest`, a quadratic
+  ease-out settle from 1.25x at placement to 1.0x over 0.08 s with zero slope
+  at the window end (quarter values t=0.25 -> 1.140625, t=0.5 -> 1.0625,
+  t=0.75 -> 1.015625; faster initial settle than the legacy linear curve,
+  equal at the endpoints and between 1.0 and the linear curve inside);
+  bounded `1.0..=1.25`, non-increasing with `age`, finite and deterministic.
+  Legacy linear `decal_spawn_pop` keeps its body/signature unchanged and now
+  carries `#[allow(dead_code)]` as the compatibility/test curve. Wired in
+  `update_vfx`'s decal loop as `tf.scale = Vec3::splat(d.base_scale * s *
+  decal_spawn_pop_eased(d.age))` with the unchanged
+  `s = decal_fade_scale_scaled_eased(d.age, d.life_scale)`; fade ease,
+  expiry/hide branch, spawn twist, placement, pooling and emitters are
+  unchanged. Module docs, constant docs, `Decal`/`place_decal` docs and the
+  decal loop comment updated; tests
+  `decal_spawn_pop_eased_pops_and_settles_quadratically` and
+  `decal_spawn_pop_eased_composes_with_fade_and_base_scale` added (legacy
+  decal/vfx tests unchanged; 910 tests at merge).
+- **Outside-zone status-line warning pulse synced with compass (#965)**:
+  `hud.rs` adds documented public pure `pub fn status_color_live_at(outside:
+  bool, live: bool, zone_remain: f32, t: f32) -> Color` right after the
+  unchanged `status_color_at`: while `outside && live` it returns
+  `compass_warn_pulse_color(t)`, so the status line below the compass
+  breathes between the red-orange trough `status_color(true)` (1.0, 0.35,
+  0.25) and the warm crest `COMPASS_WARN_PULSE_COLOR` (1.0, 0.55, 0.38) at
+  `COMPASS_WARN_PULSE_RAD_PER_S = 6.0` rad/s (~1.05 s cycle; non-finite `t`
+  -> exact base red-orange, always opaque, channels bounded, periodic
+  `TAU / 6`, deterministic) in lockstep with the compass strip warning;
+  every other combination delegates to the unchanged `status_color_at`,
+  preserving the low-zone-timer warning pulse, pale-blue inside colour and
+  flat non-live outside red exactly. Wired in `update_hud` as `c.0 =
+  status_color_live_at(outside_zone, local.lobby_state == 2, zone_remain,
+  t);` replacing the direct `status_color_at` call; module docs, status-line
+  docs and the inline comment updated, and `status_color`, `status_color_at`,
+  `compass_color`, `compass_color_at`, `compass_warn_pulse_color` and other
+  HUD systems are unchanged. Tests
+  `status_color_live_at_pulses_outside_live_only` and
+  `status_color_live_at_matches_compass_pulse_phase` added (existing hud
+  tests unchanged; 910 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

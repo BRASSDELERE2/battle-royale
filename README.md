@@ -1365,7 +1365,21 @@ Working, in the current build:
   The compass row branch in `update_hud` now writes `compass_color_at`
   per frame while the cached strip text (including the `Z` marker) stays
   unchanged (`compass_line` / `compass_line_with_zone`, status-line and
-  timer-warning helpers and 16 px layout unchanged),
+  timer-warning helpers and 16 px layout unchanged), and the status line
+  below the compass now also breathes its outside-zone warning in sync with
+  the compass: pure guarded `status_color_live_at(outside, live,
+  zone_remain, t)` returns `compass_warn_pulse_color(t)` while `outside &&
+  live` (pulsing between the red-orange trough `status_color(true)` and the
+  warm crest `COMPASS_WARN_PULSE_COLOR` at `COMPASS_WARN_PULSE_RAD_PER_S =
+  6.0` rad/s, ~1.05 s cycle; non-finite `t` -> exact base red-orange, always
+  opaque, channels bounded between base and crest, periodic `TAU / 6`,
+  deterministic, in lockstep with the compass strip warning) and every other
+  combination delegates to the unchanged `status_color_at` (preserving the
+  low-zone-timer warning pulse, pale-blue inside colour and flat non-live
+  outside red exactly). The status-row update in `update_hud` now calls
+  `status_color_live_at(outside_zone, local.lobby_state == 2, zone_remain,
+  t)`; `status_color`, `status_color_at`, `compass_color`, `compass_color_at`
+  and `compass_warn_pulse_color` are unchanged,
   the status line
   turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, in the last 10 seconds before the next
@@ -2286,18 +2300,25 @@ Working, in the current build:
   `impact_decal` stays neutral 1.0 and decal size scale,
   jitter/spin/placement, the one-decal-per-hit rule and pooling stay
   unchanged; each freshly placed scorch decal also plays a brief one-shot
-  spawn pop via `decal_spawn_pop(age)` (amplitude `DECAL_SPAWN_POP_AMP =
-  0.25`, window `DECAL_SPAWN_POP_S = 0.08` s): 1.25x at placement (`age <=
-  0.0`), decaying linearly to 1.0, and 1.0 for non-finite `age` or at/after
-  the window, bounded 1.0..=1.25, finite and deterministic. Wired in
+  spawn pop that eases out quadratically via `decal_spawn_pop_eased(age)`
+  (`1.0 + 0.25 * (1 - t)^2` with `t = (age / DECAL_SPAWN_POP_S).clamp(0, 1)`,
+  amplitude `DECAL_SPAWN_POP_AMP = 0.25`, window `DECAL_SPAWN_POP_S = 0.08`
+  s): 1.25x at placement (`age <= 0.0`) settling to 1.0x over 0.08 s with
+  zero slope at the window end, a faster initial settle than the legacy
+  linear curve (equal at the endpoints and between 1.0 and the linear curve
+  inside the window; quarter-phase values 1.140625, 1.0625, 1.015625), and
+  1.0 for non-finite `age` or at/after the window, bounded 1.0..=1.25,
+  non-increasing as age grows, finite and deterministic. Wired in
   `update_vfx`'s decal loop via `let s =
   decal_fade_scale_scaled_eased(d.age, d.life_scale);` for both hiding
   (`s <= 0.0`) and scale `tf.scale = Vec3::splat(d.base_scale * s *
-  decal_spawn_pop(age))`, so impacts stamp in with a quick pop before
-  settling to their jittered full size, holding, then melting along the
-  eased curve; spawn pop, spawn twist rotation, placement and hiding are
-  unchanged, and the legacy linear fade helpers are kept unchanged (with
-  `#[allow(dead_code)]`) for compatibility and tests. Each freshly placed scorch decal also twists in-plane as
+  decal_spawn_pop_eased(d.age))`, so impacts stamp in with a quick pop
+  before settling to their jittered full size, holding, then melting along
+  the eased curve; fade ease, spawn twist rotation, placement, pooling and
+  hiding are unchanged, legacy linear `decal_spawn_pop(age)` keeps its body
+  and is marked `#[allow(dead_code)]` for compatibility and tests, and the
+  legacy linear fade helpers are kept unchanged (with `#[allow(dead_code)]`)
+  for compatibility and tests. Each freshly placed scorch decal also twists in-plane as
   it appears: it starts rotated by an extra `DECAL_SPAWN_SPIN_AMP_RAD =
   0.55` rad (~31.5 degrees) about its local +Y (the surface normal after
   `decal_orientation`, so the quad stays flush on the wall) and the
