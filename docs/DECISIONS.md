@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#831)
+## Client feature/graphics pass (2026-12-15, PRs #394-#833)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4441,6 +4441,25 @@
   `countdown_color_pops_and_guards` and
   `countdown_color_windows_match_font_pop` added (existing tests
   unchanged; 762 tests at merge).
+- **Per-weapon slide dust puff size (#833)**: `game.rs` adds documented pure
+  `pub fn slide_dust_scale(weapon_id: &str) -> f32` right after
+  `SLIDE_DUST_BEHIND_M` (before `slide_dust_step`): sniper 1.25, lmg 1.15,
+  shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0 (same mapping as
+  `viewmodel_reload_scale`; always finite and in [0.5, 1.5]).
+  `SLIDE_DUST_COUNT`'s doc lightly notes the per-weapon cube size scale
+  handled at emit via `dust_puff_scaled` while the count stays unchanged.
+  Wired in `fixed_tick`'s slide dust block:
+  `vfx_q.dust_puff_scaled(predicted.pos - behind + Vec3::Y * 0.05,
+  SLIDE_DUST_COUNT, slide_dust_scale(&local.weapon.id));` replaces
+  `vfx_q.dust_puff(..., SLIDE_DUST_COUNT)` and the nearby comment mentions
+  the per-weapon puff size, so heavy weapons kick up slightly bigger dust
+  cubes behind the slide while the SMG's are smaller. `slide_dust_step`,
+  `SLIDE_DUST_INTERVAL_S = 0.08`, `SLIDE_DUST_COUNT = 2`,
+  `SLIDE_DUST_BEHIND_M = 0.25`, cadence, timer, behind offset and `vfx.rs`
+  are unchanged (no module-doc mention of slide dust existed, so none was
+  added). Tests `slide_dust_scale_per_weapon_and_catalog` and
+  `slide_dust_scale_guards_unknown_and_case` added (existing tests
+  unchanged; 764 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
