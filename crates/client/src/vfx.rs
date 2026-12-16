@@ -58,6 +58,16 @@
 //! `1.0` over [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to `1.0`),
 //! multiplied into the pooled scale before the hold/fade, so each impact
 //! stamps in with a quick pop before settling to its jittered full size.
+//! In sync with that pop, each freshly placed decal also twists in-plane
+//! about its surface normal: its residual in-plane spin offset is
+//! [`decal_spawn_spin`]`(age)`, which starts at
+//! [`DECAL_SPAWN_SPIN_AMP_RAD`] (0.55 rad, about 31.5 degrees) at placement
+//! and eases out as `AMP * (1 - t)^2` with `t = (age /
+//! DECAL_SPAWN_POP_S).clamp(0, 1)`, reaching 0 by 0.08 s and staying 0
+//! afterwards (non-finite age maps to 0.0). It is post-multiplied around the
+//! decal's local +Y (the surface normal) as `base_rot *
+//! Quat::from_rotation_y(decal_spawn_spin(age))` so the scorch quad stays
+//! flush on the surface while bursting into its final spin angle.
 //! Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
@@ -195,6 +205,14 @@ pub const DECAL_SPAWN_POP_S: f32 = 0.08;
 /// factor peaks at `1.0 + AMP` (1.25x) so each impact stamp visibly pops in
 /// before settling to its jittered base size.
 pub const DECAL_SPAWN_POP_AMP: f32 = 0.25;
+/// Extra in-plane spawn-twist angle (radians) of a freshly placed scorch
+/// decal at the moment of placement: the scorch quad starts rotated this
+/// many radians about its surface normal and eases back to its resting
+/// random spin over [`DECAL_SPAWN_POP_S`] via [`decal_spawn_spin`] in sync
+/// with the scale spawn pop ([`decal_spawn_pop`]), so fresh impacts snap
+/// into place. 0.55 rad is about 31.5 degrees; bounded residual offset
+/// `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`.
+pub const DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55;
 
 /// World placement for a scorch decal stuck to a surface hit at `point`
 /// with outward `normal`.
@@ -324,6 +342,31 @@ pub fn decal_spawn_pop(age: f32) -> f32 {
     1.0 + DECAL_SPAWN_POP_AMP * (1.0 - t)
 }
 
+/// Residual in-plane spawn-twist offset (radians) for a scorch decal at
+/// `age` seconds since placement: 0.0 for non-finite `age` or once
+/// `age >= DECAL_SPAWN_POP_S`; `DECAL_SPAWN_SPIN_AMP_RAD` (0.55 rad) at
+/// `age <= 0.0`; otherwise `t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0)`
+/// and returns `DECAL_SPAWN_SPIN_AMP_RAD * (1.0 - t) * (1.0 - t)` - an
+/// ease-out quadratic decay from the full twist at placement to 0 by the
+/// end of [`DECAL_SPAWN_POP_S`] (0.08 s), in sync with [`decal_spawn_pop`].
+/// The instantaneous angular speed magnitude `2.0 * AMP * (1.0 - t) /
+/// DECAL_SPAWN_POP_S` starts at ~13.75 rad/s and tapers linearly to 0, so
+/// the twist settles smoothly without a snap/reversal and the cumulative
+/// rotation stays continuous and monotonic. Always finite, bounded
+/// `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`, non-increasing as `age` grows,
+/// deterministic. Pure.
+pub fn decal_spawn_spin(age: f32) -> f32 {
+    if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
+        return 0.0;
+    }
+    if age <= 0.0 {
+        return DECAL_SPAWN_SPIN_AMP_RAD;
+    }
+    let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    DECAL_SPAWN_SPIN_AMP_RAD * rest * rest
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble that
@@ -433,7 +476,14 @@ pub struct VfxPool {
 /// [`decal_fade_scale_scaled`] and popped in on placement via
 /// [`decal_spawn_pop`] because all decals share one material: the transform
 /// scale is `base_scale * decal_fade_scale_scaled(age, life_scale) *
-/// decal_spawn_pop(age)`.
+/// decal_spawn_pop(age)`. In sync with that pop, each freshly placed decal
+/// also twists in-plane about its surface normal: the transform rotation is
+/// `base_rot * Quat::from_rotation_y(decal_spawn_spin(age))`, where
+/// [`decal_spawn_spin`] starts at [`DECAL_SPAWN_SPIN_AMP_RAD`] (0.55 rad,
+/// about 31.5 degrees) and eases out as `AMP * (1 - t)^2` to 0 by
+/// [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to 0.0), post-multiplied
+/// around local +Y (the surface normal) so the quad stays flush while bursting
+/// into its resting spin angle.
 #[derive(Clone, Copy)]
 pub struct Decal {
     pub entity: Entity,
@@ -444,6 +494,10 @@ pub struct Decal {
     /// to 1.0, finite values clamp to `[0.5, 1.5]`; see [`decal_life_scale`]
     /// and [`sanitize_impact_scale`]). 1.0 is the legacy neutral lifetime.
     pub life_scale: f32,
+    /// Resting placement orientation `decal_orientation(normal, spin)`
+    /// (without the spawn twist), stored so the decal loop can post-multiply
+    /// the eased residual in-plane offset about its local +Y surface normal.
+    pub base_rot: Quat,
 }
 
 /// Per-slot state for a pooled hit-confirm pop.
@@ -1840,6 +1894,7 @@ fn setup_vfx_pool(
             age: 0.0,
             active: false,
             life_scale: 1.0,
+            base_rot: Quat::IDENTITY,
         });
     }
 
@@ -2110,8 +2165,9 @@ fn update_vfx(
         }
     }
 
-    // --- scorch decals: brief spawn pop, hold full size, then shrink
-    // linearly and hide ---
+    // --- scorch decals: brief spawn pop plus an eased in-plane spawn twist
+    // about the surface normal, hold full size, then shrink linearly and
+    // hide ---
     for d in pool.decals.iter_mut() {
         if !d.active {
             continue;
@@ -2127,6 +2183,7 @@ fn update_vfx(
         }
         if let Ok((mut tf, _)) = transforms.get_mut(d.entity) {
             tf.scale = Vec3::splat(d.base_scale * s * decal_spawn_pop(d.age));
+            tf.rotation = d.base_rot * Quat::from_rotation_y(decal_spawn_spin(d.age));
         }
     }
 
@@ -2381,7 +2438,11 @@ fn emit_event(
 /// `life_scale` is the per-weapon lifetime multiplier, sanitized the same way
 /// (see [`decal_life_scale`] / [`sanitize_impact_scale`]) and stored on the
 /// slot so [`decal_fade_scale_scaled`] stretches both the hold and fade
-/// windows together. Fade still shrinks from the stored `base_scale`. No
+/// windows together. Fade still shrinks from the stored `base_scale`. The
+/// initial rotation starts at the full in-plane spawn twist
+/// (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`) and the
+/// resting `rotation` is stored as the slot's `base_rot` so the decal loop
+/// can ease the twist back to rest via [`decal_spawn_spin`]. No
 /// spawn/despawn: only mutates the pooled entity's Transform and Visibility.
 #[allow(clippy::too_many_arguments)]
 fn place_decal(
@@ -2411,7 +2472,7 @@ fn place_decal(
     let size = decal_size(jitter01) * scale;
     if let Ok((mut tf, _)) = transforms.get_mut(entity) {
         tf.translation = translation;
-        tf.rotation = rotation;
+        tf.rotation = rotation * Quat::from_rotation_y(decal_spawn_spin(0.0));
         tf.scale = Vec3::splat(size);
     }
     if let Ok(mut v) = visibility.get_mut(entity) {
@@ -2423,6 +2484,7 @@ fn place_decal(
         age: 0.0,
         active: true,
         life_scale,
+        base_rot: rotation,
     };
 }
 
@@ -4898,6 +4960,126 @@ mod tests {
                 (at_pop_end - rest).abs() < 1e-6,
                 "life_scale {life_scale}: {at_pop_end} vs {rest}"
             );
+        }
+    }
+
+    #[test]
+    fn decal_spawn_spin_twirls_and_guards() {
+        let amp = DECAL_SPAWN_SPIN_AMP_RAD;
+        let s = DECAL_SPAWN_POP_S;
+        assert!((amp - 0.55).abs() < 1e-6, "spin amp {amp}");
+        assert!((s - 0.08).abs() < 1e-6, "spin window {s}");
+        assert!(amp > 0.0 && amp <= 1.0, "spin amp {amp}");
+        assert!(s > 0.0, "spin window {s}");
+        // Non-finite ages settle exactly at zero twist.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(decal_spawn_spin(bad), 0.0, "non-finite age {bad}");
+        }
+        // Placement instant and negative age both start at full twist.
+        assert!((decal_spawn_spin(0.0) - amp).abs() < 1e-6);
+        assert!((decal_spawn_spin(-0.05) - amp).abs() < 1e-6);
+        // End of the window and beyond settle exactly at rest.
+        assert!((decal_spawn_spin(s) - 0.0).abs() < 1e-6);
+        assert!((decal_spawn_spin(s * 1.5) - 0.0).abs() < 1e-6);
+        // Quarter points follow (1 - t)^2.
+        assert!((decal_spawn_spin(s * 0.25) - amp * 0.5625).abs() < 1e-5);
+        assert!((decal_spawn_spin(s * 0.5) - amp * 0.25).abs() < 1e-5);
+        assert!((decal_spawn_spin(s * 0.75) - amp * 0.0625).abs() < 1e-5);
+        // Sweep 100 ascending samples: finite, bounded, non-increasing,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let a = decal_spawn_spin(age);
+            assert!(a.is_finite(), "not finite at {age}: {a}");
+            assert!(
+                (0.0..=amp + 1e-5).contains(&a),
+                "out of range at {age}: {a}"
+            );
+            assert!(prev >= a - 1e-6, "increased at {age}: {prev} -> {a}");
+            assert_eq!(
+                a.to_bits(),
+                decal_spawn_spin(age).to_bits(),
+                "not deterministic at {age}"
+            );
+            prev = a;
+        }
+        // Ease-out: most of the twist sheds in the first half of the window.
+        let first_half = decal_spawn_spin(0.0) - decal_spawn_spin(s * 0.5);
+        let second_half = decal_spawn_spin(s * 0.5) - decal_spawn_spin(s);
+        assert!(
+            first_half - second_half >= 0.2,
+            "ease-out drop first {first_half} second {second_half}"
+        );
+    }
+
+    #[test]
+    fn decal_spawn_spin_twists_in_plane_and_settles() {
+        let amp = DECAL_SPAWN_SPIN_AMP_RAD;
+        let s = DECAL_SPAWN_POP_S;
+        let floor = 0.0f32;
+        let normal = Vec3::new(0.4, 1.0, -0.3);
+        let n = normal.normalize();
+        let base = decal_orientation(normal, 0.7);
+        let q0 = base * Quat::from_rotation_y(decal_spawn_spin(0.0));
+        assert!(
+            (q0.length_squared() - 1.0).abs() < 1e-5,
+            "placement quat not unit: {}",
+            q0.length_squared()
+        );
+        assert!(
+            (q0.mul_vec3(Vec3::Y) - n).length() < 1e-5,
+            "placement quat not flush on surface"
+        );
+        assert!(
+            q0.dot(base).abs() < 0.9999,
+            "placement twist too small: {}",
+            q0.dot(base).abs()
+        );
+        let q_end = base * Quat::from_rotation_y(decal_spawn_spin(s));
+        let base_arr = base.to_array();
+        let end_arr = q_end.to_array();
+        for i in 0..4 {
+            assert!(
+                (end_arr[i] - base_arr[i]).abs() < 1e-6,
+                "component {i} not at rest: {} vs {}",
+                end_arr[i],
+                base_arr[i]
+            );
+        }
+        let fracs = [0.0f32, 0.25, 0.5, 0.75, 1.0];
+        let mut prev_angle = f32::INFINITY;
+        for (idx, f) in fracs.into_iter().enumerate() {
+            let age = s * f;
+            let q = base * Quat::from_rotation_y(decal_spawn_spin(age));
+            assert!((q.length_squared() - 1.0).abs() < 1e-5, "f {f}: not unit");
+            assert!(
+                (q.mul_vec3(Vec3::Y) - n).length() < 1e-5,
+                "f {f}: not flush on surface"
+            );
+            let angle = 2.0 * q.dot(base).abs().clamp(-1.0, 1.0).acos();
+            assert!(angle.is_finite() && angle >= floor, "f {f}: angle {angle}");
+            assert!(angle <= amp + 1e-4, "f {f}: angle {angle} above {amp}");
+            assert!(
+                prev_angle >= angle - 1e-5,
+                "f {f}: angle grew {prev_angle} -> {angle}"
+            );
+            if idx == 0 {
+                assert!((angle - amp).abs() < 1e-4, "f 0: angle {angle}");
+            }
+            if idx == 2 {
+                assert!((angle - amp * 0.25).abs() < 1e-4, "f 0.5: angle {angle}");
+            }
+            if idx == 4 {
+                assert!(angle < 1e-5, "f 1: angle {angle}");
+            }
+            let again = base * Quat::from_rotation_y(decal_spawn_spin(age));
+            assert_eq!(
+                q.to_array().map(f32::to_bits),
+                again.to_array().map(f32::to_bits),
+                "f {f}: nondeterministic"
+            );
+            prev_angle = angle;
         }
     }
 
