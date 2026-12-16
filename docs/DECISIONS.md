@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#927)
+## Client feature/graphics pass (2026-12-15, PRs #394-#929)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5734,6 +5734,27 @@
   `render_toast_exit_shrink_scale_shrinks_in_fade_and_guards` and
   `render_toast_exit_shrink_scale_composes_with_font_pop` added (existing
   tests unchanged; 869 tests at merge).
+- **Voxel chip spawn scale pop (#929)**: `vfx.rs` adds documented public
+  constants right after `CASING_SPAWN_POP_AMP`: `CHIP_SPAWN_POP_S: f32 =
+  0.05` and `CHIP_SPAWN_POP_AMP: f32 = 0.28`, plus documented pure guarded
+  `pub fn chip_spawn_pop(age: f32) -> f32` right after `casing_spawn_pop`:
+  non-finite `age` or `age >= CHIP_SPAWN_POP_S` returns 1.0; `age <= 0.0`
+  returns `1.0 + CHIP_SPAWN_POP_AMP` (1.28); otherwise
+  `1.0 + CHIP_SPAWN_POP_AMP * (1.0 - (age / CHIP_SPAWN_POP_S).clamp(0.0,
+  1.0))`, decaying linearly back to 1.0 over 0.05 s in sync with the chip
+  fade shrink; bounded `1.0..=1.28`, non-increasing as `age` grows, finite
+  and deterministic. Wired in `update_vfx`'s particle loop: the `spawn_pop`
+  match adds `ParticleKind::ImpactChip | ParticleKind::DeathChip =>
+  chip_spawn_pop(p.age),` alongside the unchanged `Spark =>
+  spark_spawn_pop(p.age)`, `Casing => casing_spawn_pop(p.age)` and `_ =>
+  1.0`, with `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));` layered
+  on the unchanged chip shrink curve `p.size * fade.powf(0.4).max(0.05)`;
+  dust, muzzle smoke, hit pops, decals, physics, tumble easing and emission
+  unchanged. Module header particle paragraph, `ParticleKind::ImpactChip`
+  and `ParticleKind::DeathChip` doc comments, const/helper docs and inline
+  comments updated; tests `chip_spawn_pop_pops_and_settles` and
+  `chip_spawn_pop_composes_with_fade_shrink` added (existing tests
+  unchanged; 871 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
