@@ -240,7 +240,24 @@ Working, in the current build:
   value), `BTN_NORMAL` `[0.44, 0.44, 0.45]` and `BTN_PRESSED` `[0.30,
   0.30, 0.32]` stay untouched, and the `menu_button_scale` /
   `menu_button_pulse_scale` / `menu_button_animated_scale` bodies are
-  unchanged;
+  unchanged; the label text of the active hovered or keyboard-selected
+  unpressed button now also warms in sync with the fill/scale pulse from
+  its spawn colour toward `MENU_BTN_LABEL_CREST_RGB = [1.0, 0.93, 0.76]`
+  (warm sunlit cream) at the same 4.0 rad/s pulse via pure guarded
+  `menu_button_label_pulse_color(base, t)` (`s = 0.5 + 0.5 * sin(t * 4.0)`,
+  each sRGB channel interpolated linearly from `base` at the trough to the
+  crest, preserving `base`'s alpha; non-finite time returns `base`
+  exactly; a white base sits at the `t = 0` midpoint `(1.0, 0.965, 0.88)`;
+  each channel bounded base..crest, period TAU/4.0, deterministic) and
+  `menu_button_label_color_at(base, active, selected, hovered, pressed,
+  t)`, which returns the pulse colour only while `active && (selected ||
+  hovered) && !pressed` and `base` exactly otherwise; a
+  `MenuBtnLabel { button, base }` marker is inserted on each button label
+  entity in `menu_button_sized`, and `style_menu_button_labels` (registered
+  right after `style_menu_buttons` in the chained Update tuple) writes
+  `TextColor` only when changed; pressed, resting and inactive labels keep
+  their exact spawn colour, and the existing fill/scale pulses and helpers
+  are unchanged;
   rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent

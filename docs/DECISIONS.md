@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#877)
+## Client feature/graphics pass (2026-12-15, PRs #394-#879)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5094,6 +5094,31 @@
   `interact_prompt_color_pulses_between_base_and_crest` and
   `interact_prompt_color_stands_out_from_ammo_subline` added, existing tests
   unchanged (815 tests at merge).
+- **Menu button label warm pulse (#879)**: `menu.rs` adds documented public
+  `MENU_BTN_LABEL_CREST_RGB: [f32; 3] = [1.0, 0.93, 0.76]` right after
+  `MENU_BTN_HOVER_CREST_RGB` (crest tint, warm sunlit cream). Documented
+  pure `pub fn menu_button_label_pulse_color(base: Color, t: f32) -> Color`
+  right after `menu_button_color_at`: non-finite `t` returns `base`
+  exactly; otherwise `s = 0.5 + 0.5 * sin(t * MENU_BTN_PULSE_RAD_PER_S)`
+  (rate 4.0, same sine phase as the scale/fill pulse) and each sRGB channel
+  interpolates linearly from `base` (s = 0 trough) to
+  `MENU_BTN_LABEL_CREST_RGB` (s = 1 crest), preserving `base`'s alpha, so a
+  white label sits at the midpoint `(1.0, 0.965, 0.88)` at `t = 0`; always
+  finite, each channel bounded base..crest, periodic with `TAU / 4.0`,
+  deterministic. Pure `pub fn menu_button_label_color_at(base, active,
+  selected, hovered, pressed, t) -> Color` right after it returns
+  `menu_button_label_pulse_color(base, t)` only when `active && (selected
+  || hovered) && !pressed`, else `base` exactly. `struct MenuBtnLabel {
+  button: Entity, base: Color }` marker right after `MenuBtn`, inserted on
+  the label entity in `menu_button_sized` right after the `TextShadow`
+  insert; `style_menu_button_labels` right after `style_menu_buttons` (and
+  registered right after it in the chained Update tuple) writes
+  `TextColor` only when changed. Pressed, resting and inactive labels keep
+  their exact spawn colour; existing helpers/tests unchanged. Module
+  stone-bevel button bullet updated; tests
+  `menu_button_label_pulse_color_warms_and_guards` and
+  `menu_button_label_color_at_pulses_only_hovered_selected` added (817
+  tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
