@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#869)
+## Client feature/graphics pass (2026-12-15, PRs #394-#871)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4992,6 +4992,28 @@
   death-screen bullet and death-branch comment updated; tests
   `death_slide_px_settles_and_guards` and `death_slide_px_syncs_with_font_pop`
   added, existing tests unchanged (807 tests at merge).
+- **Voxel chip tumble decay (#871)**: `vfx.rs` adds documented public
+  constant `CHIP_TUMBLE_DECAY: f32 = 0.4` right after
+  `MUZZLE_SMOKE_TUMBLE_DECAY` and documented pure
+  `pub fn chip_tumble_angle_scale(t01: f32) -> f32` right after
+  `muzzle_smoke_tumble_angle_scale`: non-finite `t01` returns 1.0 (no
+  easing); otherwise `t = t01.clamp(0.0, 1.0)` and it returns
+  `1.0 - CHIP_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn down to
+  0.6 at end of life (so the instantaneous rate starts at 1.0x spin and
+  ends at `1.0 - 2.0 * 0.4` = 0.2x, still positive so rotation never
+  reverses); bounded [0.6, 1.0], finite and deterministic. Wired in
+  `update_vfx`'s `tumble_age` match: a new
+  `ParticleKind::ImpactChip | ParticleKind::DeathChip => p.age *
+  chip_tumble_angle_scale(p.age / p.life)` arm sits after the unchanged
+  `Casing` and `MuzzleSmoke` easing arms and before the unchanged `_ =>
+  p.age` arm (Dust/Spark), so debris spins fastest at impact and settles as
+  it falls while casing/muzzle-smoke easing and
+  translation/scale/fade/velocity/drag/growth stay untouched. Module docs
+  near the impact-burst paragraph and the `ParticleKind::ImpactChip` /
+  `ParticleKind::DeathChip` doc comments updated; tests
+  `chip_tumble_angle_scale_eases_and_guards` and
+  `chip_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added,
+  existing tests unchanged (809 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
