@@ -87,7 +87,16 @@
 //! rad/s, ~4.5 s per cycle) via the pure guarded `wordmark_tint(t)` /
 //! `wordmark_color(t)` helpers (non-finite time falls back to the base
 //! tint; `t = 0` sits at the midpoint 0.95, 0.95, 0.96), written to the
-//! wordmark `TextColor` per frame in `pulse_wordmark` only when it changed,
+//! wordmark `TextColor` per frame in `pulse_wordmark` only when it changed;
+//! the main-menu footer controls hint text (`footer_hint_text`) also
+//! breathes its `TextColor` from the muted grey trough
+//! (`FOOTER_HINT_TINT_BASE_RGB`, 0.65, 0.65, 0.68) to a brighter, slightly
+//! cooler grey crest (`FOOTER_HINT_TINT_CREST_RGB`, 0.82, 0.84, 0.90) at
+//! `FOOTER_HINT_BREATH_RAD_PER_S` (1.75 rad/s, ~3.6 s per cycle, distinct
+//! from the wordmark's 1.4 rad/s) via the pure guarded `footer_hint_tint(t)`
+//! / `footer_hint_color(t)` helpers (non-finite time falls back to the base
+//! tint; `t = 0` sits at the midpoint 0.735, 0.745, 0.79), written to the
+//! hint `TextColor` per frame in `pulse_footer_hint` only when it changed,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, with the active hovered or
@@ -1423,6 +1432,17 @@ pub const WORDMARK_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 /// breath (~4.5 s per full cycle at 1.4 rad/s, calm and much slower than the
 /// splash's 6.0 rad/s wobble).
 pub const WORDMARK_BREATH_RAD_PER_S: f32 = 1.4;
+/// sRGB colour of the main-menu footer controls hint at the trough of its
+/// slow colour breath: the classic muted grey (matches the spawn colour).
+pub const FOOTER_HINT_TINT_BASE_RGB: [f32; 3] = [0.65, 0.65, 0.68];
+/// sRGB colour of the main-menu footer controls hint at the crest of its
+/// slow colour breath: a brighter, slightly cooler grey so the controls hint
+/// softly glows beneath the wordmark sheen.
+pub const FOOTER_HINT_TINT_CREST_RGB: [f32; 3] = [0.82, 0.84, 0.90];
+/// Angular rate (radians per second) of the main-menu footer hint colour
+/// breath (~3.6 s per full cycle at 1.75 rad/s, distinct from the wordmark's
+/// 1.4 rad/s so the two texts do not breathe in lockstep).
+pub const FOOTER_HINT_BREATH_RAD_PER_S: f32 = 1.75;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1626,6 +1646,7 @@ pub fn install(app: &mut App) {
                 style_menu_buttons,
                 pulse_splash,
                 pulse_wordmark,
+                pulse_footer_hint,
             )
                 .chain(),
         );
@@ -1950,6 +1971,9 @@ struct SplashText;
 #[derive(Component)]
 struct WordmarkText;
 
+#[derive(Component)]
+struct FooterHintText;
+
 /// Re-roll the splash text whenever the menu transitions back into
 /// [`MenuScreen::Main`] from another screen (Back from Settings/Credits/
 /// Controls, or returning from a match via `Hidden`). Startup and
@@ -2061,6 +2085,37 @@ pub fn wordmark_color(t: f32) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
+/// sRGB tint of the main-menu footer controls hint at time `t` seconds:
+/// non-finite `t` returns the base trough tint [`FOOTER_HINT_TINT_BASE_RGB`];
+/// otherwise `s = 0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)` and
+/// each channel interpolates linearly from base (s = 0, trough) to crest
+/// (s = 1, crest), so the hint breathes gently between muted grey and a
+/// brighter cool grey with t = 0 at the midpoint (0.735, 0.745, 0.79).
+/// Always opaque, finite, each channel bounded between base and crest,
+/// periodic with `TAU / FOOTER_HINT_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn footer_hint_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return FOOTER_HINT_TINT_BASE_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin();
+    [
+        FOOTER_HINT_TINT_BASE_RGB[0]
+            + (FOOTER_HINT_TINT_CREST_RGB[0] - FOOTER_HINT_TINT_BASE_RGB[0]) * s,
+        FOOTER_HINT_TINT_BASE_RGB[1]
+            + (FOOTER_HINT_TINT_CREST_RGB[1] - FOOTER_HINT_TINT_BASE_RGB[1]) * s,
+        FOOTER_HINT_TINT_BASE_RGB[2]
+            + (FOOTER_HINT_TINT_CREST_RGB[2] - FOOTER_HINT_TINT_BASE_RGB[2]) * s,
+    ]
+}
+
+/// Opaque sRGB [`Color`] of the main-menu footer controls hint at time `t`
+/// seconds: wraps [`footer_hint_tint`]`(t)` in `Color::srgb`. Non-finite `t`
+/// returns the base trough tint colour. Pure.
+pub fn footer_hint_color(t: f32) -> Color {
+    let c = footer_hint_tint(t);
+    Color::srgb(c[0], c[1], c[2])
+}
+
 /// Pulse the splash scale (classic wobble), rotation sway, vertical bob and
 /// tint while the menu is up, driven by the pure guarded
 /// [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
@@ -2098,6 +2153,20 @@ fn pulse_splash(
 fn pulse_wordmark(time: Res<Time>, mut q: Query<&mut TextColor, With<WordmarkText>>) {
     let t = time.elapsed_secs();
     let want = wordmark_color(t);
+    for mut color in &mut q {
+        if color.0 != want {
+            color.0 = want;
+        }
+    }
+}
+
+/// Gently breathe the main-menu footer controls hint colour between the
+/// muted grey trough and brighter cool grey crest via [`footer_hint_color`]
+/// at the current elapsed time. Writes the `TextColor` only when it changed;
+/// layout and transforms stay untouched.
+fn pulse_footer_hint(time: Res<Time>, mut q: Query<&mut TextColor, With<FooterHintText>>) {
+    let t = time.elapsed_secs();
+    let want = footer_hint_color(t);
     for mut color in &mut q {
         if color.0 != want {
             color.0 = want;
@@ -2203,7 +2272,7 @@ fn spawn_menu(
         Color::srgb(0.85, 0.85, 0.85),
         1.0,
     );
-    shadowed_label(
+    let hint = shadowed_label(
         &mut commands,
         footer,
         &footer_hint_text(shared::PROTOCOL_VERSION),
@@ -2211,6 +2280,7 @@ fn spawn_menu(
         Color::srgb(0.65, 0.65, 0.68),
         1.0,
     );
+    commands.entity(hint).insert(FooterHintText);
 
     // --- Main panel -------------------------------------------------------
     // Classic layout: huge wordmark top-centre, splash angled beside
@@ -4884,6 +4954,201 @@ mod tests {
             assert_eq!(
                 wordmark_color(t).to_srgba(),
                 wordmark_color(t).to_srgba(),
+                "color not deterministic at t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn footer_hint_tint_breathes_between_base_and_crest() {
+        let base = FOOTER_HINT_TINT_BASE_RGB;
+        let crest = FOOTER_HINT_TINT_CREST_RGB;
+        let rate = FOOTER_HINT_BREATH_RAD_PER_S;
+
+        // Palette anchors: muted grey trough, brighter cool grey crest.
+        let want_base = [0.65_f32, 0.65, 0.68];
+        let want_crest = [0.82_f32, 0.84, 0.90];
+        for ch in 0..3 {
+            assert!(
+                (base[ch] - want_base[ch]).abs() < 1e-6,
+                "base ch {ch}: {} vs {}",
+                base[ch],
+                want_base[ch]
+            );
+            assert!(
+                (crest[ch] - want_crest[ch]).abs() < 1e-6,
+                "crest ch {ch}: {} vs {}",
+                crest[ch],
+                want_crest[ch]
+            );
+            assert!(base[ch].is_finite() && (0.0..=1.0).contains(&base[ch]));
+            assert!(crest[ch].is_finite() && (0.0..=1.0).contains(&crest[ch]));
+            assert!(
+                crest[ch] >= base[ch],
+                "crest ch {ch} {} below base {}",
+                crest[ch],
+                base[ch]
+            );
+        }
+        assert!((rate - 1.75).abs() < 1e-6, "rate {rate}");
+
+        // Non-finite time falls back to the exact base tint (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = footer_hint_tint(bad);
+            let color = footer_hint_color(bad).to_srgba();
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - base[ch]).abs() < 1e-6,
+                    "non-finite t={bad} ch {ch}: {} vs {}",
+                    got[ch],
+                    base[ch]
+                );
+            }
+            assert!((color.red - base[0]).abs() < 1e-6, "t={bad} red");
+            assert!((color.green - base[1]).abs() < 1e-6, "t={bad} green");
+            assert!((color.blue - base[2]).abs() < 1e-6, "t={bad} blue");
+            assert!((color.alpha - 1.0).abs() < 1e-6, "t={bad} alpha");
+        }
+
+        // Per-channel comparison helper.
+        let assert_near = |got: [f32; 3], want: [f32; 3], tol: f32, what: &str| {
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - want[ch]).abs() < tol,
+                    "{what} ch {ch}: {} vs {}",
+                    got[ch],
+                    want[ch]
+                );
+            }
+        };
+
+        // t = 0 (sin 0 = 0) sits at the midpoint (0.735, 0.745, 0.79).
+        assert_near(
+            footer_hint_tint(0.0),
+            [0.735, 0.745, 0.79],
+            1e-5,
+            "t=0 midpoint",
+        );
+
+        // Crest and trough times of the sine breath.
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        assert_near(footer_hint_tint(crest_t), crest, 1e-5, "crest tint");
+        assert_near(footer_hint_tint(trough_t), base, 1e-5, "trough tint");
+
+        // Sweep over one full period: finite, bounded, deterministic.
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = footer_hint_tint(t);
+            let again = footer_hint_tint(t);
+            for ch in 0..3 {
+                let lo = base[ch].min(crest[ch]) - 1e-5;
+                let hi = base[ch].max(crest[ch]) + 1e-5;
+                assert!(got[ch].is_finite(), "non-finite at t={t} ch {ch}");
+                assert!(
+                    (lo..=hi).contains(&got[ch]),
+                    "out of bounds at t={t} ch {ch}: {}",
+                    got[ch]
+                );
+                assert_eq!(got[ch].to_bits(), again[ch].to_bits());
+            }
+        }
+
+        // footer_hint_color matches footer_hint_tint channel-for-channel, opaque.
+        for t in [0.0_f32, 0.31, 1.2, crest_t] {
+            let tint = footer_hint_tint(t);
+            let color = footer_hint_color(t).to_srgba();
+            assert!((color.red - tint[0]).abs() < 1e-6, "t={t} red");
+            assert!((color.green - tint[1]).abs() < 1e-6, "t={t} green");
+            assert!((color.blue - tint[2]).abs() < 1e-6, "t={t} blue");
+            assert!((color.alpha - 1.0).abs() < 1e-6, "t={t} alpha");
+        }
+    }
+
+    #[test]
+    fn footer_hint_tint_distinct_tempo_from_wordmark() {
+        let rate = FOOTER_HINT_BREATH_RAD_PER_S;
+        let word = WORDMARK_BREATH_RAD_PER_S;
+        assert!(rate.is_finite() && rate > 0.0, "hint rate {rate}");
+        assert!(word.is_finite() && word > 0.0, "wordmark rate {word}");
+        assert!(
+            (rate - word).abs() > 0.1,
+            "footer hint rate {rate} too close to wordmark rate {word}"
+        );
+
+        // ~3.6 s period at 1.75 rad/s, faster than the wordmark's ~4.5 s.
+        let period = std::f32::consts::TAU / rate;
+        assert!(period > 3.58 && period < 3.60, "period {period}");
+        let word_period = std::f32::consts::TAU / word;
+        assert!(
+            period < word_period,
+            "hint period {period} not shorter than wordmark period {word_period}"
+        );
+
+        // Periodic with TAU / rate.
+        let a = footer_hint_tint(0.31);
+        let b = footer_hint_tint(0.31 + period);
+        for ch in 0..3 {
+            assert!(
+                (a[ch] - b[ch]).abs() < 1e-4,
+                "period ch {ch}: {} vs {}",
+                a[ch],
+                b[ch]
+            );
+        }
+
+        // At the hint crest time the hint is at its crest while the wordmark
+        // (different tempo) is not at its own crest.
+        let crest = FOOTER_HINT_TINT_CREST_RGB;
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let got = footer_hint_tint(crest_t);
+        let color = footer_hint_color(crest_t).to_srgba();
+        let want_rgb = [color.red, color.green, color.blue];
+        for ch in 0..3 {
+            assert!(
+                (got[ch] - crest[ch]).abs() < 1e-5,
+                "crest ch {ch}: {} vs {}",
+                got[ch],
+                crest[ch]
+            );
+            assert!(
+                (want_rgb[ch] - crest[ch]).abs() < 1e-5,
+                "crest color ch {ch}: {} vs {}",
+                want_rgb[ch],
+                crest[ch]
+            );
+        }
+        let word_tint = wordmark_tint(crest_t);
+        let word_crest = WORDMARK_TINT_CREST_RGB;
+        let word_max_diff = (0..3)
+            .map(|ch| (word_tint[ch] - word_crest[ch]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            word_max_diff > 1e-3,
+            "wordmark unexpectedly at its crest at hint crest time: {word_tint:?}"
+        );
+
+        // Wordmark midpoint at t = 0 untouched by the footer hint helper.
+        let word_mid = wordmark_tint(0.0);
+        for ch in 0..3 {
+            assert!(
+                (word_mid[ch] - [0.95_f32, 0.95, 0.96][ch]).abs() < 1e-5,
+                "wordmark midpoint ch {ch}: {}",
+                word_mid[ch]
+            );
+        }
+
+        // Deterministic: repeated calls agree bit-for-bit.
+        for t in [0.0_f32, 0.31, 1.2, crest_t] {
+            assert_eq!(
+                footer_hint_tint(t).map(f32::to_bits),
+                footer_hint_tint(t).map(f32::to_bits),
+                "tint not deterministic at t={t}"
+            );
+            assert_eq!(
+                footer_hint_color(t).to_srgba(),
+                footer_hint_color(t).to_srgba(),
                 "color not deterministic at t={t}"
             );
         }
