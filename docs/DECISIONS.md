@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#967)
+## Client feature/graphics pass (2026-12-15, PRs #394-#969)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6257,6 +6257,40 @@
   `cloud_sway_z_bounded_periodic_and_guards` and
   `cloud_sway_z_layers_out_of_step_from_each_other_and_float` added
   (existing sky tests unchanged; 914 tests at merge).
+- **Quadratic ease-out grapple appear/attach pop and glow settle (#969)**:
+  `grapple_aim.rs` adds documented public pure
+  `pub fn grapple_aim_appear_pop_eased(age: f32) -> f32`,
+  `pub fn grapple_aim_appear_glow_eased(age: f32) -> f32`,
+  `pub fn grapple_anchor_attach_pop_eased(age: f32) -> f32` and
+  `pub fn grapple_anchor_attach_glow_eased(age: f32) -> f32` right after
+  their legacy counterparts, each keeping the same guards, peak and window:
+  `1.0` for non-finite `age` or `age >= S`; `1.0 + AMP` at `age <= 0.0`;
+  otherwise `t = (age / S).clamp(0.0, 1.0)`, `rest = 1.0 - t` and returns
+  `1.0 + AMP * rest * rest`, a quadratic ease-out settle with zero slope at
+  the window end that settles faster initially than the legacy linear helper
+  with equal endpoints and stays strictly between 1.0 and the linear curve
+  inside, bounded `1.0..=1.0 + AMP`, non-increasing with `age`, finite and
+  deterministic. Windows/amps: aim appear `GRAPPLE_AIM_APPEAR_POP_S = 0.16`
+  s with pop amp 0.30 (peak 1.30) and glow amp 0.35 (peak 1.35); anchor
+  attach `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22` s with both pop and glow amp
+  0.35 (peak 1.35). Quarter samples: aim pop t=0.25 -> 1.16875, t=0.5 ->
+  1.075, t=0.75 -> 1.01875; aim glow t=0.25 -> 1.196875, t=0.5 -> 1.0875,
+  t=0.75 -> 1.021875; anchor pop and anchor glow both 1.196875 / 1.0875 /
+  1.021875; pop and glow settle in lockstep via the shared `rest * rest`
+  shape scaled by their own AMP. Runtime wiring: `update_grapple_aim` uses
+  `grapple_aim_appear_pop_eased(*appear_age)` and
+  `grapple_aim_appear_glow_eased(*appear_age)`; `update_grapple_anchor`
+  uses `grapple_anchor_attach_pop_eased(*attach_age)` and
+  `grapple_anchor_attach_glow_eased(*attach_age)`. Spin boosts, wobble,
+  marker scales, glow colours, appear/attach age tracking, placement and
+  visibility are unchanged. Legacy linear `grapple_aim_appear_pop`,
+  `grapple_aim_appear_glow`, `grapple_anchor_attach_pop` and
+  `grapple_anchor_attach_glow` keep their bodies/signatures unchanged and
+  are marked `#[allow(dead_code)]` as compatibility/test curves. Module docs
+  and both system docs updated; tests
+  `grapple_eased_pop_glow_helpers_settle_quadratically` and
+  `grapple_eased_pop_glow_match_legacy_and_settle_faster_inside` added
+  (existing grapple tests unchanged; 916 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -2454,23 +2454,32 @@ Working, in the current build:
   its base and emissive glow pulse toward a brighter warm-white peak in
   sync with its scale pulse and spin. On the first frame it appears for a
   new aim anchor the aim marker also plays a one-shot appearance scale pop
-  via `grapple_aim_appear_pop`: peak 1.30x
-  (`GRAPPLE_AIM_APPEAR_POP_AMP = 0.30`) decaying linearly to 1.0 over
-  `GRAPPLE_AIM_APPEAR_POP_S = 0.16` s (non-finite age rests at 1.0),
+  via `grapple_aim_appear_pop_eased`: peak 1.30x
+  (`GRAPPLE_AIM_APPEAR_POP_AMP = 0.30`) settling quadratically to 1.0 over
+  `GRAPPLE_AIM_APPEAR_POP_S = 0.16` s as `1.0 + AMP * rest^2` with `t =
+  (age / S).clamp(0.0, 1.0)` and `rest = 1.0 - t` (non-finite age or age
+  at or past the window rests at 1.0, age of 0.0 s or less gives 1.30;
+  bounded 1.0..=1.30, non-increasing with age, finite and deterministic;
+  zero slope at the window end, faster initial settle than the legacy
+  linear helper with equal endpoints, quarter values t=0.25 -> 1.16875,
+  t=0.5 -> 1.075, t=0.75 -> 1.01875),
   multiplied into the existing pulse scale with `Local` target/age
   tracking in `update_grapple_aim` so it restarts when the crosshair moves
   to a different anchor or the marker reappears after being hidden;
   snappier and slightly subtler than the attached-anchor fresh-attach pop
   (0.22 s / 0.35); in sync with that 1.30x scale pop, the marker's additive
   base and emissive glow colours also flash by 1.35x via
-  `grapple_aim_appear_glow(age)` (fractional amplitude
-  `GRAPPLE_AIM_APPEAR_GLOW_AMP = 0.35`): 1.35 at age of 0.0 s or less,
-  decaying linearly to 1.0 over `GRAPPLE_AIM_APPEAR_POP_S` (0.16 s), and
-  resting at 1.0 for non-finite age or age at or past that window (always
-  bounded 1.0..=1.35, finite and deterministic); `update_grapple_aim`
-  computes `glow_boost = grapple_aim_appear_glow(*appear_age)` next to
-  `pop` and multiplies the sRGB channels of both `mat.base_color` and
-  `mat.emissive` (from `grapple_aim_glow(t)`) by it, so a fresh aim anchor
+  `grapple_aim_appear_glow_eased(age)` (fractional amplitude
+  `GRAPPLE_AIM_APPEAR_GLOW_AMP = 0.35`, same guarded `1.0 + AMP * rest^2`
+  curve over `GRAPPLE_AIM_APPEAR_POP_S`: 1.35 at age of 0.0 s or less, 1.0
+  for non-finite age or age at or past the window, bounded 1.0..=1.35,
+  finite, non-increasing, deterministic, quarter values t=0.25 -> 1.196875,
+  t=0.5 -> 1.0875, t=0.75 -> 1.021875; pop and glow share the same
+  `rest * rest` envelope and settle in lockstep); `update_grapple_aim`
+  computes `pop = grapple_aim_appear_pop_eased(*appear_age)` and
+  `glow_boost = grapple_aim_appear_glow_eased(*appear_age)` and multiplies
+  the sRGB channels of both `mat.base_color` and `mat.emissive` (from
+  `grapple_aim_glow(t)`) by it, so a fresh aim anchor
   flashes brighter then settles into the normal pulsing glow. On first
   appearing for a new aim anchor the marker also twirls in with an ease-out
   spin-in boost: the steady Y spin receives an extra cumulative angle from
@@ -2491,19 +2500,36 @@ Working, in the current build:
   spin) marks the attached anchor (lifted toward the eye by 0.03 m); it
   only shows during live matches with an alive local player and is hidden
   otherwise, and the existing warm-gold aim marker is unchanged. In sync
-  with the 1.35x attach scale pop, the attached-anchor marker's cyan
+  with the 1.35x eased attach scale pop from
+  `grapple_anchor_attach_pop_eased(age)` (same guarded `1.0 + AMP * rest^2`
+  shape over `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22` s, peak 1.35 via
+  `GRAPPLE_ANCHOR_ATTACH_POP_AMP = 0.35`, bounded 1.0..=1.35, finite,
+  non-increasing, deterministic, zero slope at the window end, faster
+  initial settle than the legacy linear helper with equal endpoints,
+  quarter values t=0.25 -> 1.196875, t=0.5 -> 1.0875, t=0.75 -> 1.021875),
+  the attached-anchor marker's cyan
   additive base and emissive glow colours also flash by 1.35x via
-  `grapple_anchor_attach_glow(age)` (fractional amplitude
+  `grapple_anchor_attach_glow_eased(age)` (fractional amplitude
   `GRAPPLE_ANCHOR_ATTACH_GLOW_AMP = 0.35`): 1.35 at age of 0.0 s or less,
-  decaying linearly to 1.0 over `GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s), and
-  resting at 1.0 for non-finite age or age at or past that window (always
-  bounded 1.0..=1.35, finite and deterministic); `update_grapple_anchor`
-  computes `glow_boost = grapple_anchor_attach_glow(*attach_age)` and
+  settling quadratically as `1.0 + AMP * rest^2` to 1.0 over
+  `GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s), and resting at 1.0 for non-finite
+  age or age at or past that window (bounded 1.0..=1.35, finite,
+  non-increasing, deterministic, quarter values 1.196875 / 1.0875 /
+  1.021875; pop and glow share the same `rest * rest` envelope and settle in
+  lockstep); `update_grapple_anchor`
+  computes `pop = grapple_anchor_attach_pop_eased(*attach_age)` and
+  `glow_boost = grapple_anchor_attach_glow_eased(*attach_age)` and
   multiplies every channel of both `mat.base_color` and `mat.emissive`
   (from `grapple_anchor_glow(t)`) by it, so a fresh attach briefly flashes
   the cool cyan glow brighter then settles into the normal pulsing glow,
   while the scale pop, transform/spin/visibility/attach-age logic, hidden
-  branch, aim marker and existing helpers stay unchanged. On a fresh
+  branch, aim marker and existing helpers stay unchanged. The legacy
+  linear helpers `grapple_aim_appear_pop`, `grapple_aim_appear_glow`,
+  `grapple_anchor_attach_pop` and `grapple_anchor_attach_glow` keep their
+  signatures and bodies unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves, while spin boosts, wobble, marker scales,
+  glow colour helpers, age tracking, placement and visibility are unchanged.
+  On a fresh
   attach the cyan anchor marker also plays a brief damped wobble tilt
   via `grapple_anchor_attach_wobble(age)` returning `(tilt_x, tilt_z)`
   radians: exactly `(0.0, 0.0)` for non-finite `age`, `age <= 0.0`, or
