@@ -3861,19 +3861,42 @@ Working, in the current build:
   the sRGB channels of both `mat.base_color` and `mat.emissive` (from
   `grapple_aim_glow(t)`) by it, so a fresh aim anchor
   flashes brighter then settles into the normal pulsing glow. On first
-  appearing for a new aim anchor the marker also twirls in with an ease-out
+  appearing for a new aim anchor the marker also twirls in with an eased
   spin-in boost: the steady Y spin receives an extra cumulative angle from
-  `grapple_aim_appear_spin_boost(age)` rising with `u * (2 - u)` (u =
-  `(age / 0.16).clamp(0, 1)`) from 0.0 to `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD
-  = 1.2` rad over `GRAPPLE_AIM_APPEAR_POP_S` (0.16 s) - about 15 rad/s
-  extra spin at appearance tapering linearly to 0 so it joins the steady
-  rate smoothly - then keeps that phase offset; non-finite age returns 0.0,
-  bounded 0..=1.2 rad, non-decreasing. `update_grapple_aim` computes
-  `spin_boost = grapple_aim_appear_spin_boost(*appear_age)` alongside pop
-  and glow and sets `tf.rotation = Quat::from_rotation_y(t *
+  `grapple_aim_appear_spin_boost_eased(age)` (cubic smoothstep cumulative
+  curve) - exactly 0.0 for non-finite `age` (safe fallback); otherwise
+  `u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0)`, `s = u * u * (3.0
+  - 2.0 * u)` and returns `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * s`
+  (`GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD = 1.2` rad over
+  `GRAPPLE_AIM_APPEAR_POP_S` = 0.16 s), then keeps that phase offset. Its
+  derivative `6.0 * AMP * u * (1.0 - u) / S` is zero at both the start and
+  the window end, so the twirl blends smoothly into the steady Y spin
+  instead of kicking in abruptly; the 0.5 midpoint gives half the total
+  extra angle, and it settles slower than the legacy quadratic inside the
+  window with equal endpoints. Values: age 0.0 or younger (`0.0`, `-0.05`)
+  -> 0.0 exactly; age 0.04 (u = 0.25) -> `1.2 * 0.15625 = 0.1875` vs legacy
+  quadratic `1.2 * 0.4375 = 0.525`; age 0.08 (u = 0.5) -> `1.2 * 0.5 = 0.6`
+  vs legacy `0.9`; age 0.12 (u = 0.75) -> `1.2 * 0.84375 = 1.0125` vs legacy
+  `1.125`; age 0.16 or older (`0.16`, `0.32`) -> 1.2 within 1e-5; non-finite
+  `[NAN, INF, NEG_INF]` -> 0.0 exactly; near start age 0.0016 (u = 0.01)
+  within 0.0 and `1e-3 * 1.2 = 0.0012`, near end age 0.1584 (u = 0.99)
+  within `0.999 * 1.2 = 1.1988` and `1.2 + 1e-6`; bounded `0.0..=1.2` rad,
+  non-decreasing with age, finite, deterministic/pure. `update_grapple_aim`
+  computes `let spin_boost = grapple_aim_appear_spin_boost_eased(*appear_age);`
+  alongside pop and glow and sets `tf.rotation = Quat::from_rotation_y(t *
   GRAPPLE_AIM_SPIN_RATE + spin_boost)`, while the scale pop, appear-age
   reset/advance, visibility, translation, glow colour writes, hidden branch,
-  attached-anchor marker, existing helpers and pooling stay unchanged.
+  attached-anchor marker, existing helpers and pooling stay unchanged. The
+  legacy ease-out quadratic `grapple_aim_appear_spin_boost(age)` (same
+  `u * (2.0 - u)` shape, ~15 rad/s extra spin at appearance tapering
+  linearly to 0) keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]` for compatibility and tests; module header,
+  constant docs and helper docs updated, and tests
+  `grapple_spin_boost_eased_settles_smoothly` and
+  `grapple_spin_boost_eased_matches_legacy_and_smoothsteps_interior` added
+  covering both eased helpers (existing
+  `grapple_aim_appear_spin_boost_twirls_and_guards` and
+  `grapple_aim_appear_spin_boost_keeps_rest_and_settles` pass unchanged).
   While the grapple is actually
   attached, a second pooled cyan/ice-blue octahedron marker
   (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
@@ -3907,8 +3930,9 @@ Working, in the current build:
   linear helpers `grapple_aim_appear_pop`, `grapple_aim_appear_glow`,
   `grapple_anchor_attach_pop` and `grapple_anchor_attach_glow` keep their
   signatures and bodies unchanged and are marked `#[allow(dead_code)]` as
-  compatibility/test curves, while spin boosts, wobble, marker scales,
-  glow colour helpers, age tracking, placement and visibility are unchanged.
+  compatibility/test curves, while wobble, marker scales, glow colour
+  helpers, age tracking, placement and visibility are unchanged; the spin
+  boosts are likewise eased separately below.
   On a fresh
   attach the cyan anchor marker also plays a brief damped wobble tilt
   via `grapple_anchor_attach_wobble_eased(age)` returning `(tilt_x, tilt_z)`
@@ -3937,21 +3961,41 @@ Working, in the current build:
   (marked `#[allow(dead_code)]` for compatibility and tests), while attach
   pop/glow/spin, attach-age logic, visibility, translation, marker scale
   and the aim marker stay unchanged.
-  On a fresh attach the cyan anchor marker also twirls in with an ease-out
-  spin-in boost via `grapple_anchor_attach_spin_boost(age)`: the steady
-  reverse Y spin receives an extra cumulative angle rising with
-  `u * (2 - u)` (u = `(age / 0.22).clamp(0, 1)`,
-  `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22`) from 0.0 to
-  `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD = 1.2` rad over the same 0.22 s
-  window - about 10.9 rad/s of extra spin at attach tapering linearly to 0
-  so it joins the steady reverse Y spin smoothly - then keeps that phase
-  offset; non-finite age returns 0.0, bounded 0..=1.2 rad, non-decreasing.
-  `update_grapple_anchor` computes
-  `spin_boost = grapple_anchor_attach_spin_boost(*attach_age)` alongside
-  pop and wobble and sets `tf.rotation =
+  On a fresh attach the cyan anchor marker also twirls in with an eased
+  spin-in boost via `grapple_anchor_attach_spin_boost_eased(age)` (cubic
+  smoothstep cumulative curve, documented public pure helper right after
+  the legacy quadratic `grapple_anchor_attach_spin_boost`): exactly 0.0 for
+  non-finite `age` (safe fallback); otherwise `u = (age /
+  GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`, `s = u * u * (3.0 - 2.0 *
+  u)` and returns `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * s` over
+  `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22` s (`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD
+  = 1.2` rad), so the steady reverse Y spin gets the extra cumulative angle
+  and then keeps that phase offset. Its derivative `6.0 * AMP * u * (1.0 -
+  u) / S` is zero at both the start and the window end, so the twirl blends
+  smoothly into the steady reverse Y spin instead of kicking in abruptly;
+  the 0.5 midpoint gives half the total extra angle, and it settles slower
+  than the legacy quadratic inside the window with equal endpoints. Values:
+  age 0.0 or younger (`0.0`, `-0.05`) -> 0.0 exactly; age 0.055 (u = 0.25)
+  -> `1.2 * 0.15625 = 0.1875` vs legacy `1.2 * 0.4375 = 0.525`; age 0.11
+  (u = 0.5) -> `1.2 * 0.5 = 0.6` vs legacy `0.9`; age 0.165 (u = 0.75) ->
+  `1.2 * 0.84375 = 1.0125` vs legacy `1.125`; age 0.22 or older (`0.22`,
+  `0.44`) -> 1.2 within 1e-5; non-finite `[NAN, INF, NEG_INF]` -> 0.0
+  exactly; near start age 0.0022 (u = 0.01) within 0.0 and `1e-3 * 1.2 =
+  0.0012`, near end age 0.2178 (u = 0.99) within `0.999 * 1.2 = 1.1988` and
+  `1.2 + 1e-6`; bounded `0.0..=1.2` rad, non-decreasing, finite,
+  deterministic/pure. `update_grapple_anchor` computes
+  `let spin_boost = grapple_anchor_attach_spin_boost_eased(*attach_age);`
+  alongside pop and wobble and sets `tf.rotation =
   Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost) *
   Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`,
-  while attach pop/glow/wobble and the aim marker stay unchanged.
+  while attach pop/glow/wobble and the aim marker stay unchanged. The
+  legacy ease-out quadratic `grapple_anchor_attach_spin_boost(age)` (same
+  `u * (2.0 - u)` shape, ~10.9 rad/s extra spin at attach tapering linearly
+  to 0) keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]` for compatibility and tests (existing
+  `grapple_anchor_attach_spin_boost_twirls_and_guards` and
+  `grapple_anchor_attach_spin_boost_keeps_rest_and_settles` pass
+  unchanged).
   While attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
   (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s via
