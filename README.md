@@ -289,10 +289,20 @@ Working, in the current build:
   `screenshot_toast_font_size(timer)` (timers at or above the 1.4 s
   lifetime clamp to the peak; non-positive or non-finite timers return
   18 px; the fade tail rests at the base size), written to the pooled text
-  node's `TextFont` only when changed, while its `Screenshot saved:
-  shot_NNNN.png` line text, breathing tint, breathing pulse alpha,
-  fade envelope, hide gate, stacking position (72 px) and pooling are
-  unchanged.
+  node's `TextFont` only when changed. In sync with that font-size pop the
+  toast also slides up into place on arm via pure guarded
+  `screenshot_toast_slide_px(timer)` with `SCREENSHOT_TOAST_SLIDE_PX = 8.0`:
+  at arm (`SCREENSHOT_TOAST_S = 1.4`) it starts 8 px below its resting
+  position and slides linearly to 0 over `SCREENSHOT_TOAST_POP_S`
+  (0.24 s; settled by timer 1.16); non-finite, settled or negative timers
+  return 0, timers above the lifetime clamp at the full 8 px, always
+  finite, bounded 0..=8 px and non-decreasing as the timer grows toward
+  arm time. `spawn_screenshot_toast` adds `UiTransform::IDENTITY` to the
+  pooled toast, and `update_screenshot_toast` writes the offset to the
+  node's `UiTransform.translation` y as `+slide` (positive Y = downward,
+  since screen Y grows downward) only when changed. The `Screenshot saved:
+  shot_NNNN.png` line text, breathing tint, breathing pulse alpha, fade
+  envelope, hide gate, stacking position (72 px) and pooling are unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
@@ -542,7 +552,23 @@ Working, in the current build:
   and hit-sub row branches with `local.weapon.id` and
   `local.last_hit_killed`; hitmarker colours, the crosshair tick pop,
   subline text building and the existing `hitmarker_font_size_for` /
-  `hit_sub_font_size_for` / base helpers stay unchanged.
+  `hit_sub_font_size_for` / base helpers stay unchanged. The centre
+  hitmarker `X` now also flashes its colour at hit confirm via pure guarded
+  `hitmarker_flash_color(hitmarker_timer, killed)`: non-finite or
+  non-positive timers return the resting base colour (`HITMARKER_BASE_RGB =
+  [1.0, 1.0, 1.0]` white for a body hit, `HITMARKER_KILL_BASE_RGB = [1.0,
+  0.25, 0.18]` kill red for a kill confirm); otherwise
+  `t = (hitmarker_timer / 0.1).clamp(0.0, 1.0)` over the same
+  `CROSS_HIT_POP_S = 0.1` s window as the font pop and each channel lerps
+  linearly from base (t = 0, rest) to crest (t = 1, hit-confirm peak,
+  clamping at the crest for longer timers): `HITMARKER_CREST_RGB = [1.0,
+  0.90, 0.50]` warm gold for body hits, `HITMARKER_KILL_CREST_RGB = [1.0,
+  0.70, 0.32]` hot orange for kill confirms; always opaque, finite, each
+  channel bounded between base and crest, deterministic. It is wired in
+  `update_hud`'s hitmarker branch as
+  `hitmarker_flash_color(local.hitmarker_timer, local.last_hit_killed)` in
+  place of the static kill-red/white colour write; the font pop, subline
+  and everything else stay unchanged.
   The small hit-confirm subline is tinted by outcome: own-kill gold
   `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale warm gold
   `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font size also
