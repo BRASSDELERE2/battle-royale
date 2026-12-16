@@ -3,7 +3,9 @@
 //! What is wired here, and what is not:
 //! - Wired: full [`SfxEvent`] taxonomy, [`AudioSettings`], [`VoicePool`] logic,
 //!   [`SpatialVoiceManager`] (attenuation, voxel-DDA occlusion, lowpass
-//!   smoothing, ducking, variation), a seedling `SpatialListener3D` entity
+//!   smoothing, smoothstep-eased ducking via [`duck_gain_eased`] — the legacy
+//!   linear [`duck_gain`] stays unchanged for compatibility and tests —
+//!   variation), a seedling `SpatialListener3D` entity
 //!   synced from the camera, F7 mute / F8 gizmo-debug toggles (each with a
 //!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
 //!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — tinted per state by
@@ -897,8 +899,10 @@ pub fn smooth_toward(prev: f32, target: f32, max_step: f32) -> f32 {
     }
 }
 
-/// Ducking multiplier for ambience/music from recent loudness in `[0,1]`:
-/// 1.0 at silence, floor 0.25 at full loudness (linear between).
+/// Legacy linear ducking multiplier for ambience/music from recent loudness
+/// in `[0,1]`: 1.0 at silence, floor 0.25 at full loudness (linear between).
+/// Kept unchanged for compatibility and tests; runtime ducking uses the
+/// smoothstep-eased [`duck_gain_eased`].
 pub fn duck_gain(loud_recent: f32) -> f32 {
     let loud = if loud_recent.is_finite() {
         loud_recent.clamp(0.0, 1.0)
@@ -906,6 +910,30 @@ pub fn duck_gain(loud_recent: f32) -> f32 {
         0.0
     };
     1.0 - 0.75 * loud
+}
+
+/// Smoothstep-eased ducking multiplier for ambience/music from recent
+/// loudness in `[0,1]`. Non-finite input is treated as silence (`1.0`),
+/// values are clamped to `[0,1]`, and the clamped loudness is eased with the
+/// cubic smoothstep `s = loud^2 * (3 - 2*loud)` before mapping to gain
+/// `1.0 - 0.75 * s`.
+///
+/// Endpoints and guards match [`duck_gain`]: non-finite input or values at
+/// or below `0` map to `1.0`, values at or above `1` map to `0.25`, and the
+/// midpoint `0.5` also matches (`0.625`). Quiet
+/// and moderate noise (`0.25` -> `0.8828125`) ducks less than the linear
+/// legacy curve (`0.8125`), while loud noise (`0.75` -> `0.3671875`) ducks
+/// deeper (`0.4375`). The cubic has zero slope at silence and at full
+/// loudness, so ducking eases in and out, and the result is finite,
+/// deterministic, bounded `0.25..=1.0` and non-increasing in `loud_recent`.
+pub fn duck_gain_eased(loud_recent: f32) -> f32 {
+    let loud = if loud_recent.is_finite() {
+        loud_recent.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let s = loud * loud * (3.0 - 2.0 * loud);
+    1.0 - 0.75 * s
 }
 
 /// Exponential decay of loudness with time constant `tau_s` seconds.
@@ -1436,7 +1464,8 @@ pub struct AudioStats {
     pub processed_last_frame: usize,
     /// F8: draw gizmo lines/rings for processed sources.
     pub debug_gizmos: bool,
-    /// Current duck multiplier applied to ambience/music (1 = none).
+    /// Current smoothstep-eased duck multiplier applied to ambience/music
+    /// (1 = none), from [`SpatialVoiceManager::current_duck`].
     pub duck_gain: f32,
 }
 
@@ -1483,7 +1512,8 @@ pub const OCCLUDED_LOWPASS: f32 = 0.3;
 pub const DUCK_TAU_S: f32 = 0.8;
 
 /// Stateful manager: voice pool, variation, occlusion cache/smoothing and
-/// ducking state. Pure `process` does the work; the Bevy system wraps it.
+/// smoothstep-eased ducking state. Pure `process` does the work; the Bevy
+/// system wraps it.
 #[derive(Resource)]
 pub struct SpatialVoiceManager {
     pub pool: VoicePool,
@@ -1510,9 +1540,10 @@ impl Default for SpatialVoiceManager {
 }
 
 impl SpatialVoiceManager {
-    /// Current duck multiplier for ambience/music.
+    /// Current duck multiplier for ambience/music, using the
+    /// smoothstep-eased [`duck_gain_eased`] curve.
     pub fn current_duck(&self) -> f32 {
-        duck_gain(self.loud_recent)
+        duck_gain_eased(self.loud_recent)
     }
 
     pub fn loud_recent(&self) -> f32 {
@@ -1550,7 +1581,8 @@ impl SpatialVoiceManager {
     }
 
     /// Process one frame of cues: attenuation -> occlusion (throttled,
-    /// cached) -> variation -> voice admission -> bus gain + ducking.
+    /// cached) -> variation -> voice admission -> bus gain + smoothstep-eased
+    /// ducking.
     pub fn process(
         &mut self,
         cues: VecDeque<AudioCue>,
@@ -1638,9 +1670,10 @@ impl SpatialVoiceManager {
                 gain *= OCCLUDED_GAIN;
             }
             gain *= 10f32.powf(variation.gain_db / 20.0);
-            // Duck ambience/music under loud events (competitive mix).
+            // Duck ambience/music under loud events (competitive mix) on the
+            // smoothstep-eased curve so ducking eases in and out.
             let duck = if matches!(bus, AudioBus::Ambience | AudioBus::Music) {
-                duck_gain(self.loud_recent)
+                duck_gain_eased(self.loud_recent)
             } else {
                 1.0
             };
@@ -2838,6 +2871,85 @@ mod tests {
             base_gain
         );
         assert!(mgr.current_duck() < 1.0);
+    }
+
+    #[test]
+    fn duck_gain_eased_settles_smoothly() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(duck_gain_eased(bad), 1.0);
+        }
+        for quiet in [0.0f32, -0.5] {
+            assert_eq!(duck_gain_eased(quiet), 1.0);
+        }
+        for loud in [1.0f32, 2.0] {
+            assert!(
+                (duck_gain_eased(loud) - 0.25).abs() < 1e-6,
+                "loud {loud} -> {}",
+                duck_gain_eased(loud)
+            );
+        }
+        assert!((duck_gain_eased(0.5) - 0.625).abs() < 1e-5);
+        assert!((duck_gain_eased(0.25) - 0.8828125).abs() < 1e-5);
+        assert!((duck_gain_eased(0.75) - 0.3671875).abs() < 1e-5);
+        // Zero slope near both ends: quiet barely ducks, full stays muted.
+        // (Cubic smoothstep at 0.01/0.99 differs from the endpoint by
+        // ~2.2e-4, so the near-end tolerance is 1e-3.)
+        assert!(duck_gain_eased(0.01) >= 1.0 - 1e-3);
+        assert!(duck_gain_eased(0.99) <= 0.25 + 1e-3);
+
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let loud = i as f32 / 99.0;
+            let v = duck_gain_eased(loud);
+            assert!(v.is_finite(), "non-finite at {loud}");
+            assert!(
+                (0.25 - 1e-5..=1.0 + 1e-5).contains(&v),
+                "out of bounds at {loud}: {v}"
+            );
+            assert!(v <= prev + 1e-5, "increased at {loud}: {prev} -> {v}");
+            assert_eq!(v.to_bits(), duck_gain_eased(loud).to_bits());
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn duck_gain_eased_matches_legacy_at_ends_and_smoothsteps_interior() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!((duck_gain_eased(bad) - duck_gain(bad)).abs() < 1e-6);
+        }
+        for edge in [0.0f32, 1.0] {
+            assert!((duck_gain_eased(edge) - duck_gain(edge)).abs() < 1e-6);
+        }
+        assert!((duck_gain_eased(0.5) - duck_gain(0.5)).abs() < 1e-5);
+
+        let quiet_eased = duck_gain_eased(0.25);
+        let quiet_legacy = duck_gain(0.25);
+        assert!(
+            quiet_eased >= quiet_legacy + 1e-3,
+            "quiet eased {} legacy {}",
+            quiet_eased,
+            quiet_legacy
+        );
+        assert!(quiet_eased <= 1.0 + 1e-5);
+
+        let loud_eased = duck_gain_eased(0.75);
+        let loud_legacy = duck_gain(0.75);
+        assert!(
+            loud_eased <= loud_legacy - 1e-3,
+            "loud eased {} legacy {}",
+            loud_eased,
+            loud_legacy
+        );
+        assert!(loud_eased >= 0.25 - 1e-5);
+
+        assert_eq!(
+            duck_gain_eased(0.3).to_bits(),
+            duck_gain_eased(0.3).to_bits()
+        );
+
+        let mgr = SpatialVoiceManager::default();
+        assert!((mgr.current_duck() - duck_gain_eased(mgr.loud_recent())).abs() < 1e-6);
+        assert_eq!(mgr.current_duck(), 1.0);
     }
 
     #[test]
