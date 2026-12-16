@@ -1633,16 +1633,29 @@ Working, in the current build:
   SMG 0.8x snappiest, rifle/unknown 1.0x baseline), clamped 0.5..1.5 with a
   non-finite fallback of 1.0 while tint, thickness and taper curve stay
   unchanged and remote/demo shots use the shooter's weapon lifetime too,
-  and each live tracer's thickness is also modulated by
-  `tracer_spark_scale(t01)` on top of that unchanged taper curve: a brief
-  1.35x spawn head pop (`TRACER_HEAD_POP_AMP = 0.35`) fading linearly to
-  zero over the first 18% of life (`TRACER_HEAD_POP_FRAC = 0.18`) plus a
-  subtle +/-10% two-cycle spark shimmer (`TRACER_SPARK_AMP = 0.10`,
-  `TRACER_SPARK_CYCLES = 2.0`), bounded 0.90..=1.45x with non-finite `t01`
-  returning 1.0 and the step ending exactly at 1.0 at the end of life
-  (`t01 = 1.0`), wired in `update_tracers` as `thick = TRACER_BASE_WIDTH_M *
+  and each live tracer's thickness is also modulated by the eased
+  `tracer_spark_scale_eased(t01)` on top of that unchanged taper curve:
+  non-finite `t01` returns 1.0, else `t = t01.clamp(0.0, 1.0)`, `rest = 1.0
+  - (t / TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0)`, `head = TRACER_HEAD_POP_AMP
+  * rest * rest` (`TRACER_HEAD_POP_AMP = 0.35`, `TRACER_HEAD_POP_FRAC =
+  0.18`) and the same two-cycle spark shimmer (`shimmer = TRACER_SPARK_AMP *
+  sin(t * TRACER_SPARK_CYCLES * TAU)`, `TRACER_SPARK_AMP = 0.10`,
+  `TRACER_SPARK_CYCLES = 2.0`), returning `1.0 + head + shimmer`. The brief
+  spawn head pop is unchanged at 1.35x at `t = 0.0` (shimmer 0) and fades to
+  zero by 18% of life, but settles quadratically: a faster initial drop
+  right after spawn and zero slope as the head-pop window ends (and the
+  factor ends exactly at 1.0 at the end of life, `t01 = 1.0`). Equal to the
+  legacy linear helper at `t = 0.0`, at and beyond `t = 0.18`, and for
+  clamped out-of-range input, and strictly below it inside the head window
+  (interior head residual 0.196875 vs legacy 0.2625 at 4.5% of life, 0.0875
+  vs 0.175 at 9%, 0.021875 vs 0.0875 at 13.5%), with the shimmer identical
+  everywhere; bounded 0.90..=1.45x (`1.0 - TRACER_SPARK_AMP ..= 1.0 +
+  TRACER_HEAD_POP_AMP + TRACER_SPARK_AMP`), finite, deterministic and pure.
+  Wired in `update_tracers` as `thick = TRACER_BASE_WIDTH_M *
   tr.width_scale * (1.0 - t01).powf(1.5).max(0.12) *
-  tracer_spark_scale(t01)`, while the taper base, tail recede,
+  tracer_spark_scale_eased(t01)`, while the legacy linear
+  `tracer_spark_scale` keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]`, and the taper base, tail recede,
   visibility/materials and the existing `tracer_tint`,
   `tracer_width_scale`, `tracer_life_scale`, `tracer_life_s` and
   `TRACER_BASE_WIDTH_M` stay unchanged, and the shared additive tracer
