@@ -223,10 +223,20 @@ Working, in the current build:
   visible, this screenshot toast's fade envelope is modulated by a gentle
   breathing alpha pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time
   at the midpoint; zero when hidden or expired so the fade tail and hide
-  gate are respected), and its text is now tinted a soft success green
-  (`[0.72, 1.0, 0.82]`) via `screenshot_toast_color` (alpha clamped
-  0..=1, non-finite alpha -> 0), composed with that breathing pulse
-  alpha, and its font size now pops at arm time from the 18 px base
+  gate are respected), and its text is tinted a soft success green
+  (`SCREENSHOT_TOAST_RGB = [0.72, 1.0, 0.82]`, the trough) whose colour
+  now breathes in sync with the alpha pulse: `screenshot_toast_tint_at(t)`
+  interpolates each channel from the base green (trough) to the paler,
+  brighter crest `SCREENSHOT_TOAST_TINT_CREST_RGB = [0.88, 1.0, 0.9]`
+  with `s = 0.5 + 0.5 * sin(t * 6.0)` (same phase as the pulse, so the
+  alpha crest and brightest tint coincide; non-finite time returns the
+  base tint; t=0 is the midpoint `[0.8, 1.0, 0.86]`; every channel is
+  bounded between base and crest; period TAU/6.0), and
+  `screenshot_toast_color_at(alpha, t)` composes that tint with the same
+  guarded alpha as unchanged `screenshot_toast_color(alpha)` (alpha
+  clamped 0..=1, non-finite or negative alpha -> 0), wired in
+  `update_screenshot_toast` as `screenshot_toast_color_at(alpha, t)`,
+  and its font size now pops at arm time from the 18 px base
   (`SCREENSHOT_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
   `SCREENSHOT_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to
   18 px over `SCREENSHOT_TOAST_POP_S = 0.24` s via
@@ -234,7 +244,7 @@ Working, in the current build:
   lifetime clamp to the peak; non-positive or non-finite timers return
   18 px; the fade tail rests at the base size), written to the pooled text
   node's `TextFont` only when changed, while its `Screenshot saved:
-  shot_NNNN.png` line text, success-green tint, breathing pulse alpha,
+  shot_NNNN.png` line text, breathing tint, breathing pulse alpha,
   fade envelope, hide gate, stacking position (72 px) and pooling are
   unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
