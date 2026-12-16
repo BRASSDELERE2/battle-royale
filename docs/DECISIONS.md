@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#867)
+## Client feature/graphics pass (2026-12-15, PRs #394-#869)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4969,6 +4969,29 @@
   `muzzle_flash_flicker_bounded_guards_and_periodic` and
   `muzzle_flash_flicker_scales_flash_size_and_guards` added, existing tests
   unchanged (805 tests at merge combined with #866).
+- **HUD death-screen text settle slide (#869)**: `hud.rs` adds documented
+  `pub const DEATH_SLIDE_PX: f32 = 10.0` right after `DEATH_POP_S`, plus
+  documented pure `pub fn death_slide_px(elapsed: f32) -> f32` right after
+  `death_font_size`: non-finite `elapsed` returns 0.0 (settled); otherwise
+  `t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)` and returns
+  `DEATH_SLIDE_PX * t` - at death (`elapsed <= 0`) the text starts 10 px
+  below its resting position and rises linearly to 0 over `DEATH_POP_S`
+  (0.45 s), resting at 0 afterwards; bounded 0.0..=10.0 px, non-increasing
+  with elapsed, finite and deterministic. `spawn_hud`'s pooled death text
+  node now inserts `(DeathText, Visibility::Hidden, UiTransform::IDENTITY)`
+  in one tuple (previously separate inserts; `text_node` untouched), and
+  `HudTextRow` gained an optional `tr: Option<&'w mut UiTransform>` field
+  like the existing `color`/`font`/`vis` fields. In `update_hud`'s big
+  text-row loop death branch, after the font-size pop, it computes
+  `let slide = death_slide_px(hud.death_fade_timer);` and writes
+  `Val2::new(Val::Px(0.0), Val::Px(slide))` to `tr.translation` only when
+  changed (positive Y = downward because screen Y grows downward, so the
+  text sits below rest at death and slides up as it fades in); non-death
+  rows have no `UiTransform` (`tr` is `None`) and are unchanged, as are the
+  other branches/systems, fade colour and font-size pop. Module
+  death-screen bullet and death-branch comment updated; tests
+  `death_slide_px_settles_and_guards` and `death_slide_px_syncs_with_font_pop`
+  added, existing tests unchanged (807 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

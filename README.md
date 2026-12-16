@@ -740,7 +740,22 @@ Working, in the current build:
   bounds 28..=35 px). It is wired in `update_hud`'s death branch with
   `FontSize::Px(death_font_size(hud.death_fade_timer))` alongside the
   unchanged fade colour, and the spawn size uses `DEATH_BASE_FONT_PX`;
-  the fade helper and colours are unchanged.
+  the fade helper and colours are unchanged. The death text also slides up
+  into place as it fades in via `death_slide_px(elapsed)` with
+  `DEATH_SLIDE_PX = 10.0` (right after `DEATH_POP_S`): non-finite elapsed
+  returns 0.0 px (settled); otherwise `t = (1.0 -
+  elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)` and it returns
+  `DEATH_SLIDE_PX * t`, so at death (`elapsed <= 0`) it starts 10 px below
+  its resting position and rises linearly to 0 over `DEATH_POP_S` (0.45 s,
+  synced with the font-size pop), resting at 0 afterwards; bounded
+  0..=10 px, non-increasing with elapsed, finite and deterministic. It is
+  written to the pooled node's `UiTransform.translation` y as `+slide`
+  (positive Y = downward, since screen Y grows downward) only when changed,
+  wired via `UiTransform::IDENTITY` on the death text spawn (now a single
+  tuple insert with `DeathText` and `Visibility::Hidden`; `text_node` is
+  untouched) and an optional `UiTransform` field on the shared `HudTextRow`
+  query so only the death row moves; non-death rows have no `UiTransform`
+  and are unchanged, as are the existing fade-in, colour and font-size pop.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red
