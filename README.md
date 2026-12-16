@@ -1720,7 +1720,28 @@ Working, in the current build:
   `MOTE_WARM_RGB` at the crest while preserving the per-index base variation,
   `update_motes` uses it for the per-frame vertex colours while
   `build_motes_mesh` keeps the fixed base colours, channels stay in 0..=1,
-  and sway/wrap/fade/size twinkle/pooling stay unchanged). Combat VFX are
+  and sway/wrap/fade/size twinkle/pooling stay unchanged), and each mote
+  now also shimmers at its own deterministic tempo: `mote_twinkle_rate_scale(index)`
+  hashes the index (SplitMix64 `hash_unit` with salt
+  `MOTE_TWINKLE_RATE_SALT = 0x54_01`) into
+  `[MOTE_TWINKLE_RATE_SCALE_MIN, MOTE_TWINKLE_RATE_SCALE_MAX]` (0.75..=1.3x
+  of `MOTE_TWINKLE_RATE = 1.7` rad/s, ~1.275..=2.21 rad/s), so neighbouring
+  motes vary in pace as well as phase; pure `mote_twinkle_tempo(index, t)`
+  returns 1.0 for non-finite `t` and otherwise keeps the `mote_twinkle`
+  shape at the scaled rate with the same phase
+  `hash_unit(index, 0x54_00) * TAU`, bounded 0.65..=1.0 and periodic with
+  per-mote period `TAU / (1.7 * scale)`; pure `mote_size_scale_tempo(index, t)`
+  maps that tempo twinkle from `MOTE_TWINKLE_MIN` to 1.0 onto
+  `[MOTE_SIZE_TWINKLE_MIN, 1.0]` (0.8..=1.0, non-finite `t` returns 1.0)
+  and pure `mote_tint_tempo(index, t)` drives the same warm/cool breath as
+  `mote_tint_at` from the tempo twinkle (non-finite `t` returns the exact
+  base `mote_color(index)` tint, channels stay 0..=1), so alpha, cube size
+  and colour breathe in step at each mote's own tempo; `update_motes` now
+  uses `mote_twinkle_tempo` for alpha, `mote_size_scale_tempo` for size and
+  `mote_tint_tempo` for tints, while the legacy base-tempo `mote_twinkle`,
+  `mote_size_scale` and `mote_tint_at` stay unchanged for compatibility and
+  tests (now `#[allow(dead_code)]`), drift/position helpers and the pooled
+  mesh build stay unchanged). Combat VFX are
   pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs
