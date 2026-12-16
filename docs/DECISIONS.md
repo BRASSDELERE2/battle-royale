@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#768)
+## Client feature/graphics pass (2026-12-15, PRs #394-#770)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3601,6 +3601,31 @@
   gust constant docs, `cloud_drift_offset` / `cloud_drift_x` /
   `drift_clouds` docs updated; tests `cloud_drift_offset_gust_and_guards`
   and `cloud_drift_x_wraps_bounds_and_guards` added (692 tests at merge).
+- **Per-weapon slide camera-tilt easing rate (#770)**: `game.rs` adds pure
+  `pub fn slide_tilt_response_scale(weapon_id: &str) -> f32` right after
+  `slide_tilt_step`, before `slide_camera_roll`: sniper 0.85, shotgun 0.9,
+  lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0 (always finite and
+  positive, bounded [0.8, 1.3]), so heavy weapons lean into and out of the
+  slide roll a little slower while the SMG snaps in and out quicker
+  (mirrors `viewmodel_sprint_response_scale`,
+  `viewmodel_kick_recovery_scale` and `cam_punch_recovery_scale`). Pure
+  `pub fn slide_tilt_step_for(current: f32, target: f32, dt: f32,
+  weapon_id: &str) -> f32` scales positive finite `dt` by
+  `slide_tilt_response_scale(weapon_id)` and delegates to unchanged
+  `slide_tilt_step`, preserving every guard (non-finite current snaps to
+  the clamped target, non-finite target or non-finite/non-positive `dt`
+  holds the clamped current, result clamped 0.0..=1.0) while easing at
+  `SLIDE_TILT_RESPONSE_PER_S * scale` per second (base 9.0/s);
+  rifle/unknown/empty ids reproduce `slide_tilt_step` exactly. `update_viewmodel`
+  now calls `slide_tilt_step_for(local.slide_tilt,
+  slide_tilt_target(local.state.move_state), dt, &local.weapon.id)` in
+  place of `slide_tilt_step(...)`; `slide_tilt_step`, `slide_camera_roll`,
+  `SLIDE_ROLL_RAD`, `slide_tilt_target` and all offsets stay unchanged.
+  `LocalPlayer::slide_tilt` field doc, `SLIDE_TILT_RESPONSE_PER_S` doc and
+  the nearby `update_viewmodel` comment updated; tests
+  `slide_tilt_response_scale_per_weapon_and_catalog` and
+  `slide_tilt_step_for_scales_response_and_guards` added (60 Hz frames to
+  reach 0.9 ease-in: smg 12, rifle 15, sniper 17; 694 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
