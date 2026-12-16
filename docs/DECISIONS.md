@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#935)
+## Client feature/graphics pass (2026-12-15, PRs #394-#937)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5839,6 +5839,28 @@
   color helpers and existing tests unchanged. Module docs updated; tests
   `footer_hint_bob_px_rises_bounded_and_guards` and
   `footer_hint_bob_px_is_periodic_and_bounded` added (879 tests at merge).
+- **Fight banner fade-tail font recede (#937)**: `hud.rs` adds documented
+  public constant `FIGHT_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10` right after
+  `FIGHT_BANNER_EXIT_PX` (6.0) and documented pure
+  `pub fn fight_banner_exit_shrink_scale(timer: f32) -> f32` right after
+  `fight_banner_exit_px`: non-finite `timer` returns 1.0 (no shrink);
+  otherwise `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)` (`0.35`) and
+  it returns `1.0 - 0.10 * (1.0 - remaining / 0.35)`. The banner holds full
+  size while `timer >= 0.35`, recedes linearly to 0.90 as the timer runs from
+  the fade start (0.35 s) down to 0, and clamps at 0.90 for negative timers;
+  bounded `[0.90, 1.0]`, positive, non-decreasing as `timer` grows, finite
+  and deterministic. Wired in `update_hud`'s fight banner block as
+  `FontSize::Px(fight_banner_font_size(hud.fight_banner_timer, FIGHT_BANNER_S)
+  * fight_banner_exit_shrink_scale(hud.fight_banner_timer))`, composed with
+  the unchanged arm-time font pop (`FIGHT_BANNER_BASE_FONT_PX` 84.0,
+  `FIGHT_BANNER_POP_SCALE_AMP` 0.25 peak 105 px, `FIGHT_BANNER_POP_S` 0.3;
+  `FIGHT_BANNER_S` 0.9, pop settles at timer 0.6 before the 0.35 s fade tail
+  starts), so the live font size spans 75.6 px (84 * 0.90 at expiry) .. 105 px
+  (peak); alpha pulse, tint breath, text, slide, exit float and visibility
+  unchanged. Module docs and fight banner block comment updated; tests
+  `fight_banner_exit_shrink_scale_recedes_in_fade_and_guards` and
+  `fight_banner_exit_shrink_scale_composes_with_font_pop` added (existing
+  tests unchanged; 881 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
