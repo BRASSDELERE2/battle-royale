@@ -48,6 +48,16 @@
 //! rather than sliding in straight parallel lines. Non-finite time contributes
 //! no sway.
 //!
+//! Per-mote drift pace: each mote's linear drift term `MOTE_DRIFT_MPS * t` is
+//! scaled uniformly along the drift vector by a deterministic per-index factor
+//! from [`mote_drift_scale`] in [`MOTE_DRIFT_SCALE_MIN`, `MOTE_DRIFT_SCALE_MAX`]
+//! (0.75..=1.25, hashed from the index with SplitMix64 `hash_unit`), so
+//! neighbouring motes slide past one another gradually instead of holding
+//! formation. The live path uses [`mote_position_at`] while the base
+//! [`mote_position`] keeps the constant 1.0 drift for compatibility and tests.
+//! Per-mote sway, shared gust, wrap, fade and twinkle/size/tint stay unchanged;
+//! non-finite inputs are guarded exactly as before.
+//!
 //! Shared gust: all motes also share one slow wind-gust offset from
 //! [`mote_gust`]`(t)`: amplitude [`MOTE_GUST_AMP_M`] (0.22 m) on X with
 //! smaller bounded Y (25%, [`MOTE_GUST_Y_FACTOR`]) and Z (35%,
@@ -102,6 +112,13 @@ pub const MOTE_SIZE_M: f32 = 0.022;
 /// Drift velocity (m/s) shared by every mote. Slow and slightly upward so the
 /// cloud feels suspended in warming air rather than falling.
 pub const MOTE_DRIFT_MPS: Vec3 = Vec3::new(0.10, 0.04, 0.06);
+/// Minimum and maximum per-mote drift speed multipliers: each mote's linear
+/// drift velocity is [`MOTE_DRIFT_MPS`] scaled uniformly (all axes) by a
+/// deterministic per-index factor in this range from [`mote_drift_scale`], so
+/// neighbouring motes slide past one another gradually instead of holding
+/// formation. 1.0 is the neutral pace (the bounds are symmetric around it).
+pub const MOTE_DRIFT_SCALE_MIN: f32 = 0.75;
+pub const MOTE_DRIFT_SCALE_MAX: f32 = 1.25;
 /// Amplitude (metres) of the gentle per-mote Lissajous sway layered on top
 /// of the linear drift: X and Z each swing `+/- MOTE_SWAY_AMP_M` and Y
 /// swings `+/- MOTE_SWAY_AMP_M * MOTE_SWAY_Y_SCALE`.
@@ -248,6 +265,18 @@ pub fn mote_offset(index: usize) -> Vec3 {
     )
 }
 
+/// Deterministic per-mote linear drift speed multiplier in
+/// [`MOTE_DRIFT_SCALE_MIN`, `MOTE_DRIFT_SCALE_MAX`] (0.75..=1.25):
+/// `s = hash_unit(index, 0x44_52_49_46)` interpolates linearly from the min
+/// to the max, so some motes drift a little slower and some a little faster
+/// than the shared [`MOTE_DRIFT_MPS`] baseline while every mote still moves
+/// forward along the same direction. Always finite and positive, bounded
+/// 0.75..=1.25, deterministic in `index`. Pure.
+pub fn mote_drift_scale(index: usize) -> f32 {
+    let s = hash_unit(index, 0x44_52_49_46);
+    MOTE_DRIFT_SCALE_MIN + (MOTE_DRIFT_SCALE_MAX - MOTE_DRIFT_SCALE_MIN) * s
+}
+
 /// Gentle per-mote Lissajous sway offset (metres) at time `t` (seconds):
 /// zero for non-finite `t`; otherwise `rate = t * MOTE_SWAY_RATE_RAD_PER_S`
 /// and per-axis phases from `hash_unit(index, salt) * TAU` (X/Y/Z salts,
@@ -390,8 +419,31 @@ pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
     ]
 }
 
+/// Shared position/opacity math for [`mote_position`] and
+/// [`mote_position_at`]: drift term scaled by `drift_scale`.
+fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32) -> (Vec3, f32) {
+    let camera = if camera.is_finite() {
+        camera
+    } else {
+        Vec3::ZERO
+    };
+    let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    let raw = mote_offset(index)
+        + MOTE_DRIFT_MPS * (t * drift_scale)
+        + mote_sway(index, t)
+        + mote_gust(t);
+    let pos = Vec3::new(
+        wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+        wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+        wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+    );
+    let dist = (pos - camera).length();
+    (pos, mote_alpha(dist))
+}
+
 /// World position and opacity of mote `index` at time `t` (seconds) for a
-/// camera at `camera`.
+/// camera at `camera`: the constant-drift baseline used by compatibility
+/// callers and tests (the live path uses [`mote_position_at`]).
 ///
 /// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`], layers the
 /// gentle per-mote [`mote_sway`] offset and the shared [`mote_gust`] offset on
@@ -401,21 +453,20 @@ pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
 /// is treated as 0.0 (drift start) and a non-finite `camera` as
 /// `Vec3::ZERO`, so the result is always finite. Deterministic in
 /// `(index, camera, t)`.
+#[allow(dead_code)] // constant-drift API kept for compatibility and tests; the live path uses mote_position_at
 pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
-    let camera = if camera.is_finite() {
-        camera
-    } else {
-        Vec3::ZERO
-    };
-    let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
-    let raw = mote_offset(index) + MOTE_DRIFT_MPS * t + mote_sway(index, t) + mote_gust(t);
-    let pos = Vec3::new(
-        wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
-        wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
-        wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
-    );
-    let dist = (pos - camera).length();
-    (pos, mote_alpha(dist))
+    mote_position_with_drift(index, camera, t, 1.0)
+}
+
+/// Live per-mote world position and opacity at time `t` for a camera at
+/// `camera`, identical to [`mote_position`] except the linear drift term is
+/// scaled uniformly by [`mote_drift_scale`]`(index)` so each mote drifts at
+/// its own deterministic pace while still wrapping around the camera-centred
+/// box and fading before the wrap edges. Non-finite `t` is treated as 0.0
+/// and a non-finite `camera` as `Vec3::ZERO`; always finite and
+/// deterministic in `(index, camera, t)`. Pure.
+pub fn mote_position_at(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
+    mote_position_with_drift(index, camera, t, mote_drift_scale(index))
 }
 
 /// Build the initial merged mote mesh: [`MOTE_COUNT`] axis-aligned cubes of
@@ -547,7 +598,7 @@ fn update_motes(
         .zip(sizes.iter_mut())
         .enumerate()
     {
-        let (pos, a) = mote_position(index, camera, t);
+        let (pos, a) = mote_position_at(index, camera, t);
         *centre = pos;
         *alpha = a * mote_twinkle(index, t);
         *size = mote_size_scale(index, t);
@@ -1015,6 +1066,124 @@ mod tests {
         assert!(
             (p - no_gust_pos).length() > 0.01,
             "gust did not move mote 0 at t={t}: {p:?} vs {no_gust_pos:?}"
+        );
+    }
+
+    #[test]
+    fn mote_drift_scale_is_bounded_varied_and_deterministic() {
+        let lo = MOTE_DRIFT_SCALE_MIN;
+        let hi = MOTE_DRIFT_SCALE_MAX;
+        assert!((lo - 0.75).abs() < 1e-6, "lo {lo}");
+        assert!((hi - 1.25).abs() < 1e-6, "hi {hi}");
+        assert!(lo > 0.0 && lo < 1.0, "lo {lo}");
+        assert!(hi > 1.0, "hi {hi}");
+
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut below_one = false;
+        let mut above_one = false;
+        for index in 0..MOTE_COUNT {
+            let s = mote_drift_scale(index);
+            assert!(s.is_finite() && s > 0.0, "mote {index} scale {s}");
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "mote {index} scale {s} outside [{lo}, {hi}]"
+            );
+            assert_eq!(s, mote_drift_scale(index), "mote {index} scale unstable");
+            min = min.min(s);
+            max = max.max(s);
+            if s < 1.0 {
+                below_one = true;
+            }
+            if s > 1.0 {
+                above_one = true;
+            }
+        }
+        assert!(max - min > 0.05, "drift scales barely vary: {min}..{max}");
+        assert!(below_one, "no mote drifts slower than the baseline");
+        assert!(above_one, "no mote drifts faster than the baseline");
+
+        let expected0 = lo + (hi - lo) * hash_unit(0, 0x44_52_49_46);
+        assert!(
+            (mote_drift_scale(0) - expected0).abs() < 1e-6,
+            "mote 0 scale {} != {expected0}",
+            mote_drift_scale(0)
+        );
+    }
+
+    #[test]
+    fn mote_position_at_scales_drift_per_mote() {
+        let t = 3.0f32;
+        let camera = Vec3::new(1.0, 0.5, -2.0);
+        for i in 0..MOTE_COUNT {
+            let raw = mote_offset(i)
+                + MOTE_DRIFT_MPS * (t * mote_drift_scale(i))
+                + mote_sway(i, t)
+                + mote_gust(t);
+            let expected_pos = Vec3::new(
+                wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+                wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+                wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+            );
+            let dist = (expected_pos - camera).length();
+            let expected_alpha = mote_alpha(dist);
+            let (p, a) = mote_position_at(i, camera, t);
+            assert!(p.is_finite() && a.is_finite(), "mote {i} not finite");
+            assert!(
+                (p - expected_pos).length() < 1e-4,
+                "mote {i}: {p:?} != expected {expected_pos:?}"
+            );
+            assert!(
+                (a - expected_alpha).abs() < 1e-5,
+                "mote {i} alpha {a} != expected {expected_alpha}"
+            );
+            assert!((-1e-6..=1.0 + 1e-6).contains(&a), "mote {i} alpha {a}");
+
+            let (p0, a0) = mote_position_at(i, camera, 0.0);
+            let (p_base0, a_base0) = mote_position(i, camera, 0.0);
+            assert!(
+                (p0 - p_base0).length() < 1e-6 && (a0 - a_base0).abs() < 1e-6,
+                "mote {i} at t=0 differs from constant baseline"
+            );
+            assert_eq!(
+                (p, a),
+                mote_position_at(i, camera, t),
+                "mote {i} at t={t} not deterministic"
+            );
+        }
+
+        let (p_nan, a_nan) = mote_position_at(3, Vec3::NAN, f32::NAN);
+        let (p_zero, a_zero) = mote_position(3, Vec3::ZERO, 0.0);
+        assert!(p_nan.is_finite() && a_nan.is_finite());
+        assert!(
+            (p_nan - p_zero).length() < 1e-6 && (a_nan - a_zero).abs() < 1e-6,
+            "non-finite camera/time mismatch"
+        );
+        let (p_inf, a_inf) = mote_position_at(3, Vec3::ZERO, f32::INFINITY);
+        assert!(p_inf.is_finite() && a_inf.is_finite());
+        assert!(
+            (p_inf - p_zero).length() < 1e-6 && (a_inf - a_zero).abs() < 1e-6,
+            "non-finite time mismatch"
+        );
+
+        let mut found = None;
+        for i in 0..MOTE_COUNT {
+            let off = mote_offset(i);
+            if (mote_drift_scale(i) - 1.0).abs() > 0.1
+                && off.x.abs() < 6.0
+                && off.y.abs() < 3.0
+                && off.z.abs() < 6.0
+            {
+                found = Some(i);
+                break;
+            }
+        }
+        let i = found.expect("no interior mote with drift scale far enough from 1.0");
+        let (p_at, _) = mote_position_at(i, Vec3::ZERO, 1.0);
+        let (p_base, _) = mote_position(i, Vec3::ZERO, 1.0);
+        assert!(
+            (p_at - p_base).length() > 1e-4,
+            "per-mote drift scale did not move mote {i}: {p_at:?} vs {p_base:?}"
         );
     }
 
