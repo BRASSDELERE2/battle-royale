@@ -1011,24 +1011,41 @@ Working, in the current build:
   airborne and reload, and pops outward with a bright flash on confirmed
   hits, with the hit-confirm tick pop amplitude now scaled per weapon via
   `crosshair_hit_pop_weapon_scale` (sniper 1.25, shotgun 1.15, lmg 1.1,
-  smg 0.85, rifle/unknown 1.0) and `crosshair_hit_pop_for` (full pop
-  sniper 6.25 px, smg 4.25 px against the 5 px `CROSS_HIT_POP_PX` base),
-  while the gap clamp is scaled by the same factor
-  (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and `crosshair_hit_pop`,
+  smg 0.85, rifle/unknown 1.0) and eased via
+  `crosshair_hit_pop_for_eased(hitmarker_timer, weapon_id)` =
+  `crosshair_hit_pop_eased(hitmarker_timer) * scale`; pure guarded
+  `crosshair_hit_pop_eased` returns 0.0 for non-finite or non-positive
+  timers and otherwise `s * CROSS_HIT_POP_PX` (5.0), where
+  `f = (hitmarker_timer / CROSS_HIT_POP_S (0.1 s)).clamp(0.0, 1.0)` and
+  the decay is a cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`: the pop
+  holds at 5.0 px at and beyond 0.1 s and at 0.0 px at expiry, matches the
+  legacy linear ramp at the midpoint (0.05 s -> 2.5 px), stays wider
+  early (0.075 s -> 4.21875 px vs legacy 3.75 px) and settles more gently
+  near expiry (0.025 s -> 0.78125 px vs legacy 1.25 px), bounded
+  0.0..=5.0, non-decreasing in `hitmarker_timer` with zero slope at
+  full/hit confirm and at expiry, finite and deterministic; per-weapon
+  full pops are unchanged (sniper 6.25 px, smg 4.25 px against the 5 px
+  `CROSS_HIT_POP_PX` base), while the gap clamp is scaled by the same
+  factor (`CROSS_CAP_PX + CROSS_HIT_POP_PX * scale`) and
   `crosshair_gap`, `crosshair_color`, the base hitmarker/subline font
-  pop helpers and the reload bar stay unchanged; kill confirms now also
-  boost the crosshair tick pop by `HIT_KILL_POP_BOOST` (1.25) via
-  `crosshair_hit_pop_event(hitmarker_timer, weapon_id, killed)` (body
-  hits delegate exactly to unchanged `crosshair_hit_pop_for`;
+  pop helpers and the reload bar stay unchanged; kill confirms also boost
+  the eased crosshair tick pop by `HIT_KILL_POP_BOOST` (1.25) via pure
+  `crosshair_hit_pop_event_eased(hitmarker_timer, weapon_id, killed)`
+  (body hits delegate exactly to `crosshair_hit_pop_for_eased`;
   non-positive or non-finite timers still add 0.0 px; kill peaks at the
-  full 0.1 s window: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px;
-  absolute max sniper kill `CROSS_HIT_POP_PX` * 1.3 * 1.25 = 8.125 px),
-  and the gap overflow clamp uses
-  `crosshair_hit_pop_cap_for(weapon_id, killed)` (body cap
-  `CROSS_HIT_POP_PX * scale`, kill cap 1.25x; bounds 4.0..=8.125), both
-  wired in `update_hud` with `local.last_hit_killed` while the existing
-  `crosshair_hit_pop` / `crosshair_hit_pop_weapon_scale` /
-  `crosshair_hit_pop_for` stay unchanged; the resting gap itself
+  full 0.1 s window unchanged: rifle 6.25 px, sniper 7.8125 px, SMG
+  5.3125 px; absolute max sniper kill `CROSS_HIT_POP_PX` * 1.3 * 1.25 =
+  8.125 px), wired in `update_hud` as
+  `hit_pop = crosshair_hit_pop_event_eased(local.hitmarker_timer,
+  &local.weapon.id, local.last_hit_killed)` added to `crosshair_gap_for`
+  and clamped with unchanged
+  `crosshair_hit_pop_cap_for(&local.weapon.id, local.last_hit_killed)`
+  (body cap `CROSS_HIT_POP_PX * scale`, kill cap 1.25x; bounds
+  4.0..=8.125), leaving crosshair spread, colour logic and all other
+  logic untouched; the legacy linear `crosshair_hit_pop`,
+  `crosshair_hit_pop_for` and `crosshair_hit_pop_event` keep their
+  signatures/bodies unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves; the resting gap itself
   also scales per weapon via `crosshair_rest_scale` / `crosshair_gap_for`
   (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px, lmg 1.1 = 6.6 px, smg
   0.85 = 5.1 px, rifle/unknown/empty 1.0 = 6 px), keeping the same
