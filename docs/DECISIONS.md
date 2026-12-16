@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1066)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1069)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8159,6 +8159,42 @@
   `ammo_bar_color_for_eased_matches_base_low_idle_and_per_weapon` added
   (existing ammo/reload tests pass unchanged; 1020 tests at merge: 1018
   baseline + 2).
+- **Cubic smoothstep eased viewmodel look-sway target (#1069)**:
+  `game.rs` adds documented public pure `sway_target_eased(dyaw, dpitch)`
+  right after the legacy linear `sway_target`: non-finite on either axis ->
+  exactly `(0.0, 0.0)`; else per axis `r = (delta *
+  SWAY_GAIN_M_PER_RAD / SWAY_MAX_M).clamp(-1.0, 1.0)` with `delta = dyaw`
+  for right and `delta = -dpitch` for up (negated: mouse up drags the gun
+  down), odd-symmetric signed cubic smoothstep `r * r.abs() * (3.0 - 2.0 *
+  r.abs()) * SWAY_MAX_M` (sign preserved, exactly `0.0` at zero delta, no
+  `signum`). `SWAY_GAIN_M_PER_RAD = 0.25`, `SWAY_MAX_M = 0.035`, full
+  deflection at `|delta| = SWAY_MAX_M / SWAY_GAIN_M_PER_RAD = 0.14` rad:
+  zero delta -> `(0.0, 0.0)`; yaw quarter `0.035` rad -> right `0.00546875`
+  vs legacy `0.00875`; half `0.07` rad -> `0.0175` equal to legacy;
+  three-quarter `0.105` rad -> `0.02953125` vs legacy `0.02625`; full `0.14`
+  rad and beyond -> `0.035` matching legacy clamp; negative yaw mirrors with
+  negative right; pitch `(0.0, 0.035)` -> up `-0.00546875`, `(0.0, 0.07)` ->
+  `-0.0175`, `(0.0, 0.105)` -> `-0.02953125`, `(0.0, 0.14)` and larger
+  deltas -> `-0.035`, negative pitch -> positive up; `(NAN, 0.05)`, `(0.05, NAN)`,
+  `(NAN, NAN)`, `(INFINITY, 0.0)`, `(0.0, NEG_INFINITY)`,
+  `(NEG_INFINITY, 0.0)` -> `(0.0, 0.0)`. Zero slope at rest (at `0.01 *
+  0.14` rad `|right| <= 1e-3 * 0.035`) and at the clamp (`0.99 * 0.14` rad
+  gives right between `0.999 * 0.035` and `0.035 + 1e-6`), bounded per
+  component `-0.035..=0.035`, right_m non-decreasing in dyaw, up_m
+  non-increasing in dpitch, odd-symmetric per axis, finite, deterministic
+  and pure. Runtime `update_viewmodel` wires `let (tx, ty) =
+  sway_target_eased(dyaw, dpitch);` feeding unchanged
+  `sway_step_for(viewmodel.sway_x, tx, dt, &local.weapon.id)` and
+  `sway_step_for(viewmodel.sway_y, ty, dt, &local.weapon.id)`, with
+  first-frame baseline (`sway_init`), stored state, per-weapon response
+  scaling (`SWAY_RESPONSE_PER_S = 12.0`) and `viewmodel_sway_offsets`
+  amplitude scaling unchanged. Legacy linear `sway_target` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]`; module docs,
+  `LocalPlayer::sway_x` docs, constant docs and the `update_viewmodel`
+  comment updated. Tests `sway_target_eased_settles_smoothly` and
+  `sway_target_eased_matches_legacy_and_smoothsteps_interior` added (existing
+  legacy `sway_target_*`, `sway_step_*` and `viewmodel_sway_offsets_*` tests
+  pass unchanged; 1022 tests at merge: 1020 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

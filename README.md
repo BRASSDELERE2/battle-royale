@@ -2345,8 +2345,43 @@ Working, in the current build:
   `update_viewmodel` for both sway components (`sway_x`, `sway_y`) as
   `sway_step_for(viewmodel.sway_x, tx, dt, &local.weapon.id)` and
   `sway_step_for(viewmodel.sway_y, ty, dt, &local.weapon.id)`, with sway
-  gain/clamp/amplitude (`SWAY_GAIN_M_PER_RAD`, `SWAY_MAX_M`, `sway_target`,
-  `viewmodel_sway_offsets`) and `viewmodel_lag_scale` unchanged) and a subtle
+  gain/clamp/amplitude (`SWAY_GAIN_M_PER_RAD = 0.25` m per rad,
+  `SWAY_MAX_M = 0.035` m, `viewmodel_sway_offsets`) and `viewmodel_lag_scale`
+  unchanged, and the runtime sway target now the pure guarded signed cubic
+  smoothstep helper `sway_target_eased(dyaw, dpitch)` instead of the legacy
+  linear `sway_target`: non-finite on either axis returns exactly
+  `(0.0, 0.0)`, otherwise per axis `yaw_r = (dyaw * SWAY_GAIN_M_PER_RAD /
+  SWAY_MAX_M).clamp(-1.0, 1.0)`, `right_m = yaw_r * yaw_r.abs() * (3.0 -
+  2.0 * yaw_r.abs()) * SWAY_MAX_M`, `pitch_r = (-dpitch * SWAY_GAIN_M_PER_RAD
+  / SWAY_MAX_M).clamp(-1.0, 1.0)`, `up_m = pitch_r * pitch_r.abs() * (3.0 -
+  2.0 * pitch_r.abs()) * SWAY_MAX_M` (odd-symmetric per axis, sign preserved,
+  exactly 0.0 at zero delta, no `signum`). Full deflection is reached at
+  `|delta| = SWAY_MAX_M / SWAY_GAIN_M_PER_RAD = 0.14` rad: yaw `(0.0, 0.0)`
+  -> `(0.0, 0.0)`; quarter `0.035` rad -> right `0.00546875` vs legacy
+  `0.00875`; half `0.07` rad -> `0.0175` matching legacy; three-quarter
+  `0.105` rad -> `0.02953125` vs legacy `0.02625`; full `0.14` rad and beyond
+  (e.g. `0.7` rad) -> `0.035` matching the legacy clamp; negative yaw
+  mirrors with negative right. The pitch axis is negated (mouse up / positive
+  `dpitch` -> negative up): `(0.0, 0.035)` -> `-0.00546875`, `(0.0, 0.07)` ->
+  `-0.0175`, `(0.0, 0.105)` -> `-0.02953125`, `(0.0, 0.14)` and larger
+  deltas -> `-0.035`, negative pitch -> positive up; non-finite pairs `(NAN, 0.05)`,
+  `(0.05, NAN)`, `(NAN, NAN)`, `(INFINITY, 0.0)`, `(0.0, NEG_INFINITY)`,
+  `(NEG_INFINITY, 0.0)` -> `(0.0, 0.0)` exactly. Zero slope at rest (at
+  `0.01 * 0.14` rad `|right| <= 1e-3 * 0.035`) and at the clamp (`0.99 * 0.14`
+  rad gives `right` between `0.999 * 0.035` and `0.035 + 1e-6`), bounded per
+  component `-0.035..=0.035`, right_m non-decreasing in dyaw, up_m
+  non-increasing in dpitch, finite, deterministic and pure. Runtime
+  `update_viewmodel` wires `let (tx, ty) = sway_target_eased(dyaw, dpitch);`
+  feeding unchanged `sway_step_for(viewmodel.sway_x, tx, dt,
+  &local.weapon.id)` / `sway_step_for(viewmodel.sway_y, ty, dt,
+  &local.weapon.id)`, with first-frame baseline (`sway_init`), stored state
+  and per-weapon `viewmodel_sway_offsets` amplitude scaling unchanged; the
+  legacy linear `sway_target` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]`, with the `update_viewmodel` comment, module
+  docs and constant/state docs updated and tests
+  `sway_target_eased_settles_smoothly` and
+  `sway_target_eased_matches_legacy_and_smoothsteps_interior` added (1022
+  tests at merge)) and a subtle
   idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead; the easing rate now scales per
