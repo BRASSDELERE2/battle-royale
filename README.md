@@ -1719,16 +1719,24 @@ Working, in the current build:
   neutral white `[1.0, 1.0, 1.0]` at the trough to subtle warm
   `[1.06, 1.01, 0.94]` at the crest, with non-finite time falling back to
   neutral white at full alpha, while the alpha breath, vertex
-  colours/palettes, drift, sky dome and sun disc are untouched; the opaque
+  colours/palettes, drift, sky dome and sun disc are untouched; the
   low cloud layer now breathes a slow warm sunset tint via `low_cloud_tint`
   (`breathe_low_clouds`), from neutral white `LOW_CLOUD_TINT_NEUTRAL_RGB`
   `[1.0, 1.0, 1.0]` at the trough to warm `LOW_CLOUD_TINT_WARM_RGB`
   `[1.05, 0.99, 0.90]` at the crest at
   `LOW_CLOUD_TINT_RAD_PER_S = 0.45` rad/s (~13.96 s cycle, slower than the
   high layer so the layers drift out of phase; non-finite time stays
-  neutral), with alpha fixed at 1.0 so the layer stays opaque and the
-  shared material written only when changed (high layer alpha/tint, dome
-  and sun disc unchanged), while both drifting cloud layers now ride a
+  neutral), while the same layer's material alpha now also breathes in
+  sync via the pure guarded `low_cloud_alpha(t)` helper between
+  `LOW_CLOUD_BREATH_MIN_ALPHA = 0.90` at the neutral/cool tint trough and
+  1.0 at the warm tint crest (`s = 0.5 + 0.5 * sin(t * 0.45)`, returns
+  `0.90 + 0.10 * s`, same phase as `low_cloud_tint`; non-finite time ->
+  1.0, always finite positive, bounded 0.90..=1.0, periodic `TAU / 0.45`
+  ~13.96 s, deterministic), written together with the tint in
+  `breathe_low_clouds` as `Color::srgba(tint[0], tint[1], tint[2], alpha)`
+  and the shared material written only when changed (drift, float, gust,
+  geometry, high layer alpha/tint, dome and sun disc unchanged), while
+  both drifting cloud layers now ride a
   gentle sinusoidal wind gust via `cloud_drift_offset` (linear drift plus
   `gust_amp * sin(elapsed * gust_rate)`) and `cloud_drift_x` (same
   `% span - span * 0.5` wrap over the unchanged 320 m span; elapsed-0
@@ -1818,9 +1826,17 @@ Working, in the current build:
   unchanged base helpers exactly, and the existing closing/breach flash,
   tint blend, alpha pulse, transforms, visibility and `wall_base_color_flash`
   helpers stay unchanged (`wall_base_color_flash` now carries
-  `#[allow(dead_code)]` as a compatibility/test endpoint),
-  while geometry, visibility and the top-to-ground fade are
-  unchanged),
+  `#[allow(dead_code)]` as a compatibility/test endpoint), while the
+  wall's vertical scale now gently breathes via the pure guarded
+  `zone_wall_height_breath(t)` helper (`ZONE_WALL_HEIGHT_BREATH_AMP =
+  0.012`, `ZONE_WALL_HEIGHT_BREATH_RAD_PER_S = 1.7`; `1.0 + 0.012 *
+  sin(t * 1.7)`, oscillating 0.988..=1.012 = +/-0.48 m over the 40 m
+  wall, non-finite time -> 1.0, finite positive, periodic `TAU / 1.7`
+  ~3.7 s, deterministic) multiplied onto `transform.scale.y` in
+  `update_zone_wall` with `scale.x`/`scale.z` kept bit-exact to the
+  server zone radius (horizontal boundary unchanged) and
+  colour/flash/blend/alpha/timers unchanged, while geometry, visibility
+  and the top-to-ground fade are unchanged),
   floating weapon crates over floor loot tinted per weapon with
   glowing additive marker beams above them (each weapon's beam now
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /
