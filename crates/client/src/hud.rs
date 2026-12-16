@@ -200,7 +200,16 @@
 //!   also pops at shrink start, from the 26 px base
 //!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
 //!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying linearly back
-//!   to 26 px over [`ZONE_BANNER_POP_S`] ([`zone_banner_font_size`]).
+//!   to 26 px over [`ZONE_BANNER_POP_S`] ([`zone_banner_font_size`]). The
+//!   banner also slides down into place at arm time via the pure guarded
+//!   [`zone_banner_slide_px`]`(timer, duration)` helper: at arm
+//!   (`timer = duration`) it starts [`ZONE_BANNER_SLIDE_PX`] (10 px) above
+//!   its resting position and slides linearly down to 0 over
+//!   [`ZONE_BANNER_POP_S`] (0.3 s, settled by timer 2.2 for the base 2.5 s
+//!   duration), written to the pooled node's `UiTransform.translation` y as
+//!   `-slide` (negative Y = upward because screen Y grows downward);
+//!   non-finite timer/duration or non-positive duration returns 0 px, bounded
+//!   `0.0..=ZONE_BANNER_SLIDE_PX`.
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
@@ -467,6 +476,11 @@ pub const ZONE_BANNER_POP_SCALE_AMP: f32 = 0.22;
 /// Length of the zone-banner start font-size pop (seconds of banner age):
 /// the size decays linearly from its peak to the base over this window.
 pub const ZONE_BANNER_POP_S: f32 = 0.3;
+/// Vertical settle-slide distance (HUD px) of the zone-shrink warning
+/// banner: right when it arms the text sits this far above its resting
+/// position and slides linearly down to rest over [`ZONE_BANNER_POP_S`] via
+/// [`zone_banner_slide_px`], in sync with the arm-time font-size pop.
+pub const ZONE_BANNER_SLIDE_PX: f32 = 10.0;
 /// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
 /// identical to the previous inline colour. Interpolated toward
 /// [`ZONE_BANNER_TINT_CREST_RGB`] by [`zone_banner_tint_at`].
@@ -1190,6 +1204,29 @@ pub fn zone_banner_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
     ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * t)
+}
+
+/// Vertical settle-slide offset (HUD px, positive = above the resting
+/// spot, applied as `-slide` on `UiTransform.translation` y because screen Y
+/// grows downward) of the zone-shrink warning banner at remaining `timer`
+/// seconds of `duration`: non-finite `timer` or `duration`, or non-positive
+/// `duration`, returns 0.0 (settled); otherwise `elapsed = (duration -
+/// timer).max(0.0)` and `t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`,
+/// returning `ZONE_BANNER_SLIDE_PX * (1.0 - t)`. At arm (`timer = duration`)
+/// the banner starts `ZONE_BANNER_SLIDE_PX` (10 px) above rest and slides
+/// linearly down to 0 by the end of [`ZONE_BANNER_POP_S`] (timer
+/// `duration - ZONE_BANNER_POP_S` = 2.2 s for the base 2.5 s duration);
+/// timers longer than the duration clamp at the full 10 px offset
+/// (already-armed frames) and settled/expired/negative timers return 0.0.
+/// Always finite, bounded `0.0..=ZONE_BANNER_SLIDE_PX`, non-decreasing as
+/// `timer` grows toward `duration`, deterministic. Pure.
+pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
+    ZONE_BANNER_SLIDE_PX * (1.0 - t)
 }
 
 /// sRGB tint of the zone shrink warning banner at time `t` seconds: a sine
@@ -4455,6 +4492,7 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert((
         ZoneBannerText,
         Visibility::Hidden,
+        UiTransform::IDENTITY,
         Name::new("HudZoneBanner"),
     ));
     // Weapon equip toast (bottom-centre, pooled single node). Driven every
@@ -4714,9 +4752,16 @@ fn update_hud(
                 &mut TextFont,
                 &mut UiTransform,
             )>,
-            // Pooled zone shrink warning banner: text + fading colour + visibility + font size.
+            // Pooled zone shrink warning banner: text + fading colour + visibility
+            // + font size + settle-slide transform.
             Query<
-                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                (
+                    &mut Text,
+                    &mut TextColor,
+                    &mut Visibility,
+                    &mut TextFont,
+                    &mut UiTransform,
+                ),
                 With<ZoneBannerText>,
             >,
             // Pooled weapon equip toast: text + fading colour + visibility + font
@@ -4969,8 +5014,11 @@ fn update_hud(
     // tint itself breathing in sync from ZONE_BANNER_RGB to
     // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at). Its font
     // size also pops at shrink start (31.72 px down to 26 px) over
-    // ZONE_BANNER_POP_S of banner age.
-    for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p5() {
+    // ZONE_BANNER_POP_S of banner age. In sync with that pop, it slides down
+    // into place at arm time: zone_banner_slide_px px above rest (negative Y
+    // = upward, applied as -slide) easing linearly down to rest over
+    // ZONE_BANNER_POP_S via UiTransform.
+    for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -4984,6 +5032,14 @@ fn update_hud(
             let next = FontSize::Px(zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S));
             if font.font_size != next {
                 font.font_size = next;
+            }
+            // Synced settle slide: negative Y translation moves the banner up
+            // above its resting spot on screen (screen Y grows downward),
+            // easing linearly down to rest over the pop window.
+            let slide = zone_banner_slide_px(hud.zone_banner_timer, ZONE_BANNER_S);
+            let target = Val2::new(Val::Px(0.0), Val::Px(-slide));
+            if tr.translation != target {
+                tr.translation = target;
             }
             *vis = Visibility::Visible;
         }
@@ -9812,6 +9868,122 @@ mod tests {
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
         );
+    }
+
+    #[test]
+    fn zone_banner_slide_px_slides_down_and_guards() {
+        let slide = ZONE_BANNER_SLIDE_PX;
+        let total = ZONE_BANNER_S;
+        let pop = ZONE_BANNER_POP_S;
+        assert!((slide - 10.0).abs() < 1e-6, "slide={slide}");
+        assert!((total - 2.5).abs() < 1e-6, "total={total}");
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+
+        // Arm: full offset; half-way through the pop window: half offset;
+        // end of the pop window: settled at rest.
+        let at_arm = zone_banner_slide_px(total, total);
+        assert!((at_arm - slide).abs() < 1e-5, "at_arm={at_arm}");
+        let mid = zone_banner_slide_px(total - pop * 0.5, total);
+        assert!((mid - slide * 0.5).abs() < 1e-5, "mid={mid}");
+        let settled = zone_banner_slide_px(total - pop, total);
+        assert!(settled.abs() < 1e-5, "settled={settled}");
+
+        // Settled, expired, negative and non-finite timers all return 0.
+        // (The exact end-of-pop timer `total - pop` is covered above within
+        // 1e-5: f32 rounding of 2.5 - 2.2 leaves ~2e-6 px there.)
+        for timer in [
+            0.0f32,
+            0.5,
+            total - pop - 0.5,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let s = zone_banner_slide_px(timer, total);
+            assert!(s.abs() < 1e-6, "timer={timer} s={s}");
+        }
+        let boundary = zone_banner_slide_px(total - pop, total);
+        assert!(boundary.abs() < 1e-5, "boundary={boundary}");
+
+        // Already-armed frames (timer beyond duration) clamp at full offset.
+        let over = zone_banner_slide_px(total + 1.0, total);
+        assert!((over - slide).abs() < 1e-5, "over={over}");
+
+        // Invalid durations return 0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+            let s = zone_banner_slide_px(0.5, bad);
+            assert!(s.abs() < 1e-6, "duration={bad} s={s}");
+        }
+
+        // Ascending timer sweep toward arm: finite, bounded, deterministic,
+        // non-decreasing as the timer grows toward the duration.
+        let mut prev = -1.0f32;
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let s = zone_banner_slide_px(timer, total);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((0.0..=slide + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(s + 1e-6 >= prev, "i={i} prev={prev} s={s}");
+            assert_eq!(
+                s.to_bits(),
+                zone_banner_slide_px(timer, total).to_bits(),
+                "i={i}"
+            );
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn zone_banner_slide_px_syncs_with_pop_window() {
+        let slide = ZONE_BANNER_SLIDE_PX;
+        let pop = ZONE_BANNER_POP_S;
+        let total = ZONE_BANNER_S;
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let amp = ZONE_BANNER_POP_SCALE_AMP;
+
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            let s = zone_banner_slide_px(timer, total);
+            let want = slide * (1.0 - f);
+            assert!((s - want).abs() < 1e-5, "f={f} s={s} want={want}");
+        }
+
+        // At arm the font-size pop peaks while the slide starts at full offset.
+        let arm_timer = total;
+        let arm_font = zone_banner_font_size(arm_timer, total);
+        let arm_slide = zone_banner_slide_px(arm_timer, total);
+        assert!(
+            (arm_font - base * (1.0 + amp)).abs() < 1e-4,
+            "arm_font={arm_font}"
+        );
+        assert!((arm_font - 31.72).abs() < 1e-4, "arm_font={arm_font}");
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+
+        // At the end of the pop window both the pop and the slide are settled.
+        let end_timer = total - pop;
+        let end_font = zone_banner_font_size(end_timer, total);
+        let end_slide = zone_banner_slide_px(end_timer, total);
+        assert!((end_font - base).abs() < 1e-5, "end_font={end_font}");
+        assert!((end_font - 26.0).abs() < 1e-5, "end_font={end_font}");
+        assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
+
+        // Halfway through the pop window: half slide, halfway font size.
+        let half_timer = total - pop * 0.5;
+        let half_slide = zone_banner_slide_px(half_timer, total);
+        let half_font = zone_banner_font_size(half_timer, total);
+        assert!((half_slide - 5.0).abs() < 1e-5, "half_slide={half_slide}");
+        assert!((half_font - 28.86).abs() < 1e-4, "half_font={half_font}");
+
+        // Deterministic across repeated evaluations.
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            assert_eq!(
+                zone_banner_slide_px(timer, total).to_bits(),
+                zone_banner_slide_px(timer, total).to_bits(),
+                "f={f}"
+            );
+        }
     }
 
     #[test]
