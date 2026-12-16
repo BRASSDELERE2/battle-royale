@@ -89,6 +89,17 @@
 //! smoothly as health drops instead of ramping linearly. The legacy pure
 //! display helpers remain unchanged for compatibility and tests.
 //!
+//! Delayed damage-trail ghost bars (`GhostBar`, used for both health and
+//! shield) still hold for [`GHOST_DELAY_S`] after a drop and snap up on
+//! heal/regen, but the drain itself is eased through the pure guarded cubic
+//! smoothstep helpers [`ghost_drain_remaining_eased`] /
+//! [`ghost_drain_value_eased`]: raw linear drain progress advances at
+//! [`GHOST_DRAIN_PER_S`] per second of the current gap span (so total drain
+//! duration matches the legacy linear rate) while the displayed `.value`
+//! eases from the drain-start trail down to the target with zero slope at
+//! drain start and when settling, preserving the linear midpoint and
+//! holding high early / settling quickly inside the tail.
+//!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
 //! - HP/shield: `LocalPlayer.state` (Ack scalars) vs `LocalWorld.cfg` maxes.
@@ -709,7 +720,15 @@ pub const COUNTDOWN_BASE_RGB: [f32; 3] = [0.95, 0.85, 0.40];
 /// a brighter warm-white gold crest interpolated from [`COUNTDOWN_BASE_RGB`]
 /// by [`countdown_color_eased`] as the displayed tick changes.
 pub const COUNTDOWN_POP_CREST_RGB: [f32; 3] = [1.0, 0.97, 0.72];
+/// Hold window (seconds) of the damage-trail ghost bars after a health or
+/// shield drop before the eased drain starts (preserved from the legacy
+/// linear trail; see `GhostBar`).
 const GHOST_DELAY_S: f32 = 0.6;
+/// Legacy linear drain rate (value units per second) of the ghost trail:
+/// the eased [`GhostBar`] keeps the same total drain duration by advancing
+/// its raw linear progress at `GHOST_DRAIN_PER_S / span` per second over the
+/// current gap span, then shaping the displayed value through
+/// [`ghost_drain_value_eased`].
 const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
@@ -1017,7 +1036,8 @@ pub const FIGHT_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.96, 0.62];
 /// Shield hit feedback: the raw stored `shield_flash` timer decays linearly
 /// at the same 2.5/s rate as the health `flash`, a drop of more than 0.5
 /// shield points arms it to 1.0, and the bar's ghost trail reuses the health
-/// `GhostBar` timing (`GHOST_DELAY_S` / drain rate). Runtime display reads
+/// `GhostBar` timing (`GHOST_DELAY_S` hold and `GHOST_DRAIN_PER_S` base drain
+/// rate with the cubic-smoothstep eased display). Runtime display reads
 /// smoothstep-map the raw timer through [`hud_flash_weight_eased`] (zero
 /// velocity at rest and full flash), so the bright flash fill compares its
 /// eased display weight against `SHIELD_FLASH_TINT_MIN` (0.05): a raw flash
@@ -1363,6 +1383,9 @@ pub struct HudState {
     frames: u32,
     acc: f32,
     fps: f32,
+    /// Health damage-trail bar: holds for [`GHOST_DELAY_S`] after a drop and
+    /// then drains toward the current health fraction with its displayed
+    /// `.value` eased through [`ghost_drain_value_eased`].
     ghost: GhostBar,
     prev_hp: f32,
     /// Raw health damage flash timer (`0.0..=1.0`): armed to 1.0 by a health
@@ -1374,6 +1397,9 @@ pub struct HudState {
     /// drop and decayed linearly per frame at `SHIELD_FLASH_DECAY_PER_S`;
     /// display reads smoothstep-map it through `hud_flash_weight_eased`.
     shield_flash: f32,
+    /// Shield damage-trail bar: mirrors the health `GhostBar` hold/drain
+    /// timing with its displayed `.value` eased through
+    /// [`ghost_drain_value_eased`].
     shield_ghost: GhostBar,
     feed: VecDeque<(FeedKind, String, f32)>,
     prev_remote_health: HashMap<u16, u8>,
@@ -1460,13 +1486,79 @@ impl Default for HudState {
     }
 }
 
+/// Cubic-smoothstep-eased remaining fraction of a ghost-bar drain at
+/// normalized linear drain progress `progress`.
+///
+/// `progress` is `0.0` when the drain is just starting (full gap remaining)
+/// and `1.0` once the trail has drained to its target (nothing remaining).
+/// Non-finite input returns `0.0` (safe fully-drained fallback). Otherwise
+/// `p = progress.clamp(0.0, 1.0)` and the remaining fraction
+/// `r = 1.0 - p` is shaped through the cubic smoothstep `r * r * (3.0 - 2.0 * r)`
+/// (equivalent to `1.0 - p * p * (3.0 - 2.0 * p)`). Values: at or below `0.0`
+/// give `1.0`, at or above `1.0` give `0.0`, `0.25` -> `0.84375`,
+/// `0.5` -> `0.5` (midpoint preserved) and `0.75` -> `0.15625`; zero slope at
+/// both start and finish. Always bounded `0.0..=1.0`, non-increasing in
+/// `progress`, deterministic and pure.
+pub fn ghost_drain_remaining_eased(progress: f32) -> f32 {
+    if !progress.is_finite() {
+        return 0.0;
+    }
+    let p = progress.clamp(0.0, 1.0);
+    let r = 1.0 - p;
+    r * r * (3.0 - 2.0 * r)
+}
+
+/// Cubic-smoothstep-eased displayed ghost-bar trail value between `target`
+/// and `from` at normalized linear drain progress `progress`.
+///
+/// Sanitises `target` (non-finite -> `0.0`, else clamped `0.0..=1.0`) and
+/// `from` (non-finite -> `target`, else clamped `0.0..=1.0`). When
+/// `from <= target` (heal/catch-up) returns `target`; otherwise returns
+/// `target + (from - target) * ghost_drain_remaining_eased(progress)`. So
+/// `progress = 0.0` (or negative/out-of-range low) gives `from`,
+/// `progress = 1.0` (or above) and non-finite `progress` give `target`, and
+/// intermediate values stay bounded `target..=from` with zero slope at both
+/// ends of the drain (for `from = 1.0`, `target = 0.5`: `0.25` -> `0.921875`,
+/// `0.5` -> `0.75`, `0.75` -> `0.578125`). Monotone non-increasing in
+/// `progress`, finite, deterministic and pure.
+pub fn ghost_drain_value_eased(from: f32, target: f32, progress: f32) -> f32 {
+    let target = if target.is_finite() {
+        target.clamp(0.0, 1.0)
+    } else {
+        return 0.0;
+    };
+    let from = if from.is_finite() {
+        from.clamp(0.0, 1.0)
+    } else {
+        target
+    };
+    if from <= target {
+        return target;
+    }
+    target + (from - target) * ghost_drain_remaining_eased(progress)
+}
+
 /// Delayed damage-trail bar: holds after a drop, then drains to the
 /// current fraction. Pure reducer (unit-tested).
+///
+/// `value` is the eased displayed trail kept for rendering and tests.
+/// `drain_from` and `drain_progress` track the current drain segment: the
+/// raw linear `drain_progress` (`0.0..=1.0`) advances at
+/// `GHOST_DRAIN_PER_S / span` per second over the gap `span = drain_from -
+/// target`, so total drain duration matches the legacy linear
+/// [`GHOST_DRAIN_PER_S`] rate, and `value` is derived from it through
+/// [`ghost_drain_value_eased`] for a cubic-smoothstep drain (zero slope at
+/// drain start and on settling onto the target, midpoint preserved). The
+/// [`GHOST_DELAY_S`] hold, immediate heal/regen snap and legacy `.value`
+/// endpoint contract are preserved. A new drop mid-drain re-anchors
+/// `drain_from` to the current displayed `value` so there is no jump.
 #[derive(Clone, Copy)]
 struct GhostBar {
     value: f32,
     last_target: f32,
     delay_left: f32,
+    drain_from: f32,
+    drain_progress: f32,
 }
 
 impl Default for GhostBar {
@@ -1475,24 +1567,43 @@ impl Default for GhostBar {
             value: 1.0,
             last_target: 1.0,
             delay_left: 0.0,
+            drain_from: 1.0,
+            drain_progress: 0.0,
         }
     }
 }
 
 impl GhostBar {
     fn step(&mut self, target: f32, dt: f32) {
-        let target = target.clamp(0.0, 1.0);
+        let target = if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            self.last_target
+        };
+        let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         if target < self.last_target {
             self.delay_left = GHOST_DELAY_S;
+            self.drain_from = self.value;
+            self.drain_progress = 0.0;
         }
         self.last_target = target;
         if target >= self.value {
             self.value = target;
+            self.drain_from = target;
+            self.drain_progress = 0.0;
             self.delay_left = 0.0;
-        } else {
-            self.delay_left -= dt;
-            if self.delay_left <= 0.0 {
-                self.value = (self.value - GHOST_DRAIN_PER_S * dt).max(target);
+            return;
+        }
+        self.delay_left -= dt;
+        if self.delay_left <= 0.0 {
+            let span = self.drain_from - target;
+            if span > 0.0 {
+                self.drain_progress =
+                    (self.drain_progress + GHOST_DRAIN_PER_S * dt / span).clamp(0.0, 1.0);
+                self.value = ghost_drain_value_eased(self.drain_from, target, self.drain_progress);
+            } else {
+                self.value = target;
+                self.drain_progress = 1.0;
             }
         }
     }
@@ -7573,7 +7684,10 @@ fn update_hud(
     // stored flashes still decay linearly at SHIELD_FLASH_DECAY_PER_S
     // (2.5/s), while the runtime display weight is smoothstep-mapped
     // through hud_flash_weight_eased before the vignette and bar/readout
-    // colours below so flashes settle with zero velocity at expiry.
+    // colours below so flashes settle with zero velocity at expiry. Each
+    // ghost trail holds for GHOST_DELAY_S after a drop and then drains its
+    // eased `.value` through ghost_drain_value_eased at the legacy
+    // GHOST_DRAIN_PER_S total-duration rate.
     if hit_flash(local.state.health, hud.prev_hp) {
         hud.flash = 1.0;
     }
@@ -8984,6 +9098,236 @@ mod tests {
         // Heal snaps ghost up immediately.
         g.step(0.9, 0.016);
         assert!((g.value - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ghost_drain_eased_settles_smoothly() {
+        // Remaining-fraction helper: non-finite progress falls back to fully
+        // drained, endpoints clamp, and the cubic smoothstep hits known points.
+        for p in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(ghost_drain_remaining_eased(p), 0.0, "remaining p={p}");
+        }
+        for p in [0.0f32, -0.5] {
+            let r = ghost_drain_remaining_eased(p);
+            assert!((r - 1.0).abs() < 1e-6, "remaining start p={p} r={r}");
+        }
+        for p in [1.0f32, 2.0] {
+            let r = ghost_drain_remaining_eased(p);
+            assert!((r - 0.0).abs() < 1e-6, "remaining end p={p} r={r}");
+        }
+        let quarter = ghost_drain_remaining_eased(0.25);
+        assert!((quarter - 0.84375).abs() < 1e-6, "remaining 0.25={quarter}");
+        let half = ghost_drain_remaining_eased(0.5);
+        assert!((half - 0.5).abs() < 1e-6, "remaining 0.5={half}");
+        let three_quarter = ghost_drain_remaining_eased(0.75);
+        assert!(
+            (three_quarter - 0.15625).abs() < 1e-6,
+            "remaining 0.75={three_quarter}"
+        );
+        // 100-sample sweep: finite, bounded, non-increasing, bit-deterministic.
+        let mut prev: Option<f32> = None;
+        for i in 0..100 {
+            let p = i as f32 / 99.0;
+            let v = ghost_drain_remaining_eased(p);
+            assert!(v.is_finite(), "remaining sweep i={i} p={p} v={v}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "remaining sweep i={i} p={p} v={v}"
+            );
+            if let Some(prev_v) = prev {
+                assert!(
+                    v <= prev_v + 1e-5,
+                    "remaining sweep not non-increasing i={i} p={p} v={v} prev={prev_v}"
+                );
+            }
+            assert_eq!(
+                v.to_bits(),
+                ghost_drain_remaining_eased(p).to_bits(),
+                "remaining sweep deterministic i={i}"
+            );
+            prev = Some(v);
+        }
+
+        // Eased trail value helper.
+        let from = 1.0f32;
+        let target = 0.5f32;
+        let full_target = 0.0f32;
+        let start = ghost_drain_value_eased(from, target, 0.0);
+        assert!((start - 1.0).abs() < 1e-6, "value start={start}");
+        let finish = ghost_drain_value_eased(from, target, 1.0);
+        assert!((finish - 0.5).abs() < 1e-6, "value finish={finish}");
+        let v25 = ghost_drain_value_eased(from, target, 0.25);
+        assert!((v25 - 0.921875).abs() < 1e-5, "value 0.25={v25}");
+        let v50 = ghost_drain_value_eased(from, target, 0.5);
+        assert!((v50 - 0.75).abs() < 1e-5, "value 0.5={v50}");
+        let v75 = ghost_drain_value_eased(from, target, 0.75);
+        assert!((v75 - 0.578125).abs() < 1e-5, "value 0.75={v75}");
+        let f25 = ghost_drain_value_eased(from, full_target, 0.25);
+        assert!((f25 - 0.84375).abs() < 1e-5, "value-to-zero 0.25={f25}");
+        let f50 = ghost_drain_value_eased(from, full_target, 0.5);
+        assert!((f50 - 0.5).abs() < 1e-5, "value-to-zero 0.5={f50}");
+        let f75 = ghost_drain_value_eased(from, full_target, 0.75);
+        assert!((f75 - 0.15625).abs() < 1e-5, "value-to-zero 0.75={f75}");
+        // Non-finite progress falls back to the target.
+        let nan_p = ghost_drain_value_eased(from, target, f32::NAN);
+        assert!((nan_p - target).abs() < 1e-6, "value nan progress={nan_p}");
+        // Heal/catch-up guard (`from <= target`) returns the target.
+        let equal = ghost_drain_value_eased(0.5, 0.5, 0.3);
+        assert!((equal - 0.5).abs() < 1e-6, "value equal={equal}");
+        let raised = ghost_drain_value_eased(0.4, 0.6, 0.3);
+        assert!((raised - 0.6).abs() < 1e-6, "value raised={raised}");
+        // Non-finite target sanitises to 0.0; non-finite from falls back to
+        // the target.
+        let nan_target = ghost_drain_value_eased(1.0, f32::NAN, 0.5);
+        assert!(
+            (nan_target - 0.0).abs() < 1e-6,
+            "value nan target={nan_target}"
+        );
+        let nan_from = ghost_drain_value_eased(f32::NAN, 0.5, 0.5);
+        assert!((nan_from - 0.5).abs() < 1e-6, "value nan from={nan_from}");
+        // Out-of-range progress clamps to the endpoints.
+        let neg_p = ghost_drain_value_eased(from, target, -1.0);
+        assert!((neg_p - 1.0).abs() < 1e-6, "value neg progress={neg_p}");
+        let big_p = ghost_drain_value_eased(from, target, 2.0);
+        assert!((big_p - 0.5).abs() < 1e-6, "value big progress={big_p}");
+        // 100-sample progress sweep: finite, bounded, non-increasing, and
+        // bit-deterministic.
+        let mut prev: Option<f32> = None;
+        for i in 0..100 {
+            let p = i as f32 / 99.0;
+            let v = ghost_drain_value_eased(1.0, 0.0, p);
+            assert!(v.is_finite(), "value sweep i={i} p={p} v={v}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "value sweep i={i} p={p} v={v}"
+            );
+            if let Some(prev_v) = prev {
+                assert!(
+                    v <= prev_v + 1e-5,
+                    "value sweep not non-increasing i={i} p={p} v={v} prev={prev_v}"
+                );
+            }
+            assert_eq!(
+                v.to_bits(),
+                ghost_drain_value_eased(1.0, 0.0, p).to_bits(),
+                "value sweep deterministic i={i}"
+            );
+            prev = Some(v);
+        }
+    }
+
+    #[test]
+    fn ghost_bar_eased_drain_holds_and_smoothsteps() {
+        let mut g = GhostBar::default();
+        g.step(1.0, 0.016);
+        assert!((g.value - 1.0).abs() < 1e-6, "full value={}", g.value);
+        // Drop: holds through the 0.6 s delay window (0.5 s elapsed, 0.1 s
+        // remaining).
+        g.step(0.0, 0.5);
+        assert!((g.value - 1.0).abs() < 1e-6, "held value={}", g.value);
+        // Delay expires within this step's dt and the eased drain begins:
+        // progress = 0.35 * 0.125 into the 1.0 gap, zero slope at start.
+        let drain_dt = 0.125f32;
+        g.step(0.0, drain_dt);
+        let start_progress = 0.35 * drain_dt;
+        let expected_start = ghost_drain_value_eased(1.0, 0.0, start_progress);
+        assert!(
+            (g.value - expected_start).abs() < 1e-5,
+            "start drain value={} expected={expected_start}",
+            g.value
+        );
+        assert!(g.value >= 0.99, "start drain value={}", g.value);
+        // Advance to progress 0.25: eased trail stays high early vs linear.
+        g.step(0.0, (0.25 - start_progress) / 0.35);
+        assert!((g.value - 0.84375).abs() < 1e-3, "p0.25 value={}", g.value);
+        let legacy_linear = 1.0 - 0.25f32;
+        assert!(
+            g.value >= legacy_linear + 0.05,
+            "p0.25 value={} legacy={legacy_linear}",
+            g.value
+        );
+        // Advance to progress 0.5: midpoint parity with the legacy linear drain.
+        g.step(0.0, 0.25 / 0.35);
+        assert!((g.value - 0.5).abs() < 1e-3, "p0.5 value={}", g.value);
+        // Advance to progress 0.75: eased trail settles faster inside the tail.
+        g.step(0.0, 0.25 / 0.35);
+        assert!((g.value - 0.15625).abs() < 1e-3, "p0.75 value={}", g.value);
+        let legacy_linear_end = 1.0 - 0.75f32;
+        assert!(
+            g.value <= legacy_linear_end - 0.05,
+            "p0.75 value={} legacy={legacy_linear_end}",
+            g.value
+        );
+        // A long step clamps progress at 1.0 and settles exactly on the target.
+        g.step(0.0, 1.0);
+        assert!((g.value - 0.0).abs() < 1e-6, "drained value={}", g.value);
+        // Heal snaps the trail up immediately.
+        g.step(0.9, 0.016);
+        assert!((g.value - 0.9).abs() < 1e-6, "heal value={}", g.value);
+
+        // Mid-drain drop re-anchors at the displayed trail with no jump, holds
+        // for the fresh delay, then drains to the new lower target.
+        let mut h = GhostBar::default();
+        h.step(1.0, 0.016);
+        h.step(0.5, 0.5);
+        h.step(0.5, 0.125);
+        let before = h.value;
+        assert!(
+            (before - 1.0).abs() < 0.05 && before < 1.0,
+            "mid-drain value={before}"
+        );
+        h.step(0.2, 0.0);
+        assert!(
+            (h.value - before).abs() < 1e-6,
+            "re-anchored value={} before={before}",
+            h.value
+        );
+        h.step(0.2, 0.3);
+        assert!(
+            (h.value - before).abs() < 1e-6,
+            "re-armed hold value={} before={before}",
+            h.value
+        );
+        for _ in 0..40 {
+            h.step(0.2, 0.1);
+        }
+        assert!((h.value - 0.2).abs() < 1e-6, "redrained value={}", h.value);
+
+        // Non-finite inputs leave the trail finite and bounded in 0..=1.
+        g.step(f32::NAN, 0.016);
+        assert!(
+            g.value.is_finite() && (0.0..=1.0).contains(&g.value),
+            "nan target value={}",
+            g.value
+        );
+        g.step(0.5, f32::NAN);
+        assert!(
+            g.value.is_finite() && (0.0..=1.0).contains(&g.value),
+            "nan dt value={}",
+            g.value
+        );
+        g.step(f32::INFINITY, 0.016);
+        assert!(
+            g.value.is_finite() && (0.0..=1.0).contains(&g.value),
+            "inf target value={}",
+            g.value
+        );
+
+        // Deterministic: identical input sequences yield bit-identical values.
+        let seq = [
+            (1.0f32, 0.016f32),
+            (0.0, 0.1),
+            (0.0, 0.05),
+            (0.0, 0.3),
+            (0.0, 0.2),
+        ];
+        let mut a = GhostBar::default();
+        let mut b = GhostBar::default();
+        for (target, dt) in seq {
+            a.step(target, dt);
+            b.step(target, dt);
+        }
+        assert_eq!(a.value.to_bits(), b.value.to_bits(), "deterministic value");
     }
 
     #[test]
