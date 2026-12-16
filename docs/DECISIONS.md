@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#791)
+## Client feature/graphics pass (2026-12-15, PRs #394-#793)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3924,6 +3924,25 @@
   `hit_flinch_decay_for_scales_recovery_and_guards` added (60 Hz frames to
   reach exact zero from full flinch: smg 8, rifle 10, sniper 12, asserted
   exact plus ordering; existing tests unchanged; 719 tests at merge).
+- **Scorch decal spawn pop (#793)**: `vfx.rs` adds `pub const
+  DECAL_SPAWN_POP_S: f32 = 0.08` and `pub const DECAL_SPAWN_POP_AMP: f32 =
+  0.25` right after `DECAL_LIFETIME_S`, plus pure
+  `pub fn decal_spawn_pop(age: f32) -> f32` right after
+  `decal_fade_scale_scaled`: non-finite `age` or `age >= DECAL_SPAWN_POP_S`
+  returns 1.0; `age <= 0.0` returns `1.0 + AMP` (1.25); otherwise
+  `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+  to 1.0, bounded 1.0..=1.25, finite and deterministic. `update_vfx`'s decal
+  loop now sets `tf.scale = Vec3::splat(d.base_scale * s *
+  decal_spawn_pop(d.age))` where `s = decal_fade_scale_scaled(d.age,
+  d.life_scale)`, so a freshly placed scorch decal pops in at 1.25x, settles
+  to its jittered full size over 80 ms, then holds (`DECAL_HOLD_S`) and
+  fades (`DECAL_FADE_S`) scaled by `life_scale` as before. `decal_fade_scale`,
+  `decal_fade_scale_scaled`, `decal_weapon_scale`, `decal_life_scale` and
+  decal placement/round-robin logic stay unchanged. Module decal paragraph,
+  `Decal` struct doc, loop comment and constant/helper docs updated; tests
+  `decal_spawn_pop_pops_and_settles` and
+  `decal_spawn_pop_composes_with_fade_and_base_scale` added (existing tests
+  unchanged; 721 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

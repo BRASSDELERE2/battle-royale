@@ -1229,7 +1229,16 @@ Working, in the current build:
   the base `decal_fade_scale` exactly at scale 1.0, while legacy
   `impact_decal` stays neutral 1.0 and decal size scale,
   jitter/spin/placement, the one-decal-per-hit rule and pooling stay
-  unchanged. While the grapple is ready,
+  unchanged; each freshly placed scorch decal also plays a brief one-shot
+  spawn pop via `decal_spawn_pop(age)` (amplitude `DECAL_SPAWN_POP_AMP =
+  0.25`, window `DECAL_SPAWN_POP_S = 0.08` s): 1.25x at placement (`age <=
+  0.0`), decaying linearly to 1.0, and 1.0 for non-finite `age` or at/after
+  the window, bounded 1.0..=1.25, finite and deterministic. Wired in
+  `update_vfx`'s decal loop as `base_scale *
+  decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age)`, so
+  impacts stamp in with a quick pop before settling to their jittered full
+  size and then holding/fading as before; existing fade/lifetime helpers
+  are unchanged. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
