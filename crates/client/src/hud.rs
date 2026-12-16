@@ -231,6 +231,10 @@
 //!   [`DEATH_TEXT_RGB`]) is hidden while alive and fades its alpha linearly
 //!   from 0 to 1 over the first [`DEATH_FADE_S`] (0.45 s) after local death
 //!   ([`death_fade_alpha`] / [`death_color`]), then stays fully opaque;
+//!   the death text also pops its font size at death from the 28 px base
+//!   ([`DEATH_BASE_FONT_PX`]) up to 35 px ([`DEATH_POP_SCALE_AMP`] = 0.25),
+//!   decaying linearly back to 28 px over [`DEATH_POP_S`] (0.45 s) via
+//!   [`death_font_size`]`(elapsed)`; fade alpha/colour helpers are unchanged;
 //!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
@@ -1868,6 +1872,16 @@ pub const DEATH_FADE_S: f32 = 0.45;
 /// the original spawn colour; [`death_color`] applies the fade-in alpha to
 /// this fixed hue.
 pub const DEATH_TEXT_RGB: [f32; 3] = [1.0, 0.25, 0.2];
+/// Resting font size (px) of the centre death screen text once its arm-time
+/// pop has decayed; also the spawn size in `spawn_hud`.
+pub const DEATH_BASE_FONT_PX: f32 = 28.0;
+/// Fractional start-size pop applied to [`DEATH_BASE_FONT_PX`] right when
+/// the local player dies: peak size is `BASE * (1.0 + AMP)` (35 px).
+pub const DEATH_POP_SCALE_AMP: f32 = 0.25;
+/// Duration (seconds) of the death-screen arm-time font-size pop: the size
+/// decays linearly from the peak back to [`DEATH_BASE_FONT_PX`] over this
+/// window and rests there for the rest of the death screen.
+pub const DEATH_POP_S: f32 = 0.45;
 
 /// Fade-in alpha for the centre death screen `elapsed` seconds after local
 /// death: non-finite or non-positive elapsed returns 0.0 (fully
@@ -1891,6 +1905,22 @@ pub fn death_color(elapsed: f32) -> Color {
         DEATH_TEXT_RGB[2],
         death_fade_alpha(elapsed),
     )
+}
+
+/// Font size (px) for the centre death screen at `elapsed` seconds after
+/// local death: non-finite `elapsed` returns [`DEATH_BASE_FONT_PX`] (28 px);
+/// finite `elapsed` clamps below at 0.0 and uses `t = (1.0 -
+/// elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)`, returning
+/// `DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * t)` - peak 35 px at
+/// death (elapsed <= 0.0), decaying linearly to 28 px over [`DEATH_POP_S`]
+/// (0.45 s) and resting there afterwards. Bounded `28.0..=35.0`, finite and
+/// deterministic. Pure.
+pub fn death_font_size(elapsed: f32) -> f32 {
+    if !elapsed.is_finite() {
+        return DEATH_BASE_FONT_PX;
+    }
+    let t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0);
+    DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * t)
 }
 
 /// Crosshair tick gap: distance in HUD px from the screen centre to each
@@ -4267,7 +4297,7 @@ fn spawn_hud(mut commands: Commands) {
         &mut commands,
         "death",
         abs(Val::Percent(40.0), Val::Percent(40.0), Val::Auto, Val::Auto),
-        28.0,
+        DEATH_BASE_FONT_PX,
         death_color(DEATH_FADE_S),
     );
     commands.entity(e).insert(DeathText);
@@ -5324,6 +5354,14 @@ fn update_hud(
             // after death; stays opaque afterwards.
             if let Some(mut c) = color {
                 c.0 = death_color(hud.death_fade_timer);
+            }
+            // Start-punch size pop: peaks at death and decays linearly back to
+            // the base size over the death fade-in window.
+            if let Some(mut f) = font {
+                let next = FontSize::Px(death_font_size(hud.death_fade_timer));
+                if f.font_size != next {
+                    f.font_size = next;
+                }
             }
             show = show && death_line.is_some();
         } else if help.is_some() {
@@ -10413,6 +10451,93 @@ mod tests {
                     "i={i} channel got={got} want={want}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn death_font_size_pops_and_decays() {
+        let base = DEATH_BASE_FONT_PX;
+        let amp = DEATH_POP_SCALE_AMP;
+        let pop_s = DEATH_POP_S;
+        assert!((base - 28.0).abs() < 1e-6, "base={base}");
+        assert!((amp - 0.25).abs() < 1e-6, "amp={amp}");
+        assert!((pop_s - 0.45).abs() < 1e-6, "pop_s={pop_s}");
+        for (name, v) in [("base", base), ("amp", amp), ("pop_s", pop_s)] {
+            assert!(v.is_finite() && v > 0.0, "{name}={v}");
+        }
+
+        let peak = base * (1.0 + amp);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(death_font_size(bad), base, "bad={bad}");
+            assert_eq!(death_font_size(bad), 28.0, "bad={bad}");
+        }
+        assert!(
+            (death_font_size(0.0) - 28.0 * 1.25).abs() < 1e-5,
+            "at death got={}",
+            death_font_size(0.0)
+        );
+        assert!(
+            (death_font_size(-0.2) - 35.0).abs() < 1e-5,
+            "clamped at death got={}",
+            death_font_size(-0.2)
+        );
+        assert!(
+            (death_font_size(0.225) - 28.0 * (1.0 + 0.25 * 0.5)).abs() < 1e-5,
+            "half got={}",
+            death_font_size(0.225)
+        );
+        for t in [0.45, 0.9, 10.0] {
+            assert!(
+                (death_font_size(t) - 28.0).abs() < 1e-5,
+                "t={t} got={}",
+                death_font_size(t)
+            );
+        }
+
+        // 100-sample sweep over 0.0..=1.0: finite, bounded, non-increasing,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = i as f32 / 100.0;
+            let s = death_font_size(elapsed);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!(
+                (28.0 - 1e-5..=35.0 + 1e-5).contains(&s),
+                "i={i} elapsed={elapsed} s={s} peak={peak}"
+            );
+            assert!(s <= prev, "i={i} elapsed={elapsed} prev={prev} s={s}");
+            prev = s;
+            assert_eq!(
+                s.to_bits(),
+                death_font_size(elapsed).to_bits(),
+                "i={i} not deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn death_font_size_aligns_with_fade_window() {
+        let fade_s = DEATH_FADE_S;
+        let pop_s = DEATH_POP_S;
+        let base = DEATH_BASE_FONT_PX;
+        assert!(
+            (pop_s - fade_s).abs() < 1e-6,
+            "pop_s={pop_s} fade_s={fade_s}"
+        );
+        assert!(
+            (death_font_size(fade_s) - base).abs() < 1e-6,
+            "at fade end got={}",
+            death_font_size(fade_s)
+        );
+        let start = death_font_size(0.0);
+        let half = death_font_size(fade_s * 0.5);
+        let end = death_font_size(fade_s);
+        assert!(
+            start > half && half > end,
+            "start={start} half={half} end={end}"
+        );
+        for t in [0.0, fade_s * 0.25, fade_s * 0.5, fade_s, fade_s * 2.0] {
+            assert_eq!(death_font_size(t).to_bits(), death_font_size(t).to_bits());
         }
     }
 
