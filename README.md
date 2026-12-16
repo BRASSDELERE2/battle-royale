@@ -638,9 +638,18 @@ Working, in the current build:
   (`26 * 1.22`) when the banner arms and decays linearly back to 26 px
   over 0.3 s of banner age (`ZONE_BANNER_POP_S`; elapsed = duration -
   timer, timer > duration clamps to the peak, non-finite or non-positive
-  inputs rest at the base) via `zone_banner_font_size`, while its alpha
-  pulse, fade envelope, orange tint, text, position and visibility stay
-  unchanged,
+  inputs rest at the base) via `zone_banner_font_size`, while its tint now
+  also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
+  non-finite `t` returns the base `ZONE_BANNER_RGB = [1.0, 0.55, 0.22]`
+  (trough), otherwise `s = 0.5 + 0.5 * sin(t * 6.0)` interpolates each
+  channel from base to `ZONE_BANNER_TINT_CREST_RGB = [1.0, 0.76, 0.5]`
+  (crest), giving the midpoint `[1.0, 0.655, 0.36]` at t = 0 and a TAU/6.0
+  period (bounded base..crest), with `zone_banner_color_at(timer, duration,
+  t)` composing that RGB with the unchanged `zone_banner_pulse_alpha` alpha,
+  wired in `update_hud`'s zone banner block
+  (`zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t)`) in place
+  of the old inline orange colour, while its alpha pulse, fade envelope,
+  text, position and visibility stay unchanged,
   the big gold centre countdown number now pops its font size on each tick
   change (3 -> 2 -> 1) from the 92 px base up to ~112 px
   (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
@@ -656,8 +665,18 @@ Working, in the current build:
   decaying linearly back to 84 px over 0.3 s of banner age
   (`FIGHT_BANNER_POP_S`; elapsed = duration - timer, with timer > duration
   clamping to the peak and non-finite or non-positive inputs resting at
-  84 px), while its alpha pulse, fade envelope, gold colour, text, position
-  and visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
+  84 px), and its tint now also breathes in sync with that alpha pulse via
+  `fight_banner_tint_at(t)`: non-finite `t` returns the base
+  `FIGHT_BANNER_RGB = [1.0, 0.85, 0.3]` (trough), otherwise
+  `s = 0.5 + 0.5 * sin(t * 8.0)` interpolates each channel from base to
+  `FIGHT_BANNER_TINT_CREST_RGB = [1.0, 0.96, 0.62]` (crest), giving the
+  midpoint `[1.0, 0.905, 0.46]` at t = 0 and a TAU/8.0 period (bounded
+  base..crest), with `fight_banner_color_at(timer, duration, t)` composing
+  that RGB with the unchanged `fight_banner_pulse_alpha` alpha, wired in
+  `update_hud`'s fight banner block (`fight_banner_color_at(
+  hud.fight_banner_timer, FIGHT_BANNER_S, t)`) in place of the old inline
+  gold colour, while its alpha pulse, fade envelope, text, position and
+  visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
   shot, fire mode, reload time and headshot multiplier, e.g.
   `EQUIPPED  RIFLE  (30 MAG, 25 DMG, AUTO, 1.6S RELOAD, 1.8X HEAD)`
@@ -906,7 +925,20 @@ Working, in the current build:
   +6 deg sprint FOV kick on top of the user FOV (while the grapple is
   attached, the FOV speed input includes vertical velocity — total 3D
   speed — so straight-up and diagonal pulls widen the view, while normal
-  walking, sprinting and jumping stay horizontal-only), a subtle roll lean
+  walking, sprinting and jumping stay horizontal-only; the world-camera FOV
+  smoothing response now scales per weapon via `fov_response_scale(weapon_id)`
+  (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0;
+  bounded [0.8, 1.3]) through `fov_step_for(current, target, dt, weapon_id)`,
+  which scales only positive finite `dt` by that factor and delegates to
+  unchanged `fov_step` (all guards preserved: non-finite current snaps to the
+  target, non-finite target or non-finite/non-positive dt leaves a finite
+  current unchanged; easing rate `FOV_RESPONSE_PER_S * scale` = 8.0/s *
+  scale, so heavy weapons widen and settle the speed FOV a little slower
+  while the SMG snaps quicker, and rifle/unknown/empty ids reproduce
+  `fov_step` exactly), wired in `update_camera` as `fov_step_for(p.fov,
+  target, dt, &local.weapon.id)`, with `SPRINT_FOV_KICK_RAD`, `speed_fov`,
+  `fov_speed_with_grapple`, `user_base_fov` and the viewmodel camera FOV
+  unchanged), a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding; the slide camera-tilt easing rate now scales
   per weapon via `slide_tilt_response_scale(weapon_id)` (sniper 0.85,
