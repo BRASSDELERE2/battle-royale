@@ -84,7 +84,12 @@
 //! downward,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
-//! on hover/keyboard-selection and dip on press, UiClick sound on pointer
+//! on hover/keyboard-selection and dip on press, with the active hovered or
+//! keyboard-selected unpressed button also gently breathing around its
+//! hover scale via `menu_button_pulse_scale(t)` /
+//! `menu_button_animated_scale(...)` (0.98x..1.02x at
+//! `MENU_BTN_PULSE_RAD_PER_S` = 4.0 rad/s; inactive/rest/pressed buttons
+//! keep their exact static scale), UiClick sound on pointer
 //! activation and on Enter/Space/ArrowLeft/ArrowRight keyboard activations
 //! (Esc stays silent), soft UiHover tick on pointer entry and on keyboard
 //! row moves), corner footer
@@ -1411,6 +1416,14 @@ const TEXT_SHADOW: Color = Color::srgb(0.16, 0.16, 0.16);
 pub const MENU_BTN_SCALE_HOVER: f32 = 1.04;
 /// Subtle `UiTransform` dip for a pressed menu button on the active screen.
 pub const MENU_BTN_SCALE_PRESSED: f32 = 0.97;
+/// Fractional breathing amplitude of the hovered / keyboard-selected menu
+/// button pulse: active hovered-or-selected unpressed buttons breathe
+/// between `1.0 - MENU_BTN_PULSE_AMP` (0.98x) and `1.0 + MENU_BTN_PULSE_AMP`
+/// (1.02x) around their hover scale via [`menu_button_pulse_scale`].
+pub const MENU_BTN_PULSE_AMP: f32 = 0.02;
+/// Angular rate (radians per second) of the hovered / keyboard-selected menu
+/// button breathing pulse (~1.57 s per full cycle at 4.0 rad/s).
+pub const MENU_BTN_PULSE_RAD_PER_S: f32 = 4.0;
 
 fn btn_color(_primary: bool, selected: bool, hovered: bool, pressed: bool) -> Color {
     if pressed {
@@ -1437,6 +1450,41 @@ pub fn menu_button_scale(active: bool, selected: bool, hovered: bool, pressed: b
         MENU_BTN_SCALE_HOVER
     } else {
         1.0
+    }
+}
+
+/// Breathing scale multiplier for a hovered / keyboard-selected menu button
+/// at time `t` seconds: `1.0 + MENU_BTN_PULSE_AMP * sin(t *
+/// MENU_BTN_PULSE_RAD_PER_S)` (non-finite `t` returns 1.0). Bounded
+/// `[1.0 - MENU_BTN_PULSE_AMP, 1.0 + MENU_BTN_PULSE_AMP]` (0.98..=1.02),
+/// positive, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, finite and
+/// deterministic. Pure.
+pub fn menu_button_pulse_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + MENU_BTN_PULSE_AMP * (t * MENU_BTN_PULSE_RAD_PER_S).sin()
+}
+
+/// Final animated scale for a menu button at time `t` seconds: the static
+/// [`menu_button_scale`]`(active, selected, hovered, pressed)` multiplied by
+/// [`menu_button_pulse_scale`]`(t)` only while the button is on the active
+/// screen, unpressed and hovered or keyboard-selected (`active && (selected
+/// || hovered) && !pressed`); every other combination (inactive, rest,
+/// pressed) returns the static scale exactly. Always finite and positive,
+/// deterministic. Pure.
+pub fn menu_button_animated_scale(
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> f32 {
+    let base = menu_button_scale(active, selected, hovered, pressed);
+    if active && (selected || hovered) && !pressed {
+        base * menu_button_pulse_scale(t)
+    } else {
+        base
     }
 }
 
@@ -2529,6 +2577,11 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 /// the marker bevy_ui_widgets' Button inserts while held (verified in
 /// bevy_ui_widgets-0.20.1 button.rs), giving the inset look.
 ///
+/// An active hovered or keyboard-selected unpressed button also gets a
+/// gentle time-based breathing pulse around its hover scale via
+/// [`menu_button_animated_scale`] / [`menu_button_pulse_scale`]; inactive,
+/// resting and pressed buttons keep their exact static scale.
+///
 /// Also emits one `SfxEvent::UiHover` tick when the pointer enters a
 /// button on the active screen. This system ticks pointer hover only
 /// (keyboard selection changes `menu.selected`, not `Hovered`); the
@@ -2540,6 +2593,7 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 #[allow(clippy::type_complexity)] // Bevy system Query tuple
 fn style_menu_buttons(
     menu: Res<MenuState>,
+    time: Res<Time>,
     mut tracker: ResMut<HoverTracker>,
     mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>,
     mut buttons: Query<(
@@ -2551,12 +2605,13 @@ fn style_menu_buttons(
         Has<Pressed>,
     )>,
 ) {
+    let t = time.elapsed_secs();
     let mut next_hovered = std::collections::HashSet::new();
     for (entity, mut bg, mut xf, btn, hovered, pressed) in buttons.iter_mut() {
         let active = menu.screen == btn.screen;
         let selected = active && menu.selected == btn.idx;
         *bg = BackgroundColor(btn_color(btn.primary, selected, hovered.0, pressed));
-        let scale = menu_button_scale(active, selected, hovered.0, pressed);
+        let scale = menu_button_animated_scale(active, selected, hovered.0, pressed, t);
         let target = Vec2::splat(scale);
         if xf.scale != target {
             xf.scale = target;
@@ -4659,6 +4714,123 @@ mod tests {
                             assert!((got - MENU_BTN_SCALE_HOVER).abs() < 1e-6);
                         } else {
                             assert_eq!(got, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_pulse_scale_bounded_periodic_and_guards() {
+        let amp = MENU_BTN_PULSE_AMP;
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        assert!((amp - 0.02).abs() < 1e-6);
+        assert!((rate - 4.0).abs() < 1e-6);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(rate.is_finite() && rate > 0.0);
+
+        let at_zero = menu_button_pulse_scale(0.0);
+        assert!((at_zero - 1.0).abs() < 1e-6, "at zero {at_zero}");
+
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crest = menu_button_pulse_scale(crest_t);
+        assert!((crest - (1.0 + amp)).abs() < 1e-6, "crest {crest}");
+        assert!((crest - 1.02).abs() < 1e-6, "crest {crest} vs 1.02");
+        let trough = menu_button_pulse_scale(trough_t);
+        assert!((trough - (1.0 - amp)).abs() < 1e-6, "trough {trough}");
+        assert!((trough - 0.98).abs() < 1e-6, "trough {trough} vs 0.98");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(menu_button_pulse_scale(bad), 1.0, "t={bad}");
+        }
+
+        // Sweep: finite, bounded, positive, deterministic.
+        let period = std::f32::consts::TAU / rate;
+        let lo = 1.0 - amp - 1e-6;
+        let hi = 1.0 + amp + 1e-6;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = menu_button_pulse_scale(t);
+            let again = menu_button_pulse_scale(t);
+            assert!(got.is_finite(), "non-finite at t={t}");
+            assert!(got > 0.0, "non-positive at t={t}: {got}");
+            assert!(
+                (lo..=hi).contains(&got),
+                "out of bounds at t={t}: {got} not in {lo}..={hi}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits());
+        }
+
+        // Periodic with TAU / rate.
+        for t in [0.05_f32, 0.2, 0.5] {
+            let a = menu_button_pulse_scale(t);
+            let b = menu_button_pulse_scale(t + period);
+            assert!(
+                (a - b).abs() < 1e-4,
+                "period t={t}: {a} vs {b} (period {period})"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_button_animated_scale_pulses_only_active_unpressed() {
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let amp = MENU_BTN_PULSE_AMP;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let base = menu_button_scale(active, selected, hovered, pressed);
+                        let breathing = active && (selected || hovered) && !pressed;
+                        for t in [0.0_f32, crest_t, trough_t, f32::NAN] {
+                            let got =
+                                menu_button_animated_scale(active, selected, hovered, pressed, t);
+                            let again =
+                                menu_button_animated_scale(active, selected, hovered, pressed, t);
+                            assert!(got.is_finite() && got > 0.0, "bad scale {got}");
+                            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic");
+                            if breathing {
+                                let want = base * menu_button_pulse_scale(t);
+                                assert!(
+                                    (got - want).abs() < 1e-6,
+                                    "active={active} selected={selected} hovered={hovered} \
+                                     pressed={pressed} t={t}: got {got}, want {want}"
+                                );
+                                if t == 0.0 {
+                                    assert!((got - base).abs() < 1e-6);
+                                } else if t == crest_t {
+                                    assert!((got - base * 1.02).abs() < 1e-6);
+                                } else if t == trough_t {
+                                    assert!((got - base * 0.98).abs() < 1e-6);
+                                } else {
+                                    assert!(
+                                        (got - base).abs() < 1e-6,
+                                        "non-finite t must give base {base}, got {got}"
+                                    );
+                                }
+                            } else {
+                                assert_eq!(
+                                    got.to_bits(),
+                                    base.to_bits(),
+                                    "active={active} selected={selected} hovered={hovered} \
+                                     pressed={pressed} t={t}: static scale changed"
+                                );
+                            }
+                        }
+                        // Sanity: crest/trough amplitudes really are +-amp of base.
+                        if breathing {
+                            let crest = menu_button_animated_scale(
+                                active, selected, hovered, pressed, crest_t,
+                            );
+                            let trough = menu_button_animated_scale(
+                                active, selected, hovered, pressed, trough_t,
+                            );
+                            assert!((crest - base * (1.0 + amp)).abs() < 1e-6);
+                            assert!((trough - base * (1.0 - amp)).abs() < 1e-6);
                         }
                     }
                 }
