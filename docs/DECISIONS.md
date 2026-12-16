@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1030)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1032)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7390,6 +7390,37 @@
   comments updated; tests `death_eased_fade_settles_smoothly` and
   `death_eased_fade_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing hud tests unchanged; 980 tests at merge).
+- **Eased particle spawn scale pops (#1032)**: `vfx.rs` adds five
+  documented public pure helpers right after their legacy counterparts:
+  `spark_spawn_pop_eased(age)`, `casing_spawn_pop_eased(age)`,
+  `chip_spawn_pop_eased(age)`, `dust_spawn_pop_eased(age)` and
+  `muzzle_smoke_spawn_pop_eased(age)`. Each returns 1.0 for non-finite `age`
+  or `age >= S`, `1.0 + AMP` for `age <= 0.0`, and otherwise
+  `t = (age / S).clamp(0.0, 1.0)`, `rest = 1.0 - t`, returning `1.0 + AMP *
+  rest * rest`: a quadratic ease-out settle with zero slope at the window
+  end, a faster initial settle than the legacy linear curve, equal at the
+  endpoints and bounded between 1.0 and legacy inside the window. Constants:
+  spark S 0.06 / AMP 0.35 (peak 1.35), casing 0.07 / 0.22 (1.22), chip 0.05
+  / 0.28 (1.28), dust 0.06 / 0.25 (1.25), muzzle smoke 0.05 / 0.20 (1.20).
+  Interior values at quarter / half / three-quarter window: spark 1.196875
+  / 1.0875 / 1.021875 (legacy 1.2625 / 1.175 / 1.0875), casing 1.12375 /
+  1.055 / 1.01375 (1.165 / 1.11 / 1.055), chip 1.1575 / 1.07 / 1.0175
+  (1.21 / 1.14 / 1.07), dust 1.140625 / 1.0625 / 1.015625 (1.1875 / 1.125
+  / 1.0625), muzzle smoke 1.1125 / 1.05 / 1.0125 (1.15 / 1.10 / 1.05);
+  bounded `1.0..=1.0 + AMP`, non-increasing as age grows, finite,
+  deterministic/pure. `update_vfx`'s particle loop now calls the five eased
+  helpers in the exhaustive six-variant `spawn_pop` match (`Spark`,
+  `Casing`, `ImpactChip | DeathChip`, `Dust`, `MuzzleSmoke`); shrink/swell
+  curves, fade, tumble, gravity/drag, transforms, pooling and emission are
+  unchanged (the decal spawn pop already used `decal_spawn_pop_eased`).
+  Legacy linear `spark_spawn_pop`, `casing_spawn_pop`, `chip_spawn_pop`,
+  `dust_spawn_pop` and `muzzle_smoke_spawn_pop` keep bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves. Module docs, `ParticleKind` docs, constant docs, helper docs,
+  `update_vfx` comments and inline comments updated; tests
+  `particle_spawn_pops_eased_settle_smoothly` and
+  `particle_spawn_pops_eased_match_legacy_and_settle_faster` added
+  (existing vfx tests unchanged; 982 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

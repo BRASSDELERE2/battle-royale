@@ -2968,77 +2968,99 @@ Working, in the current build:
   easing arms and sparks stay constant-rate, so fresh dust puffs spin
   livelier when kicked up and settle into a calmer roll as they swell and
   fade. Fresh spark particles also play a brief one-shot spawn scale pop
-  via the pure guarded `spark_spawn_pop(age)` helper (`SPARK_SPAWN_POP_S =
-  0.06` s, `SPARK_SPAWN_POP_AMP = 0.35`): 1.35x their normal shrink-curve
-  size right at spawn (`age <= 0.0`), decaying linearly back to 1.0x by
-  0.06 s (non-finite `age` or `age >= 0.06` returns 1.0; always finite,
-  bounded 1.0..=1.35, non-increasing as `age` grows, deterministic),
-  multiplied with the unchanged spark shrink curve `p.size *
+  via the pure guarded `spark_spawn_pop_eased(age)` helper
+  (`SPARK_SPAWN_POP_S = 0.06` s, `SPARK_SPAWN_POP_AMP = 0.35`): 1.35x
+  their normal shrink-curve size right at spawn (`age <= 0.0`), settling
+  back to 1.0x over 0.06 s along a quadratic ease-out `1.0 +
+  SPARK_SPAWN_POP_AMP * rest * rest` with `t = (age / SPARK_SPAWN_POP_S).clamp(0.0, 1.0)`,
+  `rest = 1.0 - t` (non-finite `age` or `age >= 0.06` returns 1.0; always
+  finite, bounded 1.0..=1.35, non-increasing as `age` grows, deterministic,
+  zero slope at the window end); quarter/half/three-quarter window values
+  1.196875 / 1.0875 / 1.021875 vs the legacy linear `spark_spawn_pop`
+  1.2625 / 1.175 / 1.0875, equal at the endpoints and bounded between 1.0
+  and the legacy linear curve inside the window with a faster initial
+  settle, multiplied with the unchanged spark shrink curve `p.size *
   fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop via
   `let spawn_pop = match p.kind { ParticleKind::Spark =>
-  spark_spawn_pop(p.age), ParticleKind::Casing => casing_spawn_pop(p.age),
-  ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
-  _ => 1.0 };` then `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`,
-  so sparks keep their pop, casings keep theirs and fresh chips get the chip
-  pop below, while muzzle smoke, hit pops and all other kinds
-  multiply by exactly 1.0 and stay unchanged (fresh dust puffs get the dust
-  spawn pop below), and tumble easing, physics,
+  spark_spawn_pop_eased(p.age), ParticleKind::Casing =>
+  casing_spawn_pop_eased(p.age), ParticleKind::ImpactChip |
+  ParticleKind::DeathChip => chip_spawn_pop_eased(p.age),
+  ParticleKind::Dust => dust_spawn_pop_eased(p.age),
+  ParticleKind::MuzzleSmoke => muzzle_smoke_spawn_pop_eased(p.age) };`
+  then `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`; the legacy
+  linear `spark_spawn_pop` / `casing_spawn_pop` / `chip_spawn_pop` /
+  `dust_spawn_pop` / `muzzle_smoke_spawn_pop` helpers keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves, and tumble easing, physics,
   hide-when-expired, emitters, decals, muzzle flashes and pooling are
-  untouched. Fresh brass casings also play a brief one-shot spawn scale pop
-  via the pure guarded `casing_spawn_pop(age)` helper
+  untouched (the decal spawn pop already used its own eased quadratic
+  `decal_spawn_pop_eased` before this change and is not part of these five
+  particle helpers). Fresh brass casings also play a brief one-shot spawn
+  scale pop via the pure guarded `casing_spawn_pop_eased(age)` helper
   (`CASING_SPAWN_POP_S = 0.07` s, `CASING_SPAWN_POP_AMP = 0.22`): 1.22x
-  their shrink-curve size at ejection (`age <= 0.0`), decaying linearly
-  back to 1.0x by 0.07 s (non-finite `age` or `age >= 0.07` returns 1.0;
-  always finite, bounded 1.0..=1.22, non-increasing as `age` grows,
-  deterministic), multiplied with the unchanged casing shrink curve
+  their shrink-curve size at ejection (`age <= 0.0`), settling back to 1.0x
+  over 0.07 s via the same quadratic ease-out `1.0 + CASING_SPAWN_POP_AMP *
+  rest * rest` (non-finite `age` or `age >= 0.07` returns 1.0; quarter/half/
+  three-quarter values 1.12375 / 1.055 / 1.01375 vs legacy linear
+  `casing_spawn_pop` 1.165 / 1.11 / 1.055; always finite, bounded
+  1.0..=1.22, non-increasing as `age` grows, deterministic, zero slope at
+  the window end, equal at the endpoints and bounded between 1.0 and the
+  linear curve inside), multiplied with the unchanged casing shrink curve
   `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop for
   `ParticleKind::Casing` only, so dust, muzzle smoke, hit pops, decals,
   physics, tumble easing and emission are unchanged. Fresh voxel chips
   (impact and death debris) also play a brief one-shot spawn scale pop via
-  the pure guarded `chip_spawn_pop(age)` helper (`CHIP_SPAWN_POP_S = 0.05`
-  s, `CHIP_SPAWN_POP_AMP = 0.28`): 1.28x their shrink-curve size at spawn
-  (`age <= 0.0`), decaying linearly back to 1.0x by 0.05 s (non-finite `age`
-  or `age >= 0.05` returns 1.0; bounded 1.0..=1.28, non-increasing as `age`
-  grows, finite and deterministic), multiplied with the unchanged chip
-  shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle
-  loop for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only (sparks
-  keep `spark_spawn_pop`, casings keep `casing_spawn_pop`, and muzzle smoke
-  and hit pops multiply by 1.0, while dust puffs get the dust spawn pop
-  below), so tumble easing, physics, emission
+  the pure guarded `chip_spawn_pop_eased(age)` helper (`CHIP_SPAWN_POP_S =
+  0.05` s, `CHIP_SPAWN_POP_AMP = 0.28`): 1.28x their shrink-curve size at
+  spawn (`age <= 0.0`), settling back to 1.0x over 0.05 s via the same
+  quadratic ease-out `1.0 + CHIP_SPAWN_POP_AMP * rest * rest` (non-finite
+  `age` or `age >= 0.05` returns 1.0; quarter/half/three-quarter values
+  1.1575 / 1.07 / 1.0175 vs legacy linear `chip_spawn_pop` 1.21 / 1.14 /
+  1.07; bounded 1.0..=1.28, non-increasing as `age` grows, finite and
+  deterministic, zero slope at the window end, equal at the endpoints and
+  bounded between 1.0 and the linear curve inside), multiplied with the
+  unchanged chip shrink curve `p.size * fade.powf(0.4).max(0.05)` in
+  `update_vfx`'s particle loop for `ParticleKind::ImpactChip |
+  ParticleKind::DeathChip` only, so tumble easing, physics, emission
   and all other particle kinds are unchanged. Fresh dust puff particles
   also play a brief one-shot spawn scale pop via the pure guarded
-  `dust_spawn_pop(age)` helper (`DUST_SPAWN_POP_S = 0.06` s,
+  `dust_spawn_pop_eased(age)` helper (`DUST_SPAWN_POP_S = 0.06` s,
   `DUST_SPAWN_POP_AMP = 0.25`): 1.25x their normal size at spawn
-  (`age <= 0.0`), decaying linearly back to 1.0x by 0.06 s (non-finite age
-  or `age >= 0.06` returns 1.0; bounded 1.0..=1.25, non-increasing as age
-  grows, finite deterministic), multiplied with the unchanged dust
-  swell-then-shrink curve (grow 2.0: `p.size * (1.0 + (grow - 1.0) * (t *
-  2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s particle loop
-  for `ParticleKind::Dust` only via the `spawn_pop` match arm
-  `ParticleKind::Dust => dust_spawn_pop(p.age),` alongside the unchanged
-  Spark, Casing and ImpactChip|DeathChip arms and `_ => 1.0`, then
+  (`age <= 0.0`), settling back to 1.0x over 0.06 s via the same quadratic
+  ease-out `1.0 + DUST_SPAWN_POP_AMP * rest * rest` (non-finite age or
+  `age >= 0.06` returns 1.0; quarter/half/three-quarter values 1.140625 /
+  1.0625 / 1.015625 vs legacy linear `dust_spawn_pop` 1.1875 / 1.125 /
+  1.0625; bounded 1.0..=1.25, non-increasing as age grows, finite
+  deterministic, zero slope at the window end, equal at the endpoints and
+  bounded between 1.0 and the linear curve inside), multiplied with the
+  unchanged dust swell-then-shrink curve (grow 2.0: `p.size * (1.0 + (grow
+  - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s
+  particle loop for `ParticleKind::Dust` only via the `spawn_pop` match arm
+  `ParticleKind::Dust => dust_spawn_pop_eased(p.age),`, then
   `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, so a fresh puff
-  starts 1.25x its spawn size then swells and shrinks as before while
-  sparks, casings and chips keep their own pops, muzzle smoke and hit pops
-  multiply by 1.0, and decals, physics, tumble easing, emission and all
-  other particle kinds are unchanged. Fresh muzzle-smoke wisps also play a
-  brief one-shot spawn scale pop via the pure guarded
-  `muzzle_smoke_spawn_pop(age)` helper (`MUZZLE_SMOKE_SPAWN_POP_S = 0.05`
-  s, `MUZZLE_SMOKE_SPAWN_POP_AMP = 0.20`): 1.20x their normal size right at
-  emission (`age <= 0.0`), decaying linearly back to 1.0x by 0.05 s
-  (non-finite `age` or `age >= 0.05` returns 1.0; always finite, bounded
-  1.0..=1.20, non-increasing as `age` grows, deterministic), multiplied
-  with the unchanged smoke swell-then-shrink curve (grow 2.2: `p.size *
-  (1.0 + (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in
-  `update_vfx`'s particle loop for `ParticleKind::MuzzleSmoke` only via
-  the now-exhaustive six-variant `spawn_pop` match (Spark, Casing,
-  ImpactChip | DeathChip, Dust, MuzzleSmoke; the previously unreachable
-  `_ => 1.0` wildcard arm was removed) with
+  starts 1.25x its spawn size then swells and shrinks as before while all
+  other particle kinds and decals, physics, tumble easing and emission are
+  unchanged. Fresh muzzle-smoke wisps also play a brief one-shot spawn
+  scale pop via the pure guarded `muzzle_smoke_spawn_pop_eased(age)` helper
+  (`MUZZLE_SMOKE_SPAWN_POP_S = 0.05` s, `MUZZLE_SMOKE_SPAWN_POP_AMP =
+  0.20`): 1.20x their normal size right at emission (`age <= 0.0`),
+  settling back to 1.0x over 0.05 s via the same quadratic ease-out `1.0 +
+  MUZZLE_SMOKE_SPAWN_POP_AMP * rest * rest` (non-finite `age` or `age >=
+  0.05` returns 1.0; quarter/half/three-quarter values 1.1125 / 1.05 /
+  1.0125 vs legacy linear `muzzle_smoke_spawn_pop` 1.15 / 1.10 / 1.05;
+  always finite, bounded 1.0..=1.20, non-increasing as `age` grows,
+  deterministic, zero slope at the window end, equal at the endpoints and
+  bounded between 1.0 and the linear curve inside), multiplied with the
+  unchanged smoke swell-then-shrink curve (grow 2.2: `p.size * (1.0 + (grow
+  - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s
+  particle loop for `ParticleKind::MuzzleSmoke` only via the exhaustive
+  six-variant `spawn_pop` match above (Spark, Casing, ImpactChip |
+  DeathChip, Dust, MuzzleSmoke; the previously unreachable `_ => 1.0`
+  wildcard arm was removed) with
   `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, so a fresh wisp
-  starts 1.20x its spawn size then swells and shrinks as before while
-  sparks, casings, chips and dust keep their own pops, and hit pops,
-  decals, physics, tumble easing, emission and all other particle kinds
-  are unchanged.
+  starts 1.20x its spawn size then swells and shrinks as before while hit
+  pops, decals, physics, tumble easing, emission and all other particle
+  kinds are unchanged.
   While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
