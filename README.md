@@ -1137,9 +1137,23 @@ Working, in the current build:
   and deterministic), composed on the same `UiTransform.translation` y as
   `slide - exit` (negative Y = upward drift on screen during the fade tail)
   so the fading banner lifts away rather than just dissolving in place,
-  while the 0.3 s slide-in rise window (ends at timer 0.6) never overlaps
-  the 0.35 s fade tail and its alpha pulse, tint breath, font pop, text
-  and visibility stay unchanged, and an "EQUIPPED {weapon}"
+  and during that same final `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the
+  banner's font size also recedes linearly by up to
+  `FIGHT_BANNER_EXIT_SHRINK_FRAC = 0.10` (10%: 84 px -> 75.6 px at expiry)
+  via the pure guarded `fight_banner_exit_shrink_scale(timer)` helper
+  (`remaining = timer.clamp(0.0, 0.35)`, returning `1.0 - 0.10 * (1.0 -
+  remaining / 0.35)`; 1.0 while timer >= 0.35, receding linearly to 0.90 as
+  timer runs from fade start down to 0, clamping at 0.90 for negative
+  timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
+  non-decreasing as timer grows, finite deterministic), multiplied with the
+  unchanged `fight_banner_font_size` pop in `update_hud`
+  (`FontSize::Px(fight_banner_font_size(hud.fight_banner_timer,
+  FIGHT_BANNER_S) * fight_banner_exit_shrink_scale(hud.fight_banner_timer))`),
+  so the live size spans 75.6 px (expiry) .. 105 px (peak) and the 0.3 s pop
+  settles at timer 0.6 before the 0.35 s fade tail starts; alpha pulse, tint
+  breath, text, slide, exit float and visibility are unchanged, while the
+  0.3 s slide-in rise window (ends at timer 0.6) never overlaps
+  the 0.35 s fade tail, and an "EQUIPPED {weapon}"
   toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
   shot, fire mode, reload time and headshot multiplier, e.g.
