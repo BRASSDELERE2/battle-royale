@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#977)
+## Client feature/graphics pass (2026-12-15, PRs #394-#979)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6431,6 +6431,39 @@
   `muzzle_light_intensity_eased_decays_quadratically` and
   `muzzle_light_intensity_eased_matches_legacy_at_ends_and_composes_with_flicker`
   added (existing tests unchanged; 924 tests at merge).
+- **Quadratic ease-out countdown tick pop and colour flash (#979)**: `hud.rs`
+  adds two documented public pure helpers right after their legacy linear
+  counterparts: `pub fn countdown_font_size_eased(pop_timer: f32) -> f32`
+  and `pub fn countdown_color_eased(pop_timer: f32) -> Color`. Both share
+  the guards: non-finite or non-positive `pop_timer` returns the resting
+  base (92 px `COUNTDOWN_BASE_FONT_PX` / gold `COUNTDOWN_BASE_RGB`
+  `[0.95, 0.85, 0.40]`). Otherwise `t = (pop_timer /
+  COUNTDOWN_POP_S).clamp(0.0, 1.0)` (`COUNTDOWN_POP_S = 0.25`) and
+  `s = t * t`; font size is `COUNTDOWN_BASE_FONT_PX * (1.0 +
+  COUNTDOWN_POP_SCALE_AMP * s)` (`COUNTDOWN_POP_SCALE_AMP = 0.22`, peak
+  unchanged 112.24 px = `92 * 1.22`; half timer 97.06 px, quarter timer
+  93.265 px, three-quarter timer 103.385 px), and colour interpolates each
+  sRGB channel `base + (crest - base) * s` from `COUNTDOWN_BASE_RGB` to
+  `COUNTDOWN_POP_CREST_RGB = [1.0, 0.97, 0.72]` (always opaque alpha 1.0;
+  half timer `base + 0.25 * (crest - base)` per channel). The quadratic
+  ease keeps the peaks unchanged at the tick, drops faster just after the
+  tick than the legacy linear curves, has zero slope as the timer runs out,
+  equals legacy `countdown_font_size` / `countdown_color` at the endpoints
+  (`t = 0` rest, `t = 1` crest/peak, over-long timers clamp at the
+  peak/crest), stays strictly between rest and legacy linear inside,
+  bounded `92..=112.24` px and channels between base and crest,
+  non-decreasing in timer, finite, deterministic, with font and colour
+  sharing the same `t^2` envelope in lockstep. Runtime wiring:
+  `update_hud` uses `let next =
+  FontSize::Px(countdown_font_size_eased(hud.countdown_pop_timer));` and
+  `c.0 = countdown_color_eased(hud.countdown_pop_timer);`; inline comments
+  and module/constant countdown docs updated. Legacy linear
+  `countdown_font_size` / `countdown_color` keep their bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves; other HUD systems unchanged. Tests
+  `countdown_eased_pop_helpers_settle_quadratically` and
+  `countdown_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing countdown tests unchanged; 926 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
