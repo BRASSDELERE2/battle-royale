@@ -52,7 +52,12 @@
 //! out via the pure guarded [`screenshot_toast_exit_px`] helper (0 while
 //! `timer >= SCREENSHOT_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
 //! composed with the arm slide as `slide - exit` so positive Y stays
-//! downward).
+//! downward). During the final [`SCREENSHOT_TOAST_FADE_S`] seconds the toast's
+//! font size also recedes linearly by up to
+//! [`SCREENSHOT_TOAST_EXIT_SHRINK_FRAC`] (12%, 18 px -> 15.84 px) via the pure
+//! guarded [`screenshot_toast_exit_shrink_scale`] multiplier composed with the
+//! unchanged [`screenshot_toast_font_size`] pop, in sync with the upward exit
+//! float and fade.
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -109,6 +114,13 @@ pub const SCREENSHOT_TOAST_SLIDE_PX: f32 = 8.0;
 /// it also drifts up by this many pixels from rest via
 /// [`screenshot_toast_exit_px`], so it lifts away as it vanishes.
 pub const SCREENSHOT_TOAST_EXIT_PX: f32 = 6.0;
+
+/// Fractional font-size recede of the screenshot toast during its final
+/// fade-out tail: as the toast fades over [`SCREENSHOT_TOAST_FADE_S`] its
+/// font size also shrinks linearly by up to this fraction (12%, 18 px ->
+/// 15.84 px) via [`screenshot_toast_exit_shrink_scale`], so it recedes
+/// softly as it lifts away.
+pub const SCREENSHOT_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
 
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
@@ -239,6 +251,26 @@ pub fn screenshot_toast_exit_px(timer: f32) -> f32 {
     }
     let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
     SCREENSHOT_TOAST_EXIT_PX * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)
+}
+
+/// Font-size recede multiplier of the screenshot toast during its fade-out
+/// tail at remaining `timer` seconds: non-finite `timer` returns 1.0 (no
+/// shrink); otherwise `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)`
+/// and returns `1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+/// SCREENSHOT_TOAST_FADE_S)`, so the toast keeps full size while `timer >=
+/// SCREENSHOT_TOAST_FADE_S` and recedes linearly to `1.0 -
+/// SCREENSHOT_TOAST_EXIT_SHRINK_FRAC` (0.88) as the timer runs from the
+/// start of the fade tail down to 0 (clamping at 0.88 for negative timers).
+/// Multiplied with the unchanged [`screenshot_toast_font_size`]`(timer)` pop
+/// when driving the pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn screenshot_toast_exit_shrink_scale(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
+    1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)
 }
 
 /// Colour of the screenshot confirmation toast at opacity `alpha`: the
@@ -406,8 +438,9 @@ fn screenshot_hotkey(
 /// ([`screenshot_toast_slide_px`]) through `UiTransform.translation` y over
 /// the same pop window, starting 8 px below rest at arm and easing up to 0,
 /// then floats it gently upward during the final fade tail
-/// ([`screenshot_toast_exit_px`]) by up to 6 px as it fades out.
-/// Hidden whenever the fade envelope is zero.
+/// ([`screenshot_toast_exit_px`]) by up to 6 px as it fades out, with a
+/// synced fade-tail font recede ([`screenshot_toast_exit_shrink_scale`]) by up
+/// to 12%. Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
     mut toast: ResMut<ScreenshotToast>,
@@ -437,7 +470,9 @@ fn update_screenshot_toast(
         }
         return;
     }
-    let next_size = FontSize::Px(screenshot_toast_font_size(toast.timer));
+    let next_size = FontSize::Px(
+        screenshot_toast_font_size(toast.timer) * screenshot_toast_exit_shrink_scale(toast.timer),
+    );
     let slide = screenshot_toast_slide_px(toast.timer);
     let exit = screenshot_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
@@ -1071,6 +1106,142 @@ mod tests {
             let first = screenshot_toast_slide_px(timer) - screenshot_toast_exit_px(timer);
             let second = screenshot_toast_slide_px(timer) - screenshot_toast_exit_px(timer);
             assert_eq!(first.to_bits(), second.to_bits(), "timer={timer}");
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_exit_shrink_scale_shrinks_in_fade_and_guards() {
+        let frac = SCREENSHOT_TOAST_EXIT_SHRINK_FRAC;
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let ttl = SCREENSHOT_TOAST_S;
+
+        // Pinned recede fraction, fade window, and lifetime.
+        assert!((frac - 0.12).abs() < 1e-6, "frac={frac}");
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 1.4).abs() < 1e-6, "ttl={ttl}");
+        assert!(frac > 0.0 && frac < 0.5, "frac out of range: {frac}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        // Non-finite timers return exactly 1.0 (no shrink).
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = screenshot_toast_exit_shrink_scale(timer);
+            assert_eq!(s, 1.0, "timer={timer} s={s}");
+        }
+
+        // At or above the fade window the toast keeps full font size.
+        for timer in [ttl, 1.0, fade + 0.2, fade] {
+            let s = screenshot_toast_exit_shrink_scale(timer);
+            assert!((s - 1.0).abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Through the fade tail: linear recede from 1.0 down to 1 - frac.
+        let expiry = screenshot_toast_exit_shrink_scale(0.0);
+        assert!((expiry - (1.0 - frac)).abs() < 1e-5, "expiry={expiry}");
+        let negative = screenshot_toast_exit_shrink_scale(-0.3);
+        assert!(
+            (negative - (1.0 - frac)).abs() < 1e-5,
+            "negative={negative}"
+        );
+        let three_quarter = screenshot_toast_exit_shrink_scale(fade * 0.75);
+        assert!(
+            (three_quarter - (1.0 - frac * 0.25)).abs() < 1e-5,
+            "three_quarter={three_quarter}"
+        );
+        let half = screenshot_toast_exit_shrink_scale(fade * 0.5);
+        assert!((half - (1.0 - frac * 0.5)).abs() < 1e-5, "half={half}");
+        let quarter = screenshot_toast_exit_shrink_scale(fade * 0.25);
+        assert!(
+            (quarter - (1.0 - frac * 0.75)).abs() < 1e-5,
+            "quarter={quarter}"
+        );
+
+        // Sweep timer 0..=ttl: finite, bounded, non-decreasing, deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let s = screenshot_toast_exit_shrink_scale(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(
+                prev <= s + 1e-6,
+                "i={i} prev={prev} s={s}: shrink grew as timer grew"
+            );
+            prev = s;
+            assert_eq!(
+                s.to_bits(),
+                screenshot_toast_exit_shrink_scale(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_exit_shrink_scale_composes_with_font_pop() {
+        let base = SCREENSHOT_TOAST_BASE_FONT_PX;
+        let amp = SCREENSHOT_TOAST_POP_SCALE_AMP;
+        let frac = SCREENSHOT_TOAST_EXIT_SHRINK_FRAC;
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let ttl = SCREENSHOT_TOAST_S;
+        let pop = SCREENSHOT_TOAST_POP_S;
+
+        // The pop settles at 1.16 s, before the 0.4 s fade tail starts.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        let size = |timer: f32| -> f32 {
+            screenshot_toast_font_size(timer) * screenshot_toast_exit_shrink_scale(timer)
+        };
+
+        // At arm: full pop peak, no recede yet.
+        let arm = size(ttl);
+        let arm_peak = base * (1.0 + amp);
+        assert!((arm - arm_peak).abs() < 1e-4, "arm={arm} peak={arm_peak}");
+
+        // End of the pop window: restored to base, still full size.
+        let pop_end = size(ttl - pop);
+        assert!(
+            (pop_end - base).abs() < 1e-4,
+            "pop_end={pop_end} base={base}"
+        );
+
+        // Fade start: still at base, recede about to begin.
+        let fade_start = size(fade);
+        assert!(
+            (fade_start - base).abs() < 1e-4,
+            "fade_start={fade_start} base={base}"
+        );
+
+        // Mid-fade: half the recede.
+        let mid = size(fade * 0.5);
+        let mid_want = base * (1.0 - frac * 0.5);
+        assert!((mid - mid_want).abs() < 1e-4, "mid={mid} want={mid_want}");
+
+        // Expiry: full 12% recede, 18 px -> 15.84 px.
+        let expiry = size(0.0);
+        let expiry_want = base * (1.0 - frac);
+        assert!(
+            (expiry - expiry_want).abs() < 1e-4,
+            "expiry={expiry} want={expiry_want}"
+        );
+        assert!((expiry - 15.84).abs() < 1e-4, "expiry={expiry}");
+
+        // Sweep timer 0..=ttl: finite, bounded, deterministic; non-decreasing
+        // across the fade tail.
+        let lo = base * (1.0 - frac) - 1e-4;
+        let hi = base * (1.0 + amp) + 1e-4;
+        let mut fade_prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let s = size(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((lo..=hi).contains(&s), "i={i} s={s}");
+            assert_eq!(s.to_bits(), size(timer).to_bits(), "i={i}");
+            if timer <= fade {
+                assert!(
+                    fade_prev <= s + 1e-6,
+                    "i={i} prev={fade_prev} s={s}: size grew as timer grew"
+                );
+                fade_prev = s;
+            }
         }
     }
 
