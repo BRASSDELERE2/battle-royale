@@ -456,8 +456,24 @@ Working, in the current build:
   `rejected_timer > 0`, winning regardless of phase) it pulses per sRGB
   channel between deep red-orange `[1.0, 0.32, 0.24]` and bright
   `[1.0, 0.56, 0.42]` at 9.0 rad/s (`s = 0.5 + 0.5 * sin(t * 9.0)`,
-  non-finite time treated as 0.0 -> midpoint), with the line text
-  (`grapple_hud_line`), position, 15 px size and visibility unchanged), hitmarker (the centre
+  non-finite time treated as 0.0 -> midpoint); while ready with no active
+  rejection the gold READY line now gently breathes between
+  `GRAPPLE_READY_COLOR` ([1.0, 0.8, 0.4], trough) and
+  `GRAPPLE_READY_PULSE_COLOR` ([1.0, 0.9, 0.62], crest) via pure
+  `grapple_ready_pulse_color(t)` with `s = 0.5 + 0.5 * sin(t *
+  GRAPPLE_READY_PULSE_RAD_PER_S)` (`GRAPPLE_READY_PULSE_RAD_PER_S = 3.0`
+  rad/s; non-finite time returns the base gold exactly, t = 0 sits at the
+  midpoint `[1.0, 0.85, 0.51]`, every channel bounded base..crest, period
+  TAU/3.0, opaque, finite and deterministic), and
+  `grapple_line_color_at(phase, rejected_timer, t)` delegates exactly to
+  unchanged `grapple_line_color` for active rejections and the
+  Attached/Cooldown phases (rejection pulse, cyan attached and slate
+  cooldown unchanged) while using `grapple_ready_pulse_color(t)` only for
+  Ready without an active rejection; wired in `update_hud`'s grapple row as
+  `grapple_line_color_at(local.state.grapple.phase,
+  local.grapple_rejected_timer, t)` in place of `grapple_line_color`, with
+  the line text (`grapple_hud_line`), position, 15 px size and visibility
+  unchanged), hitmarker (the centre
   `X` keeps its white body-hit / red-orange kill colours and pops its
   font size from the 34 px `HITMARKER_BASE_FONT_PX` base at hit confirm,
   decaying linearly back to 34 px over the 0.1 s `CROSS_HIT_POP_S`
