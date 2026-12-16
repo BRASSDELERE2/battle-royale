@@ -62,6 +62,14 @@
 //!   (rifle 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s),
 //!   shared by the `_for` colour helpers so the ammo counter, subline, weapon
 //!   slot strip and ammo-panel bar all pulse in sync at the weapon's rate.
+//!   While the floor-loot interact prompt is present on the ammo subline
+//!   (`local.interact_prompt` non-empty) the subline colour switches to a
+//!   gentle breathing pulse between [`INTERACT_PROMPT_BASE_RGB`] (cool pale
+//!   blue-white trough) and [`INTERACT_PROMPT_CREST_RGB`] (warm pale gold
+//!   crest) at [`INTERACT_PROMPT_PULSE_RAD_PER_S`] rad/s via
+//!   [`interact_prompt_color`] (non-finite `t` rests at the base trough); when
+//!   the prompt is empty the unchanged `ammo_sub_color_for` colours above
+//!   (reload amber, low-ammo pulse, resting steel-blue) apply.
 //! - Owned weapon slots: `LocalPlayer.owned_weapons` (server-synced, slot
 //!   order) and `LocalPlayer.ammo_by_weapon` (last known magazine per weapon
 //!   id) feed the bottom-right slot strip ([`weapon_slots_line`], e.g.
@@ -3533,6 +3541,16 @@ pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color
 /// Resting colour of the bottom-right ammo subline (`/ 30 MAG | RIFLE |
 /// R: RELOAD` / `RELOADING 1.2s`), matching its original spawn colour.
 pub const AMMO_SUB_COLOR: Color = Color::srgb(0.8, 0.85, 0.9);
+/// sRGB trough colour of the bottom-right ammo subline while the floor-loot
+/// interact prompt is showing: a cool pale blue-white.
+pub const INTERACT_PROMPT_BASE_RGB: [f32; 3] = [0.78, 0.90, 1.0];
+/// sRGB crest colour of the bottom-right ammo subline while the floor-loot
+/// interact prompt is showing: a warm pale gold, so the prompt line breathes
+/// invitingly as it cycles up from the cool trough.
+pub const INTERACT_PROMPT_CREST_RGB: [f32; 3] = [1.0, 0.93, 0.62];
+/// Angular rate (radians per second) of the interact-prompt subline colour
+/// pulse (~1.57 s per full cycle at 4.0 rad/s).
+pub const INTERACT_PROMPT_PULSE_RAD_PER_S: f32 = 4.0;
 
 /// Colour of the bottom-right ammo subline, synced with the ammo counter
 /// state: amber [`AMMO_RELOAD_COLOR`] while `reloading` (wins over the low
@@ -3651,6 +3669,34 @@ pub fn ammo_sub_color_for(
     } else {
         AMMO_SUB_COLOR
     }
+}
+
+/// sRGB colour of the bottom-right ammo subline while the floor-loot
+/// interact prompt is showing, at time `t` seconds: non-finite `t` returns
+/// the trough colour [`INTERACT_PROMPT_BASE_RGB`]; otherwise
+/// `s = 0.5 + 0.5 * sin(t * INTERACT_PROMPT_PULSE_RAD_PER_S)` and each sRGB
+/// channel interpolates linearly from base (s = 0, trough) to crest (s = 1,
+/// crest), so the prompt line breathes gently between cool pale blue-white
+/// and warm pale gold with t = 0 at the midpoint (0.89, 0.915, 0.81). Always
+/// opaque, finite, each channel bounded between base and crest, periodic with
+/// `TAU / INTERACT_PROMPT_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn interact_prompt_color(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            INTERACT_PROMPT_BASE_RGB[0],
+            INTERACT_PROMPT_BASE_RGB[1],
+            INTERACT_PROMPT_BASE_RGB[2],
+        );
+    }
+    let s = 0.5 + 0.5 * (t * INTERACT_PROMPT_PULSE_RAD_PER_S).sin();
+    Color::srgb(
+        INTERACT_PROMPT_BASE_RGB[0]
+            + (INTERACT_PROMPT_CREST_RGB[0] - INTERACT_PROMPT_BASE_RGB[0]) * s,
+        INTERACT_PROMPT_BASE_RGB[1]
+            + (INTERACT_PROMPT_CREST_RGB[1] - INTERACT_PROMPT_BASE_RGB[1]) * s,
+        INTERACT_PROMPT_BASE_RGB[2]
+            + (INTERACT_PROMPT_CREST_RGB[2] - INTERACT_PROMPT_BASE_RGB[2]) * s,
+    )
 }
 
 /// Colour of the bottom-right weapon slot strip for `weapon_id`: delegates
@@ -5630,16 +5676,20 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
-            // amber and the per-weapon low-ammo pulse animate smoothly while
-            // the subline stays cached.
+            // amber, the per-weapon low-ammo pulse and the interact-prompt
+            // breathing pulse animate smoothly while the subline stays cached.
             if let Some(mut c) = color {
-                c.0 = ammo_sub_color_for(
-                    local.reloading > 0.0,
-                    low_ammo,
-                    local.state.alive,
-                    t,
-                    &local.weapon.id,
-                );
+                c.0 = if !local.interact_prompt.is_empty() {
+                    interact_prompt_color(t)
+                } else {
+                    ammo_sub_color_for(
+                        local.reloading > 0.0,
+                        low_ammo,
+                        local.state.alive,
+                        t,
+                        &local.weapon.id,
+                    )
+                };
             }
         } else if weapon_slots_m.is_some() {
             if let Some(s) = &weapon_slots
@@ -12973,6 +13023,184 @@ mod tests {
                 );
             }
             assert!((s.alpha - 1.0).abs() <= 1e-6, "t={t} alpha {}", s.alpha);
+        }
+    }
+
+    #[test]
+    fn interact_prompt_color_pulses_between_base_and_crest() {
+        let base = INTERACT_PROMPT_BASE_RGB;
+        let crest = INTERACT_PROMPT_CREST_RGB;
+        let rate = INTERACT_PROMPT_PULSE_RAD_PER_S;
+        let want_base = [0.78f32, 0.90, 1.0];
+        let want_crest = [1.0f32, 0.93, 0.62];
+        for c in 0..3 {
+            assert!(
+                (base[c] - want_base[c]).abs() <= 1e-6,
+                "base[{c}] {} want {}",
+                base[c],
+                want_base[c]
+            );
+            assert!(
+                (crest[c] - want_crest[c]).abs() <= 1e-6,
+                "crest[{c}] {} want {}",
+                crest[c],
+                want_crest[c]
+            );
+            assert!(
+                base[c].is_finite() && (0.0..=1.0).contains(&base[c]),
+                "base[{c}] out of range: {}",
+                base[c]
+            );
+            assert!(
+                crest[c].is_finite() && (0.0..=1.0).contains(&crest[c]),
+                "crest[{c}] out of range: {}",
+                crest[c]
+            );
+            assert!(
+                (crest[c] - base[c]).abs() > 1e-6,
+                "crest[{c}] {} equals base {}",
+                crest[c],
+                base[c]
+            );
+        }
+        // The crest warms the trough: red and green rise, blue drops toward gold.
+        assert!(
+            crest[0] >= base[0],
+            "crest red {} below base {}",
+            crest[0],
+            base[0]
+        );
+        assert!(
+            crest[1] >= base[1],
+            "crest green {} below base {}",
+            crest[1],
+            base[1]
+        );
+        assert!(
+            crest[2] <= base[2],
+            "crest blue {} above base {}",
+            crest[2],
+            base[2]
+        );
+        assert!((rate - 4.0).abs() <= 1e-6, "rate {rate}");
+
+        // Non-finite times rest safely at the base trough.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = interact_prompt_color(bad).to_srgba();
+            let got = [s.red, s.green, s.blue];
+            for c in 0..3 {
+                assert!(
+                    (got[c] - base[c]).abs() <= 1e-6,
+                    "bad t={bad} channel {c} got {} want {}",
+                    got[c],
+                    base[c]
+                );
+            }
+            assert!(
+                (s.alpha - 1.0).abs() <= 1e-6,
+                "bad t={bad} alpha {}",
+                s.alpha
+            );
+        }
+
+        // t = 0 starts at the midpoint; quarter/half cycle hit crest and
+        // trough.
+        let mid = interact_prompt_color(0.0).to_srgba();
+        let want_mid = [0.89f32, 0.915, 0.81];
+        for (c, got) in [mid.red, mid.green, mid.blue].into_iter().enumerate() {
+            assert!(
+                (got - want_mid[c]).abs() <= 1e-5,
+                "midpoint channel {c} got {got} want {}",
+                want_mid[c]
+            );
+        }
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let crest_s = interact_prompt_color(crest_t).to_srgba();
+        for (c, got) in [crest_s.red, crest_s.green, crest_s.blue]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                (got - crest[c]).abs() <= 1e-5,
+                "crest t={crest_t} channel {c} got {got} want {}",
+                crest[c]
+            );
+        }
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        let trough_s = interact_prompt_color(trough_t).to_srgba();
+        for (c, got) in [trough_s.red, trough_s.green, trough_s.blue]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                (got - base[c]).abs() <= 1e-5,
+                "trough t={trough_t} channel {c} got {got} want {}",
+                base[c]
+            );
+        }
+
+        // 100-sample sweep over one full cycle: finite, opaque, bounded and
+        // deterministic.
+        let cycle = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = cycle * i as f32 / 100.0;
+            let a = interact_prompt_color(t);
+            let b = interact_prompt_color(t);
+            assert_eq!(a, b, "non-deterministic at t={t}");
+            let s = a.to_srgba();
+            for (c, ch) in [s.red, s.green, s.blue].into_iter().enumerate() {
+                let lo = base[c].min(crest[c]);
+                let hi = base[c].max(crest[c]);
+                assert!(
+                    ch.is_finite() && (lo - 1e-5..=hi + 1e-5).contains(&ch),
+                    "t={t} channel {c} = {ch} outside {lo}..{hi}"
+                );
+            }
+            assert!((s.alpha - 1.0).abs() <= 1e-6, "t={t} alpha {}", s.alpha);
+        }
+    }
+
+    #[test]
+    fn interact_prompt_color_stands_out_from_ammo_subline() {
+        let rate = INTERACT_PROMPT_PULSE_RAD_PER_S;
+        let samples = [
+            0.0f32,
+            std::f32::consts::TAU / (4.0 * rate),
+            3.0 * std::f32::consts::TAU / (4.0 * rate),
+        ];
+        for id in ["rifle", "sniper", "smg"] {
+            for &t in &samples {
+                let prompt = interact_prompt_color(t).to_srgba();
+                assert!(
+                    (prompt.alpha - 1.0).abs() <= 1e-6,
+                    "id={id} t={t} alpha {}",
+                    prompt.alpha
+                );
+                let prompt_again = interact_prompt_color(t).to_srgba();
+                assert_eq!(prompt, prompt_again, "non-deterministic id={id} t={t}");
+                let diffs_from = |other: Color| {
+                    let o = other.to_srgba();
+                    (prompt.red - o.red)
+                        .abs()
+                        .max((prompt.green - o.green).abs())
+                        .max((prompt.blue - o.blue).abs())
+                };
+                let rest = ammo_sub_color_for(false, false, true, t, id);
+                assert!(
+                    diffs_from(rest) >= 0.05,
+                    "id={id} t={t} prompt {prompt:?} too close to resting {rest:?}"
+                );
+                let reload = ammo_sub_color_for(true, false, true, t, id);
+                assert!(
+                    diffs_from(reload) >= 0.05,
+                    "id={id} t={t} prompt {prompt:?} too close to reloading {reload:?}"
+                );
+                let low = ammo_sub_color_for(false, true, true, t, id);
+                assert!(
+                    diffs_from(low) >= 0.05,
+                    "id={id} t={t} prompt {prompt:?} too close to low-ammo {low:?}"
+                );
+            }
         }
     }
 
