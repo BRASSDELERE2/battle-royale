@@ -178,54 +178,74 @@
 //! scales are unchanged.
 //!
 //! Spark spawn pop: fresh [`ParticleKind::Spark`] particles also play a brief
-//! one-shot spawn scale pop via the pure guarded [`spark_spawn_pop`]`(age)`
-//! helper: right at spawn they appear `1.0 + SPARK_SPAWN_POP_AMP` (1.35x) their
-//! normal shrink-curve size and decay linearly back to 1.0x over
-//! [`SPARK_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying the
-//! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
-//! for `ParticleKind::Spark` only; other particle kinds, tumble easing,
+//! one-shot spawn scale pop via the pure guarded [`spark_spawn_pop_eased`]
+//! `(age)` helper: right at spawn they appear `1.0 + SPARK_SPAWN_POP_AMP`
+//! (1.35x) their normal shrink-curve size and settle quadratically as
+//! `1.0 + AMP * (1 - t)^2` back to 1.0x over [`SPARK_SPAWN_POP_S`] (0.06 s;
+//! non-finite age maps to 1.0) with zero slope at the window end, so fresh
+//! sparks flash bigger at birth and ease out smoothly (faster initial settle
+//! than the legacy linear [`spark_spawn_pop`], which stays unchanged for
+//! compatibility and tests). This multiplies the unchanged
+//! `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx` for
+//! `ParticleKind::Spark` only; other particle kinds, tumble easing,
 //! gravity/drag, pooling and emission stay unchanged.
 //!
 //! Casing spawn pop: fresh [`ParticleKind::Casing`] particles also play a brief
-//! one-shot spawn scale pop via the pure guarded [`casing_spawn_pop`]`(age)`
-//! helper: right at ejection they appear `1.0 + CASING_SPAWN_POP_AMP` (1.22x)
-//! their normal shrink-curve size and decay linearly back to 1.0x over
-//! [`CASING_SPAWN_POP_S`] (0.07 s; non-finite age maps to 1.0), multiplying the
-//! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
-//! for `ParticleKind::Casing` only; sparks keep [`spark_spawn_pop`] and every
+//! one-shot spawn scale pop via the pure guarded [`casing_spawn_pop_eased`]
+//! `(age)` helper: right at ejection they appear `1.0 + CASING_SPAWN_POP_AMP`
+//! (1.22x) their normal shrink-curve size and settle quadratically as
+//! `1.0 + AMP * (1 - t)^2` back to 1.0x over [`CASING_SPAWN_POP_S`] (0.07 s;
+//! non-finite age maps to 1.0) with zero slope at the window end, so freshly
+//! ejected brass flashes slightly larger and eases out quickly (faster
+//! initial settle than the legacy linear [`casing_spawn_pop`], which stays
+//! unchanged for compatibility and tests). This multiplies the unchanged
+//! `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx` for
+//! `ParticleKind::Casing` only; sparks use [`spark_spawn_pop_eased`] and every
 //! other particle kind, tumble easing, gravity/drag, pooling and emission stay
 //! unchanged.
 //!
 //! Chip spawn pop: fresh voxel chips ([`ParticleKind::ImpactChip`] impact
 //! debris and [`ParticleKind::DeathChip`] death debris) also play a brief
-//! one-shot spawn scale pop via the pure guarded [`chip_spawn_pop`]`(age)`
-//! helper: right at spawn they appear `1.0 + CHIP_SPAWN_POP_AMP` (1.28x) their
-//! normal shrink-curve size and decay linearly back to 1.0x over
-//! [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0), multiplying the
-//! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
-//! for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only; sparks and
-//! casings keep [`spark_spawn_pop`] / [`casing_spawn_pop`], and muzzle
-//! smoke, hit pops, decals, tumble easing, gravity/drag, pooling and emission
-//! stay unchanged (dust puffs play their own pop below).
+//! one-shot spawn scale pop via the pure guarded [`chip_spawn_pop_eased`]
+//! `(age)` helper: right at spawn they appear `1.0 + CHIP_SPAWN_POP_AMP`
+//! (1.28x) their normal shrink-curve size and settle quadratically as
+//! `1.0 + AMP * (1 - t)^2` back to 1.0x over [`CHIP_SPAWN_POP_S`] (0.05 s;
+//! non-finite age maps to 1.0) with zero slope at the window end, so freshly
+//! broken voxel debris flashes slightly larger and eases out quickly (faster
+//! initial settle than the legacy linear [`chip_spawn_pop`], which stays
+//! unchanged for compatibility and tests). This multiplies the unchanged
+//! `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx` for
+//! `ParticleKind::ImpactChip | ParticleKind::DeathChip` only; sparks and
+//! casings use [`spark_spawn_pop_eased`] / [`casing_spawn_pop_eased`], and
+//! muzzle smoke, hit pops, decals, tumble easing, gravity/drag, pooling and
+//! emission stay unchanged (dust puffs play their own pop below).
 //!
 //! Dust spawn pop: fresh [`ParticleKind::Dust`] puffs also play a brief
-//! one-shot spawn scale pop via the pure guarded [`dust_spawn_pop`]`(age)`
-//! helper: right at spawn they appear `1.0 + DUST_SPAWN_POP_AMP` (1.25x) their
-//! normal curve size and decay linearly back to 1.0x over
-//! [`DUST_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying the
-//! unchanged swell-then-shrink curve in `update_vfx` for `ParticleKind::Dust`
-//! only; spark/casing/chip pops, muzzle smoke, hit pops, tumble easing,
-//! gravity/drag, pooling and emission stay unchanged.
+//! one-shot spawn scale pop via the pure guarded [`dust_spawn_pop_eased`]
+//! `(age)` helper: right at spawn they appear `1.0 + DUST_SPAWN_POP_AMP`
+//! (1.25x) their normal curve size and settle quadratically as
+//! `1.0 + AMP * (1 - t)^2` back to 1.0x over [`DUST_SPAWN_POP_S`] (0.06 s;
+//! non-finite age maps to 1.0) with zero slope at the window end, so fresh
+//! puffs burst slightly larger as they are kicked up and ease into their
+//! normal swell (faster initial settle than the legacy linear
+//! [`dust_spawn_pop`], which stays unchanged for compatibility and tests).
+//! This multiplies the unchanged swell-then-shrink curve in `update_vfx` for
+//! `ParticleKind::Dust` only; spark/casing/chip pops, muzzle smoke, hit pops,
+//! tumble easing, gravity/drag, pooling and emission stay unchanged.
 //!
 //! Muzzle-smoke spawn pop: fresh [`ParticleKind::MuzzleSmoke`] wisps also play
 //! a brief one-shot spawn scale pop via the pure guarded
-//! [`muzzle_smoke_spawn_pop`]`(age)` helper: right at emission they appear
-//! `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size and decay
-//! linearly back to 1.0x over [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s; non-finite
-//! age maps to 1.0), multiplying the unchanged swell-then-shrink curve in
-//! `update_vfx` for `ParticleKind::MuzzleSmoke` only; spark/casing/chip/dust
-//! pops, hit pops, tumble easing, gravity/drag, pooling and emission stay
-//! unchanged.
+//! [`muzzle_smoke_spawn_pop_eased`]`(age)` helper: right at emission they
+//! appear `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size and
+//! settle quadratically as `1.0 + AMP * (1 - t)^2` back to 1.0x over
+//! [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0) with
+//! zero slope at the window end, so a fresh muzzle wisp blooms slightly larger
+//! as it leaves the barrel and eases into its normal swell (faster initial
+//! settle than the legacy linear [`muzzle_smoke_spawn_pop`], which stays
+//! unchanged for compatibility and tests). This multiplies the unchanged
+//! swell-then-shrink curve in `update_vfx` for `ParticleKind::MuzzleSmoke`
+//! only; spark/casing/chip/dust pops, hit pops, tumble easing, gravity/drag,
+//! pooling and emission stay unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -499,46 +519,50 @@ pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble that
     /// eases off over life via [`chip_tumble_angle_scale`] so debris spins
     /// fastest at impact and settles as it falls). Fresh chips also play a
-    /// brief one-shot spawn scale pop via [`chip_spawn_pop`]`(age)`: they
+    /// brief one-shot spawn scale pop via [`chip_spawn_pop_eased`]`(age)`: they
     /// appear `1.0 + CHIP_SPAWN_POP_AMP` (1.28x) their shrink-curve size right
-    /// at spawn and decay linearly back to 1.0x over [`CHIP_SPAWN_POP_S`]
-    /// (0.05 s; non-finite age maps to 1.0), multiplied with the unchanged
-    /// chip shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
+    /// at spawn and settle quadratically (ease-out with zero slope at the
+    /// window end) back to 1.0x over [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite
+    /// age maps to 1.0), multiplied with the unchanged chip shrink curve
+    /// `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
     ImpactChip,
     /// Pale expanding cubes (gravity-less, drag, grow-then-shrink, tumble
     /// eased over life via [`dust_tumble_angle_scale`] so fresh puffs spin
     /// livelier when kicked up and settle as they swell and fade). Fresh dust
-    /// puffs also play a brief one-shot spawn scale pop via [`dust_spawn_pop`]
-    /// `(age)`: they appear `1.0 + DUST_SPAWN_POP_AMP` (1.25x) their normal
-    /// size right at spawn and decay linearly back to 1.0x over
+    /// puffs also play a brief one-shot spawn scale pop via
+    /// [`dust_spawn_pop_eased`] `(age)`: they appear `1.0 + DUST_SPAWN_POP_AMP`
+    /// (1.25x) their normal size right at spawn and settle quadratically
+    /// (ease-out with zero slope at the window end) back to 1.0x over
     /// [`DUST_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying
     /// the unchanged swell-then-shrink curve in `update_vfx` for
     /// `ParticleKind::Dust` only; spark/casing/chip pops, muzzle smoke, hit
     /// pops, tumble easing, gravity/drag, pooling and emission stay unchanged.
     Dust,
     /// Small bright fast sparks (grapple attach); fresh sparks play a brief
-    /// one-shot spawn scale pop via [`spark_spawn_pop`] layered on their shrink
-    /// curve.
+    /// one-shot spawn scale pop via [`spark_spawn_pop_eased`] layered on their
+    /// shrink curve.
     Spark,
     /// Red/dark chips for death puffs (bigger, mixed with dust, tumble eased
     /// over life via [`chip_tumble_angle_scale`] like impact chips). Fresh
     /// death chips also play the same brief one-shot spawn scale pop via
-    /// [`chip_spawn_pop`]`(age)`: they appear `1.0 + CHIP_SPAWN_POP_AMP`
-    /// (1.28x) their shrink-curve size right at spawn and decay linearly back
-    /// to 1.0x over [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0),
-    /// multiplied with the unchanged chip shrink curve
-    /// `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
+    /// [`chip_spawn_pop_eased`]`(age)`: they appear `1.0 + CHIP_SPAWN_POP_AMP`
+    /// (1.28x) their shrink-curve size right at spawn and settle quadratically
+    /// (ease-out with zero slope at the window end) back to 1.0x over
+    /// [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0), multiplied
+    /// with the unchanged chip shrink curve `p.size * fade.powf(0.4).max(0.05)`
+    /// in `update_vfx`.
     DeathChip,
     /// Small brass shell casing ejected from the local gun on each shot
     /// (gravity, light drag, tumbling that eases off over its life via
     /// [`casing_tumble_angle_scale`] so brass spins fastest off the muzzle
     /// and slows into a weightier roll). Fresh casings also play a brief
-    /// one-shot spawn scale pop via [`casing_spawn_pop`]`(age)`: they appear
-    /// `1.0 + CASING_SPAWN_POP_AMP` (1.22x) their shrink-curve size right at
-    /// ejection and decay linearly back to 1.0x over [`CASING_SPAWN_POP_S`]
-    /// (0.07 s; non-finite age maps to 1.0), multiplied with the unchanged
-    /// casing shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`
-    /// for `ParticleKind::Casing` only; spark, chip, dust, muzzle-smoke and
+    /// one-shot spawn scale pop via [`casing_spawn_pop_eased`]`(age)`: they
+    /// appear `1.0 + CASING_SPAWN_POP_AMP` (1.22x) their shrink-curve size
+    /// right at ejection and settle quadratically (ease-out with zero slope at
+    /// the window end) back to 1.0x over [`CASING_SPAWN_POP_S`] (0.07 s;
+    /// non-finite age maps to 1.0), multiplied with the unchanged casing shrink
+    /// curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx` for
+    /// `ParticleKind::Casing` only; spark, chip, dust, muzzle-smoke and
     /// hit-pop behaviour, tumble easing, gravity/drag, pooling and emission
     /// stay unchanged.
     Casing,
@@ -547,13 +571,14 @@ pub enum ParticleKind {
     /// tumble that eases off over life via [`muzzle_smoke_tumble_angle_scale`]
     /// so fresh smoke rolls livelier out of the barrel and calms as it rises.
     /// Fresh wisps also play a brief one-shot spawn scale pop via
-    /// [`muzzle_smoke_spawn_pop`]`(age)`: they appear
+    /// [`muzzle_smoke_spawn_pop_eased`]`(age)`: they appear
     /// `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size at
-    /// emission and decay linearly back to 1.0x over
-    /// [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0),
-    /// multiplying the unchanged swell-then-shrink curve in `update_vfx` for
-    /// `ParticleKind::MuzzleSmoke` only; spark/casing/chip/dust pops, hit pops,
-    /// tumble easing, gravity/drag, pooling and emission stay unchanged.
+    /// emission and settle quadratically (ease-out with zero slope at the
+    /// window end) back to 1.0x over [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s;
+    /// non-finite age maps to 1.0), multiplying the unchanged
+    /// swell-then-shrink curve in `update_vfx` for `ParticleKind::MuzzleSmoke`
+    /// only; spark/casing/chip/dust pops, hit pops, tumble easing,
+    /// gravity/drag, pooling and emission stay unchanged.
     MuzzleSmoke,
 }
 
@@ -1663,53 +1688,67 @@ pub const HIT_POP_TUMBLE_DECAY: f32 = 0.35;
 pub const DUST_TUMBLE_DECAY: f32 = 0.45;
 
 /// Length (seconds of particle age) of the fresh-spark spawn scale pop:
-/// sparks appear `1.0 + SPARK_SPAWN_POP_AMP` their normal size and decay
-/// linearly back to 1.0x over this window via [`spark_spawn_pop`], in sync
-/// with the spark's fade shrink.
+/// sparks appear `1.0 + SPARK_SPAWN_POP_AMP` their normal size and settle
+/// quadratically (ease-out with zero slope at the window end) back to 1.0x
+/// over this window via [`spark_spawn_pop_eased`], in sync with the spark's
+/// fade shrink. Legacy linear [`spark_spawn_pop`] stays for compatibility.
 pub const SPARK_SPAWN_POP_S: f32 = 0.06;
 /// Fractional start-size pop applied to fresh spark particles right at
-/// spawn: peak factor `1.0 + SPARK_SPAWN_POP_AMP` (1.35x), decaying linearly
-/// to 1.0 over [`SPARK_SPAWN_POP_S`].
+/// spawn: peak factor `1.0 + SPARK_SPAWN_POP_AMP` (1.35x), eased
+/// quadratically to 1.0 over [`SPARK_SPAWN_POP_S`] via
+/// [`spark_spawn_pop_eased`].
 pub const SPARK_SPAWN_POP_AMP: f32 = 0.35;
 
 /// Length (seconds of particle age) of the fresh-casing spawn scale pop:
 /// ejected brass appears `1.0 + CASING_SPAWN_POP_AMP` its normal size and
-/// decays linearly back to 1.0x over this window via [`casing_spawn_pop`],
-/// in sync with the casing's fade shrink.
+/// settles quadratically (ease-out with zero slope at the window end) back
+/// to 1.0x over this window via [`casing_spawn_pop_eased`], in sync with the
+/// casing's fade shrink. Legacy linear [`casing_spawn_pop`] stays for
+/// compatibility.
 pub const CASING_SPAWN_POP_S: f32 = 0.07;
 /// Fractional start-size pop applied to fresh brass casing particles right
-/// at ejection: peak factor `1.0 + CASING_SPAWN_POP_AMP` (1.22x), decaying
-/// linearly to 1.0 over [`CASING_SPAWN_POP_S`].
+/// at ejection: peak factor `1.0 + CASING_SPAWN_POP_AMP` (1.22x), eased
+/// quadratically to 1.0 over [`CASING_SPAWN_POP_S`] via
+/// [`casing_spawn_pop_eased`].
 pub const CASING_SPAWN_POP_AMP: f32 = 0.22;
 
 /// Length (seconds of particle age) of the fresh voxel-chip spawn scale
 /// pop: impact and death chips appear `1.0 + CHIP_SPAWN_POP_AMP` their
-/// normal size and decay linearly back to 1.0x over this window via
-/// [`chip_spawn_pop`], in sync with their fade shrink.
+/// normal size and settle quadratically (ease-out with zero slope at the
+/// window end) back to 1.0x over this window via [`chip_spawn_pop_eased`],
+/// in sync with their fade shrink. Legacy linear [`chip_spawn_pop`] stays
+/// for compatibility.
 pub const CHIP_SPAWN_POP_S: f32 = 0.05;
 /// Fractional start-size pop applied to fresh voxel chip particles right at
-/// spawn: peak factor `1.0 + CHIP_SPAWN_POP_AMP` (1.28x), decaying linearly
-/// to 1.0 over [`CHIP_SPAWN_POP_S`].
+/// spawn: peak factor `1.0 + CHIP_SPAWN_POP_AMP` (1.28x), eased
+/// quadratically to 1.0 over [`CHIP_SPAWN_POP_S`] via
+/// [`chip_spawn_pop_eased`].
 pub const CHIP_SPAWN_POP_AMP: f32 = 0.28;
 
 /// Length (seconds of particle age) of the fresh dust-puff spawn scale pop:
 /// kicked-up dust appears `1.0 + DUST_SPAWN_POP_AMP` its normal size and
-/// decays linearly back to 1.0x over this window via [`dust_spawn_pop`], in
-/// sync with the dust's fade shrink.
+/// settles quadratically (ease-out with zero slope at the window end) back
+/// to 1.0x over this window via [`dust_spawn_pop_eased`], in sync with the
+/// dust's fade shrink. Legacy linear [`dust_spawn_pop`] stays for
+/// compatibility.
 pub const DUST_SPAWN_POP_S: f32 = 0.06;
 /// Fractional start-size pop applied to fresh dust puff particles right at
-/// spawn: peak factor `1.0 + DUST_SPAWN_POP_AMP` (1.25x), decaying linearly
-/// to 1.0 over [`DUST_SPAWN_POP_S`].
+/// spawn: peak factor `1.0 + DUST_SPAWN_POP_AMP` (1.25x), eased
+/// quadratically to 1.0 over [`DUST_SPAWN_POP_S`] via
+/// [`dust_spawn_pop_eased`].
 pub const DUST_SPAWN_POP_AMP: f32 = 0.25;
 
 /// Length (seconds of particle age) of the fresh muzzle-smoke spawn scale
 /// pop: a wisp appears `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` its normal size
-/// and decays linearly back to 1.0x over this window via
-/// [`muzzle_smoke_spawn_pop`], in sync with the smoke's fade shrink.
+/// and settles quadratically (ease-out with zero slope at the window end)
+/// back to 1.0x over this window via [`muzzle_smoke_spawn_pop_eased`], in
+/// sync with the smoke's fade shrink. Legacy linear
+/// [`muzzle_smoke_spawn_pop`] stays for compatibility.
 pub const MUZZLE_SMOKE_SPAWN_POP_S: f32 = 0.05;
 /// Fractional start-size pop applied to fresh muzzle-smoke wisps right at
-/// emission: peak factor `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x),
-/// decaying linearly to 1.0 over [`MUZZLE_SMOKE_SPAWN_POP_S`].
+/// emission: peak factor `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x), eased
+/// quadratically to 1.0 over [`MUZZLE_SMOKE_SPAWN_POP_S`] via
+/// [`muzzle_smoke_spawn_pop_eased`].
 pub const MUZZLE_SMOKE_SPAWN_POP_AMP: f32 = 0.20;
 
 /// Compute the world-space (local offset, initial velocity) for a brass
@@ -1925,6 +1964,7 @@ pub fn dust_tumble_angle_scale(t01: f32) -> f32 {
 /// and settle quickly; other particle kinds multiply by exactly 1.0.
 /// Always finite, bounded `1.0..=1.0 + SPARK_SPAWN_POP_AMP` (1.0..=1.35),
 /// non-increasing as `age` grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle spawn-pop curve kept for compatibility and tests; runtime uses spark_spawn_pop_eased
 pub fn spark_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= SPARK_SPAWN_POP_S {
         return 1.0;
@@ -1934,6 +1974,33 @@ pub fn spark_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / SPARK_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + SPARK_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a spark particle at `age`
+/// seconds since emission: `1.0` for non-finite `age` or once `age >=
+/// SPARK_SPAWN_POP_S`; `1.0 + SPARK_SPAWN_POP_AMP` (1.35) at `age <= 0.0`;
+/// otherwise `t = (age / SPARK_SPAWN_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 -
+/// t` and returns `1.0 + SPARK_SPAWN_POP_AMP * rest * rest` - a quadratic
+/// ease-out settle from the full 1.35x pop at spawn to 1.0x over
+/// [`SPARK_SPAWN_POP_S`] (0.06 s) with zero slope at the window end, so fresh
+/// sparks flash bigger at birth and settle smoothly (faster initial settle
+/// than the legacy linear [`spark_spawn_pop`], equal at the endpoints and
+/// bounded between 1.0 and the linear curve inside the window). Multiplied
+/// with the unchanged spark shrink curve (`p.size * fade.powf(0.4).max(0.05)`)
+/// when driving pooled spark transforms; [`spark_spawn_pop`] stays unchanged
+/// for compatibility/tests. Always finite, bounded
+/// `1.0..=1.0 + SPARK_SPAWN_POP_AMP` (1.0..=1.35), non-increasing as `age`
+/// grows, deterministic. Pure.
+pub fn spark_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= SPARK_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + SPARK_SPAWN_POP_AMP;
+    }
+    let t = (age / SPARK_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + SPARK_SPAWN_POP_AMP * rest * rest
 }
 
 /// One-shot spawn scale-pop factor for a brass casing particle at `age`
@@ -1948,6 +2015,7 @@ pub fn spark_spawn_pop(age: f32) -> f32 {
 /// and every other particle kind multiplies by exactly 1.0. Always finite,
 /// bounded `1.0..=1.0 + CASING_SPAWN_POP_AMP` (1.0..=1.22), non-increasing
 /// as `age` grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle spawn-pop curve kept for compatibility and tests; runtime uses casing_spawn_pop_eased
 pub fn casing_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= CASING_SPAWN_POP_S {
         return 1.0;
@@ -1957,6 +2025,33 @@ pub fn casing_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / CASING_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + CASING_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a brass casing particle at
+/// `age` seconds since ejection: `1.0` for non-finite `age` or once `age >=
+/// CASING_SPAWN_POP_S`; `1.0 + CASING_SPAWN_POP_AMP` (1.22) at `age <= 0.0`;
+/// otherwise `t = (age / CASING_SPAWN_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 -
+/// t` and returns `1.0 + CASING_SPAWN_POP_AMP * rest * rest` - a quadratic
+/// ease-out settle from the full 1.22x pop at ejection to 1.0x over
+/// [`CASING_SPAWN_POP_S`] (0.07 s) with zero slope at the window end, so
+/// freshly ejected brass flashes slightly larger and settles smoothly (faster
+/// initial settle than the legacy linear [`casing_spawn_pop`], equal at the
+/// endpoints and bounded between 1.0 and the linear curve inside the
+/// window). Multiplied with the unchanged casing shrink curve (`p.size *
+/// fade.powf(0.4).max(0.05)`) when driving pooled casing transforms;
+/// [`casing_spawn_pop`] stays unchanged for compatibility/tests. Always
+/// finite, bounded `1.0..=1.0 + CASING_SPAWN_POP_AMP` (1.0..=1.22),
+/// non-increasing as `age` grows, deterministic. Pure.
+pub fn casing_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= CASING_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + CASING_SPAWN_POP_AMP;
+    }
+    let t = (age / CASING_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + CASING_SPAWN_POP_AMP * rest * rest
 }
 
 /// One-shot spawn scale-pop factor for a voxel chip particle (impact or
@@ -1972,6 +2067,7 @@ pub fn casing_spawn_pop(age: f32) -> f32 {
 /// multiplies by exactly 1.0. Always finite, bounded
 /// `1.0..=1.0 + CHIP_SPAWN_POP_AMP` (1.0..=1.28), non-increasing as `age`
 /// grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle spawn-pop curve kept for compatibility and tests; runtime uses chip_spawn_pop_eased
 pub fn chip_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= CHIP_SPAWN_POP_S {
         return 1.0;
@@ -1981,6 +2077,33 @@ pub fn chip_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / CHIP_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + CHIP_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a voxel chip particle (impact
+/// or death debris) at `age` seconds since emission: `1.0` for non-finite
+/// `age` or once `age >= CHIP_SPAWN_POP_S`; `1.0 + CHIP_SPAWN_POP_AMP`
+/// (1.28) at `age <= 0.0`; otherwise `t = (age / CHIP_SPAWN_POP_S).clamp(0.0,
+/// 1.0)`, `rest = 1.0 - t` and returns `1.0 + CHIP_SPAWN_POP_AMP * rest *
+/// rest` - a quadratic ease-out settle from the full 1.28x pop at spawn to
+/// 1.0x over [`CHIP_SPAWN_POP_S`] (0.05 s) with zero slope at the window end,
+/// so freshly broken voxel debris flashes slightly larger and settles
+/// smoothly (faster initial settle than the legacy linear [`chip_spawn_pop`],
+/// equal at the endpoints and bounded between 1.0 and the linear curve inside
+/// the window). Multiplied with the unchanged chip shrink curve (`p.size *
+/// fade.powf(0.4).max(0.05)`) when driving pooled chip transforms;
+/// [`chip_spawn_pop`] stays unchanged for compatibility/tests. Always finite,
+/// bounded `1.0..=1.0 + CHIP_SPAWN_POP_AMP` (1.0..=1.28), non-increasing as
+/// `age` grows, deterministic. Pure.
+pub fn chip_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= CHIP_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + CHIP_SPAWN_POP_AMP;
+    }
+    let t = (age / CHIP_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + CHIP_SPAWN_POP_AMP * rest * rest
 }
 
 /// One-shot spawn scale-pop factor for a dust puff particle at `age` seconds
@@ -1996,6 +2119,7 @@ pub fn chip_spawn_pop(age: f32) -> f32 {
 /// multiplies by exactly 1.0. Always finite, bounded
 /// `1.0..=1.0 + DUST_SPAWN_POP_AMP` (1.0..=1.25), non-increasing as `age`
 /// grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle spawn-pop curve kept for compatibility and tests; runtime uses dust_spawn_pop_eased
 pub fn dust_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= DUST_SPAWN_POP_S {
         return 1.0;
@@ -2005,6 +2129,33 @@ pub fn dust_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / DUST_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + DUST_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a dust puff particle at `age`
+/// seconds since emission: `1.0` for non-finite `age` or once `age >=
+/// DUST_SPAWN_POP_S`; `1.0 + DUST_SPAWN_POP_AMP` (1.25) at `age <= 0.0`;
+/// otherwise `t = (age / DUST_SPAWN_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 -
+/// t` and returns `1.0 + DUST_SPAWN_POP_AMP * rest * rest` - a quadratic
+/// ease-out settle from the full 1.25x pop at spawn to 1.0x over
+/// [`DUST_SPAWN_POP_S`] (0.06 s) with zero slope at the window end, so fresh
+/// puffs burst slightly larger as they are kicked up and ease into their
+/// normal swell (faster initial settle than the legacy linear
+/// [`dust_spawn_pop`], equal at the endpoints and bounded between 1.0 and the
+/// linear curve inside the window). Multiplied with the unchanged
+/// swell-then-shrink curve when driving pooled dust transforms;
+/// [`dust_spawn_pop`] stays unchanged for compatibility/tests. Always finite,
+/// bounded `1.0..=1.0 + DUST_SPAWN_POP_AMP` (1.0..=1.25), non-increasing as
+/// `age` grows, deterministic. Pure.
+pub fn dust_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= DUST_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + DUST_SPAWN_POP_AMP;
+    }
+    let t = (age / DUST_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + DUST_SPAWN_POP_AMP * rest * rest
 }
 
 /// One-shot spawn scale-pop factor for a muzzle-smoke wisp particle at `age`
@@ -2020,6 +2171,7 @@ pub fn dust_spawn_pop(age: f32) -> f32 {
 /// / [`dust_spawn_pop`] and every other particle kind multiplies by exactly
 /// 1.0. Always finite, bounded `1.0..=1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP`
 /// (1.0..=1.20), non-increasing as `age` grows, deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle spawn-pop curve kept for compatibility and tests; runtime uses muzzle_smoke_spawn_pop_eased
 pub fn muzzle_smoke_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= MUZZLE_SMOKE_SPAWN_POP_S {
         return 1.0;
@@ -2029,6 +2181,34 @@ pub fn muzzle_smoke_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a muzzle-smoke wisp particle at
+/// `age` seconds since emission: `1.0` for non-finite `age` or once `age >=
+/// MUZZLE_SMOKE_SPAWN_POP_S`; `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20) at
+/// `age <= 0.0`; otherwise `t = (age / MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0,
+/// 1.0)`, `rest = 1.0 - t` and returns `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP *
+/// rest * rest` - a quadratic ease-out settle from the full 1.20x pop at
+/// emission to 1.0x over [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s) with zero
+/// slope at the window end, so a fresh muzzle wisp blooms slightly larger as
+/// it leaves the barrel and settles into its normal swell (faster initial
+/// settle than the legacy linear [`muzzle_smoke_spawn_pop`], equal at the
+/// endpoints and bounded between 1.0 and the linear curve inside the
+/// window). Multiplied with the unchanged swell-then-shrink curve when
+/// driving pooled wisp transforms; [`muzzle_smoke_spawn_pop`] stays unchanged
+/// for compatibility/tests. Always finite, bounded
+/// `1.0..=1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.0..=1.20), non-increasing as
+/// `age` grows, deterministic. Pure.
+pub fn muzzle_smoke_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= MUZZLE_SMOKE_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP;
+    }
+    let t = (age / MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * rest * rest
 }
 
 fn setup_vfx_pool(
@@ -2457,14 +2637,15 @@ fn update_vfx(
             p.size * fade.powf(0.4).max(0.05)
         };
         // Fresh sparks, ejected casings, flying voxel chips, kicked-up dust
-        // puffs and muzzle-smoke wisps each layer a brief one-shot spawn scale
-        // pop on top of their unchanged shrink (or swell-then-shrink) curve.
+        // puffs and muzzle-smoke wisps each layer a brief one-shot eased
+        // quadratic spawn scale pop (ease-out with zero slope at the window
+        // end) on top of their unchanged shrink (or swell-then-shrink) curve.
         let spawn_pop = match p.kind {
-            ParticleKind::Spark => spark_spawn_pop(p.age),
-            ParticleKind::Casing => casing_spawn_pop(p.age),
-            ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
-            ParticleKind::Dust => dust_spawn_pop(p.age),
-            ParticleKind::MuzzleSmoke => muzzle_smoke_spawn_pop(p.age),
+            ParticleKind::Spark => spark_spawn_pop_eased(p.age),
+            ParticleKind::Casing => casing_spawn_pop_eased(p.age),
+            ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop_eased(p.age),
+            ParticleKind::Dust => dust_spawn_pop_eased(p.age),
+            ParticleKind::MuzzleSmoke => muzzle_smoke_spawn_pop_eased(p.age),
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
@@ -2473,9 +2654,9 @@ fn update_vfx(
             // into a weightier roll, fresh smoke calms as it rises, flying
             // debris settles as it falls and dust puffs settle as they swell
             // and fade; fresh sparks', casings', chips', dust puffs' and
-            // muzzle-smoke wisps' spawn pops ride on their shrink (or
-            // swell-then-shrink) curves, while sparks keep constant-rate
-            // tumble.
+            // muzzle-smoke wisps' eased quadratic spawn pops ride on their
+            // shrink (or swell-then-shrink) curves, while sparks keep
+            // constant-rate tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
@@ -5129,6 +5310,196 @@ mod tests {
             mid_base > baseline(0.0),
             "muzzle smoke should swell past spawn size"
         );
+    }
+
+    #[test]
+    fn particle_spawn_pops_eased_settle_smoothly() {
+        let spark_s = SPARK_SPAWN_POP_S;
+        let spark_amp = SPARK_SPAWN_POP_AMP;
+        let casing_s = CASING_SPAWN_POP_S;
+        let casing_amp = CASING_SPAWN_POP_AMP;
+        let chip_s = CHIP_SPAWN_POP_S;
+        let chip_amp = CHIP_SPAWN_POP_AMP;
+        let dust_s = DUST_SPAWN_POP_S;
+        let dust_amp = DUST_SPAWN_POP_AMP;
+        let smoke_s = MUZZLE_SMOKE_SPAWN_POP_S;
+        let smoke_amp = MUZZLE_SMOKE_SPAWN_POP_AMP;
+        assert!((spark_s - 0.06).abs() < 1e-6, "spark window {spark_s}");
+        assert!((spark_amp - 0.35).abs() < 1e-6, "spark amp {spark_amp}");
+        assert!((casing_s - 0.07).abs() < 1e-6, "casing window {casing_s}");
+        assert!((casing_amp - 0.22).abs() < 1e-6, "casing amp {casing_amp}");
+        assert!((chip_s - 0.05).abs() < 1e-6, "chip window {chip_s}");
+        assert!((chip_amp - 0.28).abs() < 1e-6, "chip amp {chip_amp}");
+        assert!((dust_s - 0.06).abs() < 1e-6, "dust window {dust_s}");
+        assert!((dust_amp - 0.25).abs() < 1e-6, "dust amp {dust_amp}");
+        assert!((smoke_s - 0.05).abs() < 1e-6, "smoke window {smoke_s}");
+        assert!((smoke_amp - 0.20).abs() < 1e-6, "smoke amp {smoke_amp}");
+
+        type PopFn = fn(f32) -> f32;
+        let cases: [(&str, f32, f32, PopFn); 5] = [
+            ("spark", spark_s, spark_amp, spark_spawn_pop_eased),
+            ("casing", casing_s, casing_amp, casing_spawn_pop_eased),
+            ("chip", chip_s, chip_amp, chip_spawn_pop_eased),
+            ("dust", dust_s, dust_amp, dust_spawn_pop_eased),
+            (
+                "muzzle_smoke",
+                smoke_s,
+                smoke_amp,
+                muzzle_smoke_spawn_pop_eased,
+            ),
+        ];
+        for (name, s, amp, eased) in cases {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(eased(bad), 1.0, "{name}: bad input {bad}");
+            }
+            for age in [0.0_f32, -0.05] {
+                let v = eased(age);
+                assert!(
+                    (v - (1.0 + amp)).abs() < 1e-6,
+                    "{name}: expected full peak at age={age}, got {v}"
+                );
+            }
+            for age in [s, s * 2.0] {
+                let v = eased(age);
+                assert!(
+                    (v - 1.0).abs() < 1e-6,
+                    "{name}: expected rest at age={age}, got {v}"
+                );
+            }
+            let quarter = eased(s * 0.25);
+            assert!(
+                (quarter - (1.0 + amp * 0.5625)).abs() < 1e-5,
+                "{name}: quarter-window pop {quarter}"
+            );
+            let half = eased(s * 0.5);
+            assert!(
+                (half - (1.0 + amp * 0.25)).abs() < 1e-5,
+                "{name}: half-window pop {half}"
+            );
+            let three_quarter = eased(s * 0.75);
+            assert!(
+                (three_quarter - (1.0 + amp * 0.0625)).abs() < 1e-5,
+                "{name}: three-quarter-window pop {three_quarter}"
+            );
+            let samples = 100;
+            let mut prev = f32::INFINITY;
+            for i in 0..=samples {
+                let age = s * i as f32 / samples as f32;
+                let v = eased(age);
+                assert!(v.is_finite(), "{name}: non-finite pop at age={age}");
+                assert!(
+                    v >= 1.0 - 1e-5 && v <= 1.0 + amp + 1e-5,
+                    "{name}: pop {v} out of bounds at age={age}"
+                );
+                assert!(
+                    v <= prev + 1e-5,
+                    "{name}: pop increased at age={age}: {v} > {prev}"
+                );
+                prev = v;
+                assert_eq!(
+                    v.to_bits(),
+                    eased(age).to_bits(),
+                    "{name}: nondeterministic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn particle_spawn_pops_eased_match_legacy_and_settle_faster() {
+        let spark_s = SPARK_SPAWN_POP_S;
+        let spark_amp = SPARK_SPAWN_POP_AMP;
+        let casing_s = CASING_SPAWN_POP_S;
+        let casing_amp = CASING_SPAWN_POP_AMP;
+        let chip_s = CHIP_SPAWN_POP_S;
+        let chip_amp = CHIP_SPAWN_POP_AMP;
+        let dust_s = DUST_SPAWN_POP_S;
+        let dust_amp = DUST_SPAWN_POP_AMP;
+        let smoke_s = MUZZLE_SMOKE_SPAWN_POP_S;
+        let smoke_amp = MUZZLE_SMOKE_SPAWN_POP_AMP;
+
+        type PopFn = fn(f32) -> f32;
+        let cases: [(&str, f32, f32, PopFn, PopFn); 5] = [
+            (
+                "spark",
+                spark_s,
+                spark_amp,
+                spark_spawn_pop_eased,
+                spark_spawn_pop,
+            ),
+            (
+                "casing",
+                casing_s,
+                casing_amp,
+                casing_spawn_pop_eased,
+                casing_spawn_pop,
+            ),
+            (
+                "chip",
+                chip_s,
+                chip_amp,
+                chip_spawn_pop_eased,
+                chip_spawn_pop,
+            ),
+            (
+                "dust",
+                dust_s,
+                dust_amp,
+                dust_spawn_pop_eased,
+                dust_spawn_pop,
+            ),
+            (
+                "muzzle_smoke",
+                smoke_s,
+                smoke_amp,
+                muzzle_smoke_spawn_pop_eased,
+                muzzle_smoke_spawn_pop,
+            ),
+        ];
+        for (name, s, amp, eased, legacy) in cases {
+            for age in [0.0_f32, -0.05, s, s * 2.0] {
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(
+                    (e - l).abs() < 1e-6,
+                    "{name}: endpoint mismatch at age={age}: eased {e} legacy {l}"
+                );
+            }
+            for age in [s * 0.25, s * 0.5, s * 0.75] {
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(
+                    e <= l - 1e-3,
+                    "{name}: eased {e} should settle faster than legacy {l} at age={age}"
+                );
+                assert!(
+                    l <= 1.0 + amp + 1e-6,
+                    "{name}: legacy {l} above peak at age={age}"
+                );
+                assert!(e >= 1.0 - 1e-5, "{name}: eased {e} below rest at age={age}");
+            }
+            let near_end = eased(s - 1e-4);
+            assert!(
+                (near_end - 1.0).abs() < 1e-4,
+                "{name}: near-end pop {near_end} at age={}",
+                s - 1e-4
+            );
+            let probe = s * 0.3;
+            let eased_a = eased(probe);
+            let eased_b = eased(probe);
+            assert_eq!(
+                eased_a.to_bits(),
+                eased_b.to_bits(),
+                "{name}: eased nondeterministic at probe age"
+            );
+            let legacy_a = legacy(probe);
+            let legacy_b = legacy(probe);
+            assert_eq!(
+                legacy_a.to_bits(),
+                legacy_b.to_bits(),
+                "{name}: legacy nondeterministic at probe age"
+            );
+        }
     }
 
     #[test]
