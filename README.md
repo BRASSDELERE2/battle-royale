@@ -1035,27 +1035,61 @@ Working, in the current build:
   non-positive or non-finite timers still add 0.0 px; kill peaks at the
   full 0.1 s window unchanged: rifle 6.25 px, sniper 7.8125 px, SMG
   5.3125 px; absolute max sniper kill `CROSS_HIT_POP_PX` * 1.3 * 1.25 =
-  8.125 px), wired in `update_hud` as
-  `hit_pop = crosshair_hit_pop_event_eased(local.hitmarker_timer,
-  &local.weapon.id, local.last_hit_killed)` added to `crosshair_gap_for`
+  8.125 px), wired in `update_hud` as the additive `hit_pop =
+  crosshair_hit_pop_event_eased(local.hitmarker_timer,
+  &local.weapon.id, local.last_hit_killed)` composed with the eased gap
   and clamped with unchanged
   `crosshair_hit_pop_cap_for(&local.weapon.id, local.last_hit_killed)`
   (body cap `CROSS_HIT_POP_PX * scale`, kill cap 1.25x; bounds
-  4.0..=8.125), leaving crosshair spread, colour logic and all other
-  logic untouched; the legacy linear `crosshair_hit_pop`,
-  `crosshair_hit_pop_for` and `crosshair_hit_pop_event` keep their
-  signatures/bodies unchanged and are marked `#[allow(dead_code)]` as
-  compatibility/test curves; the resting gap itself
-  also scales per weapon via `crosshair_rest_scale` / `crosshair_gap_for`
-  (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px, lmg 1.1 = 6.6 px, smg
-  0.85 = 5.1 px, rifle/unknown/empty 1.0 = 6 px), keeping the same
-  guarded spread terms (move, recoil, muzzle heat, airtime) and reload
-  add and clamping the result to `rest..=CROSS_CAP_PX` (26 px), so idle
-  reload gaps become 15.2 px (sniper), 14.0 px (rifle) and 13.1 px
-  (smg); rifle/unknown/empty reproduce `crosshair_gap` exactly and
-  `update_hud` uses `crosshair_gap_for` inside the existing per-weapon
-  hit-pop clamp while `crosshair_gap` itself, the tick offsets/colours
-  and the per-weapon hit-pop/tick pop stay unchanged; the ticks also turn red-orange when the
+  4.0..=8.125), leaving colour logic and all other logic untouched; the
+  legacy linear `crosshair_hit_pop`, `crosshair_hit_pop_for` and
+  `crosshair_hit_pop_event` keep their signatures/bodies unchanged and are
+  marked `#[allow(dead_code)]` as compatibility/test curves. The spread
+  curve itself now eases each continuous input through cubic smoothstep:
+  pure guarded `crosshair_spread_weight_eased(weight)` returns 0.0 for
+  non-finite `weight`; otherwise `w = weight.clamp(0.0, 1.0)` and
+  `w * w * (3.0 - 2.0 * w)`. Guards, endpoints and midpoint are preserved
+  (non-finite or `<= 0` -> 0.0, `0.5` -> 0.5, `>= 1` -> 1.0), `0.25` ->
+  0.15625 and `0.75` -> 0.84375; bounded 0.0..=1.0, non-decreasing, zero
+  slope at rest and at full spread, finite, deterministic and pure. Pure
+  `crosshair_gap_eased(speed, sprint_speed, recoil, muzzle_timer,
+  airborne, reloading)` keeps the legacy `crosshair_gap` guards and
+  normalisation (`move01 = speed / sprint_speed` clamped 0..=1 when both
+  are finite and `sprint_speed > 0`, else 0; `recoil01 = recoil` clamped
+  0..=1 when finite, else 0; `muzzle01 = (muzzle_timer /
+  CROSS_MUZZLE_HOT_S (0.08 s)).clamp(0.0, 1.0)` when finite, else 0) but
+  maps each of the three continuous inputs through
+  `crosshair_spread_weight_eased` before scaling by `CROSS_MOVE_PX` (7.0),
+  `CROSS_RECOIL_PX` (6.0) and `CROSS_MUZZLE_PX` (3.0); the flat terms
+  (`CROSS_AIR_PX` 4.0 airborne, `CROSS_RELOAD_PX` 8.0 reloading) and the
+  `CROSS_BASE_PX..=CROSS_CAP_PX` clamp (6.0..=26.0) are unchanged. Exact
+  values: rest 6.0; quarter continuous inputs (`speed = 0.25 *
+  sprint_speed`, recoil 0.25, `muzzle_timer = 0.25 * CROSS_MUZZLE_HOT_S`)
+  -> `6 + 16 * 0.15625 = 8.5` vs legacy 10.0 (stays tighter near rest);
+  half inputs -> 14.0 (equals legacy); three-quarter inputs -> `6 + 16 *
+  0.84375 = 19.5` vs legacy 18.0; all-max plus air and reload clamps to
+  26.0; air-only 10.0; idle reload 14.0; non-finite or negative inputs ->
+  base 6.0; bounded and deterministic. Pure
+  `crosshair_gap_for_eased(speed, sprint_speed, recoil, muzzle_timer,
+  airborne, reloading, weapon_id)` delegates exactly to
+  `crosshair_gap_eased` when `crosshair_rest_scale(weapon_id) == 1.0`
+  (rifle/unknown/empty), otherwise repeats the eased calculation with
+  `rest = CROSS_BASE_PX * crosshair_rest_scale(weapon_id)`, unchanged flat
+  airtime/reload adds and clamp `rest..=CROSS_CAP_PX`. Per-weapon rest
+  scales are unchanged (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px, lmg
+  1.1 = 6.6 px, smg 0.85 = 5.1 px, rifle/unknown/empty 1.0 = 6.0 px), so
+  quarter continuous inputs sit at rest + 2.5 px (sniper 9.7, shotgun 9.4,
+  lmg 9.1, smg 7.6, rifle 8.5) and idle reload gaps remain 15.2 px
+  (sniper), 14.0 px (rifle) and 13.1 px (smg). `update_hud` computes
+  `let gap = (crosshair_gap_for_eased(hs, cfg.sprint_speed, local.recoil,
+  local.muzzle_timer, !local.state.grounded, local.reloading > 0.0,
+  &local.weapon.id) + hit_pop).min(CROSS_CAP_PX +
+  crosshair_hit_pop_cap_for(&local.weapon.id, local.last_hit_killed));`,
+  preserving the additive hit-pop composition and scaled cap clamp. Legacy
+  `crosshair_gap` and `crosshair_gap_for` keep their bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves (`crosshair_rest_scale` is still runtime-used); the tick
+  offsets/colours and the per-weapon hit-pop/tick pop stay unchanged; the ticks also turn red-orange when the
   aim ray is on a live enemy
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with
@@ -1411,7 +1445,8 @@ Working, in the current build:
   returns smoothly as the flash decays, full/mid/dead/NaN HP stays flat
   red, `t = 0` and non-finite time sit at the midpoint, while
   `vignette_rgba` alphas, shield blue tint and flash timing stay
-  unchanged; while shield is low
+  unchanged (these linear-depth helpers are now kept unchanged under
+  `#[allow(dead_code)]`; runtime uses the eased helpers below); while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
   with a fresh hit flash still taking precedence. A fresh shield hit's
   flat blue flash now also breathes while it decays: pure guarded
@@ -1475,13 +1510,61 @@ Working, in the current build:
   non-decreasing, finite/deterministic/pure with zero slope at rest and
   full flash. `update_hud` computes `hp_flash =
   hud_flash_weight_eased(hud.flash)` and `sh_flash =
-  hud_flash_weight_eased(hud.shield_flash)` and passes them to unchanged
-  `vignette_rgba`, `health_fill_color_at`, `shield_fill_color_at` and
-  `health_line_color_at`, so the fill/line tint-pulse thresholds
+  hud_flash_weight_eased(hud.shield_flash)` and passes them to
+  `vignette_rgba_eased`, `health_fill_color_at`, `shield_fill_color_at`
+  and `health_line_color_at`, so the fill/line tint-pulse thresholds
   (`HEALTH_FLASH_TINT_MIN` / `SHIELD_FLASH_TINT_MIN`, both 0.05) now
   compare against the eased display weight (a raw flash of 0.1 eases to
   ~0.028, below the 0.05 shield threshold, so the fill falls back to its
-  resting colour as the weight settles). Health damage also kicks
+  resting colour as the weight settles). Low-health vignette depth is also
+  cubic-smoothstep-eased instead of linear: pure guarded
+  `low_health_depth_eased(hp_frac)` returns 0.0 exactly for non-finite
+  input, `hp_frac <= 0` and `hp_frac >= LOW_HP_FRAC` (0.30); otherwise
+  `d = 1.0 - (hp_frac / LOW_HP_FRAC).clamp(0.0, 1.0)` mapped through
+  `d * d * (3.0 - 2.0 * d)`. Values: `0.75 * LOW_HP_FRAC` (d = 0.25) ->
+  0.15625, `0.5 * LOW_HP_FRAC` -> 0.5 (midpoint preserved), `0.25 *
+  LOW_HP_FRAC` (d = 0.75) -> 0.84375, near threshold `0.99 * LOW_HP_FRAC`
+  -> at most 1e-3, near death `0.01 * LOW_HP_FRAC` -> at least 0.999
+  (zero slope at the threshold and approaching death); bounded 0.0..=1.0,
+  non-increasing as `hp_frac` rises over the alive low-HP range, finite,
+  deterministic and pure (dead/exact-zero still returns 0.0 while near-zero
+  alive approaches ~1.0, an intentional discontinuity at death). Private
+  `vignette_alpha_eased(hp_frac, flash, t)` right after `vignette_alpha`
+  has the same shape and guards (`flash_a = flash.clamp(0.0, 1.0) * 0.35`),
+  but inside `hp_frac < LOW_HP_FRAC && hp_frac > 0.0` uses `depth =
+  low_health_depth_eased(hp_frac)` in `low_a = (0.10 + 0.22 * depth) *
+  (0.75 + 0.25 * (t * 5.0).sin())`; outside that range `low_a = 0.0`, so
+  the 0.10 pulse floor never applies at or above the threshold, at zero
+  health or for non-finite input, and the return is
+  `flash_a.max(low_a).clamp(0.0, 0.5)`. Public
+  `vignette_red_tint_eased(hp_frac, flash, t)` right after
+  `vignette_red_tint` mirrors the legacy sanitisation (non-finite hp ->
+  1.0, flash -> 0.0, t -> 0.0; clamp 0..=1), pulse `0.5 + 0.5 * sin(t *
+  5.0)`, flash-dominance weight `pulse * ((low_a - flash_a) /
+  low_a).clamp(0.0, 1.0)` and RGB lerp from `VIGNETTE_RED_RGB` toward
+  `VIGNETTE_LOW_PULSE_RGB`, but takes depth from `low_health_depth_eased`;
+  non-finite/outside-range behaviour equals legacy. Private
+  `vignette_rgba_eased(hp_frac, hp_flash, shield_flash, t)` right after
+  `vignette_rgba` mirrors the legacy sanitisation and red-vs-blue
+  dominance (`blue_a = (shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0,
+  0.5)` unchanged) using `vignette_alpha_eased` /
+  `vignette_red_tint_eased`. At the `t = PI / 10` pulse crest (`sin(5t) =
+  1`, pulse factor 0.75 + 0.25 = 1.0): `hp_frac = 0.25 * LOW_HP_FRAC` ->
+  eased depth 0.84375, `low_a = 0.10 + 0.22 * 0.84375 = 0.285625` vs
+  legacy linear depth 0.75 -> 0.265; `hp_frac = 0.75 * LOW_HP_FRAC` ->
+  depth 0.15625, `low_a = 0.134375` vs legacy 0.155; midpoint `0.5 *
+  LOW_HP_FRAC` equals legacy (depth 0.5, `low_a = 0.21` at crest), as do
+  outside-range/non-finite inputs and the shield-blue-dominant branch.
+  `update_hud` calls `vignette_rgba_eased(hp_frac, hp_flash, sh_flash, t)`
+  with `hp_flash` / `sh_flash` still from
+  `hud_flash_weight_eased(hud.flash)` / `hud_flash_weight_eased(hud.shield_flash)`;
+  legacy `vignette_alpha`, `vignette_red_tint` and `vignette_rgba` keep
+  their bodies/signatures unchanged and are marked `#[allow(dead_code)]`
+  as compatibility/test curves (module docs, `LOW_HP_FRAC` docs, helper
+  docs and the inline comment updated; tests
+  `low_health_depth_eased_settles_smoothly` and
+  `vignette_eased_low_hp_depth_matches_legacy_and_smoothsteps` added).
+  Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
