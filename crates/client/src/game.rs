@@ -429,8 +429,11 @@ pub struct LocalPlayer {
     /// scaled by the size of the health drop: the minimum
     /// [`HIT_FLINCH_MIN_KICK`] for a small chip hit, ramping linearly up to
     /// `1.0` at [`HIT_FLINCH_FULL_FRAC`] of max health lost in one hit (bigger
-    /// hits clamp at `1.0`). Decayed to zero in ~167 ms by [`hit_flinch_decay`]
-    /// at the start of `update_camera`. Kicks the first-person camera briefly
+    /// hits clamp at `1.0`). Decayed to zero by [`hit_flinch_decay_for`] at
+    /// the start of `update_camera`, with the decay rate scaled per weapon by
+    /// [`hit_flinch_recovery_scale`] (heavy weapons settle slower, the SMG
+    /// quicker; rifle baseline, ~167 ms for a full rifle flinch). Kicks the
+    /// first-person camera briefly
     /// down plus a tiny roll via [`hit_flinch_pitch`] / [`hit_flinch_roll`] so
     /// damage has physical weight; at rest `0.0` leaves the camera rotation
     /// unchanged. Shield-only damage does not trigger it.
@@ -3462,7 +3465,9 @@ pub const HIT_FLINCH_PITCH_RAD: f32 = 0.012;
 /// weight 1.0: a tiny sideways kick that sells the hit without disorienting.
 pub const HIT_FLINCH_ROLL_RAD: f32 = 0.008;
 /// Linear decay rate (flinch weight per second) of [`LocalPlayer::hit_flinch`]:
-/// a full 1.0 flinch settles back to 0.0 in ~167 ms.
+/// a full 1.0 flinch settles back to 0.0 in ~167 ms at the base rate. The
+/// rate is scaled per weapon by [`hit_flinch_recovery_scale`] through
+/// [`hit_flinch_decay_for`] (base 6.0/s for rifle/unknown/empty ids).
 pub const HIT_FLINCH_DECAY_PER_S: f32 = 6.0;
 /// Minimum hit-flinch weight for any authoritative health drop: even a
 /// small chip hit gives a readable 0.35 kick.
@@ -3509,6 +3514,39 @@ pub fn hit_flinch_decay(flinch: f32, dt: f32) -> f32 {
         return f;
     }
     (f - dt * HIT_FLINCH_DECAY_PER_S).max(0.0)
+}
+
+/// Per-weapon hit-flinch recovery rate multiplier: sniper 0.85, shotgun 0.9,
+/// lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy weapons take a
+/// touch longer to settle from a hit flinch while the SMG recovers quicker,
+/// mirroring `viewmodel_kick_recovery_scale`, `cam_punch_recovery_scale` and
+/// `dry_fire_recovery_scale`. Always finite and positive, bounded [0.8, 1.3].
+/// Pure.
+pub fn hit_flinch_recovery_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon hit-flinch decay step: scales positive finite `dt` by
+/// [`hit_flinch_recovery_scale`]`(weapon_id)` and delegates to
+/// [`hit_flinch_decay`], preserving every guard of `hit_flinch_decay`
+/// (non-finite flinch resets to 0.0, non-finite or non-positive dt holds the
+/// clamped flinch, finite flinch clamps to 0.0..=1.0) while decaying linearly
+/// at `HIT_FLINCH_DECAY_PER_S * hit_flinch_recovery_scale(weapon_id)` per
+/// second. Rifle and unknown/empty ids reproduce [`hit_flinch_decay`]
+/// exactly. Finite and deterministic. Pure.
+pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * hit_flinch_recovery_scale(weapon_id)
+    } else {
+        dt
+    };
+    hit_flinch_decay(flinch, scaled_dt)
 }
 
 /// Hit-flinch kick weight for a single authoritative health drop from
@@ -4669,9 +4707,11 @@ fn update_camera(
         0.0
     };
     local.strafe_lean = strafe_lean_step_for(local.strafe_lean, lean_target, dt, &local.weapon.id);
-    // Hit flinch: decay the health-damage camera kick, then apply its downward
-    // pitch offset and tiny roll below alongside recoil, slide and strafe.
-    local.hit_flinch = hit_flinch_decay(local.hit_flinch, dt);
+    // Hit flinch: decay the health-damage camera kick at a per-weapon recovery
+    // rate (heavy weapons settle slower, the SMG quicker, rifle baseline),
+    // then apply its downward pitch offset and tiny roll below alongside
+    // recoil, slide and strafe.
+    local.hit_flinch = hit_flinch_decay_for(local.hit_flinch, dt, &local.weapon.id);
     // Camera recoil punch + slide tilt + strafe bank + hit flinch: add the
     // decaying upward pitch kick, tiny punch roll, the smoothed slide lean
     // roll, the subtle strafe bank roll, and the decaying downward hit-flinch
@@ -10063,6 +10103,182 @@ mod tests {
         assert_eq!(none, 0.0);
         assert_eq!(hit_flinch_pitch(none), 0.0);
         assert_eq!(hit_flinch_roll(none), 0.0);
+    }
+
+    #[test]
+    fn hit_flinch_recovery_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(hit_flinch_recovery_scale("rifle"), 1.0);
+        assert_eq!(hit_flinch_recovery_scale(""), 1.0);
+        assert_eq!(hit_flinch_recovery_scale("railgun"), 1.0);
+        // Exact per-weapon recovery multipliers.
+        let sniper = hit_flinch_recovery_scale("sniper");
+        let shotgun = hit_flinch_recovery_scale("shotgun");
+        let lmg = hit_flinch_recovery_scale("lmg");
+        let smg = hit_flinch_recovery_scale("smg");
+        let rifle = hit_flinch_recovery_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every id is finite, positive and bounded in [0.8, 1.3].
+        for (id, s) in [
+            ("sniper", sniper),
+            ("shotgun", shotgun),
+            ("lmg", lmg),
+            ("rifle", rifle),
+            ("smg", smg),
+            ("", hit_flinch_recovery_scale("")),
+            ("railgun", hit_flinch_recovery_scale("railgun")),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "{id} recovery scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id} recovery scale {s}");
+        }
+        // Ordering: the SMG settles quickest, heavy guns settle slower.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded recovery
+        // multiplier; the rifle id is the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = hit_flinch_recovery_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} recovery scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} recovery scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "rifle recovery scale {s}");
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(hit_flinch_recovery_scale(id), hit_flinch_recovery_scale(id));
+        }
+    }
+
+    #[test]
+    fn hit_flinch_decay_for_scales_recovery_and_guards() {
+        let base = HIT_FLINCH_DECAY_PER_S;
+        assert!((base - 6.0).abs() < 1e-6, "base decay {base}");
+        let dt = 1.0_f32 / 60.0;
+        // Rifle and unknown/empty ids reproduce hit_flinch_decay exactly.
+        for id in ["rifle", "", "railgun"] {
+            for f in [0.0_f32, 0.4, 1.0, 1.5, -0.5, f32::NAN, f32::INFINITY] {
+                for d in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, dt, 0.05] {
+                    let got = hit_flinch_decay_for(f, d, id);
+                    let want = hit_flinch_decay(f, d);
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "{id}/{f}/{d}: {got} vs {want}"
+                    );
+                }
+            }
+        }
+        // Single 60 Hz frame from full flinch decays at the scaled rate.
+        let sniper = hit_flinch_decay_for(1.0, dt, "sniper");
+        assert!(
+            (sniper - (1.0 - dt * (base * 0.85))).abs() < 1e-6,
+            "sniper {sniper}"
+        );
+        let rifle = hit_flinch_decay_for(1.0, dt, "rifle");
+        assert!((rifle - (1.0 - dt * base)).abs() < 1e-6, "rifle {rifle}");
+        let smg = hit_flinch_decay_for(1.0, dt, "smg");
+        assert!((smg - (1.0 - dt * (base * 1.25))).abs() < 1e-6, "smg {smg}");
+        // From a partial flinch at dt 0.05.
+        let partial_dt = 0.05_f32;
+        let sniper_partial = hit_flinch_decay_for(0.4, partial_dt, "sniper");
+        assert!(
+            (sniper_partial - (0.4 - partial_dt * (base * 0.85))).abs() < 1e-6,
+            "sniper partial {sniper_partial}"
+        );
+        let rifle_partial = hit_flinch_decay_for(0.4, partial_dt, "rifle");
+        assert!(
+            (rifle_partial - (0.4 - partial_dt * base)).abs() < 1e-6,
+            "rifle partial {rifle_partial}"
+        );
+        let smg_partial = hit_flinch_decay_for(0.4, partial_dt, "smg");
+        assert!(
+            (smg_partial - (0.4 - partial_dt * (base * 1.25))).abs() < 1e-6,
+            "smg partial {smg_partial}"
+        );
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // A large dt floors at exactly zero.
+        for id in ids {
+            assert_eq!(hit_flinch_decay_for(1.0, 10.0, id), 0.0, "{id}");
+            // Non-finite flinch resets to exactly zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(hit_flinch_decay_for(bad, dt, id), 0.0, "{id}/{bad}");
+            }
+            // Non-finite or non-positive dt leaves clamped flinch unchanged.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(hit_flinch_decay_for(0.4, bad_dt, id), 0.4, "{id}/{bad_dt}");
+                assert_eq!(hit_flinch_decay_for(1.5, bad_dt, id), 1.0, "{id}/{bad_dt}");
+                assert_eq!(hit_flinch_decay_for(-0.5, bad_dt, id), 0.0, "{id}/{bad_dt}");
+            }
+        }
+        // 120-frame simulation at 60 Hz: finite, bounded, non-increasing,
+        // reaches exact zero and stays there.
+        for id in ids {
+            let mut flinch = 1.0_f32;
+            let mut prev = flinch;
+            let mut reached = false;
+            for frame in 0..120 {
+                flinch = hit_flinch_decay_for(flinch, dt, id);
+                assert!(
+                    flinch.is_finite() && (0.0..=1.0).contains(&flinch),
+                    "{id} frame {frame} gave {flinch}"
+                );
+                assert!(flinch <= prev, "{id} frame {frame} rose: {flinch} > {prev}");
+                prev = flinch;
+                if reached {
+                    assert_eq!(flinch, 0.0, "{id} frame {frame} left zero: {flinch}");
+                } else if flinch == 0.0 {
+                    reached = true;
+                } else {
+                    assert!(flinch > 0.0, "{id} frame {frame} gave {flinch}");
+                }
+            }
+            assert!(reached, "{id} never reached exact zero");
+            assert_eq!(flinch, 0.0, "{id} final {flinch}");
+        }
+        // Frames until exact zero from full flinch at 60 Hz: SMG quickest,
+        // rifle baseline, sniper slowest.
+        let frames_to_zero = |weapon_id: &str| -> usize {
+            let mut flinch = 1.0_f32;
+            for frame in 0..120 {
+                flinch = hit_flinch_decay_for(flinch, dt, weapon_id);
+                if flinch == 0.0 {
+                    return frame + 1;
+                }
+            }
+            panic!("{weapon_id} did not settle");
+        };
+        let sniper_frames = frames_to_zero("sniper");
+        let rifle_frames = frames_to_zero("rifle");
+        let smg_frames = frames_to_zero("smg");
+        assert!(
+            smg_frames < rifle_frames,
+            "smg {smg_frames} rifle {rifle_frames}"
+        );
+        assert!(
+            rifle_frames < sniper_frames,
+            "rifle {rifle_frames} sniper {sniper_frames}"
+        );
+        assert_eq!(smg_frames, 8, "smg frames {smg_frames}");
+        assert_eq!(rifle_frames, 10, "rifle frames {rifle_frames}");
+        assert_eq!(sniper_frames, 12, "sniper frames {sniper_frames}");
+        // Deterministic replay: bit-identical step by step.
+        for id in ids {
+            let mut a = 1.0_f32;
+            let mut b = 1.0_f32;
+            for frame in 0..120 {
+                a = hit_flinch_decay_for(a, dt, id);
+                b = hit_flinch_decay_for(b, dt, id);
+                assert_eq!(a.to_bits(), b.to_bits(), "{id} frame {frame}");
+            }
+        }
     }
 
     #[test]
