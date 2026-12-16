@@ -255,8 +255,12 @@
 //!   `zone_banner_color_at(timer, duration, t)`. Its font size
 //!   also pops at shrink start, from the 26 px base
 //!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
-//!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying linearly back
-//!   to 26 px over [`ZONE_BANNER_POP_S`] ([`zone_banner_font_size`]). The
+//!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying back to 26 px
+//!   over [`ZONE_BANNER_POP_S`] on a quadratic ease via the runtime helper
+//!   [`zone_banner_font_size_eased`] (same peak and rest as the legacy
+//!   linear [`zone_banner_font_size`], which stays unchanged for
+//!   compatibility and tests, but settles faster right after arming with
+//!   zero slope at the end of the pop window). The
 //!   banner also slides down into place at arm time via the pure guarded
 //!   [`zone_banner_slide_px`]`(timer, duration)` helper: at arm
 //!   (`timer = duration`) it starts [`ZONE_BANNER_SLIDE_PX`] (10 px) above
@@ -278,7 +282,8 @@
 //!   recedes linearly by up to [`ZONE_BANNER_EXIT_SHRINK_FRAC`] (10%, from
 //!   26 px down to 23.4 px at expiry) via the pure guarded
 //!   [`zone_banner_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   unchanged [`zone_banner_font_size`] pop.
+//!   runtime eased [`zone_banner_font_size_eased`] pop (the legacy linear
+//!   [`zone_banner_font_size`] stays unchanged for compatibility and tests).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
@@ -646,14 +651,23 @@ pub const ZONE_BANNER_PULSE_MIN: f32 = 0.78;
 /// Angular rate (radians per second) of the zone-banner breathing pulse.
 pub const ZONE_BANNER_PULSE_RAD_PER_S: f32 = 6.0;
 /// Resting font size (px) of the zone shrink warning banner; the spawn size
-/// and the floor the start-size pop decays back to.
+/// and the floor the start-size pop decays back to. Shared by the runtime
+/// eased [`zone_banner_font_size_eased`] pop and the legacy linear
+/// [`zone_banner_font_size`] helper (kept unchanged for compatibility and
+/// tests).
 pub const ZONE_BANNER_BASE_FONT_PX: f32 = 26.0;
 /// Fractional start-size pop applied to [`ZONE_BANNER_BASE_FONT_PX`] right
-/// when the shrink banner arms: peak = 26 px * 1.22 = 31.72 px, decaying
-/// linearly to 26 px.
+/// when the shrink banner arms: peak = 26 px * 1.22 = 31.72 px. The runtime
+/// eased [`zone_banner_font_size_eased`] curve decays quadratically to 26 px,
+/// while the legacy linear [`zone_banner_font_size`] helper (kept unchanged
+/// for compatibility and tests) decays linearly over the same window.
 pub const ZONE_BANNER_POP_SCALE_AMP: f32 = 0.22;
 /// Length of the zone-banner start font-size pop (seconds of banner age):
-/// the size decays linearly from its peak to the base over this window.
+/// the size settles from its peak to the base over this window. Runtime
+/// `update_hud` uses the quadratic ease [`zone_banner_font_size_eased`]
+/// (faster initial settle, zero slope at the end), while the legacy linear
+/// [`zone_banner_font_size`] helper (kept unchanged for compatibility and
+/// tests) decays linearly over the same window.
 pub const ZONE_BANNER_POP_S: f32 = 0.3;
 /// Vertical settle-slide distance (HUD px) of the zone-shrink warning
 /// banner: right when it arms the text sits this far above its resting
@@ -1448,6 +1462,9 @@ pub fn zone_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
 /// peak 31.72 px right when the shrink banner arms (timer == duration),
 /// decaying linearly to 26 px over [`ZONE_BANNER_POP_S`] and resting there
 /// afterwards. Bounded `26.0..=31.72`, finite and deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`zone_banner_font_size_eased`].
+#[allow(dead_code)] // legacy linear zone-banner pop curve kept for compatibility and tests; runtime uses zone_banner_font_size_eased
 pub fn zone_banner_font_size(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return ZONE_BANNER_BASE_FONT_PX;
@@ -1455,6 +1472,33 @@ pub fn zone_banner_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
     ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * t)
+}
+
+/// Eased runtime font size (px) for the zone shrink warning banner at
+/// remaining `timer` seconds out of `duration`: identical guards to
+/// [`zone_banner_font_size`] (non-finite or non-positive `timer` or
+/// `duration` returns [`ZONE_BANNER_BASE_FONT_PX`], 26 px). Otherwise the
+/// banner age is `elapsed = (duration - timer).max(0.0)`,
+/// `t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`, and the
+/// quadratic ease `s = t * t` returns
+/// `ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * s)`. Shares
+/// the exact 31.72 px arm peak with the legacy linear curve
+/// [`zone_banner_font_size`] (`timer >= duration` clamps elapsed to 0 so
+/// `t = 1`) and the 26 px settled value (`elapsed >= ZONE_BANNER_POP_S`,
+/// i.e. `timer` at or below `duration - ZONE_BANNER_POP_S`), but settles faster
+/// right after the banner arms, stays strictly inside the legacy curve
+/// between the endpoints, and eases out with zero slope as the pop window
+/// ends (e.g. 27.43 px at elapsed 0.15 s, 29.2175 px at elapsed 0.075 s).
+/// Bounded `26.0..=31.72`, finite, non-decreasing as `timer` grows toward
+/// `duration` (non-increasing as the banner ages), deterministic. Pure.
+pub fn zone_banner_font_size_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return ZONE_BANNER_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * s)
 }
 
 /// Vertical settle-slide offset (HUD px, positive = above the resting
@@ -1507,8 +1551,10 @@ pub fn zone_banner_exit_px(timer: f32) -> f32 {
 /// ZONE_BANNER_FADE_S` (0.6 s) and recedes linearly to `1.0 -
 /// ZONE_BANNER_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the start of
 /// the fade tail down to 0 (clamping at 0.90 for negative timers).
-/// Multiplied with the unchanged [`zone_banner_font_size`]`(timer, duration)`
-/// pop when driving the pooled node's `FontSize`. Always finite, bounded
+/// Multiplied with the runtime eased [`zone_banner_font_size_eased`]`(timer,
+/// duration)` pop when driving the pooled node's `FontSize` (the legacy linear
+/// [`zone_banner_font_size`] stays unchanged for compatibility and tests).
+/// Always finite, bounded
 /// `[1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
 /// non-decreasing as `timer` grows, deterministic. Pure.
 pub fn zone_banner_exit_shrink_scale(timer: f32) -> f32 {
@@ -6154,7 +6200,9 @@ fn update_hud(
     // tint itself breathing in sync from ZONE_BANNER_RGB to
     // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at). Its font
     // size also pops at shrink start (31.72 px down to 26 px) over
-    // ZONE_BANNER_POP_S of banner age. In sync with that pop, it slides down
+    // ZONE_BANNER_POP_S of banner age on a quadratic ease
+    // (zone_banner_font_size_eased: faster initial settle, zero slope at the
+    // end). In sync with that pop, it slides down
     // into place at arm time: zone_banner_slide_px px above rest (negative Y
     // = upward, applied as -slide) easing linearly down to rest over
     // ZONE_BANNER_POP_S via UiTransform. During the fade tail it also drifts
@@ -6174,11 +6222,12 @@ fn update_hud(
                 **text = line;
             }
             color.0 = zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t);
-            // Shrink-start size pop: peaks when the banner arms and decays
-            // linearly back to the base size over the pop window; in the fade
+            // Shrink-start size pop: peaks when the banner arms and eases
+            // quadratically back to the base size over the pop window
+            // (faster initial settle, zero slope at the end); in the fade
             // tail the synced exit shrink recedes it softly.
             let next = FontSize::Px(
-                zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S)
+                zone_banner_font_size_eased(hud.zone_banner_timer, ZONE_BANNER_S)
                     * zone_banner_exit_shrink_scale(hud.zone_banner_timer),
             );
             if font.font_size != next {
@@ -11956,6 +12005,154 @@ mod tests {
         assert!(
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
+        );
+    }
+
+    #[test]
+    fn zone_banner_eased_font_size_settles_quadratically() {
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let amp = ZONE_BANNER_POP_SCALE_AMP;
+        let pop = ZONE_BANNER_POP_S;
+        let dur = ZONE_BANNER_S;
+        assert!((base - 26.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.22).abs() < 1e-6, "amp={amp}");
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+        assert!((dur - 2.5).abs() < 1e-6, "dur={dur}");
+
+        // Invalid timer inputs return the base size exactly.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0f32, -0.1] {
+            assert_eq!(
+                zone_banner_font_size_eased(timer, dur),
+                base,
+                "timer={timer}"
+            );
+        }
+        // Invalid duration inputs return the base size exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0f32, -0.1] {
+            assert_eq!(
+                zone_banner_font_size_eased(0.5, bad),
+                base,
+                "duration={bad}"
+            );
+        }
+
+        // Arm and over-armed timers share the 31.72 px peak.
+        let peak = base * (1.0 + amp);
+        assert!((peak - 31.72).abs() < 1e-4, "peak={peak}");
+        for timer in [dur, dur + 1.0] {
+            let got = zone_banner_font_size_eased(timer, dur);
+            assert!((got - peak).abs() < 1e-3, "timer={timer} got={got}");
+        }
+
+        // Quadratic interior values: s = t * t with t = 1 - elapsed / pop.
+        let half = zone_banner_font_size_eased(dur - pop * 0.5, dur);
+        let want_half = base * (1.0 + amp * 0.25);
+        assert!((want_half - 27.43).abs() < 1e-4, "want_half={want_half}");
+        assert!((half - want_half).abs() < 1e-3, "half={half}");
+
+        let quarter = zone_banner_font_size_eased(dur - pop * 0.25, dur);
+        let want_quarter = base * (1.0 + amp * 0.5625);
+        assert!(
+            (want_quarter - 29.2175).abs() < 1e-4,
+            "want_quarter={want_quarter}"
+        );
+        assert!((quarter - want_quarter).abs() < 1e-3, "quarter={quarter}");
+
+        let three_quarter = zone_banner_font_size_eased(dur - pop * 0.75, dur);
+        let want_three_quarter = base * (1.0 + amp * 0.0625);
+        assert!(
+            (want_three_quarter - 26.3575).abs() < 1e-4,
+            "want_three_quarter={want_three_quarter}"
+        );
+        assert!(
+            (three_quarter - want_three_quarter).abs() < 1e-3,
+            "three_quarter={three_quarter}"
+        );
+
+        // Settled once elapsed reaches the pop window or later.
+        for timer in [dur - pop, dur - pop * 2.0, 1.0] {
+            let got = zone_banner_font_size_eased(timer, dur);
+            assert!((got - base).abs() < 1e-4, "timer={timer} got={got}");
+        }
+
+        // Sweep: finite, bounded, non-increasing as elapsed grows, never
+        // above the legacy linear curve, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let elapsed = pop * 1.5 * i as f32 / 99.0;
+            let timer = dur - elapsed;
+            let a = zone_banner_font_size_eased(timer, dur);
+            let legacy = zone_banner_font_size(timer, dur);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (base - 1e-4..=base * (1.0 + amp) + 1e-3).contains(&a),
+                "i={i} a={a}"
+            );
+            assert!(a <= prev + 1e-4, "i={i} prev={prev} a={a}");
+            assert!(a <= legacy + 1e-4, "i={i} a={a} legacy={legacy}");
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                zone_banner_font_size_eased(timer, dur).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn zone_banner_eased_matches_legacy_at_ends_and_settles_faster() {
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let pop = ZONE_BANNER_POP_S;
+        let dur = ZONE_BANNER_S;
+
+        // Endpoints (arm, settled, expired, over-armed) equal the legacy curve.
+        for timer in [dur, dur - pop, dur - pop * 2.0, 1.0, 0.0, -0.1, dur + 1.0] {
+            let eased = zone_banner_font_size_eased(timer, dur);
+            let legacy = zone_banner_font_size(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+        }
+
+        // Invalid timer/duration pairs agree with legacy at the base size.
+        for (timer, duration) in [
+            (f32::NAN, dur),
+            (f32::INFINITY, dur),
+            (f32::NEG_INFINITY, dur),
+            (dur, f32::NAN),
+            (dur, f32::INFINITY),
+            (dur, f32::NEG_INFINITY),
+            (dur, 0.0),
+            (dur, -0.1),
+            (f32::NAN, f32::NAN),
+        ] {
+            let eased = zone_banner_font_size_eased(timer, duration);
+            let legacy = zone_banner_font_size(timer, duration);
+            assert_eq!(eased, base, "timer={timer} duration={duration}");
+            assert!((eased - legacy).abs() < 1e-4);
+        }
+
+        // Strictly inside the legacy curve between the endpoints.
+        for frac in [0.25f32, 0.5, 0.75] {
+            let timer = dur - pop * frac;
+            let eased = zone_banner_font_size_eased(timer, dur);
+            let legacy = zone_banner_font_size(timer, dur);
+            assert!(
+                eased <= legacy - 1e-3,
+                "frac={frac} eased={eased} legacy={legacy}"
+            );
+            assert!(
+                eased >= base - 1e-4,
+                "frac={frac} eased={eased} base={base}"
+            );
+        }
+
+        // Deterministic bit-for-bit on repeated calls.
+        let probe = dur - pop * 0.3;
+        assert_eq!(
+            zone_banner_font_size_eased(probe, dur).to_bits(),
+            zone_banner_font_size_eased(probe, dur).to_bits()
         );
     }
 
