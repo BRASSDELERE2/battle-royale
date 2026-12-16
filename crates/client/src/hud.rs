@@ -128,7 +128,17 @@
 //!   rifle 23.0 px, sniper 24.75 px, SMG 21.95 px; bounds X
 //!   34.0..=53.3375, subline 16.0..=25.1), while body hits still delegate to
 //!   the unchanged `*_for` helpers and invalid timers return the 34 px /
-//!   16 px bases. The dynamic crosshair ticks also
+//!   16 px bases. The hitmarker `X` colour also flashes at hit confirm in
+//!   sync with the same 0.1 s window via the pure guarded
+//!   [`hitmarker_flash_color`]`(hitmarker_timer, killed)` helper: body hits
+//!   flash from the warm gold crest [`HITMARKER_CREST_RGB`] (1.0, 0.90,
+//!   0.50) back to white [`HITMARKER_BASE_RGB`] (1.0, 1.0, 1.0), while kill
+//!   confirms flash from the hot bright orange crest
+//!   [`HITMARKER_KILL_CREST_RGB`] (1.0, 0.70, 0.32) back to the historical
+//!   kill red [`HITMARKER_KILL_BASE_RGB`] (1.0, 0.25, 0.18); non-finite or
+//!   non-positive timers return the resting base colours, and every channel
+//!   is bounded between base and crest, opaque and finite. The dynamic
+//!   crosshair ticks also
 //!   pop outward on a confirmed hit over the same [`CROSS_HIT_POP_S`] window,
 //!   scaled per weapon via [`crosshair_hit_pop_for`] /
 //!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
@@ -647,6 +657,22 @@ pub const HIT_SUB_HIT_COLOR: Color = Color::srgb(1.0, 0.85, 0.5);
 /// Hit-confirm subline colour for a confirmed kill (`ELIMINATED`): warm
 /// own-kill gold matching the kill-feed own-kill tone ([`hit_sub_color`]).
 pub const HIT_SUB_KILL_COLOR: Color = Color::srgb(1.0, 0.84, 0.35);
+/// Resting sRGB colour of the centre hitmarker `X` on a normal (non-kill)
+/// hit: plain white, matching the historical spawn/rest colour and the
+/// trough of the hit-confirm colour flash via [`hitmarker_flash_color`].
+pub const HITMARKER_BASE_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+/// Warm gold crest sRGB colour the normal-hit hitmarker `X` flashes right
+/// at hit confirm, decaying linearly back to [`HITMARKER_BASE_RGB`] over
+/// [`CROSS_HIT_POP_S`] in sync with the font-size pop.
+pub const HITMARKER_CREST_RGB: [f32; 3] = [1.0, 0.90, 0.50];
+/// Resting sRGB colour of the centre hitmarker `X` on a kill-confirm hit:
+/// the historical red-orange, and the trough of the kill colour flash.
+pub const HITMARKER_KILL_BASE_RGB: [f32; 3] = [1.0, 0.25, 0.18];
+/// Hot bright orange crest sRGB colour the kill-confirm hitmarker `X`
+/// flashes right at the killing blow, decaying linearly back to
+/// [`HITMARKER_KILL_BASE_RGB`] over [`CROSS_HIT_POP_S`] in sync with the
+/// kill-boosted font-size pop.
+pub const HITMARKER_KILL_CREST_RGB: [f32; 3] = [1.0, 0.70, 0.32];
 
 // Reload progress bar under the crosshair: one pooled root (dark translucent
 // backdrop) + one amber fill child, hidden unless reloading in a live match.
@@ -2290,6 +2316,35 @@ pub fn hit_sub_color(killed: bool) -> Color {
     } else {
         HIT_SUB_HIT_COLOR
     }
+}
+
+/// sRGB colour of the centre hitmarker `X` at remaining `hitmarker_timer`
+/// seconds: non-finite or non-positive timers return the resting base
+/// colour ([`HITMARKER_BASE_RGB`] white for a body hit,
+/// [`HITMARKER_KILL_BASE_RGB`] kill red for a kill confirm); otherwise
+/// `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` (same window
+/// and shape as [`hitmarker_font_size`]) and each channel interpolates
+/// linearly from base (t = 0, rest) to crest ([`HITMARKER_CREST_RGB`] warm
+/// gold for a body hit, [`HITMARKER_KILL_CREST_RGB`] hot orange for a kill
+/// confirm) at t = 1, decaying linearly back to the resting colour over
+/// [`CROSS_HIT_POP_S`] (0.1 s), clamping at the crest for over-long timers.
+/// Always opaque, finite, each channel bounded between base and crest,
+/// deterministic. Pure.
+pub fn hitmarker_flash_color(hitmarker_timer: f32, killed: bool) -> Color {
+    let (base, crest) = if killed {
+        (HITMARKER_KILL_BASE_RGB, HITMARKER_KILL_CREST_RGB)
+    } else {
+        (HITMARKER_BASE_RGB, HITMARKER_CREST_RGB)
+    };
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return Color::srgb(base[0], base[1], base[2]);
+    }
+    let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    Color::srgb(
+        base[0] + (crest[0] - base[0]) * t,
+        base[1] + (crest[1] - base[1]) * t,
+        base[2] + (crest[2] - base[2]) * t,
+    )
 }
 
 /// Font size (px) for the centre damage/kill subline at remaining
@@ -5386,12 +5441,11 @@ fn update_hud(
             }
         } else if hit.is_some() {
             show = show && show_hit;
+            // Colour flash synced with the 0.1 s hit-confirm pop window:
+            // warm gold crest back to white on body hits, hot orange back
+            // to kill red on kill confirms.
             if let Some(mut c) = color {
-                c.0 = if local.last_hit_killed {
-                    Color::srgb(1.0, 0.25, 0.18)
-                } else {
-                    Color::WHITE
-                };
+                c.0 = hitmarker_flash_color(local.hitmarker_timer, local.last_hit_killed);
             }
             // Weapon-punch style size pop: peak at hit confirm, decaying
             // linearly back to the base size over the hitmarker window; the
@@ -9088,6 +9142,252 @@ mod tests {
         assert_eq!(hit.green, hit_again.green);
         assert_eq!(hit.blue, hit_again.blue);
         assert_eq!(hit.alpha, hit_again.alpha);
+    }
+
+    #[test]
+    fn hitmarker_flash_color_flashes_and_guards() {
+        let base = HITMARKER_BASE_RGB;
+        let crest = HITMARKER_CREST_RGB;
+        let kbase = HITMARKER_KILL_BASE_RGB;
+        let kcrest = HITMARKER_KILL_CREST_RGB;
+        let win = CROSS_HIT_POP_S;
+        for (got, want, label) in [
+            (base, [1.0_f32, 1.0, 1.0], "base"),
+            (crest, [1.0, 0.90, 0.50], "crest"),
+            (kbase, [1.0, 0.25, 0.18], "kill base"),
+            (kcrest, [1.0, 0.70, 0.32], "kill crest"),
+        ] {
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() < 1e-6,
+                    "{label} channel {c}: {} != {}",
+                    got[c],
+                    want[c]
+                );
+                assert!(
+                    got[c].is_finite() && (0.0..=1.0).contains(&got[c]),
+                    "{label} channel {c} out of range: {}",
+                    got[c]
+                );
+            }
+        }
+        assert!((win - 0.1).abs() < 1e-6, "window {win} != 0.1");
+        assert!((win - CROSS_HIT_POP_S).abs() < 1e-6);
+        // The hit crest is warm gold (deeper green/blue than white, so it is
+        // not componentwise brighter than the white base); the kill crest is
+        // componentwise at least as bright as the kill base.
+        assert_ne!(crest, base, "hit crest must differ from the white base");
+        for c in 0..3 {
+            assert!(
+                kcrest[c] >= kbase[c],
+                "kill crest channel {c} below kill base: {} < {}",
+                kcrest[c],
+                kbase[c]
+            );
+        }
+        let bad_timers = [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for bad in bad_timers {
+            let hit = hitmarker_flash_color(bad, false).to_srgba();
+            for (got, want, name) in [
+                (hit.red, base[0], "red"),
+                (hit.green, base[1], "green"),
+                (hit.blue, base[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "bad hit timer {bad}: {name} {got} != base {want}"
+                );
+            }
+            assert!(
+                (hit.alpha - 1.0).abs() < 1e-6,
+                "bad hit timer {bad} not opaque: {hit:?}"
+            );
+            let kill = hitmarker_flash_color(bad, true).to_srgba();
+            for (got, want, name) in [
+                (kill.red, kbase[0], "red"),
+                (kill.green, kbase[1], "green"),
+                (kill.blue, kbase[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "bad kill timer {bad}: {name} {got} != kill base {want}"
+                );
+            }
+            assert!(
+                (kill.alpha - 1.0).abs() < 1e-6,
+                "bad kill timer {bad} not opaque: {kill:?}"
+            );
+        }
+        for killed in [false, true] {
+            let (pair_base, pair_crest, mid) = if killed {
+                (kbase, kcrest, [1.0_f32, 0.475, 0.25])
+            } else {
+                (base, crest, [1.0_f32, 0.95, 0.75])
+            };
+            let check = |timer: f32, want: [f32; 3], label: &str| {
+                let c = hitmarker_flash_color(timer, killed).to_srgba();
+                for (got, want, name) in [
+                    (c.red, want[0], "red"),
+                    (c.green, want[1], "green"),
+                    (c.blue, want[2], "blue"),
+                ] {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "killed={killed} {label}: {name} {got} != {want}"
+                    );
+                }
+            };
+            check(win, pair_crest, "full timer crest");
+            check(win * 0.5, mid, "half timer midpoint");
+            check(win * 2.0, pair_crest, "over-long timer clamps at crest");
+            let mut prev = pair_base;
+            for i in 0..=100 {
+                let timer = win * 1.5 * i as f32 / 100.0;
+                let c = hitmarker_flash_color(timer, killed).to_srgba();
+                let again = hitmarker_flash_color(timer, killed).to_srgba();
+                assert!(
+                    (c.alpha - 1.0).abs() < 1e-6,
+                    "sweep killed={killed} timer={timer} alpha {:?}",
+                    c.alpha
+                );
+                assert_eq!(
+                    (c.red, c.green, c.blue, c.alpha),
+                    (again.red, again.green, again.blue, again.alpha),
+                    "non-deterministic at timer={timer}"
+                );
+                let got = [c.red, c.green, c.blue];
+                for ch in 0..3 {
+                    let lo = pair_base[ch].min(pair_crest[ch]) - 1e-5;
+                    let hi = pair_base[ch].max(pair_crest[ch]) + 1e-5;
+                    assert!(
+                        got[ch].is_finite() && (lo..=hi).contains(&got[ch]),
+                        "sweep killed={killed} timer={timer} channel {ch} out of bounds: {}",
+                        got[ch]
+                    );
+                    // Monotone from base toward crest as the timer grows.
+                    let span = pair_crest[ch] - pair_base[ch];
+                    assert!(
+                        (got[ch] - prev[ch]) * span >= -1e-6,
+                        "sweep killed={killed} timer={timer} channel {ch} moved away from \
+                         crest: {} after {} (span {span})",
+                        got[ch],
+                        prev[ch]
+                    );
+                }
+                prev = got;
+            }
+        }
+    }
+
+    #[test]
+    fn hitmarker_flash_color_matches_font_pop_window() {
+        let win = CROSS_HIT_POP_S;
+        let base_px = HITMARKER_BASE_FONT_PX;
+        let amp = HITMARKER_POP_SCALE_AMP;
+        assert!((base_px - 34.0).abs() < 1e-6);
+        assert!((win - 0.1).abs() < 1e-6);
+        for killed in [false, true] {
+            let (base, crest) = if killed {
+                (HITMARKER_KILL_BASE_RGB, HITMARKER_KILL_CREST_RGB)
+            } else {
+                (HITMARKER_BASE_RGB, HITMARKER_CREST_RGB)
+            };
+            let span_channel = (0..3)
+                .max_by(|&a, &b| {
+                    (crest[a] - base[a])
+                        .abs()
+                        .total_cmp(&(crest[b] - base[b]).abs())
+                })
+                .expect("three channels");
+            for timer in [win * 0.25, win * 0.5, win] {
+                let expected = (timer / win).clamp(0.0, 1.0);
+                let c = hitmarker_flash_color(timer, killed).to_srgba();
+                let got = [c.red, c.green, c.blue][span_channel];
+                let colour_factor =
+                    (got - base[span_channel]) / (crest[span_channel] - base[span_channel]);
+                let font_factor = (hitmarker_font_size(timer) - base_px) / (base_px * amp);
+                assert!(
+                    (colour_factor - expected).abs() < 1e-5,
+                    "killed={killed} timer={timer}: colour factor {colour_factor} != {expected}"
+                );
+                assert!(
+                    (font_factor - expected).abs() < 1e-5,
+                    "killed={killed} timer={timer}: font factor {font_factor} != {expected}"
+                );
+                assert!(
+                    (colour_factor - font_factor).abs() < 1e-5,
+                    "killed={killed} timer={timer}: colour {colour_factor} != font {font_factor}"
+                );
+            }
+            let rest = hitmarker_flash_color(0.0, killed).to_srgba();
+            for (got, want, name) in [
+                (rest.red, base[0], "red"),
+                (rest.green, base[1], "green"),
+                (rest.blue, base[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "killed={killed} rest {name} {got} != {want}"
+                );
+            }
+            assert!(
+                (hitmarker_font_size(0.0) - 34.0).abs() < 1e-6,
+                "rest font size {} != 34.0",
+                hitmarker_font_size(0.0)
+            );
+            let full = hitmarker_flash_color(win, killed).to_srgba();
+            for (got, want, name) in [
+                (full.red, crest[0], "red"),
+                (full.green, crest[1], "green"),
+                (full.blue, crest[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "killed={killed} crest {name} {got} != {want}"
+                );
+            }
+            let font_peak = base_px * (1.0 + amp);
+            assert!(
+                (hitmarker_font_size(win) - 45.9).abs() < 1e-4,
+                "peak font size {} != 45.9",
+                hitmarker_font_size(win)
+            );
+            assert!(
+                (hitmarker_font_size(win) - font_peak).abs() < 1e-4,
+                "peak font size {} != {font_peak}",
+                hitmarker_font_size(win)
+            );
+            let mid = hitmarker_flash_color(win * 0.5, killed).to_srgba();
+            let mid_want = if killed {
+                [1.0_f32, 0.475, 0.25]
+            } else {
+                [1.0_f32, 0.95, 0.75]
+            };
+            for (got, want, name) in [
+                (mid.red, mid_want[0], "red"),
+                (mid.green, mid_want[1], "green"),
+                (mid.blue, mid_want[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "killed={killed} midpoint {name} {got} != {want}"
+                );
+            }
+            assert!(
+                (hitmarker_font_size(win * 0.5) - 39.95).abs() < 1e-4,
+                "midpoint font size {} != 39.95",
+                hitmarker_font_size(win * 0.5)
+            );
+            assert_eq!(
+                hitmarker_flash_color(win * 0.5, killed),
+                hitmarker_flash_color(win * 0.5, killed),
+                "colour must be deterministic"
+            );
+            assert_eq!(
+                hitmarker_font_size(win * 0.5),
+                hitmarker_font_size(win * 0.5)
+            );
+        }
     }
 
     #[test]
