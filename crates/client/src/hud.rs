@@ -99,12 +99,17 @@
 //!   weapon change (same trigger as the equip toast, never the first observed
 //!   frame) the strip pops its font size from its 14 px base
 //!   ([`WEAPON_SLOTS_BASE_FONT_PX`]) up to 18.9 px
-//!   ([`WEAPON_SLOTS_POP_SCALE_AMP`]), decaying linearly back to 14 px over
-//!   [`WEAPON_SLOTS_POP_S`]. The pop depth scales per weapon through
+//!   ([`WEAPON_SLOTS_POP_SCALE_AMP`]) and settles back to 14 px over
+//!   [`WEAPON_SLOTS_POP_S`] on the runtime quadratic eased curves
+//!   [`weapon_slots_font_size_eased`] / [`weapon_slots_font_size_for_eased`]
+//!   (identical peaks and endpoints, faster initial settle, zero slope as the
+//!   timer drains to 0); the legacy linear [`weapon_slots_font_size`] /
+//!   [`weapon_slots_font_size_for`] helpers stay unchanged for compatibility
+//!   and tests. The pop depth scales per weapon through
 //!   [`weapon_slots_pop_weapon_scale`]`(weapon_id)` (sniper 1.25 peak
 //!   20.125 px, shotgun 1.15 peak 19.635 px, lmg 1.1 peak 19.39 px, smg
-//!   0.85 peak 18.165 px, rifle/unknown/empty 1.0 peak 18.9 px) via
-//!   [`weapon_slots_font_size_for`]. The strip's colour
+//!   0.85 peak 18.165 px, rifle/unknown/empty 1.0 peak 18.9 px). The
+//!   strip's colour
 //!   also syncs with the ammo state ([`weapon_slots_color`] /
 //!   [`weapon_slots_color_for`]): amber [`AMMO_RELOAD_COLOR`] while
 //!   reloading, the red-orange low-ammo pulse at the equipped weapon's
@@ -2389,20 +2394,30 @@ pub fn countdown_color_eased(pop_timer: f32) -> Color {
 
 /// Resting font size (px) of the bottom-right owned-weapon slot strip
 /// ([`WeaponSlotsText`]), matching its spawn size. The strip pops above this
-/// on each weapon change and decays back down to it over
-/// [`WEAPON_SLOTS_POP_S`] via [`weapon_slots_font_size`].
+/// on each weapon change and settles back down to it over
+/// [`WEAPON_SLOTS_POP_S`] via the runtime eased
+/// [`weapon_slots_font_size_eased`] / [`weapon_slots_font_size_for_eased`]
+/// curves (the legacy linear [`weapon_slots_font_size`] stays for
+/// compatibility and tests).
 pub const WEAPON_SLOTS_BASE_FONT_PX: f32 = 14.0;
 /// Fractional extra font size applied to the bottom-right weapon slot strip
 /// right when the equipped weapon changes (peak = `WEAPON_SLOTS_BASE_FONT_PX *
-/// (1 + 0.35)` = 18.9 px), decaying linearly to 0 over
-/// [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]). This 0.35 base
-/// amplitude (and the 18.9 px rifle peak) is scaled per weapon by
-/// [`weapon_slots_pop_weapon_scale`] through [`weapon_slots_font_size_for`].
+/// (1 + 0.35)` = 18.9 px), settling to 0 over
+/// [`WEAPON_SLOTS_POP_S`]. Both the runtime eased
+/// [`weapon_slots_font_size_eased`] and the legacy linear
+/// [`weapon_slots_font_size`] share this peak, but the eased curve decays
+/// quadratically. This 0.35 base amplitude (and the 18.9 px rifle peak) is
+/// scaled per weapon by [`weapon_slots_pop_weapon_scale`] through
+/// [`weapon_slots_font_size_for_eased`] (and the legacy linear
+/// [`weapon_slots_font_size_for`]).
 pub const WEAPON_SLOTS_POP_SCALE_AMP: f32 = 0.35;
 /// Weapon-switch pop window (seconds) for the bottom-right slot strip: the
-/// font-size pop decays linearly from its peak back to
-/// [`WEAPON_SLOTS_BASE_FONT_PX`] over this window
-/// ([`weapon_slots_font_size`] / [`weapon_slots_font_size_for`]).
+/// font-size pop settles from its peak back to
+/// [`WEAPON_SLOTS_BASE_FONT_PX`] over this window. The runtime eased
+/// [`weapon_slots_font_size_eased`] / [`weapon_slots_font_size_for_eased`]
+/// curves decay quadratically (zero slope as the timer drains to 0), while
+/// the legacy linear [`weapon_slots_font_size`] / [`weapon_slots_font_size_for`]
+/// helpers decay linearly over the same window for compatibility and tests.
 pub const WEAPON_SLOTS_POP_S: f32 = 0.25;
 
 /// Font size (px) for the bottom-right owned-weapon slot strip at remaining
@@ -2412,13 +2427,38 @@ pub const WEAPON_SLOTS_POP_S: f32 = 0.25;
 /// `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)` -
 /// peak 18.9 px right when the weapon changes, decaying linearly to
 /// 14 px over [`WEAPON_SLOTS_POP_S`]. Bounded `14.0..=18.9`, finite and
-/// deterministic. Pure.
+/// deterministic. Pure. Legacy linear curve kept for compatibility and tests;
+/// runtime `update_hud` uses [`weapon_slots_font_size_eased`].
+#[allow(dead_code)] // legacy linear weapon-slot pop curve kept for compatibility and tests; runtime uses weapon_slots_font_size_eased
 pub fn weapon_slots_font_size(pop_timer: f32) -> f32 {
     if !pop_timer.is_finite() || pop_timer <= 0.0 {
         return WEAPON_SLOTS_BASE_FONT_PX;
     }
     let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
     WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)
+}
+
+/// Eased runtime font size (px) for the bottom-right owned-weapon slot strip
+/// at remaining pop-timer seconds: identical guards to
+/// [`weapon_slots_font_size`] (non-finite or non-positive timers return
+/// [`WEAPON_SLOTS_BASE_FONT_PX`], 14 px); otherwise
+/// `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` and the quadratic
+/// ease `s = t * t`, returning
+/// `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * s)`.
+/// Shares the exact 18.9 px full-window peak (`pop_timer >=
+/// WEAPON_SLOTS_POP_S`) and 14 px settled value with the legacy linear curve
+/// [`weapon_slots_font_size`], but settles faster right after the weapon
+/// switch, stays strictly inside the legacy curve between the endpoints, and
+/// eases out with zero slope as the timer drains to 0 (e.g. 15.225 px at half
+/// the window). Bounded `14.0..=18.9`, finite, non-decreasing in `pop_timer`
+/// (non-increasing as the timer counts down), deterministic. Pure.
+pub fn weapon_slots_font_size_eased(pop_timer: f32) -> f32 {
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return WEAPON_SLOTS_BASE_FONT_PX;
+    }
+    let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * s)
 }
 
 /// Per-weapon amplitude scale for the owned-weapon slot strip's switch
@@ -2445,7 +2485,10 @@ pub fn weapon_slots_pop_weapon_scale(weapon_id: &str) -> f32 {
 /// `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP *
 /// weapon_slots_pop_weapon_scale(weapon_id) * t)` - peaks: rifle 18.9 px,
 /// sniper 20.125 px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px.
-/// Bounded `14.0..=20.125`, finite and deterministic. Pure.
+/// Bounded `14.0..=20.125`, finite and deterministic. Pure. Legacy linear
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`weapon_slots_font_size_for_eased`].
+#[allow(dead_code)] // legacy linear weapon-slot pop curve kept for compatibility and tests; runtime uses weapon_slots_font_size_eased
 pub fn weapon_slots_font_size_for(pop_timer: f32, weapon_id: &str) -> f32 {
     if weapon_slots_pop_weapon_scale(weapon_id) == 1.0 {
         return weapon_slots_font_size(pop_timer);
@@ -2456,6 +2499,37 @@ pub fn weapon_slots_font_size_for(pop_timer: f32, weapon_id: &str) -> f32 {
     let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
     WEAPON_SLOTS_BASE_FONT_PX
         * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * weapon_slots_pop_weapon_scale(weapon_id) * t)
+}
+
+/// Eased runtime font size (px) for the bottom-right owned-weapon slot strip
+/// at remaining pop-timer seconds for `weapon_id`: delegates exactly to
+/// [`weapon_slots_font_size_eased`] when
+/// `weapon_slots_pop_weapon_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise non-finite or non-positive timers return
+/// [`WEAPON_SLOTS_BASE_FONT_PX`] (14 px) and finite timers use
+/// `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` and the quadratic
+/// ease `s = t * t` with size `WEAPON_SLOTS_BASE_FONT_PX * (1.0 +
+/// WEAPON_SLOTS_POP_SCALE_AMP * weapon_slots_pop_weapon_scale(weapon_id) *
+/// s)`. Shares the exact legacy [`weapon_slots_font_size_for`] peaks (rifle
+/// 18.9 px, sniper 20.125 px, shotgun 19.635 px, lmg 19.39 px, smg 18.165
+/// px) and 14 px rest, but settles faster right after the weapon switch,
+/// stays strictly inside the legacy curve between the endpoints, and eases
+/// out with zero slope as the timer drains to 0 (e.g. rifle 15.225 px,
+/// sniper 15.53125 px, smg 15.04125 px at half the window). Bounded
+/// `14.0..=legacy_peak` (up to `14.0..=20.125`), finite, non-decreasing in
+/// `pop_timer` (non-increasing as the timer counts down), deterministic.
+/// Pure.
+pub fn weapon_slots_font_size_for_eased(pop_timer: f32, weapon_id: &str) -> f32 {
+    if weapon_slots_pop_weapon_scale(weapon_id) == 1.0 {
+        return weapon_slots_font_size_eased(pop_timer);
+    }
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return WEAPON_SLOTS_BASE_FONT_PX;
+    }
+    let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    WEAPON_SLOTS_BASE_FONT_PX
+        * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * weapon_slots_pop_weapon_scale(weapon_id) * s)
 }
 
 /// Centre death screen fade-in duration (seconds) after local death: the
@@ -6583,11 +6657,12 @@ fn update_hud(
             {
                 **text = s.clone();
             }
-            // Switch-punch size pop: peaks when the weapon changes and decays
-            // linearly back to the base size over the pop window, with a
+            // Switch-punch size pop: peaks when the weapon changes and eases
+            // back quadratically to the base size over the pop window (faster
+            // initial settle, zero slope as the timer drains to 0), with a
             // per-weapon pop depth (heavier weapons punch harder, SMG tighter).
             if let Some(mut f) = font {
-                let next = FontSize::Px(weapon_slots_font_size_for(
+                let next = FontSize::Px(weapon_slots_font_size_for_eased(
                     hud.weapon_slots_pop_timer,
                     &local.weapon.id,
                 ));
@@ -10395,6 +10470,178 @@ mod tests {
             }
         }
         let _ = amp;
+    }
+
+    #[test]
+    fn weapon_slots_eased_font_size_settles_quadratically() {
+        let base = WEAPON_SLOTS_BASE_FONT_PX;
+        let amp = WEAPON_SLOTS_POP_SCALE_AMP;
+        let s = WEAPON_SLOTS_POP_S;
+        assert!((base - 14.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.35).abs() < 1e-6, "amp={amp}");
+        assert!((s - 0.25).abs() < 1e-6, "pop={s}");
+        // Invalid timers rest exactly at the base size for both eased helpers.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+            assert_eq!(weapon_slots_font_size_eased(t), base, "timer={t}");
+            for id in ["rifle", "sniper", "smg", ""] {
+                assert_eq!(
+                    weapon_slots_font_size_for_eased(t, id),
+                    base,
+                    "id={id} timer={t}"
+                );
+            }
+        }
+        // Identical full-window peaks to the legacy linear curves, quadratic
+        // settle at half / quarter / three-quarter timers, and exact
+        // delegation for scale-1.0 ids.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+            let w = weapon_slots_pop_weapon_scale(id);
+            for timer in [s, s * 2.0] {
+                let peak = base * (1.0 + amp * w);
+                let got = weapon_slots_font_size_for_eased(timer, id);
+                assert!(
+                    (got - peak).abs() < 1e-4,
+                    "id={id} timer={timer} got={got} peak={peak}"
+                );
+            }
+            let half = weapon_slots_font_size_for_eased(s * 0.5, id);
+            let expected_half = base * (1.0 + amp * w * 0.25);
+            assert!(
+                (half - expected_half).abs() < 1e-3,
+                "id={id} half={half} expected={expected_half}"
+            );
+            let quarter = weapon_slots_font_size_for_eased(s * 0.25, id);
+            let expected_quarter = base * (1.0 + amp * w * 0.0625);
+            assert!(
+                (quarter - expected_quarter).abs() < 1e-4,
+                "id={id} quarter={quarter} expected={expected_quarter}"
+            );
+            let three_quarter = weapon_slots_font_size_for_eased(s * 0.75, id);
+            let expected_three_quarter = base * (1.0 + amp * w * 0.5625);
+            assert!(
+                (three_quarter - expected_three_quarter).abs() < 1e-4,
+                "id={id} three_quarter={three_quarter} expected={expected_three_quarter}"
+            );
+        }
+        // Concrete half-window px values.
+        let rifle_half = weapon_slots_font_size_for_eased(s * 0.5, "rifle");
+        assert!(
+            (rifle_half - 15.225).abs() < 1e-3,
+            "rifle_half={rifle_half}"
+        );
+        let sniper_half = weapon_slots_font_size_for_eased(s * 0.5, "sniper");
+        assert!(
+            (sniper_half - 15.53125).abs() < 1e-3,
+            "sniper_half={sniper_half}"
+        );
+        let smg_half = weapon_slots_font_size_for_eased(s * 0.5, "smg");
+        assert!((smg_half - 15.04125).abs() < 1e-3, "smg_half={smg_half}");
+        let rifle_quarter = weapon_slots_font_size_for_eased(s * 0.25, "rifle");
+        assert!(
+            (rifle_quarter - 14.30625).abs() < 1e-4,
+            "rifle_quarter={rifle_quarter}"
+        );
+        let rifle_three_quarter = weapon_slots_font_size_for_eased(s * 0.75, "rifle");
+        assert!(
+            (rifle_three_quarter - 16.75625).abs() < 1e-4,
+            "rifle_three_quarter={rifle_three_quarter}"
+        );
+        for id in ["rifle", "", "railgun"] {
+            for timer in [s * 0.25, s * 0.5, s * 0.75, s, s * 2.0] {
+                let got = weapon_slots_font_size_for_eased(timer, id);
+                let expected = weapon_slots_font_size_eased(timer);
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "id={id} timer={timer} got={got} expected={expected}"
+                );
+            }
+        }
+        // 100-sample ascending sweep across the window: finite, non-decreasing,
+        // bounded by base..=peak, below the legacy linear curve, deterministic.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+            let w = weapon_slots_pop_weapon_scale(id);
+            let peak = base * (1.0 + amp * w);
+            let mut prev = base;
+            for i in 0..=99 {
+                let timer = s * i as f32 / 99.0;
+                let v = weapon_slots_font_size_for_eased(timer, id);
+                assert!(v.is_finite(), "id={id} timer={timer} v={v}");
+                assert!(v >= prev - 1e-4, "id={id} timer={timer}: {v} below {prev}");
+                assert!(
+                    (base - 1e-4..=peak + 1e-4).contains(&v),
+                    "id={id} timer={timer} v={v} outside base..=peak"
+                );
+                let legacy = weapon_slots_font_size_for(timer, id);
+                assert!(
+                    v <= legacy + 1e-4,
+                    "id={id} timer={timer}: eased {v} above legacy {legacy}"
+                );
+                let again = weapon_slots_font_size_for_eased(timer, id);
+                assert_eq!(
+                    v.to_bits(),
+                    again.to_bits(),
+                    "id={id} timer={timer} not deterministic"
+                );
+                prev = v;
+            }
+        }
+    }
+
+    #[test]
+    fn weapon_slots_eased_matches_legacy_at_ends_and_settles_faster() {
+        let s = WEAPON_SLOTS_POP_S;
+        let base = WEAPON_SLOTS_BASE_FONT_PX;
+        // Equal endpoints: rested, full window and clamped beyond it.
+        for timer in [0.0f32, -0.05, s, s * 2.0] {
+            let eased = weapon_slots_font_size_eased(timer);
+            let legacy = weapon_slots_font_size(timer);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+            for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+                let eased_for = weapon_slots_font_size_for_eased(timer, id);
+                let legacy_for = weapon_slots_font_size_for(timer, id);
+                assert!(
+                    (eased_for - legacy_for).abs() < 1e-4,
+                    "id={id} timer={timer} eased={eased_for} legacy={legacy_for}"
+                );
+            }
+        }
+        // Strictly inside the legacy curve between the endpoints (faster
+        // initial settle, zero slope as the timer drains to 0).
+        for timer in [s * 0.25, s * 0.5, s * 0.75] {
+            for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+                let eased = weapon_slots_font_size_for_eased(timer, id);
+                let legacy = weapon_slots_font_size_for(timer, id);
+                assert!(
+                    eased <= legacy - 1e-3,
+                    "id={id} timer={timer} eased={eased} legacy={legacy}"
+                );
+                assert!(
+                    eased >= base - 1e-4,
+                    "id={id} timer={timer} eased={eased} below base {base}"
+                );
+            }
+        }
+        // Per-weapon ordering at half the window.
+        let half = s * 0.5;
+        let sniper = weapon_slots_font_size_for_eased(half, "sniper");
+        let shotgun = weapon_slots_font_size_for_eased(half, "shotgun");
+        let lmg = weapon_slots_font_size_for_eased(half, "lmg");
+        let rifle = weapon_slots_font_size_for_eased(half, "rifle");
+        let smg = weapon_slots_font_size_for_eased(half, "smg");
+        assert!(sniper > shotgun + 1e-4, "{sniper} <= {shotgun}");
+        assert!(shotgun > lmg + 1e-4, "{shotgun} <= {lmg}");
+        assert!(lmg > rifle + 1e-4, "{lmg} <= {rifle}");
+        assert!(rifle > smg + 1e-4, "{rifle} <= {smg}");
+        assert!(smg > base + 1e-4, "{smg} <= {base}");
+        // Deterministic repeated bits.
+        for id in ["rifle", "sniper", "smg", ""] {
+            let a = weapon_slots_font_size_for_eased(s * 0.3, id).to_bits();
+            let b = weapon_slots_font_size_for_eased(s * 0.3, id).to_bits();
+            assert_eq!(a, b, "id={id} not deterministic");
+        }
     }
 
     #[test]
