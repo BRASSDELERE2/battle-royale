@@ -444,8 +444,10 @@
 //!   and faded out over its final [`FEED_FADE_S`] seconds via
 //!   [`feed_fade_alpha`] / [`feed_row_color`]. Each arriving row also pops
 //!   its font size from a 14 px base ([`FEED_BASE_FONT_PX`]) up to ~17 px
-//!   at arrival ([`FEED_POP_SCALE_AMP`]), decaying linearly back to 14 px
-//!   over [`FEED_POP_S`] seconds ([`feed_font_size`]). Each arriving row
+//!   at arrival ([`FEED_POP_SCALE_AMP`]), settling back to 14 px over
+//!   [`FEED_POP_S`] seconds along the quadratic ease of the runtime
+//!   [`feed_font_size_eased`] helper (the legacy linear [`feed_font_size`]
+//!   curve stays for compatibility and tests). Each arriving row
 //!   also slides in horizontally from [`FEED_SLIDE_PX`] (12 px) left of
 //!   its resting spot to 0 over its first [`FEED_FADE_IN_S`] (0.15 s)
 //!   seconds via the pure guarded [`feed_slide_px`] helper (non-finite age
@@ -464,9 +466,10 @@
 //!   with that fade tail and extra left exit slide, fading rows also recede
 //!   their font size linearly by up to [`FEED_EXIT_SHRINK_FRAC`] (8%, 14 px
 //!   -> 12.88 px at age 6.0 s) via the pure guarded
-//!   [`feed_exit_shrink_scale`] multiplier composed with the unchanged
-//!   [`feed_font_size`] arrival pop, while the fade-in slide and fade-out
-//!   alpha stay unchanged.
+//!   [`feed_exit_shrink_scale`] multiplier composed with the eased
+//!   [`feed_font_size_eased`] arrival pop (legacy linear [`feed_font_size`]
+//!   kept for compatibility and tests), while the fade-in slide and
+//!   fade-out alpha stay unchanged.
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -611,10 +614,17 @@ pub const FEED_EXIT_SHRINK_FRAC: f32 = 0.08;
 /// Resting font size (px) of every pooled kill-feed row.
 pub const FEED_BASE_FONT_PX: f32 = 14.0;
 /// Relative font-size boost applied to a kill-feed row at arrival: the peak
-/// size is `FEED_BASE_FONT_PX * (1 + FEED_POP_SCALE_AMP)` = 16.8 px.
+/// size is `FEED_BASE_FONT_PX * (1 + FEED_POP_SCALE_AMP)` = 16.8 px. Both the
+/// runtime eased [`feed_font_size_eased`] curve and the legacy linear
+/// [`feed_font_size`] helper share this peak, but the eased curve decays
+/// quadratically.
 pub const FEED_POP_SCALE_AMP: f32 = 0.2;
-/// Kill-feed arrival font-size pop window (seconds of entry age): rows decay
-/// linearly from their peak back to [`FEED_BASE_FONT_PX`] over this window.
+/// Kill-feed arrival font-size pop window (seconds of entry age): rows settle
+/// from their peak back to [`FEED_BASE_FONT_PX`] over this window. Runtime
+/// `update_hud` uses the quadratic ease [`feed_font_size_eased`] (faster
+/// initial settle, zero slope at the end), while the legacy linear
+/// [`feed_font_size`] helper decays linearly over the same window for
+/// compatibility and tests.
 pub const FEED_POP_S: f32 = 0.2;
 /// Health fraction strictly below which the HUD shows its low-health
 /// vignette/colour warning. Public so `game.rs` can pin its low-health audio
@@ -4364,13 +4374,38 @@ pub fn feed_row_color(kind: FeedKind, age: f32) -> Color {
 /// `FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * t)` - peak 16.8 px right
 /// as the entry arrives, decaying linearly to 14 px over [`FEED_POP_S`] and
 /// resting there afterwards (negative age clamps to the peak). Bounded
-/// `14.0..=16.8`, finite and deterministic. Pure.
+/// `14.0..=16.8`, finite and deterministic. Pure. Legacy linear curve kept
+/// for compatibility and tests; runtime `update_hud` uses
+/// [`feed_font_size_eased`].
+#[allow(dead_code)] // legacy linear kill-feed pop curve kept for compatibility and tests; runtime uses feed_font_size_eased
 pub fn feed_font_size(age: f32) -> f32 {
     if !age.is_finite() {
         return FEED_BASE_FONT_PX;
     }
     let t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0);
     FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * t)
+}
+
+/// Eased runtime font size (px) for a kill-feed row at `age` seconds old:
+/// identical guards to [`feed_font_size`] (non-finite age returns
+/// [`FEED_BASE_FONT_PX`], 14 px); otherwise
+/// `t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0)` and the quadratic ease
+/// `s = t * t`, returning
+/// `FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * s)`. Shares the exact
+/// 16.8 px arrival peak (`age <= 0`, negative ages clamp to the peak) and
+/// 14 px settled value (`age >= FEED_POP_S`) with the legacy linear curve
+/// [`feed_font_size`], but settles faster right as the row arrives, stays
+/// strictly inside the legacy curve between the endpoints, and eases out
+/// with zero slope at the end of the pop window (e.g. 14.7 px at half the
+/// window, 15.575 px at a quarter, 14.175 px at three quarters). Bounded
+/// `14.0..=16.8`, finite, non-increasing with `age`, deterministic. Pure.
+pub fn feed_font_size_eased(age: f32) -> f32 {
+    if !age.is_finite() {
+        return FEED_BASE_FONT_PX;
+    }
+    let t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * s)
 }
 
 /// Colour for the big ammo counter (pure, unit-tested).
@@ -6068,8 +6103,9 @@ fn update_hud(
     // entry changed; colour follows the entry kind, eases in over its first
     // `FEED_FADE_IN_S` seconds and fades its alpha over the entry's final
     // `FEED_FADE_S` seconds (opaque from 0.15 s through age 5 s at the 6 s
-    // TTL), its font size pops up at arrival then decays back to the base
-    // size over `FEED_POP_S` seconds, and it slides in horizontally in sync
+    // TTL), its font size pops up at arrival then settles back to the base
+    // size over `FEED_POP_S` seconds along the eased `feed_font_size_eased`
+    // quadratic curve, and it slides in horizontally in sync
     // with the fade-in: `feed_slide_px(age)` px left of rest at arrival,
     // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`; during
     // the final `FEED_FADE_S` fade-out tail it also drifts an extra
@@ -6077,7 +6113,7 @@ fn update_hud(
     // with that fade tail and exit slide, fading rows also recede their font
     // size linearly by up to `FEED_EXIT_SHRINK_FRAC` (8%, 14 px -> 12.88 px
     // at age 6.0 s) via `feed_exit_shrink_scale(age)` multiplied onto the
-    // unchanged arrival pop (`feed_font_size(age)`). Hidden while the HUD is
+    // eased arrival pop (`feed_font_size_eased(age)`). Hidden while the HUD is
     // hidden (menu open or F10 toggle) or when the row has no live entry.
     for (row, mut text, mut color, mut vis, mut font, mut tr) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
@@ -6086,11 +6122,11 @@ fn update_hud(
                 **text = msg.clone();
             }
             color.0 = feed_row_color(*kind, *age);
-            // Arrival size pop: peaks as the entry arrives and decays linearly
-            // back to the base size over the pop window. Synced fade-tail font
-            // recede: fading rows shrink slightly alongside their exit slide
-            // and alpha fade over the final fade-out tail.
-            let next = FontSize::Px(feed_font_size(*age) * feed_exit_shrink_scale(*age));
+            // Arrival size pop: peaks as the entry arrives and settles
+            // quadratically back to the base size over the pop window. Synced
+            // fade-tail font recede: fading rows shrink slightly alongside
+            // their exit slide and alpha fade over the final fade-out tail.
+            let next = FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale(*age));
             if font.font_size != next {
                 font.font_size = next;
             }
@@ -17385,6 +17421,112 @@ mod tests {
             assert!(s <= prev + 1e-6, "age={age}: {s} rose above {prev}");
             assert_eq!(s, feed_font_size(age), "age={age}");
             prev = s;
+        }
+    }
+
+    #[test]
+    fn feed_eased_font_size_settles_quadratically() {
+        let base = FEED_BASE_FONT_PX;
+        let amp = FEED_POP_SCALE_AMP;
+        let pop = FEED_POP_S;
+        assert!((base - 14.0).abs() < 1e-4);
+        assert!((amp - 0.2).abs() < 1e-6);
+        assert!((pop - 0.2).abs() < 1e-6);
+        // Non-finite ages rest at the base size exactly.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_font_size_eased(age), base, "age={age}");
+        }
+        let peak = base * (1.0 + amp);
+        assert!((peak - 16.8).abs() < 1e-4);
+        // Identical arrival peak at and before arrival (negative clamps).
+        for age in [0.0f32, -0.1] {
+            let v = feed_font_size_eased(age);
+            assert!((v - peak).abs() < 1e-4, "age={age} v={v}");
+            assert!((v - 16.8).abs() < 1e-4, "age={age} v={v}");
+        }
+        // Quadratic ease values at quarter, half and three-quarter window.
+        let half = feed_font_size_eased(pop * 0.5);
+        assert!((half - base * (1.0 + amp * 0.25)).abs() < 1e-3);
+        assert!((half - 14.7).abs() < 1e-3, "half={half}");
+        let quarter = feed_font_size_eased(pop * 0.25);
+        assert!((quarter - base * (1.0 + amp * 0.5625)).abs() < 1e-3);
+        assert!((quarter - 15.575).abs() < 1e-3, "quarter={quarter}");
+        let three_q = feed_font_size_eased(pop * 0.75);
+        assert!((three_q - base * (1.0 + amp * 0.0625)).abs() < 1e-3);
+        assert!((three_q - 14.175).abs() < 1e-3, "three_q={three_q}");
+        // Identical settled value at and past the pop window.
+        for age in [pop, pop * 2.0] {
+            let v = feed_font_size_eased(age);
+            assert!((v - base).abs() < 1e-4, "age={age} v={v}");
+        }
+        // 100-sample ascending sweep across two pop windows: finite,
+        // non-increasing, bounded, at or below the legacy linear curve, and
+        // bit-for-bit deterministic.
+        let lo = base - 1e-4;
+        let hi = peak + 1e-4;
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = pop * 2.0 * i as f32 / 99.0;
+            let v = feed_font_size_eased(age);
+            assert!(v.is_finite() && (lo..=hi).contains(&v), "age={age} v={v}");
+            assert!(v <= prev + 1e-4, "age={age}: {v} rose above {prev}");
+            assert!(
+                v <= feed_font_size(age) + 1e-4,
+                "age={age}: eased {v} exceeded legacy {}",
+                feed_font_size(age)
+            );
+            assert_eq!(
+                v.to_bits(),
+                feed_font_size_eased(age).to_bits(),
+                "age={age}"
+            );
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn feed_eased_matches_legacy_at_ends_and_settles_faster() {
+        let base = FEED_BASE_FONT_PX;
+        let pop = FEED_POP_S;
+        // Shared endpoints: arrival peak and fully settled values match.
+        for age in [0.0f32, -0.1, pop, pop * 2.0] {
+            let eased = feed_font_size_eased(age);
+            let legacy = feed_font_size(age);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "age={age}: eased={eased} legacy={legacy}"
+            );
+        }
+        // Interior of the window: strictly inside the legacy curve and never
+        // below the base size.
+        for age in [pop * 0.25, pop * 0.5, pop * 0.75] {
+            let eased = feed_font_size_eased(age);
+            let legacy = feed_font_size(age);
+            assert!(
+                eased <= legacy - 1e-3,
+                "age={age}: eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= base - 1e-4, "age={age}: eased={eased}");
+        }
+        // Deterministic repeated evaluation.
+        let probe = pop * 0.3;
+        assert_eq!(
+            feed_font_size_eased(probe).to_bits(),
+            feed_font_size_eased(probe).to_bits()
+        );
+        // Composition with the unchanged exit shrink: outside the fade tail
+        // the shrink multiplier is a no-op, so the composed runtime size
+        // equals the eased arrival pop.
+        let fade_start = FEED_TTL_S - FEED_FADE_S;
+        assert!(fade_start > pop);
+        for age in [0.0f32, pop * 0.5] {
+            assert!(
+                (feed_exit_shrink_scale(age) - 1.0).abs() < 1e-4,
+                "age={age}"
+            );
+            let eased = feed_font_size_eased(age);
+            let composed = feed_font_size_eased(age) * feed_exit_shrink_scale(age);
+            assert!((composed - eased).abs() < 1e-4, "age={age}");
         }
     }
 
