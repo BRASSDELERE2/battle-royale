@@ -2625,15 +2625,37 @@ Working, in the current build:
   shared camera bob stays unchanged across weapons, the
   idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
   steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x liveliest, rifle/unknown
-  1.0x) and is still exactly zero at t = 0 and at full movement so sprint
-  poses are unchanged, with the same non-finite guards and bounds, and the
-  idle-sway rate (tempo) now scales per weapon via
-  `viewmodel_idle_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85, lmg 0.9,
-  smg 1.3, rifle/unknown/empty 1.0; finite, positive, bounded [0.8, 1.3])
-  through `viewmodel_idle_sway_for(t, moving_amt, weapon_id)`, which
-  delegates exactly to unchanged `viewmodel_idle_sway` when the rate scale
-  is 1.0 (rifle/unknown/empty) and otherwise evaluates
-  `idle_sway(t * rate_scale, moving_amt)` multiplied componentwise by
+  1.0x) and its movement fade now uses the pure guarded cubic smoothstep
+  `idle_sway_weight_eased(moving_amt)`: non-finite `moving_amt` -> `0.0`
+  (treated as fully moving, matching the legacy guard); else `moving =
+  moving_amt.clamp(0.0, 1.0)`, `remaining = 1.0 - moving` and returns
+  `remaining * remaining * (3.0 - 2.0 * remaining)` (display fade factor:
+  1.0 at standstill, 0.0 at full movement). Values: non-finite -> 0.0;
+  moving <= 0 (`0.0`, `-3.0`) -> 1.0; `0.25` -> `0.84375` vs legacy linear
+  `0.75`; `0.5` -> `0.5` equal to legacy; `0.75` -> `0.15625` vs legacy
+  `0.25`; moving >= 1 (`1.0`, `2.0`, `99.0`) -> 0.0; near standstill `0.01`
+  -> ~`0.999702` >= 0.999, near full `0.99` -> ~`0.000298` <= 1e-3;
+  bounded `0.0..=1.0`, non-increasing, zero slope at standstill and full
+  movement, finite/deterministic/pure. `idle_sway_eased(t, moving_amt)`
+  keeps the same Lissajous drift (`IDLE_SWAY_RATE_X = 1.3`,
+  `IDLE_SWAY_RATE_Y = 1.9`, `IDLE_SWAY_AMP_M = 0.004`,
+  `IDLE_SWAY_UP_FACTOR = 0.6`) with `scale = idle_sway_weight_eased(moving_amt)`,
+  `right_m = sin(t * 1.3) * 0.004 * scale`, `up_m = sin(t * 1.9) * 0.004 *
+  0.6 * scale`: non-finite `t` -> `(0.0, 0.0)`, exactly zero at `t == 0.0`,
+  at `moving_amt >= 1.0` and for non-finite `moving_amt`; matches legacy
+  `idle_sway` at movement `0.0`, `0.5` and `1.0`, equals `0.84375` of the
+  standstill amplitude at `0.25` and `0.15625` at `0.75`, bounded
+  `|right_m| <= 0.004` and `|up_m| <= 0.0024`, finite/deterministic/pure.
+  `viewmodel_idle_sway_eased(t, moving_amt, weapon_id)` multiplies
+  `idle_sway_eased(t, moving_amt)` componentwise by
+  `viewmodel_idle_scale(weapon_id)` (sniper 0.75, lmg 0.85, shotgun 0.9, smg
+  1.15, rifle/unknown/empty 1.0). The idle-sway rate (tempo) also scales per
+  weapon via `viewmodel_idle_rate_scale(weapon_id)` (sniper 0.8, shotgun
+  0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0; finite, positive, bounded
+  [0.8, 1.3]) through `viewmodel_idle_sway_for_eased(t, moving_amt,
+  weapon_id)`, which delegates exactly to `viewmodel_idle_sway_eased` when
+  the rate scale is 1.0 (rifle/unknown/empty) and otherwise evaluates
+  `idle_sway_eased(t * rate_scale, moving_amt)` multiplied componentwise by
   `viewmodel_idle_scale(weapon_id)` (all guards preserved: non-finite time
   or movement -> (0, 0), zero at t == 0 and when moving >= 1; bounded by
   `IDLE_SWAY_AMP_M * viewmodel_idle_scale` right and
@@ -2641,9 +2663,19 @@ Working, in the current build:
   weapons breathe slower and calmer while the SMG drifts a little quicker,
   matching the low-ammo/equip-toast pulse-rate mapping; the amplitude
   multiplier `viewmodel_idle_scale` and base `IDLE_SWAY_*` rates/constants
-  are unchanged), wired into `update_viewmodel` as
-  `viewmodel_idle_sway_for(time.elapsed_secs(), bob_amt, &local.weapon.id)`,
-  the world
+  are unchanged). Wired into `update_viewmodel` (raw `bob_amt = (speed /
+  7.0).clamp(0.0, 1.0)` unchanged; walk bob uses its own eased weight) as
+  `viewmodel_idle_sway_for_eased(time.elapsed_secs(), bob_amt,
+  &local.weapon.id)`, still exactly zero at `bob_amt == 1.0` and `t == 0.0`
+  so sprint poses and the first frame are unchanged; legacy linear
+  `idle_sway`, `viewmodel_idle_sway` and `viewmodel_idle_sway_for` keep
+  their bodies/signatures unchanged and are marked `#[allow(dead_code)]`
+  for compatibility and tests, with module docs, constant docs and the
+  `update_viewmodel` comment updated and tests
+  `idle_sway_weight_eased_settles_smoothly` and
+  `viewmodel_idle_sway_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing idle-sway tests pass unchanged; 1026 tests at merge: 1024
+  baseline + 2), the world
   camera gets a
   +6 deg sprint FOV kick on top of the user FOV (while the grapple is
   attached, the FOV speed input includes vertical velocity — total 3D
@@ -3574,31 +3606,51 @@ Working, in the current build:
   (`s <= 0.0`) and scale `tf.scale = Vec3::splat(d.base_scale * s *
   decal_spawn_pop_eased(d.age))`, so impacts stamp in with a quick pop
   before settling to their jittered full size, holding, then melting along
-  the eased curve; fade ease, spawn twist rotation, placement, pooling and
-  hiding are unchanged, legacy linear `decal_spawn_pop(age)` keeps its body
-  and is marked `#[allow(dead_code)]` for compatibility and tests, and the
-  legacy linear fade helpers are kept unchanged (with `#[allow(dead_code)]`)
-  for compatibility and tests. Each freshly placed scorch decal also twists in-plane as
-  it appears: it starts rotated by an extra `DECAL_SPAWN_SPIN_AMP_RAD =
-  0.55` rad (~31.5 degrees) about its local +Y (the surface normal after
-  `decal_orientation`, so the quad stays flush on the wall) and the
-  residual offset eases out via `decal_spawn_spin(age)` = `0.55 * (1 - t)^2`
-  with `t = (age / DECAL_SPAWN_POP_S).clamp(0, 1)` (`DECAL_SPAWN_POP_S =
-  0.08` s), reaching 0 at 0.08 s and staying 0 (non-finite `age` -> 0.0,
-  `age <= 0` -> 0.55, bounded 0.0..=0.55, non-increasing as age grows,
-  finite and deterministic; the instantaneous spin-rate magnitude starts
-  at ~13.75 rad/s and tapers linearly to 0 so the twist settles smoothly
-  with no snap or reversal, and the cumulative rotation stays continuous
-  and monotonic). It is composed in `update_vfx`'s decal loop as `base_rot
-  * Quat::from_rotation_y(decal_spawn_spin(age))` alongside the existing
-  scale pop, with the resting orientation stored on the pooled `Decal`
-  slot (`base_rot`, initialised to `Quat::IDENTITY` at pool setup) and
-  `place_decal` storing `base_rot = rotation` while starting the transform
-  at the full twist (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`)
-  so a fresh decal begins fully twisted on its first frame;
-  post-multiplying about local +Y keeps the quad flush in plane. Scale
-  pop, hold/shrink fade, sizes, life scaling, materials, pooling and other
-  particles/systems stay unchanged. Impact and death voxel chips'
+  the eased curve; fade ease, placement, pooling and hiding are unchanged,
+  legacy linear `decal_spawn_pop(age)` keeps its body and is marked
+  `#[allow(dead_code)]` for compatibility and tests, and the legacy linear
+  fade helpers are kept unchanged (with `#[allow(dead_code)]`) for
+  compatibility and tests. Each freshly placed scorch decal also twists
+  in-plane as it appears: it starts rotated by an extra
+  `DECAL_SPAWN_SPIN_AMP_RAD = 0.55` rad (~31.5 degrees) about its local +Y
+  (the surface normal after `decal_orientation`, so the quad stays flush on
+  the wall) and the residual offset eases out via the pure guarded
+  `decal_spawn_spin_eased(age)` helper: non-finite `age` or `age >=
+  DECAL_SPAWN_POP_S` (0.08 s) -> exactly `0.0`; `age <= 0.0` -> exactly
+  `0.55`; else `t = (age / 0.08).clamp(0.0, 1.0)`, `s = t * t * (3.0 - 2.0 *
+  t)` (cubic smoothstep) and returns `0.55 * (1.0 - s)` - the twist holds
+  near full briefly then settles softly to rest, with zero angular slope at
+  both placement and window end and in sync with `decal_spawn_pop_eased`.
+  Values: `age <= 0` (`0.0`, `-0.05`) -> 0.55; `age = 0.02` (`t = 0.25`) ->
+  `0.55 * 0.84375 = 0.4640625` vs legacy quadratic `decal_spawn_spin` =
+  `0.55 * (1 - t)^2` `0.55 * 0.5625 = 0.309375`; `age = 0.04` (`t = 0.5`) ->
+  `0.55 * 0.5 = 0.275` vs legacy `0.1375`; `age = 0.06` (`t = 0.75`) ->
+  `0.55 * 0.15625 = 0.0859375` vs legacy `0.034375`; `age >= 0.08` (`0.08`,
+  `0.12`) and non-finite `age` (`NAN`, `INF`, `NEG_INF`) -> 0.0 exactly;
+  near start `age = 0.0008` (`t = 0.01`) >= `0.999 * 0.55` and <= `0.55 +
+  1e-6`, near end `age = 0.0792` (`t = 0.99`) <= `1e-3 * 0.55` and >= 0.0;
+  stays strictly >= legacy everywhere inside the window (above by >= 0.01
+  at `t = 0.25`, `0.5`, `0.75`); bounded `0.0..=0.55`, non-increasing as
+  age grows, finite/deterministic/pure. It is composed in `update_vfx`'s
+  decal loop as `tf.rotation = d.base_rot *
+  Quat::from_rotation_y(decal_spawn_spin_eased(d.age))` alongside the
+  existing `decal_spawn_pop_eased` scale pop, with the resting orientation
+  stored on the pooled `Decal` slot (`base_rot`, initialised to
+  `Quat::IDENTITY` at pool setup) and `place_decal` storing `base_rot =
+  rotation` while starting the transform at the full twist (`rotation *
+  Quat::from_rotation_y(decal_spawn_spin_eased(0.0))`, the same initial full
+  twist) so a fresh decal begins fully twisted on its first frame;
+  post-multiplying about local +Y keeps the quad flush in plane. Legacy
+  quadratic `decal_spawn_spin(age)` = `0.55 * (1 - t)^2` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]` for
+  compatibility and tests, with module docs, `DECAL_SPAWN_SPIN_AMP_RAD`,
+  `Decal` struct and `place_decal` docs updated and tests
+  `decal_spawn_spin_eased_settles_smoothly` and
+  `decal_spawn_spin_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing `decal_spawn_spin_twirls_and_guards` and decal composition tests
+  pass unchanged; 1026 tests at merge, main 1028 total after #1074 and
+  #1073). Scale pop, hold/shrink fade, sizes, life scaling, materials,
+  pooling and other particles/systems stay unchanged. Impact and death voxel chips'
   cumulative tumble angle now eases along the cubic cumulative curve via pure
   guarded `chip_tumble_angle_scale_eased(t01)` with `CHIP_TUMBLE_DECAY = 0.4`
   (non-finite `t01` returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)` and it

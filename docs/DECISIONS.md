@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1071)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1074)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8235,6 +8235,80 @@
   `cas_strength_eased_matches_legacy_and_smoothsteps_near_native` added
   (existing `cas_strength_tied_to_render_scale` passes unchanged; 1024
   tests at merge: 1022 baseline + 2).
+- **Cubic smoothstep eased idle-sway movement fade (#1074)**:
+  `game.rs` adds documented public pure `idle_sway_weight_eased(moving_amt)
+  -> f32` after the `IDLE_SWAY_*` constants: non-finite `moving_amt` ->
+  `0.0` (treated as fully moving, matching legacy guard); else `moving =
+  moving_amt.clamp(0.0, 1.0)`, `remaining = 1.0 - moving`, returns
+  `remaining * remaining * (3.0 - 2.0 * remaining)` (display fade factor
+  1.0 at standstill, 0.0 at full movement). Values: non-finite -> 0.0;
+  moving <= 0 (`0.0`, `-3.0`) -> 1.0; `0.25` -> `0.84375` vs legacy linear
+  `0.75`; `0.5` -> `0.5` equal to legacy; `0.75` -> `0.15625` vs legacy
+  `0.25`; moving >= 1 (`1.0`, `2.0`, `99.0`) -> 0.0; `0.01` -> ~`0.999702`
+  >= 0.999, `0.99` -> ~`0.000298` <= 1e-3; bounded `0.0..=1.0`,
+  non-increasing, zero slope at standstill and full movement,
+  deterministic/pure. Public pure `idle_sway_eased(t, moving_amt) -> (f32,
+  f32)` right after legacy `idle_sway`: non-finite `t` -> `(0.0, 0.0)`;
+  `scale = idle_sway_weight_eased(moving_amt)`;
+  `right_m = sin(t * IDLE_SWAY_RATE_X) * IDLE_SWAY_AMP_M * scale`, `up_m =
+  sin(t * IDLE_SWAY_RATE_Y) * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
+  scale` (constants unchanged: rates 1.3 / 1.9 rad/s, `IDLE_SWAY_AMP_M =
+  0.004` m, `IDLE_SWAY_UP_FACTOR = 0.6`); exactly zero at `t == 0.0`, at
+  `moving_amt >= 1.0` and for non-finite `t`/`moving_amt`; bounded
+  `|right| <= 0.004`, `|up| <= 0.0024`; matches legacy `idle_sway` at
+  movement `0.0`, `0.5`, `1.0`; moving `0.25` equals `0.84375` of the
+  standstill amplitude and `0.75` equals `0.15625`. Public pure
+  `viewmodel_idle_sway_eased(t, moving_amt, weapon_id)` multiplies
+  `idle_sway_eased(t, moving_amt)` componentwise by `viewmodel_idle_scale`
+  (unchanged: sniper 0.75, lmg 0.85, shotgun 0.9, smg 1.15,
+  rifle/unknown/empty 1.0). Public pure `viewmodel_idle_sway_for_eased(t,
+  moving_amt, weapon_id)` right after legacy `viewmodel_idle_sway_for`: when
+  `viewmodel_idle_rate_scale(weapon_id) == 1.0` delegates exactly to
+  `viewmodel_idle_sway_eased`; else evaluates
+  `idle_sway_eased(t * viewmodel_idle_rate_scale(weapon_id), moving_amt)`
+  times `viewmodel_idle_scale(weapon_id)` (rate scales unchanged: sniper
+  0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0). Runtime
+  `update_viewmodel` wires `let (idle_r, idle_u) =
+  viewmodel_idle_sway_for_eased(time.elapsed_secs(), bob_amt,
+  &local.weapon.id);` with raw `bob_amt = (speed / 7.0).clamp(0.0, 1.0)`
+  unchanged (walk bob uses its own eased weight); module docs, constant
+  docs and `update_viewmodel` comment updated. Legacy `idle_sway`,
+  `viewmodel_idle_sway` and `viewmodel_idle_sway_for` keep bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` with legacy-comment notes.
+  Tests `idle_sway_weight_eased_settles_smoothly` and
+  `viewmodel_idle_sway_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing idle-sway tests pass unchanged; 1026 tests at merge: 1024
+  baseline + 2).
+- **Cubic smoothstep eased decal spawn-twist residual (#1073)**:
+  `vfx.rs` adds documented public pure `decal_spawn_spin_eased(age) -> f32`
+  right after legacy `decal_spawn_spin`: non-finite `age` or `age >=
+  DECAL_SPAWN_POP_S` (0.08) -> exactly `0.0`; `age <= 0.0` -> exactly
+  `DECAL_SPAWN_SPIN_AMP_RAD` (0.55 rad, ~31.5 deg); else `t = (age /
+  0.08).clamp(0.0, 1.0)`, `s = t * t * (3.0 - 2.0 * t)`, returns `0.55 *
+  (1.0 - s)` (residual in-plane twist offset, holds near full briefly then
+  settles softly to rest with zero angular slope at placement and window
+  end, in sync with `decal_spawn_pop_eased`). Values: age <= 0 (`0.0`,
+  `-0.05`) -> 0.55; `0.02` (t=0.25) -> `0.55 * 0.84375 = 0.4640625` vs
+  legacy quadratic `0.55 * 0.5625 = 0.309375`; `0.04` (t=0.5) -> `0.55 *
+  0.5 = 0.275` vs legacy `0.1375`; `0.06` (t=0.75) -> `0.55 * 0.15625 =
+  0.0859375` vs legacy `0.034375`; age >= 0.08 (`0.08`, `0.12`) and
+  non-finite (`NAN`, `INF`, `NEG_INF`) -> 0.0 exactly; `0.0008` (t=0.01) >=
+  `0.999 * 0.55` and <= `0.55 + 1e-6`, `0.0792` (t=0.99) <= `1e-3 * 0.55`
+  and >= 0.0; eased >= legacy everywhere inside the window (above by >=
+  0.01 at t = 0.25, 0.5, 0.75); bounded `0.0..=0.55`, non-increasing as age
+  grows, deterministic/pure. Runtime wiring: decal update loop
+  `tf.rotation = d.base_rot *
+  Quat::from_rotation_y(decal_spawn_spin_eased(d.age));` (scale pop still
+  `decal_spawn_pop_eased`), and `place_decal` `tf.rotation = rotation *
+  Quat::from_rotation_y(decal_spawn_spin_eased(0.0));` (same initial full
+  twist). Legacy quadratic `decal_spawn_spin(age)` keeps its body/signature
+  unchanged and is marked `#[allow(dead_code)]`; module docs,
+  `DECAL_SPAWN_SPIN_AMP_RAD` docs, `Decal` struct docs and `place_decal`
+  docs updated. Tests `decal_spawn_spin_eased_settles_smoothly` and
+  `decal_spawn_spin_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing `decal_spawn_spin_twirls_and_guards` and decal composition tests
+  pass unchanged; 1026 tests at merge: 1024 baseline at 7115f16 + 2; main
+  1028 total after #1074 and #1073).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
