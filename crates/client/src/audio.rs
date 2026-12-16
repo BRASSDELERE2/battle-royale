@@ -16,7 +16,14 @@
 //!   crest; non-finite time returns the base tint), and whose font size
 //!   pops at arm time from the 18 px base up to 21.96 px (factor 1.22,
 //!   decaying linearly back to the base over [`AUDIO_TOAST_POP_S`],
-//!   [`audio_toast_font_size`])), and [`AudioStats`]
+//!   [`audio_toast_font_size`])). Simultaneously it slides up into place
+//!   via the pure guarded [`audio_toast_slide_px`] helper: at arm
+//!   (`timer = AUDIO_TOAST_S`) the toast starts [`AUDIO_TOAST_SLIDE_PX`]
+//!   (8 px) below its resting position and slides linearly up to 0 over
+//!   [`AUDIO_TOAST_POP_S`] (0.24 s), written to the node's
+//!   `UiTransform.translation` y as `+slide` (positive = downward because
+//!   screen Y grows downward); non-finite or settled timers return 0 px,
+//!   bounded `0.0..=AUDIO_TOAST_SLIDE_PX`. Also [`AudioStats`]
 //!   counters for the debug
 //!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
@@ -1741,6 +1748,12 @@ pub const AUDIO_TOAST_POP_SCALE_AMP: f32 = 0.22;
 /// this window and rests there for the remainder of the toast.
 pub const AUDIO_TOAST_POP_S: f32 = 0.24;
 
+/// Vertical settle-slide distance (HUD px) of the audio toast: right when it
+/// arms the text sits this far below its resting position and slides
+/// linearly up to rest over [`AUDIO_TOAST_POP_S`] via
+/// [`audio_toast_slide_px`], in sync with the arm-time font-size pop.
+pub const AUDIO_TOAST_SLIDE_PX: f32 = 8.0;
+
 /// Text tint RGB for the audio toast while master audio is muted (warm
 /// coral; shown for `AUDIO MUTED`). Applied with the breathing fade alpha
 /// from [`audio_toast_pulse_alpha`].
@@ -1832,6 +1845,26 @@ pub fn audio_toast_font_size(timer: f32) -> f32 {
     AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * t)
 }
 
+/// Vertical settle-slide offset (HUD px, positive = downward / below rest)
+/// of the audio toast at remaining `timer` seconds: non-finite timers return
+/// 0.0 (settled); otherwise `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
+/// `t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+/// `AUDIO_TOAST_SLIDE_PX * (1.0 - t)`. At arm (`timer = AUDIO_TOAST_S`) the
+/// toast starts `AUDIO_TOAST_SLIDE_PX` (8 px) below rest and slides linearly
+/// up to 0 by the end of [`AUDIO_TOAST_POP_S`] (timer `AUDIO_TOAST_S -
+/// AUDIO_TOAST_POP_S` = 0.96 s); timers longer than the total clamp at the
+/// full 8 px offset (already-armed frames) and settled/negative timers
+/// return 0.0. Always finite, bounded `0.0..=AUDIO_TOAST_SLIDE_PX`,
+/// non-decreasing as `timer` grows toward arm time, deterministic. Pure.
+pub fn audio_toast_slide_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let elapsed = (AUDIO_TOAST_S - timer).max(0.0);
+    let t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0);
+    AUDIO_TOAST_SLIDE_PX * (1.0 - t)
+}
+
 /// Text tint RGB for the audio toggle toast line `text`: `AUDIO MUTED` ->
 /// [`AUDIO_TOAST_MUTED_RGB`], `AUDIO ON` -> [`AUDIO_TOAST_ON_RGB`],
 /// `AUDIO DEBUG ON` -> [`AUDIO_TOAST_DEBUG_ON_RGB`], `AUDIO DEBUG OFF` ->
@@ -1902,6 +1935,7 @@ fn spawn_audio_toast(mut commands: Commands) {
             color: Color::srgba(0.0, 0.0, 0.0, 0.8),
         },
         TextLayout::justify(Justify::Center),
+        UiTransform::IDENTITY,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
@@ -1919,14 +1953,23 @@ fn spawn_audio_toast(mut commands: Commands) {
 /// white synced to the pulse via [`audio_toast_tint_at`],
 /// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with a
 /// gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
-/// elapsed time, and pop its font size at arm time ([`audio_toast_font_size`],
+/// elapsed time, pop its font size at arm time ([`audio_toast_font_size`],
 /// 18 px up to ~22 px decaying linearly back to 18 px over
-/// [`AUDIO_TOAST_POP_S`]). Hidden whenever the timer is zero.
+/// [`AUDIO_TOAST_POP_S`]), and drive the synced vertical settle slide
+/// ([`audio_toast_slide_px`]) through `UiTransform.translation` y over the
+/// same pop window, starting 8 px below rest at arm and easing up to 0.
+/// Hidden whenever the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
     mut toast: ResMut<AudioToast>,
     mut nodes: Query<
-        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        (
+            &mut Text,
+            &mut Visibility,
+            &mut TextColor,
+            &mut TextFont,
+            &mut UiTransform,
+        ),
         With<AudioToastText>,
     >,
 ) {
@@ -1939,20 +1982,25 @@ fn update_audio_toast(
     let t = time.elapsed_secs();
     let alpha = audio_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _, _) in &mut nodes {
+        for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
     let tint = audio_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(audio_toast_font_size(toast.timer));
-    for (mut text, mut vis, mut color, mut font) in &mut nodes {
+    let slide = audio_toast_slide_px(toast.timer);
+    for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
         if font.font_size != next_size {
             font.font_size = next_size;
+        }
+        let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+        if tr.translation != target {
+            tr.translation = target;
         }
         *vis = Visibility::Inherited;
     }
@@ -3038,6 +3086,134 @@ mod tests {
         assert_eq!(
             audio_toast_font_size(AUDIO_TOAST_S).to_bits(),
             audio_toast_font_size(AUDIO_TOAST_S).to_bits()
+        );
+    }
+
+    #[test]
+    fn audio_toast_slide_px_settles_and_guards() {
+        let slide = AUDIO_TOAST_SLIDE_PX;
+        let total = AUDIO_TOAST_S;
+        let pop = AUDIO_TOAST_POP_S;
+        assert!((slide - 8.0).abs() < 1e-6, "slide {slide} != 8.0");
+        assert!((total - 1.2).abs() < 1e-6, "total {total} != 1.2");
+        assert!((pop - 0.24).abs() < 1e-6, "pop {pop} != 0.24");
+
+        // At arm the toast starts the full distance below rest.
+        let arm = audio_toast_slide_px(total);
+        assert!((arm - slide).abs() < 1e-5, "arm {arm} != slide {slide}");
+
+        // Linear midpoint and end of the pop window.
+        let mid = audio_toast_slide_px(total - pop * 0.5);
+        assert!((mid - slide * 0.5).abs() < 1e-5, "midpoint {mid} != 4.0");
+        assert!((mid - 4.0).abs() < 1e-5, "midpoint {mid} != 4.0");
+        let end = audio_toast_slide_px(total - pop);
+        assert!(end.abs() < 1e-5, "end of pop {end} != 0.0");
+
+        // Guards: zero, settled, negative and non-finite timers are at rest.
+        for timer in [
+            0.0_f32,
+            0.5,
+            total - pop,
+            total - pop - 0.5,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let offset = audio_toast_slide_px(timer);
+            assert!(offset.abs() < 1e-6, "timer {timer} -> {offset}, expected 0");
+        }
+
+        // Timers longer than the total clamp at the full offset.
+        let clamped = audio_toast_slide_px(total + 1.0);
+        assert!(
+            (clamped - slide).abs() < 1e-5,
+            "clamped {clamped} != {slide}"
+        );
+
+        // Ascending sweep toward arm: finite, bounded, deterministic and
+        // non-decreasing as the timer grows.
+        let mut previous = audio_toast_slide_px(0.0);
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let offset = audio_toast_slide_px(timer);
+            assert!(offset.is_finite(), "non-finite at timer {timer}");
+            assert!(
+                (0.0..=slide + 1e-5).contains(&offset),
+                "out of bounds at timer {timer}: {offset}"
+            );
+            assert_eq!(offset, audio_toast_slide_px(timer));
+            assert!(
+                offset >= previous - 1e-6,
+                "slide decreased at timer {timer}: {offset} < {previous}"
+            );
+            previous = offset;
+        }
+    }
+
+    #[test]
+    fn audio_toast_slide_px_syncs_with_pop_window() {
+        let slide = AUDIO_TOAST_SLIDE_PX;
+        let pop = AUDIO_TOAST_POP_S;
+        let base = AUDIO_TOAST_BASE_FONT_PX;
+        let amp = AUDIO_TOAST_POP_SCALE_AMP;
+        let total = AUDIO_TOAST_S;
+
+        for f in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            let offset = audio_toast_slide_px(timer);
+            let expected = slide * (1.0 - f);
+            assert!(
+                (offset - expected).abs() < 1e-5,
+                "f {f}: slide {offset} != {expected}"
+            );
+            assert_eq!(offset, audio_toast_slide_px(timer));
+        }
+
+        // At arm both the font-size pop and the settle slide start at full.
+        let arm_timer = total;
+        let arm_size = audio_toast_font_size(arm_timer);
+        let arm_peak = base * (1.0 + amp);
+        assert!(
+            (arm_size - arm_peak).abs() < 1e-4,
+            "arm size {arm_size} != {arm_peak}"
+        );
+        assert!(
+            (arm_size - 21.96).abs() < 1e-4,
+            "arm size {arm_size} != 21.96"
+        );
+        assert!(
+            (audio_toast_slide_px(arm_timer) - slide).abs() < 1e-5,
+            "arm slide should be full {slide}"
+        );
+
+        // At the end of the pop window both settle together.
+        let end_timer = total - pop;
+        let end_size = audio_toast_font_size(end_timer);
+        assert!(
+            (end_size - base).abs() < 1e-5,
+            "end size {end_size} != {base}"
+        );
+        assert!(
+            (end_size - 18.0).abs() < 1e-5,
+            "end size {end_size} != 18.0"
+        );
+        assert!(
+            audio_toast_slide_px(end_timer).abs() < 1e-5,
+            "end slide should be 0.0"
+        );
+
+        // Midpoint of the pop window: half slide and half pop.
+        let mid_timer = total - pop * 0.5;
+        let mid_slide = audio_toast_slide_px(mid_timer);
+        assert!(
+            (mid_slide - 4.0).abs() < 1e-5,
+            "mid slide {mid_slide} != 4.0"
+        );
+        let mid_size = audio_toast_font_size(mid_timer);
+        assert!(
+            (mid_size - 19.98).abs() < 1e-4,
+            "mid size {mid_size} != 19.98"
         );
     }
 
