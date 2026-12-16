@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#893)
+## Client feature/graphics pass (2026-12-15, PRs #394-#895)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5276,6 +5276,28 @@
   `feed_exit_px_slides_out_and_guards` and
   `feed_exit_px_composes_with_slide_in` added (existing tests unchanged;
   831 tests at merge).
+- **Dust puff tumble spin decay (#895)**: `vfx.rs` adds documented public
+  constant `DUST_TUMBLE_DECAY: f32 = 0.45` right after
+  `HIT_POP_TUMBLE_DECAY` (0.35), plus documented pure guarded
+  `pub fn dust_tumble_angle_scale(t01: f32) -> f32` right after
+  `hit_pop_tumble_angle_scale`: non-finite `t01` returns 1.0 exactly;
+  otherwise `t = t01.clamp(0.0, 1.0)` and it returns
+  `1.0 - DUST_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn down to
+  0.55 at end of life. The instantaneous tumble rate starts at 1.0x spin and
+  ends at `1.0 - 2.0 * DUST_TUMBLE_DECAY` = 0.1x (still positive so the
+  rotation never reverses); always finite, bounded `0.55..=1.0`,
+  deterministic. Wired in `update_vfx`'s `tumble_age` match: added arm
+  `ParticleKind::Dust => p.age * dust_tumble_angle_scale(p.age / p.life)`
+  before `_ => p.age`; the Casing, MuzzleSmoke and
+  ImpactChip|DeathChip arms and `_ => p.age` (Spark) are unchanged, as are
+  the transform/scale/fade paths, so fresh dust puffs spin livelier when
+  kicked up and settle into a calmer roll as they swell and fade. Module
+  docs (stale constant-rate dust tumble notes corrected, plus a new
+  dust-easing paragraph), `ParticleKind::Dust` doc comment and the inline
+  `tumble_age` comment updated; tests
+  `dust_tumble_angle_scale_eases_and_guards` and
+  `dust_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added
+  (existing tests unchanged; 833 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
