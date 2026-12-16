@@ -27,12 +27,17 @@
 //! sits bottom-centre, hidden until a capture is queued. [`screenshot_hotkey`]
 //! arms [`ScreenshotToast`] with `Screenshot saved: <file>` for
 //! [`SCREENSHOT_TOAST_S`] seconds, and [`update_screenshot_toast`] shows it
-//! with a gentle breathing alpha pulse layered over the linear fade envelope
-//! ([`screenshot_toast_pulse_alpha`]): the pulse breathes between
-//! [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
-//! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast fades out over
+//! with a gentle breathing alpha pulse layered over the eased fade envelope
+//! (runtime helper [`screenshot_toast_pulse_alpha_eased`]): the pulse breathes
+//! between [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
+//! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast eases out over
 //! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
-//! spawn/despawn). The toast text breathes its tint in sync with the same
+//! spawn/despawn). The fade envelope follows a cubic smoothstep
+//! ([`screenshot_toast_alpha_eased`]) with zero velocity at the start of the
+//! fade tail and at expiry, while holding full opacity during the pulse
+//! window; the legacy linear [`screenshot_toast_alpha`] and
+//! [`screenshot_toast_pulse_alpha`] helpers stay unchanged for compatibility
+//! and tests. The toast text breathes its tint in sync with the same
 //! pulse phase via [`screenshot_toast_tint_at`], shifting from the base soft
 //! success green ([`SCREENSHOT_TOAST_RGB`], trough) toward a paler, brighter
 //! crest ([`SCREENSHOT_TOAST_TINT_CREST_RGB`]); [`screenshot_toast_color_at`]
@@ -81,14 +86,17 @@ pub const SCREENSHOT_TOAST_S: f32 = 1.4;
 
 /// Length of the final fade-out tail of the screenshot toast, in seconds.
 /// The toast is fully opaque while its timer is at or above this value and
-/// fades linearly to zero alpha over the last [`SCREENSHOT_TOAST_FADE_S`]
-/// seconds.
+/// eases smoothly to zero alpha over the last [`SCREENSHOT_TOAST_FADE_S`]
+/// seconds through the cubic-smoothstep runtime helper
+/// [`screenshot_toast_alpha_eased`] (the legacy linear
+/// [`screenshot_toast_alpha`] helper is kept unchanged for compatibility and
+/// tests).
 pub const SCREENSHOT_TOAST_FADE_S: f32 = 0.4;
 
 /// Trough opacity factor (of the fade envelope) of the screenshot toast
-/// breathing pulse: the animated alpha dips to this fraction of
-/// [`screenshot_toast_alpha`] at the bottom of each breath and returns to the
-/// full envelope at the crest.
+/// breathing pulse: the animated alpha dips to this fraction of the eased fade
+/// envelope [`screenshot_toast_alpha_eased`] at the bottom of each breath and
+/// returns to the full envelope at the crest.
 pub const SCREENSHOT_TOAST_PULSE_MIN: f32 = 0.78;
 
 /// Angular rate of the screenshot toast breathing pulse, in radians per
@@ -157,12 +165,34 @@ pub fn screenshot_toast_line(file_name: &str) -> String {
 /// Opacity of the screenshot toast for the remaining `timer` seconds (as a
 /// value in `[0.0, 1.0]`). Non-finite or non-positive timers yield `0.0`.
 /// While `timer` is at or above [`SCREENSHOT_TOAST_FADE_S`] the toast is fully
-/// opaque; below that it fades linearly to zero at `timer == 0.0`.
+/// opaque; below that it fades linearly to zero at `timer == 0.0`. Legacy
+/// linear fade curve kept unchanged for compatibility and tests; runtime uses
+/// the cubic-smoothstep eased [`screenshot_toast_alpha_eased`].
+#[allow(dead_code)] // legacy linear screenshot-toast fade curve kept for compatibility and tests; runtime uses screenshot_toast_alpha_eased
 pub fn screenshot_toast_alpha(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
     }
     (timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)
+}
+
+/// Eased opacity of the screenshot toast for the remaining `timer` seconds
+/// (as a value in `[0.0, 1.0]`): non-finite or non-positive timers yield
+/// `0.0`; otherwise `f = (timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)`
+/// and the cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` is returned. Holds
+/// full opacity while `timer >= SCREENSHOT_TOAST_FADE_S` (0.4 s), eases in and
+/// out of the fade tail with zero velocity at the start of the tail and at
+/// expiry, and matches the legacy linear [`screenshot_toast_alpha`] at the
+/// hold, the expiry and the midpoint (`timer = 0.2` -> 0.5). Stays brighter
+/// early in the fade (`timer = 0.3` -> 0.84375 vs linear 0.75) and dims
+/// gently near expiry (`timer = 0.1` -> 0.15625 vs linear 0.25). Bounded
+/// `0.0..=1.0`, non-decreasing as `timer` grows, finite, deterministic. Pure.
+pub fn screenshot_toast_alpha_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let f = (timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
 }
 
 /// Animated alpha for the screenshot confirmation toast: the fade
@@ -171,9 +201,35 @@ pub fn screenshot_toast_alpha(timer: f32) -> f32 {
 /// `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
 /// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
 /// (hidden/expired/invalid), so it always respects the fade tail and is
-/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure. Legacy linear fade
+/// curve kept unchanged for compatibility and tests; runtime uses the eased
+/// [`screenshot_toast_pulse_alpha_eased`].
+#[allow(dead_code)] // legacy linear screenshot-toast pulse fade curve kept for compatibility and tests; runtime uses screenshot_toast_pulse_alpha_eased
 pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let base = screenshot_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
+    base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)
+}
+
+/// Eased animated alpha for the screenshot confirmation toast: the
+/// cubic-smoothstep fade envelope [`screenshot_toast_alpha_eased`]`(timer)`
+/// multiplied by a breathing factor in [`SCREENSHOT_TOAST_PULSE_MIN`, 1.0]
+/// driven by `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)`
+/// (non-finite `t` uses `0.0` -> midpoint factor). Returns `0.0` when the
+/// envelope is zero (hidden/expired/invalid), so it always respects the eased
+/// fade tail and is bounded `0.0..=1.0` (and within
+/// `[base * SCREENSHOT_TOAST_PULSE_MIN, base]` where `base` is the eased
+/// envelope). Periodic in `t` with
+/// `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, finite and deterministic. Pure.
+/// Used by [`update_screenshot_toast`]; the legacy linear
+/// [`screenshot_toast_pulse_alpha`] stays unchanged for compatibility and
+/// tests.
+pub fn screenshot_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
+    let base = screenshot_toast_alpha_eased(timer);
     if base <= 0.0 {
         return 0.0;
     }
@@ -548,9 +604,13 @@ fn screenshot_hotkey(
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, and drive its soft success-green tint and
 /// synced tint breath ([`screenshot_toast_color_at`], [`screenshot_toast_tint_at`])
-/// with the breathing pulse alpha ([`screenshot_toast_pulse_alpha`]) over the
-/// linear fade envelope ([`screenshot_toast_alpha`]) during the final
-/// [`SCREENSHOT_TOAST_FADE_S`] seconds. Also drives the arm-time font-size pop
+/// with the breathing pulse alpha ([`screenshot_toast_pulse_alpha_eased`])
+/// over the cubic-smoothstep eased fade envelope
+/// ([`screenshot_toast_alpha_eased`]) during the final
+/// [`SCREENSHOT_TOAST_FADE_S`] seconds (the legacy linear
+/// [`screenshot_toast_alpha`] and [`screenshot_toast_pulse_alpha`] helpers
+/// stay unchanged for compatibility and tests). Also drives the arm-time
+/// font-size pop
 /// ([`screenshot_toast_font_size_eased`]): 18 px up to ~22 px, settling along
 /// a quadratic ease-out over [`SCREENSHOT_TOAST_POP_S`]. Drives the synced
 /// vertical settle slide ([`screenshot_toast_slide_px_eased`]) through
@@ -585,7 +645,7 @@ fn update_screenshot_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = screenshot_toast_pulse_alpha(toast.timer, t);
+    let alpha = screenshot_toast_pulse_alpha_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -872,6 +932,195 @@ mod tests {
             );
             assert!((crest - screenshot_toast_alpha(timer)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn screenshot_toast_eased_alpha_settles_smoothly() {
+        use std::f32::consts::{PI, TAU};
+
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let pmin = SCREENSHOT_TOAST_PULSE_MIN;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        assert!((fade - 0.4).abs() < 1e-6, "fade {fade} != 0.4");
+        assert!((pmin - 0.78).abs() < 1e-6, "pmin {pmin} != 0.78");
+        assert!((rate - 6.0).abs() < 1e-6, "rate {rate} != 6.0");
+
+        // Guards: non-finite and non-positive timers stay hidden.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(
+                screenshot_toast_alpha_eased(timer),
+                0.0,
+                "guard failed at timer {timer}"
+            );
+        }
+
+        // Hold: at and above the fade tail the envelope is fully opaque.
+        for timer in [fade, 0.8, 1.2] {
+            let alpha = screenshot_toast_alpha_eased(timer);
+            assert!(
+                (alpha - 1.0).abs() < 1e-6,
+                "hold alpha at timer {timer}: {alpha}"
+            );
+        }
+
+        // Cubic smoothstep interior samples: f = 0.5 -> 0.5, f = 0.75 ->
+        // 0.84375 (brighter early), f = 0.25 -> 0.15625 (dimmer near expiry).
+        assert!((screenshot_toast_alpha_eased(fade * 0.5) - 0.5).abs() < 1e-5);
+        assert!((screenshot_toast_alpha_eased(fade * 0.75) - 0.84375).abs() < 1e-5);
+        assert!((screenshot_toast_alpha_eased(fade * 0.25) - 0.15625).abs() < 1e-5);
+
+        // Sweep across the fade tail: finite, bounded, non-decreasing as the
+        // timer grows, deterministic bits.
+        let mut previous = 0.0_f32;
+        for i in 0..100 {
+            let timer = fade * i as f32 / 99.0;
+            let alpha = screenshot_toast_alpha_eased(timer);
+            assert!(alpha.is_finite(), "non-finite at timer {timer}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&alpha),
+                "out of bounds at timer {timer}: {alpha}"
+            );
+            assert!(
+                alpha >= previous - 1e-5,
+                "alpha decreased at timer {timer}: {alpha} < {previous}"
+            );
+            assert_eq!(
+                alpha.to_bits(),
+                screenshot_toast_alpha_eased(timer).to_bits(),
+                "non-deterministic at timer {timer}"
+            );
+            previous = alpha;
+        }
+
+        // Pulse: eased base at the midpoint is 0.5.
+        let timer = fade * 0.5;
+        let base = 0.5_f32;
+        let mid = base * (pmin + (1.0 - pmin) * 0.5);
+        assert!((mid - 0.445).abs() < 1e-6, "mid factor {mid} != 0.445");
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = screenshot_toast_pulse_alpha_eased(timer, t);
+            assert!(
+                (alpha - mid).abs() < 1e-5,
+                "non-finite t {t} -> {alpha}, want {mid}"
+            );
+        }
+
+        // Crest: full eased envelope (0.5).
+        let crest_t = PI / (2.0 * rate);
+        assert!((screenshot_toast_pulse_alpha_eased(timer, crest_t) - base).abs() < 1e-5);
+
+        // Trough: eased envelope scaled by SCREENSHOT_TOAST_PULSE_MIN (0.39).
+        let trough_t = 3.0 * PI / (2.0 * rate);
+        let trough = screenshot_toast_pulse_alpha_eased(timer, trough_t);
+        assert!((trough - base * pmin).abs() < 1e-5, "trough {trough}");
+        assert!((trough - 0.39).abs() < 1e-5, "trough {trough} != 0.39");
+
+        // Periodic in t with period TAU / rate.
+        let a = screenshot_toast_pulse_alpha_eased(0.2, 0.13);
+        let b = screenshot_toast_pulse_alpha_eased(0.2, 0.13 + TAU / rate);
+        assert!((a - b).abs() < 1e-4, "not periodic: {a} vs {b}");
+
+        // Sweep over one full period: finite, within [base * pmin, base],
+        // deterministic bits.
+        let period = TAU / rate;
+        for i in 0..100 {
+            let t = period * i as f32 / 99.0;
+            let alpha = screenshot_toast_pulse_alpha_eased(timer, t);
+            assert!(alpha.is_finite(), "non-finite at t {t}");
+            assert!(
+                alpha >= base * pmin - 1e-5,
+                "below trough at t {t}: {alpha}"
+            );
+            assert!(alpha <= base + 1e-5, "above crest at t {t}: {alpha}");
+            assert_eq!(
+                alpha.to_bits(),
+                screenshot_toast_pulse_alpha_eased(timer, t).to_bits(),
+                "non-deterministic at t {t}"
+            );
+        }
+
+        // Zero alpha for invalid or expired timers regardless of t.
+        for timer in [0.0_f32, -0.1, f32::NAN] {
+            for t in [0.0_f32, 0.13, 0.31, 1.7, f32::NAN] {
+                assert_eq!(
+                    screenshot_toast_pulse_alpha_eased(timer, t),
+                    0.0,
+                    "timer {timer}, t {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let pmin = SCREENSHOT_TOAST_PULSE_MIN;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+
+        // Hold and expiry endpoints match the legacy linear envelope.
+        for timer in [0.0_f32, -0.1, fade, 1.2] {
+            let eased = screenshot_toast_alpha_eased(timer);
+            let legacy = screenshot_toast_alpha(timer);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint mismatch at timer {timer}: {eased} vs {legacy}"
+            );
+        }
+
+        // Midpoint preserved exactly.
+        let mid_eased = screenshot_toast_alpha_eased(fade * 0.5);
+        let mid_legacy = screenshot_toast_alpha(fade * 0.5);
+        assert!(
+            (mid_eased - mid_legacy).abs() < 1e-5,
+            "midpoint mismatch: {mid_eased} vs {mid_legacy}"
+        );
+
+        // Early in the fade the smoothstep stays brighter than linear.
+        let early_eased = screenshot_toast_alpha_eased(fade * 0.75);
+        let early_legacy = screenshot_toast_alpha(fade * 0.75);
+        assert!(
+            early_eased >= early_legacy + 1e-3,
+            "early eased {early_eased} should exceed legacy {early_legacy}"
+        );
+
+        // Near expiry the smoothstep is dimmer than linear.
+        let late_eased = screenshot_toast_alpha_eased(fade * 0.25);
+        let late_legacy = screenshot_toast_alpha(fade * 0.25);
+        assert!(
+            late_eased <= late_legacy - 1e-3,
+            "late eased {late_eased} should trail legacy {late_legacy}"
+        );
+
+        // Pulse composition matches the eased envelope times the sine factor
+        // and stays within the breathing bounds for every sample.
+        let samples = [0.0_f32, 0.13, 0.31, 1.7];
+        for timer in [0.1_f32, 0.2, 0.3] {
+            let envelope = screenshot_toast_alpha_eased(timer);
+            for t in samples {
+                let factor = pmin + (1.0 - pmin) * (0.5 + 0.5 * (t * rate).sin());
+                let expected = envelope * factor;
+                let alpha = screenshot_toast_pulse_alpha_eased(timer, t);
+                assert!(
+                    (alpha - expected).abs() < 1e-5,
+                    "pulse mismatch at timer {timer}, t {t}: {alpha} vs {expected}"
+                );
+                assert!(alpha.is_finite());
+                assert!(
+                    alpha >= envelope * pmin - 1e-5,
+                    "below trough at timer {timer}, t {t}: {alpha}"
+                );
+                assert!(
+                    alpha <= envelope + 1e-5,
+                    "above crest at timer {timer}, t {t}: {alpha}"
+                );
+            }
+        }
+
+        // Deterministic repeated bits.
+        assert_eq!(
+            screenshot_toast_pulse_alpha_eased(0.3, 0.31).to_bits(),
+            screenshot_toast_pulse_alpha_eased(0.3, 0.31).to_bits()
+        );
     }
 
     #[test]
