@@ -438,28 +438,36 @@
 //!   the end of the pop window), while the legacy linear
 //!   [`fight_banner_font_size`] helper stays unchanged for compatibility and
 //!   tests. The
-//!   banner also rises into place at arm time via the pure guarded
-//!   [`fight_banner_slide_px`]`(timer, duration)` helper: at arm
-//!   (`timer = duration`) it starts [`FIGHT_BANNER_SLIDE_PX`] (14 px) below
-//!   its resting position and slides linearly up to 0 over
-//!   [`FIGHT_BANNER_POP_S`] (0.3 s, settled by timer 0.6 for the base 0.9 s
-//!   duration), written to the pooled node's `UiTransform.translation` y as
-//!   `+slide` (positive Y = downward because screen Y grows downward);
-//!   non-finite timer/duration or non-positive duration returns 0 px, bounded
-//!   `0.0..=FIGHT_BANNER_SLIDE_PX`. During the final [`FIGHT_BANNER_FADE_S`]
+//!   banner also rises into place at arm time via the pure guarded runtime
+//!   [`fight_banner_slide_px_eased`]`(timer, duration)` helper (quadratic
+//!   ease-out, faster initial settle with zero slope at the end of the pop
+//!   window): at arm (`timer = duration`) it starts
+//!   [`FIGHT_BANNER_SLIDE_PX`] (14 px) below its resting position and slides
+//!   up to 0 over [`FIGHT_BANNER_POP_S`] (0.3 s, settled by timer 0.6 for the
+//!   base 0.9 s duration), written to the pooled node's
+//!   `UiTransform.translation` y as `+slide` (positive Y = downward because
+//!   screen Y grows downward); non-finite timer/duration or non-positive
+//!   duration returns 0 px, bounded `0.0..=FIGHT_BANNER_SLIDE_PX`. The legacy
+//!   linear [`fight_banner_slide_px`] helper stays unchanged for
+//!   compatibility and tests. During the final [`FIGHT_BANNER_FADE_S`]
 //!   seconds of its fade tail the banner also drifts upward by up to
-//!   [`FIGHT_BANNER_EXIT_PX`] (6 px) via the pure guarded
-//!   [`fight_banner_exit_px`] helper (0 while `timer >= FIGHT_BANNER_FADE_S`,
-//!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
-//!   timers; non-finite timer -> 0.0), composed on `UiTransform.translation`
-//!   y as `slide - exit` (negative Y = upward on screen), so the fading
-//!   banner lifts away rather than just dissolving in place. In sync with
-//!   that upward exit float and fade, during the same final
-//!   `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the banner's font size also
-//!   recedes linearly by up to [`FIGHT_BANNER_EXIT_SHRINK_FRAC`] (10%, from
-//!   84 px down to 75.6 px at expiry) via the pure guarded
-//!   [`fight_banner_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   eased [`fight_banner_font_size_eased`] pop.
+//!   [`FIGHT_BANNER_EXIT_PX`] (6 px) via the pure guarded runtime
+//!   [`fight_banner_exit_px_eased`] helper (cubic smoothstep; 0 while
+//!   `timer >= FIGHT_BANNER_FADE_S`, smoothly to 6 px as `timer` falls to 0
+//!   with zero velocity at both ends of the tail, clamping at 6 px for
+//!   negative timers; non-finite timer -> 0.0), composed on
+//!   `UiTransform.translation` y as `slide - exit` (negative Y = upward on
+//!   screen), so the fading banner lifts away rather than just dissolving in
+//!   place. The legacy linear [`fight_banner_exit_px`] helper stays unchanged
+//!   for compatibility and tests. In sync with that upward exit float and
+//!   fade, during the same final `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the
+//!   banner's font size also recedes by up to
+//!   [`FIGHT_BANNER_EXIT_SHRINK_FRAC`] (10%, from 84 px down to 75.6 px at
+//!   expiry) via the pure guarded runtime
+//!   [`fight_banner_exit_shrink_scale_eased`]`(timer)` multiplier (cubic
+//!   smoothstep) composed with the eased [`fight_banner_font_size_eased`]
+//!   pop; the legacy linear [`fight_banner_exit_shrink_scale`] helper stays
+//!   unchanged for compatibility and tests.
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -804,7 +812,12 @@ pub const EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// unchanged for compatibility and tests.
 pub const FIGHT_BANNER_S: f32 = 0.9;
 /// Length of the fight banner's fade-out tail (seconds): full opacity while
-/// the timer is at or above this, then linear fade to 0 at timer 0.
+/// the timer is at or above this, then linear fade to 0 at timer 0. Over the
+/// same tail the runtime exit float and exit shrink ease along a cubic
+/// smoothstep via [`fight_banner_exit_px_eased`] and
+/// [`fight_banner_exit_shrink_scale_eased`]; the legacy linear
+/// [`fight_banner_exit_px`] / [`fight_banner_exit_shrink_scale`] helpers
+/// stay unchanged for compatibility and tests.
 pub const FIGHT_BANNER_FADE_S: f32 = 0.35;
 /// Minimum alpha factor of the fight-banner breathing envelope: while the
 /// banner is active its alpha oscillates between this fraction and 100% of
@@ -834,20 +847,28 @@ pub const FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25;
 pub const FIGHT_BANNER_POP_S: f32 = 0.3;
 /// Vertical settle-slide distance (HUD px) of the match-start "FIGHT!"
 /// banner: right when it arms the text sits this far below its resting
-/// position and slides linearly up to rest over [`FIGHT_BANNER_POP_S`] via
-/// [`fight_banner_slide_px`], in sync with the arm-time font-size pop.
+/// position and slides up to rest over [`FIGHT_BANNER_POP_S`] along the
+/// quadratic ease-out of the runtime [`fight_banner_slide_px_eased`] helper
+/// (faster initial settle, zero slope at the end of the pop window), in sync
+/// with the arm-time font-size pop. The legacy linear [`fight_banner_slide_px`]
+/// helper stays unchanged for compatibility and tests.
 pub const FIGHT_BANNER_SLIDE_PX: f32 = 14.0;
 /// Upward exit-float distance (HUD px) of the match-start "FIGHT!" banner
 /// during its fade-out tail: while the banner fades over its last
 /// [`FIGHT_BANNER_FADE_S`] seconds it also drifts up by up to this many
-/// pixels via [`fight_banner_exit_px`], so the fading banner lifts away
-/// rather than just dissolving in place.
+/// pixels along the cubic smoothstep of the runtime
+/// [`fight_banner_exit_px_eased`] helper (zero velocity at the tail start and
+/// expiry), so the fading banner lifts away rather than just dissolving in
+/// place. The legacy linear [`fight_banner_exit_px`] helper stays unchanged
+/// for compatibility and tests.
 pub const FIGHT_BANNER_EXIT_PX: f32 = 6.0;
 /// Fractional font-size recede of the match-start "FIGHT!" banner during its
 /// final fade-out tail: as the banner fades over [`FIGHT_BANNER_FADE_S`] its
-/// font size also shrinks linearly by up to this fraction (10%, 84 px ->
-/// 75.6 px) via [`fight_banner_exit_shrink_scale`], so it recedes softly as
-/// it lifts away.
+/// font size also shrinks by up to this fraction (10%, 84 px -> 75.6 px)
+/// along the cubic smoothstep of the runtime
+/// [`fight_banner_exit_shrink_scale_eased`] helper, so it recedes softly as
+/// it lifts away. The legacy linear [`fight_banner_exit_shrink_scale`] helper
+/// stays unchanged for compatibility and tests.
 pub const FIGHT_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Base (trough) sRGB tint of the match-start "FIGHT!" banner: warm gold,
 /// identical to the previous inline colour. Interpolated toward
@@ -2354,6 +2375,9 @@ pub fn fight_banner_font_size_eased(timer: f32, duration: f32) -> f32 {
 /// offset (already-armed frames) and settled/expired/negative timers return
 /// 0.0. Always finite, bounded `0.0..=FIGHT_BANNER_SLIDE_PX`, non-decreasing
 /// as `timer` grows toward `duration`, deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`fight_banner_slide_px_eased`].
+#[allow(dead_code)] // legacy linear fight-banner curve kept for compatibility and tests; runtime uses fight_banner_slide_px_eased
 pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
         return 0.0;
@@ -2361,6 +2385,33 @@ pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
     FIGHT_BANNER_SLIDE_PX * (1.0 - t)
+}
+
+/// Eased runtime vertical settle-slide offset (HUD px, positive = downward /
+/// below the resting spot, written directly to `UiTransform.translation` y
+/// because screen Y grows downward) of the match-start "FIGHT!" banner at
+/// remaining `timer` seconds of `duration`: identical guards to
+/// [`fight_banner_slide_px`] (non-finite `timer` or `duration`, or
+/// non-positive `duration`, returns 0.0). Otherwise `elapsed = (duration -
+/// timer).max(0.0)` and `t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)`,
+/// and the quadratic ease-out `rest = 1.0 - t` returns
+/// `FIGHT_BANNER_SLIDE_PX * rest * rest`. Matches the legacy linear curve
+/// [`fight_banner_slide_px`] at the arm endpoint (`timer >= duration` -> 14
+/// px) and at pop end (`elapsed >= FIGHT_BANNER_POP_S` -> 0 px), but settles
+/// faster right after arming (strictly smaller inside the pop window, e.g.
+/// 7.875 px at 25% of [`FIGHT_BANNER_POP_S`], 3.5 px at 50%, 0.875 px at
+/// 75%) and eases out with zero slope at the end of the pop window. Always
+/// finite, bounded `0.0..=FIGHT_BANNER_SLIDE_PX`, non-increasing as elapsed
+/// grows (non-decreasing as `timer` grows toward `duration`), deterministic.
+/// Pure.
+pub fn fight_banner_slide_px_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    FIGHT_BANNER_SLIDE_PX * rest * rest
 }
 
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
@@ -2374,12 +2425,42 @@ pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32 {
 /// timer runs from the start of the fade tail down to 0 (clamping at 6 px
 /// for negative timers). Always finite, bounded `0.0..=FIGHT_BANNER_EXIT_PX`,
 /// non-increasing as `timer` grows, deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`fight_banner_exit_px_eased`].
+#[allow(dead_code)] // legacy linear fight-banner curve kept for compatibility and tests; runtime uses fight_banner_exit_px_eased
 pub fn fight_banner_exit_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
     }
     let remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S);
     FIGHT_BANNER_EXIT_PX * (1.0 - remaining / FIGHT_BANNER_FADE_S)
+}
+
+/// Eased runtime upward exit-float offset (HUD px, positive = upward drift,
+/// applied by subtracting from `UiTransform.translation` y because negative Y
+/// is upward on screen) of the match-start "FIGHT!" banner during its
+/// fade-out tail at remaining `timer` seconds: non-finite `timer` returns 0.0
+/// (no drift); otherwise `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)`,
+/// `f = (1.0 - remaining / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` returns
+/// `FIGHT_BANNER_EXIT_PX * s`. Holds the resting height while
+/// `timer >= FIGHT_BANNER_FADE_S` (0 px) and reaches `FIGHT_BANNER_EXIT_PX`
+/// (6 px) at expiry (clamped for negative timers), with zero velocity at both
+/// the start of the tail and expiry; matches the legacy linear curve
+/// [`fight_banner_exit_px`] at the endpoints and at the tail midpoint (3 px
+/// at timer `FIGHT_BANNER_FADE_S * 0.5`), trails it over the first half of
+/// the tail (0.9375 px at 75% remaining), and leads it over the second half
+/// (5.0625 px at 25% remaining). Always finite, bounded
+/// `0.0..=FIGHT_BANNER_EXIT_PX`, non-increasing as `timer` grows,
+/// deterministic. Pure.
+pub fn fight_banner_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S);
+    let f = (1.0 - remaining / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    FIGHT_BANNER_EXIT_PX * s
 }
 
 /// Font-size recede multiplier of the match-start "FIGHT!" banner during its
@@ -2394,12 +2475,43 @@ pub fn fight_banner_exit_px(timer: f32) -> f32 {
 /// pop when driving the pooled node's `FontSize`. Always finite, bounded
 /// `[1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
 /// non-decreasing as `timer` grows, deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`fight_banner_exit_shrink_scale_eased`].
+#[allow(dead_code)] // legacy linear fight-banner curve kept for compatibility and tests; runtime uses fight_banner_exit_shrink_scale_eased
 pub fn fight_banner_exit_shrink_scale(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 1.0;
     }
     let remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S);
     1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC * (1.0 - remaining / FIGHT_BANNER_FADE_S)
+}
+
+/// Eased runtime font-size recede multiplier of the match-start "FIGHT!"
+/// banner during its fade-out tail at remaining `timer` seconds: non-finite
+/// `timer` returns 1.0 (no shrink); otherwise `remaining =
+/// timer.clamp(0.0, FIGHT_BANNER_FADE_S)`, `f = (1.0 - remaining /
+/// FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)`, and the cubic smoothstep `s = f *
+/// f * (3.0 - 2.0 * f)` returns `1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC * s`.
+/// Keeps full size while `timer >= FIGHT_BANNER_FADE_S` (0.35 s) and recedes
+/// to `1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC` (0.90) at expiry (clamped for
+/// negative timers) with zero velocity at both the start of the tail and
+/// expiry; matches the legacy linear curve [`fight_banner_exit_shrink_scale`]
+/// at the endpoints and at the tail midpoint (0.95 at timer
+/// `FIGHT_BANNER_FADE_S * 0.5`), stays larger over the first half of the tail
+/// (0.984375 at 75% remaining), and shrinks further over the second half
+/// (0.915625 at 25% remaining). Multiplied with the eased
+/// [`fight_banner_font_size_eased`]`(timer, duration)` pop when driving the
+/// pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn fight_banner_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S);
+    let f = (1.0 - remaining / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC * s
 }
 
 /// sRGB tint of the match-start "FIGHT!" banner at time `t` seconds: a sine
@@ -6691,15 +6803,16 @@ fn update_hud(
     // (fight_banner_color_at). Its font size also pops at match start
     // (105 px down to 84 px) along a quadratic ease over FIGHT_BANNER_POP_S
     // of banner age (fight_banner_font_size_eased), with a synced settle rise
-    // slide over the same pop window
-    // (fight_banner_slide_px). During the fade tail it also drifts upward by
-    // up to FIGHT_BANNER_EXIT_PX px: the translation y is slide - exit
+    // slide over the same pop window along a quadratic ease-out
+    // (fight_banner_slide_px_eased). During the fade tail it also drifts
+    // upward by up to FIGHT_BANNER_EXIT_PX px along a cubic smoothstep
+    // (fight_banner_exit_px_eased): the translation y is slide - exit
     // (negative Y = upward on screen), so the fading banner lifts away
     // rather than just dissolving in place. In sync with that upward exit
     // float and fade, during the same fade tail its font size also recedes
-    // linearly by up to FIGHT_BANNER_EXIT_SHRINK_FRAC (10%, 84 px down to
-    // 75.6 px at expiry) via fight_banner_exit_shrink_scale multiplied onto
-    // the pop font size.
+    // along a cubic smoothstep by up to FIGHT_BANNER_EXIT_SHRINK_FRAC (10%,
+    // 84 px down to 75.6 px at expiry) via
+    // fight_banner_exit_shrink_scale_eased multiplied onto the pop font size.
     for (_text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -6710,20 +6823,21 @@ fn update_hud(
             // fade tail the synced exit shrink recedes it softly.
             let next = FontSize::Px(
                 fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)
-                    * fight_banner_exit_shrink_scale(hud.fight_banner_timer),
+                    * fight_banner_exit_shrink_scale_eased(hud.fight_banner_timer),
             );
             if font.font_size != next {
                 font.font_size = next;
             }
             // Synced settle rise slide plus fade-tail upward exit drift:
             // positive Y translation sits the banner 14 px below its resting
-            // spot right at arm (screen Y grows downward), rising linearly
-            // up to rest over the pop window; in the fade tail the exit
-            // float is subtracted (slide - exit; negative Y = upward), so
-            // the fading banner lifts away rather than just dissolving in
-            // place.
-            let slide = fight_banner_slide_px(hud.fight_banner_timer, FIGHT_BANNER_S);
-            let exit = fight_banner_exit_px(hud.fight_banner_timer);
+            // spot right at arm (screen Y grows downward), easing up to rest
+            // along a quadratic ease-out over the pop window
+            // (fight_banner_slide_px_eased); in the fade tail the cubic
+            // smoothstep exit float (fight_banner_exit_px_eased) is
+            // subtracted (slide - exit; negative Y = upward), so the fading
+            // banner lifts away rather than just dissolving in place.
+            let slide = fight_banner_slide_px_eased(hud.fight_banner_timer, FIGHT_BANNER_S);
+            let exit = fight_banner_exit_px_eased(hud.fight_banner_timer);
             let target = Val2::new(Val::Px(0.0), Val::Px(slide - exit));
             if tr.translation != target {
                 tr.translation = target;
@@ -17501,6 +17615,242 @@ mod tests {
                 assert!(prev <= s + 1e-6, "i={i} timer={timer} prev={prev} s={s}");
             }
         }
+    }
+
+    #[test]
+    fn fight_banner_eased_slide_and_exit_settle_smoothly() {
+        let pop = FIGHT_BANNER_POP_S;
+        let slide_px = FIGHT_BANNER_SLIDE_PX;
+        let fade = FIGHT_BANNER_FADE_S;
+        let exit_px = FIGHT_BANNER_EXIT_PX;
+        let frac = FIGHT_BANNER_EXIT_SHRINK_FRAC;
+        let dur = FIGHT_BANNER_S;
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+        assert!((slide_px - 14.0).abs() < 1e-6, "slide_px={slide_px}");
+        assert!((fade - 0.35).abs() < 1e-6, "fade={fade}");
+        assert!((exit_px - 6.0).abs() < 1e-6, "exit_px={exit_px}");
+        assert!((frac - 0.10).abs() < 1e-6, "frac={frac}");
+        assert!((dur - 0.9).abs() < 1e-6, "dur={dur}");
+
+        // Slide guards: non-finite timers, non-finite durations and
+        // non-positive durations all settle at exactly 0 px.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_slide_px_eased(bad, dur), 0.0, "timer={bad}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_slide_px_eased(0.5, bad), 0.0, "dur={bad}");
+        }
+        for bad in [0.0f32, -0.1] {
+            assert_eq!(fight_banner_slide_px_eased(0.5, bad), 0.0, "dur={bad}");
+        }
+
+        // Slide endpoints and quadratic ease-out samples in the pop window.
+        let arm = fight_banner_slide_px_eased(dur, dur);
+        assert!((arm - 14.0).abs() < 1e-4, "arm={arm}");
+        let over = fight_banner_slide_px_eased(dur + 1.0, dur);
+        assert!((over - 14.0).abs() < 1e-4, "over={over}");
+        let q1 = fight_banner_slide_px_eased(dur - pop * 0.25, dur);
+        assert!((q1 - 7.875).abs() < 1e-3, "q1={q1}");
+        let half = fight_banner_slide_px_eased(dur - pop * 0.5, dur);
+        assert!((half - 3.5).abs() < 1e-3, "half={half}");
+        let q3 = fight_banner_slide_px_eased(dur - pop * 0.75, dur);
+        assert!((q3 - 0.875).abs() < 1e-3, "q3={q3}");
+        let done = fight_banner_slide_px_eased(dur - pop, dur);
+        assert!((done - 0.0).abs() < 1e-4, "done={done}");
+        let late = fight_banner_slide_px_eased(dur - pop * 2.0, dur);
+        assert!((late - 0.0).abs() < 1e-4, "late={late}");
+
+        // Sweep over 1.5 pop windows of elapsed age: finite, bounded,
+        // non-increasing as elapsed grows, never above the legacy linear
+        // curve, and bitwise deterministic on repeated calls.
+        let mut prev = f32::INFINITY;
+        for i in 0..=99 {
+            let elapsed = pop * 1.5 * i as f32 / 99.0;
+            let timer = dur - elapsed;
+            let v = fight_banner_slide_px_eased(timer, dur);
+            assert!(v.is_finite(), "i={i} v={v}");
+            assert!(
+                (-1e-4..=slide_px + 1e-4).contains(&v),
+                "i={i} elapsed={elapsed} v={v}"
+            );
+            assert!(v <= prev + 1e-4, "i={i} prev={prev} v={v}");
+            assert!(
+                v <= fight_banner_slide_px(timer, dur) + 1e-4,
+                "i={i} elapsed={elapsed} v={v}"
+            );
+            assert_eq!(
+                v.to_bits(),
+                fight_banner_slide_px_eased(timer, dur).to_bits(),
+                "i={i}"
+            );
+            prev = v;
+        }
+
+        // Exit guards: non-finite timers never float or shrink.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_exit_px_eased(bad), 0.0, "timer={bad}");
+            assert_eq!(
+                fight_banner_exit_shrink_scale_eased(bad),
+                1.0,
+                "timer={bad}"
+            );
+        }
+
+        // Hold through the live banner and at the start of the fade tail.
+        for timer in [fade, 0.5, 0.8] {
+            let e = fight_banner_exit_px_eased(timer);
+            let s = fight_banner_exit_shrink_scale_eased(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} exit={e}");
+            assert!((s - 1.0).abs() < 1e-6, "timer={timer} shrink={s}");
+        }
+        // Expiry and negative timers clamp at the full exit float/shrink.
+        for timer in [0.0f32, -0.2] {
+            let e = fight_banner_exit_px_eased(timer);
+            let s = fight_banner_exit_shrink_scale_eased(timer);
+            assert!((e - exit_px).abs() < 1e-6, "timer={timer} exit={e}");
+            assert!((s - (1.0 - frac)).abs() < 1e-6, "timer={timer} shrink={s}");
+        }
+        // Cubic smoothstep samples through the fade tail: trailing the linear
+        // ramp over the first half, leading it over the second half.
+        let e3 = fight_banner_exit_px_eased(fade * 0.75);
+        let s3 = fight_banner_exit_shrink_scale_eased(fade * 0.75);
+        assert!((e3 - 0.9375).abs() < 1e-4, "e3={e3}");
+        assert!((s3 - 0.984375).abs() < 1e-5, "s3={s3}");
+        let eh = fight_banner_exit_px_eased(fade * 0.5);
+        let sh = fight_banner_exit_shrink_scale_eased(fade * 0.5);
+        assert!((eh - 3.0).abs() < 1e-4, "eh={eh}");
+        assert!((sh - 0.95).abs() < 1e-5, "sh={sh}");
+        let e1 = fight_banner_exit_px_eased(fade * 0.25);
+        let s1 = fight_banner_exit_shrink_scale_eased(fade * 0.25);
+        assert!((e1 - 5.0625).abs() < 1e-4, "e1={e1}");
+        assert!((s1 - 0.915625).abs() < 1e-5, "s1={s1}");
+
+        // Sweep the fade tail by remaining timer: exit float is bounded and
+        // non-increasing as the timer grows, shrink is bounded and
+        // non-decreasing as the timer grows, both bitwise deterministic.
+        let mut prev_exit = fight_banner_exit_px_eased(0.0);
+        let mut prev_shrink = fight_banner_exit_shrink_scale_eased(0.0);
+        for i in 0..=99 {
+            let timer = fade * i as f32 / 99.0;
+            let e = fight_banner_exit_px_eased(timer);
+            let s = fight_banner_exit_shrink_scale_eased(timer);
+            assert!(e.is_finite(), "i={i} exit={e}");
+            assert!(s.is_finite(), "i={i} shrink={s}");
+            assert!(
+                (-1e-5..=exit_px + 1e-5).contains(&e),
+                "i={i} timer={timer} exit={e}"
+            );
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s),
+                "i={i} timer={timer} shrink={s}"
+            );
+            if i > 0 {
+                assert!(e <= prev_exit + 1e-5, "i={i} prev={prev_exit} exit={e}");
+                assert!(
+                    s >= prev_shrink - 1e-5,
+                    "i={i} prev={prev_shrink} shrink={s}"
+                );
+            }
+            assert_eq!(
+                e.to_bits(),
+                fight_banner_exit_px_eased(timer).to_bits(),
+                "i={i}"
+            );
+            assert_eq!(
+                s.to_bits(),
+                fight_banner_exit_shrink_scale_eased(timer).to_bits(),
+                "i={i}"
+            );
+            prev_exit = e;
+            prev_shrink = s;
+        }
+    }
+
+    #[test]
+    fn fight_banner_eased_slide_and_exit_match_legacy_and_settle_faster() {
+        let dur = FIGHT_BANNER_S;
+        let pop = FIGHT_BANNER_POP_S;
+        let fade = FIGHT_BANNER_FADE_S;
+
+        // Slide matches the legacy linear curve at arm, settled, expired and
+        // over-armed timers.
+        for timer in [dur, dur - pop, dur - pop * 2.0, 0.5, dur + 1.0] {
+            let eased = fight_banner_slide_px_eased(timer, dur);
+            let legacy = fight_banner_slide_px(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+        }
+        // Inside the pop window the quadratic ease-out settles strictly
+        // faster than the legacy linear ramp and never undershoots 0.
+        for frac in [0.25f32, 0.5, 0.75] {
+            let timer = dur - pop * frac;
+            let eased = fight_banner_slide_px_eased(timer, dur);
+            let legacy = fight_banner_slide_px(timer, dur);
+            assert!(
+                eased <= legacy - 1e-3,
+                "frac={frac} eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= -1e-4, "frac={frac} eased={eased}");
+        }
+
+        // Exit float and shrink match the legacy curves at hold, expiry and
+        // the fade-tail midpoint.
+        for timer in [0.0f32, -0.2, fade, 0.5] {
+            let eased_exit = fight_banner_exit_px_eased(timer);
+            let legacy_exit = fight_banner_exit_px(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            let eased_shrink = fight_banner_exit_shrink_scale_eased(timer);
+            let legacy_shrink = fight_banner_exit_shrink_scale(timer);
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+        let mid_e = fight_banner_exit_px_eased(fade * 0.5);
+        let mid_le = fight_banner_exit_px(fade * 0.5);
+        assert!((mid_e - mid_le).abs() < 1e-5, "mid_e={mid_e} le={mid_le}");
+        let mid_s = fight_banner_exit_shrink_scale_eased(fade * 0.5);
+        let mid_ls = fight_banner_exit_shrink_scale(fade * 0.5);
+        assert!((mid_s - mid_ls).abs() < 1e-5, "mid_s={mid_s} ls={mid_ls}");
+
+        // First half of the tail (f = 0.25): eased exit trails the linear
+        // ramp and the ease holds a larger size.
+        let q3_e = fight_banner_exit_px_eased(fade * 0.75);
+        let q3_le = fight_banner_exit_px(fade * 0.75);
+        assert!(q3_e <= q3_le - 1e-3, "q3_e={q3_e} le={q3_le}");
+        let q3_s = fight_banner_exit_shrink_scale_eased(fade * 0.75);
+        let q3_ls = fight_banner_exit_shrink_scale(fade * 0.75);
+        assert!(q3_s >= q3_ls + 1e-4, "q3_s={q3_s} ls={q3_ls}");
+
+        // Second half of the tail (f = 0.75): eased exit leads the linear ramp
+        // and the ease has shrunk further.
+        let q1_e = fight_banner_exit_px_eased(fade * 0.25);
+        let q1_le = fight_banner_exit_px(fade * 0.25);
+        assert!(q1_e >= q1_le + 1e-3, "q1_e={q1_e} le={q1_le}");
+        let q1_s = fight_banner_exit_shrink_scale_eased(fade * 0.25);
+        let q1_ls = fight_banner_exit_shrink_scale(fade * 0.25);
+        assert!(q1_s <= q1_ls - 1e-4, "q1_s={q1_s} ls={q1_ls}");
+
+        // Deterministic on repeated calls.
+        let exit_probe = fade * 0.3;
+        assert_eq!(
+            fight_banner_exit_px_eased(exit_probe).to_bits(),
+            fight_banner_exit_px_eased(exit_probe).to_bits()
+        );
+        assert_eq!(
+            fight_banner_exit_shrink_scale_eased(exit_probe).to_bits(),
+            fight_banner_exit_shrink_scale_eased(exit_probe).to_bits()
+        );
+        let slide_probe = dur - pop * 0.3;
+        assert_eq!(
+            fight_banner_slide_px_eased(slide_probe, dur).to_bits(),
+            fight_banner_slide_px_eased(slide_probe, dur).to_bits()
+        );
     }
 
     #[test]
