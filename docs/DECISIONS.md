@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#897)
+## Client feature/graphics pass (2026-12-15, PRs #394-#899)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5321,6 +5321,33 @@
   `tracer_shimmer_bounded_guards_and_periodic` and
   `tracer_shimmered_tint_scales_tint_and_guards` added (existing tests
   unchanged; 835 tests at merge).
+- **Grapple anchor attach spin-in (#899)**: `grapple_aim.rs` adds documented
+  public constant `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD: f32 = 1.2` right
+  after `GRAPPLE_ANCHOR_ATTACH_GLOW_AMP` (before
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`), plus documented pure guarded
+  `pub fn grapple_anchor_attach_spin_boost(age: f32) -> f32` right after
+  `grapple_anchor_attach_wobble` (before `grapple_anchor_glow`): exactly
+  0.0 for non-finite `age`; otherwise `u = (age /
+  GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`
+  (`GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22`) and it returns
+  `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * u * (2.0 - u)`, an ease-out curve
+  from 0.0 at attach to 1.2 rad at the end of the 0.22 s window, then
+  clamped at that phase offset for older ages. Its derivative
+  `2.0 * AMP * (1.0 - u) / S` starts at about 10.9 rad/s of extra spin right
+  at attach and tapers linearly to 0, so the twirl joins the steady reverse
+  Y spin smoothly; always finite, bounded `0.0..=1.2` rad, non-decreasing
+  with age, deterministic. Wired in `update_grapple_anchor`: added
+  `let spin_boost = grapple_anchor_attach_spin_boost(*attach_age);` next to
+  pop/wobble, and the rotation becomes
+  `Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost) *
+  Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`
+  (`GRAPPLE_ANCHOR_SPIN_RATE = -1.2` rad/s). Attach pop/glow/wobble, scale,
+  visibility, translation, the hidden branch and the aim marker stay
+  untouched. Module attached-anchor paragraph, `update_grapple_anchor` doc
+  comment and constant/helper docs updated; tests
+  `grapple_anchor_attach_spin_boost_twirls_and_guards` and
+  `grapple_anchor_attach_spin_boost_keeps_rest_and_settles` added
+  (existing tests unchanged; 837 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
