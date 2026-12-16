@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#766)
+## Client feature/graphics pass (2026-12-15, PRs #394-#768)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3581,6 +3581,26 @@
   `reload_flash_duration_for_values_and_bounds`,
   `reload_flash_alpha_for_and_color_for_parity_and_scaling` and
   `ammo_font_size_for_scales_punch_window` added (690 tests at merge).
+- **Cloud drift wind gust (#768)**: `sky.rs` adds `LOW_CLOUD_GUST_AMP_M =
+  0.8` and `LOW_CLOUD_GUST_RAD_PER_S = 0.25` (low layer) plus
+  `HIGH_CLOUD_GUST_AMP_M = 1.2` and `HIGH_CLOUD_GUST_RAD_PER_S = 0.3`
+  (high layer) right after `HIGH_CLOUD_DRIFT_MPS`, and pure
+  `cloud_drift_offset(elapsed, base_speed_mps, gust_amp_m,
+  gust_rate_rad_per_s)` = `e * base_speed_mps + gust_amp_m * sin(e *
+  gust_rate_rad_per_s)` with `e = elapsed.max(0.0)` (negative elapsed
+  clamps to 0; any non-finite input returns 0.0), plus pure
+  `cloud_drift_x(..., wrap_span_m)` = `cloud_drift_offset(...) %
+  wrap_span_m - wrap_span_m * 0.5` (any non-finite input or non-finite/
+  non-positive span returns 0.0; at elapsed 0.0 with the 320 m span still
+  exactly -160 m). `drift_clouds` now calls `cloud_drift_x` for both
+  layers with the unchanged `CLOUD_DRIFT_WRAP_SPAN_M = 320.0`: low
+  0.4 m/s base + 0.8 m gust at 0.25 rad/s (instantaneous speed 0.2..0.6
+  m/s), high 0.75 m/s base + 1.2 m gust at 0.3 rad/s (0.39..1.11 m/s), so
+  both always drift forward; `centre_x` lookup, translation writes, mesh
+  data and breath/tint phases are unchanged. Module cloud paragraph,
+  gust constant docs, `cloud_drift_offset` / `cloud_drift_x` /
+  `drift_clouds` docs updated; tests `cloud_drift_offset_gust_and_guards`
+  and `cloud_drift_x_wraps_bounds_and_guards` added (692 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

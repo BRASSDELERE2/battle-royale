@@ -814,8 +814,17 @@ Working, in the current build:
   `LOW_CLOUD_TINT_RAD_PER_S = 0.45` rad/s (~13.96 s cycle, slower than the
   high layer so the layers drift out of phase; non-finite time stays
   neutral), with alpha fixed at 1.0 so the layer stays opaque and the
-  shared material written only when changed (drift, high layer, dome and
-  sun disc unchanged)),
+  shared material written only when changed (high layer alpha/tint, dome
+  and sun disc unchanged), while both drifting cloud layers now ride a
+  gentle sinusoidal wind gust via `cloud_drift_offset` (linear drift plus
+  `gust_amp * sin(elapsed * gust_rate)`) and `cloud_drift_x` (same
+  `% span - span * 0.5` wrap over the unchanged 320 m span; elapsed-0
+  offset still -160 m; guards: non-finite inputs or non-finite/non-positive
+  span -> 0.0; negative elapsed clamped to 0.0): low layer 0.4 m/s base +
+  0.8 m amplitude at 0.25 rad/s -> instantaneous speed 0.2..0.6 m/s, high
+  layer 0.75 m/s base + 1.2 m at 0.3 rad/s -> 0.39..1.11 m/s, both layers
+  always drifting forward, wired in `drift_clouds`; mesh data, breath/tint
+  phases and wrap span unchanged),
   High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
