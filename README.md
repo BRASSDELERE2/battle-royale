@@ -1297,13 +1297,23 @@ Working, in the current build:
   phase)` (`LOOT_BEAM_SHIMMER_AMP = 0.06`,
   `LOOT_BEAM_SHIMMER_RATE_RAD_PER_S = 2.6`), returning exactly 1.0 for
   non-finite time or phase, bounded 0.94..=1.06, positive and periodic with
-  period ~2.4 s, layered uniformly across X/Y/Z in the loot update loop as
-  `loot_beam_scale_for(...) * Vec3::splat(loot_beam_shimmer(t, phase))` with
-  the per-slot `phase = slot_index * 0.9` so neighbouring beacons shimmer
-  out of step on top of the per-weapon base beacon scale and the
-  highlighted-slot breathing, while beam position/height centring, crate
-  transforms, highlight lift/bob/spin/wobble and the existing helpers stay
-  unchanged; hovering crates
+  period ~2.4 s, and each weapon class now also scales the shimmer tempo via
+  `loot_beam_shimmer_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85, lmg
+  0.9, smg 1.3, rifle/unknown/empty 1.0; bounds
+  `LOOT_BEAM_SHIMMER_RATE_SCALE_MIN = 0.8`,
+  `LOOT_BEAM_SHIMMER_RATE_SCALE_MAX = 1.3`) through
+  `loot_beam_shimmer_for(weapon_id, t, phase)` =
+  `loot_beam_shimmer(t * rate_scale, phase)`, wired in `update_loot_visuals`
+  as `loot_beam_scale_for(...) * Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase))`
+  with the per-slot `phase = slot_index * 0.9` so neighbouring beacons shimmer
+  out of step and heavy beacons shimmer a little slower while the SMG's
+  quicker; rifle/unknown/empty ids reproduce `loot_beam_shimmer(t, phase)`
+  exactly, non-finite time/phase still return 1.0 and the multiplier stays
+  bounded 0.94..=1.06, layered uniformly across X/Y/Z on top of the per-weapon
+  base beacon scale and the highlighted-slot breathing, while beam
+  position/height centring, crate transforms, highlight
+  lift/bob/spin/wobble, the `loot_beam_shimmer` helper body/signature and the
+  other existing helpers stay unchanged; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin, and that wobble
   amplitude now scales per weapon via `loot_wobble_for(t, phase, weapon_id)` /

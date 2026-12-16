@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#836)
+## Client feature/graphics pass (2026-12-15, PRs #394-#838)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4510,6 +4510,30 @@
   `menu_button_color_at_breathes_only_active_hover_selected` added
   (existing tests unchanged; 766 on its branch, 768 on main with both
   merged).
+- **Per-weapon loot beacon shimmer tempo (#838)**: `loot_visual.rs` adds
+  documented `#[allow(dead_code)]` public constants
+  `LOOT_BEAM_SHIMMER_RATE_SCALE_MIN: f32 = 0.8` and
+  `LOOT_BEAM_SHIMMER_RATE_SCALE_MAX: f32 = 1.3` right after
+  `LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`, plus pure
+  `pub fn loot_beam_shimmer_rate_scale(weapon_id: &str) -> f32` after
+  `loot_beam_shimmer`: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle and
+  unknown/empty ids 1.0 (heavy beacons shimmer a little slower, the SMG's
+  quicker, rifle baseline stays at `LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`);
+  finite, positive, bounded 0.8..=1.3, deterministic. Pure
+  `pub fn loot_beam_shimmer_for(weapon_id: &str, t: f32, phase: f32) -> f32`
+  returns `loot_beam_shimmer(t * loot_beam_shimmer_rate_scale(weapon_id),
+  phase)`, so rifle/unknown/empty ids (rate 1.0) reproduce
+  `loot_beam_shimmer(t, phase)` exactly; non-finite `t` or `phase` returns
+  1.0, bounded 0.94..=1.06, positive, finite and deterministic. Wired in the
+  `update_loot_visuals` loop: `btf.scale = loot_beam_scale_for(...) *
+  Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase))` replaces
+  `loot_beam_shimmer(t, phase)`; `loot_beam_shimmer` body/signature stay
+  unchanged and remain runtime-reachable via the `_for` helper, and highlight
+  scaling/lift, bob/spin/wobble, beam position and materials are unchanged.
+  Module marker-beam paragraph, loop comment and constant/helper docs
+  updated; tests `loot_beam_shimmer_rate_scale_per_weapon_and_catalog` and
+  `loot_beam_shimmer_for_scales_tempo_and_guards` added (existing tests
+  unchanged; 770 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
