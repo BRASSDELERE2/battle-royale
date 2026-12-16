@@ -60,15 +60,28 @@
 //! rather than sliding in straight parallel lines. Non-finite time contributes
 //! no sway.
 //!
+//! Per-mote sway tempo: every mote also sways at its own deterministic tempo.
+//! Pure [`mote_sway_rate_scale`]`(index)` hashes salt 0x53_57_41_59 into
+//! [`MOTE_SWAY_RATE_SCALE_MIN`, `MOTE_SWAY_RATE_SCALE_MAX`] (0.75..=1.3), and
+//! [`mote_sway_tempo`]`(index, t)` evaluates the same Lissajous sway as
+//! [`mote_sway`] with angular rate `MOTE_SWAY_RATE_RAD_PER_S * scale`, so
+//! neighbouring motes meander at staggered rates instead of one shared tempo.
+//! The live runtime path [`mote_position_tempo`]`(index, camera, t)` layers
+//! [`mote_drift_scale`] drift, the per-mote tempo sway and the shared
+//! [`mote_gust`] before wrapping and fading; legacy constant-sway
+//! [`mote_position_at`] and [`mote_sway`] stay unchanged for compatibility and
+//! tests.
+//!
 //! Per-mote drift pace: each mote's linear drift term `MOTE_DRIFT_MPS * t` is
 //! scaled uniformly along the drift vector by a deterministic per-index factor
 //! from [`mote_drift_scale`] in [`MOTE_DRIFT_SCALE_MIN`, `MOTE_DRIFT_SCALE_MAX`]
 //! (0.75..=1.25, hashed from the index with SplitMix64 `hash_unit`), so
 //! neighbouring motes slide past one another gradually instead of holding
-//! formation. The live path uses [`mote_position_at`] while the base
-//! [`mote_position`] keeps the constant 1.0 drift for compatibility and tests.
-//! Per-mote sway, shared gust, wrap, fade and twinkle/size/tint stay unchanged;
-//! non-finite inputs are guarded exactly as before.
+//! formation. The live path layers this drift with the per-mote tempo sway in
+//! [`mote_position_tempo`], while the base [`mote_position`] keeps the constant
+//! 1.0 drift and [`mote_position_at`] keeps the legacy constant-tempo sway for
+//! compatibility and tests. Shared gust, wrap, fade and twinkle/size/tint stay
+//! unchanged; non-finite inputs are guarded exactly as before.
 //!
 //! Shared gust: all motes also share one slow wind-gust offset from
 //! [`mote_gust`]`(t)`: amplitude [`MOTE_GUST_AMP_M`] (0.22 m) on X with
@@ -131,6 +144,14 @@ pub const MOTE_DRIFT_MPS: Vec3 = Vec3::new(0.10, 0.04, 0.06);
 /// formation. 1.0 is the neutral pace (the bounds are symmetric around it).
 pub const MOTE_DRIFT_SCALE_MIN: f32 = 0.75;
 pub const MOTE_DRIFT_SCALE_MAX: f32 = 1.25;
+/// Lower bound of the per-mote sway tempo multiplier: the slowest motes sway
+/// at 0.75x the base [`MOTE_SWAY_RATE_RAD_PER_S`] (0.375 rad/s), via
+/// [`mote_sway_rate_scale`].
+pub const MOTE_SWAY_RATE_SCALE_MIN: f32 = 0.75;
+/// Upper bound of the per-mote sway tempo multiplier: the quickest motes sway
+/// at 1.3x the base [`MOTE_SWAY_RATE_RAD_PER_S`] (0.65 rad/s), via
+/// [`mote_sway_rate_scale`].
+pub const MOTE_SWAY_RATE_SCALE_MAX: f32 = 1.3;
 /// Amplitude (metres) of the gentle per-mote Lissajous sway layered on top
 /// of the linear drift: X and Z each swing `+/- MOTE_SWAY_AMP_M` and Y
 /// swings `+/- MOTE_SWAY_AMP_M * MOTE_SWAY_Y_SCALE`.
@@ -313,6 +334,45 @@ pub fn mote_sway(index: usize, t: f32) -> Vec3 {
         return Vec3::ZERO;
     }
     let rate = t * MOTE_SWAY_RATE_RAD_PER_S;
+    let px = hash_unit(index, 0x55_00) * std::f32::consts::TAU;
+    let py = hash_unit(index, 0x56_00) * std::f32::consts::TAU;
+    let pz = hash_unit(index, 0x57_00) * std::f32::consts::TAU;
+    Vec3::new(
+        (rate + px).sin(),
+        (rate * 0.8 + py).sin() * MOTE_SWAY_Y_SCALE,
+        (rate * 1.1 + pz).cos(),
+    ) * MOTE_SWAY_AMP_M
+}
+
+/// Deterministic per-mote sway tempo multiplier in
+/// [`MOTE_SWAY_RATE_SCALE_MIN`, `MOTE_SWAY_RATE_SCALE_MAX`] (0.75..=1.3):
+/// `s = hash_unit(index, 0x53_57_41_59)` interpolates linearly from the min
+/// to the max, so neighbouring motes sway at staggered rates instead of one
+/// shared tempo. Always finite and bounded 0.75..=1.3, deterministic and
+/// distinct per index. Pure.
+pub fn mote_sway_rate_scale(index: usize) -> f32 {
+    let s = hash_unit(index, 0x53_57_41_59);
+    MOTE_SWAY_RATE_SCALE_MIN + (MOTE_SWAY_RATE_SCALE_MAX - MOTE_SWAY_RATE_SCALE_MIN) * s
+}
+
+/// Per-mote tempo-aware sway offset (metres) at time `t` (seconds): zero for
+/// non-finite `t`; otherwise identical to [`mote_sway`] but oscillating at
+/// `rate = t * MOTE_SWAY_RATE_RAD_PER_S * mote_sway_rate_scale(index)` with
+/// the same per-axis phases (`hash_unit(index, 0x55_00 / 0x56_00 / 0x57_00) *
+/// TAU`) and axis factors, returning
+/// `Vec3::new((rate + px).sin(), (rate * 0.8 + py).sin() * MOTE_SWAY_Y_SCALE, (rate * 1.1 + pz).cos()) * MOTE_SWAY_AMP_M`.
+/// Equivalently `mote_sway_tempo(index, t) == mote_sway(index, t *
+/// mote_sway_rate_scale(index))`. Bounded `|x|, |z| <= MOTE_SWAY_AMP_M` and
+/// `|y| <= MOTE_SWAY_AMP_M * MOTE_SWAY_Y_SCALE`, finite, deterministic and
+/// pure. The X harmonic repeats with the per-mote period
+/// `TAU / (MOTE_SWAY_RATE_RAD_PER_S * scale)`; because the Y and Z harmonics
+/// run at 0.8x and 1.1x that rate (4/5 and 11/10), the full vector repeats
+/// every ten X periods.
+pub fn mote_sway_tempo(index: usize, t: f32) -> Vec3 {
+    if !t.is_finite() {
+        return Vec3::ZERO;
+    }
+    let rate = t * MOTE_SWAY_RATE_RAD_PER_S * mote_sway_rate_scale(index);
     let px = hash_unit(index, 0x55_00) * std::f32::consts::TAU;
     let py = hash_unit(index, 0x56_00) * std::f32::consts::TAU;
     let pz = hash_unit(index, 0x57_00) * std::f32::consts::TAU;
@@ -513,19 +573,24 @@ pub fn mote_tint_tempo(index: usize, t: f32) -> [f32; 3] {
     ]
 }
 
-/// Shared position/opacity math for [`mote_position`] and
-/// [`mote_position_at`]: drift term scaled by `drift_scale`.
-fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32) -> (Vec3, f32) {
+/// Shared wrapping/fade math for [`mote_position_with_drift`] and
+/// [`mote_position_tempo`]: sums the fixed offset, the drift term scaled by
+/// `drift_scale`, the supplied `sway` offset and the shared gust, then wraps
+/// each axis into the camera-centred box and fades by distance.
+fn mote_position_with_sway(
+    index: usize,
+    camera: Vec3,
+    t: f32,
+    drift_scale: f32,
+    sway: Vec3,
+) -> (Vec3, f32) {
     let camera = if camera.is_finite() {
         camera
     } else {
         Vec3::ZERO
     };
     let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
-    let raw = mote_offset(index)
-        + MOTE_DRIFT_MPS * (t * drift_scale)
-        + mote_sway(index, t)
-        + mote_gust(t);
+    let raw = mote_offset(index) + MOTE_DRIFT_MPS * (t * drift_scale) + sway + mote_gust(t);
     let pos = Vec3::new(
         wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
         wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
@@ -535,9 +600,17 @@ fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32
     (pos, mote_alpha(dist))
 }
 
+/// Shared position/opacity math for [`mote_position`] and
+/// [`mote_position_at`]: drift term scaled by `drift_scale` and the baseline
+/// constant-tempo [`mote_sway`].
+fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32) -> (Vec3, f32) {
+    let t_s = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    mote_position_with_sway(index, camera, t, drift_scale, mote_sway(index, t_s))
+}
+
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`: the constant-drift baseline used by compatibility
-/// callers and tests (the live path uses [`mote_position_at`]).
+/// callers and tests (the live path uses [`mote_position_tempo`]).
 ///
 /// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`], layers the
 /// gentle per-mote [`mote_sway`] offset and the shared [`mote_gust`] offset on
@@ -547,20 +620,45 @@ fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32
 /// is treated as 0.0 (drift start) and a non-finite `camera` as
 /// `Vec3::ZERO`, so the result is always finite. Deterministic in
 /// `(index, camera, t)`.
-#[allow(dead_code)] // constant-drift API kept for compatibility and tests; the live path uses mote_position_at
+#[allow(dead_code)] // constant-drift API kept for compatibility and tests; the live path uses mote_position_tempo
 pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
     mote_position_with_drift(index, camera, t, 1.0)
 }
 
-/// Live per-mote world position and opacity at time `t` for a camera at
+/// Legacy per-mote world position and opacity at time `t` for a camera at
 /// `camera`, identical to [`mote_position`] except the linear drift term is
 /// scaled uniformly by [`mote_drift_scale`]`(index)` so each mote drifts at
 /// its own deterministic pace while still wrapping around the camera-centred
-/// box and fading before the wrap edges. Non-finite `t` is treated as 0.0
-/// and a non-finite `camera` as `Vec3::ZERO`; always finite and
-/// deterministic in `(index, camera, t)`. Pure.
+/// box and fading before the wrap edges. Uses the constant-tempo
+/// [`mote_sway`]; the live path uses [`mote_position_tempo`]. Non-finite `t`
+/// is treated as 0.0 and a non-finite `camera` as `Vec3::ZERO`; always finite
+/// and deterministic in `(index, camera, t)`. Pure.
+#[allow(dead_code)] // constant-sway live API kept for compatibility and tests; runtime uses mote_position_tempo
 pub fn mote_position_at(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
     mote_position_with_drift(index, camera, t, mote_drift_scale(index))
+}
+
+/// Live per-mote world position and opacity at time `t` for a camera at
+/// `camera`, identical to [`mote_position_at`] except it layers the per-mote
+/// tempo sway from [`mote_sway_tempo`]`(index, t)` instead of the
+/// constant-tempo [`mote_sway`]: linear drift is scaled by
+/// [`mote_drift_scale`]`(index)` and sway oscillates at
+/// [`mote_sway_rate_scale`]`(index)` times
+/// [`MOTE_SWAY_RATE_RAD_PER_S`], then the offset-plus-drift-plus-sway-plus-
+/// gust sum is wrapped per axis into the camera-centred [`MOTE_BOX_HALF`] box
+/// with [`wrap_axis`] and faded by [`mote_alpha`] of the distance from
+/// `camera`. Non-finite `t` is treated as 0.0 and a non-finite `camera` as
+/// `Vec3::ZERO`; always finite and deterministic in `(index, camera, t)`.
+/// Pure.
+pub fn mote_position_tempo(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
+    let t_s = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    mote_position_with_sway(
+        index,
+        camera,
+        t,
+        mote_drift_scale(index),
+        mote_sway_tempo(index, t_s),
+    )
 }
 
 /// Build the initial merged mote mesh: [`MOTE_COUNT`] axis-aligned cubes of
@@ -695,7 +793,7 @@ fn update_motes(
         .zip(sizes.iter_mut())
         .enumerate()
     {
-        let (pos, a) = mote_position_at(index, camera, t);
+        let (pos, a) = mote_position_tempo(index, camera, t);
         *centre = pos;
         *alpha = a * mote_twinkle_tempo(index, t);
         *size = mote_size_scale_tempo(index, t);
@@ -1050,6 +1148,201 @@ mod tests {
             }
         }
         assert!(any_sway_moved, "sway did not visibly move any mote");
+    }
+
+    #[test]
+    fn mote_sway_tempo_scales_rate_per_mote_and_guards() {
+        let lo = MOTE_SWAY_RATE_SCALE_MIN;
+        let hi = MOTE_SWAY_RATE_SCALE_MAX;
+        assert!((lo - 0.75).abs() < 1e-6, "tempo floor {lo} should be 0.75");
+        assert!((hi - 1.3).abs() < 1e-6, "tempo ceiling {hi} should be 1.3");
+        assert!(lo > 0.0 && lo < 1.0, "lo {lo}");
+        assert!(hi > lo, "hi {hi} must exceed lo {lo}");
+
+        let mut distinct: Vec<i32> = Vec::with_capacity(MOTE_COUNT);
+        for index in 0..MOTE_COUNT {
+            let scale = mote_sway_rate_scale(index);
+            assert!(
+                scale.is_finite(),
+                "mote {index} tempo scale {scale} not finite"
+            );
+            assert!(
+                (lo - 1e-6..=hi + 1e-6).contains(&scale),
+                "mote {index} tempo scale {scale} outside [{lo}, {hi}]"
+            );
+            assert_eq!(
+                scale.to_bits(),
+                mote_sway_rate_scale(index).to_bits(),
+                "mote {index} tempo scale not deterministic"
+            );
+            distinct.push((scale * 1000.0).round() as i32);
+        }
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert!(
+            distinct.len() >= 8,
+            "only {} distinct sway tempo scales across the pool",
+            distinct.len()
+        );
+
+        let amp = MOTE_SWAY_AMP_M;
+        let y_scale = MOTE_SWAY_Y_SCALE;
+        let rate = MOTE_SWAY_RATE_RAD_PER_S;
+        for index in 0..8 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    mote_sway_tempo(index, bad),
+                    Vec3::ZERO,
+                    "mote {index} tempo sway at bad t={bad} should be zero"
+                );
+            }
+            let at_zero_tempo = mote_sway_tempo(index, 0.0);
+            let at_zero_base = mote_sway(index, 0.0);
+            assert!(
+                (at_zero_tempo - at_zero_base).length() < 1e-6,
+                "mote {index} tempo sway at t=0 {at_zero_tempo:?} != base {at_zero_base:?}"
+            );
+            let scale = mote_sway_rate_scale(index);
+            for t in [0.7f32, 2.3, 9.1] {
+                let sway = mote_sway_tempo(index, t);
+                let expected = mote_sway(index, t * scale);
+                let sway_arr = sway.to_array();
+                let expected_arr = expected.to_array();
+                for axis in 0..3 {
+                    assert!(
+                        (sway_arr[axis] - expected_arr[axis]).abs() < 1e-5,
+                        "mote {index} tempo sway axis {axis} at t={t}: {} != {}",
+                        sway_arr[axis],
+                        expected_arr[axis]
+                    );
+                }
+                assert!(
+                    sway.is_finite(),
+                    "mote {index} tempo sway at t={t} not finite"
+                );
+                assert!(
+                    sway.x.abs() <= amp + 1e-5,
+                    "mote {index} x {} at t={t}",
+                    sway.x
+                );
+                assert!(
+                    sway.z.abs() <= amp + 1e-5,
+                    "mote {index} z {} at t={t}",
+                    sway.z
+                );
+                assert!(
+                    sway.y.abs() <= amp * y_scale + 1e-5,
+                    "mote {index} y {} at t={t}",
+                    sway.y
+                );
+                let again = mote_sway_tempo(index, t);
+                assert_eq!(sway.x.to_bits(), again.x.to_bits());
+                assert_eq!(sway.y.to_bits(), again.y.to_bits());
+                assert_eq!(sway.z.to_bits(), again.z.to_bits());
+            }
+            let period = TAU / (rate * scale);
+            let here = mote_sway_tempo(index, 0.7);
+            let shifted_x = mote_sway_tempo(index, 0.7 + period);
+            assert!(
+                (here.x - shifted_x.x).abs() < 1e-4,
+                "mote {index} tempo sway x not periodic: {} vs {}",
+                here.x,
+                shifted_x.x
+            );
+            // Y and Z harmonics run at 0.8x (4/5) and 1.1x (11/10) the X
+            // rate, so the full vector returns after ten X periods.
+            let shifted = mote_sway_tempo(index, 0.7 + 10.0 * period);
+            let here_arr = here.to_array();
+            let shifted_arr = shifted.to_array();
+            for axis in 0..3 {
+                assert!(
+                    (here_arr[axis] - shifted_arr[axis]).abs() < 1e-4,
+                    "mote {index} tempo sway axis {axis} not periodic: {} vs {}",
+                    here_arr[axis],
+                    shifted_arr[axis]
+                );
+            }
+        }
+
+        let any_off_uniform = (0..MOTE_COUNT)
+            .any(|index| (mote_sway_tempo(index, 3.0) - mote_sway(index, 3.0)).length() > 1e-4);
+        assert!(
+            any_off_uniform,
+            "tempo sway matches the uniform-rate baseline for every mote at t=3.0"
+        );
+    }
+
+    #[test]
+    fn mote_position_tempo_wraps_fades_and_matches_legacy_at_zero() {
+        let camera = Vec3::new(1.0, 2.0, -3.0);
+        for index in [0usize, 3, 11] {
+            for t in [0.0f32, 1.7, 8.2] {
+                let (p, a) = mote_position_tempo(index, camera, t);
+                assert!(
+                    p.is_finite() && a.is_finite(),
+                    "mote {index} at t={t} not finite: {p:?}, {a}"
+                );
+                assert!(
+                    (0.0..=1.0).contains(&a),
+                    "mote {index} alpha {a} out of range"
+                );
+                let expected_alpha = mote_alpha((p - camera).length());
+                assert!(
+                    (a - expected_alpha).abs() < 1e-6,
+                    "mote {index} alpha {a} != mote_alpha {expected_alpha}"
+                );
+                let (p_again, a_again) = mote_position_tempo(index, camera, t);
+                assert_eq!(p.x.to_bits(), p_again.x.to_bits());
+                assert_eq!(p.y.to_bits(), p_again.y.to_bits());
+                assert_eq!(p.z.to_bits(), p_again.z.to_bits());
+                assert_eq!(a.to_bits(), a_again.to_bits());
+
+                let t_s = t.max(0.0);
+                let raw = mote_offset(index)
+                    + MOTE_DRIFT_MPS * (t_s * mote_drift_scale(index))
+                    + mote_sway_tempo(index, t_s)
+                    + mote_gust(t_s);
+                let expected = Vec3::new(
+                    wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+                    wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+                    wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+                );
+                assert!(
+                    (p - expected).length() < 1e-4,
+                    "mote {index} at t={t}: {p:?} != expected {expected:?}"
+                );
+
+                let (p_legacy, _) = mote_position_at(index, camera, 0.0);
+                let (p_zero, _) = mote_position_tempo(index, camera, 0.0);
+                assert!(
+                    (p_zero - p_legacy).length() < 1e-5,
+                    "mote {index} tempo at t=0 {p_zero:?} != legacy {p_legacy:?}"
+                );
+            }
+
+            let (p_nan, a_nan) = mote_position_tempo(index, Vec3::NAN, f32::NAN);
+            let (p_inf, a_inf) = mote_position_tempo(index, Vec3::INFINITY, f32::INFINITY);
+            let (p_ref, a_ref) = mote_position_at(index, Vec3::ZERO, 0.0);
+            assert!(p_nan.is_finite() && a_nan.is_finite());
+            assert!(p_inf.is_finite() && a_inf.is_finite());
+            assert!(
+                (p_nan - p_ref).length() < 1e-5,
+                "mote {index} NaN tempo {p_nan:?} != reference {p_ref:?}"
+            );
+            assert!((a_nan - a_ref).abs() < 1e-5);
+            assert!((p_inf - p_ref).length() < 1e-5);
+            assert!((a_inf - a_ref).abs() < 1e-5);
+        }
+
+        let any_tempo_moved = (0..MOTE_COUNT).any(|index| {
+            let tempo = mote_position_tempo(index, Vec3::ZERO, 5.0).0;
+            let legacy = mote_position_at(index, Vec3::ZERO, 5.0).0;
+            (tempo - legacy).length() > 1e-3
+        });
+        assert!(
+            any_tempo_moved,
+            "tempo sway did not move any mote away from legacy at t=5.0"
+        );
     }
 
     #[test]
