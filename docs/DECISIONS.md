@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#852)
+## Client feature/graphics pass (2026-12-15, PRs #394-#854)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4751,6 +4751,32 @@
   `hitmarker_flash_color_flashes_and_guards` and
   `hitmarker_flash_color_matches_font_pop_window` added (787 tests at
   merge combined with #851).
+- **Audio toast settle-up slide (#854)**: `audio.rs` adds documented public
+  constant `AUDIO_TOAST_SLIDE_PX: f32 = 8.0` right after
+  `AUDIO_TOAST_POP_S` (0.24) and documented pure
+  `pub fn audio_toast_slide_px(timer: f32) -> f32` right after
+  `audio_toast_font_size`: non-finite timers return 0.0 (settled);
+  otherwise `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
+  `t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+  `AUDIO_TOAST_SLIDE_PX * (1.0 - t)`. At arm (`timer = AUDIO_TOAST_S =
+  1.2`) the toast starts 8 px below its resting position and slides
+  linearly up to 0 by the end of `AUDIO_TOAST_POP_S` (timer 0.96); timers
+  longer than the total clamp at the full 8 px offset, settled/negative
+  timers return 0.0; always finite, bounded `0.0..=8.0` px, non-decreasing
+  as the timer grows toward arm time, deterministic. `spawn_audio_toast`
+  now adds `UiTransform::IDENTITY` to the pooled toast tuple (after
+  `TextLayout::justify(Justify::Center)`); the `update_audio_toast` node
+  query includes `&mut UiTransform`, the hidden early-return pattern
+  arity was updated, `slide = audio_toast_slide_px(toast.timer)` is
+  precomputed before the loop, and
+  `Val2::new(Val::Px(0.0), Val::Px(slide))` is written to
+  `UiTransform.translation` only when changed (positive Y = downward
+  because screen Y grows downward). Timer countdown, alpha check, text,
+  tint/colour, font-size pop, visibility, `audio_keys` and `install` are
+  untouched. Module toast paragraph and `update_audio_toast` doc comment
+  updated; tests `audio_toast_slide_px_settles_and_guards` and
+  `audio_toast_slide_px_syncs_with_pop_window` added, existing tests
+  unchanged (789 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
