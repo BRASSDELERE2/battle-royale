@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1035)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1037)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7477,6 +7477,31 @@
   updated; tests `duck_gain_eased_settles_smoothly` and
   `duck_gain_eased_matches_legacy_at_ends_and_smoothsteps_interior` added
   (existing audio tests unchanged; 986 tests at merge).
+- **Cubic smoothstep nameplate distance-fade alpha (#1037)**: `hud.rs` adds
+  one documented public pure helper `nameplate_far_alpha_eased(dist: f32) ->
+  f32` right after the legacy linear `nameplate_far_alpha`: non-finite `dist`
+  or `dist <= NAMEPLATE_FADE_NEAR_M` (40 m) -> 1.0; otherwise `t = ((dist -
+  NAMEPLATE_FADE_NEAR_M) / (NAMEPLATE_MAX_DIST_M - NAMEPLATE_FADE_NEAR_M))`
+  clamped `0.0..=1.0` (80 m far end), cubic smoothstep `s = t * t * (3.0 -
+  2.0 * t)`, returning `1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * s` (i.e.
+  `1.0 - 0.45 * s`; 0.55 floor at/beyond 80 m). Endpoints/guards match
+  legacy (non-finite -> 1.0, at/inside 40 m -> 1.0, at/beyond 80 m -> 0.55,
+  60 m midpoint -> 0.775 equal legacy), while holding brighter early (50 m,
+  `t = 0.25`, `s = 0.15625` -> 0.9296875 vs legacy 0.8875) and receding
+  sooner late (70 m, `t = 0.75`, `s = 0.84375` -> 0.6203125 vs legacy
+  0.6625), with zero slope at the 40 m and 80 m thresholds. Bounded
+  `0.55..=1.0`, non-increasing as `dist` grows, finite, deterministic/pure.
+  Runtime `update_nameplates` calls `nameplate_far_alpha_eased(c.dist)`
+  inside `nameplate_with_alpha(nameplate_color_at(hp_frac, t), ...)`; LOD
+  bucketing, visibility, LOS, cache, colour pulse and text stay unchanged.
+  Legacy linear `nameplate_far_alpha` keeps its body/signature unchanged and
+  is marked `#[allow(dead_code)]` as a compatibility/test curve. Constant
+  docs (`NAMEPLATE_MAX_DIST_M`, `NAMEPLATE_FADE_NEAR_M`,
+  `NAMEPLATE_FAR_MIN_ALPHA`), module docs nameplate bullets, helper docs
+  and `update_nameplates` docs updated; tests
+  `nameplate_far_alpha_eased_settles_smoothly` and
+  `nameplate_far_alpha_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing hud tests unchanged; 988 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
