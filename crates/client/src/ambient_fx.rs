@@ -48,6 +48,14 @@
 //! rather than sliding in straight parallel lines. Non-finite time contributes
 //! no sway.
 //!
+//! Shared gust: all motes also share one slow wind-gust offset from
+//! [`mote_gust`]`(t)`: amplitude [`MOTE_GUST_AMP_M`] (0.22 m) on X with
+//! smaller bounded Y (25%, [`MOTE_GUST_Y_FACTOR`]) and Z (35%,
+//! [`MOTE_GUST_Z_FACTOR`]) harmonics at [`MOTE_GUST_RAD_PER_S`] (0.32 rad/s,
+//! ~19.6 s cycle). The gust is added before wrapping so the whole cloud surges
+//! gently together while the per-mote sway keeps motes out of phase;
+//! non-finite time contributes zero gust.
+//!
 //! Colour-temperature variation: each mote also gets a fixed per-index tint
 //! from [`mote_color`], interpolated between [`MOTE_COOL_RGB`] (pale
 //! blue-white) and [`MOTE_WARM_RGB`] (sunlit gold, close to the [`MOTE_RGB`]
@@ -105,6 +113,21 @@ pub const MOTE_SWAY_Y_SCALE: f32 = 0.6;
 /// per full sine cycle at 0.5 rad/s) so the sway reads as suspended air
 /// rather than jitter.
 pub const MOTE_SWAY_RATE_RAD_PER_S: f32 = 0.5;
+/// Amplitude (metres) of the shared wind gust layered onto every mote: the
+/// X component swings `+/- MOTE_GUST_AMP_M`, Y swings
+/// `+/- MOTE_GUST_AMP_M * MOTE_GUST_Y_FACTOR` and Z swings
+/// `+/- MOTE_GUST_AMP_M * MOTE_GUST_Z_FACTOR`.
+pub const MOTE_GUST_AMP_M: f32 = 0.22;
+/// Vertical fraction of [`MOTE_GUST_AMP_M`] used for the shared gust's Y
+/// component (the gust is mostly horizontal).
+pub const MOTE_GUST_Y_FACTOR: f32 = 0.25;
+/// Z fraction of [`MOTE_GUST_AMP_M`] used for the shared gust's Z
+/// component (a gentle cross-breeze).
+pub const MOTE_GUST_Z_FACTOR: f32 = 0.35;
+/// Angular rate (radians per second) of the shared wind gust: slow (~19.6 s
+/// per full cycle at 0.32 rad/s) so the cloud surge reads as a breeze, not
+/// jitter.
+pub const MOTE_GUST_RAD_PER_S: f32 = 0.32;
 /// Distance (metres) from the camera at which a mote reaches full opacity.
 pub const MOTE_FADE_NEAR_M: f32 = 1.0;
 /// Distance (metres) from the camera at which a mote is fully transparent.
@@ -248,6 +271,26 @@ pub fn mote_sway(index: usize, t: f32) -> Vec3 {
     ) * MOTE_SWAY_AMP_M
 }
 
+/// Shared wind-gust offset (metres) at time `t` (seconds), identical for
+/// every mote: zero for non-finite `t`; otherwise with `p = t *
+/// MOTE_GUST_RAD_PER_S`, returns `Vec3::new(p.sin(), (p * 2.0 + 0.7).sin() *
+/// MOTE_GUST_Y_FACTOR, (p * 3.0 + 1.9).sin() * MOTE_GUST_Z_FACTOR) *
+/// MOTE_GUST_AMP_M`. Bounded `|x| <= MOTE_GUST_AMP_M`, `|y| <=
+/// MOTE_GUST_AMP_M * MOTE_GUST_Y_FACTOR`, and
+/// `|z| <= MOTE_GUST_AMP_M * MOTE_GUST_Z_FACTOR`, periodic with period
+/// `TAU / MOTE_GUST_RAD_PER_S`, finite and deterministic. Pure.
+pub fn mote_gust(t: f32) -> Vec3 {
+    if !t.is_finite() {
+        return Vec3::ZERO;
+    }
+    let p = t * MOTE_GUST_RAD_PER_S;
+    Vec3::new(
+        p.sin(),
+        (p * 2.0 + 0.7).sin() * MOTE_GUST_Y_FACTOR,
+        (p * 3.0 + 1.9).sin() * MOTE_GUST_Z_FACTOR,
+    ) * MOTE_GUST_AMP_M
+}
+
 /// Smoothstep on `[0, 1]` (clamped input), used for the distance fade.
 fn smoothstep01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -350,9 +393,10 @@ pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`.
 ///
-/// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`] and layers
-/// the gentle [`mote_sway`] offset on top of that linear drift, then each axis
-/// is wrapped into the camera-centred box with [`wrap_axis`], so the pool
+/// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`], layers the
+/// gentle per-mote [`mote_sway`] offset and the shared [`mote_gust`] offset on
+/// top of that linear drift, then each axis is wrapped into the camera-centred
+/// box with [`wrap_axis`], so the pool
 /// always surrounds the camera no matter how far it travels. Non-finite `t`
 /// is treated as 0.0 (drift start) and a non-finite `camera` as
 /// `Vec3::ZERO`, so the result is always finite. Deterministic in
@@ -364,7 +408,7 @@ pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
         Vec3::ZERO
     };
     let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
-    let raw = mote_offset(index) + MOTE_DRIFT_MPS * t + mote_sway(index, t);
+    let raw = mote_offset(index) + MOTE_DRIFT_MPS * t + mote_sway(index, t) + mote_gust(t);
     let pos = Vec3::new(
         wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
         wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
@@ -804,7 +848,7 @@ mod tests {
     fn mote_sway_layers_onto_drift_in_mote_position() {
         let t = 0.4f32;
         for i in 0..MOTE_COUNT {
-            let raw = mote_offset(i) + MOTE_DRIFT_MPS * t + mote_sway(i, t);
+            let raw = mote_offset(i) + MOTE_DRIFT_MPS * t + mote_sway(i, t) + mote_gust(t);
             let expected = Vec3::new(
                 wrap_axis(raw.x, 0.0, MOTE_BOX_HALF.x),
                 wrap_axis(raw.y, 0.0, MOTE_BOX_HALF.y),
@@ -857,6 +901,121 @@ mod tests {
             }
         }
         assert!(any_sway_moved, "sway did not visibly move any mote");
+    }
+
+    #[test]
+    fn mote_gust_is_shared_bounded_periodic_and_guarded() {
+        let amp = MOTE_GUST_AMP_M;
+        let rate = MOTE_GUST_RAD_PER_S;
+        let yf = MOTE_GUST_Y_FACTOR;
+        let zf = MOTE_GUST_Z_FACTOR;
+        assert!((amp - 0.22).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 0.32).abs() < 1e-6, "rate {rate}");
+        assert!((yf - 0.25).abs() < 1e-6, "yf {yf}");
+        assert!((zf - 0.35).abs() < 1e-6, "zf {zf}");
+        assert!(amp.is_finite() && amp > 0.0, "amp {amp}");
+        assert!(rate.is_finite() && rate > 0.0, "rate {rate}");
+        assert!(yf.is_finite() && yf > 0.0 && yf < 1.0, "yf {yf}");
+        assert!(zf.is_finite() && zf > 0.0 && zf < 1.0, "zf {zf}");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                mote_gust(bad),
+                Vec3::ZERO,
+                "gust at bad t={bad} should be zero"
+            );
+        }
+
+        for n in 0..200 {
+            let t = n as f32 * (120.0 / 199.0);
+            let g = mote_gust(t);
+            assert!(g.is_finite(), "gust not finite at t={t}: {g:?}");
+            assert!(g.x.abs() <= amp + 1e-5, "x {} at t={t}", g.x);
+            assert!(g.y.abs() <= amp * yf + 1e-5, "y {} at t={t}", g.y);
+            assert!(g.z.abs() <= amp * zf + 1e-5, "z {} at t={t}", g.z);
+            assert_eq!(g, mote_gust(t), "gust not deterministic at t={t}");
+        }
+
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.0f32, 0.7, 3.3, 11.1] {
+            let shifted = mote_gust(t + period);
+            assert!(
+                (shifted - mote_gust(t)).length() < 1e-4,
+                "gust not periodic at t={t}: {shifted:?} vs {:?}",
+                mote_gust(t)
+            );
+        }
+
+        assert!(
+            mote_gust(1.5).length() > 0.05,
+            "gust at t=1.5 barely moves: {:?}",
+            mote_gust(1.5)
+        );
+
+        let g0 = mote_gust(0.0);
+        assert_eq!(g0.x, 0.0, "gust x at t=0 should be exactly zero");
+        let expected_y = (0.7f32).sin() * yf * amp;
+        let expected_z = (1.9f32).sin() * zf * amp;
+        assert!(
+            (g0.y - expected_y).abs() < 1e-6,
+            "y {} vs {expected_y}",
+            g0.y
+        );
+        assert!(
+            (g0.z - expected_z).abs() < 1e-6,
+            "z {} vs {expected_z}",
+            g0.z
+        );
+    }
+
+    #[test]
+    fn mote_position_includes_shared_gust_before_wrap() {
+        let camera = Vec3::new(1.5, 2.0, -3.0);
+        let indices = [0usize, 5, 17, MOTE_COUNT - 1];
+        let times = [0.0f32, 0.5, 2.0, 7.5, 30.0];
+        for i in indices {
+            for t in times {
+                let raw = mote_offset(i) + MOTE_DRIFT_MPS * t + mote_sway(i, t) + mote_gust(t);
+                let expected = Vec3::new(
+                    wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+                    wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+                    wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+                );
+                let (p, a) = mote_position(i, camera, t);
+                assert!(
+                    p.is_finite() && a.is_finite(),
+                    "mote {i} at t={t} not finite: {p:?}, {a}"
+                );
+                assert!(
+                    (p - expected).length() < 1e-4,
+                    "mote {i} at t={t}: {p:?} != expected {expected:?}"
+                );
+                let expected_alpha = mote_alpha((p - camera).length());
+                assert!(
+                    (a - expected_alpha).abs() < 1e-5,
+                    "mote {i} at t={t} alpha {a} != expected {expected_alpha}"
+                );
+                assert_eq!(
+                    (p, a),
+                    mote_position(i, camera, t),
+                    "mote {i} at t={t} not deterministic"
+                );
+            }
+        }
+
+        // Wiring check: the gust alone visibly moves index 0 at t=2.0.
+        let t = 2.0f32;
+        let no_gust_raw = mote_offset(0) + MOTE_DRIFT_MPS * t + mote_sway(0, t);
+        let no_gust_pos = Vec3::new(
+            wrap_axis(no_gust_raw.x, camera.x, MOTE_BOX_HALF.x),
+            wrap_axis(no_gust_raw.y, camera.y, MOTE_BOX_HALF.y),
+            wrap_axis(no_gust_raw.z, camera.z, MOTE_BOX_HALF.z),
+        );
+        let (p, _) = mote_position(0, camera, t);
+        assert!(
+            (p - no_gust_pos).length() > 0.01,
+            "gust did not move mote 0 at t={t}: {p:?} vs {no_gust_pos:?}"
+        );
     }
 
     #[test]
