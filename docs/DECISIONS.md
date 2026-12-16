@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#939)
+## Client feature/graphics pass (2026-12-15, PRs #394-#941)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5895,6 +5895,29 @@
   tests `muzzle_light_flicker_rate_scale_per_weapon_and_bounds` and
   `muzzle_light_flicker_for_scales_tempo_and_warm_color_guards` added
   (existing tests unchanged; 883 tests at merge).
+- **Dust puff spawn scale pop (#941)**: `vfx.rs` adds documented public
+  constants right after `CHIP_SPAWN_POP_AMP`: `DUST_SPAWN_POP_S: f32 =
+  0.06` and `DUST_SPAWN_POP_AMP: f32 = 0.25`, plus documented pure guarded
+  `pub fn dust_spawn_pop(age: f32) -> f32` right after `chip_spawn_pop`:
+  non-finite `age` or `age >= DUST_SPAWN_POP_S` returns 1.0; `age <= 0.0`
+  returns `1.0 + DUST_SPAWN_POP_AMP` (1.25); otherwise
+  `1.0 + DUST_SPAWN_POP_AMP * (1.0 - (age / DUST_SPAWN_POP_S).clamp(0.0,
+  1.0))`, decaying linearly back to rest over 0.06 s in sync with the dust
+  fade shrink; bounded `1.0..=1.25`, non-increasing as `age` grows, finite
+  and deterministic. Wired in `update_vfx`'s particle loop: the `spawn_pop`
+  match adds `ParticleKind::Dust => dust_spawn_pop(p.age),` alongside the
+  unchanged `Spark => spark_spawn_pop(p.age)`, `Casing =>
+  casing_spawn_pop(p.age)`, `ImpactChip | DeathChip => chip_spawn_pop(p.age)`
+  and `_ => 1.0`, with `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`
+  layered on the unchanged dust swell-then-shrink curve `p.size * (1.0 +
+  (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)` (grow 2.0),
+  so a fresh puff starts 1.25x its spawn size then swells and shrinks as
+  before; muzzle smoke, hit pops, decals, physics, tumble easing and
+  emission unchanged. Module header dust paragraph, `ParticleKind::Dust`
+  doc comment, const/helper docs and inline comments updated; tests
+  `dust_spawn_pop_pops_and_settles` and
+  `dust_spawn_pop_composes_with_swell_shrink` added (existing tests
+  unchanged; 885 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
