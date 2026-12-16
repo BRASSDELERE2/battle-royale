@@ -1546,7 +1546,7 @@ Working, in the current build:
   rifle 0.08 s, SMG 0.068 s); the fire site arms
   `local.muzzle_timer = muzzle_flash_life_s(&local.weapon.id)` and both the
   muzzle PointLight (`muzzle_light_intensity_eased`) and the viewmodel flash
-  quad (`update_muzzle` / `muzzle_flash_size`) normalize by that window, so
+  quad (`update_muzzle` / `muzzle_flash_size_eased`) normalize by that window, so
   the full-window peak intensity and quad base size per weapon are unchanged
   (sniper 5600, shotgun 5000, LMG 4400, rifle 4000, SMG 3000; at half timer
   the `t^2` factor is 0.25 -> sniper 1400, shotgun 1250, LMG 1100, rifle
@@ -1589,17 +1589,36 @@ Working, in the current build:
   and warm tint stay in sync; the muzzle
   PointLight range also scales per weapon from an 8.0 m base constant:
   sniper 10.0 m, shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
-  the base flash grows from 0.13 to 0.22 over its per-weapon flash window
-  before that multiplier, and the flash quads' size is also multiplied by a
+  the quad's base flash decays on the eased quadratic curve
+  `muzzle_flash_size_eased(t01, weapon_id)` (right after legacy linear
+  `muzzle_flash_size`): non-finite `t01` returns 0.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns
+  `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t^2) *
+  muzzle_flash_scale(weapon_id)` (`MUZZLE_FLASH_BASE_SCALE = 0.13`,
+  `MUZZLE_FLASH_GROW_SCALE = 0.09`; per-weapon scale sniper 1.45, shotgun
+  1.3, lmg 1.15, smg 0.75, rifle/unknown 1.0). Shot-time peak at `t = 1`
+  (0.22 * scale) and expiry floor at `t = 0` (0.13 * scale) are unchanged:
+  rifle 0.22 / 0.13, sniper 0.319 / 0.1885, shotgun 0.286 / 0.169, lmg
+  0.253 / 0.1495, smg 0.165 / 0.0975; rifle interior values are 0.1525 at
+  `t = 0.5`, 0.135625 at `t = 0.25` and 0.180625 at `t = 0.75`. The eased
+  curve has a faster initial shrink right after the shot, zero slope at
+  expiry, equals the legacy linear helper at both endpoints and sits
+  strictly inside it between, is bounded `0.13 * scale..=0.22 * scale`,
+  non-decreasing in `t`, non-finite -> 0.0, finite and deterministic/pure.
+  The flash quads' size is also multiplied by a
   fast temporal flicker `muzzle_flash_flicker(t)` with
   `MUZZLE_FLASH_FLICKER_AMP = 0.08` and
   `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0` (`1.0 + 0.08 * sin(t * 47.0)`,
   bounded 0.92x..=1.08x, positive, non-finite time -> 1.0, period
   TAU/47.0 ~ 0.134 s, finite and deterministic), wired in `update_muzzle`
-  as `muzzle_flash_size(t, weapon_id) * flicker * (lit ? 1 : 0)` with the
-  elapsed time passed from `update_vfx` as the new final `now` parameter, so
-  each shot's flash crackles and shimmers while it burns/grows; the
-  existing per-weapon flash colours, scale, size/life and quad
+  as `let s = muzzle_flash_size_eased(t, &local.weapon.id) * flicker * if
+  lit { 1.0 } else { 0.0 };` with the
+  elapsed time passed from `update_vfx` as the new final `now` parameter
+  and the lit gating unchanged, so each shot's flash crackles and shimmers
+  while it decays; the legacy linear `muzzle_flash_size` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]` as a
+  compatibility/test curve, and the existing per-weapon flash colours,
+  scale, size/life, lifetimes, emitters and quad
   translation/rotation stay unchanged), a reload
   dip/roll animation whose dip and roll amplitude scale per weapon
   (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,

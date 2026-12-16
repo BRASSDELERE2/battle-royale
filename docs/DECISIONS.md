@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#986)
+## Client feature/graphics pass (2026-12-15, PRs #394-#987)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6599,6 +6599,34 @@
   `death_eased_pop_and_slide_settle_quadratically` and
   `death_eased_matches_legacy_at_ends_and_settles_faster` added (existing
   death tests unchanged; 934 tests at merge).
+- **Quadratic ease-out muzzle flash quad size decay (#987)**: `vfx.rs`
+  adds documented public pure
+  `pub fn muzzle_flash_size_eased(t01: f32, weapon_id: &str) -> f32`
+  right after legacy linear `muzzle_flash_size`: non-finite `t01` returns
+  0.0; otherwise `t = t01.clamp(0.0, 1.0)` and it returns
+  `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t * t) *
+  muzzle_flash_scale(weapon_id)` (`MUZZLE_FLASH_BASE_SCALE = 0.13`,
+  `MUZZLE_FLASH_GROW_SCALE = 0.09`; per-weapon scale sniper 1.45, shotgun
+  1.3, lmg 1.15, smg 0.75, rifle/unknown 1.0). Shot-time peak at `t = 1`
+  unchanged (0.22 * scale: rifle 0.22, sniper 0.319, shotgun 0.286, lmg
+  0.253, smg 0.165) and expiry floor at `t = 0` unchanged (0.13 * scale:
+  rifle 0.13, sniper 0.1885, shotgun 0.169, lmg 0.1495, smg 0.0975);
+  rifle interior values `t = 0.5` -> 0.1525, `t = 0.25` -> 0.135625,
+  `t = 0.75` -> 0.180625. The quadratic ease has a faster initial shrink
+  right after the shot and zero slope at expiry, equals the legacy linear
+  helper at both endpoints and sits strictly inside it between, is bounded
+  `[0.13 * scale, 0.22 * scale]`, non-decreasing in `t`, finite,
+  deterministic and pure. Runtime wiring in `update_muzzle`: `let s =
+  muzzle_flash_size_eased(t, &local.weapon.id) * flicker * if lit { 1.0 }
+  else { 0.0 };` with `muzzle_flash_flicker(now)` and the lit gating
+  unchanged; flicker, colours, lifetimes and emitters untouched. Legacy
+  linear `muzzle_flash_size` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]` as a compatibility/test curve. Module docs
+  (muzzle-flash paragraph), constant docs (`MUZZLE_FLASH_GROW_SCALE`),
+  helper docs and the `update_muzzle` inline comment updated; tests
+  `muzzle_flash_size_eased_settles_quadratically` and
+  `muzzle_flash_size_eased_matches_legacy_at_ends_and_composes_with_flicker_and_scale`
+  added (existing vfx tests unchanged; 936 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
