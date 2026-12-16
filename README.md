@@ -718,7 +718,21 @@ Working, in the current build:
   shotgun 1.05x, SMG 0.85x snappiest / 0.187 s, rifle/unknown 1.0x / 0.22 s
   baseline), while the switch amplitude scale, dip/roll constants and curve
   stay unchanged,
-  a camera look sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
+  a camera look sway (the look-sway easing rate now scales per weapon via
+  `viewmodel_sway_response_scale(weapon_id)` (sniper 0.85, shotgun 0.9, lmg
+  0.95, smg 1.25, rifle/unknown/empty 1.0; bounded [0.8, 1.3]) through
+  `sway_step_for(current, target, dt, weapon_id)`, which scales only positive
+  finite `dt` and delegates to unchanged `sway_step` (all guards and the
+  exact-target landing preserved; easing rate
+  `SWAY_RESPONSE_PER_S * scale` = 12.0/s * scale, so heavy weapons' look sway
+  follows and settles a little slower while the SMG snaps quicker, and
+  rifle/unknown/empty ids reproduce `sway_step` exactly), wired into
+  `update_viewmodel` for both sway components (`sway_x`, `sway_y`) as
+  `sway_step_for(viewmodel.sway_x, tx, dt, &local.weapon.id)` and
+  `sway_step_for(viewmodel.sway_y, ty, dt, &local.weapon.id)`, with sway
+  gain/clamp/amplitude (`SWAY_GAIN_M_PER_RAD`, `SWAY_MAX_M`, `sway_target`,
+  `viewmodel_sway_offsets`) and `viewmodel_lag_scale` unchanged) and a subtle
+  idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
   10/s, exactly zero at rest and when dead; the easing rate now scales per
   weapon via `viewmodel_strafe_lag_response_scale(weapon_id)` (sniper 0.85,
