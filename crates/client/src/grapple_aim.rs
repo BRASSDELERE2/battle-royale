@@ -69,7 +69,11 @@
 //! first appears for a new anchor it pops in larger (1.35x via
 //! [`grapple_anchor_attach_pop`]) and decays linearly back to rest over
 //! [`GRAPPLE_ANCHOR_ATTACH_POP_S`], multiplied into the pulse scale, so a
-//! fresh attach reads clearly even mid-pulse.
+//! fresh attach reads clearly even mid-pulse. In sync with that scale pop,
+//! the cyan additive base and emissive colours also flash by 1.35x via
+//! [`grapple_anchor_attach_glow`] (fractional amplitude
+//! [`GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over
+//! the same [`GRAPPLE_ANCHOR_ATTACH_POP_S`] window.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -137,6 +141,11 @@ pub const GRAPPLE_ANCHOR_ATTACH_POP_S: f32 = 0.22;
 /// Fractional extra scale at the instant the attached-anchor marker appears
 /// for a new anchor: peak pop factor is `1.0 + AMP` (1.35).
 pub const GRAPPLE_ANCHOR_ATTACH_POP_AMP: f32 = 0.35;
+/// Fractional extra glow brightness at the instant the attached-anchor marker
+/// appears for a new anchor: the glow boost factor is `1.0 + AMP` (1.35x on
+/// the additive base and emissive colours), decaying linearly back to 1.0
+/// over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] in sync with the attach scale pop.
+pub const GRAPPLE_ANCHOR_ATTACH_GLOW_AMP: f32 = 0.35;
 /// Y-axis spin rate (rad/s) of the attached-anchor marker: slow reverse spin
 /// to distinguish it from [`GRAPPLE_AIM_SPIN_RATE`].
 const GRAPPLE_ANCHOR_SPIN_RATE: f32 = -1.2;
@@ -292,6 +301,24 @@ pub fn grapple_anchor_attach_pop(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP * (1.0 - t)
+}
+
+/// Attach glow multiplier for the attached-anchor marker at `age` seconds
+/// since the current anchor appeared: `1.0` for non-finite `age` or once
+/// `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`; `1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`
+/// (1.35) at `age <= 0.0`; otherwise `1.0 + AMP * (1.0 - (age /
+/// S).clamp(0.0, 1.0))`, decaying linearly back to rest in sync with
+/// [`grapple_anchor_attach_pop`]. Bounded `1.0..=1.35`, finite and
+/// deterministic. Pure.
+pub fn grapple_anchor_attach_glow(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP * (1.0 - t)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
@@ -525,8 +552,11 @@ pub fn spawn_grapple_anchor_marker(
 /// and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
 /// frame for a new anchor) it also plays a one-shot scale pop: the scale is
 /// multiplied by [`grapple_anchor_attach_pop`], starting at 1.35x and decaying
-/// linearly back to 1.0 over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); changing
-/// the anchor or re-attaching after being hidden restarts the pop. Uses
+/// linearly back to 1.0 over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); in sync
+/// with that scale pop the additive base and emissive glow colours flash by
+/// 1.35x via [`grapple_anchor_attach_glow`] and decay linearly back to 1.0
+/// over the same window. Changing the anchor or re-attaching after being
+/// hidden restarts both. Uses
 /// optional resources so headless/test Apps without game resources or an asset
 /// plugin never panic, and does no per-frame allocation.
 pub fn update_grapple_anchor(
@@ -563,6 +593,7 @@ pub fn update_grapple_anchor(
         let pop = grapple_anchor_attach_pop(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
+        let glow_boost = grapple_anchor_attach_glow(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE);
@@ -571,8 +602,13 @@ pub fn update_grapple_anchor(
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
             {
-                mat.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
-                mat.emissive = Color::srgb(em[0], em[1], em[2]).into();
+                mat.base_color = Color::srgb(
+                    rgb[0] * glow_boost,
+                    rgb[1] * glow_boost,
+                    rgb[2] * glow_boost,
+                );
+                mat.emissive =
+                    Color::srgb(em[0] * glow_boost, em[1] * glow_boost, em[2] * glow_boost).into();
             }
         }
     } else {
@@ -991,6 +1027,84 @@ mod tests {
                 rest * grapple_anchor_attach_pop(0.0),
                 rest * grapple_anchor_attach_pop(0.0)
             );
+        }
+    }
+
+    #[test]
+    fn grapple_anchor_attach_glow_flashes_and_guards() {
+        let amp = GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0, "amp {amp}");
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        assert!((s - 0.22).abs() < 1e-6, "s {s}");
+        assert!((grapple_anchor_attach_glow(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((grapple_anchor_attach_glow(s) - 1.0).abs() < 1e-6);
+        assert!((grapple_anchor_attach_glow(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((grapple_anchor_attach_glow(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        let half = grapple_anchor_attach_glow(s * 0.5);
+        assert!((half - (1.0 + amp * 0.5)).abs() < 1e-5, "half {half}");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_anchor_attach_glow(bad), 1.0);
+        }
+        // Sweep: finite, bounded, non-increasing in age, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = -0.05 + (s * 1.55) * i as f32 / 100.0;
+            let g = grapple_anchor_attach_glow(age);
+            assert!(g.is_finite(), "non-finite glow at age {age}");
+            assert!(
+                g >= 1.0 - 1e-6 && g <= 1.0 + amp + 1e-6,
+                "glow {g} out of bounds at age {age}"
+            );
+            assert!(
+                g <= prev + 1e-6,
+                "glow increased at age {age}: {g} vs {prev}"
+            );
+            assert_eq!(g, grapple_anchor_attach_glow(age));
+            prev = g;
+        }
+    }
+
+    #[test]
+    fn grapple_anchor_attach_glow_scales_glow_colors() {
+        let amp = GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let rest_age = s * 2.0;
+        for t in [0.0f32, 0.4, 1.3, 2.7] {
+            let (rgb, em) = grapple_anchor_glow(t);
+            let rest_boost = grapple_anchor_attach_glow(rest_age);
+            for c in 0..3 {
+                assert!((rgb[c] * rest_boost - rgb[c]).abs() < 1e-6);
+                assert!((em[c] * rest_boost - em[c]).abs() < 1e-6);
+            }
+            let fresh_boost = grapple_anchor_attach_glow(0.0);
+            let fresh_peak = 1.0 + amp;
+            for c in 0..3 {
+                let base = rgb[c] * fresh_boost;
+                let emissive = em[c] * fresh_boost;
+                assert!((base - rgb[c] * fresh_peak).abs() < 1e-5);
+                assert!((emissive - em[c] * fresh_peak).abs() < 1e-5);
+                assert!(base.is_finite() && base > 0.0, "t={t} base {base}");
+                assert!(
+                    emissive.is_finite() && emissive > 0.0,
+                    "t={t} em {emissive}"
+                );
+                assert_eq!(base, rgb[c] * grapple_anchor_attach_glow(0.0));
+                assert_eq!(emissive, em[c] * grapple_anchor_attach_glow(0.0));
+            }
+            let half_boost = grapple_anchor_attach_glow(s * 0.5);
+            let half_peak = 1.0 + amp * 0.5;
+            for c in 0..3 {
+                let base = rgb[c] * half_boost;
+                let emissive = em[c] * half_boost;
+                assert!((base - rgb[c] * half_peak).abs() < 1e-5);
+                assert!((emissive - em[c] * half_peak).abs() < 1e-5);
+                assert!(base.is_finite() && base > 0.0, "t={t} half base {base}");
+                assert!(
+                    emissive.is_finite() && emissive > 0.0,
+                    "t={t} half em {emissive}"
+                );
+            }
         }
     }
 
