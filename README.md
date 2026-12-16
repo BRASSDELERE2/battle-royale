@@ -1075,7 +1075,19 @@ Working, in the current build:
   `With<EquipToastText>` query (`p6`) gains `&mut UiTransform`, with its
   hidden branch, timer arming and all other writes untouched (alpha pulse,
   fade, tint breath, per-weapon pulse rate and per-weapon font pop
-  unchanged);
+  unchanged); during the final `EQUIP_TOAST_FADE_S` (0.5 s) fade tail the
+  toast also drifts upward by up to `EQUIP_TOAST_EXIT_PX = 6.0` px via the
+  pure guarded `equip_toast_exit_px(timer)` helper (`remaining =
+  timer.clamp(0.0, 0.5)`, returning `EQUIP_TOAST_EXIT_PX * (1.0 -
+  remaining / 0.5)`; 0 while timer >= 0.5, linear to 6 px as timer falls
+  to 0, clamping at 6 px for negative timers; non-finite -> 0.0; bounded
+  0.0..=6.0, non-increasing as timer grows, finite and deterministic),
+  subtracted from the slide offset as `slide - exit` on
+  `UiTransform.translation` y (negative Y = upward on screen) so fading
+  labels lift away rather than just dissolving in place, while the 0.25 s
+  slide-in window (settled by timer 1.55) never overlaps the 0.5 s fade
+  tail and the alpha pulse, tint breath, font pop, text and visibility
+  stay unchanged;
   the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,

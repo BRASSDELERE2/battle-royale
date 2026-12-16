@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#901)
+## Client feature/graphics pass (2026-12-15, PRs #394-#903)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5377,6 +5377,30 @@
   `loot_beam_float_is_bounded_periodic_and_safe` and
   `loot_beam_float_for_scales_with_beacon_height_and_guards` added (existing
   tests unchanged; 839 tests at merge).
+- **Equip toast fade-tail upward exit float (#903)**: `hud.rs` adds
+  documented public constant `EQUIP_TOAST_EXIT_PX: f32 = 6.0` right after
+  `EQUIP_TOAST_SLIDE_PX` (12.0) and documented pure
+  `pub fn equip_toast_exit_px(timer: f32) -> f32` right after
+  `equip_toast_slide_px`: non-finite `timer` returns 0.0; otherwise
+  `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)` (`EQUIP_TOAST_FADE_S`
+  = 0.5) and it returns `EQUIP_TOAST_EXIT_PX * (1.0 - remaining /
+  EQUIP_TOAST_FADE_S)`. The toast holds its resting height while `timer >=
+  0.5`, drifts linearly upward from 0 to 6 px as the timer runs from the
+  start of the fade tail (0.5 s) down to 0, and clamps at 6 px for negative
+  timers; bounded `0.0..=6.0` px, non-increasing as `timer` grows, finite
+  and deterministic. Wired in `update_hud`'s equip toast block: after
+  `let slide = equip_toast_slide_px(hud.equip_toast_timer, EQUIP_TOAST_S);`
+  it adds `let exit = equip_toast_exit_px(hud.equip_toast_timer);` and
+  writes `Val2::new(Val::Px(0.0), Val::Px(slide - exit))` to
+  `tr.translation` only when changed (negative Y = upward on screen), so
+  fading labels lift away rather than just dissolving in place; the 0.25 s
+  slide-in pop window (`EQUIP_TOAST_POP_S`, ends at timer 1.55) never
+  overlaps the 0.5 s fade tail. Alpha pulse, tint breath, font pop, text,
+  material, visibility, hidden branch and other HUD panels unchanged.
+  Module equip-toast bullet and constant/helper docs updated; tests
+  `equip_toast_exit_px_drifts_up_and_guards` and
+  `equip_toast_exit_px_composes_with_slide_in` added, existing tests
+  unchanged (841 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
