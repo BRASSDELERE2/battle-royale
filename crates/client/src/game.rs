@@ -337,7 +337,9 @@ pub const VIEWMODEL_LAYER: usize = 1;
 /// Extra world-camera field of view (radians) once horizontal speed
 /// reaches sprint speed: a small "speed rush" widening used by most
 /// shooters. Ramps in smoothly from walk speed and is capped here, so
-/// slide boosts above sprint do not widen the view further.
+/// slide boosts above sprint do not widen the view further. The kick
+/// amount is scaled per weapon by [`fov_kick_scale`] through
+/// [`speed_fov_for`] (base kick for rifle/unknown/empty ids).
 pub const SPRINT_FOV_KICK_RAD: f32 = 6.0_f32.to_radians();
 /// Response rate (1/s) of the world-camera FOV smoothing. The rate is
 /// scaled per weapon by [`fov_response_scale`] through [`fov_step_for`]
@@ -3335,7 +3337,8 @@ fn update_remotes(
 /// below walk speed, a smoothstep ramp up to `base_fov +
 /// SPRINT_FOV_KICK_RAD` at sprint speed, capped there (slide boosts
 /// above sprint do not widen the view further). Non-finite or
-/// degenerate speed configs fall back to the base FOV.
+/// degenerate speed configs fall back to the base FOV. Per-weapon kick
+/// depth is provided by [`speed_fov_for`].
 fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> f32 {
     if !hspeed.is_finite() || !walk_speed.is_finite() || !sprint_speed.is_finite() {
         return base_fov;
@@ -3347,6 +3350,48 @@ fn speed_fov(base_fov: f32, hspeed: f32, walk_speed: f32, sprint_speed: f32) -> 
     let t = ((hspeed - walk_speed) / span).clamp(0.0, 1.0);
     let s = t * t * (3.0 - 2.0 * t);
     base_fov + SPRINT_FOV_KICK_RAD * s
+}
+
+/// Per-weapon speed-FOV kick amplitude multiplier: sniper 1.15, lmg 1.1,
+/// shotgun 1.05, smg 0.85, rifle and unknown/empty ids 1.0. Heavy weapons
+/// widen the sprint speed-FOV kick a touch more while the SMG widens less.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn fov_kick_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.15,
+        "lmg" => 1.1,
+        "shotgun" => 1.05,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon target world FOV for `weapon_id`: delegates exactly to
+/// [`speed_fov`] when `fov_kick_scale(weapon_id) == 1.0`
+/// (rifle/unknown/empty); otherwise the same guards (non-finite speed config
+/// -> base_fov; sprint_speed <= walk_speed -> base_fov), smoothstep ramp
+/// `s` and cap as [`speed_fov`], returning `base_fov + SPRINT_FOV_KICK_RAD *
+/// fov_kick_scale(weapon_id) * s`. Finite whenever `speed_fov` is. Pure.
+pub fn speed_fov_for(
+    base_fov: f32,
+    hspeed: f32,
+    walk_speed: f32,
+    sprint_speed: f32,
+    weapon_id: &str,
+) -> f32 {
+    if fov_kick_scale(weapon_id) == 1.0 {
+        return speed_fov(base_fov, hspeed, walk_speed, sprint_speed);
+    }
+    if !hspeed.is_finite() || !walk_speed.is_finite() || !sprint_speed.is_finite() {
+        return base_fov;
+    }
+    let span = sprint_speed - walk_speed;
+    if span <= 0.0 {
+        return base_fov;
+    }
+    let t = ((hspeed - walk_speed) / span).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    base_fov + SPRINT_FOV_KICK_RAD * fov_kick_scale(weapon_id) * s
 }
 
 /// Speed fed into [`speed_fov`]: while the grapple is attached
@@ -4838,9 +4883,10 @@ fn update_camera(
     }
     // Sprint FOV kick: widen the world camera a touch at speed for
     // game feel; while the grapple is attached, pulls also count vertical
-    // speed toward the kick. The smoothing response rate scales per weapon
-    // (heavy guns widen and settle a little slower, the SMG quicker, rifle
-    // baseline). The viewmodel camera keeps its fixed FOV so
+    // speed toward the kick. Both the smoothing response rate and the kick
+    // depth scale per weapon via `fov_step_for` / `speed_fov_for`: heavy
+    // guns widen deeper and settle a little slower, the SMG shallower and
+    // quicker, rifle baseline. The viewmodel camera keeps its fixed FOV so
     // the weapon itself does not visibly distort.
     let base_fov = user_base_fov(
         user_settings
@@ -4848,11 +4894,12 @@ fn update_camera(
             .map(|u| u.persisted.world_fov_deg)
             .unwrap_or(75.0),
     );
-    let target = speed_fov(
+    let target = speed_fov_for(
         base_fov,
         fov_speed,
         world.cfg.walk_speed,
         world.cfg.sprint_speed,
+        &local.weapon.id,
     );
     for mut projection in world_fov.iter_mut() {
         if let Projection::Perspective(p) = &mut *projection {
@@ -6041,6 +6088,157 @@ mod tests {
         assert_eq!(speed_fov(base, 7.0, 7.0, 7.0), base);
         assert_eq!(speed_fov(base, 7.0, 9.0, 7.0), base);
         assert_eq!(speed_fov(base, 7.0, f32::NAN, 7.0), base);
+    }
+
+    #[test]
+    fn fov_kick_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(fov_kick_scale("rifle"), 1.0);
+        assert_eq!(fov_kick_scale(""), 1.0);
+        assert_eq!(fov_kick_scale("railgun"), 1.0);
+        // Exact per-weapon kick multipliers.
+        let sniper = fov_kick_scale("sniper");
+        let lmg = fov_kick_scale("lmg");
+        let shotgun = fov_kick_scale("shotgun");
+        let smg = fov_kick_scale("smg");
+        let rifle = fov_kick_scale("rifle");
+        assert!((sniper - 1.15).abs() < 1e-6, "sniper {sniper}");
+        assert!((lmg - 1.1).abs() < 1e-6, "lmg {lmg}");
+        assert!((shotgun - 1.05).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every scale is finite, positive and inside the documented bounds.
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"] {
+            let s = fov_kick_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id:?} scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id:?} scale {s}");
+        }
+        // Ordering: heavy guns widen more, the SMG less, rifle baseline.
+        assert!(sniper > lmg, "sniper {sniper} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle > smg, "rifle {rifle} smg {smg}");
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", "unknown", ""] {
+            assert_eq!(fov_kick_scale(id).to_bits(), fov_kick_scale(id).to_bits());
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = fov_kick_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+        }
+        // The catalog's rifle entry keeps the exact 1.0 baseline.
+        for w in weapon_catalog() {
+            if w.id == "rifle" {
+                assert_eq!(fov_kick_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn speed_fov_for_scales_kick_and_guards() {
+        let base = WORLD_FOV_RAD;
+        let delta = SPRINT_FOV_KICK_RAD;
+        // Rifle, empty and unknown ids reproduce speed_fov bit-for-bit across
+        // every sample and guard case.
+        for id in ["rifle", "", "railgun"] {
+            for (h, walk, sprint) in [
+                (5.75_f32, 4.5_f32, 7.0_f32),
+                (0.0, 4.5, 7.0),
+                (9.5, 4.5, 7.0),
+                (7.0, 7.0, 7.0),
+                (7.0, 9.0, 7.0),
+                (f32::NAN, 4.5, 7.0),
+                (7.0, f32::NAN, 7.0),
+            ] {
+                assert_eq!(
+                    speed_fov_for(base, h, walk, sprint, id).to_bits(),
+                    speed_fov(base, h, walk, sprint).to_bits(),
+                    "id {id:?} h {h} walk {walk} sprint {sprint}"
+                );
+            }
+        }
+        let all_ids = ["sniper", "lmg", "shotgun", "smg", "rifle", "", "railgun"];
+        // Mid-ramp at hspeed 6.0 (walk 4.5, sprint 7.0): t = 0.6, s = 0.648.
+        let mid = 0.648_f32;
+        let cases = [
+            ("sniper", 1.15_f32),
+            ("lmg", 1.1),
+            ("shotgun", 1.05),
+            ("smg", 0.85),
+        ];
+        for (id, scale) in cases {
+            let got = speed_fov_for(base, 6.0, 4.5, 7.0, id);
+            let expect = base + delta * scale * mid;
+            assert!(
+                (got - expect).abs() < 1e-6,
+                "id {id:?} got {got} expect {expect}"
+            );
+            // At sprint and above (capped) the full scaled kick applies.
+            for h in [7.0_f32, 9.5_f32] {
+                let full = speed_fov_for(base, h, 4.5, 7.0, id);
+                let expect = base + delta * scale;
+                assert!(
+                    (full - expect).abs() < 1e-6,
+                    "id {id:?} h {h} got {full} expect {expect}"
+                );
+            }
+        }
+        // At or below walk speed the base FOV is returned exactly for every id.
+        for id in all_ids {
+            assert_eq!(speed_fov_for(base, 0.0, 4.5, 7.0, id), base, "id {id:?}");
+            assert_eq!(speed_fov_for(base, 4.5, 4.5, 7.0, id), base, "id {id:?}");
+            // Degenerate configs and non-finite inputs fall back to the base.
+            assert_eq!(speed_fov_for(base, 7.0, 7.0, 7.0, id), base, "id {id:?}");
+            assert_eq!(speed_fov_for(base, 7.0, 9.0, 7.0, id), base, "id {id:?}");
+            assert_eq!(
+                speed_fov_for(base, f32::NAN, 4.5, 7.0, id),
+                base,
+                "id {id:?}"
+            );
+            assert_eq!(
+                speed_fov_for(base, 7.0, f32::NAN, 7.0, id),
+                base,
+                "id {id:?}"
+            );
+            assert_eq!(
+                speed_fov_for(base, 7.0, 4.5, f32::NAN, id),
+                base,
+                "id {id:?}"
+            );
+            assert_eq!(
+                speed_fov_for(base, 7.0, 4.5, f32::INFINITY, id),
+                base,
+                "id {id:?}"
+            );
+            assert_eq!(
+                speed_fov_for(base, f32::INFINITY, 4.5, 7.0, id),
+                base,
+                "id {id:?}"
+            );
+        }
+        // 100-sample speed sweep for sniper and smg: finite, bounded,
+        // non-decreasing in hspeed, and deterministic.
+        for (id, scale) in [("sniper", 1.15_f32), ("smg", 0.85_f32)] {
+            let hi = base + delta * scale + 1e-6;
+            let lo = base - 1e-6;
+            let mut prev = f32::NEG_INFINITY;
+            for i in 0..=100 {
+                let h = 10.0_f32 * i as f32 / 100.0;
+                let got = speed_fov_for(base, h, 4.5, 7.0, id);
+                assert!(got.is_finite(), "id {id:?} h {h}");
+                assert!(got >= lo && got <= hi, "id {id:?} h {h} got {got}");
+                assert!(got >= prev, "id {id:?} h {h} got {got} prev {prev}");
+                assert_eq!(
+                    got.to_bits(),
+                    speed_fov_for(base, h, 4.5, 7.0, id).to_bits(),
+                    "id {id:?} h {h}"
+                );
+                prev = got;
+            }
+        }
     }
 
     #[test]
