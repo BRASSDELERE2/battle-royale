@@ -766,15 +766,43 @@ Working, in the current build:
   cached, and the text content, 14 px size, counter colour/font pop,
   reload bar and weapon slot strip unchanged; the bottom-right ammo
   panel's progress bar shares the crosshair reload helpers: while actively
-  reloading it fills by `reload_progress` and heats from warm amber to
-  bright pale gold via `reload_bar_fill_color`, and when not reloading or
-  with invalid/non-finite reload durations it keeps the magazine-fraction
-  fill: low ammo while alive pulses via `ammo_bar_low_color(t)` between
-  deep red `[0.92, 0.28, 0.20]` and bright red-orange `[1.0, 0.48, 0.36]`
-  at 7.0 rad/s in sync with the big ammo counter's pulse (same phase/rate,
+  reloading it fills by `reload_progress`, and the runtime bar colour now
+  heats from warm amber `RELOAD_BAR_COLOR` `[1.0, 0.78, 0.32, 0.95]` to
+  bright pale gold `RELOAD_BAR_DONE_COLOR` `[1.0, 0.95, 0.72, 1.0]` on the
+  cubic smoothstep curve via pure guarded
+  `pub fn ammo_bar_color_eased(reloading, reload_s, low_ammo, alive,
+  progress, t) -> Color` (right after the legacy `ammo_bar_color`): the
+  active-reload branch (guards `reloading.is_finite() && reloading > 0.0 &&
+  reload_s.is_finite() && reload_s > 0.0`, winning over the low/dead flags)
+  returns `reload_bar_fill_color_eased(progress)`, so progress `0.0` ->
+  `RELOAD_BAR_COLOR`, `0.25` -> `(1.0, 0.8065625, 0.3825, 0.9578125)` vs
+  legacy linear `(1.0, 0.8225, 0.42, 0.9625)`, `0.5` -> midpoint `(1.0,
+  0.865, 0.52, 0.975)` equal to legacy, `0.75` -> `(1.0, 0.9234375,
+  0.6575, 0.9921875)` vs legacy `(1.0, 0.9075, 0.62, 0.9875)`, `1.0` ->
+  `RELOAD_BAR_DONE_COLOR`; when not actively reloading with valid finite
+  positive durations it keeps the magazine-fraction fill: low ammo while
+  alive pulses via the unchanged `ammo_bar_low_color(t)` between deep red
+  `[0.92, 0.28, 0.20]` and bright red-orange `[1.0, 0.48, 0.36]` at 7.0
+  rad/s in sync with the big ammo counter's pulse (same phase/rate,
   non-finite time settles at the midpoint), dead players never pulse and
-  fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and valid reload
-  heating still wins over the pulse; the big bottom-right ammo counter also
+  fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and invalid/non-finite
+  reload durations fall through to those low/idle branches exactly like
+  legacy (always finite, deterministic, pure). The per-weapon companion
+  `pub fn ammo_bar_color_for_eased(..., weapon_id) -> Color` right after
+  the legacy `ammo_bar_color_for` delegates exactly to
+  `ammo_bar_color_eased` when `low_ammo_pulse_rate_scale(weapon_id) ==
+  1.0` (rifle/unknown/empty), else has the same branches with the active
+  reload returning `reload_bar_fill_color_eased(progress)`, the low pulse
+  via unchanged `ammo_bar_low_color_for(t, weapon_id)` at the per-weapon
+  rate (sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty
+  1.0) and idle `AMMO_BAR_IDLE_COLOR`; `update_hud` now computes
+  `let reload_color = ammo_bar_color_for_eased(local.reloading,
+  local.weapon.reload_s, low_ammo, local.state.alive, reload_frac, t,
+  &local.weapon.id);`, while the legacy linear `ammo_bar_color` and
+  `ammo_bar_color_for` keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]` for compatibility and tests (existing
+  `ammo_bar_color_for`, `ammo_bar_low_color_for` and `ammo_bar_color`
+  behaviour unchanged); the big bottom-right ammo counter also
   pops its font size from the 42 px base (`AMMO_BASE_FONT_PX`) up to ~50 px
   (`42 * 1.18 = 49.56 px`) when a reload completes, driven by the same
   `reload_flash_timer` as the reload-bar completion flash and now settling
@@ -876,13 +904,16 @@ Working, in the current build:
   lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
   `low_ammo_pulse_rate_for(weapon_id)` = `AMMO_PULSE_RAD_PER_S * scale`
   (base 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s;
-  bounds 5.6..=9.1), with `ammo_bar_low_color_for`, `ammo_bar_color_for`,
+  bounds 5.6..=9.1), with `ammo_bar_low_color_for`, `ammo_bar_color_for_eased`,
   `ammo_color_for`, `ammo_sub_color_for` and `weapon_slots_color_for`
-  delegating exactly to the unchanged base helpers (`ammo_bar_low_color`,
-  `ammo_bar_color`, `ammo_color`, `ammo_sub_color`, `weapon_slots_color`)
+  delegating exactly to the unchanged base runtime helpers
+  (`ammo_bar_low_color`, `ammo_bar_color_eased`, `ammo_color`,
+  `ammo_sub_color`, `weapon_slots_color`)
   for rifle/unknown/empty ids and otherwise pulsing at the per-weapon rate
-  with the same branches and palettes (amber reload wins, resting colours
-  unchanged, non-finite time at the midpoint), wired at the four
+  with the same branches and palettes (eased amber reload wins, resting colours
+  unchanged, non-finite time at the midpoint), while the legacy linear
+  per-weapon ammo-bar helper `ammo_bar_color_for` (delegating to legacy
+  `ammo_bar_color`) stays unchanged with `#[allow(dead_code)]`, wired at the four
   `update_hud` readout sites (ammo-panel bar, big ammo counter, ammo
   subline, weapon slot strip) with `&local.weapon.id` so all readouts stay
   in sync, while the base helpers and constants
