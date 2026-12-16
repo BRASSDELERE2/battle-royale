@@ -339,7 +339,15 @@
 //!   duration), written to the pooled node's `UiTransform.translation` y as
 //!   `+slide` (positive Y = downward because screen Y grows downward);
 //!   non-finite timer/duration or non-positive duration returns 0 px, bounded
-//!   `0.0..=FIGHT_BANNER_SLIDE_PX`.
+//!   `0.0..=FIGHT_BANNER_SLIDE_PX`. During the final [`FIGHT_BANNER_FADE_S`]
+//!   seconds of its fade tail the banner also drifts upward by up to
+//!   [`FIGHT_BANNER_EXIT_PX`] (6 px) via the pure guarded
+//!   [`fight_banner_exit_px`] helper (0 while `timer >= FIGHT_BANNER_FADE_S`,
+//!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
+//!   timers; non-finite timer -> 0.0), composed on `UiTransform.translation`
+//!   y as `slide - exit` (negative Y = upward on screen), so the fading
+//!   banner lifts away rather than just dissolving in place; alpha, tint,
+//!   font and slide behaviour are unchanged.
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -631,6 +639,12 @@ pub const FIGHT_BANNER_POP_S: f32 = 0.3;
 /// position and slides linearly up to rest over [`FIGHT_BANNER_POP_S`] via
 /// [`fight_banner_slide_px`], in sync with the arm-time font-size pop.
 pub const FIGHT_BANNER_SLIDE_PX: f32 = 14.0;
+/// Upward exit-float distance (HUD px) of the match-start "FIGHT!" banner
+/// during its fade-out tail: while the banner fades over its last
+/// [`FIGHT_BANNER_FADE_S`] seconds it also drifts up by up to this many
+/// pixels via [`fight_banner_exit_px`], so the fading banner lifts away
+/// rather than just dissolving in place.
+pub const FIGHT_BANNER_EXIT_PX: f32 = 6.0;
 /// Base (trough) sRGB tint of the match-start "FIGHT!" banner: warm gold,
 /// identical to the previous inline colour. Interpolated toward
 /// [`FIGHT_BANNER_TINT_CREST_RGB`] by [`fight_banner_tint_at`].
@@ -1765,6 +1779,25 @@ pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
     FIGHT_BANNER_SLIDE_PX * (1.0 - t)
+}
+
+/// Upward exit-float offset (HUD px, positive = upward drift, applied by
+/// subtracting from `UiTransform.translation` y because negative Y is upward
+/// on screen) of the match-start "FIGHT!" banner during its fade-out tail
+/// at remaining `timer` seconds: non-finite `timer` returns 0.0 (no drift);
+/// otherwise `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)` and returns
+/// `FIGHT_BANNER_EXIT_PX * (1.0 - remaining / FIGHT_BANNER_FADE_S)`, so the
+/// banner holds its resting height while `timer >= FIGHT_BANNER_FADE_S` and
+/// drifts linearly upward from 0 to `FIGHT_BANNER_EXIT_PX` (6 px) as the
+/// timer runs from the start of the fade tail down to 0 (clamping at 6 px
+/// for negative timers). Always finite, bounded `0.0..=FIGHT_BANNER_EXIT_PX`,
+/// non-increasing as `timer` grows, deterministic. Pure.
+pub fn fight_banner_exit_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S);
+    FIGHT_BANNER_EXIT_PX * (1.0 - remaining / FIGHT_BANNER_FADE_S)
 }
 
 /// sRGB tint of the match-start "FIGHT!" banner at time `t` seconds: a sine
@@ -5417,7 +5450,10 @@ fn update_hud(
     // (fight_banner_color_at). Its font size also pops at match start
     // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age, with a
     // synced settle rise slide over the same pop window
-    // (fight_banner_slide_px).
+    // (fight_banner_slide_px). During the fade tail it also drifts upward by
+    // up to FIGHT_BANNER_EXIT_PX px: the translation y is slide - exit
+    // (negative Y = upward on screen), so the fading banner lifts away
+    // rather than just dissolving in place.
     for (_text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -5432,12 +5468,16 @@ fn update_hud(
             if font.font_size != next {
                 font.font_size = next;
             }
-            // Synced settle rise slide: positive Y translation sits the
-            // banner 14 px below its resting spot right at arm (screen Y
-            // grows downward), rising linearly up to rest over the pop
-            // window.
+            // Synced settle rise slide plus fade-tail upward exit drift:
+            // positive Y translation sits the banner 14 px below its resting
+            // spot right at arm (screen Y grows downward), rising linearly
+            // up to rest over the pop window; in the fade tail the exit
+            // float is subtracted (slide - exit; negative Y = upward), so
+            // the fading banner lifts away rather than just dissolving in
+            // place.
             let slide = fight_banner_slide_px(hud.fight_banner_timer, FIGHT_BANNER_S);
-            let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+            let exit = fight_banner_exit_px(hud.fight_banner_timer);
+            let target = Val2::new(Val::Px(0.0), Val::Px(slide - exit));
             if tr.translation != target {
                 tr.translation = target;
             }
@@ -13090,6 +13130,149 @@ mod tests {
         assert!((mid_slide - 7.0).abs() < 1e-5, "mid_slide={mid_slide}");
         let mid_font = fight_banner_font_size(mid_timer, total);
         assert!((mid_font - 94.5).abs() < 1e-4, "mid_font={mid_font}");
+    }
+
+    #[test]
+    fn fight_banner_exit_px_lifts_and_guards() {
+        let exit = FIGHT_BANNER_EXIT_PX;
+        let fade = FIGHT_BANNER_FADE_S;
+        let ttl = FIGHT_BANNER_S;
+
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!((fade - 0.35).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 0.9).abs() < 1e-6, "ttl={ttl}");
+        assert!(exit > 0.0 && exit <= 12.0, "exit={exit}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fight_banner_exit_px(bad), 0.0, "timer={bad}");
+        }
+
+        // Resting height while alive and right at the start of the fade tail.
+        for timer in [ttl, 0.6, fade + 0.2, fade] {
+            let got = fight_banner_exit_px(timer);
+            assert!(got.abs() < 1e-6, "timer={timer} got={got}");
+        }
+
+        // Full upward drift at expiry and clamped for negative timers.
+        let zero = fight_banner_exit_px(0.0);
+        assert!((zero - exit).abs() < 1e-5, "zero={zero}");
+        let neg = fight_banner_exit_px(-0.4);
+        assert!((neg - exit).abs() < 1e-5, "neg={neg}");
+
+        // Linear drift through the fade tail.
+        let q3 = fight_banner_exit_px(fade * 0.75);
+        assert!((q3 - exit * 0.25).abs() < 1e-5, "q3={q3}");
+        let half = fight_banner_exit_px(fade * 0.5);
+        assert!((half - exit * 0.5).abs() < 1e-5, "half={half}");
+        let q1 = fight_banner_exit_px(fade * 0.25);
+        assert!((q1 - exit * 0.75).abs() < 1e-5, "q1={q1}");
+
+        // Ascending sweep over the banner lifetime: finite, bounded,
+        // non-increasing as the timer grows, deterministic.
+        let mut prev = fight_banner_exit_px(0.0);
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let a = fight_banner_exit_px(timer);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (0.0..=exit + 1e-5).contains(&a),
+                "i={i} timer={timer} a={a}"
+            );
+            assert!(prev >= a - 1e-6, "i={i} timer={timer} prev={prev} a={a}");
+            assert_eq!(a.to_bits(), fight_banner_exit_px(timer).to_bits(), "i={i}");
+            prev = a;
+        }
+    }
+
+    #[test]
+    fn fight_banner_exit_px_composes_with_slide_in() {
+        let exit = FIGHT_BANNER_EXIT_PX;
+        let ttl = FIGHT_BANNER_S;
+        let fade = FIGHT_BANNER_FADE_S;
+        let pop = FIGHT_BANNER_POP_S;
+        let slide_px = FIGHT_BANNER_SLIDE_PX;
+
+        // The slide-in pop window ends before the fade tail starts, so the
+        // settle rise and the upward exit drift never overlap.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        // At arm: full slide below rest, no exit drift yet (positive Y =
+        // below rest).
+        let arm_slide = fight_banner_slide_px(ttl, ttl);
+        let arm_exit = fight_banner_exit_px(ttl);
+        let arm_combined = arm_slide - arm_exit;
+        assert!((arm_slide - slide_px).abs() < 1e-5, "arm_slide={arm_slide}");
+        assert!(arm_exit.abs() < 1e-6, "arm_exit={arm_exit}");
+        assert!(
+            (arm_combined - slide_px).abs() < 1e-5,
+            "arm_combined={arm_combined}"
+        );
+
+        // At pop end: settled at rest, still no exit drift.
+        let end_timer = ttl - pop;
+        let end_slide = fight_banner_slide_px(end_timer, ttl);
+        let end_exit = fight_banner_exit_px(end_timer);
+        let end_combined = end_slide - end_exit;
+        assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
+        assert!(end_exit.abs() < 1e-6, "end_exit={end_exit}");
+        assert!(end_combined.abs() < 1e-5, "end_combined={end_combined}");
+
+        // Mid-life: resting at 0 with no drift.
+        let mid_slide = fight_banner_slide_px(0.5, ttl);
+        let mid_exit = fight_banner_exit_px(0.5);
+        let mid_combined = mid_slide - mid_exit;
+        assert!(mid_slide.abs() < 1e-5, "mid_slide={mid_slide}");
+        assert!(mid_exit.abs() < 1e-6, "mid_exit={mid_exit}");
+        assert!(mid_combined.abs() < 1e-5, "mid_combined={mid_combined}");
+
+        // Fade start: still at rest with no drift.
+        let fade_slide = fight_banner_slide_px(fade, ttl);
+        let fade_exit = fight_banner_exit_px(fade);
+        let fade_combined = fade_slide - fade_exit;
+        assert!(fade_slide.abs() < 1e-5, "fade_slide={fade_slide}");
+        assert!(fade_exit.abs() < 1e-6, "fade_exit={fade_exit}");
+        assert!(fade_combined.abs() < 1e-5, "fade_combined={fade_combined}");
+
+        // Mid-fade: slide is settled, exit drift is half, combined is
+        // negative Y (upward drift).
+        let half_timer = fade * 0.5;
+        let half_slide = fight_banner_slide_px(half_timer, ttl);
+        let half_exit = fight_banner_exit_px(half_timer);
+        let half_combined = half_slide - half_exit;
+        assert!(half_slide.abs() < 1e-6, "half_slide={half_slide}");
+        assert!(
+            (half_exit - exit * 0.5).abs() < 1e-5,
+            "half_exit={half_exit}"
+        );
+        assert!(
+            (half_combined - (-exit * 0.5)).abs() < 1e-5,
+            "half_combined={half_combined}"
+        );
+
+        // Expiry: full upward drift.
+        let zero_slide = fight_banner_slide_px(0.0, ttl);
+        let zero_exit = fight_banner_exit_px(0.0);
+        let zero_combined = zero_slide - zero_exit;
+        assert!(zero_slide.abs() < 1e-5, "zero_slide={zero_slide}");
+        assert!((zero_exit - exit).abs() < 1e-5, "zero_exit={zero_exit}");
+        assert!(
+            (zero_combined - (-exit)).abs() < 1e-5,
+            "zero_combined={zero_combined}"
+        );
+
+        // Full-lifetime sweep of the composed translation: finite and
+        // deterministic, ending at the full upward exit drift.
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let combined = fight_banner_slide_px(timer, ttl) - fight_banner_exit_px(timer);
+            assert!(combined.is_finite(), "i={i} combined={combined}");
+            let again = fight_banner_slide_px(timer, ttl) - fight_banner_exit_px(timer);
+            assert_eq!(combined.to_bits(), again.to_bits(), "i={i}");
+            if timer == 0.0 {
+                assert!((combined - (-exit)).abs() < 1e-5, "combined={combined}");
+            }
+        }
     }
 
     #[test]
