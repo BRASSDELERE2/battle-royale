@@ -88,6 +88,12 @@
 //! ids) keeps the uniform baseline breath exactly. The crate scale/lift and
 //! beam scale of the highlighted slot use [`loot_highlight_scale_for`],
 //! [`loot_highlight_lift_for`] and [`loot_highlight_beam_scale_for`].
+//! The highlighted crate's hover wobble tilt amplitude is also boosted by
+//! [`LOOT_HIGHLIGHT_WOBBLE_SCALE`] (1.35x) via the pure guarded helper
+//! [`loot_highlight_wobble_scale`]`(highlighted)`, so the crate the player
+//! can pick up rocks noticeably livelier while every other slot stays at
+//! 1.0x; the per-weapon wobble scale composes underneath and spin, bob,
+//! scale, lift and beam behaviour are unchanged.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -152,6 +158,12 @@ pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
 /// Scale applied to the highlighted slot's marker beam: 1.6x wider in X/Z
 /// around the beam centre and 1.05x taller in Y.
 pub const LOOT_HIGHLIGHT_BEAM_SCALE: Vec3 = Vec3::new(1.6, 1.05, 1.6);
+/// Amplitude multiplier applied to the nearest in-range (highlighted) loot
+/// crate's hover wobble tilt: its X/Z rock amplitudes multiply by this
+/// (1.35x), so the crate the `[E]` prompt would pick up rocks noticeably
+/// livelier than the rest of the field while all other slots stay at 1.0x.
+/// Composes on top of the per-weapon wobble scale (`loot_wobble_weapon_scale`).
+pub const LOOT_HIGHLIGHT_WOBBLE_SCALE: f32 = 1.35;
 /// Angular rate (rad/s) of the highlighted crate/beam highlight breath.
 pub const LOOT_HIGHLIGHT_PULSE_RATE: f32 = 4.0;
 /// Fractional +/- amplitude of the highlight breath: the highlighted scale
@@ -451,6 +463,19 @@ pub fn loot_highlight_beam_scale(highlighted: bool) -> Vec3 {
         LOOT_HIGHLIGHT_BEAM_SCALE
     } else {
         Vec3::ONE
+    }
+}
+
+/// Hover-wobble amplitude multiplier for a loot crate: `highlighted` slots
+/// (the nearest one inside pickup range) return `LOOT_HIGHLIGHT_WOBBLE_SCALE`
+/// (1.35x) so the crate the `[E]` prompt would pick up rocks livelier, while
+/// every other slot returns exactly 1.0x. Always finite and positive, bounded
+/// `[1.0, LOOT_HIGHLIGHT_WOBBLE_SCALE]`, deterministic. Pure.
+pub fn loot_highlight_wobble_scale(highlighted: bool) -> f32 {
+    if highlighted {
+        LOOT_HIGHLIGHT_WOBBLE_SCALE
+    } else {
+        1.0
     }
 }
 
@@ -787,7 +812,12 @@ fn update_loot_visuals(
                 anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
             // Hover wobble amplitude scales per weapon: heavy crates rock
             // calmer while the SMG tips livelier (rifle stays on baseline).
+            // The highlighted nearest-in-range crate rocks 35% livelier on
+            // top of that per-weapon scale; all other slots stay at 1.0x.
+            let wobble_scale = loot_highlight_wobble_scale(highlighted);
             let (tilt_x, tilt_z) = loot_wobble_for(t, phase, &item.weapon_id);
+            let tilt_x = tilt_x * wobble_scale;
+            let tilt_z = tilt_z * wobble_scale;
             tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
@@ -1668,6 +1698,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn loot_highlight_wobble_scale_boosts_only_highlighted() {
+        let boost = LOOT_HIGHLIGHT_WOBBLE_SCALE;
+        assert!((boost - 1.35).abs() < 1e-6);
+        assert!(boost > 1.0 && boost <= 1.5);
+        let un = loot_highlight_wobble_scale(false);
+        assert_eq!(un, 1.0);
+        let hi = loot_highlight_wobble_scale(true);
+        assert!((hi - boost).abs() < 1e-6);
+        assert_eq!(
+            loot_highlight_wobble_scale(true).to_bits(),
+            loot_highlight_wobble_scale(true).to_bits()
+        );
+        assert_eq!(
+            loot_highlight_wobble_scale(false).to_bits(),
+            loot_highlight_wobble_scale(false).to_bits()
+        );
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let hi = loot_highlight_wobble_scale(true);
+            let un = loot_highlight_wobble_scale(false);
+            assert!(hi.is_finite() && un.is_finite(), "{id}: non-finite scale");
+            assert!(hi > un, "{id}: highlighted scale {hi} not above {un}");
+            assert!(
+                hi <= boost + 1e-6,
+                "{id}: highlighted scale {hi} above {boost}"
+            );
+            assert!(un >= 1.0, "{id}: unhighlighted scale {un} below 1.0");
+        }
+    }
+
+    #[test]
+    fn loot_highlight_wobble_scale_composes_with_wobble() {
+        let boost = LOOT_HIGHLIGHT_WOBBLE_SCALE;
+        let amp = LOOT_WOBBLE_AMP_RAD;
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let scale = loot_wobble_weapon_scale(id);
+            let x_max = amp * scale * boost + 1e-5;
+            let z_max = amp * 0.7 * scale * boost + 1e-5;
+            for t in [0.0_f32, 0.37, 1.1, 2.7, 4.3] {
+                let (bx, bz) = loot_wobble_for(t, 0.9, id);
+                let hx = bx * loot_highlight_wobble_scale(true);
+                let hz = bz * loot_highlight_wobble_scale(true);
+                let nx = bx * loot_highlight_wobble_scale(false);
+                let nz = bz * loot_highlight_wobble_scale(false);
+                assert!(
+                    (hx - bx * boost).abs() < 1e-6,
+                    "{id}: boosted tilt_x {hx} != {} at t={t}",
+                    bx * boost
+                );
+                assert!(
+                    (hz - bz * boost).abs() < 1e-6,
+                    "{id}: boosted tilt_z {hz} != {} at t={t}",
+                    bz * boost
+                );
+                assert_eq!(
+                    nx.to_bits(),
+                    bx.to_bits(),
+                    "{id}: unhighlighted tilt_x changed at t={t}"
+                );
+                assert_eq!(
+                    nz.to_bits(),
+                    bz.to_bits(),
+                    "{id}: unhighlighted tilt_z changed at t={t}"
+                );
+                assert!(
+                    hx.is_finite() && hz.is_finite(),
+                    "{id}: non-finite at t={t}"
+                );
+
+                assert!(
+                    hx.abs() <= x_max,
+                    "{id}: tilt_x {hx} out of {x_max} at t={t}"
+                );
+                assert!(
+                    hz.abs() <= z_max,
+                    "{id}: tilt_z {hz} out of {z_max} at t={t}"
+                );
+                assert_eq!(
+                    (bx * loot_highlight_wobble_scale(true)).to_bits(),
+                    hx.to_bits(),
+                    "{id}: boost not deterministic at t={t}"
+                );
+                assert_eq!(
+                    (bz * loot_highlight_wobble_scale(true)).to_bits(),
+                    hz.to_bits(),
+                    "{id}: boost not deterministic at t={t}"
+                );
+            }
+        }
+        // Peak sweep for the rifle at phase 0.0 over one wobble period.
+        let mut max_base = 0.0_f32;
+        let mut max_boost = 0.0_f32;
+        let mut peak_t = 0.0_f32;
+        for i in 0..200 {
+            let t = (std::f32::consts::TAU / LOOT_WOBBLE_RATE) * i as f32 / 199.0;
+            let base = loot_wobble_for(t, 0.0, "rifle").0.abs();
+            let boosted = base * loot_highlight_wobble_scale(true);
+            if base > max_base {
+                max_base = base;
+                peak_t = t;
+            }
+            max_boost = max_boost.max(boosted);
+        }
+        assert!(
+            (max_base - amp).abs() < 1e-3,
+            "max_base {max_base} != {amp}"
+        );
+        assert!(
+            (max_boost - amp * boost).abs() < 1e-3,
+            "max_boost {max_boost} != {}",
+            amp * boost
+        );
+        assert!(
+            max_boost > max_base + 0.01,
+            "max_boost {max_boost} not clearly above max_base {max_base}"
+        );
+        let peak_unboosted = loot_wobble_for(peak_t, 0.0, "rifle").0.abs();
+        let peak_boosted =
+            (loot_wobble_for(peak_t, 0.0, "rifle").0 * loot_highlight_wobble_scale(true)).abs();
+        assert!(
+            peak_boosted >= peak_unboosted + 0.01,
+            "peak tilt boost too small: {peak_boosted} vs {peak_unboosted}"
+        );
     }
 
     #[test]
