@@ -1427,7 +1427,18 @@ Working, in the current build:
   0.8 m amplitude at 0.25 rad/s -> instantaneous speed 0.2..0.6 m/s, high
   layer 0.75 m/s base + 1.2 m at 0.3 rad/s -> 0.39..1.11 m/s, both layers
   always drifting forward, wired in `drift_clouds`; mesh data, breath/tint
-  phases and wrap span unchanged),
+  phases and wrap span unchanged), and both cloud layers now also float
+  gently up and down around their resting height (y = 2.0) via the pure
+  guarded `cloud_float_y(t, amp, rate)` (`amp * sin(t * rate)`, non-finite
+  `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`, periodic with
+  `TAU / |rate|` and constant 0 when rate is 0): low layer +/- 0.5 m via
+  `LOW_CLOUD_FLOAT_AMP_M = 0.5` at `LOW_CLOUD_FLOAT_RAD_PER_S = 0.22` rad/s
+  (~28.6 s cycle), high layer +/- 0.85 m via `HIGH_CLOUD_FLOAT_AMP_M = 0.85`
+  at `HIGH_CLOUD_FLOAT_RAD_PER_S = 0.18` rad/s (~34.9 s cycle), written in
+  `drift_clouds` as `translation.y = 2.0 + float` alongside the existing x
+  drift/gust offsets (`translation.x = centre_x + offset`) so the layers
+  float out of step; spawn transforms, z, drift/gust, breath/tints and wrap
+  unchanged),
   High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks

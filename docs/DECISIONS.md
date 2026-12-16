@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#880)
+## Client feature/graphics pass (2026-12-15, PRs #394-#883)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5146,6 +5146,29 @@
   `crosshair_target_pulse_color_breathes_and_guards` and
   `crosshair_color_at_pulses_only_target_state` added (819 tests at merge
   combined with #879).
+- **Cloud layer vertical float (#883)**: `sky.rs` adds documented public
+  constants right after `HIGH_CLOUD_GUST_RAD_PER_S`:
+  `LOW_CLOUD_FLOAT_AMP_M: f32 = 0.5`, `LOW_CLOUD_FLOAT_RAD_PER_S: f32 =
+  0.22` (~28.6 s cycle), `HIGH_CLOUD_FLOAT_AMP_M: f32 = 0.85` and
+  `HIGH_CLOUD_FLOAT_RAD_PER_S: f32 = 0.18` (~34.9 s cycle), plus documented
+  pure `pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32` right
+  after `cloud_drift_x`: non-finite `t`, `amp` or `rate` returns 0.0
+  exactly; otherwise `amp * sin(t * rate)`, so a layer rises to `+amp` at
+  the crest and sinks to `-amp` at the trough around its resting height.
+  Always finite, bounded `[-|amp|, |amp|]`, periodic with `TAU / |rate|`
+  (constant 0 when `rate` is 0), deterministic. Wired in `drift_clouds`:
+  `low_float = cloud_float_y(elapsed, LOW_CLOUD_FLOAT_AMP_M,
+  LOW_CLOUD_FLOAT_RAD_PER_S)` and `high_float =
+  cloud_float_y(elapsed, HIGH_CLOUD_FLOAT_AMP_M,
+  HIGH_CLOUD_FLOAT_RAD_PER_S)` are written as `t.translation.y = 2.0 +
+  low_float` / `2.0 + high_float` for the low/high cloud layers alongside
+  the unchanged x drift/gust offsets (`translation.x = centre_x +
+  offset`); resting y 2.0 matches the spawn transforms, so spawn
+  transforms, z, drift/gust, breath/tints and wrap stay untouched. Module
+  "Cloud float" paragraph, constant/helper docs and `drift_clouds` doc
+  updated; tests `cloud_float_y_bounded_periodic_and_guards` and
+  `cloud_float_y_layers_out_of_step` added (existing tests unchanged; 821
+  tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
