@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1001)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1002)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6844,6 +6844,42 @@
   `audio_toast_eased_exit_float_and_shrink_settle_smoothly` and
   `audio_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing audio tests unchanged; 950 tests at merge).
+- **Quadratic ease-out equip toast arm pop (#1002)**: `hud.rs` adds two
+  documented public pure helpers right after their legacy counterparts:
+  `pub fn equip_toast_font_size_eased(timer: f32, duration: f32) -> f32`
+  and `pub fn equip_toast_font_size_for_eased(timer: f32, duration: f32,
+  weapon_id: &str) -> f32`. Guards: non-finite `timer` or `duration`, or
+  either `<= 0.0`, returns `EQUIP_TOAST_BASE_FONT_PX` (20 px). Otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`
+  (`EQUIP_TOAST_POP_S = 0.25`), quadratic ease `s = t * t`; base size is
+  `20 * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * s)` (`0.2`) and per-weapon size
+  is `20 * (1.0 + 0.2 * equip_toast_pop_weapon_scale(weapon_id) * s)`
+  (sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle/unknown/empty 1.0;
+  scale 1.0 delegates exactly to `equip_toast_font_size_eased`). Arm-time
+  peaks unchanged (over-armed timers clamp elapsed to 0): rifle 24.0 px,
+  sniper 25.0 px, shotgun 24.6 px, lmg 24.4 px, smg 23.4 px; half elapsed
+  (0.125 s, `t = 0.5`, `s = 0.25`): base 21.0 px, sniper 21.25 px, shotgun
+  21.15 px, lmg 21.1 px, smg 20.85 px; quarter elapsed (0.0625 s,
+  `t = 0.75`, `s = 0.5625`): base/rifle 22.25 px; three-quarter elapsed
+  (0.1875 s, `t = 0.25`, `s = 0.0625`): base/rifle 20.25 px; settled
+  (`elapsed >= 0.25` or `timer <= 0`) 20 px. Equal to legacy at the
+  endpoints, settles faster right after arming, zero slope at the end of
+  the pop window, strictly inside legacy between the endpoints, bounded
+  `20.0..=peak`, non-decreasing as `timer` grows toward `duration`, finite,
+  deterministic and pure. Runtime wiring in `update_hud`:
+  `equip_toast_font_size_for_eased(hud.equip_toast_timer, EQUIP_TOAST_S,
+  &local.weapon.id)` composed with unchanged
+  `equip_toast_exit_shrink_scale(hud.equip_toast_timer)`; slide
+  (`equip_toast_slide_px`), exit float (`equip_toast_exit_px`),
+  colour/pulse alpha, text and visibility logic unchanged. Legacy linear
+  `equip_toast_font_size` and `equip_toast_font_size_for` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`. Module
+  docs, constant docs (`EQUIP_TOAST_BASE_FONT_PX`,
+  `EQUIP_TOAST_POP_SCALE_AMP`, `EQUIP_TOAST_POP_S`), helper docs and inline
+  comments updated; tests `equip_toast_eased_font_size_settles_quadratically`
+  and `equip_toast_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing hud tests unchanged; 952 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
