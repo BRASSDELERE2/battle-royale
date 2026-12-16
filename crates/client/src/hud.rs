@@ -270,12 +270,17 @@
 //!   [`status_color_live_at`] and the legacy helpers are unchanged. After
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
-//!   seconds while gently breathing its alpha between 78% and 100% of that
-//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]). Its tint also
+//!   seconds along a cubic smoothstep fade envelope with zero velocity at
+//!   tail start and expiry ([`zone_banner_alpha_eased`]) while gently
+//!   breathing its alpha between 78% and 100% of that fade envelope at
+//!   6 rad/s ([`zone_banner_pulse_alpha_eased`]). Its tint also
 //!   breathes in sync with the same alpha pulse phase from the base colour
 //!   to a brighter crest colour via `zone_banner_tint_at(t)` (non-finite
-//!   time returns the base tint), composed with the pulse alpha by
-//!   `zone_banner_color_at(timer, duration, t)`. Its font size
+//!   time returns the base tint), composed with the eased pulse alpha by
+//!   `zone_banner_color_at_eased(timer, duration, t)`; the legacy linear
+//!   [`zone_banner_alpha`] / [`zone_banner_pulse_alpha`] /
+//!   [`zone_banner_color_at`] helpers stay unchanged for compatibility and
+//!   tests. Its font size
 //!   also pops at shrink start, from the 26 px base
 //!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
 //!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying back to 26 px
@@ -318,14 +323,19 @@
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
 //!   RELOAD, {hs:.1}X HEAD)` bottom-centre for
 //!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
-//!   while gently breathing its alpha between 78% and 100% of that fade
-//!   envelope ([`equip_toast_pulse_alpha`]). The pulse rate is scaled per
+//!   along a cubic smoothstep fade envelope with zero velocity at tail start
+//!   and expiry ([`equip_toast_alpha_eased`]) while gently breathing its
+//!   alpha between 78% and 100% of that fade envelope
+//!   ([`equip_toast_pulse_alpha_eased`]). The pulse rate is scaled per
 //!   weapon via [`equip_toast_pulse_rate_scale`]`(weapon_id)` (sniper 0.8,
 //!   shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
 //!   [`equip_toast_pulse_rate_for`]`(weapon_id)` =
 //!   `EQUIP_TOAST_PULSE_RAD_PER_S * scale` (rifle 6.0 rad/s; sniper 4.8,
 //!   shotgun 5.1, lmg 5.4, smg 7.8 rad/s), applied by
-//!   [`equip_toast_pulse_alpha_for`]`(timer, duration, t, weapon_id)`. Its
+//!   [`equip_toast_pulse_alpha_for_eased`]`(timer, duration, t, weapon_id)`
+//!   (the legacy linear [`equip_toast_alpha`] / [`equip_toast_pulse_alpha`] /
+//!   [`equip_toast_pulse_alpha_for`] helpers stay unchanged for compatibility
+//!   and tests). Its
 //!   tint also breathes in sync with the same per-weapon pulse phase from the
 //!   weapon's base tracer tint toward white by [`EQUIP_TOAST_TINT_CREST_PULL`]
 //!   (0.35) via [`equip_toast_tint_at`]`(weapon_id, t)` (non-finite time ->
@@ -454,12 +464,17 @@
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
-//!   last [`FIGHT_BANNER_FADE_S`] seconds while gently breathing its alpha
-//!   over that fade envelope ([`fight_banner_pulse_alpha`]); its tint also
+//!   last [`FIGHT_BANNER_FADE_S`] seconds along a cubic smoothstep fade
+//!   envelope with zero velocity at tail start and expiry
+//!   ([`fight_banner_alpha_eased`]) while gently breathing its alpha over
+//!   that fade envelope ([`fight_banner_pulse_alpha_eased`]); its tint also
 //!   breathes in sync with the same alpha pulse phase from the base colour
 //!   to a brighter crest colour via `fight_banner_tint_at(t)` (non-finite
-//!   time returns the base tint), composed with the pulse alpha by
-//!   `fight_banner_color_at(timer, duration, t)`, and pops its
+//!   time returns the base tint), composed with the eased pulse alpha by
+//!   `fight_banner_color_at_eased(timer, duration, t)` (the legacy linear
+//!   [`fight_banner_alpha`] / [`fight_banner_pulse_alpha`] /
+//!   [`fight_banner_color_at`] helpers stay unchanged for compatibility and
+//!   tests), and pops its
 //!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
 //!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying along a quadratic
 //!   ease back to 84 px over [`FIGHT_BANNER_POP_S`] via
@@ -735,7 +750,10 @@ pub const LOW_HP_FRAC: f32 = 0.30;
 /// `ZoneWarning` step drops the local radius.
 pub const ZONE_BANNER_S: f32 = 2.5;
 /// Length of the banner's fade-out tail (seconds): full opacity while the
-/// timer is at or above this, then linear fade to 0 at timer 0. During this
+/// timer is at or above this, then a cubic smoothstep fade to 0 at timer 0
+/// via the runtime [`zone_banner_alpha_eased`] (zero velocity at tail start
+/// and expiry; the legacy linear [`zone_banner_alpha`] stays unchanged for
+/// compatibility and tests). During this
 /// tail the runtime also drives the cubic smoothstep exit-float
 /// [`zone_banner_exit_px_eased`] and exit-shrink
 /// [`zone_banner_exit_shrink_scale_eased`] curves (zero velocity at tail start
@@ -748,9 +766,14 @@ pub const ZONE_BANNER_FADE_S: f32 = 0.6;
 pub const ZONE_BANNER_DROP_M: f32 = 0.5;
 /// Minimum alpha factor of the zone-banner breathing envelope: while the
 /// banner is active its alpha oscillates between this fraction and 100% of
-/// the [`zone_banner_alpha`] fade envelope.
+/// the eased [`zone_banner_alpha_eased`] fade envelope (the legacy linear
+/// [`zone_banner_alpha`] envelope stays unchanged for compatibility and
+/// tests).
 pub const ZONE_BANNER_PULSE_MIN: f32 = 0.78;
-/// Angular rate (radians per second) of the zone-banner breathing pulse.
+/// Angular rate (radians per second) of the zone-banner breathing pulse
+/// applied by the runtime [`zone_banner_pulse_alpha_eased`] over the eased
+/// fade envelope (legacy [`zone_banner_pulse_alpha`] unchanged for
+/// compatibility and tests).
 pub const ZONE_BANNER_PULSE_RAD_PER_S: f32 = 6.0;
 /// Resting font size (px) of the zone shrink warning banner; the spawn size
 /// and the floor the start-size pop decays back to. Shared by the runtime
@@ -807,15 +830,23 @@ pub const ZONE_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.76, 0.5];
 /// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
 pub const EQUIP_TOAST_S: f32 = 1.8;
 /// Length of the equip toast's fade-out tail (seconds): full opacity while
-/// the timer is at or above this, then linear fade to 0 at timer 0.
+/// the timer is at or above this, then a cubic smoothstep fade to 0 at
+/// timer 0 via the runtime [`equip_toast_alpha_eased`] (zero velocity at
+/// tail start and expiry; the legacy linear [`equip_toast_alpha`] stays
+/// unchanged for compatibility and tests).
 pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
 /// Minimum alpha factor of the equip-toast breathing envelope: while the
 /// toast is active its alpha oscillates between this fraction and 100% of
-/// the [`equip_toast_alpha`] fade envelope.
+/// the eased [`equip_toast_alpha_eased`] fade envelope (the legacy linear
+/// [`equip_toast_alpha`] envelope stays unchanged for compatibility and
+/// tests).
 pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
-/// Base angular rate (radians per second) of the equip-toast breathing pulse;
-/// scaled per weapon by [`equip_toast_pulse_rate_scale`] /
-/// [`equip_toast_pulse_rate_for`].
+/// Base angular rate (radians per second) of the equip-toast breathing pulse
+/// applied by the runtime [`equip_toast_pulse_alpha_eased`] /
+/// [`equip_toast_pulse_alpha_for_eased`] over the eased fade envelope; scaled
+/// per weapon by [`equip_toast_pulse_rate_scale`] /
+/// [`equip_toast_pulse_rate_for`] (legacy linear helpers stay unchanged for
+/// compatibility and tests).
 pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 /// Fractional pull of each equip-toast channel toward white at the crest of
 /// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
@@ -876,7 +907,10 @@ pub const EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// unchanged for compatibility and tests.
 pub const FIGHT_BANNER_S: f32 = 0.9;
 /// Length of the fight banner's fade-out tail (seconds): full opacity while
-/// the timer is at or above this, then linear fade to 0 at timer 0. Over the
+/// the timer is at or above this, then a cubic smoothstep fade to 0 at
+/// timer 0 via the runtime [`fight_banner_alpha_eased`] (zero velocity at
+/// tail start and expiry; the legacy linear [`fight_banner_alpha`] stays
+/// unchanged for compatibility and tests). Over the
 /// same tail the runtime exit float and exit shrink ease along a cubic
 /// smoothstep via [`fight_banner_exit_px_eased`] and
 /// [`fight_banner_exit_shrink_scale_eased`]; the legacy linear
@@ -885,10 +919,15 @@ pub const FIGHT_BANNER_S: f32 = 0.9;
 pub const FIGHT_BANNER_FADE_S: f32 = 0.35;
 /// Minimum alpha factor of the fight-banner breathing envelope: while the
 /// banner is active its alpha oscillates between this fraction and 100% of
-/// the [`fight_banner_alpha`] fade envelope.
+/// the eased [`fight_banner_alpha_eased`] fade envelope (the legacy linear
+/// [`fight_banner_alpha`] envelope stays unchanged for compatibility and
+/// tests).
 pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78;
-/// Angular rate (radians per second) of the fight-banner breathing pulse;
-/// the short 0.9 s banner breathes a little over one cycle at this rate.
+/// Angular rate (radians per second) of the fight-banner breathing pulse
+/// applied by the runtime [`fight_banner_pulse_alpha_eased`] over the eased
+/// fade envelope; the short 0.9 s banner breathes a little over one cycle at
+/// this rate (the legacy linear [`fight_banner_pulse_alpha`] stays unchanged
+/// for compatibility and tests).
 pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0;
 /// Resting font size (px) of the match-start "FIGHT!" banner; the spawn
 /// size and the floor the start-size pop decays back to. Shared by the
@@ -1611,7 +1650,9 @@ pub fn zone_radius_dropped(prev: f32, cur: f32) -> bool {
 /// `(duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)` so a short duration
 /// can never show more opacity than its lifetime allows. Always within
 /// `0.0..=1.0` and non-decreasing in `timer` on `(0, ZONE_BANNER_FADE_S]`.
-/// Pure, no alloc.
+/// Pure, no alloc. Legacy linear curve kept for compatibility and tests;
+/// runtime `update_hud` uses [`zone_banner_alpha_eased`].
+#[allow(dead_code)] // legacy linear zone-banner fade curve kept for compatibility and tests; runtime uses zone_banner_alpha_eased
 pub fn zone_banner_alpha(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return 0.0;
@@ -1621,14 +1662,60 @@ pub fn zone_banner_alpha(timer: f32, duration: f32) -> f32 {
     fade.min(cap)
 }
 
+/// Eased runtime opacity of the zone shrink warning banner at `timer`
+/// seconds remaining out of a total `duration`.
+///
+/// Identical guards to [`zone_banner_alpha`]: returns 0 when either input is
+/// non-finite or non-positive, and 0 at timer 0. Otherwise
+/// `f = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)` capped by
+/// `(duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)` (so a short duration can
+/// never show more opacity than its lifetime allows) is passed through a
+/// cubic smoothstep `f * f * (3.0 - 2.0 * f)` (equivalently the minimum of
+/// the two smoothsteps, since smoothstep is monotone). Full 1.0 while
+/// `timer >= ZONE_BANNER_FADE_S` for normal durations, 0.5 at the fade
+/// midpoint, brighter early in the tail (0.84375 at 75% of the window vs
+/// the legacy 0.75) and dimmer late in the tail (0.15625 at 25% vs 0.25),
+/// with zero velocity at the start and expiry of the fade tail. Always
+/// within `0.0..=1.0` and non-decreasing in `timer`. Pure, no alloc.
+pub fn zone_banner_alpha_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    let f = fade.min(cap);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Animated alpha for the zone-shrink warning banner: the fade envelope
 /// `zone_banner_alpha(timer, duration)` (0.0 when hidden/expired/invalid)
 /// multiplied by a breathing factor in [ZONE_BANNER_PULSE_MIN, 1.0] driven
 /// by `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)` (non-finite
 /// `t` treated as 0.0, starting at the midpoint). Never exceeds the fade
-/// envelope; always finite in [0.0, 1.0]. Pure (unit-tested).
+/// envelope; always finite in [0.0, 1.0]. Pure (unit-tested). Legacy linear
+/// fade curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`zone_banner_pulse_alpha_eased`].
+#[allow(dead_code)] // legacy linear zone-banner pulse fade curve kept for compatibility and tests; runtime uses zone_banner_pulse_alpha_eased
 pub fn zone_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let base = zone_banner_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * ZONE_BANNER_PULSE_RAD_PER_S).sin();
+    base * (ZONE_BANNER_PULSE_MIN + (1.0 - ZONE_BANNER_PULSE_MIN) * s)
+}
+
+/// Eased runtime animated alpha for the zone-shrink warning banner: the
+/// smoothstep fade envelope [`zone_banner_alpha_eased`]`(timer, duration)`
+/// (0.0 when hidden/expired/invalid) multiplied by a breathing factor in
+/// [ZONE_BANNER_PULSE_MIN, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)` (non-finite `t`
+/// treated as 0.0, starting at the midpoint factor 0.89). Zero whenever the
+/// eased envelope is zero, never exceeds that envelope, always finite in
+/// [0.0, 1.0], deterministic. Pure (unit-tested).
+pub fn zone_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = zone_banner_alpha_eased(timer, duration);
     if base <= 0.0 {
         return 0.0;
     }
@@ -1860,7 +1947,10 @@ pub fn zone_banner_tint_at(t: f32) -> [f32; 3] {
 /// Colour of the zone shrink warning banner at remaining `timer` seconds
 /// out of `duration` and time `t`: [`zone_banner_tint_at`]`(t)` RGB composed
 /// with the alpha of [`zone_banner_pulse_alpha`]`(timer, duration, t)` (0.0
-/// when hidden/expired/invalid). Always finite. Pure.
+/// when hidden/expired/invalid). Always finite. Pure. Legacy linear fade
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`zone_banner_color_at_eased`].
+#[allow(dead_code)] // legacy linear zone-banner colour kept for compatibility and tests; runtime uses zone_banner_color_at_eased
 pub fn zone_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
     let tint = zone_banner_tint_at(t);
     Color::srgba(
@@ -1868,6 +1958,22 @@ pub fn zone_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
         tint[1],
         tint[2],
         zone_banner_pulse_alpha(timer, duration, t),
+    )
+}
+
+/// Eased runtime colour of the zone shrink warning banner at remaining
+/// `timer` seconds out of `duration` and time `t`: [`zone_banner_tint_at`]
+/// `(t)` RGB composed with the alpha of
+/// [`zone_banner_pulse_alpha_eased`]`(timer, duration, t)` (0.0 when
+/// hidden/expired/invalid). Preserves the tint RGB exactly and is always
+/// finite. Pure.
+pub fn zone_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = zone_banner_tint_at(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        zone_banner_pulse_alpha_eased(timer, duration, t),
     )
 }
 
@@ -1890,7 +1996,9 @@ pub fn weapon_changed(prev: Option<&str>, now: &str) -> bool {
 /// `(duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)` so a short duration
 /// can never show more opacity than its lifetime allows. Always within
 /// `0.0..=1.0` and non-decreasing in `timer` on `(0, EQUIP_TOAST_FADE_S]`.
-/// Pure, no alloc.
+/// Pure, no alloc. Legacy linear curve kept for compatibility and tests;
+/// runtime `update_hud` uses [`equip_toast_alpha_eased`].
+#[allow(dead_code)] // legacy linear equip-toast fade curve kept for compatibility and tests; runtime uses equip_toast_alpha_eased
 pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return 0.0;
@@ -1900,15 +2008,60 @@ pub fn equip_toast_alpha(timer: f32, duration: f32) -> f32 {
     fade.min(cap)
 }
 
+/// Eased runtime opacity of the weapon equip toast at `timer` seconds
+/// remaining out of a total `duration`.
+///
+/// Identical guards to [`equip_toast_alpha`]: returns 0 when either input is
+/// non-finite or non-positive, and 0 at timer 0. Otherwise
+/// `f = (timer / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)` capped by
+/// `(duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)` (so a short duration can
+/// never show more opacity than its lifetime allows) is passed through a
+/// cubic smoothstep `f * f * (3.0 - 2.0 * f)` (equivalently the minimum of
+/// the two smoothsteps, since smoothstep is monotone). Full 1.0 while
+/// `timer >= EQUIP_TOAST_FADE_S` for normal durations, 0.5 at the fade
+/// midpoint, brighter early in the tail (0.84375 at 75% of the window vs
+/// the legacy 0.75) and dimmer late in the tail (0.15625 at 25% vs 0.25),
+/// with zero velocity at the start and expiry of the fade tail. Always
+/// within `0.0..=1.0` and non-decreasing in `timer`. Pure, no alloc.
+pub fn equip_toast_alpha_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    let f = fade.min(cap);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Animated alpha for the weapon equip toast: the fade envelope
 /// [`equip_toast_alpha`]`(timer, duration)` multiplied by a breathing
 /// factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0] driven by
 /// `s = 0.5 + 0.5 * sin(t * EQUIP_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
 /// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
 /// (hidden/expired/invalid), so it always respects the fade tail and is
-/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure. Legacy linear fade
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`equip_toast_pulse_alpha_eased`].
+#[allow(dead_code)] // legacy linear equip-toast pulse fade curve kept for compatibility and tests; runtime uses equip_toast_pulse_alpha_eased
 pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let base = equip_toast_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin();
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Eased runtime animated alpha for the weapon equip toast: the smoothstep
+/// fade envelope [`equip_toast_alpha_eased`]`(timer, duration)` multiplied
+/// by a breathing factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * EQUIP_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor 0.89). Returns `0.0` when the eased
+/// envelope is zero (hidden/expired/invalid), so it always respects the
+/// fade tail and is bounded `0.0..=1.0`. Finite and deterministic. Pure.
+pub fn equip_toast_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = equip_toast_alpha_eased(timer, duration);
     if base <= 0.0 {
         return 0.0;
     }
@@ -1948,12 +2101,43 @@ pub fn equip_toast_pulse_rate_for(weapon_id: &str) -> f32 {
 /// driven by `s = 0.5 + 0.5 * sin(t *
 /// equip_toast_pulse_rate_for(weapon_id))` (non-finite `t` uses 0.0 ->
 /// midpoint factor). Returns 0.0 when the envelope is zero (hidden/expired/
-/// invalid), bounded 0.0..=1.0. Finite and deterministic. Pure.
+/// invalid), bounded 0.0..=1.0. Finite and deterministic. Pure. Legacy
+/// linear fade curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_pulse_alpha_for_eased`].
+#[allow(dead_code)] // legacy linear equip-toast per-weapon pulse fade curve kept for compatibility and tests; runtime uses equip_toast_pulse_alpha_for_eased
 pub fn equip_toast_pulse_alpha_for(timer: f32, duration: f32, t: f32, weapon_id: &str) -> f32 {
     if equip_toast_pulse_rate_scale(weapon_id) == 1.0 {
         return equip_toast_pulse_alpha(timer, duration, t);
     }
     let base = equip_toast_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * equip_toast_pulse_rate_for(weapon_id)).sin();
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Eased runtime animated alpha for the weapon equip toast for `weapon_id`:
+/// delegates exactly to [`equip_toast_pulse_alpha_eased`]`(timer, duration,
+/// t)` when `equip_toast_pulse_rate_scale(weapon_id) == 1.0`
+/// (rifle/unknown/empty); otherwise the same smoothstep fade envelope
+/// [`equip_toast_alpha_eased`]`(timer, duration)` multiplied by the
+/// breathing factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * equip_toast_pulse_rate_for(weapon_id))`
+/// (non-finite `t` uses 0.0 -> midpoint factor 0.89). Returns 0.0 when the
+/// eased envelope is zero (hidden/expired/invalid), bounded 0.0..=1.0.
+/// Finite and deterministic. Pure.
+pub fn equip_toast_pulse_alpha_for_eased(
+    timer: f32,
+    duration: f32,
+    t: f32,
+    weapon_id: &str,
+) -> f32 {
+    if equip_toast_pulse_rate_scale(weapon_id) == 1.0 {
+        return equip_toast_pulse_alpha_eased(timer, duration, t);
+    }
+    let base = equip_toast_alpha_eased(timer, duration);
     if base <= 0.0 {
         return 0.0;
     }
@@ -2382,7 +2566,10 @@ pub fn match_started(prev_lobby_state: u8, cur_lobby_state: u8) -> bool {
 /// timer 0, capped by `(duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)`
 /// so a short duration can never show more opacity than its lifetime
 /// allows. Always within `0.0..=1.0` and non-decreasing in `timer` on
-/// `(0, FIGHT_BANNER_FADE_S]`. Pure, no alloc.
+/// `(0, FIGHT_BANNER_FADE_S]`. Pure, no alloc. Legacy linear curve kept for
+/// compatibility and tests; runtime `update_hud` uses
+/// [`fight_banner_alpha_eased`].
+#[allow(dead_code)] // legacy linear fight-banner fade curve kept for compatibility and tests; runtime uses fight_banner_alpha_eased
 pub fn fight_banner_alpha(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return 0.0;
@@ -2392,15 +2579,61 @@ pub fn fight_banner_alpha(timer: f32, duration: f32) -> f32 {
     fade.min(cap)
 }
 
+/// Eased runtime opacity of the match-start "FIGHT!" banner at `timer`
+/// seconds remaining out of a total `duration`.
+///
+/// Identical guards to [`fight_banner_alpha`]: returns 0 when either input
+/// is non-finite or non-positive, and 0 at timer 0. Otherwise
+/// `f = (timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)` capped by
+/// `(duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)` (so a short duration
+/// can never show more opacity than its lifetime allows) is passed through a
+/// cubic smoothstep `f * f * (3.0 - 2.0 * f)` (equivalently the minimum of
+/// the two smoothsteps, since smoothstep is monotone). Full 1.0 while
+/// `timer >= FIGHT_BANNER_FADE_S` for normal durations, 0.5 at the fade
+/// midpoint, brighter early in the tail (0.84375 at 75% of the window vs
+/// the legacy 0.75) and dimmer late in the tail (0.15625 at 25% vs 0.25),
+/// with zero velocity at the start and expiry of the fade tail. Always
+/// within `0.0..=1.0` and non-decreasing in `timer`. Pure, no alloc.
+pub fn fight_banner_alpha_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    let cap = (duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0);
+    let f = fade.min(cap);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Animated alpha for the match-start "FIGHT!" banner: the fade envelope
 /// [`fight_banner_alpha`]`(timer, duration)` multiplied by a breathing
 /// factor in [`FIGHT_BANNER_PULSE_MIN`, 1.0] driven by
 /// `s = 0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)` (non-finite `t`
 /// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
 /// (hidden/expired/invalid), so it always respects the fade tail and is
-/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure. Legacy linear fade
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`fight_banner_pulse_alpha_eased`].
+#[allow(dead_code)] // legacy linear fight-banner pulse fade curve kept for compatibility and tests; runtime uses fight_banner_pulse_alpha_eased
 pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     let base = fight_banner_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * FIGHT_BANNER_PULSE_RAD_PER_S).sin();
+    base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * s)
+}
+
+/// Eased runtime animated alpha for the match-start "FIGHT!" banner: the
+/// smoothstep fade envelope [`fight_banner_alpha_eased`]`(timer, duration)`
+/// multiplied by a breathing factor in [`FIGHT_BANNER_PULSE_MIN`, 1.0]
+/// driven by `s = 0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)`
+/// (non-finite `t` uses `0.0` -> midpoint factor 0.89). Returns `0.0` when
+/// the eased envelope is zero (hidden/expired/invalid), so it always
+/// respects the fade tail and is bounded `0.0..=1.0`. Finite and
+/// deterministic. Pure.
+pub fn fight_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = fight_banner_alpha_eased(timer, duration);
     if base <= 0.0 {
         return 0.0;
     }
@@ -2634,7 +2867,10 @@ pub fn fight_banner_tint_at(t: f32) -> [f32; 3] {
 /// Colour of the match-start "FIGHT!" banner at remaining `timer` seconds
 /// out of `duration` and time `t`: [`fight_banner_tint_at`]`(t)` RGB composed
 /// with the alpha of [`fight_banner_pulse_alpha`]`(timer, duration, t)` (0.0
-/// when hidden/expired/invalid). Always finite. Pure.
+/// when hidden/expired/invalid). Always finite. Pure. Legacy linear fade
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`fight_banner_color_at_eased`].
+#[allow(dead_code)] // legacy linear fight-banner colour kept for compatibility and tests; runtime uses fight_banner_color_at_eased
 pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
     let tint = fight_banner_tint_at(t);
     Color::srgba(
@@ -2642,6 +2878,22 @@ pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
         tint[1],
         tint[2],
         fight_banner_pulse_alpha(timer, duration, t),
+    )
+}
+
+/// Eased runtime colour of the match-start "FIGHT!" banner at remaining
+/// `timer` seconds out of `duration` and time `t`: [`fight_banner_tint_at`]
+/// `(t)` RGB composed with the alpha of
+/// [`fight_banner_pulse_alpha_eased`]`(timer, duration, t)` (0.0 when
+/// hidden/expired/invalid). Preserves the tint RGB exactly and is always
+/// finite. Pure.
+pub fn fight_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = fight_banner_tint_at(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        fight_banner_pulse_alpha_eased(timer, duration, t),
     )
 }
 
@@ -7182,10 +7434,11 @@ fn update_hud(
     // Pooled zone shrink warning banner (upper-centre): hidden while the HUD
     // is hidden (menu open or F10 toggle) or the timer has expired; text is
     // rebuilt only when the radius line changes, and the orange tint fades
-    // over the last ZONE_BANNER_FADE_S seconds while breathing between 78%
-    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S, with the
-    // tint itself breathing in sync from ZONE_BANNER_RGB to
-    // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at). Its font
+    // over the last ZONE_BANNER_FADE_S seconds along a cubic smoothstep fade
+    // envelope (zero velocity at tail start and expiry) while breathing
+    // between 78% and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S,
+    // with the tint itself breathing in sync from ZONE_BANNER_RGB to
+    // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at_eased). Its font
     // size also pops at shrink start (31.72 px down to 26 px) over
     // ZONE_BANNER_POP_S of banner age on a quadratic ease
     // (zone_banner_font_size_eased: faster initial settle, zero slope at the
@@ -7209,7 +7462,7 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t);
+            color.0 = zone_banner_color_at_eased(hud.zone_banner_timer, ZONE_BANNER_S, t);
             // Shrink-start size pop: peaks when the banner arms and eases
             // quadratically back to the base size over the pop window
             // (faster initial settle, zero slope at the end); in the fade
@@ -7244,10 +7497,11 @@ fn update_hud(
     // (weapon name plus magazine size and total damage per shot, see
     // equip_toast_stats_line) is rebuilt only when it changes, and the
     // equipped weapon's tracer base tint fades over the last
-    // EQUIP_TOAST_FADE_S seconds while breathing between
+    // EQUIP_TOAST_FADE_S seconds along a cubic smoothstep fade envelope
+    // (zero velocity at tail start and expiry) while breathing between
     // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at the
     // per-weapon pulse rate (EQUIP_TOAST_PULSE_RAD_PER_S scaled by
-    // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for). Its
+    // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for_eased). Its
     // tint also breathes in sync with that same per-weapon pulse phase from
     // the base tracer tint toward white by EQUIP_TOAST_TINT_CREST_PULL
     // (equip_toast_tint_at), composed with the guarded pulse alpha by
@@ -7280,7 +7534,7 @@ fn update_hud(
             }
             color.0 = equip_toast_color_at(
                 &local.weapon.id,
-                equip_toast_pulse_alpha_for(
+                equip_toast_pulse_alpha_for_eased(
                     hud.equip_toast_timer,
                     EQUIP_TOAST_S,
                     t,
@@ -7324,11 +7578,12 @@ fn update_hud(
     // Pooled match-start "FIGHT!" banner (centre): hidden while the HUD is
     // hidden (menu open or F10 toggle) or the timer has expired; the text is
     // preset to "FIGHT!" at spawn, and the gold tint fades over the last
-    // FIGHT_BANNER_FADE_S seconds while breathing between
+    // FIGHT_BANNER_FADE_S seconds along a cubic smoothstep fade envelope
+    // (zero velocity at tail start and expiry) while breathing between
     // FIGHT_BANNER_PULSE_MIN and 100% of that fade envelope at
     // FIGHT_BANNER_PULSE_RAD_PER_S, with the tint itself breathing in sync
     // from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
-    // (fight_banner_color_at). Its font size also pops at match start
+    // (fight_banner_color_at_eased). Its font size also pops at match start
     // (105 px down to 84 px) along a quadratic ease over FIGHT_BANNER_POP_S
     // of banner age (fight_banner_font_size_eased), with a synced settle rise
     // slide over the same pop window along a quadratic ease-out
@@ -7345,7 +7600,7 @@ fn update_hud(
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
-            color.0 = fight_banner_color_at(hud.fight_banner_timer, FIGHT_BANNER_S, t);
+            color.0 = fight_banner_color_at_eased(hud.fight_banner_timer, FIGHT_BANNER_S, t);
             // Start-punch size pop: peaks at match start and settles back to
             // the base size along a quadratic ease over the pop window; in the
             // fade tail the synced exit shrink recedes it softly.
@@ -18386,6 +18641,562 @@ mod tests {
         assert_eq!(
             fight_banner_font_size_eased(probe, dur).to_bits(),
             fight_banner_font_size_eased(probe, dur).to_bits()
+        );
+    }
+
+    #[test]
+    fn banner_fade_alphas_eased_settle_smoothly() {
+        use std::f32::consts::{PI, TAU};
+
+        type AlphaFn = fn(f32, f32) -> f32;
+        type PulseFn = fn(f32, f32, f32) -> f32;
+
+        // [fade window, normal duration, pulse min, pulse rate] plus the
+        // expected pinned constants for each banner.
+        let check_banner = |name: &str,
+                            c: [f32; 4],
+                            want: [f32; 4],
+                            alpha_eased: AlphaFn,
+                            pulse_eased: PulseFn| {
+            let [fade, dur, pmin, rate] = c;
+            assert!(
+                (fade - want[0]).abs() < 1e-6,
+                "{name} fade {fade} != {}",
+                want[0]
+            );
+            assert!(
+                (dur - want[1]).abs() < 1e-6,
+                "{name} dur {dur} != {}",
+                want[1]
+            );
+            assert!(
+                (pmin - want[2]).abs() < 1e-6,
+                "{name} pmin {pmin} != {}",
+                want[2]
+            );
+            assert!(
+                (rate - want[3]).abs() < 1e-6,
+                "{name} rate {rate} != {}",
+                want[3]
+            );
+
+            // Alpha guards: non-finite or non-positive timer/duration -> 0.0.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(alpha_eased(bad, dur), 0.0, "{name} timer={bad}");
+                assert_eq!(alpha_eased(fade * 0.5, bad), 0.0, "{name} duration={bad}");
+            }
+            for timer in [0.0f32, -0.1] {
+                assert_eq!(alpha_eased(timer, dur), 0.0, "{name} timer={timer}");
+            }
+            for duration in [0.0f32, -0.1] {
+                assert_eq!(
+                    alpha_eased(fade * 0.5, duration),
+                    0.0,
+                    "{name} duration={duration}"
+                );
+            }
+
+            // Alpha endpoints and smoothstep samples.
+            assert!(
+                (alpha_eased(fade, dur) - 1.0).abs() < 1e-6,
+                "{name} full at fade window"
+            );
+            assert!(
+                (alpha_eased(fade * 2.0, dur) - 1.0).abs() < 1e-6,
+                "{name} full above fade window"
+            );
+            assert!(
+                (alpha_eased(fade * 0.5, dur) - 0.5).abs() < 1e-5,
+                "{name} midpoint"
+            );
+            assert!(
+                (alpha_eased(fade * 0.75, dur) - 0.84375).abs() < 1e-5,
+                "{name} early tail"
+            );
+            assert!(
+                (alpha_eased(fade * 0.25, dur) - 0.15625).abs() < 1e-5,
+                "{name} late tail"
+            );
+
+            // Sweep the fade window: finite, bounded, non-decreasing,
+            // deterministic.
+            let mut prev = 0.0f32;
+            for i in 0..=99 {
+                let timer = fade * i as f32 / 99.0;
+                let v = alpha_eased(timer, dur);
+                assert!(v.is_finite(), "{name} i={i} v={v}");
+                assert!(
+                    (-1e-5..=1.0 + 1e-5).contains(&v),
+                    "{name} i={i} timer={timer} v={v}"
+                );
+                assert!(v >= prev - 1e-5, "{name} i={i} prev={prev} v={v}");
+                assert_eq!(
+                    v.to_bits(),
+                    alpha_eased(timer, dur).to_bits(),
+                    "{name} i={i} deterministic"
+                );
+                prev = v;
+            }
+
+            // Short duration: capped by the smoothstepped lifetime fraction.
+            let short = fade * 0.3;
+            assert!(
+                (alpha_eased(short, short) - 0.216).abs() < 1e-5,
+                "{name} short at expiry"
+            );
+            assert!(
+                (alpha_eased(fade * 2.0, short) - 0.216).abs() < 1e-5,
+                "{name} short capped above expiry"
+            );
+            assert!(
+                (alpha_eased(short * 0.5, short) - 0.06075).abs() < 1e-5,
+                "{name} short at half its lifetime"
+            );
+
+            // Pulse alpha at the fade midpoint (eased base = 0.5).
+            let timer = fade * 0.5;
+            let mid_factor = 0.5 * (pmin + (1.0 - pmin) * 0.5);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let a = pulse_eased(timer, dur, bad);
+                assert!(
+                    (a - mid_factor).abs() < 1e-5,
+                    "{name} t={bad} a={a} want={mid_factor}"
+                );
+            }
+            assert!(
+                (mid_factor - 0.445).abs() < 1e-5,
+                "{name} mid_factor={mid_factor}"
+            );
+            let crest = pulse_eased(timer, dur, PI / (2.0 * rate));
+            assert!((crest - 0.5).abs() < 1e-5, "{name} crest={crest}");
+            let trough = pulse_eased(timer, dur, 3.0 * PI / (2.0 * rate));
+            assert!((trough - 0.5 * pmin).abs() < 1e-5, "{name} trough={trough}");
+            let a = pulse_eased(timer, dur, 0.13);
+            let b = pulse_eased(timer, dur, 0.13 + TAU / rate);
+            assert!((a - b).abs() < 1e-4, "{name} periodic {a} vs {b}");
+            for i in 0..=99 {
+                let t = (TAU / rate) * i as f32 / 99.0;
+                let v = pulse_eased(timer, dur, t);
+                assert!(v.is_finite(), "{name} i={i} v={v}");
+                assert!(
+                    (0.5 * pmin - 1e-5..=0.5 + 1e-5).contains(&v),
+                    "{name} i={i} t={t} v={v}"
+                );
+                assert_eq!(
+                    v.to_bits(),
+                    pulse_eased(timer, dur, t).to_bits(),
+                    "{name} i={i} deterministic"
+                );
+            }
+
+            // Pulse alpha is exactly zero whenever the eased envelope is zero.
+            for bad_timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+                assert_eq!(
+                    pulse_eased(bad_timer, dur, 0.31),
+                    0.0,
+                    "{name} timer={bad_timer}"
+                );
+            }
+            for bad_duration in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+                assert_eq!(
+                    pulse_eased(timer, bad_duration, 0.31),
+                    0.0,
+                    "{name} duration={bad_duration}"
+                );
+            }
+        };
+
+        check_banner(
+            "zone",
+            [
+                ZONE_BANNER_FADE_S,
+                ZONE_BANNER_S,
+                ZONE_BANNER_PULSE_MIN,
+                ZONE_BANNER_PULSE_RAD_PER_S,
+            ],
+            [0.6, 2.5, 0.78, 6.0],
+            zone_banner_alpha_eased,
+            zone_banner_pulse_alpha_eased,
+        );
+        check_banner(
+            "equip",
+            [
+                EQUIP_TOAST_FADE_S,
+                EQUIP_TOAST_S,
+                EQUIP_TOAST_PULSE_MIN,
+                EQUIP_TOAST_PULSE_RAD_PER_S,
+            ],
+            [0.5, 1.8, 0.78, 6.0],
+            equip_toast_alpha_eased,
+            equip_toast_pulse_alpha_eased,
+        );
+        check_banner(
+            "fight",
+            [
+                FIGHT_BANNER_FADE_S,
+                FIGHT_BANNER_S,
+                FIGHT_BANNER_PULSE_MIN,
+                FIGHT_BANNER_PULSE_RAD_PER_S,
+            ],
+            [0.35, 0.9, 0.78, 8.0],
+            fight_banner_alpha_eased,
+            fight_banner_pulse_alpha_eased,
+        );
+
+        // Colour wrappers: zone and fight preserve the tint RGB exactly and
+        // compose the eased pulse alpha; zero timer gives zero alpha.
+        let zone_fade = ZONE_BANNER_FADE_S;
+        let zone_dur = ZONE_BANNER_S;
+        let zone_timer = zone_fade * 0.5;
+        let zc = zone_banner_color_at_eased(zone_timer, zone_dur, 0.31).to_srgba();
+        let zt = zone_banner_tint_at(0.31);
+        assert!((zc.red - zt[0]).abs() < 1e-6, "zone red {}", zc.red);
+        assert!((zc.green - zt[1]).abs() < 1e-6, "zone green {}", zc.green);
+        assert!((zc.blue - zt[2]).abs() < 1e-6, "zone blue {}", zc.blue);
+        let zone_alpha = zone_banner_pulse_alpha_eased(zone_timer, zone_dur, 0.31);
+        assert!(
+            (zc.alpha - zone_alpha).abs() < 1e-6,
+            "zone alpha {}",
+            zc.alpha
+        );
+        assert_eq!(
+            zone_banner_color_at_eased(0.0, zone_dur, 0.31)
+                .to_srgba()
+                .alpha,
+            0.0
+        );
+
+        let fight_fade = FIGHT_BANNER_FADE_S;
+        let fight_dur = FIGHT_BANNER_S;
+        let fight_timer = fight_fade * 0.5;
+        let fc = fight_banner_color_at_eased(fight_timer, fight_dur, 0.31).to_srgba();
+        let ft = fight_banner_tint_at(0.31);
+        assert!((fc.red - ft[0]).abs() < 1e-6, "fight red {}", fc.red);
+        assert!((fc.green - ft[1]).abs() < 1e-6, "fight green {}", fc.green);
+        assert!((fc.blue - ft[2]).abs() < 1e-6, "fight blue {}", fc.blue);
+        let fight_alpha = fight_banner_pulse_alpha_eased(fight_timer, fight_dur, 0.31);
+        assert!(
+            (fc.alpha - fight_alpha).abs() < 1e-6,
+            "fight alpha {}",
+            fc.alpha
+        );
+        assert_eq!(
+            fight_banner_color_at_eased(0.0, fight_dur, 0.31)
+                .to_srgba()
+                .alpha,
+            0.0
+        );
+
+        // Equip toast per-weapon pulse over the eased envelope.
+        let e_fade = EQUIP_TOAST_FADE_S;
+        let e_dur = EQUIP_TOAST_S;
+        let e_pmin = EQUIP_TOAST_PULSE_MIN;
+        let e_timer = e_fade * 0.5;
+        let e_base = equip_toast_alpha_eased(e_timer, e_dur);
+        for id in ["rifle", "", "sniper", "smg"] {
+            let rate = equip_toast_pulse_rate_for(id);
+            let got = equip_toast_pulse_alpha_for_eased(e_timer, e_dur, 0.31, id);
+            let want = e_base * (e_pmin + (1.0 - e_pmin) * (0.5 + 0.5 * (0.31 * rate).sin()));
+            assert!((got - want).abs() < 1e-5, "id={id} got={got} want={want}");
+            if id == "rifle" || id.is_empty() {
+                let delegated = equip_toast_pulse_alpha_eased(e_timer, e_dur, 0.31);
+                assert!(
+                    (got - delegated).abs() < 1e-6,
+                    "id={id} delegated {got} vs {delegated}"
+                );
+            }
+            let crest = equip_toast_pulse_alpha_for_eased(e_timer, e_dur, PI / (2.0 * rate), id);
+            assert!((crest - 0.5).abs() < 1e-4, "id={id} crest={crest}");
+            let trough =
+                equip_toast_pulse_alpha_for_eased(e_timer, e_dur, 3.0 * PI / (2.0 * rate), id);
+            assert!(
+                (trough - 0.5 * e_pmin).abs() < 1e-4,
+                "id={id} trough={trough}"
+            );
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let a = equip_toast_pulse_alpha_for_eased(e_timer, e_dur, bad, id);
+                assert!((a - 0.445).abs() < 1e-4, "id={id} t={bad} a={a}");
+            }
+            for bad_timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+                assert_eq!(
+                    equip_toast_pulse_alpha_for_eased(bad_timer, e_dur, 0.31, id),
+                    0.0,
+                    "id={id} timer={bad_timer}"
+                );
+            }
+            for bad_duration in [f32::NAN, 0.0, -0.1] {
+                assert_eq!(
+                    equip_toast_pulse_alpha_for_eased(e_timer, bad_duration, 0.31, id),
+                    0.0,
+                    "id={id} duration={bad_duration}"
+                );
+            }
+            let probe = equip_toast_pulse_alpha_for_eased(e_fade * 0.3, e_dur, 0.31, id);
+            assert_eq!(
+                probe.to_bits(),
+                equip_toast_pulse_alpha_for_eased(e_fade * 0.3, e_dur, 0.31, id).to_bits(),
+                "id={id} deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn banner_fade_alphas_eased_match_legacy_at_ends_and_smoothstep_interior() {
+        type AlphaFn = fn(f32, f32) -> f32;
+        type PulseFn = fn(f32, f32, f32) -> f32;
+
+        let check_banner = |name: &str,
+                            fade: f32,
+                            dur: f32,
+                            alpha_eased: AlphaFn,
+                            alpha_legacy: AlphaFn,
+                            pulse_eased: PulseFn,
+                            pulse_legacy: PulseFn| {
+            // Alpha endpoints and guards match legacy exactly.
+            let cases = [
+                (0.0f32, dur),
+                (fade, dur),
+                (dur, dur),
+                (f32::NAN, dur),
+                (fade * 0.5, 0.0),
+                (0.0, f32::NAN),
+            ];
+            for (timer, duration) in cases {
+                let eased = alpha_eased(timer, duration);
+                let legacy = alpha_legacy(timer, duration);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "{name} timer={timer} duration={duration} eased={eased} legacy={legacy}"
+                );
+            }
+
+            // Midpoint preserved; early tail brighter, late tail dimmer.
+            let mid_e = alpha_eased(fade * 0.5, dur);
+            let mid_l = alpha_legacy(fade * 0.5, dur);
+            assert!(
+                (mid_e - mid_l).abs() < 1e-5,
+                "{name} midpoint eased={mid_e} legacy={mid_l}"
+            );
+            let early_e = alpha_eased(fade * 0.75, dur);
+            let early_l = alpha_legacy(fade * 0.75, dur);
+            assert!(
+                early_e >= early_l + 1e-3 && early_e <= 1.0 + 1e-5,
+                "{name} early eased={early_e} legacy={early_l}"
+            );
+            let late_e = alpha_eased(fade * 0.25, dur);
+            let late_l = alpha_legacy(fade * 0.25, dur);
+            assert!(
+                late_e <= late_l - 1e-3 && late_e >= -1e-5,
+                "{name} late eased={late_e} legacy={late_l}"
+            );
+
+            // Short duration: eased cap is the smoothstepped lifetime fraction.
+            let short = fade * 0.3;
+            let short_e = alpha_eased(short, short);
+            let short_l = alpha_legacy(short, short);
+            assert!(
+                short_e <= short_l - 1e-3,
+                "{name} short eased={short_e} legacy={short_l}"
+            );
+            assert!(
+                (short_e - 0.216).abs() < 1e-5,
+                "{name} short eased={short_e}"
+            );
+
+            // Pulse endpoints/guards match legacy at t = 0.31.
+            for timer in [0.0f32, fade] {
+                let eased = pulse_eased(timer, dur, 0.31);
+                let legacy = pulse_legacy(timer, dur, 0.31);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "{name} pulse timer={timer} eased={eased} legacy={legacy}"
+                );
+            }
+            let p_mid_e = pulse_eased(fade * 0.5, dur, 0.31);
+            let p_mid_l = pulse_legacy(fade * 0.5, dur, 0.31);
+            assert!(
+                (p_mid_e - p_mid_l).abs() < 1e-5,
+                "{name} pulse midpoint eased={p_mid_e} legacy={p_mid_l}"
+            );
+            let p_early_e = pulse_eased(fade * 0.75, dur, 0.31);
+            let p_early_l = pulse_legacy(fade * 0.75, dur, 0.31);
+            assert!(
+                p_early_e >= p_early_l + 1e-3,
+                "{name} pulse early eased={p_early_e} legacy={p_early_l}"
+            );
+            let p_late_e = pulse_eased(fade * 0.25, dur, 0.31);
+            let p_late_l = pulse_legacy(fade * 0.25, dur, 0.31);
+            assert!(
+                p_late_e <= p_late_l - 1e-3,
+                "{name} pulse late eased={p_late_e} legacy={p_late_l}"
+            );
+        };
+
+        let zone_fade = ZONE_BANNER_FADE_S;
+        let zone_dur = ZONE_BANNER_S;
+        let equip_fade = EQUIP_TOAST_FADE_S;
+        let equip_dur = EQUIP_TOAST_S;
+        let fight_fade = FIGHT_BANNER_FADE_S;
+        let fight_dur = FIGHT_BANNER_S;
+
+        check_banner(
+            "zone",
+            zone_fade,
+            zone_dur,
+            zone_banner_alpha_eased,
+            zone_banner_alpha,
+            zone_banner_pulse_alpha_eased,
+            zone_banner_pulse_alpha,
+        );
+        check_banner(
+            "equip",
+            equip_fade,
+            equip_dur,
+            equip_toast_alpha_eased,
+            equip_toast_alpha,
+            equip_toast_pulse_alpha_eased,
+            equip_toast_pulse_alpha,
+        );
+        check_banner(
+            "fight",
+            fight_fade,
+            fight_dur,
+            fight_banner_alpha_eased,
+            fight_banner_alpha,
+            fight_banner_pulse_alpha_eased,
+            fight_banner_pulse_alpha,
+        );
+
+        // Zone colour wrapper vs legacy: RGB parity, alpha endpoints/midpoint
+        // parity, early tail brighter, late tail dimmer.
+        let zone_t = 0.31;
+        let zone_legacy_tint = zone_banner_tint_at(zone_t);
+        for timer in [0.0f32, zone_fade * 0.5, zone_fade] {
+            let e = zone_banner_color_at_eased(timer, zone_dur, zone_t).to_srgba();
+            let l = zone_banner_color_at(timer, zone_dur, zone_t).to_srgba();
+            let rgb = [e.red, e.green, e.blue];
+            for (ch, got) in rgb.iter().enumerate() {
+                let want = {
+                    let lc = [l.red, l.green, l.blue];
+                    assert!(
+                        (lc[ch] - zone_legacy_tint[ch]).abs() < 1e-6,
+                        "zone ch={ch} legacy tint mismatch"
+                    );
+                    zone_legacy_tint[ch]
+                };
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "zone timer={timer} ch={ch} got={got} want={want}"
+                );
+            }
+            if timer == zone_fade || timer == zone_fade * 0.5 {
+                assert!(
+                    (e.alpha - l.alpha).abs() < 1e-5,
+                    "zone timer={timer} alpha eased={} legacy={}",
+                    e.alpha,
+                    l.alpha
+                );
+            }
+        }
+        let zone_early_e = zone_banner_color_at_eased(zone_fade * 0.75, zone_dur, zone_t);
+        let zone_early_l = zone_banner_color_at(zone_fade * 0.75, zone_dur, zone_t);
+        assert!(
+            zone_early_e.to_srgba().alpha >= zone_early_l.to_srgba().alpha + 1e-3,
+            "zone early alpha"
+        );
+        let zone_late_e = zone_banner_color_at_eased(zone_fade * 0.25, zone_dur, zone_t);
+        let zone_late_l = zone_banner_color_at(zone_fade * 0.25, zone_dur, zone_t);
+        assert!(
+            zone_late_e.to_srgba().alpha <= zone_late_l.to_srgba().alpha - 1e-3,
+            "zone late alpha"
+        );
+
+        // Fight colour wrapper vs legacy: same parity and tail ordering.
+        let fight_t = 0.31;
+        let fight_legacy_tint = fight_banner_tint_at(fight_t);
+        for timer in [0.0f32, fight_fade * 0.5, fight_fade] {
+            let e = fight_banner_color_at_eased(timer, fight_dur, fight_t).to_srgba();
+            let l = fight_banner_color_at(timer, fight_dur, fight_t).to_srgba();
+            let rgb = [e.red, e.green, e.blue];
+            let lrgb = [l.red, l.green, l.blue];
+            for ch in 0..3 {
+                assert!(
+                    (lrgb[ch] - fight_legacy_tint[ch]).abs() < 1e-6,
+                    "fight ch={ch} legacy tint mismatch"
+                );
+                assert!(
+                    (rgb[ch] - fight_legacy_tint[ch]).abs() < 1e-6,
+                    "fight timer={timer} ch={ch} got={} want={}",
+                    rgb[ch],
+                    fight_legacy_tint[ch]
+                );
+            }
+            if timer == fight_fade || timer == fight_fade * 0.5 {
+                assert!(
+                    (e.alpha - l.alpha).abs() < 1e-5,
+                    "fight timer={timer} alpha eased={} legacy={}",
+                    e.alpha,
+                    l.alpha
+                );
+            }
+        }
+        let fight_early_e = fight_banner_color_at_eased(fight_fade * 0.75, fight_dur, fight_t);
+        let fight_early_l = fight_banner_color_at(fight_fade * 0.75, fight_dur, fight_t);
+        assert!(
+            fight_early_e.to_srgba().alpha >= fight_early_l.to_srgba().alpha + 1e-3,
+            "fight early alpha"
+        );
+        let fight_late_e = fight_banner_color_at_eased(fight_fade * 0.25, fight_dur, fight_t);
+        let fight_late_l = fight_banner_color_at(fight_fade * 0.25, fight_dur, fight_t);
+        assert!(
+            fight_late_e.to_srgba().alpha <= fight_late_l.to_srgba().alpha - 1e-3,
+            "fight late alpha"
+        );
+
+        // Equip toast per-weapon pulse wrapper vs legacy at endpoints and
+        // midpoint.
+        for id in ["rifle", "sniper", "smg"] {
+            for timer in [0.0f32, equip_fade, equip_dur] {
+                let eased = equip_toast_pulse_alpha_for_eased(timer, equip_dur, 0.31, id);
+                let legacy = equip_toast_pulse_alpha_for(timer, equip_dur, 0.31, id);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "id={id} timer={timer} eased={eased} legacy={legacy}"
+                );
+            }
+            let eased = equip_toast_pulse_alpha_for_eased(equip_fade * 0.5, equip_dur, 0.31, id);
+            let legacy = equip_toast_pulse_alpha_for(equip_fade * 0.5, equip_dur, 0.31, id);
+            assert!(
+                (eased - legacy).abs() < 1e-5,
+                "id={id} midpoint eased={eased} legacy={legacy}"
+            );
+        }
+
+        // Deterministic on repeated calls.
+        let zone_probe = zone_banner_color_at_eased(zone_fade * 0.3, zone_dur, 0.31).to_srgba();
+        let zone_again = zone_banner_color_at_eased(zone_fade * 0.3, zone_dur, 0.31).to_srgba();
+        for (a, b) in [
+            (zone_probe.red, zone_again.red),
+            (zone_probe.green, zone_again.green),
+            (zone_probe.blue, zone_again.blue),
+            (zone_probe.alpha, zone_again.alpha),
+        ] {
+            assert_eq!(a.to_bits(), b.to_bits(), "zone deterministic");
+        }
+        let fight_probe = fight_banner_color_at_eased(fight_fade * 0.3, fight_dur, 0.31).to_srgba();
+        let fight_again = fight_banner_color_at_eased(fight_fade * 0.3, fight_dur, 0.31).to_srgba();
+        for (a, b) in [
+            (fight_probe.red, fight_again.red),
+            (fight_probe.green, fight_again.green),
+            (fight_probe.blue, fight_again.blue),
+            (fight_probe.alpha, fight_again.alpha),
+        ] {
+            assert_eq!(a.to_bits(), b.to_bits(), "fight deterministic");
+        }
+        assert_eq!(
+            equip_toast_pulse_alpha_for_eased(equip_fade * 0.3, equip_dur, 0.31, "smg").to_bits(),
+            equip_toast_pulse_alpha_for_eased(equip_fade * 0.3, equip_dur, 0.31, "smg").to_bits(),
+            "equip deterministic"
         );
     }
 
