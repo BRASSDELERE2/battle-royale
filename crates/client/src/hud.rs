@@ -183,7 +183,13 @@
 //!   RELOAD, {hs:.1}X HEAD)` bottom-centre for
 //!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
 //!   while gently breathing its alpha between 78% and 100% of that fade
-//!   envelope at 6 rad/s ([`equip_toast_pulse_alpha`]). Its font size also
+//!   envelope ([`equip_toast_pulse_alpha`]). The pulse rate is scaled per
+//!   weapon via [`equip_toast_pulse_rate_scale`]`(weapon_id)` (sniper 0.8,
+//!   shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
+//!   [`equip_toast_pulse_rate_for`]`(weapon_id)` =
+//!   `EQUIP_TOAST_PULSE_RAD_PER_S * scale` (rifle 6.0 rad/s; sniper 4.8,
+//!   shotgun 5.1, lmg 5.4, smg 7.8 rad/s), applied by
+//!   [`equip_toast_pulse_alpha_for`]`(timer, duration, t, weapon_id)`. Its font size also
 //!   pops at arm time, from the 20 px base ([`EQUIP_TOAST_BASE_FONT_PX`]) up
 //!   to 24 px (factor 1.2, [`EQUIP_TOAST_POP_SCALE_AMP`]), decaying linearly
 //!   back to 20 px over [`EQUIP_TOAST_POP_S`] ([`equip_toast_font_size`]).
@@ -383,7 +389,9 @@ pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
 /// toast is active its alpha oscillates between this fraction and 100% of
 /// the [`equip_toast_alpha`] fade envelope.
 pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
-/// Angular rate (radians per second) of the equip-toast breathing pulse.
+/// Base angular rate (radians per second) of the equip-toast breathing pulse;
+/// scaled per weapon by [`equip_toast_pulse_rate_scale`] /
+/// [`equip_toast_pulse_rate_for`].
 pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 /// Resting font size (px) of the weapon equip toast; the spawn size and the
 /// floor the start-size pop decays back to.
@@ -1083,6 +1091,51 @@ pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
     }
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin();
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Per-weapon multiplier for the equip-toast breathing pulse rate: sniper
+/// 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0. The
+/// SMG's equip confirmation breathes faster while heavy guns stay calmer.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn equip_toast_pulse_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "shotgun" => 0.85,
+        "lmg" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Equip-toast breathing pulse angular rate (rad/s) for `weapon_id`:
+/// `EQUIP_TOAST_PULSE_RAD_PER_S * equip_toast_pulse_rate_scale(weapon_id)`.
+/// Rifle and unknown/empty ids give exactly `EQUIP_TOAST_PULSE_RAD_PER_S`
+/// (6.0 rad/s); sniper 4.8, shotgun 5.1, lmg 5.4, smg 7.8 rad/s. Bounded
+/// [4.8, 7.8], finite and positive. Pure.
+pub fn equip_toast_pulse_rate_for(weapon_id: &str) -> f32 {
+    EQUIP_TOAST_PULSE_RAD_PER_S * equip_toast_pulse_rate_scale(weapon_id)
+}
+
+/// Animated alpha for the weapon equip toast for `weapon_id`: delegates
+/// exactly to [`equip_toast_pulse_alpha`]`(timer, duration, t)` when
+/// `equip_toast_pulse_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise the same fade envelope [`equip_toast_alpha`]`(timer, duration)`
+/// multiplied by the breathing factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0]
+/// driven by `s = 0.5 + 0.5 * sin(t *
+/// equip_toast_pulse_rate_for(weapon_id))` (non-finite `t` uses 0.0 ->
+/// midpoint factor). Returns 0.0 when the envelope is zero (hidden/expired/
+/// invalid), bounded 0.0..=1.0. Finite and deterministic. Pure.
+pub fn equip_toast_pulse_alpha_for(timer: f32, duration: f32, t: f32, weapon_id: &str) -> f32 {
+    if equip_toast_pulse_rate_scale(weapon_id) == 1.0 {
+        return equip_toast_pulse_alpha(timer, duration, t);
+    }
+    let base = equip_toast_alpha(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * equip_toast_pulse_rate_for(weapon_id)).sin();
     base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
 }
 
@@ -4395,8 +4448,10 @@ fn update_hud(
     // equip_toast_stats_line) is rebuilt only when it changes, and the
     // equipped weapon's tracer base tint fades over the last
     // EQUIP_TOAST_FADE_S seconds while breathing between
-    // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at
-    // EQUIP_TOAST_PULSE_RAD_PER_S. Its font size also pops at arm time
+    // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at the
+    // per-weapon pulse rate (EQUIP_TOAST_PULSE_RAD_PER_S scaled by
+    // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for). Its
+    // font size also pops at arm time
     // (24 px down to 20 px) over EQUIP_TOAST_POP_S of toast age.
     for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
@@ -4408,7 +4463,12 @@ fn update_hud(
             }
             color.0 = equip_toast_color(
                 &local.weapon.id,
-                equip_toast_pulse_alpha(hud.equip_toast_timer, EQUIP_TOAST_S, t),
+                equip_toast_pulse_alpha_for(
+                    hud.equip_toast_timer,
+                    EQUIP_TOAST_S,
+                    t,
+                    &local.weapon.id,
+                ),
             );
             // Arming size pop: peaks when the toast arms and decays linearly
             // back to the base size over the pop window.
@@ -8793,6 +8853,184 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn equip_toast_pulse_rate_scale_and_rate_per_weapon() {
+        let base_rate = EQUIP_TOAST_PULSE_RAD_PER_S;
+        assert_eq!(base_rate, 6.0);
+        let cases = [
+            ("sniper", 0.8, 4.8),
+            ("shotgun", 0.85, 5.1),
+            ("lmg", 0.9, 5.4),
+            ("smg", 1.3, 7.8),
+            ("rifle", 1.0, 6.0),
+            ("", 1.0, 6.0),
+            ("railgun", 1.0, 6.0),
+        ];
+        for (id, want_scale, want_rate) in cases {
+            let scale = equip_toast_pulse_rate_scale(id);
+            assert!(
+                (scale - want_scale).abs() < 1e-6,
+                "id={id} scale={scale} want={want_scale}"
+            );
+            assert!(scale.is_finite() && scale > 0.0, "id={id} scale={scale}");
+            assert!((0.8..=1.3).contains(&scale), "id={id} scale={scale}");
+            let rate = equip_toast_pulse_rate_for(id);
+            assert!(
+                (rate - want_rate).abs() < 1e-5,
+                "id={id} rate={rate} want={want_rate}"
+            );
+            assert!(rate.is_finite() && rate > 0.0, "id={id} rate={rate}");
+            assert_eq!(
+                scale.to_bits(),
+                equip_toast_pulse_rate_scale(id).to_bits(),
+                "id={id}"
+            );
+            assert_eq!(
+                rate.to_bits(),
+                equip_toast_pulse_rate_for(id).to_bits(),
+                "id={id}"
+            );
+        }
+        let smg = equip_toast_pulse_rate_scale("smg");
+        let rifle = equip_toast_pulse_rate_scale("rifle");
+        let lmg = equip_toast_pulse_rate_scale("lmg");
+        let shotgun = equip_toast_pulse_rate_scale("shotgun");
+        let sniper = equip_toast_pulse_rate_scale("sniper");
+        assert!(
+            smg > rifle && rifle > lmg && lmg > shotgun && shotgun > sniper,
+            "smg={smg} rifle={rifle} lmg={lmg} shotgun={shotgun} sniper={sniper}"
+        );
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"] {
+            let rate = equip_toast_pulse_rate_for(id);
+            let scaled = base_rate * equip_toast_pulse_rate_scale(id);
+            assert!(
+                (rate - scaled).abs() < 1e-6,
+                "id={id} rate={rate} scaled={scaled}"
+            );
+        }
+        for id in ["rifle", "", "unknown"] {
+            assert_eq!(equip_toast_pulse_rate_for(id), base_rate, "id={id}");
+            assert_eq!(equip_toast_pulse_rate_for(id), 6.0, "id={id}");
+        }
+        assert!((equip_toast_pulse_rate_for("sniper") - 4.8).abs() < 1e-5);
+        assert!((equip_toast_pulse_rate_for("shotgun") - 5.1).abs() < 1e-5);
+        assert!((equip_toast_pulse_rate_for("lmg") - 5.4).abs() < 1e-5);
+        assert!((equip_toast_pulse_rate_for("smg") - 7.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn equip_toast_pulse_alpha_for_delegates_at_baseline_and_guards() {
+        let timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.1,
+            0.5,
+            1.8,
+            3.6,
+        ];
+        let durations = [EQUIP_TOAST_S, EQUIP_TOAST_FADE_S, 0.0, -1.0];
+        let samples = [0.0f32, -0.1, f32::NAN, f32::INFINITY, 0.07, 0.5];
+        for id in ["rifle", "", "railgun"] {
+            for timer in timers {
+                for duration in durations {
+                    for t in samples {
+                        let got = equip_toast_pulse_alpha_for(timer, duration, t, id);
+                        let want = equip_toast_pulse_alpha(timer, duration, t);
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "id={id} timer={timer} duration={duration} t={t} got={got} want={want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equip_toast_pulse_alpha_for_pulses_at_per_weapon_rate() {
+        let pulse_min = EQUIP_TOAST_PULSE_MIN;
+        let duration = EQUIP_TOAST_S;
+        let timer = duration;
+        let midpoint_factor = pulse_min + (1.0 - pulse_min) * 0.5;
+        assert!((midpoint_factor - 0.89).abs() < 1e-6);
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let rate = equip_toast_pulse_rate_for(id);
+            let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+            let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+
+            let crest = equip_toast_pulse_alpha_for(timer, duration, crest_t, id);
+            assert!((crest - 1.0).abs() < 1e-5, "id={id} crest={crest}");
+
+            let trough = equip_toast_pulse_alpha_for(timer, duration, trough_t, id);
+            assert!((trough - pulse_min).abs() < 1e-5, "id={id} trough={trough}");
+
+            let mid = equip_toast_pulse_alpha_for(timer, duration, 0.0, id);
+            assert!((mid - midpoint_factor).abs() < 1e-5, "id={id} mid={mid}");
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let a = equip_toast_pulse_alpha_for(timer, duration, bad, id);
+                assert!((a - midpoint_factor).abs() < 1e-5, "id={id} t={bad} a={a}");
+            }
+
+            let period = std::f32::consts::TAU / rate;
+            for t in [0.07f32, 0.5] {
+                let a = equip_toast_pulse_alpha_for(timer, duration, t, id);
+                let b = equip_toast_pulse_alpha_for(timer, duration, t + period, id);
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "id={id} t={t} a={a} b={b} period={period}"
+                );
+            }
+
+            let tail_timer = 0.2;
+            let envelope = equip_toast_alpha(tail_timer, duration);
+            let tail_crest = equip_toast_pulse_alpha_for(tail_timer, duration, crest_t, id);
+            assert!(
+                (tail_crest - envelope).abs() < 1e-5,
+                "id={id} tail_crest={tail_crest} envelope={envelope}"
+            );
+
+            for bad_timer in [0.0f32, -0.1, f32::NAN] {
+                for t in [0.0f32, 0.3, crest_t] {
+                    assert_eq!(
+                        equip_toast_pulse_alpha_for(bad_timer, duration, t, id),
+                        0.0,
+                        "id={id} timer={bad_timer} t={t}"
+                    );
+                }
+            }
+
+            for i in 0..100 {
+                let t = i as f32 * 3.0 / 99.0;
+                let a = equip_toast_pulse_alpha_for(timer, duration, t, id);
+                assert!(a.is_finite(), "id={id} t={t} a={a}");
+                assert!(
+                    (pulse_min - 1e-5..=1.0 + 1e-5).contains(&a),
+                    "id={id} t={t} a={a}"
+                );
+                assert_eq!(
+                    a.to_bits(),
+                    equip_toast_pulse_alpha_for(timer, duration, t, id).to_bits(),
+                    "id={id} t={t}"
+                );
+            }
+        }
+
+        // At the SMG crest the SMG is at full envelope while the rifle, on the
+        // baseline 6.0 rad/s rate, has already dipped below its crest.
+        let smg_crest_t = std::f32::consts::FRAC_PI_2 / equip_toast_pulse_rate_for("smg");
+        let smg_alpha = equip_toast_pulse_alpha_for(timer, duration, smg_crest_t, "smg");
+        assert!((smg_alpha - 1.0).abs() < 1e-5, "smg_alpha={smg_alpha}");
+        let rifle_alpha = equip_toast_pulse_alpha_for(timer, duration, smg_crest_t, "rifle");
+        assert!(
+            rifle_alpha < 1.0 - 1e-4 && rifle_alpha > 0.97,
+            "rifle_alpha={rifle_alpha}"
+        );
     }
 
     #[test]
