@@ -303,14 +303,19 @@
 //!   base tint), composed with the guarded alpha by
 //!   [`equip_toast_color_at`]`(weapon_id, alpha, t)`. Its font size also
 //!   pops at arm time, from the 20 px base ([`EQUIP_TOAST_BASE_FONT_PX`])
-//!   up toward a per-weapon peak, decaying linearly back to 20 px over
-//!   [`EQUIP_TOAST_POP_S`]: the pop depth scales per weapon via
+//!   up toward a per-weapon peak and settles back to 20 px over
+//!   [`EQUIP_TOAST_POP_S`] on a quadratic ease via the runtime helper
+//!   [`equip_toast_font_size_for_eased`]`(timer, duration, weapon_id)`
+//!   (which delegates to [`equip_toast_font_size_eased`] for
+//!   rifle/unknown/empty ids): same arm/rest values as the legacy linear
+//!   [`equip_toast_font_size_for`] / [`equip_toast_font_size`] helpers
+//!   (kept unchanged for compatibility and tests) but faster initial
+//!   settle and zero slope at the end of the pop window. The pop depth
+//!   scales per weapon via
 //!   [`equip_toast_pop_weapon_scale`]`(weapon_id)` (sniper 1.25 peak 25.0 px,
 //!   shotgun 1.15 peak 24.6 px, lmg 1.1 peak 24.4 px, smg 0.85 peak
 //!   23.4 px, rifle/unknown/empty 1.0 peak 24.0 px at factor 1.2,
-//!   [`EQUIP_TOAST_POP_SCALE_AMP`]) through
-//!   [`equip_toast_font_size_for`]`(timer, duration, weapon_id)` (which
-//!   delegates to [`equip_toast_font_size`] for rifle/unknown/empty ids).
+//!   [`EQUIP_TOAST_POP_SCALE_AMP`]).
 //!   The toast also slides up into place at arm time via the pure guarded
 //!   [`equip_toast_slide_px`]`(timer, duration)` helper: at arm
 //!   (`timer = duration`) it starts [`EQUIP_TOAST_SLIDE_PX`] (12 px) below
@@ -332,7 +337,9 @@
 //!   recedes linearly by up to [`EQUIP_TOAST_EXIT_SHRINK_FRAC`] (10%, from
 //!   20 px down to 18 px at expiry) via the pure guarded
 //!   [`equip_toast_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   unchanged per-weapon [`equip_toast_font_size_for`] pop.
+//!   runtime eased per-weapon [`equip_toast_font_size_for_eased`] pop (the
+//!   legacy linear [`equip_toast_font_size_for`] stays unchanged for
+//!   compatibility and tests).
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]), and the stats suffix also matches
 //!   the pickup prompt's fire mode, reload time and headshot multiplier
@@ -715,18 +722,26 @@ pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 pub const EQUIP_TOAST_TINT_CREST_PULL: f32 = 0.35;
 /// Resting font size (px) of the weapon equip toast; the spawn size and the
 /// floor the start-size pop decays back to. The start-size pop amplitude is
-/// scaled per weapon by [`equip_toast_pop_weapon_scale`] through
-/// [`equip_toast_font_size_for`], so this stays the base for every weapon.
+/// scaled per weapon by [`equip_toast_pop_weapon_scale`] through the runtime
+/// eased [`equip_toast_font_size_for_eased`] and the legacy linear
+/// [`equip_toast_font_size_for`] (kept unchanged for compatibility and
+/// tests), so this stays the base for every weapon.
 pub const EQUIP_TOAST_BASE_FONT_PX: f32 = 20.0;
 /// Fractional start-size pop applied to [`EQUIP_TOAST_BASE_FONT_PX`] right
-/// when the equip toast arms: base peak = 20 px * 1.2 = 24.0 px, decaying
-/// linearly to 20 px. The 0.2 amplitude (24 px peak) is scaled per weapon
-/// by [`equip_toast_pop_weapon_scale`] through [`equip_toast_font_size_for`]
+/// when the equip toast arms: base peak = 20 px * 1.2 = 24.0 px. The runtime
+/// eased [`equip_toast_font_size_for_eased`] curve decays quadratically to
+/// 20 px, while the legacy linear [`equip_toast_font_size_for`] helper (kept
+/// unchanged for compatibility and tests) decays linearly. The 0.2 amplitude
+/// (24 px peak) is scaled per weapon by [`equip_toast_pop_weapon_scale`]
 /// (sniper peak 25.0 px, shotgun 24.6 px, lmg 24.4 px, smg 23.4 px,
 /// rifle/unknown/empty 24.0 px).
 pub const EQUIP_TOAST_POP_SCALE_AMP: f32 = 0.2;
 /// Length of the equip-toast start font-size pop (seconds of toast age):
-/// the size decays linearly from its peak to the base over this window.
+/// the size settles from its peak to the base over this window. Runtime
+/// `update_hud` uses the quadratic ease [`equip_toast_font_size_for_eased`]
+/// (faster initial settle, zero slope at the end), while the legacy linear
+/// [`equip_toast_font_size_for`] helper (kept unchanged for compatibility
+/// and tests) decays linearly over the same window.
 pub const EQUIP_TOAST_POP_S: f32 = 0.25;
 /// Vertical settle-slide distance (HUD px) of the equip toast: right when it
 /// arms the text sits this far below its resting position and slides
@@ -1699,6 +1714,9 @@ pub fn equip_toast_pulse_alpha_for(timer: f32, duration: f32, t: f32, weapon_id:
 /// peak 24 px right when the toast arms (timer == duration), decaying
 /// linearly to 20 px over [`EQUIP_TOAST_POP_S`] and resting there
 /// afterwards. Bounded `20.0..=24.0`, finite and deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_font_size_eased`].
+#[allow(dead_code)] // legacy linear equip-toast pop curve kept for compatibility and tests; runtime uses equip_toast_font_size_eased
 pub fn equip_toast_font_size(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return EQUIP_TOAST_BASE_FONT_PX;
@@ -1706,6 +1724,34 @@ pub fn equip_toast_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
     EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * t)
+}
+
+/// Eased runtime font size (px) for the weapon equip toast at remaining
+/// `timer` seconds out of `duration`: identical guards to
+/// [`equip_toast_font_size`] (non-finite or non-positive `timer` or
+/// `duration` returns [`EQUIP_TOAST_BASE_FONT_PX`], 20 px). Otherwise the
+/// toast age is `elapsed = (duration - timer).max(0.0)`,
+/// `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, and the
+/// quadratic ease `s = t * t` returns
+/// `EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * s)`. Shares
+/// the exact 24 px arm peak with the legacy linear curve
+/// [`equip_toast_font_size`] (`timer >= duration` clamps elapsed to 0 so
+/// `t = 1`) and the 20 px settled value (`elapsed >= EQUIP_TOAST_POP_S`,
+/// i.e. `timer` at or below `duration - EQUIP_TOAST_POP_S`), but settles
+/// faster right after the toast arms, stays strictly inside the legacy curve
+/// between the endpoints, and eases out with zero slope as the pop window
+/// ends (e.g. 21.0 px at elapsed 0.125 s, 22.25 px at elapsed 0.0625 s,
+/// 20.25 px at elapsed 0.1875 s). Bounded `20.0..=24.0`, finite,
+/// non-decreasing as `timer` grows toward `duration` (non-increasing as the
+/// toast ages), deterministic. Pure.
+pub fn equip_toast_font_size_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return EQUIP_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * s)
 }
 
 /// Per-weapon amplitude scale for the equip toast's arm-time font pop:
@@ -1736,6 +1782,9 @@ pub fn equip_toast_pop_weapon_scale(weapon_id: &str) -> f32 {
 /// peaking at arm time: rifle 24.0 px, sniper 25.0 px, shotgun 24.6 px,
 /// lmg 24.4 px, smg 23.4 px. Bounded `20.0..=25.0`, finite and deterministic.
 /// Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_font_size_for_eased`].
+#[allow(dead_code)] // legacy linear equip-toast pop curve kept for compatibility and tests; runtime uses equip_toast_font_size_for_eased
 pub fn equip_toast_font_size_for(timer: f32, duration: f32, weapon_id: &str) -> f32 {
     if equip_toast_pop_weapon_scale(weapon_id) == 1.0 {
         return equip_toast_font_size(timer, duration);
@@ -1747,6 +1796,40 @@ pub fn equip_toast_font_size_for(timer: f32, duration: f32, weapon_id: &str) -> 
     let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
     EQUIP_TOAST_BASE_FONT_PX
         * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * equip_toast_pop_weapon_scale(weapon_id) * t)
+}
+
+/// Eased runtime font size (px) for the weapon equip toast at remaining
+/// `timer` seconds out of `duration` for `weapon_id`: delegates exactly to
+/// [`equip_toast_font_size_eased`]`(timer, duration)` when
+/// `equip_toast_pop_weapon_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise the same guards as [`equip_toast_font_size_for`] (non-finite or
+/// non-positive `timer` or `duration` returns [`EQUIP_TOAST_BASE_FONT_PX`],
+/// 20 px), `elapsed = (duration - timer).max(0.0)`,
+/// `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, `s = t * t`,
+/// and size = `EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP *
+/// equip_toast_pop_weapon_scale(weapon_id) * s)`. Shares the exact per-weapon
+/// arm peaks with the legacy linear [`equip_toast_font_size_for`] (rifle
+/// 24.0 px, sniper 25.0 px, shotgun 24.6 px, lmg 24.4 px, smg 23.4 px; over-
+/// armed timers `timer > duration` clamp elapsed to 0 -> peak) and the 20 px
+/// settled value once `elapsed >= EQUIP_TOAST_POP_S` or `timer <= 0`, but
+/// settles faster right after arming, stays strictly between the endpoints
+/// inside the legacy curve, and eases out with zero slope at the end of the
+/// pop window (e.g. at elapsed 0.125 s: rifle 21.0 px, sniper 21.25 px,
+/// shotgun 21.15 px, lmg 21.1 px, smg 20.85 px). Bounded
+/// `20.0..=peak`, finite, non-decreasing as `timer` grows toward `duration`,
+/// deterministic. Pure.
+pub fn equip_toast_font_size_for_eased(timer: f32, duration: f32, weapon_id: &str) -> f32 {
+    let scale = equip_toast_pop_weapon_scale(weapon_id);
+    if scale == 1.0 {
+        return equip_toast_font_size_eased(timer, duration);
+    }
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return EQUIP_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * scale * s)
 }
 
 /// Vertical settle-slide offset (HUD px, positive = downward / below rest)
@@ -1798,8 +1881,10 @@ pub fn equip_toast_exit_px(timer: f32) -> f32 {
 /// EQUIP_TOAST_FADE_S` (0.5 s) and recedes linearly to `1.0 -
 /// EQUIP_TOAST_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the start of
 /// the fade tail down to 0 (clamping at 0.90 for negative timers).
-/// Multiplied with the unchanged [`equip_toast_font_size_for`]`(timer,
-/// duration, weapon_id)` pop when driving the pooled node's `FontSize`.
+/// Multiplied with the runtime eased [`equip_toast_font_size_for_eased`]`(timer,
+/// duration, weapon_id)` pop when driving the pooled node's `FontSize`
+/// (the legacy linear [`equip_toast_font_size_for`] stays unchanged for
+/// compatibility and tests).
 /// Always finite, bounded `[1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC, 1.0]`
 /// (0.90..=1.0), positive, non-decreasing as `timer` grows, deterministic.
 /// Pure.
@@ -6264,8 +6349,10 @@ fn update_hud(
     // equip_toast_color_at. Its font size also pops at arm time from 20 px
     // up to a per-weapon peak (24 px for rifle/unknown/empty, up to 25 px
     // for sniper, 23.4 px for smg; scaled by equip_toast_pop_weapon_scale
-    // via equip_toast_font_size_for) and decays linearly back to 20 px over
-    // EQUIP_TOAST_POP_S of toast age. In sync with that pop, it slides up
+    // via equip_toast_font_size_for_eased) and settles quadratically back to
+    // 20 px over EQUIP_TOAST_POP_S of toast age (same arm peak and rest as
+    // the legacy linear curve, faster initial settle, zero slope at the end).
+    // In sync with that pop, it slides up
     // into place at arm time: equip_toast_slide_px px below rest (positive Y
     // = downward) easing linearly to rest over EQUIP_TOAST_POP_S via
     // UiTransform. During the fade tail it also drifts upward by up to
@@ -6294,13 +6381,18 @@ fn update_hud(
                 ),
                 t,
             );
-            // Arming size pop: peaks when the toast arms and decays linearly
-            // back to the base size over the pop window, with the pop depth
-            // scaled per weapon (heavier weapons punch harder, smg tighter);
-            // in the fade tail the synced exit shrink recedes it softly.
+            // Arming size pop: peaks when the toast arms and settles back to
+            // the base size over the pop window on a quadratic ease (same
+            // peak and rest as the legacy linear curve, faster right after
+            // arming, zero slope at the end), with the pop depth scaled per
+            // weapon (heavier weapons punch harder, smg tighter); in the fade
+            // tail the synced exit shrink recedes it softly.
             let next = FontSize::Px(
-                equip_toast_font_size_for(hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id)
-                    * equip_toast_exit_shrink_scale(hud.equip_toast_timer),
+                equip_toast_font_size_for_eased(
+                    hud.equip_toast_timer,
+                    EQUIP_TOAST_S,
+                    &local.weapon.id,
+                ) * equip_toast_exit_shrink_scale(hud.equip_toast_timer),
             );
             if font.font_size != next {
                 font.font_size = next;
@@ -14181,6 +14273,241 @@ mod tests {
                     "id={id} i={i}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn equip_toast_eased_font_size_settles_quadratically() {
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let amp = EQUIP_TOAST_POP_SCALE_AMP;
+        let pop = EQUIP_TOAST_POP_S;
+        let dur = EQUIP_TOAST_S;
+        assert!((base - 20.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.2).abs() < 1e-6, "amp={amp}");
+        assert!((pop - 0.25).abs() < 1e-6, "pop={pop}");
+        assert!((dur - 1.8).abs() < 1e-6, "dur={dur}");
+
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+
+        // Invalid timer inputs return the base size exactly.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0f32, -0.1] {
+            assert_eq!(
+                equip_toast_font_size_eased(timer, dur),
+                base,
+                "timer={timer}"
+            );
+            for id in ids {
+                assert_eq!(
+                    equip_toast_font_size_for_eased(timer, dur, id),
+                    base,
+                    "id={id} timer={timer}"
+                );
+            }
+        }
+        // Invalid duration inputs return the base size exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0f32, -0.1] {
+            assert_eq!(
+                equip_toast_font_size_eased(0.5, bad),
+                base,
+                "duration={bad}"
+            );
+            for id in ids {
+                assert_eq!(
+                    equip_toast_font_size_for_eased(0.5, bad, id),
+                    base,
+                    "id={id} duration={bad}"
+                );
+            }
+        }
+
+        // Arm and over-armed timers share each weapon's legacy peak.
+        let peaks = [
+            ("sniper", 25.0f32),
+            ("shotgun", 24.6),
+            ("lmg", 24.4),
+            ("rifle", 24.0),
+            ("smg", 23.4),
+            ("", 24.0),
+        ];
+        for (id, expected) in peaks {
+            let scale = equip_toast_pop_weapon_scale(id);
+            let want = base * (1.0 + amp * scale);
+            assert!(
+                (want - expected).abs() < 1e-4,
+                "id={id} want={want} expected={expected}"
+            );
+            for timer in [dur, dur + 1.0] {
+                let got = equip_toast_font_size_for_eased(timer, dur, id);
+                assert!(
+                    (got - expected).abs() < 1e-3,
+                    "id={id} timer={timer} got={got} expected={expected}"
+                );
+            }
+        }
+        for timer in [dur, dur + 1.0] {
+            let got = equip_toast_font_size_eased(timer, dur);
+            assert!((got - 24.0).abs() < 1e-3, "timer={timer} got={got}");
+        }
+
+        // Half elapsed (t = 0.5, s = 0.25): base * (1 + amp * scale * 0.25).
+        let half_wants = [
+            ("sniper", 21.25f32),
+            ("shotgun", 21.15),
+            ("lmg", 21.1),
+            ("rifle", 21.0),
+            ("smg", 20.85),
+            ("", 21.0),
+        ];
+        for (id, expected) in half_wants {
+            let scale = equip_toast_pop_weapon_scale(id);
+            let want = base * (1.0 + amp * scale * 0.25);
+            assert!(
+                (want - expected).abs() < 1e-4,
+                "id={id} want={want} expected={expected}"
+            );
+            let got = equip_toast_font_size_for_eased(dur - pop * 0.5, dur, id);
+            assert!(
+                (got - expected).abs() < 1e-3,
+                "id={id} got={got} expected={expected}"
+            );
+        }
+        let half = equip_toast_font_size_eased(dur - pop * 0.5, dur);
+        assert!((half - 21.0).abs() < 1e-3, "half={half}");
+
+        // Quarter elapsed (t = 0.75, s = 0.5625): factor 0.5625 -> 22.25 px.
+        let quarter = equip_toast_font_size_eased(dur - pop * 0.25, dur);
+        let want_quarter = base * (1.0 + amp * 0.5625);
+        assert!((want_quarter - 22.25).abs() < 1e-4, "want={want_quarter}");
+        assert!((quarter - 22.25).abs() < 1e-3, "quarter={quarter}");
+
+        // Three-quarter elapsed (t = 0.25, s = 0.0625): factor -> 20.25 px.
+        let three_quarter = equip_toast_font_size_eased(dur - pop * 0.75, dur);
+        let want_three_quarter = base * (1.0 + amp * 0.0625);
+        assert!(
+            (want_three_quarter - 20.25).abs() < 1e-4,
+            "want={want_three_quarter}"
+        );
+        assert!(
+            (three_quarter - 20.25).abs() < 1e-3,
+            "three_quarter={three_quarter}"
+        );
+
+        // Settled once elapsed reaches the pop window or later.
+        for timer in [dur - pop, dur - pop * 2.0, 1.0] {
+            let got = equip_toast_font_size_eased(timer, dur);
+            assert!((got - base).abs() < 1e-4, "timer={timer} got={got}");
+            for id in ids {
+                let got = equip_toast_font_size_for_eased(timer, dur, id);
+                assert!((got - base).abs() < 1e-4, "id={id} timer={timer} got={got}");
+            }
+        }
+
+        // Rifle and unknown/empty ids match the base eased helper exactly.
+        for id in ["rifle", "", "railgun"] {
+            for timer in [dur, dur - pop * 0.5, dur - pop, 0.5] {
+                assert!(
+                    (equip_toast_font_size_for_eased(timer, dur, id)
+                        - equip_toast_font_size_eased(timer, dur))
+                    .abs()
+                        < 1e-6,
+                    "id={id} timer={timer}"
+                );
+            }
+        }
+
+        // Sweep: finite, bounded, non-increasing with elapsed, never above
+        // the legacy linear curve, deterministic, per weapon.
+        for id in ids {
+            let peak = base * (1.0 + amp * equip_toast_pop_weapon_scale(id));
+            let mut prev = f32::INFINITY;
+            for i in 0..100 {
+                let elapsed = pop * 1.5 * i as f32 / 99.0;
+                let timer = dur - elapsed;
+                let a = equip_toast_font_size_for_eased(timer, dur, id);
+                let legacy = equip_toast_font_size_for(timer, dur, id);
+                assert!(a.is_finite(), "id={id} i={i} a={a}");
+                assert!(
+                    (base - 1e-4..=peak + 1e-4).contains(&a),
+                    "id={id} i={i} a={a} peak={peak}"
+                );
+                assert!(a <= prev + 1e-4, "id={id} i={i} prev={prev} a={a}");
+                assert!(a <= legacy + 1e-4, "id={id} i={i} a={a} legacy={legacy}");
+                prev = a;
+                assert_eq!(
+                    a.to_bits(),
+                    equip_toast_font_size_for_eased(timer, dur, id).to_bits(),
+                    "id={id} i={i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equip_toast_eased_matches_legacy_at_ends_and_settles_faster() {
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let pop = EQUIP_TOAST_POP_S;
+        let dur = EQUIP_TOAST_S;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+
+        // Endpoints (arm, settled, over-armed, mid-life) equal the legacy curve.
+        for timer in [dur, dur - pop, dur - pop * 2.0, 0.5, dur + 1.0] {
+            let eased = equip_toast_font_size_eased(timer, dur);
+            let legacy = equip_toast_font_size(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+            for id in ids {
+                let eased = equip_toast_font_size_for_eased(timer, dur, id);
+                let legacy = equip_toast_font_size_for(timer, dur, id);
+                assert!(
+                    (eased - legacy).abs() < 1e-4,
+                    "id={id} timer={timer} eased={eased} legacy={legacy}"
+                );
+            }
+        }
+
+        // Strictly inside the legacy curve between the endpoints.
+        for id in ids {
+            for frac in [0.25f32, 0.5, 0.75] {
+                let timer = dur - pop * frac;
+                let eased = equip_toast_font_size_for_eased(timer, dur, id);
+                let legacy = equip_toast_font_size_for(timer, dur, id);
+                assert!(
+                    eased <= legacy - 1e-3,
+                    "id={id} frac={frac} eased={eased} legacy={legacy}"
+                );
+                assert!(
+                    eased >= base - 1e-4,
+                    "id={id} frac={frac} eased={eased} base={base}"
+                );
+            }
+        }
+
+        // Ordering at half elapsed: heavy weapons punch harder, smg tighter.
+        let half_timer = dur - pop * 0.5;
+        let sniper = equip_toast_font_size_for_eased(half_timer, dur, "sniper");
+        let shotgun = equip_toast_font_size_for_eased(half_timer, dur, "shotgun");
+        let lmg = equip_toast_font_size_for_eased(half_timer, dur, "lmg");
+        let rifle = equip_toast_font_size_for_eased(half_timer, dur, "rifle");
+        let smg = equip_toast_font_size_for_eased(half_timer, dur, "smg");
+        assert!(
+            sniper > shotgun && shotgun > lmg && lmg > rifle && rifle > smg && smg > base,
+            "sniper={sniper} shotgun={shotgun} lmg={lmg} rifle={rifle} smg={smg} base={base}"
+        );
+
+        // Deterministic bit-for-bit on repeated calls.
+        let probe = dur - pop * 0.3;
+        assert_eq!(
+            equip_toast_font_size_eased(probe, dur).to_bits(),
+            equip_toast_font_size_eased(probe, dur).to_bits()
+        );
+        for id in ids {
+            assert_eq!(
+                equip_toast_font_size_for_eased(probe, dur, id).to_bits(),
+                equip_toast_font_size_for_eased(probe, dur, id).to_bits(),
+                "id={id}"
+            );
         }
     }
 
