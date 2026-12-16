@@ -1232,8 +1232,20 @@ Working, in the current build:
   tracking in `update_grapple_aim` so it restarts when the crosshair moves
   to a different anchor or the marker reappears after being hidden;
   snappier and slightly subtler than the attached-anchor fresh-attach pop
-  (0.22 s / 0.35), while aim glow, spin, position, visibility gating, the
-  anchor marker and pooling stay unchanged. While the grapple is actually
+  (0.22 s / 0.35); in sync with that 1.30x scale pop, the marker's additive
+  base and emissive glow colours also flash by 1.35x via
+  `grapple_aim_appear_glow(age)` (fractional amplitude
+  `GRAPPLE_AIM_APPEAR_GLOW_AMP = 0.35`): 1.35 at age of 0.0 s or less,
+  decaying linearly to 1.0 over `GRAPPLE_AIM_APPEAR_POP_S` (0.16 s), and
+  resting at 1.0 for non-finite age or age at or past that window (always
+  bounded 1.0..=1.35, finite and deterministic); `update_grapple_aim`
+  computes `glow_boost = grapple_aim_appear_glow(*appear_age)` next to
+  `pop` and multiplies the sRGB channels of both `mat.base_color` and
+  `mat.emissive` (from `grapple_aim_glow(t)`) by it, so a fresh aim anchor
+  flashes brighter then settles into the normal pulsing glow, while the
+  scale pop, transform/spin/visibility/appear-age logic, hidden branch,
+  attached-anchor marker, existing helpers and pooling stay unchanged.
+  While the grapple is actually
   attached, a second pooled cyan/ice-blue octahedron marker
   (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
   spin) marks the attached anchor (lifted toward the eye by 0.03 m); it
