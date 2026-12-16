@@ -47,7 +47,12 @@
 //! [`SCREENSHOT_TOAST_POP_S`] (0.24 s), written to the node's
 //! `UiTransform.translation` y as `+slide` (positive = downward because screen
 //! Y grows downward); non-finite or settled timers return 0 px, bounded
-//! `0.0..=SCREENSHOT_TOAST_SLIDE_PX`.
+//! `0.0..=SCREENSHOT_TOAST_SLIDE_PX`. During the final fade tail the toast
+//! also drifts upward by up to [`SCREENSHOT_TOAST_EXIT_PX`] (6 px) as it fades
+//! out via the pure guarded [`screenshot_toast_exit_px`] helper (0 while
+//! `timer >= SCREENSHOT_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
+//! composed with the arm slide as `slide - exit` so positive Y stays
+//! downward).
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -98,6 +103,12 @@ pub const SCREENSHOT_TOAST_POP_S: f32 = 0.24;
 /// linearly up to rest over [`SCREENSHOT_TOAST_POP_S`] via
 /// [`screenshot_toast_slide_px`], in sync with the arm-time font-size pop.
 pub const SCREENSHOT_TOAST_SLIDE_PX: f32 = 8.0;
+
+/// Upward exit-float distance (HUD px) of the screenshot toast during its
+/// final fade-out tail: as the toast fades over [`SCREENSHOT_TOAST_FADE_S`]
+/// it also drifts up by this many pixels from rest via
+/// [`screenshot_toast_exit_px`], so it lifts away as it vanishes.
+pub const SCREENSHOT_TOAST_EXIT_PX: f32 = 6.0;
 
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
@@ -208,6 +219,26 @@ pub fn screenshot_toast_slide_px(timer: f32) -> f32 {
     let elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0);
     let t = (elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0);
     SCREENSHOT_TOAST_SLIDE_PX * (1.0 - t)
+}
+
+/// Upward exit-float offset (HUD px, positive = upward drift, applied by
+/// subtracting from `UiTransform.translation` y because negative Y is upward
+/// on screen) of the screenshot toast during its fade-out tail at remaining
+/// `timer` seconds: non-finite `timer` returns 0.0 (no drift); otherwise
+/// `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)` and returns
+/// `SCREENSHOT_TOAST_EXIT_PX * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)`,
+/// so the toast holds its resting height while `timer >=
+/// SCREENSHOT_TOAST_FADE_S` and drifts linearly upward from 0 to
+/// `SCREENSHOT_TOAST_EXIT_PX` (6 px) as the timer runs from the start of the
+/// fade tail down to 0 (clamping at 6 px for negative timers). Always
+/// finite, bounded `0.0..=SCREENSHOT_TOAST_EXIT_PX`, non-increasing as
+/// `timer` grows, deterministic. Pure.
+pub fn screenshot_toast_exit_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
+    SCREENSHOT_TOAST_EXIT_PX * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)
 }
 
 /// Colour of the screenshot confirmation toast at opacity `alpha`: the
@@ -373,7 +404,9 @@ fn screenshot_hotkey(
 /// ([`screenshot_toast_font_size`]): 18 px up to ~22 px, decaying linearly
 /// over [`SCREENSHOT_TOAST_POP_S`]. Drives the synced vertical settle slide
 /// ([`screenshot_toast_slide_px`]) through `UiTransform.translation` y over
-/// the same pop window, starting 8 px below rest at arm and easing up to 0.
+/// the same pop window, starting 8 px below rest at arm and easing up to 0,
+/// then floats it gently upward during the final fade tail
+/// ([`screenshot_toast_exit_px`]) by up to 6 px as it fades out.
 /// Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
@@ -406,6 +439,7 @@ fn update_screenshot_toast(
     }
     let next_size = FontSize::Px(screenshot_toast_font_size(toast.timer));
     let slide = screenshot_toast_slide_px(toast.timer);
+    let exit = screenshot_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
@@ -414,7 +448,9 @@ fn update_screenshot_toast(
         if font.font_size != next_size {
             font.font_size = next_size;
         }
-        let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+        // Arm settle slide (downward at arm) minus the fade-tail exit float
+        // (upward as the toast fades), since positive Y is downward on screen.
+        let target = Val2::new(Val::Px(0.0), Val::Px(slide - exit));
         if tr.translation != target {
             tr.translation = target;
         }
@@ -906,6 +942,136 @@ mod tests {
             (mid_size - 19.98).abs() < 1e-4,
             "mid size {mid_size} != 19.98"
         );
+    }
+
+    #[test]
+    fn screenshot_toast_exit_px_floats_during_fade_and_guards() {
+        let exit = SCREENSHOT_TOAST_EXIT_PX;
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let total = SCREENSHOT_TOAST_S;
+
+        // Pinned exit-float distance, fade window, and lifetime.
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((total - 1.4).abs() < 1e-6, "total={total}");
+
+        // At or above the fade window the toast holds its resting height.
+        for timer in [fade, 0.6f32, 1.0, total, total + 1.0] {
+            let e = screenshot_toast_exit_px(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} e={e}");
+        }
+
+        // Through the fade tail: linear float from 0 to the full 6 px.
+        let half = screenshot_toast_exit_px(fade * 0.5);
+        assert!((half - exit * 0.5).abs() < 1e-5, "half={half}");
+        assert!((half - 3.0).abs() < 1e-5, "half={half}");
+        let quarter = screenshot_toast_exit_px(fade * 0.25);
+        assert!((quarter - exit * 0.75).abs() < 1e-5, "quarter={quarter}");
+        assert!((quarter - 4.5).abs() < 1e-5, "quarter={quarter}");
+        let expiry = screenshot_toast_exit_px(0.0);
+        assert!((expiry - exit).abs() < 1e-5, "expiry={expiry}");
+        assert!((expiry - 6.0).abs() < 1e-5, "expiry={expiry}");
+        let negative = screenshot_toast_exit_px(-0.2);
+        assert!((negative - exit).abs() < 1e-5, "negative={negative}");
+
+        // Non-finite timers return exactly zero drift.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let e = screenshot_toast_exit_px(timer);
+            assert_eq!(e, 0.0, "timer={timer} e={e}");
+        }
+
+        // Sweep timer 0..=total: finite, bounded, deterministic, non-increasing.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let e = screenshot_toast_exit_px(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!((0.0..=exit + 1e-5).contains(&e), "i={i} e={e}");
+            assert!(
+                e <= prev + 1e-6,
+                "i={i} prev={prev} e={e}: exit grew with timer"
+            );
+            prev = e;
+            assert_eq!(
+                e.to_bits(),
+                screenshot_toast_exit_px(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_exit_px_composes_with_slide_settle() {
+        let total = SCREENSHOT_TOAST_S;
+        let pop = SCREENSHOT_TOAST_POP_S;
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let slide = SCREENSHOT_TOAST_SLIDE_PX;
+        let exit = SCREENSHOT_TOAST_EXIT_PX;
+
+        // At arm: full settle slide below rest, no exit drift yet.
+        let arm_slide = screenshot_toast_slide_px(total);
+        let arm_exit = screenshot_toast_exit_px(total);
+        let arm_combined = arm_slide - arm_exit;
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+        assert!((slide - 8.0).abs() < 1e-6, "slide={slide}");
+        assert!(arm_exit.abs() < 1e-6, "arm_exit={arm_exit}");
+        assert!(
+            (arm_combined - slide).abs() < 1e-5,
+            "arm_combined={arm_combined}"
+        );
+
+        // End of the pop window: settled at rest, still no exit drift.
+        let settled_slide = screenshot_toast_slide_px(total - pop);
+        let settled_exit = screenshot_toast_exit_px(total - pop);
+        let settled_combined = settled_slide - settled_exit;
+        assert!(settled_slide.abs() < 1e-5, "settled_slide={settled_slide}");
+        assert!(settled_exit.abs() < 1e-6, "settled_exit={settled_exit}");
+        assert!(
+            settled_combined.abs() < 1e-5,
+            "settled_combined={settled_combined}"
+        );
+
+        // Fade start: still resting at 0, exit float about to begin.
+        let fade_slide = screenshot_toast_slide_px(fade);
+        let fade_exit = screenshot_toast_exit_px(fade);
+        let fade_combined = fade_slide - fade_exit;
+        assert!(fade_slide.abs() < 1e-5, "fade_slide={fade_slide}");
+        assert!(fade_exit.abs() < 1e-6, "fade_exit={fade_exit}");
+        assert!(fade_combined.abs() < 1e-5, "fade_combined={fade_combined}");
+
+        // Mid-fade: half the exit float, upward (negative translation y).
+        let mid_slide = screenshot_toast_slide_px(fade * 0.5);
+        let mid_exit = screenshot_toast_exit_px(fade * 0.5);
+        let mid_combined = mid_slide - mid_exit;
+        assert!(mid_slide.abs() < 1e-5, "mid_slide={mid_slide}");
+        assert!((mid_exit - exit * 0.5).abs() < 1e-5, "mid_exit={mid_exit}");
+        assert!((mid_exit - 3.0).abs() < 1e-5, "mid_exit={mid_exit}");
+        assert!(
+            (mid_combined - (-3.0)).abs() < 1e-5,
+            "mid_combined={mid_combined}"
+        );
+
+        // Expiry: full 6 px upward exit float.
+        let expiry_slide = screenshot_toast_slide_px(0.0);
+        let expiry_exit = screenshot_toast_exit_px(0.0);
+        let expiry_combined = expiry_slide - expiry_exit;
+        assert!(expiry_slide.abs() < 1e-5, "expiry_slide={expiry_slide}");
+        assert!(
+            (expiry_exit - 6.0).abs() < 1e-5,
+            "expiry_exit={expiry_exit}"
+        );
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!(
+            (expiry_combined - (-6.0)).abs() < 1e-5,
+            "expiry_combined={expiry_combined}"
+        );
+
+        // Deterministic across repeated evaluation at every sampled timer.
+        for timer in [total, total - pop, fade, fade * 0.5, 0.0] {
+            let first = screenshot_toast_slide_px(timer) - screenshot_toast_exit_px(timer);
+            let second = screenshot_toast_slide_px(timer) - screenshot_toast_exit_px(timer);
+            assert_eq!(first.to_bits(), second.to_bits(), "timer={timer}");
+        }
     }
 
     #[test]
