@@ -345,7 +345,22 @@ Working, in the current build:
   written per frame while the strip text stays cached, so the three
   bottom-right readouts share one palette/phase, while the slot text
   format, position, 14 px base, switch font pop and equip toast logic
-  stay unchanged), the local floor-loot pickup
+  stay unchanged; the low-ammo warning pulse tempo now scales per weapon
+  via `low_ammo_pulse_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85,
+  lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
+  `low_ammo_pulse_rate_for(weapon_id)` = `AMMO_PULSE_RAD_PER_S * scale`
+  (base 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s;
+  bounds 5.6..=9.1), with `ammo_bar_low_color_for`, `ammo_bar_color_for`,
+  `ammo_color_for`, `ammo_sub_color_for` and `weapon_slots_color_for`
+  delegating exactly to the unchanged base helpers (`ammo_bar_low_color`,
+  `ammo_bar_color`, `ammo_color`, `ammo_sub_color`, `weapon_slots_color`)
+  for rifle/unknown/empty ids and otherwise pulsing at the per-weapon rate
+  with the same branches and palettes (amber reload wins, resting colours
+  unchanged, non-finite time at the midpoint), wired at the four
+  `update_hud` readout sites (ammo-panel bar, big ammo counter, ammo
+  subline, weapon slot strip) with `&local.weapon.id` so all readouts stay
+  in sync, while the base helpers and constants
+  (`AMMO_PULSE_RAD_PER_S = 7.0` etc.) stay unchanged), the local floor-loot pickup
   prompt `[E] Pick up {label} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload, {hs:.1}x head)`,
   e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload, 1.8x head)`, where
   total damage per shot is damage x pellets (pellets treated as at least 1;
