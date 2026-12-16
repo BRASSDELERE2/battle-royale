@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#772)
+## Client feature/graphics pass (2026-12-15, PRs #394-#774)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3661,6 +3661,34 @@
   updated; tests `low_ammo_pulse_rate_scale_and_rate_per_weapon`,
   `ammo_colors_for_delegate_at_baseline_and_guards` and
   `ammo_colors_for_pulse_at_per_weapon_rate` added (697 tests at merge).
+- **Per-weapon viewmodel strafe-lag easing rate (#774)**: `game.rs` adds pure
+  `pub fn viewmodel_strafe_lag_response_scale(weapon_id: &str) -> f32` right
+  after `viewmodel_strafe_lag_step`, before `viewmodel_strafe_lag_step_for`:
+  sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids
+  1.0 (always finite and positive, bounded [0.8, 1.3]), so heavy weapons
+  trail into and out of the strafe inertia lag a little slower while the SMG
+  snaps in and out quicker (same mapping as `slide_tilt_response_scale`,
+  `viewmodel_sprint_response_scale` and the recovery scales). Pure
+  `pub fn viewmodel_strafe_lag_step_for(current: f32, target: f32, dt: f32,
+  weapon_id: &str) -> f32` scales positive finite `dt` by
+  `viewmodel_strafe_lag_response_scale(weapon_id)` and delegates to unchanged
+  `viewmodel_strafe_lag_step`, preserving every guard (non-finite current
+  snaps to the clamped finite target or 0.0, non-finite target or
+  non-finite/non-positive `dt` holds the clamped current, clamp to
+  `-VIEWMODEL_STRAFE_LAG_MAX_M..=VIEWMODEL_STRAFE_LAG_MAX_M`, and the 1e-6
+  target-zero snap) while easing at `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S *
+  scale` per second (base 10.0/s); rifle/unknown/empty ids reproduce
+  `viewmodel_strafe_lag_step` exactly. `update_viewmodel` now calls
+  `viewmodel_strafe_lag_step_for(viewmodel.strafe_lag, lag_target, dt,
+  &local.weapon.id)` in place of `viewmodel_strafe_lag_step(...)`; the lag
+  amplitude/target (`VIEWMODEL_STRAFE_LAG_MAX_M`,
+  `viewmodel_strafe_lag_target`) and `viewmodel_lag_scale` stay unchanged.
+  `Viewmodel::strafe_lag` field doc, `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S`
+  doc, the module inertia/lag paragraph and the call-site comment updated;
+  tests `viewmodel_strafe_lag_response_scale_per_weapon_and_catalog` and
+  `viewmodel_strafe_lag_step_for_scales_response_and_guards` added (60 Hz
+  frames to reach 90% of max easing: smg 10, rifle 13, sniper 16; ease-out
+  ends at exactly 0.0 within 120 frames for every id; 699 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
