@@ -178,6 +178,18 @@
 //! for `ParticleKind::Casing` only; sparks keep [`spark_spawn_pop`] and every
 //! other particle kind, tumble easing, gravity/drag, pooling and emission stay
 //! unchanged.
+//!
+//! Chip spawn pop: fresh voxel chips ([`ParticleKind::ImpactChip`] impact
+//! debris and [`ParticleKind::DeathChip`] death debris) also play a brief
+//! one-shot spawn scale pop via the pure guarded [`chip_spawn_pop`]`(age)`
+//! helper: right at spawn they appear `1.0 + CHIP_SPAWN_POP_AMP` (1.28x) their
+//! normal shrink-curve size and decay linearly back to 1.0x over
+//! [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0), multiplying the
+//! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
+//! for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only; sparks and
+//! casings keep [`spark_spawn_pop`] / [`casing_spawn_pop`], and dust, muzzle
+//! smoke, hit pops, decals, tumble easing, gravity/drag, pooling and emission
+//! stay unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -390,7 +402,12 @@ pub fn decal_spawn_spin(age: f32) -> f32 {
 pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble that
     /// eases off over life via [`chip_tumble_angle_scale`] so debris spins
-    /// fastest at impact and settles as it falls).
+    /// fastest at impact and settles as it falls). Fresh chips also play a
+    /// brief one-shot spawn scale pop via [`chip_spawn_pop`]`(age)`: they
+    /// appear `1.0 + CHIP_SPAWN_POP_AMP` (1.28x) their shrink-curve size right
+    /// at spawn and decay linearly back to 1.0x over [`CHIP_SPAWN_POP_S`]
+    /// (0.05 s; non-finite age maps to 1.0), multiplied with the unchanged
+    /// chip shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
     ImpactChip,
     /// Pale expanding cubes (gravity-less, drag, grow-then-shrink, tumble
     /// eased over life via [`dust_tumble_angle_scale`] so fresh puffs spin
@@ -401,7 +418,13 @@ pub enum ParticleKind {
     /// curve.
     Spark,
     /// Red/dark chips for death puffs (bigger, mixed with dust, tumble eased
-    /// over life via [`chip_tumble_angle_scale`] like impact chips).
+    /// over life via [`chip_tumble_angle_scale`] like impact chips). Fresh
+    /// death chips also play the same brief one-shot spawn scale pop via
+    /// [`chip_spawn_pop`]`(age)`: they appear `1.0 + CHIP_SPAWN_POP_AMP`
+    /// (1.28x) their shrink-curve size right at spawn and decay linearly back
+    /// to 1.0x over [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0),
+    /// multiplied with the unchanged chip shrink curve
+    /// `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
     DeathChip,
     /// Small brass shell casing ejected from the local gun on each shot
     /// (gravity, light drag, tumbling that eases off over its life via
@@ -1521,6 +1544,16 @@ pub const CASING_SPAWN_POP_S: f32 = 0.07;
 /// linearly to 1.0 over [`CASING_SPAWN_POP_S`].
 pub const CASING_SPAWN_POP_AMP: f32 = 0.22;
 
+/// Length (seconds of particle age) of the fresh voxel-chip spawn scale
+/// pop: impact and death chips appear `1.0 + CHIP_SPAWN_POP_AMP` their
+/// normal size and decay linearly back to 1.0x over this window via
+/// [`chip_spawn_pop`], in sync with their fade shrink.
+pub const CHIP_SPAWN_POP_S: f32 = 0.05;
+/// Fractional start-size pop applied to fresh voxel chip particles right at
+/// spawn: peak factor `1.0 + CHIP_SPAWN_POP_AMP` (1.28x), decaying linearly
+/// to 1.0 over [`CHIP_SPAWN_POP_S`].
+pub const CHIP_SPAWN_POP_AMP: f32 = 0.28;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1766,6 +1799,30 @@ pub fn casing_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / CASING_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + CASING_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// One-shot spawn scale-pop factor for a voxel chip particle (impact or
+/// death debris) at `age` seconds since emission: `1.0` for non-finite
+/// `age` or once `age >= CHIP_SPAWN_POP_S`; `1.0 + CHIP_SPAWN_POP_AMP`
+/// (1.28) at `age <= 0.0`; otherwise `1.0 + CHIP_SPAWN_POP_AMP * (1.0 -
+/// (age / CHIP_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to
+/// rest over 0.05 s in sync with the chip's fade shrink. Multiplied with
+/// the unchanged chip shrink curve (`p.size * fade.powf(0.4).max(0.05)`)
+/// when driving pooled chip transforms, so freshly broken voxel debris
+/// flashes slightly larger and settles quickly; sparks and casings keep
+/// [`spark_spawn_pop`] / [`casing_spawn_pop`] and every other particle kind
+/// multiplies by exactly 1.0. Always finite, bounded
+/// `1.0..=1.0 + CHIP_SPAWN_POP_AMP` (1.0..=1.28), non-increasing as `age`
+/// grows, deterministic. Pure.
+pub fn chip_spawn_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= CHIP_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + CHIP_SPAWN_POP_AMP;
+    }
+    let t = (age / CHIP_SPAWN_POP_S).clamp(0.0, 1.0);
+    1.0 + CHIP_SPAWN_POP_AMP * (1.0 - t)
 }
 
 fn setup_vfx_pool(
@@ -2193,12 +2250,13 @@ fn update_vfx(
         } else {
             p.size * fade.powf(0.4).max(0.05)
         };
-        // Fresh sparks and ejected casings each layer a brief one-shot spawn
-        // scale pop on top of their unchanged fade shrink curve; other
-        // particle kinds stay at 1.0x.
+        // Fresh sparks, ejected casings and flying voxel chips each layer a
+        // brief one-shot spawn scale pop on top of their unchanged fade shrink
+        // curve; other particle kinds stay at 1.0x.
         let spawn_pop = match p.kind {
             ParticleKind::Spark => spark_spawn_pop(p.age),
             ParticleKind::Casing => casing_spawn_pop(p.age),
+            ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
             _ => 1.0,
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
@@ -2207,8 +2265,8 @@ fn update_vfx(
             // dust puffs ease off their tumble spin over life so brass slows
             // into a weightier roll, fresh smoke calms as it rises, flying
             // debris settles as it falls and dust puffs settle as they swell
-            // and fades; fresh sparks' and casings' spawn pops ride on their
-            // shrink curve, while sparks keep constant-rate tumble.
+            // and fade; fresh sparks', casings' and chips' spawn pops ride on
+            // their shrink curves, while sparks keep constant-rate tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
@@ -4535,6 +4593,109 @@ mod tests {
         }
         // The fresh-casing pop is noticeably bigger than the unpopped size.
         assert!(baseline(0.0) * amp > 0.005);
+    }
+
+    #[test]
+    fn chip_spawn_pop_pops_and_settles() {
+        let s = CHIP_SPAWN_POP_S;
+        assert!((s - 0.05).abs() < 1e-6, "window was {s}");
+        let amp = CHIP_SPAWN_POP_AMP;
+        assert!((amp - 0.28).abs() < 1e-6, "amp was {amp}");
+        assert!(amp > 0.0 && amp <= 0.5, "amp {amp} out of sane range");
+        assert!(s > 0.0, "window {s} must be positive");
+        // Non-finite ages fall back to rest (1.0x).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(chip_spawn_pop(bad), 1.0, "bad input {bad}");
+        }
+        // Peak at and before spawn, then linear decay over the window.
+        assert!((chip_spawn_pop(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((chip_spawn_pop(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        assert!((chip_spawn_pop(0.0) - 1.28).abs() < 1e-6);
+        assert!((chip_spawn_pop(s) - 1.0).abs() < 1e-6);
+        assert!((chip_spawn_pop(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((chip_spawn_pop(s * 0.25) - (1.0 + amp * 0.75)).abs() < 1e-5);
+        assert!((chip_spawn_pop(s * 0.5) - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((chip_spawn_pop(s * 0.75) - (1.0 + amp * 0.25)).abs() < 1e-5);
+        // Just before the window closes the pop is nearly settled (continuous).
+        assert!((chip_spawn_pop(s - 1e-4) - 1.0).abs() < 0.003);
+        // Sweep: finite, bounded, non-increasing, deterministic.
+        let samples = 100;
+        let mut prev = f32::INFINITY;
+        for i in 0..=samples {
+            let age = s * i as f32 / samples as f32;
+            let a = chip_spawn_pop(age);
+            assert!(a.is_finite(), "non-finite pop at age={age}");
+            assert!(
+                a >= 1.0 - 1e-6 && a <= 1.0 + amp + 1e-5,
+                "pop {a} out of bounds at age={age}"
+            );
+            assert!(prev >= a - 1e-6, "pop increased at age={age}: {a} > {prev}");
+            prev = a;
+            assert_eq!(a.to_bits(), chip_spawn_pop(age).to_bits());
+        }
+    }
+
+    #[test]
+    fn chip_spawn_pop_composes_with_fade_shrink() {
+        let s = CHIP_SPAWN_POP_S;
+        let amp = CHIP_SPAWN_POP_AMP;
+        for (size, name) in [(0.055_f32, "impact"), (0.08_f32, "death")] {
+            let life = 0.4_f32;
+            let baseline = |t: f32| size * (1.0 - t).clamp(0.0, 1.0).powf(0.4).max(0.05);
+            for age in [0.0_f32, 0.0125, 0.025, 0.0375, 0.05, 0.1] {
+                let t = (age / life).clamp(0.0, 1.0);
+                let base = baseline(t);
+                let pop = chip_spawn_pop(age);
+                let scaled = base * pop;
+                assert!(
+                    scaled.is_finite() && scaled > 0.0,
+                    "{name} scaled size {scaled} invalid at age={age}"
+                );
+                if age == 0.0 {
+                    assert!(
+                        (scaled - base * (1.0 + amp)).abs() < 1e-6,
+                        "{name} peak mismatch at age={age}"
+                    );
+                    assert!(scaled > base, "{name} did not pop at age={age}");
+                }
+                if age >= s {
+                    assert_eq!(pop, 1.0, "{name} pop did not settle at age={age}");
+                    assert!(
+                        (scaled - base).abs() < 1e-6,
+                        "{name} settled size mismatch at age={age}"
+                    );
+                }
+            }
+            // The fresh-chip peak boost is visibly bigger than the unpopped
+            // size.
+            assert!(
+                baseline(0.0) * amp > 0.01,
+                "{name} chip pop boost too small"
+            );
+            // Sweep across the whole pop window and past it.
+            let samples = 79;
+            for i in 0..=samples {
+                let age = s * 3.0 * i as f32 / samples as f32;
+                let t = (age / life).clamp(0.0, 1.0);
+                let base = baseline(t);
+                let pop = chip_spawn_pop(age);
+                let scaled = base * pop;
+                assert!(
+                    scaled.is_finite() && scaled > 0.0,
+                    "{name} swept size {scaled} invalid at age={age}"
+                );
+                assert!(scaled >= base - 1e-6, "{name} scale shrank at age={age}");
+                assert!(
+                    scaled <= base * (1.0 + amp) + 1e-5,
+                    "{name} scale overshot at age={age}: {scaled}"
+                );
+                assert_eq!(
+                    scaled.to_bits(),
+                    (base * chip_spawn_pop(age)).to_bits(),
+                    "{name} scale not deterministic at age={age}"
+                );
+            }
+        }
     }
 
     #[test]
