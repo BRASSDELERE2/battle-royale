@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#903)
+## Client feature/graphics pass (2026-12-15, PRs #394-#905)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5401,6 +5401,44 @@
   `equip_toast_exit_px_drifts_up_and_guards` and
   `equip_toast_exit_px_composes_with_slide_in` added, existing tests
   unchanged (841 tests at merge).
+- **Per-mote ambient twinkle tempo (#905)**: `ambient_fx.rs` adds
+  documented public constants right after `MOTE_SIZE_TWINKLE_MIN`:
+  `MOTE_TWINKLE_RATE_SCALE_MIN: f32 = 0.75` and
+  `MOTE_TWINKLE_RATE_SCALE_MAX: f32 = 1.3`, plus private salt
+  `MOTE_TWINKLE_RATE_SALT: u64 = 0x54_01`. Documented pure
+  `pub fn mote_twinkle_rate_scale(index: usize) -> f32` returns
+  `0.75 + (1.3 - 0.75) * hash_unit(index, 0x54_01)`, a deterministic
+  per-index tempo multiplier in 0.75..=1.3 (~1.275..=2.21 rad/s against
+  `MOTE_TWINKLE_RATE = 1.7`), always finite and bounded. Documented pure
+  `pub fn mote_twinkle_tempo(index: usize, t: f32) -> f32` returns 1.0 for
+  non-finite `t` (no shimmer); otherwise it keeps the `mote_twinkle` shape
+  at `rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index)` with phase
+  `hash_unit(index, 0x54_00) * TAU`, `s = 0.5 + 0.5 * sin(t * rate + phase)`,
+  and returns `MOTE_TWINKLE_MIN + (1 - MOTE_TWINKLE_MIN) * s`, bounded
+  `[0.65, 1.0]`, periodic with per-mote period `TAU / (1.7 * scale)`,
+  finite and deterministic. Documented pure
+  `pub fn mote_size_scale_tempo(index: usize, t: f32) -> f32` maps
+  `mote_twinkle_tempo` linearly from its trough (`MOTE_TWINKLE_MIN`) to its
+  crest (1.0) onto `[MOTE_SIZE_TWINKLE_MIN, 1.0]` (0.8..=1.0); non-finite
+  `t` returns 1.0. Documented pure
+  `pub fn mote_tint_tempo(index: usize, t: f32) -> [f32; 3]` applies the
+  same warm/cool breath as `mote_tint_at` (base `mote_color(index)` pulled
+  toward `MOTE_COOL_RGB` by `MOTE_TINT_COOL_PULL` at dim and
+  `MOTE_WARM_RGB` by `MOTE_TINT_WARM_PULL` at bright) but driven by
+  `mote_twinkle_tempo`, so tint stays in step with the mote's own tempo;
+  non-finite `t` returns the base tint exactly and channels stay in 0..=1.
+  Wired in `update_motes`: alpha `a * mote_twinkle_tempo(index, t)`, size
+  `mote_size_scale_tempo(index, t)` and tints `mote_tint_tempo(index, t)`;
+  camera/live logic, visibility and the mesh position/colour-writing loops
+  stay untouched. Legacy base-tempo helpers `mote_twinkle`, `mote_size_scale`
+  and `mote_tint_at` are unchanged for compatibility and tests (now
+  `#[allow(dead_code)]` with justification comments, matching
+  `mote_position`); drift/position helpers (`mote_drift_scale`, `mote_sway`,
+  `mote_gust`, `mote_position_at`) unchanged. Module docs, `update_motes`
+  docs and constant/helper docs updated; tests
+  `mote_twinkle_rate_scale_varies_bounded_and_deterministic` and
+  `mote_tempo_helpers_keep_phase_vary_rate_and_sync` added (existing tests
+  unchanged; 843 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
