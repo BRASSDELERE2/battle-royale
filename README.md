@@ -411,39 +411,52 @@ Working, in the current build:
   envelope, hide gate, stacking position (72 px) and pooling are unchanged.
   During the final `SCREENSHOT_TOAST_FADE_S` (0.4 s) fade-out tail the toast
   also drifts upward by up to `SCREENSHOT_TOAST_EXIT_PX = 6.0` px via pure
-  guarded `screenshot_toast_exit_px(timer)`: non-finite timers return 0,
-  otherwise `remaining = timer.clamp(0.0, 0.4)` and it returns
-  `6.0 * (1.0 - remaining / 0.4)`, so it is 0 while the timer is at or above
-  0.4 (not yet fading), drifts linearly from 0 to 6 px as the timer runs down
-  to 0 and clamps at 6 px for negative timers (bounded 0..=6, non-increasing
-  as the timer grows, deterministic). `update_screenshot_toast` computes
-  `let exit = screenshot_toast_exit_px(toast.timer);` and writes
+  guarded `screenshot_toast_exit_px_eased(timer)`: non-finite timers return
+  0, otherwise `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)`,
+  `f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)` and
+  cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`, returning
+  `SCREENSHOT_TOAST_EXIT_PX * s`. It is 0 while the timer is at or above 0.4
+  (not yet fading), eases from 0 to 6 px with zero velocity at the start of
+  the tail and near expiry, and clamps at 6 px for zero/negative timers;
+  equal to the legacy linear `screenshot_toast_exit_px` at the hold, expiry
+  and midpoint (timer 0.2, `f = s = 0.5` -> 3.0 px), trailing linear in the
+  first half (timer 0.3, `f = 0.25`, `s = 0.15625` -> 0.9375 px) and leading
+  it in the last quarter (timer 0.1, `f = 0.75`, `s = 0.84375` -> 5.0625 px),
+  bounded 0.0..=6.0, non-increasing as the timer grows, finite,
+  deterministic and pure. `update_screenshot_toast` computes
+  `let exit = screenshot_toast_exit_px_eased(toast.timer);` and writes
   `Val2::new(Val::Px(0.0), Val::Px(slide - exit))` to
   `UiTransform.translation` (positive Y = downward on screen, so subtracting
   `exit` lifts the text upward as it fades; the arm settle slide window and
   the fade-tail exit do not overlap). During that same final
   `SCREENSHOT_TOAST_FADE_S = 0.4` s fade tail the toast font size also recedes
-  linearly by up to `SCREENSHOT_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px ->
-  15.84 px at expiry) via the pure guarded
-  `screenshot_toast_exit_shrink_scale(timer)` helper: non-finite `timer`
-  returns 1.0 (no shrink), otherwise
-  `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)` and it returns
-  `1.0 - 0.12 * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)`, so it is 1.0
-  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to 0,
-  clamps at 0.88 for negative timers, and is always finite, bounded
-  0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
-  `update_screenshot_toast` multiplies it with the eased
-  `screenshot_toast_font_size_eased(toast.timer)` arm-time pop via
+  by up to `SCREENSHOT_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px -> 15.84 px
+  at expiry) via the pure guarded
+  `screenshot_toast_exit_shrink_scale_eased(timer)` helper: non-finite
+  `timer` returns 1.0 (no shrink), otherwise
+  `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)`,
+  `f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)`, cubic
+  smoothstep `s = f * f * (3.0 - 2.0 * f)`, returning
+  `1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * s`. It is 1.0 while
+  `timer >= 0.4`, eases to 0.88 with zero velocity at the tail start and near
+  expiry and clamps at 0.88 for zero/negative timers; equal to legacy
+  `screenshot_toast_exit_shrink_scale` at the midpoint (timer 0.2 -> 0.94)
+  and endpoints, trailing linear in the first half (timer 0.3 -> 0.98125)
+  and leading in the last quarter (timer 0.1 -> 0.89875), always finite,
+  bounded 0.88..=1.0, positive, non-decreasing as `timer` grows,
+  deterministic and pure. `update_screenshot_toast` multiplies it with the
+  eased `screenshot_toast_font_size_eased(toast.timer)` arm-time pop via
   `FontSize::Px(screenshot_toast_font_size_eased(toast.timer) *
-  screenshot_toast_exit_shrink_scale(toast.timer))` and drives the slide
-  with `let slide = screenshot_toast_slide_px_eased(toast.timer);`, so the
-  live font size spans 15.84 px..21.96 px (the pop settles at timer 1.16,
-  well before the 0.4 s fade tail starts). Exit shrink, exit float, pulse,
-  tint, alpha pulse and colour composition are unchanged. The legacy linear
-  helpers `screenshot_toast_font_size` and `screenshot_toast_slide_px` keep
-  their bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
-  compatibility/test curves. The hide gate, stacking position and pooling
-  are unchanged.
+  screenshot_toast_exit_shrink_scale_eased(toast.timer))` and drives the
+  slide and exit with `let slide = screenshot_toast_slide_px_eased(toast.timer);`
+  and `let exit = screenshot_toast_exit_px_eased(toast.timer);`, so the live
+  font size spans 15.84 px..21.96 px (the pop settles at timer 1.16, well
+  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint,
+  colour composition, hide gate, stacking position and pooling are unchanged.
+  The legacy linear helpers `screenshot_toast_font_size`,
+  `screenshot_toast_slide_px`, `screenshot_toast_exit_px` and
+  `screenshot_toast_exit_shrink_scale` keep their bodies/signatures unchanged
+  and are marked `#[allow(dead_code)]` as compatibility/test curves.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
