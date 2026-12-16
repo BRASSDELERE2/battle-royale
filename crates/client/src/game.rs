@@ -339,7 +339,9 @@ pub const VIEWMODEL_LAYER: usize = 1;
 /// shooters. Ramps in smoothly from walk speed and is capped here, so
 /// slide boosts above sprint do not widen the view further.
 pub const SPRINT_FOV_KICK_RAD: f32 = 6.0_f32.to_radians();
-/// Response rate (1/s) of the world-camera FOV smoothing.
+/// Response rate (1/s) of the world-camera FOV smoothing. The rate is
+/// scaled per weapon by [`fov_response_scale`] through [`fov_step_for`]
+/// (base 8.0/s for rifle/unknown/empty ids).
 pub const FOV_RESPONSE_PER_S: f32 = 8.0;
 
 /// Marker on the (single) world camera spawned in main.rs.
@@ -3395,6 +3397,38 @@ fn fov_step(current: f32, target: f32, dt: f32) -> f32 {
     current + (target - current) * k
 }
 
+/// Per-weapon world-camera FOV smoothing response multiplier: sniper 0.85,
+/// shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy
+/// weapons widen and settle the speed FOV a little slower while the SMG
+/// snaps quicker, mirroring `viewmodel_sprint_response_scale`,
+/// `slide_tilt_response_scale` and `viewmodel_air_lag_response_scale`.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn fov_response_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon FOV smoothing step: scales positive finite `dt` by
+/// [`fov_response_scale`]`(weapon_id)` and delegates to [`fov_step`],
+/// preserving every guard of `fov_step` (non-finite current snaps to the
+/// target, non-finite target or non-finite/non-positive dt leaves a finite
+/// current unchanged) while easing at `FOV_RESPONSE_PER_S *
+/// fov_response_scale(weapon_id)` per second. Rifle and unknown/empty ids
+/// reproduce [`fov_step`] exactly. Finite and deterministic. Pure.
+pub fn fov_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * fov_response_scale(weapon_id)
+    } else {
+        dt
+    };
+    fov_step(current, target, scaled_dt)
+}
+
 // ---------------------------------------------------------------------------
 // Camera recoil punch: firing a shot kicks the view briefly up + tiny roll
 // ---------------------------------------------------------------------------
@@ -4804,7 +4838,9 @@ fn update_camera(
     }
     // Sprint FOV kick: widen the world camera a touch at speed for
     // game feel; while the grapple is attached, pulls also count vertical
-    // speed toward the kick. The viewmodel camera keeps its fixed FOV so
+    // speed toward the kick. The smoothing response rate scales per weapon
+    // (heavy guns widen and settle a little slower, the SMG quicker, rifle
+    // baseline). The viewmodel camera keeps its fixed FOV so
     // the weapon itself does not visibly distort.
     let base_fov = user_base_fov(
         user_settings
@@ -4820,7 +4856,7 @@ fn update_camera(
     );
     for mut projection in world_fov.iter_mut() {
         if let Projection::Perspective(p) = &mut *projection {
-            p.fov = fov_step(p.fov, target, dt);
+            p.fov = fov_step_for(p.fov, target, dt, &local.weapon.id);
         }
     }
 }
@@ -6026,6 +6062,196 @@ mod tests {
         assert!((fov_step(fov, target, 10.0) - target).abs() < 1e-6);
         // A non-finite current value snaps to the target instead of sticking.
         assert_eq!(fov_step(f32::NAN, target, 1.0 / 60.0), target);
+    }
+
+    #[test]
+    fn fov_response_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(fov_response_scale("rifle"), 1.0);
+        assert_eq!(fov_response_scale(""), 1.0);
+        assert_eq!(fov_response_scale("railgun"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = fov_response_scale("sniper");
+        let shotgun = fov_response_scale("shotgun");
+        let lmg = fov_response_scale("lmg");
+        let smg = fov_response_scale("smg");
+        let rifle = fov_response_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every scale is finite, positive and inside the documented bounds.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let s = fov_response_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id:?} scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id:?} scale {s}");
+        }
+        // Ordering: SMG widens quickest, heavy guns settle slowest.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "unknown", ""] {
+            assert_eq!(
+                fov_response_scale(id).to_bits(),
+                fov_response_scale(id).to_bits()
+            );
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = fov_response_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+        }
+        // The catalog's rifle entry keeps the exact 1.0 baseline.
+        for w in weapon_catalog() {
+            if w.id == "rifle" {
+                assert_eq!(fov_response_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn fov_step_for_scales_response_and_guards() {
+        let base = WORLD_FOV_RAD;
+        let delta = SPRINT_FOV_KICK_RAD;
+        let target = base + delta;
+        let dt = 1.0_f32 / 60.0;
+        // Rifle, empty and unknown ids reproduce fov_step bit-for-bit across
+        // every guard case.
+        for id in ["rifle", "", "railgun"] {
+            for (c, t, step) in [
+                (base, target, dt),
+                (base, target, 0.0),
+                (base, f32::NAN, dt),
+                (f32::NAN, target, dt),
+                (base, target, -0.1),
+            ] {
+                assert_eq!(
+                    fov_step_for(c, t, step, id).to_bits(),
+                    fov_step(c, t, step).to_bits(),
+                    "id {id:?} c {c} t {t} dt {step}"
+                );
+            }
+        }
+        // Single frame from base toward target at dt = 1/60.
+        let sniper_one = fov_step_for(base, target, dt, "sniper");
+        let expect = base + delta * (FOV_RESPONSE_PER_S * 0.85) / 60.0;
+        assert!((sniper_one - expect).abs() < 1e-6, "sniper {sniper_one}");
+        let rifle_one = fov_step_for(base, target, dt, "rifle");
+        let expect = base + delta * (FOV_RESPONSE_PER_S / 60.0);
+        assert!((rifle_one - expect).abs() < 1e-6, "rifle {rifle_one}");
+        let smg_one = fov_step_for(base, target, dt, "smg");
+        let expect = base + delta * (FOV_RESPONSE_PER_S * 1.25) / 60.0;
+        assert!((smg_one - expect).abs() < 1e-6, "smg {smg_one}");
+        // Second phase: from 40% of the way at dt = 1/30 (half velocity).
+        let start = base + 0.4 * delta;
+        let half_dt = 1.0_f32 / 30.0;
+        let sniper_mid = fov_step_for(start, target, half_dt, "sniper");
+        let expect = base + delta * (0.4 + 0.6 * (FOV_RESPONSE_PER_S * 0.85) / 30.0);
+        assert!((sniper_mid - expect).abs() < 1e-6, "sniper {sniper_mid}");
+        let rifle_mid = fov_step_for(start, target, half_dt, "rifle");
+        let expect = base + delta * (0.4 + 0.6 * (FOV_RESPONSE_PER_S / 30.0));
+        assert!((rifle_mid - expect).abs() < 1e-6, "rifle {rifle_mid}");
+        let smg_mid = fov_step_for(start, target, half_dt, "smg");
+        let expect = base + delta * (0.4 + 0.6 * (FOV_RESPONSE_PER_S * 1.25) / 30.0);
+        assert!((smg_mid - expect).abs() < 1e-6, "smg {smg_mid}");
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in all_ids {
+            // A large dt clamps the factor to 1 and lands exactly on target.
+            assert_eq!(fov_step_for(base, target, 10.0, id), target, "id {id:?}");
+            // Invalid dt values leave the finite current unchanged.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    fov_step_for(base, target, bad_dt, id),
+                    base,
+                    "id {id:?} dt {bad_dt}"
+                );
+            }
+            // Non-finite target values leave the finite current unchanged.
+            for bad_target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    fov_step_for(base, bad_target, dt, id),
+                    base,
+                    "id {id:?} target {bad_target}"
+                );
+            }
+            // A non-finite current snaps to the finite target.
+            assert_eq!(fov_step_for(f32::NAN, target, dt, id), target, "id {id:?}");
+        }
+        // 120-frame simulation out and back at 60 Hz: finite, monotonic,
+        // bounded, and settled within 1e-4 of each endpoint.
+        for id in all_ids {
+            let mut fov = base;
+            for _ in 0..120 {
+                let next = fov_step_for(fov, target, dt, id);
+                assert!(next.is_finite(), "id {id:?}");
+                assert!(next >= fov, "id {id:?} {next} < {fov}");
+                assert!(next <= target, "id {id:?} {next} > {target}");
+                fov = next;
+            }
+            assert!(
+                (target - fov).abs() < 1e-4,
+                "id {id:?} residual to target {}",
+                target - fov
+            );
+            fov = target;
+            for _ in 0..120 {
+                let next = fov_step_for(fov, base, dt, id);
+                assert!(next.is_finite(), "id {id:?}");
+                assert!(next <= fov, "id {id:?} {next} > {fov}");
+                assert!(next >= base, "id {id:?} {next} < {base}");
+                fov = next;
+            }
+            assert!(
+                (fov - base).abs() < 1e-4,
+                "id {id:?} residual to base {}",
+                fov - base
+            );
+        }
+        // Frames to cover at least 90% of the kick at 60 Hz: the SMG gets
+        // there quickest, the sniper slowest.
+        let frames_to_90 = |id: &str| -> u32 {
+            let mut fov = base;
+            for n in 1..=1000 {
+                fov = fov_step_for(fov, target, dt, id);
+                if fov - base >= 0.9 * delta {
+                    return n;
+                }
+            }
+            u32::MAX
+        };
+        let sniper_frames = frames_to_90("sniper");
+        let shotgun_frames = frames_to_90("shotgun");
+        let lmg_frames = frames_to_90("lmg");
+        let rifle_frames = frames_to_90("rifle");
+        let smg_frames = frames_to_90("smg");
+        assert_eq!(smg_frames, 13, "smg frames {smg_frames}");
+        assert_eq!(rifle_frames, 17, "rifle frames {rifle_frames}");
+        assert_eq!(sniper_frames, 20, "sniper frames {sniper_frames}");
+        assert_eq!(lmg_frames, 18, "lmg frames {lmg_frames}");
+        assert_eq!(shotgun_frames, 19, "shotgun frames {shotgun_frames}");
+        assert!(smg_frames < rifle_frames, "{smg_frames} vs {rifle_frames}");
+        assert!(
+            rifle_frames < sniper_frames,
+            "{rifle_frames} vs {sniper_frames}"
+        );
+        // Deterministic replay: repeated runs are bit-identical.
+        for id in all_ids {
+            let run = |weapon_id: &str| -> Vec<u32> {
+                let mut fov = base;
+                let mut bits = Vec::with_capacity(60);
+                for _ in 0..60 {
+                    fov = fov_step_for(fov, target, dt, weapon_id);
+                    bits.push(fov.to_bits());
+                }
+                bits
+            };
+            assert_eq!(run(id), run(id), "id {id:?}");
+        }
     }
 
     #[test]
