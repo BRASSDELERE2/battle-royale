@@ -228,6 +228,15 @@
 //!   [`EQUIP_TOAST_POP_SCALE_AMP`]) through
 //!   [`equip_toast_font_size_for`]`(timer, duration, weapon_id)` (which
 //!   delegates to [`equip_toast_font_size`] for rifle/unknown/empty ids).
+//!   The toast also slides up into place at arm time via the pure guarded
+//!   [`equip_toast_slide_px`]`(timer, duration)` helper: at arm
+//!   (`timer = duration`) it starts [`EQUIP_TOAST_SLIDE_PX`] (12 px) below
+//!   its resting position and slides linearly up to 0 over
+//!   [`EQUIP_TOAST_POP_S`] (0.25 s, settled by timer 1.55 for the base
+//!   duration), written to the pooled node's `UiTransform.translation` y as
+//!   `+slide` (positive Y = downward because screen Y grows downward);
+//!   non-finite or settled timers/durations return 0 px, bounded
+//!   `0.0..=EQUIP_TOAST_SLIDE_PX`.
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]), and the stats suffix also matches
 //!   the pickup prompt's fire mode, reload time and headshot multiplier
@@ -500,6 +509,11 @@ pub const EQUIP_TOAST_POP_SCALE_AMP: f32 = 0.2;
 /// Length of the equip-toast start font-size pop (seconds of toast age):
 /// the size decays linearly from its peak to the base over this window.
 pub const EQUIP_TOAST_POP_S: f32 = 0.25;
+/// Vertical settle-slide distance (HUD px) of the equip toast: right when it
+/// arms the text sits this far below its resting position and slides
+/// linearly up to rest over [`EQUIP_TOAST_POP_S`] via
+/// [`equip_toast_slide_px`], in sync with the arm-time font-size pop.
+pub const EQUIP_TOAST_SLIDE_PX: f32 = 12.0;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
 /// centre label after the lobby countdown ends (lobby state 1 -> 2).
 pub const FIGHT_BANNER_S: f32 = 0.9;
@@ -1360,6 +1374,28 @@ pub fn equip_toast_font_size_for(timer: f32, duration: f32, weapon_id: &str) -> 
     let t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
     EQUIP_TOAST_BASE_FONT_PX
         * (1.0 + EQUIP_TOAST_POP_SCALE_AMP * equip_toast_pop_weapon_scale(weapon_id) * t)
+}
+
+/// Vertical settle-slide offset (HUD px, positive = downward / below rest)
+/// of the equip toast at remaining `timer` seconds of `duration`: non-finite
+/// `timer` or `duration`, or non-positive `duration`, returns 0.0 (settled);
+/// otherwise `elapsed = (duration - timer).max(0.0)` and `t = (elapsed /
+/// EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, returning `EQUIP_TOAST_SLIDE_PX *
+/// (1.0 - t)`. At arm (`timer = duration`) the toast starts
+/// `EQUIP_TOAST_SLIDE_PX` (12 px) below rest and slides linearly up to 0 by
+/// the end of [`EQUIP_TOAST_POP_S`] (timer `duration -
+/// EQUIP_TOAST_POP_S` = 1.55 s for the base 1.8 s duration); timers longer
+/// than the duration clamp at the full 12 px offset (already-armed frames)
+/// and settled/expired/negative timers return 0.0. Always finite, bounded
+/// `0.0..=EQUIP_TOAST_SLIDE_PX`, non-decreasing as `timer` grows toward
+/// `duration`, deterministic. Pure.
+pub fn equip_toast_slide_px(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
+    EQUIP_TOAST_SLIDE_PX * (1.0 - t)
 }
 
 /// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
@@ -4434,6 +4470,7 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert((
         EquipToastText,
         Visibility::Hidden,
+        UiTransform::IDENTITY,
         Name::new("HudEquipToast"),
     ));
     // Match-start "FIGHT!" banner (centre, over the old countdown spot,
@@ -4682,9 +4719,16 @@ fn update_hud(
                 (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
                 With<ZoneBannerText>,
             >,
-            // Pooled weapon equip toast: text + fading colour + visibility + font size.
+            // Pooled weapon equip toast: text + fading colour + visibility + font
+            // size + settle-slide transform.
             Query<
-                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                (
+                    &mut Text,
+                    &mut TextColor,
+                    &mut Visibility,
+                    &mut TextFont,
+                    &mut UiTransform,
+                ),
                 With<EquipToastText>,
             >,
             // Pooled match-start "FIGHT!" banner: text + fading colour + visibility + font size.
@@ -4961,8 +5005,11 @@ fn update_hud(
     // up to a per-weapon peak (24 px for rifle/unknown/empty, up to 25 px
     // for sniper, 23.4 px for smg; scaled by equip_toast_pop_weapon_scale
     // via equip_toast_font_size_for) and decays linearly back to 20 px over
-    // EQUIP_TOAST_POP_S of toast age.
-    for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p6() {
+    // EQUIP_TOAST_POP_S of toast age. In sync with that pop, it slides up
+    // into place at arm time: equip_toast_slide_px px below rest (positive Y
+    // = downward) easing linearly to rest over EQUIP_TOAST_POP_S via
+    // UiTransform.
+    for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -4990,6 +5037,14 @@ fn update_hud(
             ));
             if font.font_size != next {
                 font.font_size = next;
+            }
+            // Synced settle slide: positive Y translation moves the toast
+            // down below its resting spot on screen (screen Y grows downward),
+            // easing linearly up to rest over the pop window.
+            let slide = equip_toast_slide_px(hud.equip_toast_timer, EQUIP_TOAST_S);
+            let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+            if tr.translation != target {
+                tr.translation = target;
             }
             *vis = Visibility::Inherited;
         }
@@ -10892,6 +10947,117 @@ mod tests {
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
         );
+    }
+
+    #[test]
+    fn equip_toast_slide_px_slides_up_and_guards() {
+        let slide = EQUIP_TOAST_SLIDE_PX;
+        let total = EQUIP_TOAST_S;
+        let pop = EQUIP_TOAST_POP_S;
+        assert!((slide - 12.0).abs() < 1e-6, "slide={slide}");
+        assert!((total - 1.8).abs() < 1e-6, "total={total}");
+        assert!((pop - 0.25).abs() < 1e-6, "pop={pop}");
+
+        // Arm: full slide below rest.
+        let arm = equip_toast_slide_px(total, total);
+        assert!((arm - slide).abs() < 1e-5, "arm={arm}");
+        // Halfway through the pop window: half the slide.
+        let half = equip_toast_slide_px(total - pop * 0.5, total);
+        assert!((half - slide * 0.5).abs() < 1e-5, "half={half}");
+        // End of the pop window: settled at rest.
+        let done = equip_toast_slide_px(total - pop, total);
+        assert!(done.abs() < 1e-5, "done={done}");
+
+        // Settled, expired, negative and non-finite timers return 0.0.
+        for timer in [
+            0.0f32,
+            0.5,
+            total - pop,
+            total - pop - 0.5,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let got = equip_toast_slide_px(timer, total);
+            assert!(got.abs() < 1e-6, "timer={timer} got={got}");
+        }
+        // Timers longer than the duration clamp at the full offset.
+        let over = equip_toast_slide_px(total + 1.0, total);
+        assert!((over - slide).abs() < 1e-5, "over={over}");
+        // Bad durations return 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+            let got = equip_toast_slide_px(0.5, bad);
+            assert!(got.abs() < 1e-6, "duration={bad} got={got}");
+        }
+
+        // Ascending sweep toward arm: finite, bounded, deterministic and
+        // non-decreasing as timer grows.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let a = equip_toast_slide_px(timer, total);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (0.0..=slide + 1e-5).contains(&a),
+                "i={i} timer={timer} a={a}"
+            );
+            assert!(prev <= a + 1e-6, "i={i} prev={prev} a={a}");
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                equip_toast_slide_px(timer, total).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn equip_toast_slide_px_syncs_with_pop_window() {
+        let slide = EQUIP_TOAST_SLIDE_PX;
+        let pop = EQUIP_TOAST_POP_S;
+        let total = EQUIP_TOAST_S;
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let amp = EQUIP_TOAST_POP_SCALE_AMP;
+
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            let got = equip_toast_slide_px(timer, total);
+            let want = slide * (1.0 - f);
+            assert!(
+                (got - want).abs() < 1e-5,
+                "f={f} timer={timer} got={got} want={want}"
+            );
+            assert_eq!(
+                got.to_bits(),
+                equip_toast_slide_px(timer, total).to_bits(),
+                "f={f}"
+            );
+        }
+
+        // f = 0.0: arm time, font pop at peak and slide at full offset.
+        let arm_timer = total;
+        let arm_font = equip_toast_font_size(arm_timer, total);
+        let arm_slide = equip_toast_slide_px(arm_timer, total);
+        assert!(
+            (arm_font - base * (1.0 + amp)).abs() < 1e-4,
+            "arm_font={arm_font}"
+        );
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+
+        // f = 1.0: end of the pop window, font at base and slide settled.
+        let end_timer = total - pop;
+        let end_font = equip_toast_font_size(end_timer, total);
+        let end_slide = equip_toast_slide_px(end_timer, total);
+        assert!((end_font - base).abs() < 1e-5, "end_font={end_font}");
+        assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
+
+        // f = 0.5: midpoint of both animations.
+        let mid_timer = total - pop * 0.5;
+        let mid_slide = equip_toast_slide_px(mid_timer, total);
+        let mid_font = equip_toast_font_size(mid_timer, total);
+        assert!((mid_slide - 6.0).abs() < 1e-5, "mid_slide={mid_slide}");
+        assert!((mid_font - 22.0).abs() < 1e-4, "mid_font={mid_font}");
     }
 
     #[test]
