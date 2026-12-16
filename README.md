@@ -1001,7 +1001,20 @@ Working, in the current build:
   screen Y grows downward) only when changed; non-finite timer/duration or
   non-positive duration -> 0, timers past duration clamp at 14 px,
   settled/negative -> 0, bounded 0..=14 px, non-decreasing as timer grows
-  toward duration, in sync with the font-size pop, an "EQUIPPED {weapon}"
+  toward duration, in sync with the font-size pop; during the final
+  `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the banner also drifts upward by
+  up to `FIGHT_BANNER_EXIT_PX = 6.0` px via the pure guarded
+  `fight_banner_exit_px(timer)` helper (`remaining = timer.clamp(0.0,
+  0.35)`, returning `6.0 * (1.0 - remaining / 0.35)`; 0 while timer >= 0.35,
+  ramping linearly from 0 to 6 px as timer runs from the start of the fade
+  tail 0.35 s down to 0, clamping at 6 px for negative timers; non-finite
+  timer -> 0.0; bounded 0.0..=6.0, non-increasing as timer grows, finite
+  and deterministic), composed on the same `UiTransform.translation` y as
+  `slide - exit` (negative Y = upward drift on screen during the fade tail)
+  so the fading banner lifts away rather than just dissolving in place,
+  while the 0.3 s slide-in rise window (ends at timer 0.6) never overlaps
+  the 0.35 s fade tail and its alpha pulse, tint breath, font pop, text
+  and visibility stay unchanged, and an "EQUIPPED {weapon}"
   toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
   shot, fire mode, reload time and headshot multiplier, e.g.

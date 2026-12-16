@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#910)
+## Client feature/graphics pass (2026-12-15, PRs #394-#911)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5496,6 +5496,32 @@
   `decal_spawn_spin_twirls_and_guards` and
   `decal_spawn_spin_twists_in_plane_and_settles` added (existing tests
   unchanged; 849 tests at merge).
+- **Fight banner fade-tail upward exit float (#911)**: `hud.rs` adds
+  documented public constant `FIGHT_BANNER_EXIT_PX: f32 = 6.0` right after
+  `FIGHT_BANNER_SLIDE_PX` (14.0) and documented pure
+  `pub fn fight_banner_exit_px(timer: f32) -> f32` right after
+  `fight_banner_slide_px`: non-finite `timer` returns 0.0; otherwise
+  `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)` (`FIGHT_BANNER_FADE_S`
+  = 0.35) and it returns `FIGHT_BANNER_EXIT_PX * (1.0 - remaining /
+  FIGHT_BANNER_FADE_S)`. The banner holds its resting height while
+  `timer >= 0.35`, ramps linearly upward from 0 to 6 px as the timer runs
+  from the start of the fade tail (0.35 s) down to 0, and clamps at 6 px
+  for negative timers; bounded `0.0..=6.0` px, non-increasing as `timer`
+  grows, finite and deterministic. Wired in `update_hud`'s fight banner
+  block: after `let slide = fight_banner_slide_px(hud.fight_banner_timer,
+  FIGHT_BANNER_S);` it adds `let exit =
+  fight_banner_exit_px(hud.fight_banner_timer);` and computes `let target =
+  Val2::new(Val::Px(0.0), Val::Px(slide - exit));` (slide positive = below
+  rest; subtracting exit drifts upward as the banner fades, negative Y =
+  upward on screen), so the fading banner lifts away rather than just
+  dissolving in place; the 0.3 s slide-in rise window
+  (`FIGHT_BANNER_POP_S`, ends at timer 0.6 for the base 0.9 s duration)
+  never overlaps the 0.35 s fade tail. Alpha pulse/tint breath
+  (`fight_banner_color_at`), font-size pop, text, visibility, hidden branch
+  and other HUD panels unchanged. Module docs fight banner bullet and
+  constant/helper docs updated; tests `fight_banner_exit_px_lifts_and_guards`
+  and `fight_banner_exit_px_composes_with_slide_in` added, existing tests
+  unchanged (851 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
