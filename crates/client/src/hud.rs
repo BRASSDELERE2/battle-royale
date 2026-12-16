@@ -232,7 +232,14 @@
 //!   3 -> 2 -> 1 via [`countdown_num`] and pops its font size on every tick
 //!   change: from the 92 px base ([`COUNTDOWN_BASE_FONT_PX`]) up to ~112 px
 //!   (peak 112.24 px, [`COUNTDOWN_POP_SCALE_AMP`]), decaying linearly back
-//!   to 92 px over [`COUNTDOWN_POP_S`] ([`countdown_font_size`]).
+//!   to 92 px over [`COUNTDOWN_POP_S`] ([`countdown_font_size`]). Its colour
+//!   also flashes in sync on every tick change, from the resting gold
+//!   [`COUNTDOWN_BASE_RGB`] (`[0.95, 0.85, 0.40]`) to the brighter warm-white
+//!   crest [`COUNTDOWN_POP_CREST_RGB`] (`[1.0, 0.97, 0.72]`) at the tick,
+//!   decaying linearly back to resting gold over the same [`COUNTDOWN_POP_S`]
+//!   window via [`countdown_color`]`(pop_timer)` (non-finite or non-positive
+//!   timers return the resting gold; opaque and bounded between base and
+//!   crest).
 //! - Death screen: the pooled centre `YOU DIED` text (`DeathText`, death red
 //!   [`DEATH_TEXT_RGB`]) is hidden while alive and fades its alpha linearly
 //!   from 0 to 1 over the first [`DEATH_FADE_S`] (0.45 s) after local death
@@ -363,6 +370,14 @@ pub const COUNTDOWN_POP_SCALE_AMP: f32 = 0.22;
 /// from its peak back to [`COUNTDOWN_BASE_FONT_PX`] over this window, ending
 /// well before the next one-second tick ([`countdown_font_size`]).
 pub const COUNTDOWN_POP_S: f32 = 0.25;
+/// Resting sRGB colour of the big centre countdown number (warm gold,
+/// matching the historical spawn colour); also the trough of the tick colour
+/// flash via [`countdown_color`].
+pub const COUNTDOWN_BASE_RGB: [f32; 3] = [0.95, 0.85, 0.40];
+/// sRGB colour of the big centre countdown number at full tick-pop strength:
+/// a brighter warm-white gold crest interpolated from [`COUNTDOWN_BASE_RGB`]
+/// by [`countdown_color`] as the displayed tick changes.
+pub const COUNTDOWN_POP_CREST_RGB: [f32; 3] = [1.0, 0.97, 0.72];
 const GHOST_DELAY_S: f32 = 0.6;
 const GHOST_DRAIN_PER_S: f32 = 0.35;
 const FEED_MAX: usize = 5;
@@ -1796,6 +1811,31 @@ pub fn countdown_font_size(pop_timer: f32) -> f32 {
     }
     let t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0);
     COUNTDOWN_BASE_FONT_PX * (1.0 + COUNTDOWN_POP_SCALE_AMP * t)
+}
+
+/// sRGB colour of the big centre countdown number at remaining pop-timer
+/// seconds: non-finite or non-positive timers return [`COUNTDOWN_BASE_RGB`]
+/// (resting gold); otherwise `t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0,
+/// 1.0)` and each channel interpolates linearly from [`COUNTDOWN_BASE_RGB`]
+/// (t = 0, rest) to [`COUNTDOWN_POP_CREST_RGB`] (t = 1, the tick flash
+/// peak), so the flash peaks right when the displayed tick changes, decays
+/// linearly back to gold over [`COUNTDOWN_POP_S`], and clamps at the crest
+/// for over-long timers. Always opaque, finite, each channel bounded between
+/// base and crest, deterministic. Pure.
+pub fn countdown_color(pop_timer: f32) -> Color {
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return Color::srgb(
+            COUNTDOWN_BASE_RGB[0],
+            COUNTDOWN_BASE_RGB[1],
+            COUNTDOWN_BASE_RGB[2],
+        );
+    }
+    let t = (pop_timer / COUNTDOWN_POP_S).clamp(0.0, 1.0);
+    Color::srgb(
+        COUNTDOWN_BASE_RGB[0] + (COUNTDOWN_POP_CREST_RGB[0] - COUNTDOWN_BASE_RGB[0]) * t,
+        COUNTDOWN_BASE_RGB[1] + (COUNTDOWN_POP_CREST_RGB[1] - COUNTDOWN_BASE_RGB[1]) * t,
+        COUNTDOWN_BASE_RGB[2] + (COUNTDOWN_POP_CREST_RGB[2] - COUNTDOWN_BASE_RGB[2]) * t,
+    )
 }
 
 /// Resting font size (px) of the bottom-right owned-weapon slot strip
@@ -4226,7 +4266,7 @@ fn spawn_hud(mut commands: Commands) {
         "",
         abs(Val::Percent(46.5), Val::Percent(33.0), Val::Auto, Val::Auto),
         COUNTDOWN_BASE_FONT_PX,
-        Color::srgb(0.95, 0.85, 0.40),
+        countdown_color(0.0),
     );
     commands.entity(e).insert(CountdownText);
     commands.entity(e).insert(Visibility::Hidden);
@@ -5365,6 +5405,12 @@ fn update_hud(
                     f.font_size = next;
                 }
             }
+            // Tick-punch colour flash: brightest right when the displayed tick
+            // changes and decays linearly back to the resting gold over the same
+            // pop window as the font size.
+            if let Some(mut c) = color {
+                c.0 = countdown_color(hud.countdown_pop_timer);
+            }
         } else if token.is_some() {
             if let Some(s) = &token_line
                 && **text != *s
@@ -5915,6 +5961,207 @@ mod tests {
             peak > 45.9,
             "countdown peak {peak} should exceed hitmarker 45.9"
         );
+    }
+
+    #[test]
+    fn countdown_color_pops_and_guards() {
+        let base = COUNTDOWN_BASE_RGB;
+        let crest = COUNTDOWN_POP_CREST_RGB;
+        let base_rgb = [0.95f32, 0.85, 0.40];
+        let crest_rgb = [1.0f32, 0.97, 0.72];
+        for c in 0..3 {
+            assert!(
+                (base[c] - base_rgb[c]).abs() < 1e-6,
+                "base[{c}]={}",
+                base[c]
+            );
+            assert!(
+                (crest[c] - crest_rgb[c]).abs() < 1e-6,
+                "crest[{c}]={}",
+                crest[c]
+            );
+            assert!(
+                base[c].is_finite() && (0.0..=1.0).contains(&base[c]),
+                "base[{c}]={}",
+                base[c]
+            );
+            assert!(
+                crest[c].is_finite() && (0.0..=1.0).contains(&crest[c]),
+                "crest[{c}]={}",
+                crest[c]
+            );
+            assert!(crest[c] >= base[c], "crest below base at channel {c}");
+        }
+        // Non-positive and non-finite timers rest at the base gold.
+        for bad in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = countdown_color(bad).to_srgba();
+            assert!((c.red - base[0]).abs() < 1e-6, "timer={bad} red={}", c.red);
+            assert!(
+                (c.green - base[1]).abs() < 1e-6,
+                "timer={bad} green={}",
+                c.green
+            );
+            assert!(
+                (c.blue - base[2]).abs() < 1e-6,
+                "timer={bad} blue={}",
+                c.blue
+            );
+            assert!(
+                (c.alpha - 1.0).abs() < 1e-6,
+                "timer={bad} alpha={}",
+                c.alpha
+            );
+        }
+        // Full pop window reaches the warm-white crest.
+        let full = countdown_color(COUNTDOWN_POP_S).to_srgba();
+        assert!((full.red - crest[0]).abs() < 1e-5, "full red={}", full.red);
+        assert!(
+            (full.green - crest[1]).abs() < 1e-5,
+            "full green={}",
+            full.green
+        );
+        assert!(
+            (full.blue - crest[2]).abs() < 1e-5,
+            "full blue={}",
+            full.blue
+        );
+        // Halfway through the window hits the exact midpoint colour.
+        let half = countdown_color(COUNTDOWN_POP_S * 0.5).to_srgba();
+        let mid = [0.975f32, 0.91, 0.56];
+        assert!((half.red - mid[0]).abs() < 1e-5, "half red={}", half.red);
+        assert!(
+            (half.green - mid[1]).abs() < 1e-5,
+            "half green={}",
+            half.green
+        );
+        assert!((half.blue - mid[2]).abs() < 1e-5, "half blue={}", half.blue);
+        // Timers beyond the window clamp at the crest.
+        let long = countdown_color(COUNTDOWN_POP_S * 2.0).to_srgba();
+        assert!((long.red - crest[0]).abs() < 1e-5, "long red={}", long.red);
+        assert!(
+            (long.green - crest[1]).abs() < 1e-5,
+            "long green={}",
+            long.green
+        );
+        assert!(
+            (long.blue - crest[2]).abs() < 1e-5,
+            "long blue={}",
+            long.blue
+        );
+        // Sweep the decay window: finite, opaque, bounded between base and
+        // crest, non-decreasing in the timer and deterministic.
+        let pop = COUNTDOWN_POP_S;
+        let mut prev = countdown_color(0.0).to_srgba();
+        for i in 0..=100 {
+            let t = pop * 1.5 * i as f32 / 100.0;
+            let c = countdown_color(t).to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "timer={t} non-finite colour"
+            );
+            assert!((c.alpha - 1.0).abs() < 1e-6, "timer={t} alpha={}", c.alpha);
+            let chans = [
+                (c.red, base[0], crest[0]),
+                (c.green, base[1], crest[1]),
+                (c.blue, base[2], crest[2]),
+            ];
+            for (ch, b, k) in chans {
+                let lo = b.min(k) - 1e-5;
+                let hi = b.max(k) + 1e-5;
+                assert!((lo..=hi).contains(&ch), "timer={t} channel {ch}");
+            }
+            assert!(c.red >= prev.red, "timer={t} red went backwards");
+            assert!(c.green >= prev.green, "timer={t} green went backwards");
+            assert!(c.blue >= prev.blue, "timer={t} blue went backwards");
+            let again = countdown_color(t).to_srgba();
+            assert_eq!(c.red, again.red, "timer={t} red not deterministic");
+            assert_eq!(c.green, again.green, "timer={t} green not deterministic");
+            assert_eq!(c.blue, again.blue, "timer={t} blue not deterministic");
+            prev = c;
+        }
+    }
+
+    #[test]
+    fn countdown_color_windows_match_font_pop() {
+        let pop = COUNTDOWN_POP_S;
+        let base = COUNTDOWN_BASE_RGB;
+        let crest = COUNTDOWN_POP_CREST_RGB;
+        let base_px = COUNTDOWN_BASE_FONT_PX;
+        assert!((pop - 0.25).abs() < 1e-6, "pop window={pop}");
+        // At rest both the colour and font size sit at their base values.
+        let rest = countdown_color(0.0).to_srgba();
+        assert!((rest.red - base[0]).abs() < 1e-6, "rest red={}", rest.red);
+        assert!(
+            (rest.green - base[1]).abs() < 1e-6,
+            "rest green={}",
+            rest.green
+        );
+        assert!(
+            (rest.blue - base[2]).abs() < 1e-6,
+            "rest blue={}",
+            rest.blue
+        );
+        assert!((rest.alpha - 1.0).abs() < 1e-6, "rest alpha={}", rest.alpha);
+        let rest_px = countdown_font_size(0.0);
+        assert_eq!(rest_px, base_px);
+        assert!((rest_px - 92.0).abs() < 1e-6, "rest px={rest_px}");
+        // At full pop both reach their peak.
+        let full = countdown_color(pop).to_srgba();
+        assert!((full.red - crest[0]).abs() < 1e-5, "full red={}", full.red);
+        assert!(
+            (full.green - crest[1]).abs() < 1e-5,
+            "full green={}",
+            full.green
+        );
+        assert!(
+            (full.blue - crest[2]).abs() < 1e-5,
+            "full blue={}",
+            full.blue
+        );
+        let full_px = countdown_font_size(pop);
+        assert!((full_px - 112.24).abs() < 1e-4, "full px={full_px}");
+        // At half pop both sit at their midpoints.
+        let half = countdown_color(pop * 0.5).to_srgba();
+        let mid = [0.975f32, 0.91, 0.56];
+        assert!((half.red - mid[0]).abs() < 1e-5, "half red={}", half.red);
+        assert!(
+            (half.green - mid[1]).abs() < 1e-5,
+            "half green={}",
+            half.green
+        );
+        assert!((half.blue - mid[2]).abs() < 1e-5, "half blue={}", half.blue);
+        let half_px = countdown_font_size(pop * 0.5);
+        assert!((half_px - 102.12).abs() < 1e-4, "half px={half_px}");
+        // Over-long timers clamp both to their peaks.
+        let long = countdown_color(pop * 2.0).to_srgba();
+        assert!((long.red - crest[0]).abs() < 1e-5, "long red={}", long.red);
+        assert!(
+            (long.green - crest[1]).abs() < 1e-5,
+            "long green={}",
+            long.green
+        );
+        assert!(
+            (long.blue - crest[2]).abs() < 1e-5,
+            "long blue={}",
+            long.blue
+        );
+        let long_px = countdown_font_size(pop * 2.0);
+        assert!((long_px - 112.24).abs() < 1e-4, "long px={long_px}");
+        // Both helpers are deterministic at every sampled point.
+        for i in 0..=10 {
+            let t = pop * i as f32 / 10.0;
+            let a = countdown_color(t).to_srgba();
+            let b = countdown_color(t).to_srgba();
+            assert_eq!(a.red, b.red, "timer={t} red not deterministic");
+            assert_eq!(a.green, b.green, "timer={t} green not deterministic");
+            assert_eq!(a.blue, b.blue, "timer={t} blue not deterministic");
+            let f = countdown_font_size(t);
+            assert_eq!(
+                f,
+                countdown_font_size(t),
+                "timer={t} font size not deterministic"
+            );
+        }
     }
 
     #[test]
