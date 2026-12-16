@@ -34,7 +34,14 @@
 //! Its font size also pops at arm time, from the 18 px base
 //! ([`RENDER_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22,
 //! [`RENDER_TOAST_POP_SCALE_AMP`]), decaying linearly back to 18 px over
-//! [`RENDER_TOAST_POP_S`] ([`render_toast_font_size`]).
+//! [`RENDER_TOAST_POP_S`] ([`render_toast_font_size`]). The toast also slides
+//! up into place at arm time via the pure guarded [`render_toast_slide_px`]
+//! helper: at arm (`timer = RENDER_TOAST_S`) it starts
+//! [`RENDER_TOAST_SLIDE_PX`] (8 px) below its resting position and slides
+//! linearly up to 0 over [`RENDER_TOAST_POP_S`] (0.24 s), written to the
+//! node's `UiTransform.translation` y as `+slide` (positive = downward
+//! because screen Y grows downward); non-finite or settled timers return
+//! 0 px, bounded `0.0..=RENDER_TOAST_SLIDE_PX`.
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -455,6 +462,12 @@ pub const RENDER_TOAST_POP_SCALE_AMP: f32 = 0.22;
 /// over this window and rests there for the remainder of the toast.
 pub const RENDER_TOAST_POP_S: f32 = 0.24;
 
+/// Vertical settle-slide distance (HUD px) of the render toast: right when
+/// it arms the text sits this far below its resting position and slides
+/// linearly up to rest over [`RENDER_TOAST_POP_S`] via
+/// [`render_toast_slide_px`], in sync with the arm-time font-size pop.
+pub const RENDER_TOAST_SLIDE_PX: f32 = 8.0;
+
 /// Vertical offset from the bottom of the screen for the render toast, in
 /// pixels. Stacked above the audio toast (104 px) and the F12 screenshot
 /// toast (72 px) so the three never overlap.
@@ -568,6 +581,27 @@ pub fn render_toast_font_size(timer: f32) -> f32 {
     RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * t)
 }
 
+/// Vertical settle-slide offset (HUD px, positive = downward / below rest)
+/// of the render toast at remaining `timer` seconds: non-finite timers
+/// return 0.0 (settled); otherwise `elapsed = (RENDER_TOAST_S -
+/// timer).max(0.0)` and `t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0,
+/// 1.0)`, returning `RENDER_TOAST_SLIDE_PX * (1.0 - t)`. At arm
+/// (`timer = RENDER_TOAST_S`) the toast starts `RENDER_TOAST_SLIDE_PX`
+/// (8 px) below rest and slides linearly up to 0 by the end of
+/// [`RENDER_TOAST_POP_S`] (timer `RENDER_TOAST_S - RENDER_TOAST_POP_S`, or
+/// 0.96 s); timers longer than the total clamp at the full 8 px offset
+/// (already-armed frames) and settled/negative timers return 0.0. Always
+/// finite, bounded `0.0..=RENDER_TOAST_SLIDE_PX`, non-decreasing as `timer`
+/// grows toward arm time, deterministic. Pure.
+pub fn render_toast_slide_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let elapsed = (RENDER_TOAST_S - timer).max(0.0);
+    let t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
+    RENDER_TOAST_SLIDE_PX * (1.0 - t)
+}
+
 /// Text tint RGB for the graphics hotkey toast line `text`: picks the
 /// setting-kind colour from the line prefix - `QUALITY ` ->
 /// [`RENDER_TOAST_QUALITY_RGB`], `AA ` -> [`RENDER_TOAST_AA_RGB`], `CAS ` ->
@@ -646,6 +680,7 @@ fn spawn_render_toast(mut commands: Commands) {
             color: Color::srgba(0.0, 0.0, 0.0, 0.8),
         },
         TextLayout::justify(Justify::Center),
+        UiTransform::IDENTITY,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
@@ -665,12 +700,21 @@ fn spawn_render_toast(mut commands: Commands) {
 /// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
 /// ([`render_toast_pulse_alpha`]) driven by elapsed time. Its font size also
 /// pops at arm time ([`render_toast_font_size`], 18 px up to ~22 px decaying
-/// over [`RENDER_TOAST_POP_S`]). Hidden whenever the timer is zero.
+/// over [`RENDER_TOAST_POP_S`]). Drives the synced vertical settle slide
+/// ([`render_toast_slide_px`]) through `UiTransform.translation` y over the
+/// same pop window, starting 8 px below rest at arm and sliding linearly up
+/// to 0. Hidden whenever the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
     mut toast: ResMut<RenderToast>,
     mut nodes: Query<
-        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        (
+            &mut Text,
+            &mut Visibility,
+            &mut TextColor,
+            &mut TextFont,
+            &mut UiTransform,
+        ),
         With<RenderToastText>,
     >,
 ) {
@@ -683,20 +727,25 @@ fn update_render_toast(
     let t = time.elapsed_secs();
     let alpha = render_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _, _) in &mut nodes {
+        for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
     let tint = render_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(render_toast_font_size(toast.timer));
-    for (mut text, mut vis, mut color, mut font) in &mut nodes {
+    let slide = render_toast_slide_px(toast.timer);
+    for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = Color::srgba(tint[0], tint[1], tint[2], alpha);
         if font.font_size != next_size {
             font.font_size = next_size;
+        }
+        let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+        if tr.translation != target {
+            tr.translation = target;
         }
         *vis = Visibility::Inherited;
     }
@@ -2881,6 +2930,95 @@ mod tests {
         let first = render_toast_font_size(RENDER_TOAST_S).to_bits();
         let second = render_toast_font_size(RENDER_TOAST_S).to_bits();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn render_toast_slide_px_settles_and_guards() {
+        let slide = RENDER_TOAST_SLIDE_PX;
+        let total = RENDER_TOAST_S;
+        let pop = RENDER_TOAST_POP_S;
+
+        // Pinned slide distance, lifetime, and pop window.
+        assert!((slide - 8.0).abs() < 1e-6, "slide={slide}");
+        assert!((total - 1.2).abs() < 1e-6, "total={total}");
+        assert!((pop - 0.24).abs() < 1e-6, "pop={pop}");
+
+        // At arm: full slide below rest; halfway: half; end of window: rest.
+        let at_arm = render_toast_slide_px(total);
+        assert!((at_arm - slide).abs() < 1e-5, "at_arm={at_arm}");
+        let half = render_toast_slide_px(total - pop * 0.5);
+        assert!((half - slide * 0.5).abs() < 1e-5, "half={half}");
+        let done = render_toast_slide_px(total - pop);
+        assert!(done.abs() < 1e-5, "done={done}");
+
+        // Settled, negative, and non-finite timers all return zero offset.
+        for timer in [
+            0.0f32,
+            0.5,
+            total - pop,
+            total - pop - 0.5,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let s = render_toast_slide_px(timer);
+            assert!(s.abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Timers past the full lifetime clamp at the full slide offset.
+        let over = render_toast_slide_px(total + 1.0);
+        assert!((over - slide).abs() < 1e-5, "over={over}");
+
+        // Sweep timer 0..=total: finite, bounded, deterministic, non-decreasing.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let s = render_toast_slide_px(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((0.0..=slide + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(prev <= s + 1e-6, "i={i} prev={prev} s={s}");
+            assert_eq!(s.to_bits(), render_toast_slide_px(timer).to_bits(), "i={i}");
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn render_toast_slide_px_syncs_with_pop_window() {
+        let slide = RENDER_TOAST_SLIDE_PX;
+        let pop = RENDER_TOAST_POP_S;
+        let base = RENDER_TOAST_BASE_FONT_PX;
+        let amp = RENDER_TOAST_POP_SCALE_AMP;
+        let peak = base * (1.0 + amp);
+
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = RENDER_TOAST_S - pop * f;
+            let s = render_toast_slide_px(timer);
+            assert!((s - slide * (1.0 - f)).abs() < 1e-5, "f={f} s={s}");
+            assert_eq!(s.to_bits(), render_toast_slide_px(timer).to_bits(), "f={f}");
+        }
+
+        // f = 0.0: peak font size and full slide at arm.
+        let arm_timer = RENDER_TOAST_S;
+        let arm_slide = render_toast_slide_px(arm_timer);
+        let arm_size = render_toast_font_size(arm_timer);
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+        assert!((arm_size - peak).abs() < 1e-4, "arm_size={arm_size}");
+        assert!((arm_size - 21.96).abs() < 1e-4, "arm_size={arm_size}");
+
+        // f = 0.5: half slide and mid-pop font size.
+        let mid_timer = RENDER_TOAST_S - pop * 0.5;
+        let mid_slide = render_toast_slide_px(mid_timer);
+        let mid_size = render_toast_font_size(mid_timer);
+        assert!((mid_slide - 4.0).abs() < 1e-5, "mid_slide={mid_slide}");
+        assert!((mid_size - 19.98).abs() < 1e-4, "mid_size={mid_size}");
+
+        // f = 1.0: pop and slide settle together at the end of RENDER_TOAST_POP_S.
+        let end_timer = RENDER_TOAST_S - pop;
+        let end_slide = render_toast_slide_px(end_timer);
+        let end_size = render_toast_font_size(end_timer);
+        assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
+        assert!((end_size - base).abs() < 1e-5, "end_size={end_size}");
     }
 
     #[test]
