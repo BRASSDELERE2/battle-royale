@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#787)
+## Client feature/graphics pass (2026-12-15, PRs #394-#789)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3875,6 +3875,28 @@
   `equip_toast_pulse_alpha_for_delegates_at_baseline_and_guards` and
   `equip_toast_pulse_alpha_for_pulses_at_per_weapon_rate` added (existing
   tests unchanged; 715 tests at merge).
+- **Grapple aim marker appearance glow flash (#789)**: `grapple_aim.rs` adds
+  `pub const GRAPPLE_AIM_APPEAR_GLOW_AMP: f32 = 0.35` right after
+  `GRAPPLE_AIM_APPEAR_POP_AMP`, plus pure
+  `pub fn grapple_aim_appear_glow(age: f32) -> f32` between
+  `grapple_aim_appear_pop` and `grapple_aim_glow`: non-finite `age` or
+  `age >= GRAPPLE_AIM_APPEAR_POP_S` returns 1.0; `age <= 0.0` returns
+  `1.0 + AMP` (1.35); otherwise
+  `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+  to 1.0 over the 0.16 s window in sync with the existing 1.30x
+  `grapple_aim_appear_pop`, bounded 1.0..=1.35, finite and deterministic.
+  `update_grapple_aim` computes `glow_boost = grapple_aim_appear_glow(
+  *appear_age)` next to `pop` and multiplies the sRGB channels of
+  `mat.base_color` and `mat.emissive` (from `grapple_aim_glow(t)`) by it,
+  so a fresh aim anchor flashes 1.35x brighter on appear then settles into
+  the normal pulsing glow. Transform/spin/visibility/appear-age logic, the
+  hidden branch, the attached-anchor marker (`update_grapple_anchor`) and
+  existing helpers (`grapple_aim_appear_pop`, `grapple_aim_glow`,
+  `grapple_aim_marker_scale`) stay unchanged. Module "Look" paragraph,
+  `update_grapple_aim` doc comment and constant/helper docs updated; tests
+  `grapple_aim_appear_glow_flashes_and_guards` and
+  `grapple_aim_appear_glow_scales_glow_colors` added (existing tests
+  unchanged; 717 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
