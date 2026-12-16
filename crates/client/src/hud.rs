@@ -288,7 +288,16 @@
 //!   `fight_banner_color_at(timer, duration, t)`, and pops its
 //!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
 //!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying linearly back to
-//!   84 px over [`FIGHT_BANNER_POP_S`] ([`fight_banner_font_size`]).
+//!   84 px over [`FIGHT_BANNER_POP_S`] ([`fight_banner_font_size`]). The
+//!   banner also rises into place at arm time via the pure guarded
+//!   [`fight_banner_slide_px`]`(timer, duration)` helper: at arm
+//!   (`timer = duration`) it starts [`FIGHT_BANNER_SLIDE_PX`] (14 px) below
+//!   its resting position and slides linearly up to 0 over
+//!   [`FIGHT_BANNER_POP_S`] (0.3 s, settled by timer 0.6 for the base 0.9 s
+//!   duration), written to the pooled node's `UiTransform.translation` y as
+//!   `+slide` (positive Y = downward because screen Y grows downward);
+//!   non-finite timer/duration or non-positive duration returns 0 px, bounded
+//!   `0.0..=FIGHT_BANNER_SLIDE_PX`.
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -550,6 +559,11 @@ pub const FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25;
 /// Length of the fight banner's start font-size pop (seconds of banner age):
 /// the size decays linearly from its peak to the base over this window.
 pub const FIGHT_BANNER_POP_S: f32 = 0.3;
+/// Vertical settle-slide distance (HUD px) of the match-start "FIGHT!"
+/// banner: right when it arms the text sits this far below its resting
+/// position and slides linearly up to rest over [`FIGHT_BANNER_POP_S`] via
+/// [`fight_banner_slide_px`], in sync with the arm-time font-size pop.
+pub const FIGHT_BANNER_SLIDE_PX: f32 = 14.0;
 /// Base (trough) sRGB tint of the match-start "FIGHT!" banner: warm gold,
 /// identical to the previous inline colour. Interpolated toward
 /// [`FIGHT_BANNER_TINT_CREST_RGB`] by [`fight_banner_tint_at`].
@@ -1615,6 +1629,29 @@ pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
     FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * t)
+}
+
+/// Vertical settle-slide offset (HUD px, positive = downward / below the
+/// resting spot, written directly to `UiTransform.translation` y because
+/// screen Y grows downward) of the match-start "FIGHT!" banner at remaining
+/// `timer` seconds of `duration`: non-finite `timer` or `duration`, or
+/// non-positive `duration`, returns 0.0 (settled); otherwise `elapsed =
+/// (duration - timer).max(0.0)` and `t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0,
+/// 1.0)`, returning `FIGHT_BANNER_SLIDE_PX * (1.0 - t)`. At arm
+/// (`timer = duration`) the banner starts `FIGHT_BANNER_SLIDE_PX` (14 px)
+/// below rest and rises linearly to 0 by the end of [`FIGHT_BANNER_POP_S`]
+/// (timer `duration - FIGHT_BANNER_POP_S` = 0.6 s for the base 0.9 s
+/// duration); timers longer than the duration clamp at the full 14 px
+/// offset (already-armed frames) and settled/expired/negative timers return
+/// 0.0. Always finite, bounded `0.0..=FIGHT_BANNER_SLIDE_PX`, non-decreasing
+/// as `timer` grows toward `duration`, deterministic. Pure.
+pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
+    FIGHT_BANNER_SLIDE_PX * (1.0 - t)
 }
 
 /// sRGB tint of the match-start "FIGHT!" banner at time `t` seconds: a sine
@@ -4525,6 +4562,7 @@ fn spawn_hud(mut commands: Commands) {
     commands.entity(e).insert((
         FightBannerText,
         Visibility::Hidden,
+        UiTransform::IDENTITY,
         Name::new("HudFightBanner"),
     ));
     // Above ammo: grapple state/cooldown.
@@ -4776,9 +4814,16 @@ fn update_hud(
                 ),
                 With<EquipToastText>,
             >,
-            // Pooled match-start "FIGHT!" banner: text + fading colour + visibility + font size.
+            // Pooled match-start "FIGHT!" banner: text + fading colour +
+            // visibility + font size + settle-slide transform.
             Query<
-                (&mut Text, &mut TextColor, &mut Visibility, &mut TextFont),
+                (
+                    &mut Text,
+                    &mut TextColor,
+                    &mut Visibility,
+                    &mut TextFont,
+                    &mut UiTransform,
+                ),
                 With<FightBannerText>,
             >,
         ),
@@ -5114,8 +5159,10 @@ fn update_hud(
     // FIGHT_BANNER_PULSE_RAD_PER_S, with the tint itself breathing in sync
     // from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
     // (fight_banner_color_at). Its font size also pops at match start
-    // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age.
-    for (_text, mut color, mut vis, mut font) in &mut panels_texts.p7() {
+    // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age, with a
+    // synced settle rise slide over the same pop window
+    // (fight_banner_slide_px).
+    for (_text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
@@ -5128,6 +5175,15 @@ fn update_hud(
             ));
             if font.font_size != next {
                 font.font_size = next;
+            }
+            // Synced settle rise slide: positive Y translation sits the
+            // banner 14 px below its resting spot right at arm (screen Y
+            // grows downward), rising linearly up to rest over the pop
+            // window.
+            let slide = fight_banner_slide_px(hud.fight_banner_timer, FIGHT_BANNER_S);
+            let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+            if tr.translation != target {
+                tr.translation = target;
             }
             *vis = Visibility::Inherited;
         }
@@ -12118,6 +12174,121 @@ mod tests {
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
         );
+    }
+
+    #[test]
+    fn fight_banner_slide_px_rises_and_guards() {
+        let slide = FIGHT_BANNER_SLIDE_PX;
+        let total = FIGHT_BANNER_S;
+        let pop = FIGHT_BANNER_POP_S;
+
+        assert!((slide - 14.0).abs() < 1e-6, "slide={slide}");
+        assert!((total - 0.9).abs() < 1e-6, "total={total}");
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+
+        // At arm time the banner starts the full slide below rest.
+        let arm = fight_banner_slide_px(total, total);
+        assert!((arm - slide).abs() < 1e-5, "arm={arm}");
+
+        // Halfway through the pop window the slide is half spent.
+        let half = fight_banner_slide_px(total - pop * 0.5, total);
+        assert!((half - slide * 0.5).abs() < 1e-5, "half={half}");
+
+        // Settled at the end of the pop window.
+        let done = fight_banner_slide_px(total - pop, total);
+        assert!((done - 0.0).abs() < 1e-5, "done={done}");
+
+        // Expired, negative and non-finite timers are settled at 0.
+        for timer in [
+            0.0f32,
+            0.2,
+            total - pop,
+            total - pop - 0.3,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let got = fight_banner_slide_px(timer, total);
+            assert!((got - 0.0).abs() < 1e-5, "timer={timer} got={got}");
+        }
+
+        // Timers past the duration clamp at the full slide offset.
+        let over = fight_banner_slide_px(total + 1.0, total);
+        assert!((over - slide).abs() < 1e-5, "over={over}");
+
+        // Invalid durations are settled at 0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+            let got = fight_banner_slide_px(0.5, bad);
+            assert_eq!(got, 0.0, "duration={bad}");
+        }
+
+        // Ascending sweep: finite, bounded, deterministic, non-decreasing as
+        // the timer grows toward arm.
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..=99 {
+            let timer = total * i as f32 / 99.0;
+            let got = fight_banner_slide_px(timer, total);
+            assert!(got.is_finite(), "i={i} got={got}");
+            assert!((0.0..=slide + 1e-5).contains(&got), "i={i} got={got}");
+            assert!(prev <= got + 1e-6, "i={i} prev={prev} got={got}");
+            prev = got;
+            assert_eq!(
+                got.to_bits(),
+                fight_banner_slide_px(timer, total).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn fight_banner_slide_px_syncs_with_pop_window() {
+        let slide = FIGHT_BANNER_SLIDE_PX;
+        let pop = FIGHT_BANNER_POP_S;
+        let total = FIGHT_BANNER_S;
+        let base = FIGHT_BANNER_BASE_FONT_PX;
+        let amp = FIGHT_BANNER_POP_SCALE_AMP;
+
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            let got = fight_banner_slide_px(timer, total);
+            let want = slide * (1.0 - f);
+            assert!(
+                (got - want).abs() < 1e-5,
+                "f={f} timer={timer} got={got} want={want}"
+            );
+            assert_eq!(
+                got.to_bits(),
+                fight_banner_slide_px(timer, total).to_bits(),
+                "f={f}"
+            );
+        }
+
+        // At arm the font pop peaks while the slide is full.
+        let arm_timer = total;
+        let arm_font = fight_banner_font_size(arm_timer, total);
+        assert!(
+            (arm_font - base * (1.0 + amp)).abs() < 1e-4,
+            "arm_font={arm_font}"
+        );
+        assert!((arm_font - 105.0).abs() < 1e-4, "arm_font={arm_font}");
+        let arm_slide = fight_banner_slide_px(arm_timer, total);
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+
+        // Pop and slide settle together at the end of FIGHT_BANNER_POP_S.
+        let end_timer = total - pop;
+        let end_font = fight_banner_font_size(end_timer, total);
+        assert!((end_font - base).abs() < 1e-5, "end_font={end_font}");
+        assert!((end_font - 84.0).abs() < 1e-5, "end_font={end_font}");
+        let end_slide = fight_banner_slide_px(end_timer, total);
+        assert!((end_slide - 0.0).abs() < 1e-5, "end_slide={end_slide}");
+
+        // Midway through the window: 7 px slide, 94.5 px font.
+        let mid_timer = total - pop * 0.5;
+        let mid_slide = fight_banner_slide_px(mid_timer, total);
+        assert!((mid_slide - 7.0).abs() < 1e-5, "mid_slide={mid_slide}");
+        let mid_font = fight_banner_font_size(mid_timer, total);
+        assert!((mid_font - 94.5).abs() < 1e-4, "mid_font={mid_font}");
     }
 
     #[test]
