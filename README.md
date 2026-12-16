@@ -2557,24 +2557,32 @@ Working, in the current build:
   glow colour helpers, age tracking, placement and visibility are unchanged.
   On a fresh
   attach the cyan anchor marker also plays a brief damped wobble tilt
-  via `grapple_anchor_attach_wobble(age)` returning `(tilt_x, tilt_z)`
+  via `grapple_anchor_attach_wobble_eased(age)` returning `(tilt_x, tilt_z)`
   radians: exactly `(0.0, 0.0)` for non-finite `age`, `age <= 0.0`, or
   once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s); otherwise with
-  `decay = 1.0 - (age / 0.22).clamp(0.0, 1.0)` and
+  `t = (age / 0.22).clamp(0.0, 1.0)`, `rest = 1.0 - t`,
+  `decay = rest * rest` and
   `phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S` (22.0) it
   returns `(0.35 * decay * sin(phase), 0.35 * 0.6 * decay * sin(phase * 1.3))`
   using `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD = 0.35` and
-  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE = 0.6` (Z amplitude 0.21 rad;
-  bounded `|tilt_x| <= 0.35` and `|tilt_z| <= 0.21` rad, both shrinking
-  linearly inside the `AMP * decay` envelope, always finite and
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE = 0.6` (Z amplitude 0.21 rad).
+  Sharing the phase, amplitudes and window of the legacy linear helper, the
+  eased result equals `grapple_anchor_attach_wobble(age)` multiplied
+  componentwise by `rest` inside the window: the same oscillation rings down
+  faster right after attach, matches at both endpoints and feathers to rest
+  with zero slope at the window end (bounded `|tilt_x| <= 0.35 * rest^2 <=
+  0.35` and `|tilt_z| <= 0.35 * 0.6 * rest^2 <= 0.21` rad, finite and
   deterministic). `update_grapple_anchor` computes
-  `(wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age)`
+  `(wobble_x, wobble_z) = grapple_anchor_attach_wobble_eased(*attach_age)`
   next to `pop` and `glow_boost` and sets `tf.rotation =
   Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE) *
   Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`,
   so the anchor rocks quickly as it pops in and rings down to the plain
-  reverse Y-spin rest orientation; attach pop/glow, attach-age logic,
-  visibility, translation, scale pop and the aim marker stay unchanged.
+  reverse Y-spin rest orientation; the legacy linear
+  `grapple_anchor_attach_wobble` keeps its body and signature unchanged
+  (marked `#[allow(dead_code)]` for compatibility and tests), while attach
+  pop/glow/spin, attach-age logic, visibility, translation, marker scale
+  and the aim marker stay unchanged.
   On a fresh attach the cyan anchor marker also twirls in with an ease-out
   spin-in boost via `grapple_anchor_attach_spin_boost(age)`: the steady
   reverse Y spin receives an extra cumulative angle rising with
