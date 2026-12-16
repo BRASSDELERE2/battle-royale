@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#817)
+## Client feature/graphics pass (2026-12-15, PRs #394-#819)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4276,6 +4276,28 @@
   `equip_toast_tint_at_breathes_and_guards` and
   `equip_toast_color_at_composes_tint_and_alpha_guards` added (existing
   tests unchanged; 748 tests at merge).
+- **Per-weapon sprint FOV kick amplitude (#819)**: `game.rs` adds pure
+  `pub fn fov_kick_scale(weapon_id: &str) -> f32` right after `speed_fov`:
+  sniper 1.15, lmg 1.1, shotgun 1.05, smg 0.85, rifle and unknown/empty ids
+  1.0 (heavy weapons widen the sprint speed-FOV kick a touch more while the
+  SMG widens less; finite, positive, bounded [0.8, 1.3]). Pure
+  `pub fn speed_fov_for(base_fov, hspeed, walk_speed, sprint_speed,
+  weapon_id) -> f32` right after it delegates bit-identically to unchanged
+  `speed_fov` when `fov_kick_scale(weapon_id) == 1.0`
+  (rifle/unknown/empty) and otherwise keeps the same guards (non-finite
+  speed config -> base_fov, sprint_speed <= walk_speed -> base_fov),
+  smoothstep ramp `s` and cap as `speed_fov`, returning `base_fov +
+  SPRINT_FOV_KICK_RAD * fov_kick_scale(weapon_id) * s`
+  (`SPRINT_FOV_KICK_RAD` = 6 deg). `update_camera` now computes the world
+  FOV target via `speed_fov_for(base_fov, fov_speed, world.cfg.walk_speed,
+  world.cfg.sprint_speed, &local.weapon.id)` (was `speed_fov(...)`), and the
+  sprint-FOV comment notes per-weapon kick depth alongside #813's
+  per-weapon smoothing rate. `SPRINT_FOV_KICK_RAD` and `speed_fov` docs
+  updated; `speed_fov` body, `fov_speed_with_grapple`, `user_base_fov`,
+  `fov_step`, `fov_response_scale` / `fov_step_for` (#813) and the viewmodel
+  camera FOV stay unchanged. Tests `fov_kick_scale_per_weapon_and_catalog`
+  and `speed_fov_for_scales_kick_and_guards` added (existing tests
+  unchanged; 750 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
