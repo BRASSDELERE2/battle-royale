@@ -653,8 +653,10 @@ pub struct LocalPlayer {
     /// with the per-weapon [`slide_tilt_response_scale`] (heavy weapons ease
     /// into and out of the lean a little slower, the SMG snaps quicker,
     /// rifle baseline). Rolled into the first-person camera by
-    /// [`slide_camera_roll`] in `update_camera` so the world and viewmodel
-    /// cameras lean together.
+    /// [`slide_camera_roll_eased`] in `update_camera` (cubic smoothstep of
+    /// the raw weight scaled by [`SLIDE_ROLL_RAD`], zero slope at upright and
+    /// full tilt; legacy linear [`slide_camera_roll`] kept for tests) so the
+    /// world and viewmodel cameras lean together.
     pub slide_tilt: f32,
     /// Accumulated seconds toward the next slide dust puff while the local
     /// player is sliding on the ground (scaled by [`SLIDE_DUST_INTERVAL_S`]):
@@ -4799,7 +4801,10 @@ pub fn land_dip_weight_eased(dip: f32) -> f32 {
 /// Negative rolls the view left (a clockwise camera lean in view, like
 /// leaning into the slide); it is small enough to read as momentum without
 /// throwing off aim. At tilt 0.0 the roll is exactly 0.0 so the resting
-/// camera is unchanged.
+/// camera is unchanged. Runtime maps the raw slide tilt weight through the
+/// cubic smoothstep [`slide_camera_roll_eased`] before scaling by this peak
+/// (zero slope at upright and full slide tilt); the legacy linear
+/// [`slide_camera_roll`] is kept for compatibility and tests.
 pub const SLIDE_ROLL_RAD: f32 = -0.06;
 /// Exponential smoothing rate (weight per second) of
 /// [`LocalPlayer::slide_tilt`]: at 9.0 /s the tilt eases to ~90% of the
@@ -4873,14 +4878,34 @@ pub fn slide_tilt_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) 
 }
 
 /// Camera roll (radians) for a slide tilt weight: clamp `tilt` to
-/// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`SLIDE_ROLL_RAD`].
-/// Returns exactly `0.0` at tilt 0.0 so the resting camera rotation is
-/// unchanged.
+/// `0.0..=1.0` (non-finite -> `0.0`) and scale linearly by
+/// [`SLIDE_ROLL_RAD`]. Returns exactly `0.0` at tilt 0.0 so the resting
+/// camera rotation is unchanged. Legacy linear mapping kept for compatibility
+/// and tests; runtime uses [`slide_camera_roll_eased`].
+#[allow(dead_code)] // legacy linear slide camera roll curve kept for compatibility and tests; runtime uses slide_camera_roll_eased
 pub fn slide_camera_roll(tilt: f32) -> f32 {
     if !tilt.is_finite() {
         return 0.0;
     }
     tilt.clamp(0.0, 1.0) * SLIDE_ROLL_RAD
+}
+
+/// Eased camera roll (radians) for a slide tilt weight: non-finite `tilt`
+/// returns exactly `0.0`, otherwise clamp `tilt` to `0.0..=1.0` and map it
+/// through the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)` before scaling
+/// by [`SLIDE_ROLL_RAD`]. Zero slope at upright (`t = 0`) and at full slide
+/// tilt (`t = 1`) settles the lean in and out softly, while the midpoint
+/// `t = 0.5` matches the legacy linear [`slide_camera_roll`] (half peak) and
+/// the endpoints reproduce the exact `0.0` and `SLIDE_ROLL_RAD` values.
+/// Bounded `SLIDE_ROLL_RAD..=0.0`, non-increasing in `tilt`, finite and
+/// deterministic. Pure.
+pub fn slide_camera_roll_eased(tilt: f32) -> f32 {
+    if !tilt.is_finite() {
+        return 0.0;
+    }
+    let t = tilt.clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    SLIDE_ROLL_RAD * s
 }
 
 // ---------------------------------------------------------------------------
@@ -5739,16 +5764,20 @@ fn update_camera(
     // decay linearly per frame; only their display weights are mapped through
     // the cubic smoothstep helpers `cam_punch_weight_eased`,
     // `hit_flinch_weight_eased` and `land_dip_weight_eased` before composing
-    // the visual offsets. At punch 0.0, slide_tilt 0.0, strafe_lean 0.0 and
-    // hit_flinch 0.0 the eased weights are exactly 0.0 (smoothstep(0) = 0),
-    // so the offsets are exactly 0.0 and the rotation matches the plain look
-    // rotation.
+    // the visual offsets. Slide roll is the exception on the raw-weight side:
+    // its display weight uses the cubic smoothstep `slide_camera_roll_eased`
+    // (zero slope at upright and full slide tilt, settling the lean in and
+    // out softly) while the raw slide tilt smoothing via `slide_tilt_step_for`
+    // in `update_viewmodel` stays unchanged. At punch 0.0, slide_tilt 0.0,
+    // strafe_lean 0.0 and hit_flinch 0.0 the eased weights are exactly 0.0
+    // (smoothstep(0) = 0), so the offsets are exactly 0.0 and the rotation
+    // matches the plain look rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
         cam.pitch + camera_punch_pitch(punch_w) + hit_flinch_pitch(flinch_w),
         camera_punch_roll(punch_w)
-            + slide_camera_roll(local.slide_tilt)
+            + slide_camera_roll_eased(local.slide_tilt)
             + local.strafe_lean
             + hit_flinch_roll(flinch_w),
     );
@@ -11431,6 +11460,99 @@ mod tests {
         assert!((SLIDE_ROLL_RAD - (-0.06)).abs() < 1e-7);
         assert!((SLIDE_ROLL_RAD.to_degrees().abs() - 3.4).abs() < 0.1);
         assert_eq!(SLIDE_TILT_RESPONSE_PER_S, 9.0);
+    }
+
+    #[test]
+    fn slide_camera_roll_eased_settles_smoothly() {
+        let roll = SLIDE_ROLL_RAD;
+        assert!((roll - (-0.06)).abs() < 1e-6);
+        assert!(roll < 0.0);
+        // Non-finite tilt never reaches the camera rotation.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(slide_camera_roll_eased(bad), 0.0, "tilt {bad}");
+        }
+        // Zero / negative tilt -> exactly zero roll (resting camera unchanged).
+        for zero in [0.0_f32, -0.5] {
+            assert_eq!(slide_camera_roll_eased(zero), 0.0, "tilt {zero}");
+        }
+        // Full and above-range tilt -> the configured peak.
+        for full in [1.0_f32, 2.0] {
+            let r = slide_camera_roll_eased(full);
+            assert!((r - roll).abs() < 1e-6, "tilt {full} gave {r}");
+        }
+        // Smoothstep interior: slow start and soft settle around the midpoint.
+        let quarter = slide_camera_roll_eased(0.25);
+        assert!((quarter - 0.15625 * roll).abs() < 1e-5);
+        let half = slide_camera_roll_eased(0.5);
+        assert!((half - 0.5 * roll).abs() < 1e-6);
+        let three_quarter = slide_camera_roll_eased(0.75);
+        assert!((three_quarter - 0.84375 * roll).abs() < 1e-5);
+        // Zero slope at upright: tiny tilt yields a negligible roll.
+        let near_upright = slide_camera_roll_eased(0.01);
+        assert!(near_upright <= 0.0);
+        assert!(near_upright.abs() <= 1e-3 * roll.abs());
+        // Zero slope at full tilt: 0.99 is already almost the full peak.
+        let near_full = slide_camera_roll_eased(0.99);
+        assert!(near_full >= roll - 1e-5);
+        assert!(near_full <= roll * 0.999);
+        // Full sweep: finite, bounded, monotonically non-increasing in tilt.
+        let mut prev = slide_camera_roll_eased(0.0);
+        for i in 0..100 {
+            let tilt = i as f32 / 99.0;
+            let v = slide_camera_roll_eased(tilt);
+            assert!(v.is_finite(), "tilt {tilt} gave {v}");
+            assert!(v >= roll - 1e-5, "tilt {tilt} gave {v}");
+            assert!(v <= 1e-5, "tilt {tilt} gave {v}");
+            assert!(v <= prev + 1e-6, "tilt {tilt} rose: {v} > {prev}");
+            prev = v;
+        }
+        assert_eq!(
+            slide_camera_roll_eased(0.37).to_bits(),
+            slide_camera_roll_eased(0.37).to_bits()
+        );
+    }
+
+    #[test]
+    fn slide_camera_roll_eased_matches_legacy_and_smoothsteps_interior() {
+        let roll = SLIDE_ROLL_RAD;
+        // Guard and endpoint parity with the legacy linear curve.
+        for tilt in [
+            -1.0_f32,
+            0.0,
+            1.0,
+            2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(
+                (slide_camera_roll_eased(tilt) - slide_camera_roll(tilt)).abs() < 1e-6,
+                "tilt {tilt}"
+            );
+        }
+        // Midpoint matches legacy (half peak).
+        assert!((slide_camera_roll_eased(0.5) - slide_camera_roll(0.5)).abs() < 1e-6);
+        // Quarter tilt: eased is less negative (slower start) than legacy.
+        let quarter_eased = slide_camera_roll_eased(0.25);
+        let quarter_legacy = slide_camera_roll(0.25);
+        assert!(quarter_eased >= quarter_legacy + 1e-4);
+        assert!((quarter_eased - 0.15625 * roll).abs() < 1e-5);
+        // Three-quarter tilt: eased is more negative (soft settle) than legacy.
+        let three_quarter_eased = slide_camera_roll_eased(0.75);
+        let three_quarter_legacy = slide_camera_roll(0.75);
+        assert!(three_quarter_eased <= three_quarter_legacy - 1e-4);
+        assert!((three_quarter_eased - 0.84375 * roll).abs() < 1e-5);
+        for i in 0..100 {
+            let tilt = i as f32 / 99.0;
+            let v = slide_camera_roll_eased(tilt);
+            assert!(v.is_finite(), "tilt {tilt} gave {v}");
+            assert!(v >= roll - 1e-5, "tilt {tilt} gave {v}");
+            assert!(v <= 1e-5, "tilt {tilt} gave {v}");
+        }
+        assert_eq!(
+            slide_camera_roll_eased(0.37).to_bits(),
+            slide_camera_roll_eased(0.37).to_bits()
+        );
     }
 
     #[test]
