@@ -62,6 +62,18 @@
 //! non-finite time stays steady at 1.0. The alpha multiplier composes with
 //! the baked vertex-alpha fade, so the top-to-ground gradient is preserved.
 //!
+//! Danger tint breath: while the local player is outside the zone the linear
+//! RGB tint multiplier from [`wall_tint_rgb_flash`] also breathes per channel
+//! by [`wall_tint_breath_scale`]`(t, blend)` = `1.0 +
+//! ZONE_WALL_DANGER_TINT_BREATH_AMP * blend.clamp(0, 1) * sin(t *
+//! ZONE_WALL_PULSE_RAD_PER_S)` (0.92x..=1.08x at blend 1.0, at the outside
+//! pulse rate). Non-finite time returns 1.0; non-finite blend falls back to
+//! 0.0 so the multiplier stays 1.0. It is composed with the flash by
+//! [`wall_tint_rgb_flash_breath`] / [`wall_base_color_flash_breath`] and
+//! wired in `update_zone_wall`; at blend 0.0 (inside the zone) the multiplier
+//! is exactly 1.0 so the safe wall is unchanged, and alpha stays the shimmer
+//! pulse.
+//!
 //! Closing flash: when the zone radius shrinks while the wall is shown,
 //! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
 //! [`wall_close_flash`] returns a linearly decaying `0.0..=`
@@ -251,6 +263,16 @@ pub const ZONE_WALL_BREACH_FLASH_S: f32 = 0.45;
 /// Kept below [`ZONE_WALL_CLOSE_FLASH_AMP`] so the existing flash clamp in
 /// [`wall_tint_rgb_flash`] never truncates it.
 pub const ZONE_WALL_BREACH_FLASH_AMP: f32 = 0.35;
+
+/// Fractional RGB brightness swing of the zone-wall danger-tint breath:
+/// while the local player is outside the zone, the linear tint multiplier
+/// breathes between `1.0 - AMP` (0.92x) and `1.0 + AMP` (1.08x) at the
+/// outside pulse rate [`ZONE_WALL_PULSE_RAD_PER_S`] via
+/// [`wall_tint_breath_scale`], scaled by the eased danger blend so the warm
+/// orange-red glow feels alive while the safe inside wall is untouched.
+/// Kept well below [`ZONE_WALL_CLOSE_FLASH_AMP`] so the closing-flash peak
+/// still reads brighter than the breath crest.
+pub const ZONE_WALL_DANGER_TINT_BREATH_AMP: f32 = 0.08;
 
 /// True when `pos` lies outside the zone cylinder centred at `centre`
 /// with `radius`: horizontal XZ distance strictly greater than `radius`
@@ -463,8 +485,59 @@ pub fn wall_tint_rgb_flash(blend: f32, flash: f32) -> [f32; 3] {
 /// (non-finite -> 1.0, finite clamped to `0.0..=1.0`), so alpha and the
 /// shimmer pulse are untouched by the flash; with `flash == 0.0` the
 /// result equals [`wall_base_color_blend`]`(blend, alpha)`. Pure.
+#[allow(dead_code)] // unbreathing API kept for compatibility and tests; update uses the breath form
 pub fn wall_base_color_flash(blend: f32, alpha: f32, flash: f32) -> Color {
     let tint = wall_tint_rgb_flash(blend, flash);
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+}
+
+/// RGB brightness multiplier for the zone-wall danger-tint breath at time
+/// `t` seconds and eased danger `blend`: non-finite `t` returns 1.0 (no
+/// breath); otherwise `b = blend.clamp(0.0, 1.0)` (non-finite `blend` ->
+/// 0.0) and returns `1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * sin(t *
+/// ZONE_WALL_PULSE_RAD_PER_S)`, breathing between 0.92x and 1.08x at full
+/// danger (blend 1.0) at the same angular rate as the outside alpha pulse,
+/// and exactly 1.0 at blend 0.0 so the safe inside wall never shimmers in
+/// colour. Always finite, bounded `[1.0 - AMP, 1.0 + AMP]`, periodic with
+/// `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let b = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()
+}
+
+/// Linear RGB tint multiplier for danger `blend` with closing/breach
+/// `flash` and the danger-tint breath at time `t`: the unchanged
+/// [`wall_tint_rgb_flash`]`(blend, flash)` tint scaled per channel by
+/// [`wall_tint_breath_scale`]`(t, blend)`. With non-finite `t` or blend 0.0
+/// the result equals [`wall_tint_rgb_flash`]`(blend, flash)` exactly; always
+/// finite and deterministic. Pure.
+pub fn wall_tint_rgb_flash_breath(blend: f32, flash: f32, t: f32) -> [f32; 3] {
+    let tint = wall_tint_rgb_flash(blend, flash);
+    let m = wall_tint_breath_scale(t, blend);
+    [tint[0] * m, tint[1] * m, tint[2] * m]
+}
+
+/// Material `base_color` for danger `blend`, shimmer `alpha`, closing/breach
+/// `flash` and the danger-tint breath at time `t`: linear RGBA
+/// `(tint.r, tint.g, tint.b, alpha)` using [`wall_tint_rgb_flash_breath`].
+/// Alpha guards match [`wall_base_color_flash`] exactly (non-finite -> 1.0,
+/// finite clamped to `0.0..=1.0`), so the breath touches only rgb and the
+/// shimmer pulse is untouched; with non-finite `t` or blend 0.0 the result
+/// equals [`wall_base_color_flash`]`(blend, alpha, flash)` exactly. Pure.
+pub fn wall_base_color_flash_breath(blend: f32, alpha: f32, flash: f32, t: f32) -> Color {
+    let tint = wall_tint_rgb_flash_breath(blend, flash, t);
     let a = if alpha.is_finite() {
         alpha.clamp(0.0, 1.0)
     } else {
@@ -640,7 +713,8 @@ pub fn update_zone_wall(
         1.0
     };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
-    let want = scale.map(|_| wall_base_color_flash(*blend, alpha, flash));
+    let want =
+        scale.map(|_| wall_base_color_flash_breath(*blend, alpha, flash, time.elapsed_secs()));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -1792,5 +1866,201 @@ mod tests {
             let over = wall_base_color_flash(blend, 2.0, amp).to_linear();
             assert!((over.alpha - 1.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn wall_tint_breath_scale_breathes_and_guards() {
+        let amp = ZONE_WALL_DANGER_TINT_BREATH_AMP;
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        let rate = ZONE_WALL_PULSE_RAD_PER_S;
+        let tau = std::f32::consts::TAU;
+        assert!((amp - 0.08).abs() < 1e-6, "breath amp {amp}");
+        assert!(amp > 0.0 && amp < close_amp);
+        let crest = tau / (4.0 * rate);
+        let trough = 3.0 * tau / (4.0 * rate);
+        // Non-finite time produces no breath at any blend.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for blend in [0.0f32, 0.5, 1.0] {
+                let m = wall_tint_breath_scale(bad, blend);
+                assert!((m - 1.0).abs() < 1e-6, "non-finite time {bad} -> {m}");
+            }
+        }
+        // Blend 0.0 (inside the zone) is exactly neutral at any time.
+        for t in [crest, trough, 0.37f32] {
+            let m = wall_tint_breath_scale(t, 0.0);
+            assert!((m - 1.0).abs() < 1e-6, "blend 0.0 at t={t} -> {m}");
+        }
+        // Non-finite and negative blends fall back to 0.0 (neutral).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            let m = wall_tint_breath_scale(crest, bad);
+            assert!((m - 1.0).abs() < 1e-6, "blend {bad} at crest -> {m}");
+        }
+        // Out-of-range blend clamps to 1.0.
+        let over = wall_tint_breath_scale(crest, 2.0);
+        assert!((over - (1.0 + amp)).abs() < 1e-5, "over blend -> {over}");
+        // Full danger breathes +amp at the crest, -amp at the trough, 1.0 at t=0.
+        let high = wall_tint_breath_scale(crest, 1.0);
+        assert!((high - (1.0 + amp)).abs() < 1e-5);
+        assert!((high - 1.08).abs() < 1e-5, "crest {high}");
+        let low = wall_tint_breath_scale(trough, 1.0);
+        assert!((low - (1.0 - amp)).abs() < 1e-5);
+        assert!((low - 0.92).abs() < 1e-5, "trough {low}");
+        let zero = wall_tint_breath_scale(0.0, 1.0);
+        assert!((zero - 1.0).abs() < 1e-6, "t=0 -> {zero}");
+        // Half danger breathes at half amplitude.
+        let half = wall_tint_breath_scale(crest, 0.5);
+        assert!((half - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((half - 1.04).abs() < 1e-5, "half crest {half}");
+        // Period sweep: finite, bounded and deterministic.
+        let period = tau / rate;
+        for i in 0..=100 {
+            let t = period * (i as f32 / 100.0);
+            let m = wall_tint_breath_scale(t, 1.0);
+            assert!(m.is_finite(), "non-finite breath at t={t}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&m),
+                "breath {m} out of range at t={t}"
+            );
+            assert_eq!(m, wall_tint_breath_scale(t, 1.0));
+        }
+    }
+
+    #[test]
+    fn wall_tint_rgb_flash_breath_composes_and_guards() {
+        let amp = ZONE_WALL_DANGER_TINT_BREATH_AMP;
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        let crest = std::f32::consts::TAU / (4.0 * ZONE_WALL_PULSE_RAD_PER_S);
+        for blend in [0.0f32, 0.35, 1.0] {
+            for flash in [0.0f32, close_amp] {
+                for t in [0.0f32, crest, 3.0 * crest] {
+                    let base = wall_tint_rgb_flash(blend, flash);
+                    let got = wall_tint_rgb_flash_breath(blend, flash, t);
+                    let m = wall_tint_breath_scale(t, blend);
+                    for ch in 0..3 {
+                        assert!(
+                            (got[ch] - base[ch] * m).abs() < 1e-5,
+                            "breath tint channel {ch} at blend {blend}, flash {flash}, t {t}: {} != {}",
+                            got[ch],
+                            base[ch] * m
+                        );
+                        assert!(got[ch].is_finite());
+                    }
+                }
+                // Non-finite time equals the unbreathing flashed tint.
+                let base = wall_tint_rgb_flash(blend, flash);
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let got = wall_tint_rgb_flash_breath(blend, flash, bad);
+                    for ch in 0..3 {
+                        assert!(
+                            (got[ch] - base[ch]).abs() < 1e-6,
+                            "bad time {bad} changed channel {ch} at blend {blend}, flash {flash}"
+                        );
+                    }
+                }
+            }
+        }
+        // Blend 0.0 at the crest equals the unbreathing tint.
+        for flash in [0.0f32, close_amp] {
+            let base = wall_tint_rgb_flash(0.0, flash);
+            let got = wall_tint_rgb_flash_breath(0.0, flash, crest);
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - base[ch]).abs() < 1e-6,
+                    "blend 0.0 crest channel {ch}: {} != {}",
+                    got[ch],
+                    base[ch]
+                );
+            }
+        }
+        // Full danger at peak flash and the breath crest multiplies the
+        // flashed tint by 1 + breath amp.
+        let flash = close_amp;
+        let base = wall_tint_rgb_flash(1.0, flash);
+        let got = wall_tint_rgb_flash_breath(1.0, flash, crest);
+        for ch in 0..3 {
+            let expect = base[ch] * (1.0 + amp);
+            assert!(
+                (got[ch] - expect).abs() < 1e-4,
+                "danger crest channel {ch}: {} != {expect}",
+                got[ch]
+            );
+            assert!(got[ch].is_finite());
+        }
+        // Deterministic.
+        assert_eq!(
+            wall_tint_rgb_flash_breath(1.0, flash, crest),
+            wall_tint_rgb_flash_breath(1.0, flash, crest)
+        );
+    }
+
+    #[test]
+    fn wall_base_color_flash_breath_keeps_alpha_and_base_shape() {
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        let crest = std::f32::consts::TAU / (4.0 * ZONE_WALL_PULSE_RAD_PER_S);
+        // Alpha guards are unchanged: rgb breathes, alpha still follows the
+        // shimmer guards exactly.
+        let flash = close_amp;
+        for alpha in [0.42f32, 0.0, 1.0, 2.0, -1.0, f32::NAN, f32::INFINITY] {
+            let breathed = wall_base_color_flash_breath(1.0, alpha, flash, crest).to_linear();
+            let base = wall_base_color_flash(1.0, alpha, flash).to_linear();
+            assert!(
+                (breathed.alpha - base.alpha).abs() < 1e-6,
+                "breath changed alpha at alpha {alpha}: {} != {}",
+                breathed.alpha,
+                base.alpha
+            );
+            let tint = wall_tint_rgb_flash_breath(1.0, flash, crest);
+            for (got, want) in [
+                (breathed.red, tint[0]),
+                (breathed.green, tint[1]),
+                (breathed.blue, tint[2]),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "breath rgb mismatch at alpha {alpha}: {got} != {want}"
+                );
+            }
+        }
+        // Non-finite time leaves the linear RGBA equal to the unbreathing base.
+        for blend in [0.0f32, 0.6] {
+            for flash in [0.0f32, close_amp] {
+                let base = wall_base_color_flash(blend, 0.5, flash).to_linear();
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let got = wall_base_color_flash_breath(blend, 0.5, flash, bad).to_linear();
+                    for (a, b) in [
+                        (got.red, base.red),
+                        (got.green, base.green),
+                        (got.blue, base.blue),
+                        (got.alpha, base.alpha),
+                    ] {
+                        assert!(
+                            (a - b).abs() < 1e-6,
+                            "bad time {bad} changed RGBA at blend {blend}: {a} != {b}"
+                        );
+                    }
+                }
+            }
+        }
+        // Blend 0.0 at the crest equals the unbreathing base colour.
+        for flash in [0.0f32, close_amp] {
+            let base = wall_base_color_flash(0.0, 0.5, flash).to_linear();
+            let got = wall_base_color_flash_breath(0.0, 0.5, flash, crest).to_linear();
+            for (a, b) in [
+                (got.red, base.red),
+                (got.green, base.green),
+                (got.blue, base.blue),
+                (got.alpha, base.alpha),
+            ] {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "blend 0.0 crest changed RGBA: {a} != {b}"
+                );
+            }
+        }
+        // Deterministic.
+        assert_eq!(
+            wall_base_color_flash_breath(1.0, 0.5, close_amp, crest),
+            wall_base_color_flash_breath(1.0, 0.5, close_amp, crest)
+        );
     }
 }
