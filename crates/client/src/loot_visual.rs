@@ -37,7 +37,15 @@
 //! beam's base height and cross-section ([`loot_beam_weapon_scale`],
 //! [`loot_beam_center_y_for`]): sniper beacons are the tallest and widest,
 //! LMG next, shotgun slightly wider than the rifle baseline, and SMG the
-//! shortest and narrowest, so beacon silhouette reads at a distance.
+//! shortest and narrowest, so beacon silhouette reads at a distance. Every
+//! visible beacon's scale is multiplied by [`loot_beam_shimmer`](t, phase)
+//! where `phase = slot_index * 0.9`, a gentle +/- [`LOOT_BEAM_SHIMMER_AMP`]
+//! (6%) sine at [`LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`] (2.6 rad/s) so
+//! neighbouring beacons shimmer out of phase; non-finite time/phase leaves the
+//! scale at 1.0. The shimmer is uniform across X/Y/Z and layers on top of the
+//! per-weapon base beacon scale and the highlighted-slot highlight breathing,
+//! while beam position/height centring, crate transforms and highlight pulse
+//! helpers stay unchanged.
 //!
 //! Pickup highlight: the nearest floor-loot crate within
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
@@ -100,6 +108,15 @@ pub const LOOT_BEAM_WIDTH_M: f32 = 0.035;
 /// Clearance (metres) between the crate's hover centre and the bottom of
 /// the beam, so the beam sits above the 0.08 m half-height crate top.
 pub const LOOT_BEAM_BASE_ABOVE_HOVER_M: f32 = 0.22;
+/// Fractional amplitude of the gentle scale shimmer every visible loot
+/// beacon breathes at: the shimmer multiplier swings between
+/// `1.0 - LOOT_BEAM_SHIMMER_AMP` (0.94x) and `1.0 + LOOT_BEAM_SHIMMER_AMP`
+/// (1.06x), subtle enough to read as living energy rather than a pulse.
+pub const LOOT_BEAM_SHIMMER_AMP: f32 = 0.06;
+/// Angular rate (radians per second) of the loot beacon shimmer: ~2.4 s per
+/// cycle at 2.6 rad/s, with a per-slot phase offset so neighbouring beams
+/// shimmer out of step.
+pub const LOOT_BEAM_SHIMMER_RATE_RAD_PER_S: f32 = 2.6;
 /// Uniform scale applied to the nearest in-range loot crate so the crate the
 /// `[E]` prompt would pick up stands out from the rest of the loot field.
 pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
@@ -438,6 +455,21 @@ pub fn loot_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
     loot_highlight_beam_scale_for(weapon_id, highlighted, t) * loot_beam_weapon_scale(weapon_id)
 }
 
+/// Per-slot shimmer multiplier for a loot beacon's scale at time `t` seconds
+/// and slot `phase` (radians, the same `slot_index * 0.9` phase the bob and
+/// wobble use): `1.0` for non-finite `t` or `phase`; otherwise `1.0 +
+/// LOOT_BEAM_SHIMMER_AMP * (t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase).sin()`.
+/// Bounded `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]`
+/// (0.94..=1.06), positive, periodic with period `TAU /
+/// LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`, finite and deterministic. Pure.
+pub fn loot_beam_shimmer(t: f32, phase: f32) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 1.0;
+    }
+    let amp = LOOT_BEAM_SHIMMER_AMP;
+    1.0 + amp * (t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase).sin()
+}
+
 /// Per-weapon rate multiplier for the highlighted-loot breath: sniper
 /// 0.7, lmg 0.85, shotgun 0.9, smg 1.3, rifle and unknown/empty ids 1.0.
 /// Heavy weapons breathe slower and the SMG quicker. Always finite and
@@ -677,7 +709,10 @@ fn update_loot_visuals(
                 anchor.z,
             );
             btf.rotation = Quat::IDENTITY;
-            btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t);
+            // The gentle per-slot shimmer layers uniformly on top of the
+            // per-weapon base beacon scale and the highlighted-slot breathing.
+            btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t)
+                * Vec3::splat(loot_beam_shimmer(t, phase));
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -1744,6 +1779,152 @@ mod tests {
             loot_highlight_beam_scale(true) * sniper
         );
         assert_eq!(loot_beam_scale_for("sniper", false, f32::NAN), sniper);
+    }
+
+    #[test]
+    fn loot_beam_shimmer_bounded_guarded_and_periodic() {
+        let amp = LOOT_BEAM_SHIMMER_AMP;
+        let rate = LOOT_BEAM_SHIMMER_RATE_RAD_PER_S;
+        assert!((amp - 0.06).abs() < 1e-6, "amp {amp} != 0.06");
+        assert!((rate - 2.6).abs() < 1e-6, "rate {rate} != 2.6");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 0.2);
+        assert!(rate.is_finite() && rate > 0.0);
+
+        // Non-finite time or phase falls back to exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(loot_beam_shimmer(bad, 0.5), 1.0);
+            assert_eq!(loot_beam_shimmer(0.5, bad), 1.0);
+            assert_eq!(loot_beam_shimmer(bad, bad), 1.0);
+        }
+        // Zero time and phase sits at the sine's zero crossing.
+        assert_eq!(loot_beam_shimmer(0.0, 0.0), 1.0);
+
+        // Crest and trough of the sine wave.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crest = loot_beam_shimmer(crest_t, 0.0);
+        let trough = loot_beam_shimmer(trough_t, 0.0);
+        assert!(
+            (crest - (1.0 + amp)).abs() < 1e-5,
+            "crest {crest} != {}",
+            1.0 + amp
+        );
+        assert!(
+            (trough - (1.0 - amp)).abs() < 1e-5,
+            "trough {trough} != {}",
+            1.0 - amp
+        );
+
+        // Sweep across a minute of time for several slot phases.
+        for phase in [0.0f32, 0.9, 1.8, 5.4] {
+            for step in 0..=200 {
+                let t = step as f32 * 60.0 / 200.0;
+                let s = loot_beam_shimmer(t, phase);
+                assert!(s.is_finite() && s > 0.0, "t={t} phase={phase} -> {s}");
+                assert!(
+                    s >= 1.0 - amp - 1e-5 && s <= 1.0 + amp + 1e-5,
+                    "t={t} phase={phase} -> {s} out of bounds"
+                );
+                assert_eq!(s, loot_beam_shimmer(t, phase), "not deterministic");
+            }
+        }
+
+        // Periodic with period TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.0f32, 0.3, 1.7, 4.2] {
+            for phase in [0.0f32, 0.9, 4.5] {
+                let diff =
+                    (loot_beam_shimmer(t + period, phase) - loot_beam_shimmer(t, phase)).abs();
+                assert!(diff < 1e-4, "period drift {diff} at t={t} phase={phase}");
+            }
+        }
+
+        // Neighbouring slots shimmer out of phase, and adding TAU to the
+        // phase is a no-op.
+        let shift = (loot_beam_shimmer(0.5, 0.0) - loot_beam_shimmer(0.5, 0.9)).abs();
+        assert!(shift > 1e-3, "neighbouring slots in phase: diff {shift}");
+        for t in [0.5f32, 2.1] {
+            for phase in [0.0f32, 0.9] {
+                let diff = (loot_beam_shimmer(t, phase + std::f32::consts::TAU)
+                    - loot_beam_shimmer(t, phase))
+                .abs();
+                assert!(
+                    diff < 1e-4,
+                    "phase wrap drift {diff} at t={t} phase={phase}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_layers_onto_beam_scale() {
+        let amp = LOOT_BEAM_SHIMMER_AMP;
+        let rate = LOOT_BEAM_SHIMMER_RATE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+
+        for id in ["sniper", "lmg", "shotgun", "rifle", "smg", "", "unknown"] {
+            for highlighted in [false, true] {
+                for t in [0.0f32, 0.5, 1.7] {
+                    for phase in [0.0f32, 0.9, 2.7] {
+                        let base = loot_beam_scale_for(id, highlighted, t);
+                        let shimmer = loot_beam_shimmer(t, phase);
+                        let comp = base * Vec3::splat(shimmer);
+                        for (c, b) in [(comp.x, base.x), (comp.y, base.y), (comp.z, base.z)] {
+                            assert!(c > 0.0 && c.is_finite());
+                            assert!(
+                                (c - b * shimmer).abs() < 1e-6,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: {c} != {}",
+                                b * shimmer
+                            );
+                        }
+                        // Uniform shimmer preserves the silhouette aspect ratio.
+                        let aspect = comp.x / comp.z;
+                        let base_aspect = base.x / base.z;
+                        assert!(
+                            (aspect - base_aspect).abs() < 1e-5,
+                            "{id} highlighted={highlighted}: aspect {aspect} != {base_aspect}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // At t = 0 with phase 0 the shimmer multiplier is exactly 1.0, so the
+        // composed scale equals the base scale.
+        for id in ["sniper", "lmg", "shotgun", "rifle", "smg", "", "unknown"] {
+            for highlighted in [false, true] {
+                let base = loot_beam_scale_for(id, highlighted, 0.0);
+                let comp = base * Vec3::splat(loot_beam_shimmer(0.0, 0.0));
+                assert_eq!(comp, base, "{id} highlighted={highlighted}");
+            }
+        }
+
+        // Non-highlighted slots pick up the shimmer crest and trough on top of
+        // the weapon's static base beam scale.
+        let base = loot_beam_scale_for("rifle", false, crest_t);
+        let comp = base * Vec3::splat(loot_beam_shimmer(crest_t, 0.0));
+        for (c, b) in [(comp.x, base.x), (comp.y, base.y), (comp.z, base.z)] {
+            assert!(
+                (c - b * (1.0 + amp)).abs() < 1e-5,
+                "crest component {c} != {}",
+                b * (1.0 + amp)
+            );
+        }
+        let rifle_base = loot_beam_weapon_scale("rifle");
+        let trough = loot_beam_scale_for("rifle", false, trough_t)
+            * Vec3::splat(loot_beam_shimmer(trough_t, 0.0));
+        for (c, b) in [
+            (trough.x, rifle_base.x),
+            (trough.y, rifle_base.y),
+            (trough.z, rifle_base.z),
+        ] {
+            assert!(
+                (c - b * (1.0 - amp)).abs() < 1e-5,
+                "trough component {c} != {}",
+                b * (1.0 - amp)
+            );
+        }
     }
 
     #[test]
