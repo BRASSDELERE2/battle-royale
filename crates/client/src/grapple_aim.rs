@@ -48,15 +48,19 @@
 //! window. The legacy linear helpers [`grapple_aim_appear_pop`] and
 //! [`grapple_aim_appear_glow`] stay unchanged for compatibility and tests,
 //! while the runtime uses the eased ones. On first appearing for a new aim
-//! anchor it also twirls in with a brief ease-out spin-in boost: the steady Y
-//! spin receives an extra cumulative angle from the pure guarded
-//! [`grapple_aim_appear_spin_boost`] helper rising with `u * (2 - u)` (u =
+//! anchor it also twirls in with a brief spin-in boost: the steady Y spin
+//! receives an extra cumulative angle from the pure guarded
+//! [`grapple_aim_appear_spin_boost_eased`] helper rising with the cubic
+//! smoothstep `s = u * u * (3 - 2 * u)` (u =
 //! `(age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0)`) from 0.0 to
 //! [`GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`] (1.2 rad) over the same
-//! [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s) window — about 15 rad/s extra spin at
-//! appearance tapering linearly to 0 so the spin joins the steady rate
-//! smoothly — then keeps that phase offset; non-finite age returns 0.0 and the
-//! angle stays bounded 0.0..=1.2 rad. It never casts or receives shadows
+//! [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s) window — zero extra angular speed at
+//! both the start and the window end so the twirl blends smoothly into the
+//! steady Y spin, with the 0.5 midpoint giving half the total extra angle —
+//! then keeps that phase offset; non-finite age returns 0.0 and the angle
+//! stays bounded 0.0..=1.2 rad. The legacy ease-out quadratic helper
+//! [`grapple_aim_appear_spin_boost`] stays unchanged for compatibility and
+//! tests, while the runtime uses the eased one. It never casts or receives shadows
 //! (`NotShadowCaster`, `NotShadowReceiver`) and is never frustum-culled
 //! (`NoFrustumCulling`) because its scale changes every frame.
 //!
@@ -105,15 +109,19 @@
 //! of the reverse Y spin in `update_grapple_anchor` so the anchor rocks and
 //! rings down as it pops in; non-finite or expired ages return (0.0, 0.0) so
 //! the resting rotation equals the plain Y spin.
-//! A fresh attach also twirls the marker in with an ease-out spin-in boost:
-//! the steady reverse Y spin receives an extra cumulative angle from the pure
-//! guarded [`grapple_anchor_attach_spin_boost`] helper rising with `u * (2 - u)`
-//! (u = `(age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`) from 0.0 to
+//! A fresh attach also twirls the marker in with a spin-in boost: the steady
+//! reverse Y spin receives an extra cumulative angle from the pure guarded
+//! [`grapple_anchor_attach_spin_boost_eased`] helper rising with the cubic
+//! smoothstep `s = u * u * (3 - 2 * u)` (u =
+//! `(age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`) from 0.0 to
 //! [`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`] (1.2 rad) over the same
-//! [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s) window — about 10.9 rad/s of extra
-//! spin at attach tapering linearly to 0 so the spin joins the steady rate
-//! smoothly — then keeps that phase offset; non-finite age returns 0.0 and the
-//! angle stays bounded 0.0..=1.2 rad.
+//! [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s) window — zero extra angular speed
+//! at both the start and the window end so the twirl blends smoothly into the
+//! steady reverse Y spin, with the 0.5 midpoint giving half the total extra
+//! angle — then keeps that phase offset; non-finite age returns 0.0 and the
+//! angle stays bounded 0.0..=1.2 rad. The legacy ease-out quadratic helper
+//! [`grapple_anchor_attach_spin_boost`] stays unchanged for compatibility and
+//! tests, while the runtime uses the eased one.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -166,10 +174,13 @@ pub const GRAPPLE_AIM_APPEAR_POP_AMP: f32 = 0.30;
 pub const GRAPPLE_AIM_APPEAR_GLOW_AMP: f32 = 0.35;
 /// Extra cumulative spin angle (radians) the grapple aim marker accrues
 /// while it twirls in on first appearing for a new aim anchor: the steady Y
-/// spin gets an ease-out boost from 0 up to this many radians over
-/// [`GRAPPLE_AIM_APPEAR_POP_S`] via [`grapple_aim_appear_spin_boost`] (about
-/// 15 rad/s extra right at appearance, tapering linearly to 0), then keeps
-/// that phase offset.
+/// spin gets a cubic smoothstep boost from 0 up to this many radians over
+/// [`GRAPPLE_AIM_APPEAR_POP_S`] via [`grapple_aim_appear_spin_boost_eased`]
+/// (zero extra angular speed at the start and the window end, so the twirl
+/// blends smoothly into the steady Y spin; the 0.5 midpoint gives half the
+/// total extra angle), then keeps that phase offset. The legacy ease-out
+/// quadratic [`grapple_aim_appear_spin_boost`] stays for compatibility and
+/// tests.
 pub const GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD: f32 = 1.2;
 
 /// Uniform attached-anchor marker size in metres at zero pulse (slightly
@@ -194,11 +205,14 @@ pub const GRAPPLE_ANCHOR_ATTACH_POP_AMP: f32 = 0.35;
 /// over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] in sync with the attach scale pop.
 pub const GRAPPLE_ANCHOR_ATTACH_GLOW_AMP: f32 = 0.35;
 /// Extra cumulative spin angle (radians) the attached-anchor marker accrues
-/// while it twirls in on a fresh attach: the steady reverse Y spin gets an
-/// ease-out boost from 0 up to this many radians over
-/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] via [`grapple_anchor_attach_spin_boost`]
-/// (about 10.9 rad/s extra right at attach, tapering linearly to 0), then
-/// keeps that phase offset.
+/// while it twirls in on a fresh attach: the steady reverse Y spin gets a
+/// cubic smoothstep boost from 0 up to this many radians over
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] via
+/// [`grapple_anchor_attach_spin_boost_eased`] (zero extra angular speed at the
+/// start and the window end, so the twirl blends smoothly into the steady
+/// reverse Y spin; the 0.5 midpoint gives half the total extra angle), then
+/// keeps that phase offset. The legacy ease-out quadratic
+/// [`grapple_anchor_attach_spin_boost`] stays for compatibility and tests.
 pub const GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD: f32 = 1.2;
 /// Peak tilt amplitude (radians) of the brief damped attach wobble played by
 /// the attached-anchor marker right after a fresh grapple attach: the X-axis
@@ -375,12 +389,39 @@ pub fn grapple_aim_appear_glow_eased(age: f32) -> f32 {
 /// the steady Y spin smoothly. Always finite, bounded
 /// `0.0..=GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`, non-decreasing with `age`,
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy quadratic grapple aim appear spin-boost curve kept for compatibility and tests; runtime uses grapple_aim_appear_spin_boost_eased
 pub fn grapple_aim_appear_spin_boost(age: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
     }
     let u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
     GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * u * (2.0 - u)
+}
+
+/// Eased cumulative extra spin angle (radians) accrued by the grapple aim
+/// marker `age` seconds after it first appeared for the current aim anchor,
+/// used by `update_grapple_aim`: exactly 0.0 for non-finite `age` (safe
+/// fallback); otherwise `u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0)`,
+/// `s = u * u * (3.0 - 2.0 * u)` (cubic smoothstep) and returns
+/// `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * s`. Rises from 0.0 at age 0 (or younger)
+/// to `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD` (1.2 rad) at the end of
+/// [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s) and stays clamped at that phase
+/// offset for older ages. Its derivative `6.0 * AMP * u * (1.0 - u) / S` is
+/// zero at both the start and the window end, so the twirl blends smoothly
+/// into the steady Y spin instead of kicking in abruptly; the 0.5 midpoint
+/// gives half the total extra angle (samples: t=0.25 -> 0.15625 * AMP,
+/// t=0.5 -> 0.5 * AMP, t=0.75 -> 0.84375 * AMP). Settles slower than the
+/// legacy ease-out quadratic [`grapple_aim_appear_spin_boost`] inside the
+/// window with equal endpoints. Always finite, bounded
+/// `0.0..=GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`, non-decreasing with `age`,
+/// deterministic. Pure.
+pub fn grapple_aim_appear_spin_boost_eased(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    let s = u * u * (3.0 - 2.0 * u);
+    GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * s
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
@@ -594,12 +635,39 @@ pub fn grapple_anchor_attach_wobble_eased(age: f32) -> (f32, f32) {
 /// 0 at the window end, so the twirl joins the steady Y spin smoothly.
 /// Always finite, bounded `0.0..=GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`,
 /// non-decreasing with `age`, deterministic. Pure.
+#[allow(dead_code)] // legacy quadratic grapple anchor attach spin-boost curve kept for compatibility and tests; runtime uses grapple_anchor_attach_spin_boost_eased
 pub fn grapple_anchor_attach_spin_boost(age: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
     }
     let u = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
     GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * u * (2.0 - u)
+}
+
+/// Eased cumulative extra spin angle (radians) accrued by the attached-anchor
+/// marker `age` seconds after a fresh attach, used by `update_grapple_anchor`:
+/// exactly 0.0 for non-finite `age` (safe fallback); otherwise `u = (age /
+/// GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`,
+/// `s = u * u * (3.0 - 2.0 * u)` (cubic smoothstep) and returns
+/// `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * s`. Rises from 0.0 at age 0 (or
+/// younger) to `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD` (1.2 rad) at the end of
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s) and stays clamped at that phase
+/// offset for older ages. Its derivative `6.0 * AMP * u * (1.0 - u) / S` is
+/// zero at both the start and the window end, so the twirl blends smoothly
+/// into the steady reverse Y spin instead of kicking in abruptly; the 0.5
+/// midpoint gives half the total extra angle (samples: t=0.25 -> 0.15625 *
+/// AMP, t=0.5 -> 0.5 * AMP, t=0.75 -> 0.84375 * AMP). Settles slower than the
+/// legacy ease-out quadratic [`grapple_anchor_attach_spin_boost`] inside the
+/// window with equal endpoints. Always finite, bounded
+/// `0.0..=GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`, non-decreasing with `age`,
+/// deterministic. Pure.
+pub fn grapple_anchor_attach_spin_boost_eased(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let u = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    let s = u * u * (3.0 - 2.0 * u);
+    GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * s
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
@@ -717,8 +785,11 @@ pub fn spawn_grapple_aim_marker(
 /// colours are scaled by [`grapple_aim_appear_glow_eased`], flashing 1.35x
 /// brighter at appearance and settling on the same quadratic curve back to
 /// 1.0 over the same window, with a synced spin-in
-/// boost from [`grapple_aim_appear_spin_boost`] added to the steady Y spin
-/// angle so the marker twirls in and keeps that phase offset; moving the aim
+/// boost from [`grapple_aim_appear_spin_boost_eased`] added to the steady Y
+/// spin angle so the marker twirls in with a cubic smoothstep cumulative spin
+/// (zero extra angular speed at the start and window end, blending smoothly
+/// into the steady Y spin; the 0.5 midpoint gives half the total extra angle)
+/// and keeps that phase offset; moving the aim
 /// to a different anchor or reappearing after being hidden restarts the pop,
 /// glow flash and spin-in boost (tracked with `Local` state). Uses optional
 /// resources
@@ -760,7 +831,7 @@ pub fn update_grapple_aim(
         }
         let pop = grapple_aim_appear_pop_eased(*appear_age);
         let glow_boost = grapple_aim_appear_glow_eased(*appear_age);
-        let spin_boost = grapple_aim_appear_spin_boost(*appear_age);
+        let spin_boost = grapple_aim_appear_spin_boost_eased(*appear_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_aim_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
@@ -848,10 +919,13 @@ pub fn spawn_grapple_anchor_marker(
 /// extra X/Z rotation on top of the reverse Y spin, decaying on the eased
 /// quadratic `(1 - t)^2` envelope to zero with zero slope at the end of the
 /// same window so the resting rotation equals the plain Y spin. In sync it
-/// also twirls the marker in with an ease-out spin-in boost from
-/// [`grapple_anchor_attach_spin_boost`] added to the steady reverse Y spin
-/// angle, rising to [`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`] over the same
-/// window and keeping that phase offset afterwards. Changing the anchor or
+/// also twirls the marker in with a spin-in boost from
+/// [`grapple_anchor_attach_spin_boost_eased`] added to the steady reverse Y
+/// spin angle, rising with a cubic smoothstep cumulative spin (zero extra
+/// angular speed at the start and window end, blending smoothly into the
+/// steady reverse Y spin; the 0.5 midpoint gives half the total extra angle)
+/// to [`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`] over the same window and keeping
+/// that phase offset afterwards. Changing the anchor or
 /// re-attaching after being hidden restarts all of these. Uses optional
 /// resources so headless/test Apps without game resources or an asset plugin
 /// never panic, and does no per-frame allocation.
@@ -888,7 +962,7 @@ pub fn update_grapple_anchor(
         }
         let pop = grapple_anchor_attach_pop_eased(*attach_age);
         let (wobble_x, wobble_z) = grapple_anchor_attach_wobble_eased(*attach_age);
-        let spin_boost = grapple_anchor_attach_spin_boost(*attach_age);
+        let spin_boost = grapple_anchor_attach_spin_boost_eased(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
         let glow_boost = grapple_anchor_attach_glow_eased(*attach_age);
@@ -2246,6 +2320,189 @@ mod tests {
             grapple_anchor_attach_spin_boost(0.07),
             grapple_anchor_attach_spin_boost(0.07)
         );
+    }
+
+    #[test]
+    fn grapple_spin_boost_eased_settles_smoothly() {
+        let aim_amp = GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD;
+        let aim_s = GRAPPLE_AIM_APPEAR_POP_S;
+        let anchor_amp = GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD;
+        let anchor_s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        assert!((aim_amp - 1.2).abs() < 1e-6, "aim amp {aim_amp}");
+        assert!((aim_s - 0.16).abs() < 1e-6, "aim window {aim_s}");
+        assert!((anchor_amp - 1.2).abs() < 1e-6, "anchor amp {anchor_amp}");
+        assert!((anchor_s - 0.22).abs() < 1e-6, "anchor window {anchor_s}");
+
+        type Curve = (fn(f32) -> f32, f32, f32);
+        let pairs: [Curve; 2] = [
+            (grapple_aim_appear_spin_boost_eased, aim_amp, aim_s),
+            (grapple_anchor_attach_spin_boost_eased, anchor_amp, anchor_s),
+        ];
+        for (helper, amp, s) in pairs {
+            // Non-finite ages rest at exactly 0.0.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(helper(bad), 0.0, "non-finite age {bad}");
+            }
+            // Appearance and negative ages start at exactly 0.0.
+            for age in [0.0f32, -0.05] {
+                assert_eq!(helper(age), 0.0, "start age {age}");
+            }
+            // End of the window and older ages hold the full phase offset.
+            for age in [s, s * 2.0] {
+                let v = helper(age);
+                assert!((v - amp).abs() < 1e-5, "expired age {age}: {v} vs {amp}");
+            }
+            // Cubic smoothstep samples: u * u * (3 - 2u).
+            let q1 = helper(s * 0.25);
+            assert!(
+                (q1 - amp * 0.15625).abs() < 1e-5,
+                "quarter {q1} vs {}",
+                amp * 0.15625
+            );
+            let q2 = helper(s * 0.5);
+            assert!((q2 - amp * 0.5).abs() < 1e-5, "half {q2} vs {}", amp * 0.5);
+            let q3 = helper(s * 0.75);
+            assert!(
+                (q3 - amp * 0.84375).abs() < 1e-5,
+                "three-quarter {q3} vs {}",
+                amp * 0.84375
+            );
+            // Zero extra angular speed at both ends of the window.
+            let near_start = helper(s * 0.01);
+            assert!(
+                near_start >= 0.0 && near_start <= 1e-3 * amp,
+                "near start {near_start} vs {}",
+                1e-3 * amp
+            );
+            let near_end = helper(s * 0.99);
+            assert!(
+                near_end >= 0.999 * amp && near_end <= amp + 1e-6,
+                "near end {near_end} vs {}",
+                0.999 * amp
+            );
+
+            // 100-sample ascending sweep: finite, bounded, non-decreasing,
+            // deterministic.
+            let mut prev = -1.0f32;
+            for i in 0..100 {
+                let age = s * i as f32 / 99.0;
+                let v = helper(age);
+                assert!(v.is_finite(), "non-finite boost at age {age}");
+                assert!(
+                    v >= -1e-5 && v <= amp + 1e-5,
+                    "boost {v} out of bounds at age {age}"
+                );
+                assert!(
+                    v >= prev - 1e-5,
+                    "boost decreased at age {age}: {v} vs {prev}"
+                );
+                prev = v;
+            }
+            let probe = s * 0.37;
+            assert_eq!(
+                helper(probe).to_bits(),
+                helper(probe).to_bits(),
+                "nondeterministic eased spin boost at {probe}"
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_spin_boost_eased_matches_legacy_and_smoothsteps_interior() {
+        let aim_amp = GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD;
+        let aim_s = GRAPPLE_AIM_APPEAR_POP_S;
+        let anchor_amp = GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD;
+        let anchor_s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+
+        type CurvePair = (fn(f32) -> f32, fn(f32) -> f32, f32, f32);
+        let pairs: [CurvePair; 2] = [
+            (
+                grapple_aim_appear_spin_boost_eased,
+                grapple_aim_appear_spin_boost,
+                aim_s,
+                aim_amp,
+            ),
+            (
+                grapple_anchor_attach_spin_boost_eased,
+                grapple_anchor_attach_spin_boost,
+                anchor_s,
+                anchor_amp,
+            ),
+        ];
+        for (eased, legacy, s, amp) in pairs {
+            for age in [
+                -0.05f32,
+                0.0,
+                s,
+                s * 2.0,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(
+                    (e - l).abs() < 1e-6,
+                    "endpoint mismatch at age {age}: eased {e} vs legacy {l}"
+                );
+            }
+            let q1_age = s * 0.25;
+            let q1 = eased(q1_age);
+            assert!(
+                q1 <= legacy(q1_age) - 1e-2,
+                "quarter eased {q1} not slower than legacy {}",
+                legacy(q1_age)
+            );
+            assert!(
+                (q1 - amp * 0.15625).abs() < 1e-5,
+                "quarter {q1} vs {}",
+                amp * 0.15625
+            );
+            let q2_age = s * 0.5;
+            let q2 = eased(q2_age);
+            assert!(
+                q2 <= legacy(q2_age) - 1e-2,
+                "half eased {q2} not slower than legacy {}",
+                legacy(q2_age)
+            );
+            assert!((q2 - amp * 0.5).abs() < 1e-5, "half {q2} vs {}", amp * 0.5);
+            let q3_age = s * 0.75;
+            let q3 = eased(q3_age);
+            assert!(
+                q3 <= legacy(q3_age) - 1e-2,
+                "three-quarter eased {q3} not slower than legacy {}",
+                legacy(q3_age)
+            );
+            assert!(
+                (q3 - amp * 0.84375).abs() < 1e-5,
+                "three-quarter {q3} vs {}",
+                amp * 0.84375
+            );
+
+            let mut prev = -1.0f32;
+            for i in 0..100 {
+                let age = s * (i as f32 / 100.0);
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(e <= l + 1e-6, "eased {e} exceeds legacy {l} at age {age}");
+                assert!(e.is_finite(), "non-finite eased value at age {age}");
+                assert!(
+                    e >= 0.0 && e <= amp + 1e-5,
+                    "eased {e} out of bounds at age {age}"
+                );
+                assert!(
+                    e >= prev - 1e-5,
+                    "eased decreased at age {age}: {e} vs {prev}"
+                );
+                prev = e;
+            }
+            let probe = s * 0.37;
+            assert_eq!(
+                eased(probe).to_bits(),
+                eased(probe).to_bits(),
+                "nondeterministic eased spin boost at {probe}"
+            );
+        }
     }
 
     #[test]
