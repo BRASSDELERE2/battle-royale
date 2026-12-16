@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1039)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1041)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7531,6 +7531,42 @@
   `landing_dust_scale_eased_settles_smoothly` and
   `landing_dust_scale_eased_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing vfx/game tests unchanged; 990 tests at merge).
+- **Cubic smoothstep crosshair hit-pop decay (#1041)**: `hud.rs` adds three
+  documented public pure helpers right after their legacy counterparts:
+  `crosshair_hit_pop_eased(hitmarker_timer: f32) -> f32`,
+  `crosshair_hit_pop_for_eased(hitmarker_timer: f32, weapon_id: &str) ->
+  f32` and `crosshair_hit_pop_event_eased(hitmarker_timer: f32, weapon_id:
+  &str, killed: bool) -> f32`. `crosshair_hit_pop_eased`: non-finite or
+  `<= 0.0` timer -> 0.0; otherwise `f = (hitmarker_timer / CROSS_HIT_POP_S
+  (0.1 s)).clamp(0.0, 1.0)`, cubic smoothstep `s = f * f * (3.0 - 2.0 *
+  f)`, returning `s * CROSS_HIT_POP_PX` (5.0). Hold/clamp at and beyond
+  0.1 s unchanged (5.0 px), 0.0 at expiry; midpoint parity (0.05 s, f = 0.5,
+  s = 0.5 -> 2.5 px equal legacy), stays wider early (0.075 s, f = 0.75,
+  s = 0.84375 -> 4.21875 px vs legacy 3.75 px) and settles more gently
+  near expiry (0.025 s, f = 0.25, s = 0.15625 -> 0.78125 px vs legacy
+  1.25 px); bounded 0.0..=5.0, non-decreasing in `hitmarker_timer`, zero
+  slope at full/hit confirm and at expiry, finite and deterministic.
+  `crosshair_hit_pop_for_eased` =
+  `crosshair_hit_pop_eased(hitmarker_timer) *
+  crosshair_hit_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
+  lmg 1.1, smg 0.85, rifle and unknown/empty 1.0; full sniper 6.25 px, smg
+  4.25 px). `crosshair_hit_pop_event_eased`: `killed == false` delegates
+  exactly to `crosshair_hit_pop_for_eased`; `killed == true` multiplies by
+  `HIT_KILL_POP_BOOST` (1.25), keeping kill peaks unchanged (rifle 6.25 px,
+  sniper 7.8125 px, smg 5.3125 px; max sniper kill 8.125 px). Runtime
+  `update_hud` computes `hit_pop =
+  crosshair_hit_pop_event_eased(local.hitmarker_timer, &local.weapon.id,
+  local.last_hit_killed)` and adds it to `crosshair_gap_for(...)`, clamped
+  to `CROSS_CAP_PX + crosshair_hit_pop_cap_for(&local.weapon.id,
+  local.last_hit_killed)`; `crosshair_hit_pop_cap_for`, colour logic,
+  crosshair spread and all other logic stay untouched. Legacy linear
+  `crosshair_hit_pop`, `crosshair_hit_pop_for` and `crosshair_hit_pop_event`
+  keep their bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves. Module docs
+  crosshair/hitmarker bullet and `update_hud` inline comment updated; tests
+  `crosshair_hit_pop_eased_settles_smoothly` and
+  `crosshair_hit_pop_eased_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing hud tests unchanged; 992 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
