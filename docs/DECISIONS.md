@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#779)
+## Client feature/graphics pass (2026-12-15, PRs #394-#781)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3763,6 +3763,34 @@
   kept); tests `mote_gust_is_shared_bounded_periodic_and_guarded` and
   `mote_position_includes_shared_gust_before_wrap` added (706 tests at
   merge).
+- **Per-weapon camera strafe-bank easing rate (#781)**: `game.rs` adds pure
+  `pub fn strafe_lean_response_scale(weapon_id: &str) -> f32` right after
+  `strafe_lean_step`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle
+  and unknown/empty ids 1.0 (always finite and positive, bounded [0.8, 1.3]),
+  so heavy weapons bank into and out of strafing a little slower while the
+  SMG banks quicker (mirrors `slide_tilt_response_scale`,
+  `viewmodel_strafe_lag_response_scale` and
+  `viewmodel_sprint_response_scale`). Pure
+  `pub fn strafe_lean_step_for(current: f32, target: f32, dt: f32,
+  weapon_id: &str) -> f32` scales positive finite `dt` by
+  `strafe_lean_response_scale(weapon_id)` and delegates to unchanged
+  `strafe_lean_step`, preserving every guard (non-finite current snaps to
+  the clamped finite target or 0.0, non-finite target or non-finite/
+  non-positive `dt` holds the clamped current, clamp to
+  `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`) while easing at
+  `STRAFE_LEAN_RESPONSE_PER_S * scale` per second (base 9.0/s);
+  rifle/unknown/empty ids reproduce `strafe_lean_step` exactly.
+  `update_camera` now calls `local.strafe_lean =
+  strafe_lean_step_for(local.strafe_lean, lean_target, dt,
+  &local.weapon.id)` in place of `strafe_lean_step(...)`; `strafe_lean_step`,
+  `strafe_lean_target`, `STRAFE_ROLL_RAD`, target computation and roll
+  application stay unchanged. `LocalPlayer::strafe_lean` field doc,
+  `STRAFE_LEAN_RESPONSE_PER_S` doc and the nearby `update_camera` comment
+  updated (no module-doc strafe-bank mention existed, so none changed);
+  tests `strafe_lean_response_scale_per_weapon_and_catalog` and
+  `strafe_lean_step_for_scales_response_and_guards` added (60 Hz frames to
+  reach 90% of max easing: smg 12, rifle 15, sniper 17; existing tests
+  unchanged; 708 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
