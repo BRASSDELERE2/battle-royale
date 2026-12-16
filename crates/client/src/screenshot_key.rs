@@ -40,7 +40,14 @@
 //! base tint. It also pops its font size at arm time
 //! ([`screenshot_toast_font_size`]): an 18 px base
 //! ([`SCREENSHOT_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22), decaying
-//! linearly over [`SCREENSHOT_TOAST_POP_S`].
+//! linearly over [`SCREENSHOT_TOAST_POP_S`]. Simultaneously it slides up into
+//! place via the pure guarded [`screenshot_toast_slide_px`] helper: at arm
+//! (`timer = SCREENSHOT_TOAST_S`) the toast starts [`SCREENSHOT_TOAST_SLIDE_PX`]
+//! (8 px) below its resting position and slides linearly up to 0 over
+//! [`SCREENSHOT_TOAST_POP_S`] (0.24 s), written to the node's
+//! `UiTransform.translation` y as `+slide` (positive = downward because screen
+//! Y grows downward); non-finite or settled timers return 0 px, bounded
+//! `0.0..=SCREENSHOT_TOAST_SLIDE_PX`.
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -85,6 +92,12 @@ pub const SCREENSHOT_TOAST_POP_SCALE_AMP: f32 = 0.22;
 /// [`SCREENSHOT_TOAST_BASE_FONT_PX`] over this window and rests there for
 /// the remainder of the toast.
 pub const SCREENSHOT_TOAST_POP_S: f32 = 0.24;
+
+/// Vertical settle-slide distance (HUD px) of the screenshot toast: right
+/// when it arms the text sits this far below its resting position and slides
+/// linearly up to rest over [`SCREENSHOT_TOAST_POP_S`] via
+/// [`screenshot_toast_slide_px`], in sync with the arm-time font-size pop.
+pub const SCREENSHOT_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
@@ -174,6 +187,27 @@ pub fn screenshot_toast_font_size(timer: f32) -> f32 {
     let elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0);
     let t = (1.0 - elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0);
     SCREENSHOT_TOAST_BASE_FONT_PX * (1.0 + SCREENSHOT_TOAST_POP_SCALE_AMP * t)
+}
+
+/// Vertical settle-slide offset (HUD px, positive = downward / below rest)
+/// of the screenshot toast at remaining `timer` seconds: non-finite timers
+/// return 0.0 (settled); otherwise `elapsed = (SCREENSHOT_TOAST_S -
+/// timer).max(0.0)` and `t = (elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0,
+/// 1.0)`, returning `SCREENSHOT_TOAST_SLIDE_PX * (1.0 - t)`. At arm
+/// (`timer = SCREENSHOT_TOAST_S`) the toast starts `SCREENSHOT_TOAST_SLIDE_PX`
+/// (8 px) below rest and slides linearly up to 0 by the end of
+/// [`SCREENSHOT_TOAST_POP_S`] (timer `SCREENSHOT_TOAST_S -
+/// SCREENSHOT_TOAST_POP_S` = 1.16 s); timers longer than the total clamp at
+/// the full 8 px offset (already-armed frames) and settled/negative timers
+/// return 0.0. Always finite, bounded `0.0..=SCREENSHOT_TOAST_SLIDE_PX`,
+/// non-decreasing as `timer` grows toward arm time, deterministic. Pure.
+pub fn screenshot_toast_slide_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0);
+    let t = (elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0);
+    SCREENSHOT_TOAST_SLIDE_PX * (1.0 - t)
 }
 
 /// Colour of the screenshot confirmation toast at opacity `alpha`: the
@@ -290,6 +324,7 @@ fn spawn_screenshot_toast(mut commands: Commands) {
             color: Color::srgba(0.0, 0.0, 0.0, 0.8),
         },
         TextLayout::justify(Justify::Center),
+        UiTransform::IDENTITY,
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),
@@ -336,12 +371,21 @@ fn screenshot_hotkey(
 /// linear fade envelope ([`screenshot_toast_alpha`]) during the final
 /// [`SCREENSHOT_TOAST_FADE_S`] seconds. Also drives the arm-time font-size pop
 /// ([`screenshot_toast_font_size`]): 18 px up to ~22 px, decaying linearly
-/// over [`SCREENSHOT_TOAST_POP_S`]. Hidden whenever the fade envelope is zero.
+/// over [`SCREENSHOT_TOAST_POP_S`]. Drives the synced vertical settle slide
+/// ([`screenshot_toast_slide_px`]) through `UiTransform.translation` y over
+/// the same pop window, starting 8 px below rest at arm and easing up to 0.
+/// Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
     mut toast: ResMut<ScreenshotToast>,
     mut nodes: Query<
-        (&mut Text, &mut Visibility, &mut TextColor, &mut TextFont),
+        (
+            &mut Text,
+            &mut Visibility,
+            &mut TextColor,
+            &mut TextFont,
+            &mut UiTransform,
+        ),
         With<ScreenshotToastText>,
     >,
 ) {
@@ -355,19 +399,24 @@ fn update_screenshot_toast(
     let t = time.elapsed_secs();
     let alpha = screenshot_toast_pulse_alpha(toast.timer, t);
     if alpha <= 0.0 {
-        for (_, mut vis, _, _) in &mut nodes {
+        for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
     let next_size = FontSize::Px(screenshot_toast_font_size(toast.timer));
-    for (mut text, mut vis, mut color, mut font) in &mut nodes {
+    let slide = screenshot_toast_slide_px(toast.timer);
+    for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
         }
         color.0 = screenshot_toast_color_at(alpha, t);
         if font.font_size != next_size {
             font.font_size = next_size;
+        }
+        let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+        if tr.translation != target {
+            tr.translation = target;
         }
         *vis = Visibility::Inherited;
     }
@@ -728,6 +777,135 @@ mod tests {
         let first = screenshot_toast_font_size(total).to_bits();
         let second = screenshot_toast_font_size(total).to_bits();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn screenshot_toast_slide_px_settles_and_guards() {
+        let slide = SCREENSHOT_TOAST_SLIDE_PX;
+        let total = SCREENSHOT_TOAST_S;
+        let pop = SCREENSHOT_TOAST_POP_S;
+        assert!((slide - 8.0).abs() < 1e-6, "slide {slide} != 8.0");
+        assert!((total - 1.4).abs() < 1e-6, "total {total} != 1.4");
+        assert!((pop - 0.24).abs() < 1e-6, "pop {pop} != 0.24");
+
+        // At arm the toast starts the full distance below rest.
+        let arm = screenshot_toast_slide_px(total);
+        assert!((arm - slide).abs() < 1e-5, "arm {arm} != slide {slide}");
+
+        // Linear midpoint and end of the pop window.
+        let mid = screenshot_toast_slide_px(total - pop * 0.5);
+        assert!((mid - slide * 0.5).abs() < 1e-5, "midpoint {mid} != 4.0");
+        assert!((mid - 4.0).abs() < 1e-5, "midpoint {mid} != 4.0");
+        let end = screenshot_toast_slide_px(total - pop);
+        assert!(end.abs() < 1e-5, "end of pop {end} != 0.0");
+
+        // Guards: zero, settled, negative and non-finite timers are at rest.
+        for timer in [
+            0.0_f32,
+            0.5,
+            1.0,
+            total - pop,
+            total - pop - 0.5,
+            -0.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let offset = screenshot_toast_slide_px(timer);
+            assert!(offset.abs() < 1e-6, "timer {timer} -> {offset}, expected 0");
+        }
+
+        // Timers longer than the total clamp at the full offset.
+        let clamped = screenshot_toast_slide_px(total + 1.0);
+        assert!(
+            (clamped - slide).abs() < 1e-5,
+            "clamped {clamped} != {slide}"
+        );
+
+        // Ascending sweep toward arm: finite, bounded, deterministic and
+        // non-decreasing as the timer grows.
+        let mut previous = screenshot_toast_slide_px(0.0);
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let offset = screenshot_toast_slide_px(timer);
+            assert!(offset.is_finite(), "non-finite at timer {timer}");
+            assert!(
+                (0.0..=slide + 1e-5).contains(&offset),
+                "out of bounds at timer {timer}: {offset}"
+            );
+            assert_eq!(offset, screenshot_toast_slide_px(timer));
+            assert!(
+                offset >= previous - 1e-6,
+                "slide decreased at timer {timer}: {offset} < {previous}"
+            );
+            previous = offset;
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_slide_px_syncs_with_pop_window() {
+        let slide = SCREENSHOT_TOAST_SLIDE_PX;
+        let pop = SCREENSHOT_TOAST_POP_S;
+        let base = SCREENSHOT_TOAST_BASE_FONT_PX;
+        let amp = SCREENSHOT_TOAST_POP_SCALE_AMP;
+        let total = SCREENSHOT_TOAST_S;
+
+        for f in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let timer = total - pop * f;
+            let offset = screenshot_toast_slide_px(timer);
+            let expected = slide * (1.0 - f);
+            assert!(
+                (offset - expected).abs() < 1e-5,
+                "f {f}: slide {offset} != {expected}"
+            );
+            assert_eq!(offset, screenshot_toast_slide_px(timer));
+        }
+
+        // At arm both the font-size pop and the settle slide start at full.
+        let arm_timer = total;
+        let arm_size = screenshot_toast_font_size(arm_timer);
+        let arm_peak = base * (1.0 + amp);
+        assert!(
+            (arm_size - arm_peak).abs() < 1e-4,
+            "arm size {arm_size} != {arm_peak}"
+        );
+        assert!(
+            (arm_size - 21.96).abs() < 1e-4,
+            "arm size {arm_size} != 21.96"
+        );
+        assert!(
+            (screenshot_toast_slide_px(arm_timer) - slide).abs() < 1e-5,
+            "arm slide should be full {slide}"
+        );
+
+        // At the end of the pop window both settle together.
+        let end_timer = total - pop;
+        let end_size = screenshot_toast_font_size(end_timer);
+        assert!(
+            (end_size - base).abs() < 1e-5,
+            "end size {end_size} != {base}"
+        );
+        assert!(
+            (end_size - 18.0).abs() < 1e-5,
+            "end size {end_size} != 18.0"
+        );
+        assert!(
+            screenshot_toast_slide_px(end_timer).abs() < 1e-5,
+            "end slide should be 0.0"
+        );
+
+        // Midpoint of the pop window: half slide and half pop.
+        let mid_timer = total - pop * 0.5;
+        let mid_slide = screenshot_toast_slide_px(mid_timer);
+        assert!(
+            (mid_slide - 4.0).abs() < 1e-5,
+            "mid slide {mid_slide} != 4.0"
+        );
+        let mid_size = screenshot_toast_font_size(mid_timer);
+        assert!(
+            (mid_size - 19.98).abs() < 1e-4,
+            "mid size {mid_size} != 19.98"
+        );
     }
 
     #[test]
