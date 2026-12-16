@@ -6,7 +6,11 @@
 //! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`]),
 //! ammo counter +
 //! reload bar, dynamic spread crosshair (ticks tint red-orange while the
-//! aim ray intersects a live enemy, see [`crosshair_color`]), hitmarker,
+//! aim ray intersects a live enemy, and that enemy-target tint gently
+//! breathes between [`CROSS_TARGET_COLOR`] (trough) and
+//! [`CROSS_TARGET_PULSE_COLOR`] (warm brighter crest) at
+//! [`CROSS_TARGET_PULSE_RAD_PER_S`] via [`crosshair_target_pulse_color`] /
+//! [`crosshair_color_at`], see [`crosshair_color`]), hitmarker,
 //! kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette (the low-HP pulse warms its red tint toward hot orange at the
@@ -170,7 +174,14 @@
 //!   as the fire path, occluded by closer world geometry; [`aim_direction`],
 //!   [`crosshair_hits_target`]); tick tint precedence is reload dim > hit
 //!   (white) / kill (red-orange) flash > enemy-target red-orange > normal
-//!   white ([`crosshair_color`]).
+//!   white ([`crosshair_color`]). While the enemy-target tint is live (not
+//!   reloading or flashing a hit) the ticks gently breathe between
+//!   [`CROSS_TARGET_COLOR`] (trough) and [`CROSS_TARGET_PULSE_COLOR`] (warm
+//!   brighter crest) at [`CROSS_TARGET_PULSE_RAD_PER_S`] rad/s via
+//!   [`crosshair_target_pulse_color`]`(t)` /
+//!   [`crosshair_color_at`]`(reloading, hit, killed, on_enemy, t)`; non-finite
+//!   time falls back to [`CROSS_TARGET_COLOR`] and reload/hit/kill/normal
+//!   precedence is unchanged.
 //! - Compass: `CameraState.yaw` (local camera heading). In a live match,
 //!   while the local player is outside the zone and the zone centre lies
 //!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
@@ -717,6 +728,14 @@ const CROSS_KILL_COLOR: Color = Color::srgba(1.0, 0.55, 0.45, 1.0);
 /// `CROSS_COLOR` only; the reloading dim and the hitmarker hit/kill flash
 /// stay on top (see [`crosshair_color`]).
 const CROSS_TARGET_COLOR: Color = Color::srgba(1.0, 0.28, 0.22, 0.95);
+/// Brighter warm orange-red crest of the enemy-target crosshair tint breath:
+/// while the aim ray sits on a live enemy (and not reloading or flashing a
+/// hit), the ticks breathe between [`CROSS_TARGET_COLOR`] (trough) and this
+/// brighter, fully opaque crest in sync with the target-lock pulse.
+pub const CROSS_TARGET_PULSE_COLOR: Color = Color::srgba(1.0, 0.55, 0.38, 1.0);
+/// Angular rate (radians per second) of the enemy-target crosshair tint
+/// breath (~2.09 s per full cycle at 3.0 rad/s).
+pub const CROSS_TARGET_PULSE_RAD_PER_S: f32 = 3.0;
 /// Radius (m) of the enemy target cylinder around a remote player's centre
 /// (interpolated feet + 0.9 m). Matches the local fire path in `game.rs`
 /// so the red crosshair cue lines up with what a shot would hit.
@@ -2465,6 +2484,49 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
         CROSS_TARGET_COLOR
     } else {
         CROSS_COLOR
+    }
+}
+
+/// Breathing enemy-target colour for the dynamic crosshair ticks at time `t`
+/// seconds: non-finite `t` returns [`CROSS_TARGET_COLOR`] exactly (no pulse);
+/// otherwise `s = 0.5 + 0.5 * sin(t * CROSS_TARGET_PULSE_RAD_PER_S)` and each
+/// sRGBA channel (including alpha) interpolates linearly from
+/// [`CROSS_TARGET_COLOR`] (s = 0, trough) to [`CROSS_TARGET_PULSE_COLOR`]
+/// (s = 1, crest), so t = 0 sits at the midpoint (1.0, 0.415, 0.30, 0.975).
+/// Always finite, each channel bounded between base and crest, periodic with
+/// `TAU / CROSS_TARGET_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn crosshair_target_pulse_color(t: f32) -> Color {
+    if !t.is_finite() {
+        return CROSS_TARGET_COLOR;
+    }
+    let s = 0.5 + 0.5 * (t * CROSS_TARGET_PULSE_RAD_PER_S).sin();
+    let base = CROSS_TARGET_COLOR.to_srgba();
+    let crest = CROSS_TARGET_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        base.red + (crest.red - base.red) * s,
+        base.green + (crest.green - base.green) * s,
+        base.blue + (crest.blue - base.blue) * s,
+        base.alpha + (crest.alpha - base.alpha) * s,
+    )
+}
+
+/// Final crosshair tick colour at time `t` seconds: when the aim ray is on a
+/// live enemy and no reload or hit flash takes precedence (`!reloading &&
+/// !hit && on_enemy`) it returns [`crosshair_target_pulse_color`]`(t)`;
+/// every other combination delegates exactly to the unchanged
+/// [`crosshair_color`]`(reloading, hit, killed, on_enemy)`. Always finite
+/// and deterministic. Pure.
+pub fn crosshair_color_at(
+    reloading: bool,
+    hit: bool,
+    killed: bool,
+    on_enemy: bool,
+    t: f32,
+) -> Color {
+    if !reloading && !hit && on_enemy {
+        crosshair_target_pulse_color(t)
+    } else {
+        crosshair_color(reloading, hit, killed, on_enemy)
     }
 }
 
@@ -5388,12 +5450,14 @@ fn update_hud(
     };
     // Reload dim wins; otherwise an active hitmarker flashes the ticks
     // white (red-orange on a confirmed kill), then the enemy-target tint
-    // (red-orange), else the normal colour.
-    let cross_color = crosshair_color(
+    // (red-orange gently breathing between trough and warm crest while
+    // locked on), else the normal colour.
+    let cross_color = crosshair_color_at(
         local.reloading > 0.0,
         show_hit,
         local.last_hit_killed,
         on_enemy,
+        t,
     );
     for row in panels_texts.p2().iter_mut() {
         let CrosshairTickRowItem {
@@ -9359,6 +9423,140 @@ mod tests {
         let s = CROSS_TARGET_COLOR.to_srgba();
         assert!(s.red > s.green && s.red > s.blue, "not red-dominant: {s:?}");
         assert!(s.alpha > 0.0, "alpha must be positive: {s:?}");
+    }
+
+    #[test]
+    fn crosshair_target_pulse_color_breathes_and_guards() {
+        use std::f32::consts::TAU;
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+
+        let base_color = CROSS_TARGET_COLOR;
+        let crest_color = CROSS_TARGET_PULSE_COLOR;
+        let rate = CROSS_TARGET_PULSE_RAD_PER_S;
+        let base = rgba(base_color);
+        let crest = rgba(crest_color);
+        assert_close(base, [1.0, 0.28, 0.22, 0.95], 1e-6, "base");
+        assert_close(crest, [1.0, 0.55, 0.38, 1.0], 1e-6, "crest");
+        assert!((rate - 3.0).abs() <= 1e-6, "rate {rate}");
+        for (b, c) in base.iter().zip(crest.iter()) {
+            assert!(b.is_finite() && c.is_finite(), "non-finite {b} / {c}");
+            assert!((0.0..=1.0).contains(b), "base out of range {b}");
+            assert!((0.0..=1.0).contains(c), "crest out of range {c}");
+        }
+        for (b, c) in base.iter().zip(crest.iter()).take(3) {
+            assert!(c >= b, "crest RGB must be >= base: {b} vs {c}");
+        }
+        assert!(crest[3] >= base[3], "crest alpha must be >= base alpha");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(crosshair_target_pulse_color(bad));
+            assert_close(got, base, 1e-6, "non-finite time fallback");
+        }
+        let mid = rgba(crosshair_target_pulse_color(0.0));
+        assert_close(mid, [1.0, 0.415, 0.30, 0.975], 1e-5, "midpoint t=0");
+        let tc = TAU / (4.0 * rate);
+        let tt = 3.0 * tc;
+        let at_crest = rgba(crosshair_target_pulse_color(tc));
+        let at_trough = rgba(crosshair_target_pulse_color(tt));
+        assert_close(at_crest, crest, 1e-5, "crest time");
+        assert_close(at_trough, base, 1e-5, "trough time");
+        let period = TAU / rate;
+        for i in 0..=100 {
+            let t = period * i as f32 / 100.0;
+            let a = rgba(crosshair_target_pulse_color(t));
+            let b = rgba(crosshair_target_pulse_color(t));
+            assert_eq!(a, b, "pulse must be deterministic at t={t}");
+            for ((v, lo), hi) in a.iter().zip(base.iter()).zip(crest.iter()) {
+                assert!(v.is_finite(), "non-finite sweep value at t={t}");
+                let lo_bound = lo.min(*hi) - 1e-5;
+                let hi_bound = lo.max(*hi) + 1e-5;
+                assert!(
+                    (lo_bound..=hi_bound).contains(v),
+                    "sweep value {v} out of bounds [{lo_bound}, {hi_bound}] at t={t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crosshair_color_at_pulses_only_target_state() {
+        use std::f32::consts::TAU;
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+
+        let rate = CROSS_TARGET_PULSE_RAD_PER_S;
+        let tc = TAU / (4.0 * rate);
+        let tt = 3.0 * tc;
+        let base = rgba(CROSS_TARGET_COLOR);
+        let crest = rgba(CROSS_TARGET_PULSE_COLOR);
+        let at_tc = rgba(crosshair_color_at(false, false, false, true, tc));
+        let at_tt = rgba(crosshair_color_at(false, false, false, true, tt));
+        assert_close(
+            at_tc,
+            rgba(crosshair_target_pulse_color(tc)),
+            1e-6,
+            "target at crest time",
+        );
+        assert_close(
+            at_tt,
+            rgba(crosshair_target_pulse_color(tt)),
+            1e-6,
+            "target at trough time",
+        );
+        assert_close(at_tc, crest, 1e-5, "target crest");
+        assert_close(at_tt, base, 1e-5, "target trough");
+        assert_eq!(
+            at_tc,
+            rgba(crosshair_color_at(false, false, false, true, tc)),
+            "target pulse must be deterministic"
+        );
+        let plain_target = rgba(crosshair_color(false, false, false, true));
+        assert!(
+            (at_tc[1] - plain_target[1]).abs() > 0.05,
+            "crest must differ visibly from flat target tint in green"
+        );
+        let non_target = [
+            (true, false, false, true),
+            (true, true, true, true),
+            (false, true, false, true),
+            (false, true, true, true),
+            (false, true, false, false),
+            (false, false, false, false),
+            (false, false, true, false),
+        ];
+        for (r, h, k, e) in non_target {
+            let plain = rgba(crosshair_color(r, h, k, e));
+            for t in [tc, tt] {
+                let got = rgba(crosshair_color_at(r, h, k, e, t));
+                assert_close(got, plain, 1e-6, "non-target state must delegate");
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(crosshair_color_at(false, false, false, true, bad));
+            assert_close(got, base, 1e-6, "non-finite t target fallback");
+        }
     }
 
     #[test]
