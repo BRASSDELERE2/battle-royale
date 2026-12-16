@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1061)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1063)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8052,6 +8052,36 @@
   `reload_bar_live_color_eased_matches_legacy_and_smoothsteps_interior`
   added (existing reload-bar and ammo-bar tests unchanged; 1014 tests at
   merge: 1012 baseline + 2).
+- **Cubic smoothstep eased slide camera roll (#1063)**: `game.rs` adds
+  documented public pure `slide_camera_roll_eased(tilt)` right after the
+  legacy `slide_camera_roll`: non-finite `tilt` -> exactly `0.0`; else
+  `t = tilt.clamp(0.0, 1.0)`, cubic smoothstep `s = t * t * (3.0 - 2.0 *
+  t)` and returns `SLIDE_ROLL_RAD * s` (`SLIDE_ROLL_RAD = -0.06` rad,
+  about -3.4 deg; negative rolls the view left/clockwise into the
+  slide). Guards and endpoints: non-finite `[NAN, INF, NEG_INF]` -> `0.0`
+  exactly, tilt <= 0 (`0.0`, `-0.5`) -> `0.0` exactly, tilt >= 1 (`1.0`,
+  `2.0`) -> `-0.06` within 1e-6; exact interior values tilt `0.25` ->
+  `0.15625 * -0.06 = -0.009375` (legacy linear `-0.015`), `0.5` ->
+  `-0.03` (equals legacy), `0.75` -> `0.84375 * -0.06 = -0.050625`
+  (legacy `-0.045`), near upright `0.01` -> ~`-1.788e-5` (magnitude <=
+  `1e-3 * 0.06`), near full `0.99` -> ~`-0.059982` (>= roll - 1e-5 and
+  <= roll * 0.999); bounded `SLIDE_ROLL_RAD..=0.0` (`-0.06..=0.0`),
+  non-increasing in tilt (more negative as tilt rises), zero slope at
+  upright and at full slide tilt, finite/deterministic/pure. Runtime
+  `update_camera` adds `+ slide_camera_roll_eased(local.slide_tilt)` to
+  the shared roll (`camera_punch_roll(punch_w) +
+  slide_camera_roll_eased(local.slide_tilt) + local.strafe_lean +
+  hit_flinch_roll(flinch_w)`); the raw slide tilt smoothing via
+  `slide_tilt_target(move_state)` / `slide_tilt_step_for` stays unchanged.
+  Legacy linear `slide_camera_roll` keeps its body/signature unchanged
+  (non-finite -> `0.0`, else `tilt.clamp(0.0, 1.0) * SLIDE_ROLL_RAD`) and
+  is marked `#[allow(dead_code)]` as a compatibility/test curve. Module
+  docs, `SLIDE_ROLL_RAD` and `LocalPlayer::slide_tilt` field docs and the
+  `update_camera` comment updated; tests
+  `slide_camera_roll_eased_settles_smoothly` and
+  `slide_camera_roll_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing legacy tests unchanged; 1016 tests at merge: 1014 baseline +
+  2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

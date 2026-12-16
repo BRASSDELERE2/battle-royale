@@ -2557,8 +2557,24 @@ Working, in the current build:
   scale, so heavy weapons lean into and out of the slide roll a little
   slower while the SMG snaps quicker, and rifle/unknown/empty ids
   reproduce `slide_tilt_step` exactly), wired into `update_viewmodel`,
-  with roll amplitude `SLIDE_ROLL_RAD`, `slide_camera_roll` and offsets
-  unchanged), a slight strafe bank (up to 0.02 rad /
+  and the display roll now maps the smoothed raw weight through the
+  cubic smoothstep pure helper `slide_camera_roll_eased(tilt)` instead
+  of the legacy linear `slide_camera_roll`: non-finite `tilt` -> `0.0`
+  exactly; otherwise `t = tilt.clamp(0.0, 1.0)`, `s = t * t * (3.0 - 2.0
+  * t)` and `SLIDE_ROLL_RAD * s` (`SLIDE_ROLL_RAD = -0.06` rad / about
+  -3.4 deg, negative rolls the view left/clockwise into the slide), so
+  tilt <= 0 -> `0.0` exactly and tilt >= 1 -> `-0.06`; quarter tilt
+  `0.25` -> `-0.009375` (legacy `-0.015`), half `0.5` -> `-0.03` (equal
+  to legacy), three-quarter `0.75` -> `-0.050625` (legacy `-0.045`),
+  near upright `0.01` -> ~`-1.788e-5`, near full `0.99` ->
+  ~`-0.059982` (zero slope at upright and full slide tilt), bounded
+  `-0.06..=0.0`, non-increasing in tilt (more negative as tilt rises),
+  finite/deterministic/pure, wired into `update_camera` as
+  `+ slide_camera_roll_eased(local.slide_tilt)` in the shared roll next
+  to `camera_punch_roll`, with the raw tilt smoothing via
+  `slide_tilt_step_for` unchanged and the legacy linear
+  `slide_camera_roll` keeping its body/signature unchanged and marked
+  `#[allow(dead_code)]`), a slight strafe bank (up to 0.02 rad /
   ~1.15 deg, eased in `update_camera` and shared by the world and
   viewmodel cameras; the strafe-bank easing rate now scales per weapon via
   `strafe_lean_response_scale(weapon_id)` (sniper 0.85, shotgun 0.9, lmg
