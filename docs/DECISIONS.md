@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#774)
+## Client feature/graphics pass (2026-12-15, PRs #394-#775)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3689,6 +3689,37 @@
   `viewmodel_strafe_lag_step_for_scales_response_and_guards` added (60 Hz
   frames to reach 90% of max easing: smg 10, rifle 13, sniper 16; ease-out
   ends at exactly 0.0 within 120 frames for every id; 699 tests at merge).
+- **Zone-wall boundary-breach flash (#775)**: `zone_fx.rs` adds
+  `pub const ZONE_WALL_BREACH_FLASH_S: f32 = 0.45` and
+  `pub const ZONE_WALL_BREACH_FLASH_AMP: f32 = 0.35` right after
+  `ZONE_WALL_CLOSE_EPS_M`, plus pure helpers after `wall_close_flash`:
+  `wall_breach_flash(timer)` returns 0.0 for non-finite or non-positive
+  timers, else `ZONE_WALL_BREACH_FLASH_AMP * (timer /
+  ZONE_WALL_BREACH_FLASH_S).clamp(0.0, 1.0)` (peak 0.35 at `timer >= 0.45`,
+  linear decay to 0; the amp is kept below
+  `ZONE_WALL_CLOSE_FLASH_AMP = 0.45` so the existing flash clamp in
+  `wall_tint_rgb_flash` never truncates it); `wall_breach_edge(prev_outside,
+  outside)` is `prev_outside == Some(false) && outside` (true only on an
+  inside-to-outside edge while the wall is shown; `None` on the first shown
+  frame or after hidden never fires); `wall_flash_combined(close_flash,
+  breach_flash)` takes the larger of the two values, each clamped to
+  `0.0..=ZONE_WALL_CLOSE_FLASH_AMP` with any non-finite input treated as
+  0.0 (bounded 0.0..=0.45, finite and deterministic). `update_zone_wall`
+  gains `last_outside: Local<Option<bool>>` and `breach_timer:
+  Local<f32>`: while the wall is shown an inside-to-outside edge arms
+  `breach_timer = ZONE_WALL_BREACH_FLASH_S`, otherwise a positive finite
+  `dt` decays it toward 0.0 and a non-finite timer resets to 0.0, then
+  `last_outside = Some(outside)`; while hidden both reset (`None` / 0.0).
+  `flash = wall_flash_combined(wall_close_flash(*close_timer),
+  wall_breach_flash(*breach_timer))` feeds `wall_base_color_flash(*blend,
+  alpha, flash)`; the closing-flash top-up/decay logic, danger blend,
+  pulse, `wall_close_flash`, `wall_tint_rgb_flash` and
+  `wall_base_color_flash` are unchanged. Module "Breach flash" paragraph,
+  constant docs and `update_zone_wall` doc updated; tests
+  `wall_breach_flash_decays_from_peak_and_guards`,
+  `wall_breach_edge_only_fires_on_inside_to_outside` and
+  `wall_flash_combined_caps_takes_max_and_guards` added (existing tests
+  unchanged; 700 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

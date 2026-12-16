@@ -902,6 +902,22 @@ Working, in the current build:
   0.6 s after shrinking stops, hidden walls reset the radius tracking and
   timer (the first shown frame never flashes), and at flash 0 the colour
   equals `wall_base_color_blend`,
+  and crossing from inside the zone to outside it while the wall is shown
+  now fires a separate one-shot boundary-breach flash:
+  `wall_breach_edge(prev_outside, outside)` detects the inside-to-outside
+  edge (`Some(false)` -> `true`, so the first shown frame or the frame
+  after the wall was hidden never fires), `wall_breach_flash(timer)` decays
+  linearly over `ZONE_WALL_BREACH_FLASH_S = 0.45` s from
+  `ZONE_WALL_BREACH_FLASH_AMP = 0.35` (kept below the closing-flash peak)
+  to 0.0 (non-finite/non-positive timers -> 0.0), and
+  `wall_flash_combined(close_flash, breach_flash)` takes the larger of the
+  closing and breach flashes (each clamped to
+  0.0..=ZONE_WALL_CLOSE_FLASH_AMP = 0.45, non-finite -> 0.0), wired in
+  `update_zone_wall` with `last_outside` / `breach_timer` locals (armed on
+  the edge, decayed by dt, both reset while hidden) before
+  `wall_base_color_flash`, so both flashes compose without exceeding the
+  existing brightness clamp; closing-flash logic, danger blend, pulse and
+  existing helpers are unchanged,
   while geometry, visibility and the top-to-ground fade are
   unchanged),
   floating weapon crates over floor loot tinted per weapon with
