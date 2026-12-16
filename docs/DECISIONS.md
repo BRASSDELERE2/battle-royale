@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#798)
+## Client feature/graphics pass (2026-12-15, PRs #394-#800)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4017,6 +4017,25 @@
   updated; tests `grapple_anchor_attach_glow_flashes_and_guards` and
   `grapple_anchor_attach_glow_scales_glow_colors` added (existing tests
   unchanged; 727 tests at merge).
+- **Menu splash vertical bob (#800)**: `menu.rs` adds
+  `pub const SPLASH_BOB_AMP_PX: f32 = 2.0` right after
+  `SPLASH_ROT_AMP_DEG`, plus pure
+  `pub fn splash_pulse_bob_px(t: f32) -> f32` right after
+  `splash_pulse_rotation_deg`: non-finite `t` returns 0.0, otherwise
+  `SPLASH_BOB_AMP_PX * (t * SPLASH_PULSE_RAD_PER_S).sin()`, the same
+  6.0 rad/s sine phase as `splash_pulse_scale`, `splash_pulse_tint` and
+  `splash_pulse_rotation_deg` (+2 px up on screen at the pulse crest, -2 px
+  down at the trough, 0 at zero crossings; bounded -2.0..=2.0 px, periodic
+  with `TAU / 6.0` (~1.047 s), finite and deterministic). `pulse_splash`
+  computes `let bob = splash_pulse_bob_px(t);` and writes
+  `tr.translation = Val2::new(Val::Px(0.0), Val::Px(-bob));` (Bevy UI screen
+  Y grows downward, so negative Y floats the splash up when bob is
+  positive); `UiTransform.scale`/`.rotation` and `TextColor` writes, spawn
+  code and existing helpers stay unchanged. Module splash paragraph,
+  constant/helper docs and the `pulse_splash` doc comment updated; tests
+  `splash_pulse_bob_px_follows_phase_and_guards` and
+  `splash_pulse_bob_px_same_phase_as_scale_tint_and_tilt` added (existing
+  tests unchanged; 729 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
