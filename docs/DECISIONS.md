@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#891)
+## Client feature/graphics pass (2026-12-15, PRs #394-#893)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5255,6 +5255,27 @@
   `hit_pop_tumble_angle_scale_eases_and_guards` and
   `hit_pop_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added
   (existing tests unchanged; 829 tests at merge).
+- **Kill-feed row fade-tail slide-out (#893)**: `hud.rs` adds documented
+  public constant `FEED_EXIT_PX: f32 = 8.0` right after `FEED_SLIDE_PX`
+  (12.0), plus documented pure guarded `pub fn feed_exit_px(age: f32) ->
+  f32` right after `feed_slide_px`: non-finite `age` returns 0.0 exactly;
+  otherwise `fade_start = FEED_TTL_S - FEED_FADE_S` (5.0) and
+  `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, returning
+  `FEED_EXIT_PX * f`, so it is 0.0 through the first 5.0 s, ramps linearly
+  from 0 to 8 px across the final `FEED_FADE_S` (1.0 s) fade-out tail, and
+  clamps at 8 px for older ages. Always finite, bounded `0.0..=8.0`,
+  non-decreasing with age, deterministic. Wired in `update_hud`'s
+  kill-feed loop: `let exit = feed_exit_px(*age);` after `slide`, and the
+  target translation becomes `Val2::new(Val::Px(-(slide + exit)),
+  Val::Px(0.0))` (negative X = left on screen because screen X grows
+  rightward), still written only when changed, so rows slide in from 12 px
+  left to rest, rest mid-life, then drift an extra 8 px further left while
+  fading out. Fade-in slide, fade-out alpha, colour rules, font-size pop
+  and visibility stay untouched. Module Kill feed bullet and the comment
+  above the kill-feed loop updated; tests
+  `feed_exit_px_slides_out_and_guards` and
+  `feed_exit_px_composes_with_slide_in` added (existing tests unchanged;
+  831 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

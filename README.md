@@ -800,8 +800,19 @@ Working, in the current build:
   `UiTransform.translation` x as `-slide` (negative X is left because
   screen X grows rightward) only when changed and in sync with the
   fade-in alpha (`UiTransform::IDENTITY` added to the pooled row spawn and
-  the `p4` query), while the text, intro fade-in `feed_fade_in_alpha`,
-  colour rules, 6 s TTL, row stacking, visibility and pooling stay
+  the `p4` query); during the final `FEED_FADE_S` (1.0 s) fade-out tail
+  (ages 5.0..6.0 s of `FEED_TTL_S` = 6.0) fading rows also drift an extra
+  `FEED_EXIT_PX = 8.0` px further left via the pure guarded
+  `feed_exit_px(age)` helper (`fade_start = FEED_TTL_S - FEED_FADE_S` =
+  5.0, `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, returning
+  `FEED_EXIT_PX * f`; 0 through the first 5.0 s, ramping linearly to 8 px
+  by age 6.0 and clamping at 8 px for older ages; non-finite age -> 0;
+  bounded 0..=8 px, non-decreasing with age, deterministic), written as
+  `-(slide + exit)` on pooled `FeedRow` nodes' `UiTransform.translation` x
+  (negative X is left) so rows slide in from 12 px left, rest mid-life,
+  then slide out an extra 8 px left while they fade, while the text, intro
+  fade-in `feed_fade_in_alpha`, fade-out alpha, colour rules, font-size
+  pop, 6 s TTL, row stacking, visibility and pooling stay
   unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
