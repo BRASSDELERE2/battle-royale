@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#920)
+## Client feature/graphics pass (2026-12-15, PRs #394-#923)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5643,6 +5643,49 @@
   docs updated; tests `menu_backdrop_alpha_breathes_bounded_and_guards` and
   `menu_backdrop_color_keeps_rgb_and_is_periodic` added (existing tests
   unchanged; 861 tests at merge).
+- **Audio toast fade-tail font recede (#922)**: `audio.rs` adds documented
+  public constant `AUDIO_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12` right after
+  `AUDIO_TOAST_EXIT_PX` (6.0) and documented pure guarded
+  `pub fn audio_toast_exit_shrink_scale(timer: f32) -> f32` right after
+  `audio_toast_exit_px`: non-finite `timer` returns 1.0 (no shrink);
+  otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` (`0.4`) and
+  it returns `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+  AUDIO_TOAST_FADE_S)`, so the toast keeps full size (1.0) while `timer >=
+  0.4` and recedes linearly to 1.0 - 0.12 = 0.88 as the timer runs from the
+  fade start down to 0, clamping at 0.88 for negative timers; bounded
+  `[0.88, 1.0]`, positive, non-decreasing as `timer` grows, finite and
+  deterministic. Wired in `update_audio_toast` as
+  `let next_size = FontSize::Px(audio_toast_font_size(toast.timer) *
+  audio_toast_exit_shrink_scale(toast.timer));`, composed with the
+  unchanged arm-time font pop (`AUDIO_TOAST_BASE_FONT_PX = 18.0`,
+  `AUDIO_TOAST_POP_SCALE_AMP = 0.22` peak 21.96 px, `AUDIO_TOAST_POP_S =
+  0.24`; the pop settles at timer 0.96, well before the 0.4 s fade tail
+  starts), so the live font size spans 15.84 px..21.96 px; alpha pulse,
+  tint breath, slide, exit float and all other helpers unchanged. Module
+  toast paragraph, `update_audio_toast` doc comment and const/helper docs
+  updated; tests `audio_toast_exit_shrink_scale_shrinks_in_fade_and_guards`
+  and `audio_toast_exit_shrink_scale_composes_with_font_pop` added
+  (existing tests unchanged; 863 tests at merge).
+- **Brass casing spawn scale pop (#923)**: `vfx.rs` adds documented public
+  constants right after `SPARK_SPAWN_POP_AMP`: `CASING_SPAWN_POP_S: f32 =
+  0.07` and `CASING_SPAWN_POP_AMP: f32 = 0.22`, plus documented pure guarded
+  `pub fn casing_spawn_pop(age: f32) -> f32` right after `spark_spawn_pop`:
+  non-finite `age` or `age >= CASING_SPAWN_POP_S` returns 1.0; `age <= 0.0`
+  returns `1.0 + CASING_SPAWN_POP_AMP` (1.22); otherwise
+  `1.0 + CASING_SPAWN_POP_AMP * (1.0 - (age / CASING_SPAWN_POP_S).clamp(0.0,
+  1.0))`, decaying linearly back to 1.0 over 0.07 s in sync with the casing
+  fade shrink; bounded `[1.0, 1.22]`, non-increasing as `age` grows, finite
+  and deterministic. Wired in `update_vfx`'s particle loop: the `spawn_pop`
+  match adds `ParticleKind::Casing => casing_spawn_pop(p.age),` alongside
+  the unchanged `ParticleKind::Spark => spark_spawn_pop(p.age)` and
+  `_ => 1.0`, with `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`
+  layered on the unchanged casing shrink curve
+  `p.size * fade.powf(0.4).max(0.05)`; dust, muzzle smoke, chips, hit pops,
+  decals, physics, tumble easing and emission unchanged. Module docs
+  particle paragraph, `ParticleKind::Casing` doc comment, const/helper docs
+  and `spawn_pop` comment updated; tests `casing_spawn_pop_pops_and_settles`
+  and `casing_spawn_pop_composes_with_fade_shrink` added (existing tests
+  unchanged; 865 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
