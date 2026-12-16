@@ -96,7 +96,17 @@
 //! from the wordmark's 1.4 rad/s) via the pure guarded `footer_hint_tint(t)`
 //! / `footer_hint_color(t)` helpers (non-finite time falls back to the base
 //! tint; `t = 0` sits at the midpoint 0.735, 0.745, 0.79), written to the
-//! hint `TextColor` per frame in `pulse_footer_hint` only when it changed,
+//! hint `TextColor` per frame in `pulse_footer_hint` only when it changed;
+//! the full-screen dark warm overlay behind the menu content
+//! (`MenuBackdropOverlay`) also breathes its alpha around
+//! `MENU_BACKDROP_ALPHA_BASE` (0.40) by plus/minus `MENU_BACKDROP_BREATH_AMP`
+//! (0.05) at `MENU_BACKDROP_BREATH_RAD_PER_S` (0.9 rad/s, ~6.98 s per cycle,
+//! `TAU / 0.9`) via the pure guarded `menu_backdrop_alpha(t)` /
+//! `menu_backdrop_color(t)` helpers (non-finite time falls back to base alpha
+//! 0.40 exactly; alpha bounded 0.35..=0.45, always positive, periodic and
+//! deterministic; RGB fixed at `[0.03, 0.02, 0.015]`), written to the overlay
+//! `BackgroundColor` per frame in `breathe_menu_backdrop` only when it
+//! changed,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, with the active hovered or
@@ -1462,6 +1472,20 @@ pub const FOOTER_HINT_TINT_CREST_RGB: [f32; 3] = [0.82, 0.84, 0.90];
 /// breath (~3.6 s per full cycle at 1.75 rad/s, distinct from the wordmark's
 /// 1.4 rad/s so the two texts do not breathe in lockstep).
 pub const FOOTER_HINT_BREATH_RAD_PER_S: f32 = 1.75;
+/// Base sRGB channels of the full-screen dark warm menu backdrop overlay
+/// behind the menu content (`MenuBackdropOverlay`): near-black with a
+/// faint warm brown cast. Alpha is layered by [`menu_backdrop_color`].
+pub const MENU_BACKDROP_RGB: [f32; 3] = [0.03, 0.02, 0.015];
+/// Base alpha of the menu backdrop overlay (0.40) around which the gentle
+/// breathing pulse oscillates, via [`menu_backdrop_alpha`].
+pub const MENU_BACKDROP_ALPHA_BASE: f32 = 0.40;
+/// Half-amplitude of the menu backdrop overlay alpha breath: alpha swings
+/// between `0.40 - 0.05` (0.35) at the trough and `0.40 + 0.05` (0.45) at
+/// the crest via [`menu_backdrop_alpha`], so the overlay never hides.
+pub const MENU_BACKDROP_BREATH_AMP: f32 = 0.05;
+/// Angular rate (radians per second) of the menu backdrop overlay alpha
+/// breath: ~6.98 s per cycle at 0.9 rad/s (`TAU / 0.9`).
+pub const MENU_BACKDROP_BREATH_RAD_PER_S: f32 = 0.9;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1715,6 +1739,7 @@ pub fn install(app: &mut App) {
                 pulse_splash,
                 pulse_wordmark,
                 pulse_footer_hint,
+                breathe_menu_backdrop,
             )
                 .chain(),
         );
@@ -2046,6 +2071,11 @@ struct WordmarkText;
 #[derive(Component)]
 struct FooterHintText;
 
+/// Marker on the full-screen dark warm overlay behind menu content whose
+/// alpha breathes via [`breathe_menu_backdrop`].
+#[derive(Component)]
+struct MenuBackdropOverlay;
+
 /// Re-roll the splash text whenever the menu transitions back into
 /// [`MenuScreen::Main`] from another screen (Back from Settings/Credits/
 /// Controls, or returning from a match via `Hidden`). Startup and
@@ -2188,6 +2218,32 @@ pub fn footer_hint_color(t: f32) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
+/// Alpha of the full-screen menu backdrop overlay at time `t` seconds: non-finite `t`
+/// returns `MENU_BACKDROP_ALPHA_BASE` (0.40) exactly; otherwise
+/// `MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()`,
+/// a slow alpha breath bounded `[0.35, 0.45]`, always positive, periodic with period
+/// `TAU / MENU_BACKDROP_BREATH_RAD_PER_S` (~6.98 s), finite and deterministic. Pure.
+pub fn menu_backdrop_alpha(t: f32) -> f32 {
+    if !t.is_finite() {
+        return MENU_BACKDROP_ALPHA_BASE;
+    }
+    MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()
+}
+
+/// Full `BackgroundColor` for the menu backdrop overlay at time `t` seconds: the fixed
+/// sRGB channels `MENU_BACKDROP_RGB` with alpha [`menu_backdrop_alpha`]`(t)`
+/// (non-finite `t` gives base alpha 0.40 exactly). RGB channels always keep the
+/// original `(0.03, 0.02, 0.015)`; alpha bounded `[0.35, 0.45]`; periodic with
+/// `TAU / MENU_BACKDROP_BREATH_RAD_PER_S`; finite and deterministic. Pure.
+pub fn menu_backdrop_color(t: f32) -> Color {
+    Color::srgba(
+        MENU_BACKDROP_RGB[0],
+        MENU_BACKDROP_RGB[1],
+        MENU_BACKDROP_RGB[2],
+        menu_backdrop_alpha(t),
+    )
+}
+
 /// Pulse the splash scale (classic wobble), rotation sway, vertical bob and
 /// tint while the menu is up, driven by the pure guarded
 /// [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
@@ -2242,6 +2298,22 @@ fn pulse_footer_hint(time: Res<Time>, mut q: Query<&mut TextColor, With<FooterHi
     for mut color in &mut q {
         if color.0 != want {
             color.0 = want;
+        }
+    }
+}
+
+/// Gently breathe the full-screen dark menu backdrop overlay's alpha via
+/// [`menu_backdrop_color`] at the current elapsed time, writing
+/// `BackgroundColor` only when it actually changed. RGB stays fixed warm
+/// near-black; menu content, dirt backdrop and all other UI stay untouched.
+fn breathe_menu_backdrop(
+    time: Res<Time>,
+    mut overlays: Query<&mut BackgroundColor, With<MenuBackdropOverlay>>,
+) {
+    let want = menu_backdrop_color(time.elapsed_secs());
+    for mut bg in &mut overlays {
+        if bg.0 != want {
+            bg.0 = want;
         }
     }
 }
@@ -2308,7 +2380,8 @@ fn spawn_menu(
             height: Val::Percent(100.0),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.03, 0.02, 0.015, 0.40)),
+        BackgroundColor(menu_backdrop_color(0.0)),
+        MenuBackdropOverlay,
         ChildOf(root),
         Name::new("MenuBackdropOverlay"),
     ));
@@ -5247,6 +5320,146 @@ mod tests {
                 footer_hint_color(t).to_srgba(),
                 "color not deterministic at t={t}"
             );
+        }
+    }
+
+    #[test]
+    fn menu_backdrop_alpha_breathes_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let base = MENU_BACKDROP_ALPHA_BASE;
+        let amp = MENU_BACKDROP_BREATH_AMP;
+        let rate = MENU_BACKDROP_BREATH_RAD_PER_S;
+
+        assert!((base - 0.40).abs() < 1e-6, "base {base}");
+        assert!((amp - 0.05).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 0.9).abs() < 1e-6, "rate {rate}");
+        assert!(base > 0.0 && base < 1.0, "base {base}");
+        assert!(amp > 0.0 && amp < base, "amp {amp} base {base}");
+        assert!(rate > 0.0, "rate {rate}");
+
+        // Non-finite time returns the base alpha exactly (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = menu_backdrop_alpha(bad);
+            assert_eq!(got, base, "non-finite t={bad} got {got}");
+        }
+
+        // t = 0 (sin 0 = 0) sits at the base alpha.
+        assert!(
+            (menu_backdrop_alpha(0.0) - base).abs() < 1e-6,
+            "t=0 alpha {}",
+            menu_backdrop_alpha(0.0)
+        );
+
+        // Crest and trough of the sine breath.
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        assert!(
+            (menu_backdrop_alpha(crest_t) - (base + amp)).abs() < 1e-5,
+            "crest alpha {}",
+            menu_backdrop_alpha(crest_t)
+        );
+        assert!(
+            (menu_backdrop_alpha(trough_t) - (base - amp)).abs() < 1e-5,
+            "trough alpha {}",
+            menu_backdrop_alpha(trough_t)
+        );
+
+        // Sweep over one full period: finite, bounded, positive, deterministic.
+        let period = TAU / rate;
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = menu_backdrop_alpha(t);
+            let again = menu_backdrop_alpha(t);
+            assert!(got.is_finite(), "non-finite at t={t}");
+            assert!(
+                (base - amp - 1e-5..=base + amp + 1e-5).contains(&got),
+                "out of bounds at t={t}: {got}"
+            );
+            assert!(got > 0.30, "too faint at t={t}: {got}");
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic t={t}");
+        }
+    }
+
+    #[test]
+    fn menu_backdrop_color_keeps_rgb_and_is_periodic() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let rgb = MENU_BACKDROP_RGB;
+        let base = MENU_BACKDROP_ALPHA_BASE;
+        let rate = MENU_BACKDROP_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+
+        for t in [0.0_f32, 0.31, 1.0, crest_t, trough_t] {
+            let got = menu_backdrop_color(t).to_srgba();
+            assert!((got.red - 0.03).abs() < 1e-6, "t={t} red {}", got.red);
+            assert!((got.green - 0.02).abs() < 1e-6, "t={t} green {}", got.green);
+            assert!((got.blue - 0.015).abs() < 1e-6, "t={t} blue {}", got.blue);
+            assert!(
+                (got.alpha - menu_backdrop_alpha(t)).abs() < 1e-6,
+                "t={t} alpha {}",
+                got.alpha
+            );
+        }
+
+        // Non-finite time keeps the fixed RGB and falls back to base alpha.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = menu_backdrop_color(bad).to_srgba();
+            assert!((got.red - rgb[0]).abs() < 1e-6, "t={bad} red {}", got.red);
+            assert!(
+                (got.green - rgb[1]).abs() < 1e-6,
+                "t={bad} green {}",
+                got.green
+            );
+            assert!(
+                (got.blue - rgb[2]).abs() < 1e-6,
+                "t={bad} blue {}",
+                got.blue
+            );
+            assert!(
+                (got.alpha - base).abs() < 1e-6,
+                "t={bad} alpha {}",
+                got.alpha
+            );
+        }
+
+        // Periodic with TAU / rate.
+        let a = menu_backdrop_color(0.31).to_srgba();
+        let b = menu_backdrop_color(0.31 + TAU / rate).to_srgba();
+        assert!(
+            (a.red - b.red).abs() < 1e-4,
+            "period red {} vs {}",
+            a.red,
+            b.red
+        );
+        assert!(
+            (a.green - b.green).abs() < 1e-4,
+            "period green {} vs {}",
+            a.green,
+            b.green
+        );
+        assert!(
+            (a.blue - b.blue).abs() < 1e-4,
+            "period blue {} vs {}",
+            a.blue,
+            b.blue
+        );
+        assert!(
+            (a.alpha - b.alpha).abs() < 1e-4,
+            "period alpha {} vs {}",
+            a.alpha,
+            b.alpha
+        );
+
+        // Deterministic: repeated calls agree bit-for-bit.
+        for t in [0.0_f32, 0.31, 1.0, crest_t, trough_t] {
+            let first = menu_backdrop_color(t).to_srgba();
+            let second = menu_backdrop_color(t).to_srgba();
+            assert_eq!(first.red.to_bits(), second.red.to_bits(), "t={t} red");
+            assert_eq!(first.green.to_bits(), second.green.to_bits(), "t={t} green");
+            assert_eq!(first.blue.to_bits(), second.blue.to_bits(), "t={t} blue");
+            assert_eq!(first.alpha.to_bits(), second.alpha.to_bits(), "t={t} alpha");
         }
     }
 
