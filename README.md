@@ -831,6 +831,19 @@ Working, in the current build:
   SMG 0.8x snappiest, rifle/unknown 1.0x baseline), clamped 0.5..1.5 with a
   non-finite fallback of 1.0 while tint, thickness and taper curve stay
   unchanged and remote/demo shots use the shooter's weapon lifetime too,
+  and each live tracer's thickness is also modulated by
+  `tracer_spark_scale(t01)` on top of that unchanged taper curve: a brief
+  1.35x spawn head pop (`TRACER_HEAD_POP_AMP = 0.35`) fading linearly to
+  zero over the first 18% of life (`TRACER_HEAD_POP_FRAC = 0.18`) plus a
+  subtle +/-10% two-cycle spark shimmer (`TRACER_SPARK_AMP = 0.10`,
+  `TRACER_SPARK_CYCLES = 2.0`), bounded 0.90..=1.45x with non-finite `t01`
+  returning 1.0 and the step ending exactly at 1.0 at the end of life
+  (`t01 = 1.0`), wired in `update_tracers` as `thick = TRACER_BASE_WIDTH_M *
+  tr.width_scale * (1.0 - t01).powf(1.5).max(0.12) *
+  tracer_spark_scale(t01)`, while the taper base, tail recede,
+  visibility/materials and the existing `tracer_tint`,
+  `tracer_width_scale`, `tracer_life_scale`, `tracer_life_s` and
+  `TRACER_BASE_WIDTH_M` stay unchanged,
   muzzle flash quad size scaled per weapon:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
