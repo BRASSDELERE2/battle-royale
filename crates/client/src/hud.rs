@@ -487,26 +487,32 @@
 //!   curve stays for compatibility and tests). Each arriving row
 //!   also slides in horizontally from [`FEED_SLIDE_PX`] (12 px) left of
 //!   its resting spot to 0 over its first [`FEED_FADE_IN_S`] (0.15 s)
-//!   seconds via the pure guarded [`feed_slide_px`] helper (non-finite age
-//!   -> 0, settled/older ages -> 0, negative ages clamp at the full 12 px
-//!   offset, bounded `0.0..=FEED_SLIDE_PX`, non-increasing with age),
-//!   written to the row's `UiTransform.translation` x as `-slide` (negative
-//!   X = left because screen X grows rightward) only when changed, in sync
-//!   with the fade-in alpha. During the row's final [`FEED_FADE_S`] (1.0 s)
-//!   fade-out tail (ages `FEED_TTL_S - FEED_FADE_S` = 5.0 s to
+//!   seconds via the pure guarded runtime [`feed_slide_px_eased`] helper
+//!   (quadratic ease-out, faster initial settle with zero slope at the end
+//!   of the window; non-finite age -> 0, settled/older ages -> 0, negative
+//!   ages clamp at the full 12 px offset, bounded `0.0..=FEED_SLIDE_PX`,
+//!   non-increasing with age), written to the row's
+//!   `UiTransform.translation` x as `-slide` (negative X = left because
+//!   screen X grows rightward) only when changed, in sync with the fade-in
+//!   alpha; the legacy linear [`feed_slide_px`] helper stays unchanged for
+//!   compatibility and tests. During the row's final [`FEED_FADE_S`]
+//!   (1.0 s) fade-out tail (ages `FEED_TTL_S - FEED_FADE_S` = 5.0 s to
 //!   [`FEED_TTL_S`] = 6.0 s) it also slides an extra [`FEED_EXIT_PX`]
-//!   (8 px) further left via the pure guarded [`feed_exit_px`] helper (0.0
-//!   until age 5.0 s, ramping linearly to 8 px at age 6.0 s and clamping at
-//!   8 px for older ages; non-finite age -> 0; bounded `0.0..=8` px,
-//!   non-decreasing with age), written as `-(slide + exit)` on
-//!   `UiTransform.translation` x in sync with the fade-out alpha. In sync
-//!   with that fade tail and extra left exit slide, fading rows also recede
-//!   their font size linearly by up to [`FEED_EXIT_SHRINK_FRAC`] (8%, 14 px
-//!   -> 12.88 px at age 6.0 s) via the pure guarded
-//!   [`feed_exit_shrink_scale`] multiplier composed with the eased
-//!   [`feed_font_size_eased`] arrival pop (legacy linear [`feed_font_size`]
-//!   kept for compatibility and tests), while the fade-in slide and
-//!   fade-out alpha stay unchanged.
+//!   (8 px) further left via the pure guarded runtime
+//!   [`feed_exit_px_eased`] helper (cubic smoothstep, zero velocity at the
+//!   start of the tail and at expiry; 0.0 until age 5.0 s, easing to 8 px
+//!   at age 6.0 s and clamping at 8 px for older ages; non-finite age -> 0;
+//!   bounded `0.0..=8` px, non-decreasing with age), written as
+//!   `-(slide + exit)` on `UiTransform.translation` x in sync with the
+//!   fade-out alpha; the legacy linear [`feed_exit_px`] helper stays
+//!   unchanged for compatibility and tests. In sync with that fade tail and
+//!   extra left exit slide, fading rows also recede their font size by up to
+//!   [`FEED_EXIT_SHRINK_FRAC`] (8%, 14 px -> 12.88 px at age 6.0 s) along
+//!   the cubic smoothstep of the pure guarded runtime
+//!   [`feed_exit_shrink_scale_eased`] multiplier composed with the eased
+//!   [`feed_font_size_eased`] arrival pop (legacy linear
+//!   [`feed_exit_shrink_scale`] and [`feed_font_size`] helpers kept for
+//!   compatibility and tests), while the fade-in alpha stays unchanged.
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -627,26 +633,37 @@ const FEED_MAX: usize = 5;
 const FEED_TTL_S: f32 = 6.0;
 /// Kill-feed fade-out window (seconds): each pooled row stays fully opaque
 /// until `FEED_TTL_S - FEED_FADE_S`, then its alpha falls linearly to 0 at
-/// `FEED_TTL_S` (when the entry is popped).
+/// `FEED_TTL_S` (when the entry is popped). During this tail the eased
+/// runtime exit slide ([`feed_exit_px_eased`]) and font recede
+/// ([`feed_exit_shrink_scale_eased`]) follow a cubic smoothstep over the same
+/// window.
 pub const FEED_FADE_S: f32 = 1.0;
 /// Kill-feed intro fade-in window (seconds): a newly pushed row eases in
 /// linearly from alpha 0 at age 0 to alpha 1 at `FEED_FADE_IN_S`, then stays
-/// opaque until the final [`FEED_FADE_S`] fade-out.
+/// opaque until the final [`FEED_FADE_S`] fade-out. The eased runtime slide-in
+/// ([`feed_slide_px_eased`]) is synced to this same window.
 pub const FEED_FADE_IN_S: f32 = 0.15;
 /// Horizontal slide-in distance (HUD px) of a newly arriving kill-feed row:
 /// right at arrival the row sits this far left of its resting position and
-/// slides linearly right to rest over [`FEED_FADE_IN_S`] via
-/// [`feed_slide_px`], in sync with the fade-in alpha.
+/// slides right to rest over [`FEED_FADE_IN_S`] via the quadratic ease-out
+/// [`feed_slide_px_eased`] (faster initial settle, zero slope at the end), in
+/// sync with the fade-in alpha. The legacy linear [`feed_slide_px`] helper
+/// shares this distance for compatibility and tests.
 pub const FEED_SLIDE_PX: f32 = 12.0;
 /// Horizontal fade-tail slide-out distance (HUD px) of a kill-feed row: while
 /// the row fades out over its final [`FEED_FADE_S`], it also drifts this many
-/// pixels further left of rest via [`feed_exit_px`], so older rows exit left
-/// as they vanish.
+/// pixels further left of rest via the cubic smoothstep [`feed_exit_px_eased`]
+/// (zero velocity at the tail start and expiry), so older rows exit left as
+/// they vanish. The legacy linear [`feed_exit_px`] helper shares this
+/// distance for compatibility and tests.
 pub const FEED_EXIT_PX: f32 = 8.0;
 /// Fractional font-size recede of kill-feed rows during their final fade-out
 /// tail: as a row fades and slides out over [`FEED_FADE_S`] its font size also
-/// shrinks linearly by up to this fraction (8%, 14 px -> 12.88 px at age
-/// [`FEED_TTL_S`]) via [`feed_exit_shrink_scale`], softening the exit.
+/// shrinks by up to this fraction (8%, 14 px -> 12.88 px at age
+/// [`FEED_TTL_S`]) via the cubic smoothstep [`feed_exit_shrink_scale_eased`]
+/// (zero velocity at the tail start and expiry), softening the exit. The
+/// legacy linear [`feed_exit_shrink_scale`] helper shares this fraction for
+/// compatibility and tests.
 pub const FEED_EXIT_SHRINK_FRAC: f32 = 0.08;
 /// Resting font size (px) of every pooled kill-feed row.
 pub const FEED_BASE_FONT_PX: f32 = 14.0;
@@ -4811,7 +4828,9 @@ pub fn feed_fade_in_alpha(age: f32) -> f32 {
 /// [`FEED_FADE_IN_S`] (0.15 s) in sync with the fade-in alpha
 /// ([`feed_fade_in_alpha`]). Always finite, bounded
 /// `0.0..=FEED_SLIDE_PX`, non-increasing as `age` grows, deterministic.
-/// Pure.
+/// Pure. Legacy linear curve kept for compatibility and tests; runtime
+/// `update_hud` uses [`feed_slide_px_eased`].
+#[allow(dead_code)] // legacy linear kill-feed slide curve kept for compatibility and tests; runtime uses feed_slide_px_eased
 pub fn feed_slide_px(age: f32) -> f32 {
     if !age.is_finite() || age >= FEED_FADE_IN_S {
         return 0.0;
@@ -4823,6 +4842,32 @@ pub fn feed_slide_px(age: f32) -> f32 {
     FEED_SLIDE_PX * (1.0 - t)
 }
 
+/// Eased horizontal slide-in offset (HUD px, positive = left of the resting
+/// spot) of a kill-feed row at entry `age` seconds, used by runtime
+/// `update_hud`: non-finite `age` returns 0.0 (settled);
+/// `age >= FEED_FADE_IN_S` returns 0.0 (settled); `age <= 0.0` returns
+/// `FEED_SLIDE_PX` (full arrival offset); otherwise
+/// `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`, and
+/// returns `FEED_SLIDE_PX * rest * rest`. Quadratic ease-out: the row starts
+/// `FEED_SLIDE_PX` (12 px) left of rest and slides right to 0 over
+/// [`FEED_FADE_IN_S`] (0.15 s) in sync with the fade-in alpha
+/// ([`feed_fade_in_alpha`]), settling faster initially with zero slope at
+/// the end of the window (e.g. 6.75 px at quarter window vs 9 px legacy).
+/// Matches the legacy linear [`feed_slide_px`] at both window endpoints and
+/// stays at or below it inside the window. Always finite, bounded
+/// `0.0..=FEED_SLIDE_PX`, non-increasing as `age` grows, deterministic. Pure.
+pub fn feed_slide_px_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= FEED_FADE_IN_S {
+        return 0.0;
+    }
+    if age <= 0.0 {
+        return FEED_SLIDE_PX;
+    }
+    let t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    FEED_SLIDE_PX * rest * rest
+}
+
 /// Horizontal fade-tail slide-out offset (HUD px, positive = further left of
 /// the resting spot) of a kill-feed row at entry `age` seconds: non-finite
 /// `age` returns 0.0 (no drift); otherwise `fade_start = FEED_TTL_S -
@@ -4831,7 +4876,9 @@ pub fn feed_slide_px(age: f32) -> f32 {
 /// ramping linearly from 0 to `FEED_EXIT_PX` (8 px) across the final
 /// [`FEED_FADE_S`] (1.0 s) fade-out tail, clamping at 8 px for older ages.
 /// Always finite, bounded `0.0..=FEED_EXIT_PX`, non-decreasing with `age`,
-/// deterministic. Pure.
+/// deterministic. Pure. Legacy linear curve kept for compatibility and tests;
+/// runtime `update_hud` uses [`feed_exit_px_eased`].
+#[allow(dead_code)] // legacy linear kill-feed exit curve kept for compatibility and tests; runtime uses feed_exit_px_eased
 pub fn feed_exit_px(age: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
@@ -4839,6 +4886,29 @@ pub fn feed_exit_px(age: f32) -> f32 {
     let fade_start = FEED_TTL_S - FEED_FADE_S;
     let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
     FEED_EXIT_PX * f
+}
+
+/// Eased horizontal fade-tail slide-out offset (HUD px, positive = further
+/// left of the resting spot) of a kill-feed row at entry `age` seconds, used
+/// by runtime `update_hud`: non-finite `age` returns 0.0 (no drift);
+/// otherwise `fade_start = FEED_TTL_S - FEED_FADE_S` (5.0 s),
+/// `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)` and smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`, returning `FEED_EXIT_PX * s`. Cubic
+/// smoothstep: 0.0 through the first 5.0 s, easing from 0 to `FEED_EXIT_PX`
+/// (8 px) across the final [`FEED_FADE_S`] (1.0 s) fade-out tail with zero
+/// velocity at both the tail start and expiry, clamping at 8 px for older
+/// ages (trails the legacy linear [`feed_exit_px`] early in the tail, leads
+/// it late, and matches at tail start, midpoint and expiry). Always finite,
+/// bounded `0.0..=FEED_EXIT_PX`, non-decreasing with `age`, deterministic.
+/// Pure.
+pub fn feed_exit_px_eased(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let fade_start = FEED_TTL_S - FEED_FADE_S;
+    let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    FEED_EXIT_PX * s
 }
 
 /// Font-size recede multiplier for a kill-feed row at entry `age` seconds:
@@ -4852,7 +4922,10 @@ pub fn feed_exit_px(age: f32) -> f32 {
 /// [`feed_font_size`]`(age)` arrival pop when driving the pooled row's
 /// `FontSize`, so fading rows also shrink slightly as they slide out and fade.
 /// Always finite, bounded `[1.0 - FEED_EXIT_SHRINK_FRAC, 1.0]` (0.92..=1.0),
-/// positive, non-increasing with `age`, deterministic. Pure.
+/// positive, non-increasing with `age`, deterministic. Pure. Legacy linear
+/// curve kept for compatibility and tests; runtime `update_hud` uses
+/// [`feed_exit_shrink_scale_eased`].
+#[allow(dead_code)] // legacy linear kill-feed exit-shrink curve kept for compatibility and tests; runtime uses feed_exit_shrink_scale_eased
 pub fn feed_exit_shrink_scale(age: f32) -> f32 {
     if !age.is_finite() {
         return 1.0;
@@ -4860,6 +4933,31 @@ pub fn feed_exit_shrink_scale(age: f32) -> f32 {
     let fade_start = FEED_TTL_S - FEED_FADE_S;
     let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
     1.0 - FEED_EXIT_SHRINK_FRAC * f
+}
+
+/// Eased font-size recede multiplier for a kill-feed row at entry `age`
+/// seconds, used by runtime `update_hud`: non-finite `age` returns 1.0 (no
+/// shrink); otherwise `fade_start = FEED_TTL_S - FEED_FADE_S` (5.0 s),
+/// `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)` and smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`, returning
+/// `1.0 - FEED_EXIT_SHRINK_FRAC * s`. Cubic smoothstep: full size (1.0)
+/// through the first 5.0 s (and for negative ages), receding to
+/// `1.0 - FEED_EXIT_SHRINK_FRAC` (0.92) across the final [`FEED_FADE_S`]
+/// (1.0 s) fade-out tail with zero velocity at both the tail start and
+/// expiry, clamping at 0.92 for older ages. Matches the legacy linear
+/// [`feed_exit_shrink_scale`] at tail start, midpoint and expiry, and is
+/// composed with the eased [`feed_font_size_eased`] arrival pop for the
+/// pooled row's `FontSize`. Always finite, bounded
+/// `[1.0 - FEED_EXIT_SHRINK_FRAC, 1.0]` (0.92..=1.0), positive,
+/// non-increasing with `age`, deterministic. Pure.
+pub fn feed_exit_shrink_scale_eased(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 1.0;
+    }
+    let fade_start = FEED_TTL_S - FEED_FADE_S;
+    let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - FEED_EXIT_SHRINK_FRAC * s
 }
 
 /// Kill-feed row colour at `age` seconds old: the kind's hue from
@@ -6611,15 +6709,18 @@ fn update_hud(
     // TTL), its font size pops up at arrival then settles back to the base
     // size over `FEED_POP_S` seconds along the eased `feed_font_size_eased`
     // quadratic curve, and it slides in horizontally in sync
-    // with the fade-in: `feed_slide_px(age)` px left of rest at arrival,
-    // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`; during
-    // the final `FEED_FADE_S` fade-out tail it also drifts an extra
-    // `feed_exit_px(age)` px further left so fading rows exit left. In sync
-    // with that fade tail and exit slide, fading rows also recede their font
-    // size linearly by up to `FEED_EXIT_SHRINK_FRAC` (8%, 14 px -> 12.88 px
-    // at age 6.0 s) via `feed_exit_shrink_scale(age)` multiplied onto the
-    // eased arrival pop (`feed_font_size_eased(age)`). Hidden while the HUD is
-    // hidden (menu open or F10 toggle) or when the row has no live entry.
+    // with the fade-in: `feed_slide_px_eased(age)` px left of rest at
+    // arrival, easing right to rest over `FEED_FADE_IN_S` along a quadratic
+    // ease-out (faster initial settle, zero slope at the end) via
+    // `UiTransform`; during the final `FEED_FADE_S` fade-out tail it also
+    // drifts an extra `feed_exit_px_eased(age)` px further left (cubic
+    // smoothstep, zero velocity at tail start and expiry) so fading rows
+    // exit left. In sync with that fade tail and exit slide, fading rows also
+    // recede their font size by up to `FEED_EXIT_SHRINK_FRAC` (8%, 14 px ->
+    // 12.88 px at age 6.0 s) along the same cubic smoothstep via
+    // `feed_exit_shrink_scale_eased(age)` multiplied onto the eased arrival
+    // pop (`feed_font_size_eased(age)`). Hidden while the HUD is hidden (menu
+    // open or F10 toggle) or when the row has no live entry.
     for (row, mut text, mut color, mut vis, mut font, mut tr) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
         if let Some((kind, msg, age)) = entry {
@@ -6629,18 +6730,21 @@ fn update_hud(
             color.0 = feed_row_color(*kind, *age);
             // Arrival size pop: peaks as the entry arrives and settles
             // quadratically back to the base size over the pop window. Synced
-            // fade-tail font recede: fading rows shrink slightly alongside
-            // their exit slide and alpha fade over the final fade-out tail.
-            let next = FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale(*age));
+            // fade-tail font recede: fading rows shrink slightly along the
+            // cubic smoothstep alongside their exit slide and alpha fade over
+            // the final fade-out tail.
+            let next =
+                FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale_eased(*age));
             if font.font_size != next {
                 font.font_size = next;
             }
             // Synced horizontal slide-in plus fade-tail slide-out: negative X
             // translation moves the row left of its resting spot on screen
-            // (screen X grows rightward), and the extra exit drift rides on
-            // top during the final fade-out tail.
-            let slide = feed_slide_px(*age);
-            let exit = feed_exit_px(*age);
+            // (screen X grows rightward). The arrival slide eases out
+            // quadratically over the fade-in window and the extra exit drift
+            // eases in on a cubic smoothstep over the final fade-out tail.
+            let slide = feed_slide_px_eased(*age);
+            let exit = feed_exit_px_eased(*age);
             let target = Val2::new(Val::Px(-(slide + exit)), Val::Px(0.0));
             if tr.translation != target {
                 tr.translation = target;
@@ -19060,6 +19164,221 @@ mod tests {
             );
             prev = s;
         }
+    }
+
+    #[test]
+    fn feed_eased_slide_and_exit_settle_smoothly() {
+        let fade_in = FEED_FADE_IN_S;
+        let slide_px = FEED_SLIDE_PX;
+        let fade = FEED_FADE_S;
+        let exit_px = FEED_EXIT_PX;
+        let frac = FEED_EXIT_SHRINK_FRAC;
+        let ttl = FEED_TTL_S;
+        let fade_start = ttl - fade;
+        assert!((fade_in - 0.15).abs() < 1e-6);
+        assert!((slide_px - 12.0).abs() < 1e-6);
+        assert!((fade - 1.0).abs() < 1e-6);
+        assert!((exit_px - 8.0).abs() < 1e-6);
+        assert!((frac - 0.08).abs() < 1e-6);
+        assert!((ttl - 6.0).abs() < 1e-6);
+        assert!((fade_start - 5.0).abs() < 1e-6);
+        // Non-finite ages settle exactly at rest / full size.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_slide_px_eased(age), 0.0, "age={age}");
+            assert_eq!(feed_exit_px_eased(age), 0.0, "age={age}");
+            assert_eq!(feed_exit_shrink_scale_eased(age), 1.0, "age={age}");
+        }
+        // Slide arrival endpoint is unchanged (negative clamps at full offset).
+        for age in [0.0f32, -0.1] {
+            let v = feed_slide_px_eased(age);
+            assert!((v - 12.0).abs() < 1e-4, "age={age} v={v}");
+        }
+        // Quadratic ease-out values at quarter, half and three-quarter window.
+        let q = feed_slide_px_eased(fade_in * 0.25);
+        assert!((q - 6.75).abs() < 1e-3, "q={q}");
+        let h = feed_slide_px_eased(fade_in * 0.5);
+        assert!((h - 3.0).abs() < 1e-3, "h={h}");
+        let tq = feed_slide_px_eased(fade_in * 0.75);
+        assert!((tq - 0.75).abs() < 1e-3, "tq={tq}");
+        // Settled at and past the slide window.
+        for age in [fade_in, fade_in * 2.0] {
+            assert!(feed_slide_px_eased(age).abs() < 1e-6, "age={age}");
+        }
+        // 100-sample ascending slide sweep: finite, bounded, non-increasing,
+        // at or below the legacy linear curve, and bit-for-bit deterministic.
+        let mut prev = slide_px;
+        for i in 0..100 {
+            let age = fade_in * i as f32 / 99.0;
+            let v = feed_slide_px_eased(age);
+            assert!(
+                v.is_finite() && (-1e-4..=slide_px + 1e-4).contains(&v),
+                "age={age} v={v}"
+            );
+            assert!(v <= prev + 1e-4, "age={age}: {v} rose above {prev}");
+            assert!(
+                v <= feed_slide_px(age) + 1e-4,
+                "age={age}: eased {v} exceeded legacy {}",
+                feed_slide_px(age)
+            );
+            assert_eq!(v.to_bits(), feed_slide_px_eased(age).to_bits(), "age={age}");
+            prev = v;
+        }
+        // Exit hold before the fade tail and full drift at/past expiry.
+        for age in [0.0f32, 4.0, fade_start] {
+            assert!(feed_exit_px_eased(age).abs() < 1e-6, "age={age}");
+            assert!(
+                (feed_exit_shrink_scale_eased(age) - 1.0).abs() < 1e-6,
+                "age={age}"
+            );
+        }
+        for age in [ttl, ttl + 1.0] {
+            assert!((feed_exit_px_eased(age) - 8.0).abs() < 1e-6, "age={age}");
+            assert!(
+                (feed_exit_shrink_scale_eased(age) - 0.92).abs() < 1e-6,
+                "age={age}"
+            );
+        }
+        // Cubic smoothstep values at quarter, half and three-quarter tail.
+        let q_age = fade_start + fade * 0.25;
+        let q_exit = feed_exit_px_eased(q_age);
+        let q_shrink = feed_exit_shrink_scale_eased(q_age);
+        assert!((q_exit - 1.25).abs() < 1e-3, "q_exit={q_exit}");
+        assert!((q_shrink - 0.9875).abs() < 1e-5, "q_shrink={q_shrink}");
+        let h_age = fade_start + fade * 0.5;
+        let h_exit = feed_exit_px_eased(h_age);
+        let h_shrink = feed_exit_shrink_scale_eased(h_age);
+        assert!((h_exit - 4.0).abs() < 1e-5, "h_exit={h_exit}");
+        assert!((h_shrink - 0.96).abs() < 1e-5, "h_shrink={h_shrink}");
+        let tq_age = fade_start + fade * 0.75;
+        let tq_exit = feed_exit_px_eased(tq_age);
+        let tq_shrink = feed_exit_shrink_scale_eased(tq_age);
+        assert!((tq_exit - 6.75).abs() < 1e-3, "tq_exit={tq_exit}");
+        assert!((tq_shrink - 0.9325).abs() < 1e-5, "tq_shrink={tq_shrink}");
+        // 100-sample ascending tail sweep: exit non-decreasing and bounded,
+        // shrink non-increasing and bounded, both bit-for-bit deterministic.
+        let mut prev_exit = -1e-5f32;
+        let mut prev_shrink = f32::INFINITY;
+        for i in 0..100 {
+            let age = fade_start + fade * i as f32 / 99.0;
+            let e = feed_exit_px_eased(age);
+            let s = feed_exit_shrink_scale_eased(age);
+            assert!(
+                e.is_finite() && (-1e-5..=exit_px + 1e-5).contains(&e),
+                "age={age} e={e}"
+            );
+            assert!(
+                e >= prev_exit - 1e-5,
+                "age={age}: {e} fell below {prev_exit}"
+            );
+            assert!(
+                s.is_finite() && ((1.0 - frac - 1e-5)..=(1.0 + 1e-5)).contains(&s),
+                "age={age} s={s}"
+            );
+            assert!(
+                s <= prev_shrink + 1e-5,
+                "age={age}: {s} rose above {prev_shrink}"
+            );
+            assert_eq!(e.to_bits(), feed_exit_px_eased(age).to_bits(), "age={age}");
+            assert_eq!(
+                s.to_bits(),
+                feed_exit_shrink_scale_eased(age).to_bits(),
+                "age={age}"
+            );
+            prev_exit = e;
+            prev_shrink = s;
+        }
+    }
+
+    #[test]
+    fn feed_eased_slide_and_exit_match_legacy_and_settle_faster() {
+        let fade_in = FEED_FADE_IN_S;
+        let fade = FEED_FADE_S;
+        let ttl = FEED_TTL_S;
+        let fade_start = ttl - fade;
+        // Slide endpoints match the legacy linear helper exactly enough.
+        for age in [0.0f32, -0.1, fade_in, fade_in * 2.0] {
+            let eased = feed_slide_px_eased(age);
+            let legacy = feed_slide_px(age);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "age={age}: eased={eased} legacy={legacy}"
+            );
+        }
+        // Interior of the slide window: strictly below legacy, never negative.
+        for f in [0.25f32, 0.5, 0.75] {
+            let age = fade_in * f;
+            let eased = feed_slide_px_eased(age);
+            let legacy = feed_slide_px(age);
+            assert!(
+                eased <= legacy - 1e-3,
+                "f={f}: eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= -1e-4, "f={f}: eased={eased}");
+        }
+        // Exit slide and shrink endpoints match the legacy linear helpers.
+        for age in [0.0f32, fade_start, ttl, ttl + 1.0] {
+            let eased_exit = feed_exit_px_eased(age);
+            let legacy_exit = feed_exit_px(age);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "age={age}: eased={eased_exit} legacy={legacy_exit}"
+            );
+            let eased_shrink = feed_exit_shrink_scale_eased(age);
+            let legacy_shrink = feed_exit_shrink_scale(age);
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "age={age}: eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+        // Midpoint of the fade tail matches legacy for both curves.
+        let mid = fade_start + fade * 0.5;
+        assert!((feed_exit_px_eased(mid) - feed_exit_px(mid)).abs() < 1e-5);
+        assert!((feed_exit_shrink_scale_eased(mid) - feed_exit_shrink_scale(mid)).abs() < 1e-5);
+        // First quarter (f = 0.25): eased exit trails linear, shrink stays
+        // larger (recedes less).
+        let q = fade_start + fade * 0.25;
+        assert!(
+            feed_exit_px_eased(q) <= feed_exit_px(q) - 1e-3,
+            "q={q}: eased={} legacy={}",
+            feed_exit_px_eased(q),
+            feed_exit_px(q)
+        );
+        assert!(
+            feed_exit_shrink_scale_eased(q) >= feed_exit_shrink_scale(q) + 1e-4,
+            "q={q}: eased={} legacy={}",
+            feed_exit_shrink_scale_eased(q),
+            feed_exit_shrink_scale(q)
+        );
+        // Third quarter (f = 0.75): eased exit leads linear, shrink recedes
+        // further.
+        let tq = fade_start + fade * 0.75;
+        assert!(
+            feed_exit_px_eased(tq) >= feed_exit_px(tq) + 1e-3,
+            "tq={tq}: eased={} legacy={}",
+            feed_exit_px_eased(tq),
+            feed_exit_px(tq)
+        );
+        assert!(
+            feed_exit_shrink_scale_eased(tq) <= feed_exit_shrink_scale(tq) - 1e-4,
+            "tq={tq}: eased={} legacy={}",
+            feed_exit_shrink_scale_eased(tq),
+            feed_exit_shrink_scale(tq)
+        );
+        // Deterministic repeated evaluation.
+        let tail_probe = fade_start + fade * 0.3;
+        assert_eq!(
+            feed_exit_px_eased(tail_probe).to_bits(),
+            feed_exit_px_eased(tail_probe).to_bits()
+        );
+        assert_eq!(
+            feed_exit_shrink_scale_eased(tail_probe).to_bits(),
+            feed_exit_shrink_scale_eased(tail_probe).to_bits()
+        );
+        let slide_probe = fade_in * 0.3;
+        assert_eq!(
+            feed_slide_px_eased(slide_probe).to_bits(),
+            feed_slide_px_eased(slide_probe).to_bits()
+        );
     }
 
     #[test]
