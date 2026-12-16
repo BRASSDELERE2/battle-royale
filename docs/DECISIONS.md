@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#815)
+## Client feature/graphics pass (2026-12-15, PRs #394-#817)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4249,6 +4249,33 @@
   tests `menu_button_pulse_scale_bounded_periodic_and_guards` and
   `menu_button_animated_scale_pulses_only_active_unpressed` added (existing
   tests unchanged; 746 tests at merge).
+- **Equip toast tint breath (#817)**: `hud.rs` adds
+  `pub const EQUIP_TOAST_TINT_CREST_PULL: f32 = 0.35` right after
+  `EQUIP_TOAST_PULSE_RAD_PER_S`, plus pure
+  `pub fn equip_toast_tint_at(weapon_id: &str, t: f32) -> [f32; 3]` right
+  after `equip_toast_color`: starts from
+  `crate::game::tracer_tint(weapon_id).base`, returns that base exactly for
+  non-finite `t`, otherwise `s = 0.5 + 0.5 * sin(t *
+  equip_toast_pulse_rate_for(weapon_id))` (same per-weapon pulse rate:
+  rifle/unknown/empty 6.0 rad/s, sniper 4.8, shotgun 5.1, lmg 5.4, smg 7.8),
+  `k = EQUIP_TOAST_TINT_CREST_PULL * s`, each channel `base + (1.0 - base) *
+  k` (trough = base weapon tint unchanged, crest 35% lighter toward white
+  `[1.0, 1.0, 1.0]`; bounded base..=1, finite, deterministic). Also adds
+  pure `pub fn equip_toast_color_at(weapon_id: &str, alpha: f32, t: f32) ->
+  Color` right after it: RGB from `equip_toast_tint_at(weapon_id, t)`
+  composed with the guarded alpha of unchanged
+  `equip_toast_color(weapon_id, alpha)` (non-finite/negative -> 0.0, finite
+  clamped 0..=1). `update_hud`'s equip-toast row now writes
+  `color.0 = equip_toast_color_at(&local.weapon.id,
+  equip_toast_pulse_alpha_for(hud.equip_toast_timer, EQUIP_TOAST_S, t,
+  &local.weapon.id), t)` (was `equip_toast_color(...)`); the
+  `equip_toast_color` body/signature and the existing pulse/rate/font-size
+  helpers, stats line, text, position and visibility stay unchanged (only
+  its doc notes it is the base/trough tint). Module equip-toast docs,
+  constant/helper docs and row comment updated; tests
+  `equip_toast_tint_at_breathes_and_guards` and
+  `equip_toast_color_at_composes_tint_and_alpha_guards` added (existing
+  tests unchanged; 748 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

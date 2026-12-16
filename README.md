@@ -725,7 +725,20 @@ Working, in the current build:
   floor (non-finite time uses the midpoint factor and zero when
   hidden/expired so the fade tail is respected), wired in `update_hud`'s
   equip-toast row with `&local.weapon.id` (the base helper, constants, font
-  pop, colour, stats line and visibility stay unchanged), and its font size
+  pop, stats line and visibility stay unchanged), and the toast tint now
+  breathes in sync with the weapon's own pulse rate: `EQUIP_TOAST_TINT_CREST_PULL
+  = 0.35` and pure `equip_toast_tint_at(weapon_id, t)` start from the
+  weapon's tracer base tint and pull each channel toward white
+  `[1.0, 1.0, 1.0]` by `0.35 * s` where
+  `s = 0.5 + 0.5 * sin(t * equip_toast_pulse_rate_for(weapon_id))` (trough =
+  base weapon tint unchanged, crest = 35% lighter toward white; non-finite
+  time returns the base tint exactly; every channel bounded base..=1, finite
+  and deterministic), while pure `equip_toast_color_at(weapon_id, alpha, t)`
+  composes that tint with the same guarded alpha as unchanged
+  `equip_toast_color(weapon_id, alpha)` (non-finite/negative -> 0.0, finite
+  clamped 0..=1); wired in `update_hud`'s equip-toast row with
+  `equip_toast_color_at(...)` in place of `equip_toast_color(...)` (the
+  existing pulse/rate/font-size helpers stay unchanged), and its font size
   now also pops at arm time from the 20 px
   base up to 24 px (`20 * 1.2`) via `equip_toast_font_size`, decaying
   linearly back to 20 px over 0.25 s of toast age (`EQUIP_TOAST_POP_S`;
