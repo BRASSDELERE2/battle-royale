@@ -6,7 +6,14 @@
 //! switch), [`tracer_width_scale`] (thickness multiplier stored with each
 //! queued tracer so remote shots use the shooter's weapon width too) and
 //! [`tracer_life_scale`] (lifetime multiplier stored alongside it so heavy
-//! guns linger slightly longer while smg streaks snap out quicker).
+//! guns linger slightly longer while smg streaks snap out quicker). Each live
+//! tracer's thickness is also modulated by [`tracer_spark_scale`] at its
+//! normalized life `t01`: a brief 1.35x spawn head pop fading out linearly
+//! over the first 18% of life ([`TRACER_HEAD_POP_AMP`] = 0.35,
+//! [`TRACER_HEAD_POP_FRAC`] = 0.18) plus a subtle +/-10% two-cycle spark
+//! shimmer ([`TRACER_SPARK_AMP`] = 0.10, [`TRACER_SPARK_CYCLES`] = 2.0),
+//! bounded 0.90..=1.45x, with non-finite `t01` falling back to 1.0. The factor
+//! is multiplied on top of the existing taper curve and per-weapon width/life.
 //!
 //! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
 //! between a warm base orange and a brighter gold glow via
@@ -316,6 +323,19 @@ const TRACER_LIFE_S: f32 = 0.12;
 /// Base tracer thickness in metres at width scale 1.0 (the rifle baseline),
 /// before the taper curve and any per-weapon [`tracer_width_scale`] factor.
 pub const TRACER_BASE_WIDTH_M: f32 = 0.05;
+/// Fractional extra thickness of the tracer spawn head pop at `t01 == 0.0`:
+/// the modulation peaks at `1.0 + TRACER_HEAD_POP_AMP` (1.35x) and fades
+/// out over the first [`TRACER_HEAD_POP_FRAC`] of the tracer's life.
+pub const TRACER_HEAD_POP_AMP: f32 = 0.35;
+/// Fraction of a tracer's life over which the spawn head pop fades linearly
+/// to zero (0.18 = first 18% of the streak).
+pub const TRACER_HEAD_POP_FRAC: f32 = 0.18;
+/// Fractional amplitude of the subtle spark shimmer layered on the tracer
+/// thickness after the head pop: +/-0.10 around 1.0.
+pub const TRACER_SPARK_AMP: f32 = 0.10;
+/// Number of full sine cycles of the tracer spark shimmer across one
+/// tracer lifetime.
+pub const TRACER_SPARK_CYCLES: f32 = 2.0;
 /// Hitmarker lifetime (seconds) after a confirmed hit. Public so `hud.rs`
 /// can pin its crosshair hit-pop decay window (`CROSS_HIT_POP_S`) to this
 /// value: the pop must end exactly as the hitmarker clears.
@@ -1132,6 +1152,27 @@ pub fn tracer_life_scale(weapon_id: &str) -> f32 {
 #[allow(dead_code)]
 pub fn tracer_life_s(weapon_id: &str) -> f32 {
     TRACER_LIFE_S * tracer_life_scale(weapon_id)
+}
+
+/// Per-tracer thickness modulation factor at normalized life `t01` in
+/// `0.0..=1.0`: a brief spawn head pop plus a subtle two-cycle spark
+/// shimmer. Non-finite `t01` returns `1.0`. Otherwise `t = t01.clamp(0.0,
+/// 1.0)`, `head = TRACER_HEAD_POP_AMP * (1.0 - (t /
+/// TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0))` and `shimmer = TRACER_SPARK_AMP *
+/// sin(t * TRACER_SPARK_CYCLES * TAU)`, returning `1.0 + head + shimmer`:
+/// 1.35x at spawn (`t = 0.0`), the head pop fading linearly to zero by
+/// `TRACER_HEAD_POP_FRAC` (18% of life), then only the +/-0.10 shimmer,
+/// ending exactly at 1.0 at `t = 1.0`. Bounded between `1.0 -
+/// TRACER_SPARK_AMP` and `1.0 + TRACER_HEAD_POP_AMP + TRACER_SPARK_AMP`
+/// (0.90..=1.45), finite and deterministic. Pure.
+pub fn tracer_spark_scale(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    let head = TRACER_HEAD_POP_AMP * (1.0 - (t / TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0));
+    let shimmer = TRACER_SPARK_AMP * (t * TRACER_SPARK_CYCLES * std::f32::consts::TAU).sin();
+    1.0 + head + shimmer
 }
 
 /// Muzzle PointLight colour for a weapon: the tracer tint's base colour,
@@ -5735,7 +5776,9 @@ fn update_tracers(
         // Fade curve: thickness tapers from the base width scaled by the
         // weapon's width scale down to ~0.12x, and the tail end recedes
         // toward the target (shared additive material, so scale is the fade
-        // proxy). Reads faster than the old 0.03/0.06s streak.
+        // proxy). Reads faster than the old 0.03/0.06s streak. On top of the
+        // taper, tracer_spark_scale adds the spawn head pop and subtle spark
+        // shimmer so streaks read energetic without exceeding 1.45x.
         let t01 = (tr.age / life).clamp(0.0, 1.0);
         let from = tr.from.lerp(tr.to, t01 * 0.45);
         let dir = tr.to - from;
@@ -5747,7 +5790,10 @@ fn update_tracers(
         };
         let mid = (from + tr.to) * 0.5;
         let mut tf = Transform::from_translation(mid).looking_at(tr.to, up);
-        let thick = TRACER_BASE_WIDTH_M * tr.width_scale * (1.0 - t01).powf(1.5).max(0.12);
+        let thick = TRACER_BASE_WIDTH_M
+            * tr.width_scale
+            * (1.0 - t01).powf(1.5).max(0.12)
+            * tracer_spark_scale(t01);
         tf.scale = Vec3::new(thick, thick, len);
         if let Ok(mut t) = transforms.get_mut(e) {
             *t = tf;
@@ -12117,6 +12163,111 @@ mod tests {
                 let t = thickness(scale, t01);
                 assert!(t.is_finite() && t > 0.0, "{} t01={t01} thickness {t}", w.id);
             }
+        }
+    }
+
+    #[test]
+    fn tracer_spark_scale_pops_shimmers_and_guards() {
+        let head_amp = TRACER_HEAD_POP_AMP;
+        let head_frac = TRACER_HEAD_POP_FRAC;
+        let amp = TRACER_SPARK_AMP;
+        let cycles = TRACER_SPARK_CYCLES;
+        assert!((head_amp - 0.35).abs() < 1e-6, "head_amp {head_amp}");
+        assert!((head_frac - 0.18).abs() < 1e-6, "head_frac {head_frac}");
+        assert!((amp - 0.10).abs() < 1e-6, "amp {amp}");
+        assert!((cycles - 2.0).abs() < 1e-6, "cycles {cycles}");
+        assert!(head_amp.is_finite() && head_amp > 0.0);
+        assert!(head_frac.is_finite() && head_frac > 0.0);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!(cycles.is_finite() && cycles > 0.0);
+        // Non-finite input falls back to the identity factor.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(tracer_spark_scale(bad), 1.0);
+        }
+        // Spawn peaks at 1.0 + head_amp (1.35x).
+        let at_spawn = tracer_spark_scale(0.0);
+        assert!(
+            (at_spawn - (1.0 + head_amp)).abs() < 1e-6,
+            "spawn {at_spawn}"
+        );
+        // Halfway through the head pop window both terms contribute.
+        let half_t = head_frac * 0.5;
+        let at_half = tracer_spark_scale(half_t);
+        let expect_half =
+            1.0 + head_amp * 0.5 + amp * (half_t * cycles * std::f32::consts::TAU).sin();
+        assert!(
+            (at_half - expect_half).abs() < 1e-5,
+            "half {at_half} expect {expect_half}"
+        );
+        // At the end of the pop window only the shimmer remains.
+        let at_frac = tracer_spark_scale(head_frac);
+        let expect_frac = 1.0 + amp * (head_frac * cycles * std::f32::consts::TAU).sin();
+        assert!(
+            (at_frac - expect_frac).abs() < 1e-5,
+            "frac {at_frac} expect {expect_frac}"
+        );
+        // Expiry ends exactly at the identity factor.
+        let at_end = tracer_spark_scale(1.0);
+        assert!((at_end - 1.0).abs() < 1e-5, "end {at_end}");
+        // Out-of-range input clamps to the endpoints.
+        let at_neg = tracer_spark_scale(-0.2);
+        assert!(
+            (at_neg - at_spawn).abs() < 1e-6,
+            "neg {at_neg} spawn {at_spawn}"
+        );
+        let at_over = tracer_spark_scale(1.5);
+        assert!(
+            (at_over - at_end).abs() < 1e-6,
+            "over {at_over} end {at_end}"
+        );
+        // Sweep: finite, bounded, deterministic across normalized life.
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            let s = tracer_spark_scale(t);
+            assert!(s.is_finite(), "t={t} non-finite {s}");
+            assert!(
+                s >= 1.0 - amp - 1e-5 && s <= 1.0 + head_amp + amp + 1e-5,
+                "t={t} out of bounds {s}"
+            );
+            assert_eq!(s.to_bits(), tracer_spark_scale(t).to_bits(), "t={t}");
+        }
+    }
+
+    #[test]
+    fn tracer_spark_scale_boosts_spawn_and_respects_taper() {
+        let samples = [0.0_f32, 0.05, 0.09, 0.18, 0.5, 0.9, 1.0];
+        for t01 in samples {
+            let taper = (1.0 - t01).powf(1.5).max(0.12);
+            let effective = taper * tracer_spark_scale(t01);
+            assert!(
+                effective.is_finite() && effective > 0.0,
+                "t01={t01} {effective}"
+            );
+            assert!(
+                effective <= 1.45 * taper + 1e-5,
+                "t01={t01} effective {effective} above 1.45x taper {taper}"
+            );
+        }
+        let at_spawn = (1.0_f32).powf(1.5).max(0.12) * tracer_spark_scale(0.0);
+        assert!((at_spawn - 1.0 * 1.35).abs() < 1e-6, "spawn {at_spawn}");
+        let taper_01 = (0.9_f32).powf(1.5);
+        let eff_01 = taper_01 * tracer_spark_scale(0.1);
+        let expect_01 = (0.9_f32).powf(1.5) * tracer_spark_scale(0.1);
+        assert!(
+            (eff_01 - expect_01).abs() < 1e-6,
+            "0.1 {eff_01} expect {expect_01}"
+        );
+        assert!(
+            eff_01 > (0.9_f32).powf(1.5),
+            "head pop should boost early thickness"
+        );
+        let at_end = (1.0_f32 - 1.0).powf(1.5).max(0.12) * tracer_spark_scale(1.0);
+        assert!((at_end - 0.12).abs() < 1e-6, "end {at_end}");
+        for t01 in samples {
+            let taper = (1.0 - t01).powf(1.5).max(0.12);
+            let a = taper * tracer_spark_scale(t01);
+            let b = taper * tracer_spark_scale(t01);
+            assert_eq!(a.to_bits(), b.to_bits(), "t01={t01}");
         }
     }
 
