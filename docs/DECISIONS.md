@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1063)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1065)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8082,6 +8082,44 @@
   `slide_camera_roll_eased_matches_legacy_and_smoothsteps_interior` added
   (existing legacy tests unchanged; 1016 tests at merge: 1014 baseline +
   2).
+- **Cubic smoothstep eased viewmodel sprint-pose display weight (#1065)**:
+  `game.rs` adds documented public pure
+  `viewmodel_sprint_weight_eased(weight)` right before the legacy
+  `viewmodel_sprint_pose`: non-finite `weight` -> exactly `0.0`; else
+  `w = weight.clamp(0.0, 1.0)` and cubic smoothstep `w * w * (3.0 - 2.0 *
+  w)`. Guards and endpoints: non-finite or `weight <= 0` -> `0.0` exactly;
+  `0.25` -> `0.15625`, `0.5` -> `0.5`, `0.75` -> `0.84375`, `weight >= 1.0`
+  -> `1.0`; near rest `0.01` -> ~`0.000298` (<= 1e-3), near full `0.99` ->
+  ~`0.999702` (>= 0.999); bounded `0.0..=1.0`, non-decreasing, zero slope
+  at rest and at full sprint, finite/deterministic/pure. Legacy linear
+  `viewmodel_sprint_pose(weight, weapon_id)` keeps its body/signature
+  unchanged (non-finite -> `0.0`, else `weight.clamp(0.0, 1.0) *
+  viewmodel_sprint_scale(weapon_id)`) and is marked `#[allow(dead_code)]`
+  as a compatibility/test curve. Public pure
+  `viewmodel_sprint_pose_eased(weight, weapon_id)` right after it:
+  non-finite `weight` -> `0.0` exactly, else
+  `viewmodel_sprint_weight_eased(weight) * viewmodel_sprint_scale(weapon_id)`
+  with `viewmodel_sprint_scale` unchanged (sniper 1.2 deepest, lmg 1.15,
+  shotgun 1.1, smg 0.85 shallowest, rifle/unknown/empty 1.0). Exact values:
+  weight `0.0` -> `0.0`; `0.25` -> `0.15625 * scale` (sniper `0.1875`, lmg
+  `0.1796875`, shotgun `0.171875`, smg `0.1328125`, rifle/empty/unknown
+  `0.15625`); `0.5` -> `0.5 * scale`, parity with legacy (sniper `0.6`,
+  lmg `0.575`, shotgun `0.55`, smg `0.425`, rifle `0.5`); `0.75` ->
+  `0.84375 * scale` (sniper `1.0125`, lmg `0.9703125`, shotgun `0.928125`,
+  smg `0.7171875`, rifle `0.84375`); weight >= 1.0 -> scale (sniper `1.2`,
+  lmg `1.15`, shotgun `1.1`, smg `0.85`, rifle `1.0`); non-finite weight or
+  <= 0 -> `0.0` exactly; bounded `0.0..=1.5`, finite/deterministic/pure.
+  Raw `viewmodel.sprint_pose` smoothing via
+  `sprint_pose_step_for(viewmodel.sprint_pose,
+  sprint_pose_target(local.state.move_state), dt, &local.weapon.id)` stays
+  unchanged; runtime `update_viewmodel` maps only the display weight via
+  `let sp = viewmodel_sprint_pose_eased(viewmodel.sprint_pose,
+  &local.weapon.id);` (offsets, per-weapon amplitudes and roll cant
+  unchanged), and the `update_viewmodel` comment and module docs were
+  updated to match. Tests `viewmodel_sprint_weight_eased_settles_smoothly`
+  and `viewmodel_sprint_pose_eased_matches_legacy_and_smoothsteps_interior`
+  added (existing legacy sprint-pose and smoothing tests pass unchanged;
+  1018 tests at merge: 1016 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
