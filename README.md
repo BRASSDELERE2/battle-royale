@@ -1612,8 +1612,27 @@ Working, in the current build:
   (from `grapple_anchor_glow(t)`) by it, so a fresh attach briefly flashes
   the cool cyan glow brighter then settles into the normal pulsing glow,
   while the scale pop, transform/spin/visibility/attach-age logic, hidden
-  branch, aim marker and existing helpers stay unchanged. While
-  attached, the taut gizmo rope
+  branch, aim marker and existing helpers stay unchanged. On a fresh
+  attach the cyan anchor marker also plays a brief damped wobble tilt
+  via `grapple_anchor_attach_wobble(age)` returning `(tilt_x, tilt_z)`
+  radians: exactly `(0.0, 0.0)` for non-finite `age`, `age <= 0.0`, or
+  once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s); otherwise with
+  `decay = 1.0 - (age / 0.22).clamp(0.0, 1.0)` and
+  `phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S` (22.0) it
+  returns `(0.35 * decay * sin(phase), 0.35 * 0.6 * decay * sin(phase * 1.3))`
+  using `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD = 0.35` and
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE = 0.6` (Z amplitude 0.21 rad;
+  bounded `|tilt_x| <= 0.35` and `|tilt_z| <= 0.21` rad, both shrinking
+  linearly inside the `AMP * decay` envelope, always finite and
+  deterministic). `update_grapple_anchor` computes
+  `(wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age)`
+  next to `pop` and `glow_boost` and sets `tf.rotation =
+  Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE) *
+  Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`,
+  so the anchor rocks quickly as it pops in and rings down to the plain
+  reverse Y-spin rest orientation; attach pop/glow, attach-age logic,
+  visibility, translation, scale pop and the aim marker stay unchanged.
+  While attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
   (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps

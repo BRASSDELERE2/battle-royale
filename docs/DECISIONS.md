@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#844)
+## Client feature/graphics pass (2026-12-15, PRs #394-#846)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4622,6 +4622,32 @@
   `mote_drift_scale_is_bounded_varied_and_deterministic` and
   `mote_position_at_scales_drift_per_mote` added (existing tests unchanged;
   777 tests at merge).
+- **Attached-anchor attach wobble (#846)**: `grapple_aim.rs` adds three
+  documented public constants right after `GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`:
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD: f32 = 0.35`,
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE: f32 = 0.6` and
+  `GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S: f32 = 22.0`, plus
+  documented pure `pub fn grapple_anchor_attach_wobble(age: f32) -> (f32, f32)`
+  right after `grapple_anchor_attach_glow`: exactly `(0.0, 0.0)` for
+  non-finite `age`, `age <= 0.0`, or once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`
+  (0.22 s); otherwise `t = (age / 0.22).clamp(0.0, 1.0)`, `decay = 1.0 - t`,
+  `phase = age * 22.0`, returning X tilt `0.35 * decay * sin(phase)` and Z
+  tilt `0.35 * 0.6 * decay * sin(phase * 1.3)` (bounded `|tilt_x| <= 0.35`
+  rad and `|tilt_z| <= 0.21` rad, both shrinking linearly inside the
+  `AMP * decay` envelope; always finite and deterministic). Wired in
+  `update_grapple_anchor`: `let (wobble_x, wobble_z) =
+  grapple_anchor_attach_wobble(*attach_age);` computed alongside `pop` and
+  `glow_boost`, and `tf.rotation = Quat::from_rotation_y(t *
+  GRAPPLE_ANCHOR_SPIN_RATE) * Quat::from_rotation_x(wobble_x) *
+  Quat::from_rotation_z(wobble_z);` replaces the old plain
+  `Quat::from_rotation_y(...)`, so the cyan anchor marker rocks quickly as
+  it pops in and rings down to the plain Y-spin rest orientation.
+  Attach-age accumulation/reset, visibility, translation, scale pop, glow
+  flash colours and aim-marker code stay unchanged. Module "Attached anchor
+  marker" paragraph and `update_grapple_anchor` doc comment updated; tests
+  `grapple_anchor_attach_wobble_tilts_decays_and_guards` and
+  `grapple_anchor_attach_wobble_keeps_rest_rotation` added (existing tests
+  unchanged; 779 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
