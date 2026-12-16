@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1007)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1009)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6945,6 +6945,34 @@
   updated; tests `fight_banner_eased_font_size_settles_quadratically` and
   `fight_banner_eased_matches_legacy_at_ends_and_settles_faster` added
   (existing hud tests unchanged; 956 tests at merge).
+- **Quadratic ease-out tracer head-pop decay (#1009)**: `game.rs` adds a
+  documented public pure helper `pub fn tracer_spark_scale_eased(t01: f32)
+  -> f32` right after the legacy `tracer_spark_scale`. Non-finite `t01`
+  returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)`, `rest = 1.0 - (t /
+  TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0)`, `head = TRACER_HEAD_POP_AMP *
+  rest * rest` (`TRACER_HEAD_POP_AMP = 0.35`, `TRACER_HEAD_POP_FRAC = 0.18`)
+  and the unchanged two-cycle `shimmer = TRACER_SPARK_AMP * sin(t *
+  TRACER_SPARK_CYCLES * TAU)` (`0.10`, `2.0`), returning `1.0 + head +
+  shimmer`. Spawn thickness factor unchanged at 1.35x at `t = 0.0` (head
+  0.35, shimmer 0), the head residual decays quadratically (faster initial
+  drop right after spawn, zero slope as the head-pop window ends at
+  `t = 0.18`) and the shimmer is identical everywhere. Equal to the legacy
+  linear `tracer_spark_scale` at `t = 0.0`, at and beyond `t = 0.18` (both
+  head 0), and for clamped out-of-range input, and strictly below it inside
+  the head window (at `FRAC * 0.25` eased head 0.196875 vs legacy 0.2625;
+  at `FRAC * 0.5` 0.0875 vs 0.175; at `FRAC * 0.75` 0.021875 vs 0.0875).
+  Bounded `0.90..=1.45` (`1.0 - TRACER_SPARK_AMP ..= 1.0 +
+  TRACER_HEAD_POP_AMP + TRACER_SPARK_AMP`), finite, deterministic and pure.
+  Runtime wiring in `update_tracers`: `thick = TRACER_BASE_WIDTH_M *
+  tr.width_scale * (1.0 - t01).powf(1.5).max(0.12) *
+  tracer_spark_scale_eased(t01)` (tracer width scaling otherwise unchanged).
+  The legacy linear `tracer_spark_scale` keeps its body/signature unchanged
+  and is marked `#[allow(dead_code)]`. Module tracer paragraph, constant docs
+  (`TRACER_HEAD_POP_AMP`, `TRACER_HEAD_POP_FRAC`), helper docs and inline
+  comments updated; tests
+  `tracer_spark_scale_eased_settles_head_pop_quadratically` and
+  `tracer_spark_scale_eased_matches_legacy_outside_head_window_and_settles_faster`
+  added (existing game tests unchanged; 958 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
