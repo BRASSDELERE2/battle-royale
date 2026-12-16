@@ -39,7 +39,11 @@
 //! a brief one-shot scale pop ([`grapple_aim_appear_pop`]): 1.30x decaying
 //! linearly to rest over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s), multiplied
 //! into the pulse scale, restarted when the aim moves to a different anchor or
-//! after the marker was hidden and reappears. It never casts or receives shadows
+//! after the marker was hidden and reappears. In sync with that scale pop, the
+//! marker's additive base and emissive colours also flash by 1.35x via
+//! [`grapple_aim_appear_glow`] (fractional amplitude
+//! [`GRAPPLE_AIM_APPEAR_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over the
+//! same [`GRAPPLE_AIM_APPEAR_POP_S`] window. It never casts or receives shadows
 //! (`NotShadowCaster`, `NotShadowReceiver`) and is never frustum-culled
 //! (`NoFrustumCulling`) because its scale changes every frame.
 //!
@@ -111,6 +115,11 @@ pub const GRAPPLE_AIM_APPEAR_POP_S: f32 = 0.16;
 /// aim anchor: peak pop factor is `1.0 + AMP` (1.30, slightly subtler than
 /// the attached-anchor pop [`GRAPPLE_ANCHOR_ATTACH_POP_AMP`]).
 pub const GRAPPLE_AIM_APPEAR_POP_AMP: f32 = 0.30;
+/// Fractional extra glow brightness at the instant the grapple aim marker
+/// appears for a new aim anchor: the glow boost factor is `1.0 + AMP`
+/// (1.35x on the additive base and emissive colours), decaying linearly
+/// back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] in sync with the scale pop.
+pub const GRAPPLE_AIM_APPEAR_GLOW_AMP: f32 = 0.35;
 
 /// Uniform attached-anchor marker size in metres at zero pulse (slightly
 /// larger than the aim marker).
@@ -200,6 +209,24 @@ pub fn grapple_aim_appear_pop(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_AIM_APPEAR_POP_AMP * (1.0 - t)
+}
+
+/// Appearance glow multiplier for the grapple aim marker at `age` seconds
+/// since the marker first appeared for the current aim anchor: `1.0` for
+/// non-finite `age` or once `age >= GRAPPLE_AIM_APPEAR_POP_S`;
+/// `1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP` (1.35) at `age <= 0.0`; otherwise
+/// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+/// to rest in sync with [`grapple_aim_appear_pop`]. Bounded `1.0..=1.35`,
+/// finite and deterministic. Pure.
+pub fn grapple_aim_appear_glow(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP;
+    }
+    let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP * (1.0 - t)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
@@ -377,9 +404,12 @@ pub fn spawn_grapple_aim_marker(
 /// toward a brighter warm-white peak. On the first frame the marker appears
 /// for a new aim anchor it also plays a one-shot appearance scale pop: the
 /// scale is multiplied by [`grapple_aim_appear_pop`], starting at 1.30x and
-/// decaying linearly back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s);
-/// moving the aim to a different anchor or reappearing after being hidden
-/// restarts the pop (tracked with `Local` state). Uses optional resources
+/// decaying linearly back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s),
+/// and in sync the base and emissive colours are scaled by
+/// [`grapple_aim_appear_glow`], flashing 1.35x brighter at appearance and
+/// settling linearly back to 1.0 over the same window; moving the aim to a
+/// different anchor or reappearing after being hidden restarts the pop and
+/// glow flash (tracked with `Local` state). Uses optional resources
 /// (`Option<Res<LocalPlayer>>`, `Option<ResMut<Assets<StandardMaterial>>>`)
 /// so headless/test Apps without game resources or an asset plugin never
 /// panic, and does no per-frame allocation.
@@ -417,6 +447,7 @@ pub fn update_grapple_aim(
             }
         }
         let pop = grapple_aim_appear_pop(*appear_age);
+        let glow_boost = grapple_aim_appear_glow(*appear_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_aim_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
@@ -427,8 +458,13 @@ pub fn update_grapple_aim(
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
             {
-                mat.base_color = Color::srgb(rgb[0], rgb[1], rgb[2]);
-                mat.emissive = Color::srgb(em[0], em[1], em[2]).into();
+                mat.base_color = Color::srgb(
+                    rgb[0] * glow_boost,
+                    rgb[1] * glow_boost,
+                    rgb[2] * glow_boost,
+                );
+                mat.emissive =
+                    Color::srgb(em[0] * glow_boost, em[1] * glow_boost, em[2] * glow_boost).into();
             }
         }
     } else {
@@ -1007,6 +1043,75 @@ mod tests {
             );
             assert_eq!(p, grapple_aim_appear_pop(age));
             prev = p;
+        }
+    }
+
+    #[test]
+    fn grapple_aim_appear_glow_flashes_and_guards() {
+        let amp = GRAPPLE_AIM_APPEAR_GLOW_AMP;
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0, "amp {amp}");
+        let s = GRAPPLE_AIM_APPEAR_POP_S;
+        assert!((s - 0.16).abs() < 1e-6, "window {s}");
+        assert!((grapple_aim_appear_glow(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((grapple_aim_appear_glow(s) - 1.0).abs() < 1e-6);
+        assert!((grapple_aim_appear_glow(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((grapple_aim_appear_glow(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        let half = grapple_aim_appear_glow(s * 0.5);
+        assert!((half - (1.0 + amp * 0.5)).abs() < 1e-5, "half {half}");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_aim_appear_glow(bad), 1.0);
+        }
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let age = -0.05 + (s * 1.5 + 0.05) * i as f32 / 100.0;
+            let g = grapple_aim_appear_glow(age);
+            assert!(g.is_finite(), "non-finite glow at age {age}");
+            assert!(
+                g >= 1.0 - 1e-6 && g <= 1.0 + amp + 1e-6,
+                "glow {g} out of bounds at age {age}"
+            );
+            assert!(
+                g <= prev + 1e-6,
+                "glow increased at age {age}: {g} vs {prev}"
+            );
+            assert_eq!(g, grapple_aim_appear_glow(age));
+            prev = g;
+        }
+    }
+
+    #[test]
+    fn grapple_aim_appear_glow_scales_glow_colors() {
+        let amp = GRAPPLE_AIM_APPEAR_GLOW_AMP;
+        let s = GRAPPLE_AIM_APPEAR_POP_S;
+        let rest_age = s * 2.0;
+        for t in [0.0f32, 0.4, 1.3, 2.7] {
+            let (rgb, em) = grapple_aim_glow(t);
+            let rest_boost = grapple_aim_appear_glow(rest_age);
+            for c in 0..3 {
+                assert!((rgb[c] * rest_boost - rgb[c]).abs() < 1e-6);
+                assert!((em[c] * rest_boost - em[c]).abs() < 1e-6);
+            }
+            let fresh_boost = grapple_aim_appear_glow(0.0);
+            let fresh_peak = 1.0 + amp;
+            for c in 0..3 {
+                let base = rgb[c] * fresh_boost;
+                let emissive = em[c] * fresh_boost;
+                assert!((base - rgb[c] * fresh_peak).abs() < 1e-5);
+                assert!((emissive - em[c] * fresh_peak).abs() < 1e-5);
+                assert!(base.is_finite() && base > 0.0, "t={t} base {base}");
+                assert!(
+                    emissive.is_finite() && emissive > 0.0,
+                    "t={t} em {emissive}"
+                );
+                assert_eq!(base, rgb[c] * grapple_aim_appear_glow(0.0));
+            }
+            let half_boost = grapple_aim_appear_glow(s * 0.5);
+            let half_peak = 1.0 + amp * 0.5;
+            for c in 0..3 {
+                assert!((rgb[c] * half_boost - rgb[c] * half_peak).abs() < 1e-5);
+                assert!((em[c] * half_boost - em[c] * half_peak).abs() < 1e-5);
+            }
         }
     }
 
