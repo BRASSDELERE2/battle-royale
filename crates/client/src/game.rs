@@ -176,7 +176,19 @@
 //! sync with the flicker crest (normalized [`muzzle_light_flicker`]`(t)` 0 at
 //! trough..=1 at crest), so each flash pulses warm and cools back to its
 //! weapon hue internally while keeping that hue; non-finite time returns the
-//! base colour exactly and alpha stays 1.0.
+//! base colour exactly and alpha stays 1.0. The live flicker intensity and
+//! warm tint share a per-weapon flicker tempo via
+//! [`muzzle_light_flicker_rate_scale`]`(weapon_id)` (sniper 0.8 -> 88 rad/s,
+//! shotgun 0.85 -> 93.5, lmg 0.9 -> 99, smg 1.3 -> 143, rifle and
+//! unknown/empty ids 1.0 -> 110 rad/s), used by
+//! [`muzzle_light_flicker_for`]`(weapon_id, t)` and
+//! [`muzzle_light_flicker_warm_color_for`]`(weapon_id, t)` in
+//! `update_viewmodel` so intensity flicker and tint shimmer stay in sync:
+//! heavy weapons pulse a touch lazier while the SMG strobes quicker. The
+//! static [`muzzle_light_flicker`] and [`muzzle_light_flicker_warm_color`]
+//! helpers stay unchanged (rifle and unknown/empty ids reproduce them
+//! exactly); non-finite time still falls back to 1.0 and the base colour,
+//! and the `[0.82, 1.0]` bounds and 0.22 warm pull are unchanged.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -1353,6 +1365,83 @@ pub fn muzzle_light_flicker_warm_color(weapon_id: &str, t: f32) -> Color {
     }
     let b = base.to_srgba();
     let f = muzzle_light_flicker(t);
+    let span = 1.0 - MUZZLE_LIGHT_FLICKER_MIN;
+    let s = if span <= 0.0 {
+        0.0
+    } else {
+        ((f - MUZZLE_LIGHT_FLICKER_MIN) / span).clamp(0.0, 1.0)
+    };
+    let k = MUZZLE_LIGHT_FLICKER_WARM_PULL * s;
+    Color::srgba(
+        b.red + (MUZZLE_LIGHT_FLICKER_WARM_RGB[0] - b.red) * k,
+        b.green + (MUZZLE_LIGHT_FLICKER_WARM_RGB[1] - b.green) * k,
+        b.blue + (MUZZLE_LIGHT_FLICKER_WARM_RGB[2] - b.blue) * k,
+        1.0,
+    )
+}
+
+/// Per-weapon tempo multiplier for the muzzle-light flicker: sniper 0.8,
+/// shotgun 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0 (matching
+/// the codebase's per-weapon tempo series). Heavy guns flicker a little
+/// lazier while the SMG's flash strobes faster. Always finite and positive,
+/// bounded in [0.75, 1.35]. Pure.
+pub fn muzzle_light_flicker_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "shotgun" => 0.85,
+        "lmg" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Tempo-aware flicker multiplier for the muzzle `PointLight` of
+/// `weapon_id` at elapsed time `t` seconds: non-finite `t` returns 1.0;
+/// otherwise the same formula as [`muzzle_light_flicker`]`(t)` evaluated at
+/// `t * muzzle_light_flicker_rate_scale(weapon_id)`: the minimum
+/// `MUZZLE_LIGHT_FLICKER_MIN` plus `(1.0 - MUZZLE_LIGHT_FLICKER_MIN)` times
+/// `(0.5 + 0.5 * sin(t * MUZZLE_LIGHT_FLICKER_RAD_PER_S *
+/// muzzle_light_flicker_rate_scale(weapon_id)))`, so heavy weapons flicker
+/// lazier and the SMG quicker. Rifle and unknown/empty ids delegate to
+/// [`muzzle_light_flicker`]`(t)` and reproduce it exactly. Bounded
+/// `[MUZZLE_LIGHT_FLICKER_MIN, 1.0]` (0.82..=1.0), positive, periodic with
+/// per-weapon period `TAU / (MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale)`, finite
+/// and deterministic. Pure.
+pub fn muzzle_light_flicker_for(weapon_id: &str, t: f32) -> f32 {
+    let scale = muzzle_light_flicker_rate_scale(weapon_id);
+    if scale == 1.0 {
+        return muzzle_light_flicker(t);
+    }
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale;
+    let s = 0.5 + 0.5 * (t * rate).sin();
+    MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * s
+}
+
+/// Tempo-aware warm-flicker colour of `weapon_id`'s muzzle `PointLight` at
+/// elapsed time `t` seconds: identical to
+/// [`muzzle_light_flicker_warm_color`] except the flicker phase comes from
+/// [`muzzle_light_flicker_for`]`(weapon_id, t)` so the warm tint shimmer
+/// stays in sync with that weapon's intensity flicker tempo. Base-tempo
+/// (rifle and unknown/empty) ids delegate to the static helper. Non-finite
+/// `t` returns the unchanged [`muzzle_light_color`]`(weapon_id)` exactly;
+/// otherwise each sRGB channel of the base colour is pulled toward
+/// [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] by `MUZZLE_LIGHT_FLICKER_WARM_PULL * s`
+/// where `s` is the flicker factor normalized from its trough to its crest,
+/// alpha 1.0. Always finite, channels bounded between base and warm target,
+/// deterministic. Pure.
+pub fn muzzle_light_flicker_warm_color_for(weapon_id: &str, t: f32) -> Color {
+    if muzzle_light_flicker_rate_scale(weapon_id) == 1.0 {
+        return muzzle_light_flicker_warm_color(weapon_id, t);
+    }
+    let base = muzzle_light_color(weapon_id);
+    if !t.is_finite() {
+        return base;
+    }
+    let b = base.to_srgba();
+    let f = muzzle_light_flicker_for(weapon_id, t);
     let span = 1.0 - MUZZLE_LIGHT_FLICKER_MIN;
     let s = if span <= 0.0 {
         0.0
@@ -5873,11 +5962,12 @@ fn update_viewmodel(
         }
         if let Ok(mut pl) = lights.get_mut(light_e) {
             pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)
-                * muzzle_light_flicker(time.elapsed_secs());
+                * muzzle_light_flicker_for(&local.weapon.id, time.elapsed_secs());
             // Warm flicker tint: sync the live light colour to the same
-            // intensity flicker phase so flashes pulse warm at crests and
-            // cool back to the weapon hue at troughs (written only on change).
-            let want = muzzle_light_flicker_warm_color(&local.weapon.id, time.elapsed_secs());
+            // per-weapon intensity flicker tempo so flashes pulse warm at
+            // crests and cool back to the weapon hue at troughs (written only
+            // on change).
+            let want = muzzle_light_flicker_warm_color_for(&local.weapon.id, time.elapsed_secs());
             if pl.color != want {
                 pl.color = want;
             }
@@ -7607,6 +7697,254 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_rate_scale_per_weapon_and_bounds() {
+        let rifle = muzzle_light_flicker_rate_scale("rifle");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle scale {rifle}");
+        for id in ["", "plasma-launcher"] {
+            let s = muzzle_light_flicker_rate_scale(id);
+            assert!((s - 1.0).abs() < 1e-6, "{id} scale {s}");
+        }
+        let sniper = muzzle_light_flicker_rate_scale("sniper");
+        let shotgun = muzzle_light_flicker_rate_scale("shotgun");
+        let lmg = muzzle_light_flicker_rate_scale("lmg");
+        let smg = muzzle_light_flicker_rate_scale("smg");
+        assert!((sniper - 0.8).abs() < 1e-6, "sniper scale {sniper}");
+        assert!((shotgun - 0.85).abs() < 1e-6, "shotgun scale {shotgun}");
+        assert!((lmg - 0.9).abs() < 1e-6, "lmg scale {lmg}");
+        assert!((smg - 1.3).abs() < 1e-6, "smg scale {smg}");
+        assert!(
+            sniper < shotgun && shotgun < lmg && lmg < rifle && rifle < smg,
+            "tempo ordering sniper {sniper} shotgun {shotgun} lmg {lmg} rifle {rifle} smg {smg}"
+        );
+        for w in crate::game::weapon_catalog() {
+            let s = muzzle_light_flicker_rate_scale(&w.id);
+            assert!(
+                s.is_finite() && (0.75..=1.35).contains(&s),
+                "{} scale {s} out of bounds",
+                w.id
+            );
+            let again = muzzle_light_flicker_rate_scale(&w.id);
+            assert_eq!(
+                s.to_bits(),
+                again.to_bits(),
+                "{} scale nondeterministic",
+                w.id
+            );
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_for_scales_tempo_and_warm_color_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let base_rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let warm = MUZZLE_LIGHT_FLICKER_WARM_RGB;
+        let pull = MUZZLE_LIGHT_FLICKER_WARM_PULL;
+        assert!((min - 0.82).abs() < 1e-6, "flicker min {min}");
+        assert!((base_rate - 110.0).abs() < 1e-6, "flicker rate {base_rate}");
+        assert!((pull - 0.22).abs() < 1e-6, "warm pull {pull}");
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let scale = muzzle_light_flicker_rate_scale(id);
+            let rate = base_rate * scale;
+            assert!(rate.is_finite() && rate > 0.0, "{id} rate {rate}");
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    muzzle_light_flicker_for(id, bad),
+                    1.0,
+                    "{id} bad time {bad}"
+                );
+                assert_eq!(
+                    muzzle_light_flicker_warm_color_for(id, bad),
+                    muzzle_light_color(id),
+                    "{id} bad warm time {bad}"
+                );
+            }
+            let base = muzzle_light_color(id).to_srgba();
+            let base_ch = [base.red, base.green, base.blue];
+            let expected_warm_ch = |f: f32| -> [f32; 3] {
+                let s = ((f - min) / (1.0 - min)).clamp(0.0, 1.0);
+                let k = pull * s;
+                [
+                    base_ch[0] + (warm[0] - base_ch[0]) * k,
+                    base_ch[1] + (warm[1] - base_ch[1]) * k,
+                    base_ch[2] + (warm[2] - base_ch[2]) * k,
+                ]
+            };
+            for t in [0.0f32, 0.007, 0.013, 0.021, 0.5] {
+                let f = muzzle_light_flicker_for(id, t);
+                assert!(f.is_finite() && f > 0.0, "{id} @ {t} flicker {f}");
+                assert!(
+                    f >= min - 1e-5 && f <= 1.0 + 1e-5,
+                    "{id} @ {t} flicker {f} out of bounds"
+                );
+                let expect_f = min + (1.0 - min) * (0.5 + 0.5 * (t * rate).sin());
+                assert!(
+                    (f - expect_f).abs() < 1e-5,
+                    "{id} @ {t} flicker {f} vs {expect_f}"
+                );
+                let got = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                assert!(
+                    (got.alpha - 1.0).abs() < 1e-6,
+                    "{id} @ {t} alpha {}",
+                    got.alpha
+                );
+                let got_ch = [got.red, got.green, got.blue];
+                let exp = expected_warm_ch(f);
+                for (ci, (&g, &e)) in got_ch.iter().zip(exp.iter()).enumerate() {
+                    assert!((g - e).abs() < 1e-5, "{id} @ {t} warm ch {ci}: {g} vs {e}");
+                }
+                assert_eq!(
+                    f.to_bits(),
+                    muzzle_light_flicker_for(id, t).to_bits(),
+                    "{id} @ {t} flicker nondeterministic"
+                );
+                let again = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                assert_eq!(
+                    got.red.to_bits(),
+                    again.red.to_bits(),
+                    "{id} @ {t} red nondeterministic"
+                );
+                assert_eq!(
+                    got.green.to_bits(),
+                    again.green.to_bits(),
+                    "{id} @ {t} green nondeterministic"
+                );
+                assert_eq!(
+                    got.blue.to_bits(),
+                    again.blue.to_bits(),
+                    "{id} @ {t} blue nondeterministic"
+                );
+            }
+            // Periodicity at the per-weapon period.
+            let period = TAU / rate;
+            let a = muzzle_light_flicker_for(id, 0.031);
+            let b = muzzle_light_flicker_for(id, 0.031 + period);
+            assert!((a - b).abs() < 1e-3, "{id} periodic {a} vs {b}");
+            // Per-weapon crest: full flicker and full warm pull.
+            let crest_t = FRAC_PI_2 / rate;
+            let crest_f = muzzle_light_flicker_for(id, crest_t);
+            assert!((crest_f - 1.0).abs() < 1e-4, "{id} crest flicker {crest_f}");
+            let crest_c = muzzle_light_flicker_warm_color_for(id, crest_t).to_srgba();
+            let crest_ch = [crest_c.red, crest_c.green, crest_c.blue];
+            for (ci, (&g, (&b, &w))) in crest_ch
+                .iter()
+                .zip(base_ch.iter().zip(warm.iter()))
+                .enumerate()
+            {
+                let e = b + (w - b) * pull;
+                assert!((g - e).abs() < 1e-4, "{id} crest warm ch {ci}: {g} vs {e}");
+            }
+            // Per-weapon trough: floor flicker and base colour.
+            let trough_t = 3.0 * FRAC_PI_2 / rate;
+            let trough_f = muzzle_light_flicker_for(id, trough_t);
+            assert!(
+                (trough_f - min).abs() < 1e-4,
+                "{id} trough flicker {trough_f}"
+            );
+            let trough_c = muzzle_light_flicker_warm_color_for(id, trough_t).to_srgba();
+            let trough_ch = [trough_c.red, trough_c.green, trough_c.blue];
+            for (ci, (&g, &b)) in trough_ch.iter().zip(base_ch.iter()).enumerate() {
+                assert!((g - b).abs() < 1e-4, "{id} trough warm ch {ci}: {g} vs {b}");
+            }
+            // 100-sample sweep across one per-weapon period.
+            for i in 0..100 {
+                let t = (TAU / rate) * (i as f32) / 99.0;
+                let f = muzzle_light_flicker_for(id, t);
+                assert!(
+                    f.is_finite() && f >= min - 1e-5 && f <= 1.0 + 1e-5,
+                    "{id} sweep {i} flicker {f}"
+                );
+                let got = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                assert!(
+                    (got.alpha - 1.0).abs() < 1e-6,
+                    "{id} sweep {i} alpha {}",
+                    got.alpha
+                );
+                let got_ch = [got.red, got.green, got.blue];
+                for (ci, (&g, (&b, &w))) in got_ch
+                    .iter()
+                    .zip(base_ch.iter().zip(warm.iter()))
+                    .enumerate()
+                {
+                    let lo = b.min(w) - 1e-5;
+                    let hi = b.max(w) + 1e-5;
+                    assert!(
+                        g >= lo && g <= hi,
+                        "{id} sweep {i} ch {ci}: {g} out of [{lo}, {hi}]"
+                    );
+                }
+                assert_eq!(
+                    f.to_bits(),
+                    muzzle_light_flicker_for(id, t).to_bits(),
+                    "{id} sweep {i} flicker nondeterministic"
+                );
+                let again = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                assert_eq!(
+                    got.red.to_bits(),
+                    again.red.to_bits(),
+                    "{id} sweep {i} red nondeterministic"
+                );
+                assert_eq!(
+                    got.green.to_bits(),
+                    again.green.to_bits(),
+                    "{id} sweep {i} green nondeterministic"
+                );
+                assert_eq!(
+                    got.blue.to_bits(),
+                    again.blue.to_bits(),
+                    "{id} sweep {i} blue nondeterministic"
+                );
+            }
+            // Rifle/empty/unknown ids reproduce the static helpers exactly.
+            if matches!(id, "rifle" | "" | "plasma-launcher") {
+                for t in [0.0f32, 0.007, 0.013, 0.021, 0.031, 0.5] {
+                    let f = muzzle_light_flicker_for(id, t);
+                    let static_f = muzzle_light_flicker(t);
+                    assert!(
+                        (f - static_f).abs() < 1e-6,
+                        "{id} @ {t} {f} vs static {static_f}"
+                    );
+                    assert_eq!(
+                        f.to_bits(),
+                        static_f.to_bits(),
+                        "{id} @ {t} should match static bits"
+                    );
+                    let got = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                    let stat = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                    for (ci, (&g, &s)) in [got.red, got.green, got.blue]
+                        .iter()
+                        .zip([stat.red, stat.green, stat.blue].iter())
+                        .enumerate()
+                    {
+                        assert!(
+                            (g - s).abs() < 1e-6,
+                            "{id} @ {t} static warm ch {ci}: {g} vs {s}"
+                        );
+                    }
+                }
+            }
+        }
+        // Different weapons actually run at different flicker tempos: at the
+        // SMG crest the SMG is at its peak while the sniper is already off it.
+        let smg_crest = FRAC_PI_2 / (base_rate * 1.3);
+        let smg_f = muzzle_light_flicker_for("smg", smg_crest);
+        assert!((smg_f - 1.0).abs() < 1e-4, "smg crest flicker {smg_f}");
+        let sniper_f = muzzle_light_flicker_for("sniper", smg_crest);
+        assert!(
+            (sniper_f - 1.0).abs() > 1e-2,
+            "sniper at smg crest {sniper_f} should differ from 1.0"
+        );
     }
 
     #[test]
