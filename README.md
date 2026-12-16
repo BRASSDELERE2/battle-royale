@@ -297,7 +297,20 @@ Working, in the current build:
   right after `style_menu_buttons` in the chained Update tuple) writes
   `TextColor` only when changed; pressed, resting and inactive labels keep
   their exact spawn colour, and the existing fill/scale pulses and helpers
-  are unchanged;
+  are unchanged; the active hovered or keyboard-selected unpressed button
+  also nudges 4 px right of its resting spot via pure
+  `menu_button_nudge_px(active, selected, hovered, pressed)` (documented
+  `MENU_BTN_HOVER_NUDGE_PX = 4.0`, HUD px, positive = right; returns 4.0
+  for the same active set as the scale/fill/label pulse `active &&
+  (selected || hovered) && !pressed` and exactly 0.0 for pressed, resting
+  and inactive combinations; finite, bounded 0.0..=4.0, deterministic),
+  written in `style_menu_buttons` as
+  `UiTransform.translation = Val2::new(Val::Px(nudge), Val::Px(0.0))` only
+  when changed, so active hovered/selected unpressed buttons sit 4 px right
+  of their resting spot while pressed, resting and inactive buttons stay
+  at 0; fill colour pulse (`menu_button_color_at`), scale pulse
+  (`menu_button_animated_scale`), hover sound edge, label styling and other
+  menu systems unchanged;
   rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
