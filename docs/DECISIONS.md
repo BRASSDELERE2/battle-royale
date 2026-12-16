@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#965)
+## Client feature/graphics pass (2026-12-15, PRs #394-#967)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6234,6 +6234,29 @@
   `status_color_live_at_pulses_outside_live_only` and
   `status_color_live_at_matches_compass_pulse_phase` added (existing hud
   tests unchanged; 912 tests at merge).
+- **Cloud layer depth sway (#967)**: `sky.rs` adds documented public
+  `LOW_CLOUD_SWAY_AMP_M: f32 = 0.35`,
+  `LOW_CLOUD_SWAY_RAD_PER_S: f32 = 0.17` (~37.0 s cycle),
+  `HIGH_CLOUD_SWAY_AMP_M: f32 = 0.55` and
+  `HIGH_CLOUD_SWAY_RAD_PER_S: f32 = 0.21` (~29.9 s cycle) right after
+  `HIGH_CLOUD_FLOAT_RAD_PER_S`, plus documented pure guarded
+  `pub fn cloud_sway_z(t: f32, amp: f32, rate: f32) -> f32` right after
+  `cloud_float_y`: non-finite `t`, `amp` or `rate` returns 0.0; otherwise
+  `amp * (t * rate).cos()` (starts at +amp at `t = 0`, trough -amp at
+  `PI / |rate|`, zero at the quarter-cycle points, bounded
+  `[-|amp|, |amp|]`, periodic `TAU / |rate|`, constant amp when rate is 0,
+  deterministic). Because cosine is quarter-cycle out of phase with the
+  sine `cloud_float_y`, y float and z sway trace a soft ellipse. Wired in
+  `drift_clouds`, which derives `centre_z` from the active grid dims z
+  (`g.0.dims.z * VOXEL_SIZE * 0.5`, fallback `ARENA_CENTER.z`) like
+  `centre_x`, computes `low_sway`/`high_sway` via `cloud_sway_z` and writes
+  `translation.z = centre_z + low_sway` / `centre_z + high_sway` alongside
+  the existing x drift/gust and y float (`2.0 + float`) writes; spawn
+  transforms, breaths/tints and wrap are unchanged. Module docs and
+  `drift_clouds` docs updated; tests
+  `cloud_sway_z_bounded_periodic_and_guards` and
+  `cloud_sway_z_layers_out_of_step_from_each_other_and_float` added
+  (existing sky tests unchanged; 914 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

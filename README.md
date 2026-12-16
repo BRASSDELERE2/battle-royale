@@ -1832,8 +1832,22 @@ Working, in the current build:
   at `HIGH_CLOUD_FLOAT_RAD_PER_S = 0.18` rad/s (~34.9 s cycle), written in
   `drift_clouds` as `translation.y = 2.0 + float` alongside the existing x
   drift/gust offsets (`translation.x = centre_x + offset`) so the layers
-  float out of step; spawn transforms, z, drift/gust, breath/tints and wrap
-  unchanged),
+  float out of step, and both layers now also sway gently in depth (z)
+  around their spawn baseline `centre.z` via the pure guarded
+  `cloud_sway_z(t, amp, rate)` = guarded `amp * cos(t * rate)` (non-finite
+  `t`/`amp`/`rate` -> 0.0; starts at +amp at t=0, trough at `PI / |rate|`,
+  quarter-cycle zeros, bounded `[-|amp|, |amp|]`, periodic `TAU / |rate|`,
+  constant amp when rate is 0, deterministic): low layer +/- 0.35 m via
+  `LOW_CLOUD_SWAY_AMP_M = 0.35` at `LOW_CLOUD_SWAY_RAD_PER_S = 0.17` rad/s
+  (~37.0 s cycle), high layer +/- 0.55 m via `HIGH_CLOUD_SWAY_AMP_M = 0.55`
+  at `HIGH_CLOUD_SWAY_RAD_PER_S = 0.21` rad/s (~29.9 s cycle); cosine is
+  quarter-cycle out of phase with the sine `cloud_float_y` so the y float
+  and z sway trace a soft ellipse, written in `drift_clouds` as
+  `translation.z = centre_z + low_sway` / `translation.z = centre_z +
+  high_sway` (with `centre_z` taken from the active grid dims z like
+  `centre_x`, falling back to `ARENA_CENTER.z`) alongside the existing x
+  drift/gust (`translation.x = centre_x + offset`) and y float writes;
+  spawn transforms, breath/tints and wrap unchanged),
   High-only
   bloom/vignette, render-scale-tied CAS, baked per-vertex palette
   variation, a translucent cylindrical zone boundary wall that tracks
