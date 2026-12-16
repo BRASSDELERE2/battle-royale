@@ -73,7 +73,16 @@
 //! the cyan additive base and emissive colours also flash by 1.35x via
 //! [`grapple_anchor_attach_glow`] (fractional amplitude
 //! [`GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over
-//! the same [`GRAPPLE_ANCHOR_ATTACH_POP_S`] window.
+//! the same [`GRAPPLE_ANCHOR_ATTACH_POP_S`] window. The fresh attach also
+//! plays a brief damped wobble tilt via the pure guarded
+//! [`grapple_anchor_attach_wobble`] helper returning `(tilt_x, tilt_z)` radians
+//! with X amplitude [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] (0.35 rad) and Z
+//! amplitude that times [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE`] (0.6) at
+//! [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S`] (22 rad/s), decaying
+//! linearly to exactly zero over [`GRAPPLE_ANCHOR_ATTACH_POP_S`], layered as
+//! extra X/Z rotation on top of the reverse Y spin in `update_grapple_anchor`
+//! so the anchor rocks and rings down as it pops in; non-finite or expired
+//! ages return (0.0, 0.0) so the resting rotation equals the plain Y spin.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -146,6 +155,21 @@ pub const GRAPPLE_ANCHOR_ATTACH_POP_AMP: f32 = 0.35;
 /// the additive base and emissive colours), decaying linearly back to 1.0
 /// over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] in sync with the attach scale pop.
 pub const GRAPPLE_ANCHOR_ATTACH_GLOW_AMP: f32 = 0.35;
+/// Peak tilt amplitude (radians) of the brief damped attach wobble played by
+/// the attached-anchor marker right after a fresh grapple attach: the X-axis
+/// tilt swings up to this amplitude and the Z-axis tilt up to
+/// `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE` times it, both decaying linearly
+/// to zero over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] via
+/// [`grapple_anchor_attach_wobble`].
+pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD: f32 = 0.35;
+/// Fraction of [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] used by the Z-axis
+/// attach wobble tilt so the two axes rock out of phase by different
+/// amounts.
+pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE: f32 = 0.6;
+/// Angular rate (radians per second) of the damped attach wobble oscillation
+/// (~0.29 s per full cycle at 22 rad/s, much quicker than the 0.22 s attach
+/// pop window so the anchor visibly rocks and rings down as it pops in).
+pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S: f32 = 22.0;
 /// Y-axis spin rate (rad/s) of the attached-anchor marker: slow reverse spin
 /// to distinguish it from [`GRAPPLE_AIM_SPIN_RATE`].
 const GRAPPLE_ANCHOR_SPIN_RATE: f32 = -1.2;
@@ -319,6 +343,35 @@ pub fn grapple_anchor_attach_glow(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP * (1.0 - t)
+}
+
+/// Damped attach-wobble tilt `(tilt_x, tilt_z)` in radians for the
+/// attached-anchor marker at `age` seconds since the current anchor appeared:
+/// exactly `(0.0, 0.0)` for non-finite `age`, `age <= 0.0`, or once
+/// `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`; otherwise `decay = 1.0 - (age /
+/// GRAPPLE_ANCHOR_ATTACH_POP_S)` and `phase = age *
+/// GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S`, returning X tilt
+/// `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * sin(phase)` and Z tilt
+/// `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD *
+/// GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE * decay * sin(phase * 1.3)`, so the
+/// anchor rocks quickly as it pops in and rings down to the plain Y-spin
+/// rest orientation. Always finite; `|tilt_x| <= AMP` (0.35 rad) and
+/// `|tilt_z| <= AMP * Z_SCALE` (0.21 rad), both shrinking linearly inside
+/// the decay envelope `AMP * decay`; deterministic. Pure.
+pub fn grapple_anchor_attach_wobble(age: f32) -> (f32, f32) {
+    if !age.is_finite() || age <= 0.0 || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return (0.0, 0.0);
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    let decay = 1.0 - t;
+    let phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S;
+    (
+        GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * phase.sin(),
+        GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD
+            * GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE
+            * decay
+            * (phase * 1.3).sin(),
+    )
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
@@ -555,8 +608,11 @@ pub fn spawn_grapple_anchor_marker(
 /// linearly back to 1.0 over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); in sync
 /// with that scale pop the additive base and emissive glow colours flash by
 /// 1.35x via [`grapple_anchor_attach_glow`] and decay linearly back to 1.0
-/// over the same window. Changing the anchor or re-attaching after being
-/// hidden restarts both. Uses
+/// over the same window. In sync it also rocks the marker with a brief damped
+/// attach wobble tilt ([`grapple_anchor_attach_wobble`]) layered as extra X/Z
+/// rotation on top of the reverse Y spin, decaying linearly to zero over the
+/// same window so the resting rotation equals the plain Y spin. Changing the
+/// anchor or re-attaching after being hidden restarts all three. Uses
 /// optional resources so headless/test Apps without game resources or an asset
 /// plugin never panic, and does no per-frame allocation.
 pub fn update_grapple_anchor(
@@ -591,12 +647,15 @@ pub fn update_grapple_anchor(
             }
         }
         let pop = grapple_anchor_attach_pop(*attach_age);
+        let (wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
         let glow_boost = grapple_anchor_attach_glow(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
-            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE);
+            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE)
+                * Quat::from_rotation_x(wobble_x)
+                * Quat::from_rotation_z(wobble_z);
             tf.scale = Vec3::splat(grapple_anchor_marker_scale(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
@@ -1106,6 +1165,132 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn grapple_anchor_attach_wobble_tilts_decays_and_guards() {
+        let amp = GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD;
+        let zscale = GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE;
+        let rate = GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S;
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        assert!((zscale - 0.6).abs() < 1e-6, "zscale {zscale}");
+        assert!((rate - 22.0).abs() < 1e-6, "rate {rate}");
+        assert!(amp > 0.0, "amp {amp}");
+        assert!(zscale > 0.0 && zscale < 1.0, "zscale {zscale}");
+        assert!(rate > 0.0, "rate {rate}");
+        // Non-finite, negative, zero and expired ages rest exactly at zero.
+        for bad in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.5,
+            s,
+            s + 0.1,
+            5.0,
+        ] {
+            assert_eq!(
+                grapple_anchor_attach_wobble(bad),
+                (0.0, 0.0),
+                "age {bad} should rest at zero tilt"
+            );
+        }
+        // Early age follows the documented damped two-axis formula.
+        let age = 0.03f32;
+        let t = age / s;
+        let decay = 1.0 - t;
+        let phase = age * rate;
+        let expected_x = amp * decay * phase.sin();
+        let expected_z = amp * zscale * decay * (phase * 1.3).sin();
+        let (x, z) = grapple_anchor_attach_wobble(age);
+        assert!(x.is_finite() && z.is_finite(), "non-finite ({x}, {z})");
+        assert!((x - expected_x).abs() < 1e-5, "x {x} vs {expected_x}");
+        assert!((z - expected_z).abs() < 1e-5, "z {z} vs {expected_z}");
+        assert!(x.abs() > 0.01, "early x tilt {x} too small");
+        assert!(z.abs() > 0.001, "early z tilt {z} too small");
+
+        // Sweep: finite, inside the linear decay envelope and global bounds,
+        // deterministic, with a visible early pluck.
+        let mut max_x_abs = 0.0f32;
+        for i in 0..=200 {
+            let age = s * i as f32 / 200.0;
+            let (x, z) = grapple_anchor_attach_wobble(age);
+            assert!(x.is_finite() && z.is_finite(), "non-finite at age {age}");
+            let env = 1.0 - age / s;
+            assert!(
+                x.abs() <= amp * env + 1e-4,
+                "x {x} outside envelope at age {age}"
+            );
+            assert!(
+                z.abs() <= amp * zscale * env + 1e-4,
+                "z {z} outside envelope at age {age}"
+            );
+            assert!(x.abs() <= amp + 1e-5, "x {x} above amp at age {age}");
+            assert!(
+                z.abs() <= amp * zscale + 1e-5,
+                "z {z} above z amp at age {age}"
+            );
+            assert_eq!(
+                (x, z),
+                grapple_anchor_attach_wobble(age),
+                "non-deterministic at age {age}"
+            );
+            max_x_abs = max_x_abs.max(x.abs());
+        }
+        assert!(
+            max_x_abs > 0.05,
+            "no visible pluck: max |x| {max_x_abs} rad"
+        );
+
+        // Tail of the window is already nearly settled.
+        let (tail_x, tail_z) = grapple_anchor_attach_wobble(s * 0.9);
+        assert!(
+            tail_x.abs() <= amp * 0.1 + 1e-4,
+            "tail x {tail_x} above 10% envelope"
+        );
+        assert!(
+            tail_z.abs() <= amp * zscale * 0.1 + 1e-4,
+            "tail z {tail_z} above 10% envelope"
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_attach_wobble_keeps_rest_rotation() {
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        for age in [s, s + 0.5, f32::NAN, f32::INFINITY, -1.0, 0.0] {
+            assert_eq!(
+                grapple_anchor_attach_wobble(age),
+                (0.0, 0.0),
+                "age {age} should add no tilt"
+            );
+        }
+        let y = 1.7f32;
+        let plain = Quat::from_rotation_y(y);
+        let rested =
+            Quat::from_rotation_y(y) * Quat::from_rotation_x(0.0) * Quat::from_rotation_z(0.0);
+        assert!((plain.x - rested.x).abs() < 1e-6);
+        assert!((plain.y - rested.y).abs() < 1e-6);
+        assert!((plain.z - rested.z).abs() < 1e-6);
+        assert!((plain.w - rested.w).abs() < 1e-6);
+
+        // Early in the pop window the wobble visibly changes orientation while
+        // remaining a valid unit rotation.
+        let age = 0.03f32;
+        let (x, z) = grapple_anchor_attach_wobble(age);
+        let tilted = Quat::from_rotation_y(y) * Quat::from_rotation_x(x) * Quat::from_rotation_z(z);
+        assert!(
+            (tilted.length_squared() - 1.0).abs() < 1e-5,
+            "non-unit tilted rotation: {}",
+            tilted.length_squared()
+        );
+        assert!(
+            tilted.dot(plain).abs() < 0.9999,
+            "wobble did not visibly change orientation: dot {}",
+            tilted.dot(plain)
+        );
+        let (x2, z2) = grapple_anchor_attach_wobble(age);
+        assert_eq!((x, z), (x2, z2));
     }
 
     #[test]
