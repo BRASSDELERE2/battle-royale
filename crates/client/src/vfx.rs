@@ -10,8 +10,13 @@
 //! scaled by the same multiplier via [`casing_spin_scaled`] so heavy brass
 //! tumbles faster and the SMG's gentler, and the casing lifetime scaled per
 //! weapon via [`casing_life_scale`] carried in [`VfxEvent::Casing`] so heavy
-//! guns' brass lingers a little longer and the SMG's clears faster, while
-//! ejection and the one casing per shot are unchanged),
+//! guns' brass lingers a little longer and the SMG's clears faster; the
+//! casing's cumulative tumble angle also eases off linearly over its life via
+//! [`casing_tumble_angle_scale`]`(t01)` (shedding [`CASING_TUMBLE_DECAY`] =
+//! 0.35 of its angular sweep by the end of life, so brass spins fastest off
+//! the muzzle and settles into a slower roll before recycling), while other
+//! particle kinds keep their constant-rate tumble; ejection and the one casing
+//! per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust, with its initial size scaled per weapon via
@@ -293,7 +298,9 @@ pub enum ParticleKind {
     /// Red/dark chips for death puffs (bigger, mixed with dust).
     DeathChip,
     /// Small brass shell casing ejected from the local gun on each shot
-    /// (gravity, light drag, tumbling).
+    /// (gravity, light drag, tumbling that eases off over its life via
+    /// [`casing_tumble_angle_scale`] so brass spins fastest off the muzzle
+    /// and slows into a weightier roll).
     Casing,
     /// Warm pale gun-smoke cube that rises and grows: negative gravity
     /// (upward drift), light drag, short growing-then-shrinking life.
@@ -1301,6 +1308,13 @@ const MUZZLE_SMOKE_SPIN: f32 = 2.5;
 /// [`casing_spin_scaled`].
 const CASING_SPIN: Vec3 = Vec3::new(5.5, 3.0, 7.5);
 
+/// Fraction of its total tumble angle an ejected casing sheds by the end of
+/// its life: the cumulative tumble multiplier eases linearly from 1.0 at
+/// spawn to `1.0 - CASING_TUMBLE_DECAY` (0.65) at the end of life via
+/// [`casing_tumble_angle_scale`], so brass spins fastest right off the muzzle
+/// and settles into a slower roll before recycling.
+pub const CASING_TUMBLE_DECAY: f32 = 0.35;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1401,6 +1415,25 @@ pub fn casing_life_scale(weapon_id: &str) -> f32 {
 /// Always finite, positive and deterministic. Pure.
 pub fn casing_spin_scaled(size_scale: f32) -> Vec3 {
     CASING_SPIN * sanitize_impact_scale(size_scale)
+}
+
+/// Cumulative tumble-angle multiplier for an ejected casing at normalized
+/// life `t01` (0.0 at spawn, 1.0 at end of life): non-finite input returns
+/// 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - CASING_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn down
+/// to `1.0 - CASING_TUMBLE_DECAY` (0.65) at the end of life. Multiplying a
+/// casing's `spin * age` rotation angles by this factor keeps the rotation
+/// continuous and monotonic (instantaneous rate starts at 1.0x spin and ends
+/// at `1.0 - 2.0 * CASING_TUMBLE_DECAY` = 0.3x at the end), so brass spins
+/// fastest off the muzzle and slows into a weightier roll; other particle
+/// kinds keep their constant-rate tumble unchanged. Always finite and in
+/// `[1.0 - CASING_TUMBLE_DECAY, 1.0]` = [0.65, 1.0]; deterministic. Pure.
+pub fn casing_tumble_angle_scale(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - CASING_TUMBLE_DECAY * t
 }
 
 fn setup_vfx_pool(
@@ -1829,11 +1862,18 @@ fn update_vfx(
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
+            // Ejected casings ease off their tumble spin over life so brass
+            // slows into a weightier roll; other kinds keep constant-rate tumble.
+            let tumble_age = if p.kind == ParticleKind::Casing {
+                p.age * casing_tumble_angle_scale(p.age / p.life)
+            } else {
+                p.age
+            };
             tf.rotation = Quat::from_euler(
                 bevy::math::EulerRot::YXZ,
-                p.spin.x * p.age,
-                p.spin.y * p.age,
-                p.spin.z * p.age,
+                p.spin.x * tumble_age,
+                p.spin.y * tumble_age,
+                p.spin.z * tumble_age,
             );
             tf.scale = Vec3::splat(s.max(0.004));
         }
@@ -3261,6 +3301,163 @@ mod tests {
             // Deterministic.
             assert_eq!(spin, casing_spin_scaled(bad));
         }
+    }
+
+    #[test]
+    fn casing_tumble_angle_scale_eases_and_guards() {
+        let decay = CASING_TUMBLE_DECAY;
+        assert!((decay - 0.35).abs() < 1e-6, "decay was {decay}");
+        let floor = 1.0 - decay;
+        // Non-finite inputs fall back to no easing.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(casing_tumble_angle_scale(bad), 1.0, "bad input {bad}");
+        }
+        assert!((casing_tumble_angle_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((casing_tumble_angle_scale(0.5) - (1.0 - decay * 0.5)).abs() < 1e-6);
+        assert!((casing_tumble_angle_scale(0.5) - 0.825).abs() < 1e-6);
+        assert!((casing_tumble_angle_scale(1.0) - floor).abs() < 1e-6);
+        assert!((casing_tumble_angle_scale(1.0) - 0.65).abs() < 1e-6);
+        // Out-of-range finite inputs clamp to [0, 1].
+        assert!((casing_tumble_angle_scale(-0.5) - 1.0).abs() < 1e-6);
+        assert!((casing_tumble_angle_scale(2.0) - floor).abs() < 1e-6);
+        // Deterministic.
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert_eq!(casing_tumble_angle_scale(t), casing_tumble_angle_scale(t));
+        }
+        // Sweep: finite, bounded, non-increasing, and cumulative tumble
+        // angle strictly increasing (continuous monotonic rotation).
+        let samples = 100;
+        let mut prev_scale = f32::INFINITY;
+        let mut prev_angle = -1.0_f32;
+        for i in 0..=samples {
+            let t01 = i as f32 / samples as f32;
+            let scale = casing_tumble_angle_scale(t01);
+            assert!(scale.is_finite(), "non-finite scale at t01={t01}");
+            assert!(
+                scale >= floor - 1e-6 && scale <= 1.0 + 1e-6,
+                "scale {scale} out of bounds at t01={t01}"
+            );
+            assert!(
+                scale <= prev_scale,
+                "scale increased at t01={t01}: {scale} > {prev_scale}"
+            );
+            prev_scale = scale;
+            let angle = t01 * scale;
+            assert!(
+                angle > prev_angle,
+                "cumulative angle did not increase at t01={t01}: {angle} <= {prev_angle}"
+            );
+            prev_angle = angle;
+        }
+    }
+
+    #[test]
+    fn casing_tumble_angle_scale_keeps_spawn_and_monotonic_rotation() {
+        let decay = CASING_TUMBLE_DECAY;
+        // Spawn scale is exactly 1.0 so a fresh casing's rotation equals the
+        // old constant-rate formula.
+        assert_eq!(casing_tumble_angle_scale(0.0), 1.0);
+        let spin = casing_spin_scaled(casing_size_scale("sniper"));
+        let age = 0.45;
+        let eased_quat = |scale: f32| {
+            Quat::from_euler(
+                bevy::math::EulerRot::YXZ,
+                spin.x * age * scale,
+                spin.y * age * scale,
+                spin.z * age * scale,
+            )
+        };
+        let uneased = eased_quat(casing_tumble_angle_scale(0.0));
+        let old_formula = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age,
+            spin.y * age,
+            spin.z * age,
+        );
+        let angle_from_identity = |q: Quat| 2.0 * q.w.abs().clamp(-1.0, 1.0).acos();
+        // At t01 = 0.0 the eased quaternion matches the uneased one.
+        assert!(
+            (uneased.dot(old_formula) - 1.0).abs() < 1e-5,
+            "spawn easing should not change rotation"
+        );
+        for q in [uneased, eased_quat(casing_tumble_angle_scale(1.0))] {
+            assert!(
+                q.is_finite(),
+                "casing rotation quaternion should be finite: {q:?}"
+            );
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "rotations should be unit length, got {}",
+                q.length_squared()
+            );
+        }
+        let end_scale = casing_tumble_angle_scale(1.0);
+        let eased_end = eased_quat(end_scale);
+        // Eased end-of-life angles equal the uneased formula at 0.65x the age.
+        let shortened = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age * end_scale,
+            spin.y * age * end_scale,
+            spin.z * age * end_scale,
+        );
+        assert!(
+            (eased_end.dot(shortened) - 1.0).abs() < 1e-5,
+            "eased rotation should match the shorter-age constant-rate rotation"
+        );
+        // The full sniper spin sweeps past a half turn, where the geodesic
+        // angle from identity wraps and stops being monotonic, so probe the
+        // same spin direction at a non-wrapping magnitude to compare angles.
+        let probe_spin = spin * 0.08;
+        let probe_quat = |scale: f32| {
+            Quat::from_euler(
+                bevy::math::EulerRot::YXZ,
+                probe_spin.x * age * scale,
+                probe_spin.y * age * scale,
+                probe_spin.z * age * scale,
+            )
+        };
+        let probe_uneased = probe_quat(casing_tumble_angle_scale(0.0));
+        let probe_eased_end = probe_quat(end_scale);
+        let uneased_angle = angle_from_identity(probe_uneased);
+        let eased_end_angle = angle_from_identity(probe_eased_end);
+        assert!(
+            probe_eased_end.is_finite() && uneased_angle.is_finite() && eased_end_angle.is_finite(),
+            "angles should be finite: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        assert!(
+            eased_end_angle < uneased_angle,
+            "eased end angle {eased_end_angle} should be smaller than uneased {uneased_angle}"
+        );
+        // The probe's end-of-life angle is positive (rotation keeps moving)
+        // and the eased angle never exceeds the uneased one across life.
+        assert!(eased_end_angle > 0.0);
+        let mut prev_probe_angle = -1.0_f32;
+        for i in 0..=20 {
+            let t01 = i as f32 / 20.0;
+            let sweep = age * t01 * casing_tumble_angle_scale(t01);
+            let q = Quat::from_euler(
+                bevy::math::EulerRot::YXZ,
+                probe_spin.x * sweep,
+                probe_spin.y * sweep,
+                probe_spin.z * sweep,
+            );
+            assert!((q.length_squared() - 1.0).abs() < 1e-5);
+            let angle = angle_from_identity(q);
+            assert!(
+                angle.is_finite() && angle > prev_probe_angle,
+                "i={i} t01={t01} angle={angle} prev={prev_probe_angle} q={q:?}"
+            );
+            assert!(angle <= uneased_angle + 1e-5);
+            prev_probe_angle = angle;
+        }
+        // Instantaneous angular rate at end of life stays positive so the
+        // rotation never reverses: 1.0 - 2.0 * decay = 0.3.
+        let end_rate = 1.0 - 2.0 * decay;
+        assert!(end_rate > 0.0, "end rate {end_rate} should be positive");
+        assert!((end_rate - 0.3).abs() < 1e-6, "end rate was {end_rate}");
+        // Deterministic.
+        assert_eq!(eased_end, eased_quat(casing_tumble_angle_scale(1.0)));
     }
 
     #[test]
