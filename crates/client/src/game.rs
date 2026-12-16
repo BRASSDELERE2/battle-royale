@@ -112,7 +112,8 @@
 //! quicker; the sway amplitude/gain/clamp and lag amplitudes
 //! ([`SWAY_GAIN_M_PER_RAD`], [`SWAY_MAX_M`], [`viewmodel_sway_offsets`],
 //! [`VIEWMODEL_STRAFE_LAG_MAX_M`], [`viewmodel_strafe_lag_target`],
-//! [`VIEWMODEL_AIR_LAG_MAX_M`], [`viewmodel_air_lag_target`],
+//! [`viewmodel_strafe_lag_target_eased`], [`VIEWMODEL_AIR_LAG_MAX_M`],
+//! [`viewmodel_air_lag_target`], [`viewmodel_air_lag_target_eased`],
 //! [`viewmodel_lag_scale`]) stay unchanged.
 //!
 //! Viewmodel landing dip: the shared camera landing dip
@@ -1052,8 +1053,10 @@ pub struct Viewmodel {
     /// baseline, so startup never produces a phantom sway jolt.
     pub sway_init: bool,
     /// Current camera-right-axis strafe lag offset (metres, camera frame),
-    /// eased toward `viewmodel_strafe_lag_target(strafe_lateral_speed(vel,
-    /// yaw))` via [`viewmodel_strafe_lag_step_for`] (which delegates to
+    /// eased toward `viewmodel_strafe_lag_target_eased(strafe_lateral_speed(vel,
+    /// yaw))` (the signed-smoothstep runtime target; the legacy linear
+    /// [`viewmodel_strafe_lag_target`] stays for compatibility/tests) via
+    /// [`viewmodel_strafe_lag_step_for`] (which delegates to
     /// [`viewmodel_strafe_lag_step`] with `dt` scaled by the per-weapon
     /// [`viewmodel_strafe_lag_response_scale`], so heavy weapons ease slower
     /// and the SMG is snappier, rifle baseline) in `update_viewmodel`. Exactly
@@ -1070,8 +1073,10 @@ pub struct Viewmodel {
     /// for every non-sprint move state, leaving the resting pose bit-identical.
     pub sprint_pose: f32,
     /// Current camera-up-axis airborne lag offset (metres, camera frame),
-    /// eased toward `viewmodel_air_lag_target(local.state.vel.y,
-    /// local.state.grounded)` in `update_viewmodel` via
+    /// eased toward `viewmodel_air_lag_target_eased(local.state.vel.y,
+    /// local.state.grounded)` (the signed-smoothstep runtime target; the
+    /// legacy linear [`viewmodel_air_lag_target`] stays for
+    /// compatibility/tests) in `update_viewmodel` via
     /// [`viewmodel_air_lag_step_for`] with the per-weapon
     /// [`viewmodel_air_lag_response_scale`] (heavy weapons ease slower, SMG
     /// snappier, rifle baseline). Exactly 0.0 when grounded, dead, or at rest,
@@ -4637,7 +4642,9 @@ pub fn strafe_lean_step_for(current: f32, target: f32, dt: f32, weapon_id: &str)
 // ---------------------------------------------------------------------------
 
 /// Peak lateral lag (metres, camera right axis, 12 mm) of the viewmodel while
-/// strafing at [`STRAFE_REF_SPEED_MPS`]. The weapon shifts opposite the
+/// strafing at [`STRAFE_REF_SPEED_MPS`] (the eased runtime target
+/// [`viewmodel_strafe_lag_target_eased`] saturates here, as does the legacy
+/// linear [`viewmodel_strafe_lag_target`]). The weapon shifts opposite the
 /// lateral motion, so it reads as inertia complementing the camera's
 /// [`STRAFE_ROLL_RAD`] bank; at zero lateral speed the lag is exactly 0.0 so
 /// the resting weapon pose is unchanged.
@@ -4657,11 +4664,45 @@ pub const VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S: f32 = 10.0;
 /// so the weapon lags left behind the motion. Non-finite speeds yield `0.0`;
 /// the result is always finite and within
 /// `-VIEWMODEL_STRAFE_LAG_MAX_M..=VIEWMODEL_STRAFE_LAG_MAX_M`.
+///
+/// This is the legacy linear target kept for compatibility and tests; the
+/// runtime viewmodel eases toward [`viewmodel_strafe_lag_target_eased`].
+#[allow(dead_code)]
 pub fn viewmodel_strafe_lag_target(lateral_speed: f32) -> f32 {
     if !lateral_speed.is_finite() {
         return 0.0;
     }
     -(lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0) * VIEWMODEL_STRAFE_LAG_MAX_M
+}
+
+/// Eased target camera-right-axis strafe lag offset (metres) for a signed
+/// lateral speed, using a signed cubic smoothstep: normalize
+/// `u = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0)` and let
+/// `a = |u|`; the magnitude is `a * a * (3.0 - 2.0 * a)` and the signed value
+/// keeps `u`'s sign (exactly `0.0` when `u == 0.0`), then negate and multiply
+/// by [`VIEWMODEL_STRAFE_LAG_MAX_M`]. Positive lateral speed (moving right
+/// relative to the view) yields a negative right offset, so the weapon lags
+/// left behind the motion; negative speed yields a positive offset, symmetric
+/// about zero. Non-finite speeds yield exactly `0.0`, the result is always
+/// finite and within `-VIEWMODEL_STRAFE_LAG_MAX_M..=VIEWMODEL_STRAFE_LAG_MAX_M`,
+/// and the saturated endpoints at `|speed| >= STRAFE_REF_SPEED_MPS` match the
+/// legacy linear target exactly (`-MAX` at `+REF`, `+MAX` at `-REF`) with zero
+/// slope. The S-curve eases in gently from rest and flattens into saturation:
+/// magnitudes are `0.15625 * MAX` at `0.25 * REF`, `0.5 * MAX` at `0.5 * REF`
+/// and `0.84375 * MAX` at `0.75 * REF`, and the magnitude is non-decreasing
+/// with `|speed|`. Pure, deterministic and finite.
+pub fn viewmodel_strafe_lag_target_eased(lateral_speed: f32) -> f32 {
+    if !lateral_speed.is_finite() {
+        return 0.0;
+    }
+    let u = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0);
+    if u == 0.0 {
+        return 0.0;
+    }
+    let a = u.abs();
+    let m = a * a * (3.0 - 2.0 * a);
+    let signed = if u < 0.0 { -m } else { m };
+    -signed * VIEWMODEL_STRAFE_LAG_MAX_M
 }
 
 /// Advance the viewmodel strafe lag one frame toward `target` over `dt`
@@ -4868,7 +4909,9 @@ pub fn viewmodel_sprint_pose(weight: f32, weapon_id: &str) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// Peak vertical lag (metres, camera up axis, 10 mm) of the viewmodel while
-/// airborne at [`VIEWMODEL_AIR_LAG_REF_SPEED_MPS`] of vertical speed. Jumping
+/// airborne at [`VIEWMODEL_AIR_LAG_REF_SPEED_MPS`] of vertical speed (the
+/// eased runtime target [`viewmodel_air_lag_target_eased`] saturates here,
+/// as does the legacy linear [`viewmodel_air_lag_target`]). Jumping
 /// upward yields a negative up offset (the gun lags downward); falling yields
 /// a positive up offset (the gun lags upward). When grounded the lag is
 /// exactly 0.0 so the resting weapon pose is bit-identical.
@@ -4892,11 +4935,46 @@ pub const VIEWMODEL_AIR_LAG_RESPONSE_PER_S: f32 = 9.0;
 /// offset. Grounded yields `0.0` regardless of speed, and non-finite speeds
 /// yield `0.0`; the result is always finite and within
 /// `-VIEWMODEL_AIR_LAG_MAX_M..=VIEWMODEL_AIR_LAG_MAX_M`.
+///
+/// This is the legacy linear target kept for compatibility and tests; the
+/// runtime viewmodel eases toward [`viewmodel_air_lag_target_eased`].
+#[allow(dead_code)]
 pub fn viewmodel_air_lag_target(vertical_speed: f32, grounded: bool) -> f32 {
     if grounded || !vertical_speed.is_finite() {
         return 0.0;
     }
     -(vertical_speed / VIEWMODEL_AIR_LAG_REF_SPEED_MPS).clamp(-1.0, 1.0) * VIEWMODEL_AIR_LAG_MAX_M
+}
+
+/// Eased target camera-up-axis airborne lag offset (metres) for a signed
+/// vertical speed, using a signed cubic smoothstep: normalize
+/// `u = (vertical_speed / VIEWMODEL_AIR_LAG_REF_SPEED_MPS).clamp(-1.0, 1.0)`
+/// and let `a = |u|`; the magnitude is `a * a * (3.0 - 2.0 * a)` and the
+/// signed value keeps `u`'s sign (exactly `0.0` when `u == 0.0`), then negate
+/// and multiply by [`VIEWMODEL_AIR_LAG_MAX_M`]. Positive vertical speed
+/// (jumping upward) yields a negative up offset, so the weapon lags downward;
+/// negative vertical speed (falling) yields a positive up offset, symmetric
+/// about zero. Grounded yields exactly `0.0` regardless of speed and
+/// non-finite speeds yield exactly `0.0`; the result is always finite and
+/// within `-VIEWMODEL_AIR_LAG_MAX_M..=VIEWMODEL_AIR_LAG_MAX_M`, and the
+/// saturated endpoints at `|vertical_speed| >= VIEWMODEL_AIR_LAG_REF_SPEED_MPS`
+/// match the legacy linear target exactly (`-MAX` at `+REF`, `+MAX` at `-REF`)
+/// with zero slope. The S-curve eases in gently from rest and flattens into
+/// saturation: magnitudes are `0.15625 * MAX` at `0.25 * REF`, `0.5 * MAX`
+/// at `0.5 * REF` and `0.84375 * MAX` at `0.75 * REF`, and the magnitude is
+/// non-decreasing with `|vertical_speed|`. Pure, deterministic and finite.
+pub fn viewmodel_air_lag_target_eased(vertical_speed: f32, grounded: bool) -> f32 {
+    if grounded || !vertical_speed.is_finite() {
+        return 0.0;
+    }
+    let u = (vertical_speed / VIEWMODEL_AIR_LAG_REF_SPEED_MPS).clamp(-1.0, 1.0);
+    if u == 0.0 {
+        return 0.0;
+    }
+    let a = u.abs();
+    let m = a * a * (3.0 - 2.0 * a);
+    let signed = if u < 0.0 { -m } else { m };
+    -signed * VIEWMODEL_AIR_LAG_MAX_M
 }
 
 /// Advance the viewmodel air lag one frame toward `target` over `dt` seconds:
@@ -5789,11 +5867,12 @@ fn update_viewmodel(
     // Strafe inertia: lag the weapon slightly opposite lateral motion,
     // easing back to 0.0 at rest or when dead. The easing rate scales per
     // equipped weapon (heavy guns trail a little slower, SMG snaps quicker,
-    // rifle baseline) while the lag amplitude stays on
-    // `viewmodel_strafe_lag_target`.
+    // rifle baseline) while the lag amplitude stays on the signed-smoothstep
+    // runtime target `viewmodel_strafe_lag_target_eased` (the legacy linear
+    // `viewmodel_strafe_lag_target` remains for compatibility/tests).
     let lateral = strafe_lateral_speed(local.state.vel, cam.yaw);
     let lag_target = if local.state.alive {
-        viewmodel_strafe_lag_target(lateral)
+        viewmodel_strafe_lag_target_eased(lateral)
     } else {
         0.0
     };
@@ -5814,9 +5893,12 @@ fn update_viewmodel(
 
     // Airborne inertia: lag the weapon vertically opposite vertical velocity,
     // easing at the per-weapon rate (heavy guns slower, SMG snappier, rifle
-    // baseline) back to exactly 0.0 when grounded or dead.
+    // baseline) back to exactly 0.0 when grounded or dead. The target uses
+    // the signed-smoothstep runtime helper `viewmodel_air_lag_target_eased`
+    // (the legacy linear `viewmodel_air_lag_target` remains for
+    // compatibility/tests).
     let air_target = if local.state.alive {
-        viewmodel_air_lag_target(local.state.vel.y, local.state.grounded)
+        viewmodel_air_lag_target_eased(local.state.vel.y, local.state.grounded)
     } else {
         0.0
     };
@@ -14481,6 +14563,250 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn viewmodel_lag_target_eased_smoothstep_signs_and_guards() {
+        let smax = VIEWMODEL_STRAFE_LAG_MAX_M;
+        let sref = STRAFE_REF_SPEED_MPS;
+        let amax = VIEWMODEL_AIR_LAG_MAX_M;
+        let aref = VIEWMODEL_AIR_LAG_REF_SPEED_MPS;
+        for c in [smax, sref, amax, aref] {
+            assert!(c.is_finite() && c > 0.0, "constant {c}");
+        }
+        // Strafe: non-finite speeds and rest give exactly zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(viewmodel_strafe_lag_target_eased(bad), 0.0, "speed {bad}");
+        }
+        assert_eq!(viewmodel_strafe_lag_target_eased(0.0), 0.0);
+        // Saturated endpoints match legacy -MAX / +MAX.
+        for (speed, want) in [
+            (sref, -smax),
+            (-sref, smax),
+            (2.0 * sref, -smax),
+            (-2.0 * sref, smax),
+        ] {
+            let got = viewmodel_strafe_lag_target_eased(speed);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "speed {speed} got {got} want {want}"
+            );
+        }
+        // Smoothstep magnitudes at 0.25, 0.5 and 0.75 of REF.
+        for (speed, mag) in [
+            (0.25 * sref, 0.15625 * smax),
+            (-0.25 * sref, 0.15625 * smax),
+            (0.5 * sref, 0.5 * smax),
+            (-0.5 * sref, 0.5 * smax),
+            (0.75 * sref, 0.84375 * smax),
+            (-0.75 * sref, 0.84375 * smax),
+        ] {
+            let got = viewmodel_strafe_lag_target_eased(speed);
+            assert!(got.is_finite(), "speed {speed} got {got}");
+            assert!(
+                (got.abs() - mag).abs() < 1e-6,
+                "speed {speed} got {got} want magnitude {mag}"
+            );
+        }
+        let half_right = viewmodel_strafe_lag_target_eased(0.5 * sref);
+        assert!(
+            (half_right + 0.5 * smax).abs() < 1e-6,
+            "half right {half_right}"
+        );
+        let half_left = viewmodel_strafe_lag_target_eased(-0.5 * sref);
+        assert!(
+            (half_left - 0.5 * smax).abs() < 1e-6,
+            "half left {half_left}"
+        );
+        let quarter_right = viewmodel_strafe_lag_target_eased(0.25 * sref);
+        assert!(
+            (quarter_right + 0.15625 * smax).abs() < 1e-6,
+            "quarter right {quarter_right}"
+        );
+        let three_quarter_right = viewmodel_strafe_lag_target_eased(0.75 * sref);
+        assert!(
+            (three_quarter_right + 0.84375 * smax).abs() < 1e-6,
+            "three quarter right {three_quarter_right}"
+        );
+        // 100-sample ascending sweep: finite, bounded, non-increasing with
+        // signed speed, and deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let speed = sref * (-1.5 + 3.0 * i as f32 / 99.0);
+            let r = viewmodel_strafe_lag_target_eased(speed);
+            assert!(r.is_finite(), "speed {speed} gave {r}");
+            assert!(
+                r >= -smax - 1e-7 && r <= smax + 1e-7,
+                "speed {speed} gave {r}"
+            );
+            assert!(r <= prev + 1e-7, "speed {speed} rose: {r} > {prev}");
+            assert_eq!(
+                r.to_bits(),
+                viewmodel_strafe_lag_target_eased(speed).to_bits(),
+                "speed {speed}"
+            );
+            prev = r;
+        }
+        // Air: grounded gives exactly zero at any speed.
+        for speed in [0.0_f32, aref, -aref, 50.0] {
+            assert_eq!(
+                viewmodel_air_lag_target_eased(speed, true),
+                0.0,
+                "grounded speed {speed}"
+            );
+        }
+        // Airborne non-finite and rest give exactly zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_air_lag_target_eased(bad, false),
+                0.0,
+                "speed {bad}"
+            );
+        }
+        assert_eq!(viewmodel_air_lag_target_eased(0.0, false), 0.0);
+        for (speed, want) in [
+            (aref, -amax),
+            (-aref, amax),
+            (2.0 * aref, -amax),
+            (-2.0 * aref, amax),
+        ] {
+            let got = viewmodel_air_lag_target_eased(speed, false);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "speed {speed} got {got} want {want}"
+            );
+        }
+        for (speed, want) in [
+            (0.25 * aref, -0.15625 * amax),
+            (-0.25 * aref, 0.15625 * amax),
+            (0.5 * aref, -0.5 * amax),
+            (-0.5 * aref, 0.5 * amax),
+            (0.75 * aref, -0.84375 * amax),
+            (-0.75 * aref, 0.84375 * amax),
+        ] {
+            let got = viewmodel_air_lag_target_eased(speed, false);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "speed {speed} got {got} want {want}"
+            );
+        }
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let speed = aref * (-1.5 + 3.0 * i as f32 / 99.0);
+            let r = viewmodel_air_lag_target_eased(speed, false);
+            assert!(r.is_finite(), "speed {speed} gave {r}");
+            assert!(
+                r >= -amax - 1e-7 && r <= amax + 1e-7,
+                "speed {speed} gave {r}"
+            );
+            assert!(r <= prev + 1e-7, "speed {speed} rose: {r} > {prev}");
+            assert_eq!(
+                r.to_bits(),
+                viewmodel_air_lag_target_eased(speed, false).to_bits(),
+                "speed {speed}"
+            );
+            prev = r;
+        }
+    }
+
+    #[test]
+    fn viewmodel_lag_target_eased_matches_legacy_at_ends_and_softens_midrange() {
+        let smax = VIEWMODEL_STRAFE_LAG_MAX_M;
+        let sref = STRAFE_REF_SPEED_MPS;
+        let amax = VIEWMODEL_AIR_LAG_MAX_M;
+        let aref = VIEWMODEL_AIR_LAG_REF_SPEED_MPS;
+        // Endpoints match the legacy linear target exactly.
+        for speed in [-2.0 * sref, -sref, 0.0, sref, 2.0 * sref] {
+            let eased = viewmodel_strafe_lag_target_eased(speed);
+            let legacy = viewmodel_strafe_lag_target(speed);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "strafe speed {speed} eased {eased} legacy {legacy}"
+            );
+        }
+        for speed in [-2.0 * aref, -aref, 0.0, aref, 2.0 * aref] {
+            let eased = viewmodel_air_lag_target_eased(speed, false);
+            let legacy = viewmodel_air_lag_target(speed, false);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "air speed {speed} eased {eased} legacy {legacy}"
+            );
+        }
+        for speed in [
+            -2.0 * aref,
+            -aref,
+            -0.25 * aref,
+            0.0,
+            0.25 * aref,
+            aref,
+            2.0 * aref,
+        ] {
+            assert_eq!(
+                viewmodel_air_lag_target_eased(speed, true),
+                0.0,
+                "grounded speed {speed}"
+            );
+        }
+        // At 0.25 of REF the smoothstep ramp is strictly softer than linear;
+        // the softening magnitude (0.09375 * MAX) exceeds 1e-4.
+        assert!(smax * 0.09375 > 1e-4, "strafe softening too small");
+        assert!(amax * 0.09375 > 1e-4, "air softening too small");
+        for u in [-0.25_f32, 0.25] {
+            let eased = viewmodel_strafe_lag_target_eased(u * sref);
+            let legacy = viewmodel_strafe_lag_target(u * sref);
+            assert!(eased.abs() >= 0.0, "u {u} eased {eased}");
+            assert!(
+                eased.abs() <= legacy.abs() - 1e-4,
+                "strafe u {u} eased {eased} legacy {legacy}"
+            );
+            let eased_air = viewmodel_air_lag_target_eased(u * aref, false);
+            let legacy_air = viewmodel_air_lag_target(u * aref, false);
+            assert!(eased_air.abs() >= 0.0, "u {u} eased air {eased_air}");
+            assert!(
+                eased_air.abs() <= legacy_air.abs() - 1e-4,
+                "air u {u} eased {eased_air} legacy {legacy_air}"
+            );
+        }
+        // Halfway out the S-curve crosses the linear chord: equal to legacy.
+        for u in [-0.5_f32, 0.5] {
+            let eased = viewmodel_strafe_lag_target_eased(u * sref);
+            let legacy = viewmodel_strafe_lag_target(u * sref);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "strafe u {u} eased {eased} legacy {legacy}"
+            );
+            let eased_air = viewmodel_air_lag_target_eased(u * aref, false);
+            let legacy_air = viewmodel_air_lag_target(u * aref, false);
+            assert!(
+                (eased_air - legacy_air).abs() < 1e-6,
+                "air u {u} eased {eased_air} legacy {legacy_air}"
+            );
+        }
+        // At 0.75 of REF the S-curve has risen above the linear chord while
+        // flattening toward saturation (0.84375 * MAX vs legacy 0.75 * MAX).
+        for u in [-0.75_f32, 0.75] {
+            let eased = viewmodel_strafe_lag_target_eased(u * sref);
+            assert!(
+                (eased.abs() - 0.84375 * smax).abs() < 1e-6,
+                "strafe u {u} eased {eased}"
+            );
+            let eased_air = viewmodel_air_lag_target_eased(u * aref, false);
+            assert!(
+                (eased_air.abs() - 0.84375 * amax).abs() < 1e-6,
+                "air u {u} eased air {eased_air}"
+            );
+        }
+        // Deterministic repeated calls at off-grid speeds.
+        let strafe_speed = 0.3 * sref;
+        assert_eq!(
+            viewmodel_strafe_lag_target_eased(strafe_speed).to_bits(),
+            viewmodel_strafe_lag_target_eased(strafe_speed).to_bits()
+        );
+        let air_speed = -0.3 * aref;
+        assert_eq!(
+            viewmodel_air_lag_target_eased(air_speed, false).to_bits(),
+            viewmodel_air_lag_target_eased(air_speed, false).to_bits()
+        );
     }
 
     #[test]
