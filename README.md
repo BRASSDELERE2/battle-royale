@@ -1131,9 +1131,11 @@ Working, in the current build:
   an empty or whitespace-only name falls back to `You > kill confirmed`),
   remote eliminations muted red, cyan "Picked up {weapon}"
   lines for the local player's accepted floor-loot pickups, new rows
-  fading in linearly over their first 0.15 s from transparent to full
-  alpha, then fading out over their last second before popping at the
-  6 s TTL; each arriving row now also pops its font size from the 14 px
+  fading in over their first 0.15 s from transparent to full alpha along
+  a cubic smoothstep (`feed_fade_in_alpha_eased`) and fading out over
+  their last second along a cubic smoothstep (`feed_fade_alpha_eased`),
+  composed into the row colour by `feed_row_color_eased`, before popping
+  at the 6 s TTL; each arriving row now also pops its font size from the 14 px
   base up to ~17 px (`14 * 1.2 = 16.8 px`) at arrival and settles back
   to 14 px over 0.2 s of entry age (`FEED_POP_S`) along the quadratic
   ease of the pure guarded `feed_font_size_eased(age)` helper: non-finite
@@ -1194,11 +1196,44 @@ Working, in the current build:
   multiplied with the eased `feed_font_size_eased(age)` arrival pop in
   `update_hud` so the live row font size spans 12.88..16.8 px and the
   0.2 s pop settles long before the 5.0 s fade tail starts, while the
-  text, intro fade-in `feed_fade_in_alpha`, fade-out alpha, colour
-  rules, 6 s TTL, row stacking, visibility and pooling stay
-  unchanged; the legacy linear `feed_slide_px`, `feed_exit_px` and
-  `feed_exit_shrink_scale` helpers keep their bodies/signatures unchanged
-  and are marked `#[allow(dead_code)]`; the own-kill
+  text, row colour hue rules, 6 s TTL, row stacking, visibility and
+  pooling stay unchanged; the fade-in intro and fade-out tail alpha now
+  ease along cubic smoothstep curves via three documented public pure
+  helpers right after their legacy counterparts (`feed_fade_alpha_eased`,
+  `feed_fade_in_alpha_eased`, `feed_row_color_eased`):
+  `feed_fade_alpha_eased(age, ttl)` returns 0 when `age` or `ttl` is
+  non-finite or `ttl <= 0`, else opaque 1.0 while
+  `age <= (ttl - FEED_FADE_S).max(0.0)` (5.0 s at `FEED_TTL_S` = 6.0, hold
+  unchanged) and `t = ((age - start) / (ttl - start)).clamp(0.0, 1.0)`,
+  cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`, returning `1.0 - s` with
+  zero velocity at tail start and expiry (opaque through age 5.0 s, 0.84375
+  at 5.25 s brighter than legacy 0.75, 0.5 at 5.5 s equal legacy, 0.15625
+  at 5.75 s dimmer than legacy 0.25, 0.0 at 6.0 s and older; a short ttl
+  at most `FEED_FADE_S` eases from age 0: 0.5 s gives 1.0 at 0.0, 0.84375
+  at 0.125, 0.5 at 0.25, 0.15625 at 0.375, 0.0 at 0.5);
+  `feed_fade_in_alpha_eased(age)` returns 0.0 for non-finite or
+  non-positive age, else `f = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)` and
+  cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`: 0 at age 0, 0.15625 at
+  0.0375 s (dimmer than legacy 0.25), 0.5 at the 0.075 s midpoint equal
+  legacy, 0.84375 at 0.1125 s (brighter than legacy 0.75), 1.0 from 0.15 s
+  on, with zero slope at both ends; both alphas are bounded `0.0..=1.0`,
+  monotone (fade-out non-increasing in age, intro non-decreasing),
+  deterministic and pure;
+  `feed_row_color_eased(kind, age)` keeps `feed_color(kind)`'s RGB hue
+  channels exactly and sets alpha to
+  `feed_fade_alpha_eased(age, FEED_TTL_S) * feed_fade_in_alpha_eased(age)`
+  (0.0 at age 0, 0.15625 / 0.5 / 0.84375 over the first 0.15 s at
+  0.0375 / 0.075 / 0.1125 s, opaque 1.0 from 0.15 s through 5.0 s, then
+  0.84375 / 0.5 / 0.15625 / 0.0 at 5.25 / 5.5 / 5.75 / 6.0 s and 0.0 for
+  non-finite age or at/after 6.0 s); `update_hud` writes the pooled rows'
+  colour every frame as `color.0 = feed_row_color_eased(*kind, *age);`
+  with its comment block and module/helper docs updated for the eased
+  smoothstep intro fade and fade-out tail; the legacy linear
+  `feed_fade_alpha`, `feed_fade_in_alpha`, `feed_row_color`, `feed_slide_px`,
+  `feed_exit_px` and `feed_exit_shrink_scale` helpers keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`; the
+  arrival pop/slide and exit slide/shrink/font/transform/visibility logic
+  stay unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
@@ -3229,7 +3264,26 @@ Working, in the current build:
   (`game::start_ambience_loops`, retained as looping voices by the
   manager; they keep playing through matches until a menu/match
   stop-start seam exists). Stone/metal footsteps use genuine labelled CC0
-  sets.
+  sets. Ambience/music ducking under loud events now eases along a cubic
+  smoothstep via the documented public pure `duck_gain_eased(loud_recent)`
+  helper right after the legacy linear `duck_gain`: non-finite input is
+  treated as silence and values are clamped to `0.0..=1.0`, then the cubic
+  smoothstep `s = loud * loud * (3.0 - 2.0 * loud)` maps to gain
+  `1.0 - 0.75 * s`; endpoints and guards are unchanged (non-finite or
+  `<= 0` -> 1.0, `>= 1` -> 0.25), the 0.5 midpoint is preserved
+  (`s = 0.5` -> 0.625 equal to legacy `duck_gain`), moderate noise ducks
+  less (`0.25`, `s = 0.15625` -> 0.8828125 vs legacy 0.8125) while loud
+  events duck deeper (`0.75`, `s = 0.84375` -> 0.3671875 vs legacy
+  0.4375), with zero slope at silence and full loudness; bounded
+  `0.25..=1.0`, non-increasing as `loud_recent` grows, deterministic and
+  pure. `SpatialVoiceManager::current_duck` and
+  `SpatialVoiceManager::process` (ambience/music bus) now call
+  `duck_gain_eased(self.loud_recent)`, `stats.duck_gain` reports the eased
+  `current_duck()`, and `DUCK_TAU_S` (0.8 s), `decay_loud` and
+  `loud_recent` decay logic stay unchanged; the legacy linear `duck_gain`
+  keeps its body/signature unchanged (documented as the compatibility/test
+  curve, without an `allow(dead_code)` attribute). Module and helper docs
+  updated.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
