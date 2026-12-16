@@ -845,8 +845,19 @@ Working, in the current build:
   that RGB with the unchanged `fight_banner_pulse_alpha` alpha, wired in
   `update_hud`'s fight banner block (`fight_banner_color_at(
   hud.fight_banner_timer, FIGHT_BANNER_S, t)`) in place of the old inline
-  gold colour, while its alpha pulse, fade envelope, text, position and
-  visibility stay unchanged, an "EQUIPPED {weapon}" toast confirms weapon
+  gold colour, while its alpha pulse, fade envelope, text and visibility
+  stay unchanged, and its position also rises into place at arm via
+  `fight_banner_slide_px(timer, duration)` with `FIGHT_BANNER_SLIDE_PX =
+  14.0`: at arm (`timer = duration`, base `FIGHT_BANNER_S` = 0.9 s) the
+  banner starts 14 px below rest and slides linearly up to 0 over
+  `FIGHT_BANNER_POP_S` (0.3 s, settled by timer 0.6; f32 rounding near 0.6
+  may leave a tiny epsilon), written to the pooled node's
+  `UiTransform.translation` y as `+slide` (positive Y = downward because
+  screen Y grows downward) only when changed; non-finite timer/duration or
+  non-positive duration -> 0, timers past duration clamp at 14 px,
+  settled/negative -> 0, bounded 0..=14 px, non-decreasing as timer grows
+  toward duration, in sync with the font-size pop, an "EQUIPPED {weapon}"
+  toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
   shot, fire mode, reload time and headshot multiplier, e.g.
   `EQUIPPED  RIFLE  (30 MAG, 25 DMG, AUTO, 1.6S RELOAD, 1.8X HEAD)`
@@ -1017,7 +1028,17 @@ Working, in the current build:
   PointLight range also scales per weapon from an 8.0 m base constant:
   sniper 10.0 m, shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
   the base flash grows from 0.13 to 0.22 over its per-weapon flash window
-  before that multiplier), a reload
+  before that multiplier, and the flash quads' size is also multiplied by a
+  fast temporal flicker `muzzle_flash_flicker(t)` with
+  `MUZZLE_FLASH_FLICKER_AMP = 0.08` and
+  `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0` (`1.0 + 0.08 * sin(t * 47.0)`,
+  bounded 0.92x..=1.08x, positive, non-finite time -> 1.0, period
+  TAU/47.0 ~ 0.134 s, finite and deterministic), wired in `update_muzzle`
+  as `muzzle_flash_size(t, weapon_id) * flicker * (lit ? 1 : 0)` with the
+  elapsed time passed from `update_vfx` as the new final `now` parameter, so
+  each shot's flash crackles and shimmers while it burns/grows; the
+  existing per-weapon flash colours, scale, size/life and quad
+  translation/rotation stay unchanged), a reload
   dip/roll animation whose dip and roll amplitude scale per weapon
   (sniper 1.25x deepest, LMG 1.15x, shotgun 1.1x, SMG 0.85x shallowest,
   rifle/unknown 1.0x baseline, with both values exactly 0.0 at rest so the
