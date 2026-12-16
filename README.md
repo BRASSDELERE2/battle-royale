@@ -423,9 +423,24 @@ Working, in the current build:
   composes the two as `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`
   (positive Y = downward, so subtracting `exit` lifts the text upward as it
   fades; the arm settle slide window and the fade-tail exit do not
-  overlap). The toast's line text, alpha pulse, fade envelope, tint helpers
-  and colour composition, font-size pop, hide gate, stacking position
-  (104 px) and pooling are unchanged.
+  overlap). During that same final `AUDIO_TOAST_FADE_S = 0.4` s fade tail
+  the toast font size also recedes linearly by up to
+  `AUDIO_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px -> 15.84 px at expiry)
+  via the pure guarded `audio_toast_exit_shrink_scale(timer)` helper:
+  non-finite `timer` returns 1.0 (no shrink), otherwise
+  `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and it returns
+  `1.0 - 0.12 * (1.0 - remaining / AUDIO_TOAST_FADE_S)`, so it is 1.0
+  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
+  0, clamps at 0.88 for negative timers, and is always finite, bounded
+  0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
+  `update_audio_toast` multiplies it with the unchanged
+  `audio_toast_font_size(timer)` arm-time pop via
+  `FontSize::Px(audio_toast_font_size(toast.timer) *
+  audio_toast_exit_shrink_scale(toast.timer))`, so the live font size spans
+  15.84 px..21.96 px (the pop settles at timer 0.96, well before the 0.4 s
+  fade tail starts). The toast's line text, alpha pulse, fade envelope,
+  tint helpers and colour composition, arm-time font-size pop, slide, exit
+  float, hide gate, stacking position (104 px) and pooling are unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
@@ -2082,13 +2097,24 @@ Working, in the current build:
   0.06 s (non-finite `age` or `age >= 0.06` returns 1.0; always finite,
   bounded 1.0..=1.35, non-increasing as `age` grows, deterministic),
   multiplied with the unchanged spark shrink curve `p.size *
-  fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop for
-  `ParticleKind::Spark` only (`let spawn_pop = match p.kind {
-  ParticleKind::Spark => spark_spawn_pop(p.age), _ => 1.0 };` then
-  `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`), so casings,
-  muzzle smoke, chips, dust puffs and hit pops multiply by exactly 1.0 and
-  stay unchanged while tumble easing, physics, hide-when-expired, emitters,
-  decals, muzzle flashes and pooling are untouched. While the grapple is ready,
+  fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop via
+  `let spawn_pop = match p.kind { ParticleKind::Spark =>
+  spark_spawn_pop(p.age), ParticleKind::Casing => casing_spawn_pop(p.age),
+  _ => 1.0 };` then `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`,
+  so sparks keep their pop, muzzle smoke, chips, dust puffs and hit pops
+  multiply by exactly 1.0 and stay unchanged, and tumble easing, physics,
+  hide-when-expired, emitters, decals, muzzle flashes and pooling are
+  untouched. Fresh brass casings also play a brief one-shot spawn scale pop
+  via the pure guarded `casing_spawn_pop(age)` helper
+  (`CASING_SPAWN_POP_S = 0.07` s, `CASING_SPAWN_POP_AMP = 0.22`): 1.22x
+  their shrink-curve size at ejection (`age <= 0.0`), decaying linearly
+  back to 1.0x by 0.07 s (non-finite `age` or `age >= 0.07` returns 1.0;
+  always finite, bounded 1.0..=1.22, non-increasing as `age` grows,
+  deterministic), multiplied with the unchanged casing shrink curve
+  `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle loop for
+  `ParticleKind::Casing` only, so dust, muzzle smoke, chips, hit pops,
+  decals, physics, tumble easing and emission are unchanged.
+  While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
