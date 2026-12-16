@@ -2077,8 +2077,8 @@ Working, in the current build:
   `[MOTE_DRIFT_SCALE_MIN, MOTE_DRIFT_SCALE_MAX]` (0.75..=1.25, hashed from
   the index via SplitMix64 `hash_unit` with salt `0x44_52_49_46`), so
   neighbouring motes slide past one another gradually instead of holding
-  formation; the live `update_motes` path calls
-  `mote_position_at(index, camera, t)` (per-mote scale) while base
+  formation; the legacy `mote_position_at(index, camera, t)` layers the
+  per-mote drift scale with the constant-tempo sway while base
   `mote_position` keeps the constant 1.0 drift for compatibility and tests,
   and per-mote sway, shared gust, wrap, fade, twinkle/size/tint and
   non-finite guards stay unchanged, while each mote still carries a fixed
@@ -2114,8 +2114,33 @@ Working, in the current build:
   uses `mote_twinkle_tempo` for alpha, `mote_size_scale_tempo` for size and
   `mote_tint_tempo` for tints, while the legacy base-tempo `mote_twinkle`,
   `mote_size_scale` and `mote_tint_at` stay unchanged for compatibility and
-  tests (now `#[allow(dead_code)]`), drift/position helpers and the pooled
-  mesh build stay unchanged). Combat VFX are
+  tests (now `#[allow(dead_code)]`), and legacy drift/position helpers and
+  the pooled mesh build stay unchanged, and each mote now also sways at its
+  own deterministic tempo: pure `mote_sway_rate_scale(index)` hashes the
+  index (SplitMix64 `hash_unit` with salt `0x53_57_41_59`) into
+  `[MOTE_SWAY_RATE_SCALE_MIN, MOTE_SWAY_RATE_SCALE_MAX]` (0.75..=1.3x of
+  `MOTE_SWAY_RATE_RAD_PER_S = 0.5` rad/s, 0.375..=0.65 rad/s), finite,
+  bounded, deterministic and distinct per mote, so neighbouring motes
+  meander at staggered rates instead of one shared tempo; pure
+  `mote_sway_tempo(index, t)` returns `Vec3::ZERO` for non-finite `t` and
+  otherwise evaluates the same Lissajous sway as `mote_sway` at angular rate
+  `t * MOTE_SWAY_RATE_RAD_PER_S * scale`, with the same per-index SplitMix64
+  phases (salts 0x55_00/0x56_00/0x57_00) and axis factors (0.8 Y, 1.1 Z),
+  equivalently `mote_sway(index, t * mote_sway_rate_scale(index))`, bounded
+  `|x|, |z| <= MOTE_SWAY_AMP_M` and `|y| <= MOTE_SWAY_AMP_M *
+  MOTE_SWAY_Y_SCALE`, finite, deterministic and pure; the X harmonic repeats
+  at `TAU / (MOTE_SWAY_RATE_RAD_PER_S * scale)` while the Y and Z harmonics
+  run at 0.8x and 1.1x that rate (4/5 and 11/10), so the full vector repeats
+  every ten X periods; the live `update_motes` path now calls
+  `mote_position_tempo(index, camera, t)`, which shares a private
+  `mote_position_with_sway` helper with `mote_position_with_drift` and
+  layers drift scaled by `mote_drift_scale(index)`, the tempo sway and the
+  shared `mote_gust(t)`, then wraps each axis into the camera-centred box
+  and fades via `mote_alpha(dist)` (non-finite `camera` -> `Vec3::ZERO`,
+  non-finite `t` -> 0), while legacy `mote_sway` (body unchanged),
+  `mote_position` and `mote_position_at` (body unchanged, now
+  `#[allow(dead_code)]`) keep bit-identical behavior for compatibility and
+  tests). Combat VFX are
   pooled with a
   hard entity cap and zero runtime spawn: tracer/muzzle/impact/hit/
   death/grapple bursts, killing-blow hit pops last longer (0.24 s vs

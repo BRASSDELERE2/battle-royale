@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#969)
+## Client feature/graphics pass (2026-12-15, PRs #394-#971)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6291,6 +6291,44 @@
   `grapple_eased_pop_glow_helpers_settle_quadratically` and
   `grapple_eased_pop_glow_match_legacy_and_settle_faster_inside` added
   (existing grapple tests unchanged; 916 tests at merge).
+- **Per-mote staggered ambient sway tempo (#971)**: `ambient_fx.rs` adds
+  documented public `MOTE_SWAY_RATE_SCALE_MIN: f32 = 0.75` and
+  `MOTE_SWAY_RATE_SCALE_MAX: f32 = 1.3` right after
+  `MOTE_DRIFT_SCALE_MAX`, plus documented pure guarded
+  `pub fn mote_sway_rate_scale(index: usize) -> f32` mapping SplitMix64
+  `hash_unit(index, 0x53_57_41_59)` linearly into
+  `[MOTE_SWAY_RATE_SCALE_MIN, MOTE_SWAY_RATE_SCALE_MAX]` (0.75..=1.3, the
+  slowest motes at 0.375 rad/s and quickest at 0.65 rad/s of the base
+  `MOTE_SWAY_RATE_RAD_PER_S = 0.5`), always finite, bounded, deterministic
+  and distinct per mote. Documented pure `pub fn mote_sway_tempo(index:
+  usize, t: f32) -> Vec3` right after `mote_sway`: non-finite `t` returns
+  `Vec3::ZERO`; otherwise `rate = t * MOTE_SWAY_RATE_RAD_PER_S *
+  mote_sway_rate_scale(index)` feeds the same Lissajous shape and phases as
+  `mote_sway` (salts 0x55_00/0x56_00/0x57_00, axis factors 0.8 Y and 1.1 Z),
+  returning `Vec3::new((rate + px).sin(), (rate * 0.8 + py).sin() *
+  MOTE_SWAY_Y_SCALE, (rate * 1.1 + pz).cos()) * MOTE_SWAY_AMP_M`,
+  equivalently `mote_sway(index, t * mote_sway_rate_scale(index))`; bounded
+  `|x|, |z| <= MOTE_SWAY_AMP_M` and `|y| <= MOTE_SWAY_AMP_M *
+  MOTE_SWAY_Y_SCALE`, finite, deterministic and pure. The X harmonic repeats
+  at `TAU / (MOTE_SWAY_RATE_RAD_PER_S * scale)`; because the Y and Z
+  harmonics run at 0.8x and 1.1x that rate (4/5 and 11/10), the full vector
+  repeats every ten X periods. A new private shared `mote_position_with_sway`
+  helper holds the common sanitisation (non-finite `camera` ->
+  `Vec3::ZERO`, non-finite `t` -> 0), `mote_offset` + drift scaled by
+  `drift_scale` + `sway` + shared `mote_gust(t)` sum, per-axis `wrap_axis`
+  into the camera-centred box and `mote_alpha(dist)` fade; it is used by
+  unchanged `mote_position_with_drift` (passing `mote_sway`) and new
+  documented public pure live `pub fn mote_position_tempo(index: usize,
+  camera: Vec3, t: f32) -> (Vec3, f32)` right after `mote_position_at`
+  (passing `mote_drift_scale(index)` and `mote_sway_tempo(index, t)`).
+  `update_motes` now calls `let (pos, a) = mote_position_tempo(index,
+  camera, t);` instead of `mote_position_at`. Legacy `mote_position` and
+  `mote_position_at` (body unchanged, now `#[allow(dead_code)]`) and
+  `mote_sway` (body unchanged) keep bit-identical behavior for compatibility
+  and tests. Module docs and helper docs updated; tests
+  `mote_sway_tempo_scales_rate_per_mote_and_guards` and
+  `mote_position_tempo_wraps_fades_and_matches_legacy_at_zero` added
+  (existing ambient tests unchanged; 918 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
