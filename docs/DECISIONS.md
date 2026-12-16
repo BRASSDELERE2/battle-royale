@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#871)
+## Client feature/graphics pass (2026-12-15, PRs #394-#873)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5014,6 +5014,31 @@
   `chip_tumble_angle_scale_eases_and_guards` and
   `chip_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added,
   existing tests unchanged (809 tests at merge).
+- **Grapple rope energy flicker (#873)**: `game.rs` adds documented public
+  constants `GRAPPLE_ROPE_FLICKER_AMP: f32 = 0.07` and
+  `GRAPPLE_ROPE_FLICKER_RAD_PER_S: f32 = 23.0` right after
+  `GRAPPLE_ROPE_PULSE_RAD_PER_S`, documented pure
+  `pub fn grapple_rope_flicker(t: f32) -> f32` right after
+  `grapple_rope_color`: non-finite `t` returns 1.0 (no flicker); otherwise
+  `1.0 + GRAPPLE_ROPE_FLICKER_AMP * sin(t * GRAPPLE_ROPE_FLICKER_RAD_PER_S)`,
+  bounded 0.93x..=1.07x, positive, periodic with period `TAU / 23.0`
+  (~0.27 s), finite and deterministic. Documented pure
+  `pub fn grapple_rope_color_at(t: f32) -> Color`: non-finite `t` returns
+  `GRAPPLE_ROPE_BASE_COLOR` (`Color::srgb(1.0, 0.62, 0.2)`) exactly;
+  otherwise each sRGB RGB channel of the unchanged `grapple_rope_color(t)`
+  is multiplied by `grapple_rope_flicker(t)` with alpha preserved (sRGB
+  channels may reach slightly above 1.0 at the flicker crest, like other
+  HDR-tinted helpers). Wired in `draw_grapple`: `gizmos.line` now passes
+  `grapple_rope_color_at(time.elapsed_secs())` in place of
+  `grapple_rope_color(time.elapsed_secs())`; camera pick, phase check,
+  `weapon_tip`, anchor args and everything else untouched, and base
+  `grapple_rope_color` stays unchanged and runtime-reachable through the
+  `_at` wrapper. Module docs ("Attached grapple rope" paragraph) and
+  constant/helper docs updated; tests
+  `grapple_rope_flicker_bounded_guards_and_periodic` and
+  `grapple_rope_color_at_scales_pulse_and_guards` added, existing tests
+  unchanged (including `grapple_rope_color_pulses_base_to_glow_and_guards`;
+  811 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
