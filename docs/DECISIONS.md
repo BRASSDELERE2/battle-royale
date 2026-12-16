@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#971)
+## Client feature/graphics pass (2026-12-15, PRs #394-#973)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6329,6 +6329,50 @@
   `mote_sway_tempo_scales_rate_per_mote_and_guards` and
   `mote_position_tempo_wraps_fades_and_matches_legacy_at_zero` added
   (existing ambient tests unchanged; 918 tests at merge).
+- **Quadratic ease-out hitmarker pop and flash settle (#973)**: `hud.rs`
+  adds documented public pure
+  `pub fn hitmarker_flash_color_eased(hitmarker_timer: f32, killed: bool) ->
+  Color`, `pub fn hitmarker_font_size_event_eased(hitmarker_timer: f32,
+  weapon_id: &str, killed: bool) -> f32` and
+  `pub fn hit_sub_font_size_event_eased(hitmarker_timer: f32, weapon_id:
+  &str, killed: bool) -> f32` right after their legacy counterparts: guards
+  return the resting base (`HITMARKER_BASE_FONT_PX = 34`,
+  `HIT_SUB_BASE_FONT_PX = 16`, or the base RGB colour) for non-finite or
+  non-positive `hitmarker_timer`; otherwise `u = (hitmarker_timer /
+  CROSS_HIT_POP_S).clamp(0.0, 1.0)` and the pop/flash shape is the
+  quadratic `s = u * u` (full peak at hit confirm u = 1 unchanged, faster
+  initial decline than the legacy linear helpers just after hit confirm,
+  zero slope as the timer reaches 0 so the pop settles gently into rest,
+  equal to legacy at endpoints u = 0 and u = 1, strictly between rest and
+  legacy linear inside). Font: `base * (1.0 + AMP *
+  crosshair_hit_pop_weapon_scale(weapon_id) * boost * u * u)` with
+  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35` and boost
+  `HIT_KILL_POP_BOOST` (1.25) for kills else 1.0; peaks unchanged (rifle
+  body X 45.9 px = 34 * 1.35, rifle kill X 48.875 px = 34 * (1 + 0.35 *
+  1.25), rifle body subline 21.6 px, sniper kill X 52.59375 px; bounds
+  34.0..=53.3375 px X and 16.0..=25.1 px subline), and at half timer
+  (u = 0.5, factor 0.25) rifle body X is 36.975 px, rifle kill X 37.71875
+  px and rifle body subline 17.4 px. Flash: each sRGB channel lerps from
+  base (`HITMARKER_BASE_RGB` [1.0, 1.0, 1.0] body, `HITMARKER_KILL_BASE_RGB`
+  [1.0, 0.25, 0.18] kill) to crest (`HITMARKER_CREST_RGB` [1.0, 0.90, 0.50]
+  body, `HITMARKER_KILL_CREST_RGB` [1.0, 0.70, 0.32] kill) by `u * u` (at
+  half timer the body flash is [1.0, 0.975, 0.875]); always opaque alpha
+  1.0, bounded between base and crest, finite and deterministic, with font
+  pop and flash sharing the same `u^2` envelope in lockstep. Runtime
+  wiring: `update_hud` uses `c.0 =
+  hitmarker_flash_color_eased(local.hitmarker_timer,
+  local.last_hit_killed);`, `hitmarker_font_size_event_eased(...)` and
+  `hit_sub_font_size_event_eased(...)`; nearby inline comments and the
+  module docs hitmarker bullet updated. The seven legacy linear helpers
+  `hitmarker_font_size`, `hitmarker_font_size_for`,
+  `hitmarker_font_size_event`, `hit_sub_font_size`, `hit_sub_font_size_for`,
+  `hit_sub_font_size_event` and `hitmarker_flash_color` keep their
+  signatures/bodies unchanged and carry `#[allow(dead_code)]` compatibility
+  comments; other HUD systems, hitmarker colours, subline text and the
+  crosshair tick pop are unchanged. Tests
+  `hitmarker_eased_pop_helpers_settle_quadratically` and
+  `hitmarker_flash_color_eased_flashes_and_settles_quadratically` added
+  (existing hitmarker tests unchanged; 920 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
