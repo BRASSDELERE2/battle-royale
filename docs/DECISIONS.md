@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#990)
+## Client feature/graphics pass (2026-12-15, PRs #394-#993)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6660,6 +6660,67 @@
   `weapon_slots_eased_font_size_settles_quadratically` and
   `weapon_slots_eased_matches_legacy_at_ends_and_settles_faster` added
   (existing hud tests unchanged; 938 tests at merge).
+- **Quadratic ease-out ammo-counter reload-complete pop (#992)**:
+  `hud.rs` adds two documented public pure helpers right after their
+  legacy linear counterparts: `pub fn ammo_font_size_eased(
+  reload_flash_timer: f32) -> f32` and `pub fn ammo_font_size_for_eased(
+  reload_flash_timer: f32, weapon_id: &str) -> f32`. Guards: non-finite
+  or non-positive timers return `AMMO_BASE_FONT_PX` (42 px); otherwise
+  `t = (timer / window).clamp(0.0, 1.0)` (base window
+  `RELOAD_COMPLETE_FLASH_S = 0.18` s; per-weapon helper uses
+  `reload_flash_duration_for(weapon_id)` unless
+  `reload_flash_duration_scale(weapon_id) == 1.0`, in which case it
+  delegates exactly to `ammo_font_size_eased`), `s = t * t`, and the size
+  is `42 * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * s)` with
+  `AMMO_RELOAD_POP_SCALE_AMP = 0.18`. Peak unchanged 49.56 px at
+  full/over-long timer; half-window `s = 0.25` -> 43.89 px, quarter
+  `s = 0.0625` -> 42.4725 px, three-quarter `s = 0.5625` -> 46.2525 px,
+  settled 42 px. The eased curve equals the legacy linear curve at the
+  endpoints, settles faster right after reload completion, has zero slope
+  as the timer drains to 0, sits strictly inside legacy between, is
+  bounded `42.0..=49.56`, non-decreasing in timer, finite, deterministic
+  and pure. Runtime wiring in `update_hud`:
+  `FontSize::Px(ammo_font_size_for_eased(hud.reload_flash_timer,
+  &local.weapon.id))` with the inline comment updated; ammo colour/
+  low-ammo pulse, reload bar and subline logic untouched. Legacy linear
+  `ammo_font_size` / `ammo_font_size_for` keep their bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves. Module ammo bullet, constant docs (`AMMO_BASE_FONT_PX`,
+  `AMMO_RELOAD_POP_SCALE_AMP`, `RELOAD_COMPLETE_FLASH_S`) and helper docs
+  updated; tests `ammo_eased_font_size_settles_quadratically` and
+  `ammo_eased_matches_legacy_at_ends_and_settles_faster` added (existing
+  hud tests unchanged; 940 tests at merge).
+- **Signed-smoothstep ease for viewmodel strafe/air lag targets (#993)**:
+  `game.rs` adds two documented public pure helpers right after their
+  legacy linear counterparts: `pub fn viewmodel_strafe_lag_target_eased(
+  lateral_speed: f32) -> f32` and `pub fn
+  viewmodel_air_lag_target_eased(vertical_speed: f32, grounded: bool) ->
+  f32`. Guards: non-finite strafe speed -> 0.0; grounded or non-finite
+  vertical speed -> 0.0. Otherwise
+  `u = (speed / REF).clamp(-1.0, 1.0)`, `a = |u|`, smoothstep magnitude
+  `m = a * a * (3.0 - 2.0 * a)`, signed `signed = if u < 0.0 { -m } else
+  { m }` (exact 0.0 at `u == 0.0`), target `-signed * MAX` (strafe
+  `REF = STRAFE_REF_SPEED_MPS = 5.0`, `MAX = VIEWMODEL_STRAFE_LAG_MAX_M
+  = 0.012`; air `REF = VIEWMODEL_AIR_LAG_REF_SPEED_MPS = 8.0`, `MAX =
+  VIEWMODEL_AIR_LAG_MAX_M = 0.010`). True smoothstep midrange: at
+  `|speed| = 0.25 * REF` magnitude is `0.15625 * MAX` (softer than legacy
+  0.25); at `0.5 * REF` it is `0.5 * MAX` (equal to legacy, smoothstep
+  symmetry); at `0.75 * REF` it is `0.84375 * MAX` (slightly above legacy
+  0.75, softer near the cap with zero slope at saturation). Saturated
+  endpoints unchanged: speed at or above REF -> -MAX, at or below -REF ->
+  +MAX (equal to legacy, zero slope at caps); strictly softer than linear
+  only below half REF. Sign preserved (positive lateral/upward speed ->
+  negative offset), bounded `-MAX..=MAX`, finite, deterministic and pure.
+  Runtime wiring in `update_viewmodel`:
+  `viewmodel_strafe_lag_target_eased(lateral)` and
+  `viewmodel_air_lag_target_eased(local.state.vel.y,
+  local.state.grounded)`. Legacy linear `viewmodel_strafe_lag_target` /
+  `viewmodel_air_lag_target` keep their bodies/signatures unchanged and
+  are marked `#[allow(dead_code)]` as compatibility/test targets. Module
+  docs, `Viewmodel` field docs, constant docs and runtime comments
+  updated; tests `viewmodel_lag_target_eased_smoothstep_signs_and_guards`
+  and `viewmodel_lag_target_eased_matches_legacy_at_ends_and_softens_midrange`
+  added (existing game tests unchanged; 942 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
