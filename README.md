@@ -333,9 +333,20 @@ Working, in the current build:
   linearly back to 18 px over `AUDIO_TOAST_POP_S = 0.24` s via
   `audio_toast_font_size(timer)` (timers at or above the 1.2 s lifetime
   clamp to the peak; non-positive or non-finite timers return 18 px),
-  written to the pooled text node's `TextFont` only when changed, while its
-  line text, fade envelope, hide gate, stacking position (104 px) and
-  pooling are unchanged.
+  written to the pooled text node's `TextFont` only when changed. In sync
+  with that font-size pop the toast also slides up into place on arm via
+  pure guarded `audio_toast_slide_px(timer)` with
+  `AUDIO_TOAST_SLIDE_PX = 8.0`: at arm (`AUDIO_TOAST_S = 1.2`) it starts
+  8 px below its resting position and slides linearly to 0 over
+  `AUDIO_TOAST_POP_S = 0.24` s (settled by timer 0.96); non-finite, settled
+  or negative timers return 0, timers above the lifetime clamp at the full
+  8 px, always finite, bounded 0..=8 px and non-decreasing as the timer
+  grows toward arm time. `spawn_audio_toast` adds `UiTransform::IDENTITY`
+  to the pooled toast, and `update_audio_toast` writes the offset to the
+  node's `UiTransform.translation` y as `+slide` (positive Y = downward,
+  since screen Y grows downward) only when changed. The toast's line text,
+  alpha pulse, fade envelope, tint helpers and colour composition, hide
+  gate, stacking position (104 px) and pooling are unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
