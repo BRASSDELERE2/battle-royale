@@ -134,6 +134,22 @@
 //! `viewmodel_landing_scale`, `viewmodel_landing_offset`, `LAND_DIP_MAX_M`
 //! and the landing trigger stay unchanged.
 //!
+//! Impact-response ramps: the runtime landing dip weight and hit-flinch kick
+//! weight are eased through a cubic smoothstep
+//! (`s = t * t * (3.0 - 2.0 * t)`) via [`landing_dip_scale_eased`] and
+//! [`hit_flinch_kick_eased`] instead of the legacy linear ramps
+//! ([`landing_dip_scale`] / [`hit_flinch_kick`], kept unchanged for
+//! compatibility and tests). Thresholds, endpoints and midpoints are
+//! preserved (landing dip still 0 at -4 m/s, 0.5 at -8 m/s, 1.0 at -12 m/s
+//! and beyond; hit flinch still 0.35 at the smallest chip, 0.675 at half of
+//! [`HIT_FLINCH_FULL_FRAC`], 1.0 at or past [`HIT_FLINCH_FULL_FRAC`]), both
+//! ramps have zero slope at their endpoints, gentle impacts/chips soften
+//! (landing 0.15625 vs 0.25 at -6 m/s; flinch 0.4515625 vs 0.5125 at a
+//! quarter of the full fraction) and hard impacts/heavy hits ramp sooner
+//! (landing 0.84375 vs 0.75 at -10 m/s; flinch 0.8984375 vs 0.8375 at three
+//! quarters of the full fraction). Decay rates, guards, thresholds and all
+//! camera/viewmodel offsets stay unchanged.
+//!
 //! Viewmodel recoil kick: each local shot sets [`LocalPlayer::recoil`] from
 //! [`viewmodel_kick_scale`] (sniper 1.35, shotgun 1.25, lmg 0.8, smg 0.55,
 //! rifle/unknown 1.0) and `update_viewmodel` settles it via
@@ -530,12 +546,16 @@ pub struct LocalPlayer {
     /// camera view up (plus a tiny roll) in `update_camera` so both the world
     /// and viewmodel cameras share it.
     pub cam_punch: f32,
-    /// Hit flinch weight (`0.0..=1.0`): set from [`hit_flinch_kick`] when an
-    /// authoritative ack drops local health (via [`health_damage_drop`]),
-    /// scaled by the size of the health drop: the minimum
-    /// [`HIT_FLINCH_MIN_KICK`] for a small chip hit, ramping linearly up to
-    /// `1.0` at [`HIT_FLINCH_FULL_FRAC`] of max health lost in one hit (bigger
-    /// hits clamp at `1.0`). Decayed to zero by [`hit_flinch_decay_for`] at
+    /// Hit flinch weight (`0.0..=1.0`): set from [`hit_flinch_kick_eased`]
+    /// when an authoritative ack drops local health (via
+    /// [`health_damage_drop`]), scaled by the size of the health drop: the
+    /// runtime cubic-smoothstep ramp starts at the minimum
+    /// [`HIT_FLINCH_MIN_KICK`] for a small chip hit (chips barely rise above
+    /// it while heavy hits ramp quickly) and reaches `1.0` at
+    /// [`HIT_FLINCH_FULL_FRAC`] of max health lost in one hit (bigger
+    /// hits clamp at `1.0`); the legacy linear [`hit_flinch_kick`] stays
+    /// unchanged for compatibility and tests. Decayed to zero by
+    /// [`hit_flinch_decay_for`] at
     /// the start of `update_camera`, with the decay rate scaled per weapon by
     /// [`hit_flinch_recovery_scale`] (heavy weapons settle slower, the SMG
     /// quicker; rifle baseline, ~167 ms for a full rifle flinch). Kicks the
@@ -545,7 +565,9 @@ pub struct LocalPlayer {
     /// unchanged. Shield-only damage does not trigger it.
     pub hit_flinch: f32,
     /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
-    /// landing (scaled by [`landing_dip_scale`] from the pre-contact descent
+    /// landing (scaled by [`landing_dip_scale_eased`], the runtime
+    /// cubic-smoothstep ramp with the same thresholds as the legacy linear
+    /// [`landing_dip_scale`], from the pre-contact descent
     /// speed) and decayed by [`land_dip_decay_for`] with the per-weapon
     /// [`land_dip_recovery_scale`] (heavy weapons settle slower, the SMG
     /// quicker; rifle baseline, ~154 ms base for rifle). Drops
@@ -2730,8 +2752,10 @@ fn fixed_tick(
             );
         }
         // Landing camera dip: kick the eye down proportional to the
-        // pre-contact descent speed; gentle step-downs scale to 0.
-        local.land_dip = landing_dip_scale(local.prev_vy);
+        // pre-contact descent speed through the eased smoothstep ramp
+        // (`landing_dip_scale_eased`); gentle step-downs scale to 0 and the
+        // same -4/-12 m/s thresholds apply.
+        local.land_dip = landing_dip_scale_eased(local.prev_vy);
     }
     // Slide dust trail: pooled puffs behind the player while sliding on the
     // ground, every SLIDE_DUST_INTERVAL_S seconds. Each puff's cube size
@@ -2993,11 +3017,13 @@ fn net_recv(
                     audio_q.push_event(SfxEvent::HealthDamage);
                     // Camera hit flinch: kick the view briefly down with a
                     // tiny roll, layering with the hit thud and HUD damage
-                    // flash. Kick weight scales with the health drop
-                    // (minimum 0.35 for a chip, full 1.0 at 25% max health
-                    // lost). Shield-only damage does not flinch.
+                    // flash. Kick weight scales with the health drop through
+                    // the eased smoothstep ramp (`hit_flinch_kick_eased`):
+                    // chips barely rise above the 0.35 minimum while heavy
+                    // hits ramp quickly to full 1.0 at 25% max health lost
+                    // (same endpoints). Shield-only damage does not flinch.
                     local.hit_flinch =
-                        hit_flinch_kick(prev_hp, local.state.health, world.cfg.max_health);
+                        hit_flinch_kick_eased(prev_hp, local.state.health, world.cfg.max_health);
                 }
                 if crossed_into_low_health(prev_hp, local.state.health, world.cfg.max_health) {
                     audio_q.push_event(SfxEvent::LowHealth);
@@ -3931,10 +3957,14 @@ pub const HIT_FLINCH_ROLL_RAD: f32 = 0.008;
 /// [`hit_flinch_decay_for`] (base 6.0/s for rifle/unknown/empty ids).
 pub const HIT_FLINCH_DECAY_PER_S: f32 = 6.0;
 /// Minimum hit-flinch weight for any authoritative health drop: even a
-/// small chip hit gives a readable 0.35 kick.
+/// small chip hit gives a readable 0.35 kick. Shared endpoint of both the
+/// legacy linear [`hit_flinch_kick`] and the runtime eased
+/// [`hit_flinch_kick_eased`] ramps.
 pub const HIT_FLINCH_MIN_KICK: f32 = 0.35;
 /// Fraction of max health lost in one authoritative health drop at which
 /// the hit-flinch kick weight reaches its full 1.0; bigger drops clamp.
+/// Endpoint shared by the legacy linear [`hit_flinch_kick`] and the runtime
+/// eased [`hit_flinch_kick_eased`].
 pub const HIT_FLINCH_FULL_FRAC: f32 = 0.25;
 
 /// Camera pitch kick (radians) for a hit flinch weight: clamp `flinch` to
@@ -4017,6 +4047,7 @@ pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32 {
 /// ramps linearly from [`HIT_FLINCH_MIN_KICK`] at zero lost to `1.0` at
 /// [`HIT_FLINCH_FULL_FRAC`], clamping at `1.0` for larger hits. Always
 /// finite, bounded `0.0..=1.0`, deterministic. Pure.
+#[allow(dead_code)] // legacy linear impact ramp kept for compatibility and tests; runtime uses hit_flinch_kick_eased
 pub fn hit_flinch_kick(prev_hp: f32, now_hp: f32, max_hp: f32) -> f32 {
     if !prev_hp.is_finite()
         || !now_hp.is_finite()
@@ -4029,6 +4060,37 @@ pub fn hit_flinch_kick(prev_hp: f32, now_hp: f32, max_hp: f32) -> f32 {
     let frac = ((prev_hp - now_hp) / max_hp).max(0.0);
     let t = (frac / HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0);
     HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * t
+}
+
+/// Eased hit-flinch kick weight for a single authoritative health drop from
+/// `prev_hp` to `now_hp` with `max_hp`: the runtime flinch ramp.
+///
+/// Same guards as [`hit_flinch_kick`] (`0.0` when there is no drop
+/// (`now_hp >= prev_hp`), any input is non-finite, or `max_hp <= 0.0`);
+/// otherwise the fractional loss `frac = (prev_hp - now_hp) / max_hp` is
+/// normalized across `0.0..=1.0` at [`HIT_FLINCH_FULL_FRAC`] and eased with
+/// the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`, returning
+/// `HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * s`. Endpoints and
+/// midpoint match the legacy linear ramp (0.35 minimum, 0.675 at half the
+/// full fraction, 1.0 at or past [`HIT_FLINCH_FULL_FRAC`]) while small chips
+/// stay closer to the minimum (0.4515625 vs 0.5125 at a quarter of the full
+/// fraction) and heavy hits ramp quickly toward 1.0 (0.8984375 vs 0.8375 at
+/// three quarters); zero slope at `t = 0` and `t = 1`. Always finite,
+/// bounded `0.0..=1.0` (`0.0` for no drop, otherwise
+/// `HIT_FLINCH_MIN_KICK..=1.0`), deterministic. Pure.
+pub fn hit_flinch_kick_eased(prev_hp: f32, now_hp: f32, max_hp: f32) -> f32 {
+    if !prev_hp.is_finite()
+        || !now_hp.is_finite()
+        || !max_hp.is_finite()
+        || max_hp <= 0.0
+        || now_hp >= prev_hp
+    {
+        return 0.0;
+    }
+    let frac = ((prev_hp - now_hp) / max_hp).max(0.0);
+    let t = (frac / HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * s
 }
 
 /// Per-weapon multiplier for the viewmodel recoil kick weight applied on
@@ -4279,7 +4341,9 @@ pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: b
 
 /// Maximum downward eye offset (metres) at landing dip weight 1.0: a full
 /// dip reads as the player's knees absorbing the impact without obscuring
-/// the view.
+/// the view. The runtime dip weight comes from the eased
+/// [`landing_dip_scale_eased`] ramp and feeds this offset through
+/// [`landing_dip_offset`].
 pub const LAND_DIP_MAX_M: f32 = 0.07;
 /// Linear decay rate (dip weight per second) of [`LocalPlayer::land_dip`]:
 /// a full 1.0 dip settles back to 0.0 in ~154 ms. The rate is scaled per
@@ -4288,24 +4352,51 @@ pub const LAND_DIP_MAX_M: f32 = 0.07;
 pub const LAND_DIP_DECAY_PER_S: f32 = 6.5;
 /// Descent speed threshold (m/s, negative = falling) at which a landing
 /// starts to dip; matches the landing dust threshold so gentler landings
-/// do not dip.
+/// do not dip. Shared by the legacy linear [`landing_dip_scale`] and the
+/// runtime eased [`landing_dip_scale_eased`].
 pub const LAND_DIP_MIN_VY: f32 = -4.0;
 /// Descent speed (m/s, negative = falling) at which the landing dip reaches
-/// full weight; at or below this speed the dip is 1.0.
+/// full weight; at or below this speed the dip is 1.0. Shared by the legacy
+/// linear [`landing_dip_scale`] and the runtime eased
+/// [`landing_dip_scale_eased`].
 pub const LAND_DIP_FULL_VY: f32 = -12.0;
 
 /// Landing dip weight (`0.0..=1.0`) for a pre-contact descent speed
-/// `prev_vy` (negative while falling).
+/// `prev_vy` (negative while falling): the legacy linear ramp, kept
+/// unchanged for compatibility and tests (runtime uses
+/// [`landing_dip_scale_eased`]).
 ///
 /// Non-finite speeds and speeds above [`LAND_DIP_MIN_VY`] (gentler than the
 /// dust threshold, including upward motion) give `0.0`; from there the
 /// weight ramps linearly to `1.0` at [`LAND_DIP_FULL_VY`] and stays clamped
 /// at `1.0` for harder impacts: 0 at -4, 0.5 at -8, 1.0 at -12 and beyond.
+#[allow(dead_code)] // legacy linear impact ramp kept for compatibility and tests; runtime uses landing_dip_scale_eased
 pub fn landing_dip_scale(prev_vy: f32) -> f32 {
     if !prev_vy.is_finite() || prev_vy > LAND_DIP_MIN_VY {
         return 0.0;
     }
     ((LAND_DIP_MIN_VY - prev_vy) / (LAND_DIP_MIN_VY - LAND_DIP_FULL_VY)).clamp(0.0, 1.0)
+}
+
+/// Eased landing dip weight (`0.0..=1.0`) for a pre-contact descent speed
+/// `prev_vy` (negative while falling): the runtime landing ramp.
+///
+/// Same guards and thresholds as [`landing_dip_scale`] (non-finite speeds
+/// and speeds above [`LAND_DIP_MIN_VY`] give `0.0`; the ramp runs from
+/// `0.0` at [`LAND_DIP_MIN_VY`] to `1.0` at [`LAND_DIP_FULL_VY`] and stays
+/// clamped at `1.0` for harder impacts), but the normalized ramp `t` is
+/// eased with the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)` instead of
+/// a linear ramp. Endpoints and midpoint are preserved (0 at -4 m/s, 0.5 at
+/// -8 m/s, 1.0 at -12 m/s and beyond) while gentle impacts soften (0.15625
+/// at -6 m/s vs 0.25) and hard impacts ramp sooner (0.84375 at -10 m/s vs
+/// 0.75); both speed thresholds have zero slope. Always finite, bounded
+/// `0.0..=1.0`, deterministic. Pure.
+pub fn landing_dip_scale_eased(prev_vy: f32) -> f32 {
+    if !prev_vy.is_finite() || prev_vy > LAND_DIP_MIN_VY {
+        return 0.0;
+    }
+    let t = ((LAND_DIP_MIN_VY - prev_vy) / (LAND_DIP_MIN_VY - LAND_DIP_FULL_VY)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Downward eye offset (metres) for a landing dip weight: clamp `dip` to
@@ -12595,6 +12686,254 @@ mod tests {
             }
             prev_kick = k;
         }
+    }
+
+    #[test]
+    fn impact_ramps_eased_settle_smoothly() {
+        let min_vy = LAND_DIP_MIN_VY;
+        let full_vy = LAND_DIP_FULL_VY;
+        let min_kick = HIT_FLINCH_MIN_KICK;
+        let full_frac = HIT_FLINCH_FULL_FRAC;
+        let max_hp = 100.0_f32;
+        assert!((min_vy - (-4.0)).abs() < 1e-6, "min_vy {min_vy}");
+        assert!((full_vy - (-12.0)).abs() < 1e-6, "full_vy {full_vy}");
+        assert!((min_kick - 0.35).abs() < 1e-6, "min_kick {min_kick}");
+        assert!((full_frac - 0.25).abs() < 1e-6, "full_frac {full_frac}");
+
+        // Landing dip: non-finite speeds never dip.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(landing_dip_scale_eased(bad), 0.0, "vy {bad}");
+        }
+        // At or above the threshold (including upward motion) -> zero.
+        for &vy in &[min_vy, min_vy + 0.5, 0.0, 5.0] {
+            assert_eq!(landing_dip_scale_eased(vy), 0.0, "vy {vy}");
+        }
+        assert!(
+            (landing_dip_scale_eased(min_vy) - 0.0).abs() < 1e-6,
+            "min threshold gave {}",
+            landing_dip_scale_eased(min_vy)
+        );
+        // Full weight at and below the full-dip speed.
+        for &vy in &[full_vy, full_vy - 8.0] {
+            let s = landing_dip_scale_eased(vy);
+            assert!((s - 1.0).abs() < 1e-6, "vy {vy} gave {s}");
+        }
+        // Midpoint preserved, gentle quarter softened, hard three-quarter
+        // ramps sooner.
+        let mid_vy = (min_vy + full_vy) * 0.5;
+        let mid = landing_dip_scale_eased(mid_vy);
+        assert!((mid - 0.5).abs() < 1e-5, "mid {mid_vy} gave {mid}");
+        let quarter_vy = min_vy + (full_vy - min_vy) * 0.25;
+        let quarter = landing_dip_scale_eased(quarter_vy);
+        assert!(
+            (quarter - 0.15625).abs() < 1e-5,
+            "quarter {quarter_vy} gave {quarter}"
+        );
+        let three_quarter_vy = min_vy + (full_vy - min_vy) * 0.75;
+        let three_quarter = landing_dip_scale_eased(three_quarter_vy);
+        assert!(
+            (three_quarter - 0.84375).abs() < 1e-5,
+            "three-quarter {three_quarter_vy} gave {three_quarter}"
+        );
+        // Sweep from full speed up to the threshold: finite, bounded,
+        // non-increasing as prev_vy rises (non-decreasing with descent speed),
+        // deterministic.
+        let mut prev = 1.0_f32;
+        for i in 0..100 {
+            let vy = full_vy + (min_vy - full_vy) * i as f32 / 99.0;
+            let v = landing_dip_scale_eased(vy);
+            assert!(v.is_finite(), "vy {vy} gave {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "vy {vy} gave {v}");
+            assert!(v <= prev + 1e-5, "vy {vy} rose: {v} > {prev}");
+            assert_eq!(
+                v.to_bits(),
+                landing_dip_scale_eased(vy).to_bits(),
+                "nondeterministic at vy {vy}"
+            );
+            prev = v;
+        }
+
+        // Flinch: no drop and healing -> zero.
+        assert_eq!(hit_flinch_kick_eased(100.0, 100.0, 100.0), 0.0);
+        assert_eq!(hit_flinch_kick_eased(90.0, 100.0, 100.0), 0.0);
+        // Non-finite inputs -> zero.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hit_flinch_kick_eased(bad, 90.0, max_hp), 0.0, "prev {bad}");
+            assert_eq!(hit_flinch_kick_eased(100.0, bad, max_hp), 0.0, "now {bad}");
+            assert_eq!(hit_flinch_kick_eased(100.0, 90.0, bad), 0.0, "max {bad}");
+        }
+        // Non-positive max health -> zero.
+        for &bad_max in &[0.0_f32, -5.0] {
+            assert_eq!(
+                hit_flinch_kick_eased(100.0, 50.0, bad_max),
+                0.0,
+                "max {bad_max}"
+            );
+        }
+        // Midpoint equal to the legacy ramp, chip softened, heavy hit ramps
+        // faster.
+        let half_now = max_hp * (1.0 - full_frac * 0.5);
+        let half = hit_flinch_kick_eased(max_hp, half_now, max_hp);
+        assert!(
+            (half - 0.675).abs() < 1e-5,
+            "half frac at now {half_now} gave {half}"
+        );
+        let quarter_now = max_hp * (1.0 - full_frac * 0.25);
+        let quarter_kick = hit_flinch_kick_eased(max_hp, quarter_now, max_hp);
+        assert!(
+            (quarter_kick - 0.4515625).abs() < 1e-5,
+            "quarter frac at now {quarter_now} gave {quarter_kick}"
+        );
+        let three_quarter_now = max_hp * (1.0 - full_frac * 0.75);
+        let three_quarter_kick = hit_flinch_kick_eased(max_hp, three_quarter_now, max_hp);
+        assert!(
+            (three_quarter_kick - 0.8984375).abs() < 1e-5,
+            "three-quarter frac at now {three_quarter_now} gave {three_quarter_kick}"
+        );
+        // At and past the full fraction -> clamped full 1.0.
+        for &now in &[
+            max_hp * (1.0 - full_frac),
+            max_hp * (1.0 - 2.0 * full_frac),
+            0.0,
+        ] {
+            let full = hit_flinch_kick_eased(max_hp, now, max_hp);
+            assert!((full - 1.0).abs() < 1e-5, "full at now {now} gave {full}");
+        }
+        // Tiny drop stays essentially at the minimum kick.
+        let tiny = hit_flinch_kick_eased(max_hp, max_hp - 1e-4, max_hp);
+        assert!(
+            tiny >= min_kick - 1e-6 && tiny <= min_kick + 1e-3,
+            "tiny drop gave {tiny}"
+        );
+        // Sweep across lost-health fractions: finite, bounded, non-decreasing
+        // with lost health, deterministic.
+        let mut prev_kick = 0.0_f32;
+        for i in 0..100 {
+            let frac_i = full_frac * i as f32 / 99.0;
+            let now = max_hp * (1.0 - frac_i);
+            let k = hit_flinch_kick_eased(max_hp, now, max_hp);
+            assert!(k.is_finite(), "frac {frac_i} gave {k}");
+            assert!((0.0..=1.0 + 1e-5).contains(&k), "frac {frac_i} gave {k}");
+            if frac_i == 0.0 {
+                assert_eq!(k, 0.0, "no-drop sweep sample gave {k}");
+            } else {
+                assert!(
+                    (min_kick - 1e-5..=1.0 + 1e-5).contains(&k),
+                    "frac {frac_i} gave {k}"
+                );
+            }
+            assert!(
+                k >= prev_kick - 1e-5,
+                "frac {frac_i} fell: {k} < {prev_kick}"
+            );
+            assert_eq!(
+                k.to_bits(),
+                hit_flinch_kick_eased(max_hp, now, max_hp).to_bits(),
+                "nondeterministic at frac {frac_i}"
+            );
+            prev_kick = k;
+        }
+    }
+
+    #[test]
+    fn impact_ramps_eased_match_legacy_at_ends_and_soften_chips() {
+        let min_vy = LAND_DIP_MIN_VY;
+        let full_vy = LAND_DIP_FULL_VY;
+        let min_kick = HIT_FLINCH_MIN_KICK;
+        let full_frac = HIT_FLINCH_FULL_FRAC;
+        let max_hp = 100.0_f32;
+        assert!((min_kick - 0.35).abs() < 1e-6, "min_kick {min_kick}");
+
+        // Landing endpoints and non-finite speeds match the legacy ramp.
+        for &vy in &[
+            min_vy,
+            min_vy + 0.5,
+            0.0,
+            full_vy,
+            full_vy - 1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let eased = landing_dip_scale_eased(vy);
+            let legacy = landing_dip_scale(vy);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint vy {vy}: eased {eased} legacy {legacy}"
+            );
+        }
+        let mid_vy = (min_vy + full_vy) * 0.5;
+        let mid_eased = landing_dip_scale_eased(mid_vy);
+        let mid_legacy = landing_dip_scale(mid_vy);
+        assert!(
+            (mid_eased - mid_legacy).abs() < 1e-5,
+            "mid vy {mid_vy}: eased {mid_eased} legacy {mid_legacy}"
+        );
+        let quarter_vy = min_vy + (full_vy - min_vy) * 0.25;
+        let quarter_eased = landing_dip_scale_eased(quarter_vy);
+        let quarter_legacy = landing_dip_scale(quarter_vy);
+        assert!(
+            quarter_eased <= quarter_legacy - 1e-3,
+            "quarter vy {quarter_vy}: eased {quarter_eased} legacy {quarter_legacy}"
+        );
+        let three_quarter_vy = min_vy + (full_vy - min_vy) * 0.75;
+        let three_quarter_eased = landing_dip_scale_eased(three_quarter_vy);
+        let three_quarter_legacy = landing_dip_scale(three_quarter_vy);
+        assert!(
+            three_quarter_eased >= three_quarter_legacy + 1e-3,
+            "three-quarter vy {three_quarter_vy}: eased {three_quarter_eased} legacy {three_quarter_legacy}"
+        );
+
+        // Flinch endpoints, guards and non-finite inputs match legacy.
+        let flinch_cases = [
+            (100.0_f32, 100.0_f32, 100.0_f32),
+            (90.0, 100.0, 100.0),
+            (max_hp, max_hp * (1.0 - full_frac), max_hp),
+            (max_hp, max_hp * (1.0 - 2.0 * full_frac), max_hp),
+            (f32::NAN, 90.0, max_hp),
+            (100.0, f32::NAN, max_hp),
+            (100.0, 90.0, f32::NAN),
+            (100.0, 90.0, 0.0),
+        ];
+        for &(prev, now, max) in &flinch_cases {
+            let eased = hit_flinch_kick_eased(prev, now, max);
+            let legacy = hit_flinch_kick(prev, now, max);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "flinch ({prev}, {now}, {max}): eased {eased} legacy {legacy}"
+            );
+        }
+        let mid_now = max_hp * (1.0 - full_frac * 0.5);
+        let mid_eased_kick = hit_flinch_kick_eased(max_hp, mid_now, max_hp);
+        let mid_legacy_kick = hit_flinch_kick(max_hp, mid_now, max_hp);
+        assert!(
+            (mid_eased_kick - mid_legacy_kick).abs() < 1e-5,
+            "mid flinch at now {mid_now}: eased {mid_eased_kick} legacy {mid_legacy_kick}"
+        );
+        let quarter_now = max_hp * (1.0 - full_frac * 0.25);
+        let quarter_eased_kick = hit_flinch_kick_eased(max_hp, quarter_now, max_hp);
+        let quarter_legacy_kick = hit_flinch_kick(max_hp, quarter_now, max_hp);
+        assert!(
+            quarter_eased_kick <= quarter_legacy_kick - 1e-3,
+            "quarter flinch at now {quarter_now}: eased {quarter_eased_kick} legacy {quarter_legacy_kick}"
+        );
+        let three_quarter_now = max_hp * (1.0 - full_frac * 0.75);
+        let three_quarter_eased_kick = hit_flinch_kick_eased(max_hp, three_quarter_now, max_hp);
+        let three_quarter_legacy_kick = hit_flinch_kick(max_hp, three_quarter_now, max_hp);
+        assert!(
+            three_quarter_eased_kick >= three_quarter_legacy_kick + 1e-3,
+            "three-quarter flinch at now {three_quarter_now}: eased {three_quarter_eased_kick} legacy {three_quarter_legacy_kick}"
+        );
+
+        // Deterministic repeated calls.
+        assert_eq!(
+            landing_dip_scale_eased(-7.3).to_bits(),
+            landing_dip_scale_eased(-7.3).to_bits()
+        );
+        assert_eq!(
+            hit_flinch_kick_eased(120.0, 101.0, 120.0).to_bits(),
+            hit_flinch_kick_eased(120.0, 101.0, 120.0).to_bits()
+        );
     }
 
     #[test]
