@@ -20,7 +20,13 @@
 //! Viewmodel idle sway: the standing-still breathing drift comes from
 //! [`viewmodel_idle_sway`], i.e. [`idle_sway`]'s Lissajous offset scaled per
 //! weapon by [`viewmodel_idle_scale`] (sniper steadiest, SMG liveliest,
-//! rifle baseline), while still fading to exactly zero at sprint speed.
+//! rifle baseline), while still fading to exactly zero at sprint speed. The
+//! sway rate (tempo) also scales per weapon via [`viewmodel_idle_rate_scale`]
+//! through the runtime helper [`viewmodel_idle_sway_for`] (sniper 0.8,
+//! shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0), so heavy weapons
+//! breathe slower and calmer while the SMG drifts a touch quicker; the
+//! amplitude multiplier ([`viewmodel_idle_scale`]), the `IDLE_SWAY_*`
+//! constants and [`idle_sway`] stay unchanged.
 //!
 //! Viewmodel reload animation: the mid-reload dip and view-axis roll weights
 //! come from [`viewmodel_reload_pose`], scaled per weapon by
@@ -5177,11 +5183,15 @@ pub const IDLE_SWAY_AMP_M: f32 = 0.004;
 /// Horizontal angular rate (radians/second) of the idle breathing drift.
 /// Deliberately different from [`IDLE_SWAY_RATE_Y`] so the combined
 /// motion traces a slow Lissajous figure-eight/ellipse instead of a flat
-/// straight-line wobble.
+/// straight-line wobble. The base rate is scaled per weapon by
+/// [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for`]; the
+/// base rate applies to rifle/unknown/empty ids.
 pub const IDLE_SWAY_RATE_X: f32 = 1.3;
 /// Vertical angular rate (radians/second) of the idle breathing drift.
 /// Incommensurate with [`IDLE_SWAY_RATE_X`] so the pattern never repeats
-/// exactly and reads as organic breathing.
+/// exactly and reads as organic breathing. The base rate is scaled per weapon
+/// by [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for`]; the
+/// base rate applies to rifle/unknown/empty ids.
 pub const IDLE_SWAY_RATE_Y: f32 = 1.9;
 /// Vertical amplitude as a fraction of [`IDLE_SWAY_AMP_M`]: the chest
 /// rises a little less than the weapon drifts sideways, keeping the
@@ -5233,9 +5243,46 @@ pub fn viewmodel_idle_scale(weapon_id: &str) -> f32 {
 /// `idle_sway`: non-finite `t` or non-finite `moving_amt` -> `(0.0, 0.0)`,
 /// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; otherwise bounded
 /// `|right_m| <= IDLE_SWAY_AMP_M * 1.5`, `|up_m| <= IDLE_SWAY_AMP_M *
-/// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure.
+/// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure. Uses the base
+/// idle rates; [`viewmodel_idle_sway_for`] is the runtime variant that also
+/// scales the rate per weapon.
 pub fn viewmodel_idle_sway(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
     let (right_m, up_m) = idle_sway(t, moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
+/// Per-weapon viewmodel idle-sway rate multiplier: sniper 0.8, shotgun
+/// 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0. Heavy weapons
+/// breathe slower and calmer while the SMG drifts a little quicker,
+/// matching the pulse-rate mapping used by low-ammo and equip-toast pulses.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn viewmodel_idle_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "shotgun" => 0.85,
+        "lmg" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon idle breathing sway offsets `(right_m, up_m)` in metres with
+/// the per-weapon rate: delegates exactly to [`viewmodel_idle_sway`] when
+/// `viewmodel_idle_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise evaluates [`idle_sway`]`(t * viewmodel_idle_rate_scale(weapon_id),
+/// moving_amt)` and multiplies componentwise by
+/// [`viewmodel_idle_scale`]`(weapon_id)`. Preserves every guard of
+/// `idle_sway`: non-finite `t` or non-finite `moving_amt` -> `(0.0, 0.0)`,
+/// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; bounded
+/// `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)` and
+/// `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
+/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure.
+pub fn viewmodel_idle_sway_for(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
+    if viewmodel_idle_rate_scale(weapon_id) == 1.0 {
+        return viewmodel_idle_sway(t, moving_amt, weapon_id);
+    }
+    let (right_m, up_m) = idle_sway(t * viewmodel_idle_rate_scale(weapon_id), moving_amt);
     let scale = viewmodel_idle_scale(weapon_id);
     (right_m * scale, up_m * scale)
 }
@@ -5410,10 +5457,12 @@ fn update_viewmodel(
     // Idle breathing sway: a tiny slow Lissajous drift while standing
     // still, fading linearly to exactly zero as movement reaches sprint
     // speed (where the walk bob above dominates). Amplitude scales per
-    // weapon too (heavy guns steadier, SMG livelier); still exactly zero
-    // at `bob_amt == 1.0` and `t == 0.0`, so sprint poses and the first
-    // frame are unchanged.
-    let (idle_r, idle_u) = viewmodel_idle_sway(time.elapsed_secs(), bob_amt, &local.weapon.id);
+    // weapon too (heavy guns steadier, SMG livelier), and the rate (tempo)
+    // scales per weapon as well (heavy guns breathe slower/calmer, SMG a
+    // touch quicker; rifle/unknown keep the base rate bit-identically);
+    // still exactly zero at `bob_amt == 1.0` and `t == 0.0`, so sprint
+    // poses and the first frame are unchanged.
+    let (idle_r, idle_u) = viewmodel_idle_sway_for(time.elapsed_secs(), bob_amt, &local.weapon.id);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
     // window (see `reload_dip`) and `roll` is the matching view-axis cant
     // (see `reload_roll`). Both scale per weapon via `viewmodel_reload_pose`
@@ -8901,6 +8950,170 @@ mod tests {
                     "{id} t {t} nondeterministic"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn viewmodel_idle_rate_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_idle_rate_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_idle_rate_scale(""), 1.0);
+        assert_eq!(viewmodel_idle_rate_scale("railgun"), 1.0);
+        // Exact per-weapon tempo multipliers.
+        let sniper = viewmodel_idle_rate_scale("sniper");
+        let shotgun = viewmodel_idle_rate_scale("shotgun");
+        let lmg = viewmodel_idle_rate_scale("lmg");
+        let smg = viewmodel_idle_rate_scale("smg");
+        let rifle = viewmodel_idle_rate_scale("rifle");
+        assert!((sniper - 0.8).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.85).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.9).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.3).abs() < 1e-6, "smg {smg}");
+        // Ordering: heavier guns breathe slower, the SMG quicker.
+        assert!(sniper < shotgun, "sniper {sniper} shotgun {shotgun}");
+        assert!(shotgun < lmg, "shotgun {shotgun} lmg {lmg}");
+        assert!(lmg < rifle, "lmg {lmg} rifle {rifle}");
+        assert!(rifle < smg, "rifle {rifle} smg {smg}");
+        // Every catalog weapon maps to a finite, positive, bounded weight.
+        for w in weapon_catalog() {
+            let s = viewmodel_idle_rate_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} rate {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} rate {s}", w.id);
+        }
+        assert_eq!(viewmodel_idle_rate_scale("rifle"), 1.0);
+        // Deterministic: repeated calls return bit-identical values.
+        for id in [
+            "sniper", "shotgun", "lmg", "smg", "rifle", "railgun", "", "unknown",
+        ] {
+            let s = viewmodel_idle_rate_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id} rate {s}");
+            assert!((0.8..=1.3).contains(&s), "{id} rate {s}");
+            assert_eq!(s.to_bits(), viewmodel_idle_rate_scale(id).to_bits());
+        }
+    }
+
+    #[test]
+    fn viewmodel_idle_sway_for_scales_rate_and_guards() {
+        // Baseline ids are bit-identical to the base-amplitude helper.
+        let t_samples = [
+            0.0_f32,
+            0.3,
+            1.7,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let moving_samples = [0.0_f32, 0.5, 1.0, -1.0, 2.0, f32::NAN];
+        for id in ["rifle", "", "railgun"] {
+            for &t in &t_samples {
+                for &m in &moving_samples {
+                    let for_sway = viewmodel_idle_sway_for(t, m, id);
+                    let base = viewmodel_idle_sway(t, m, id);
+                    assert_eq!(for_sway.0.to_bits(), base.0.to_bits(), "{id} t {t} m {m}");
+                    assert_eq!(for_sway.1.to_bits(), base.1.to_bits(), "{id} t {t} m {m}");
+                }
+            }
+        }
+        // Non-baseline ids evaluate at t * rate, then scale amplitude.
+        let (sniper_r, sniper_u) = viewmodel_idle_sway_for(1.0, 0.0, "sniper");
+        let sniper_scale = viewmodel_idle_scale("sniper");
+        let expect_sniper_r =
+            (1.0_f32 * 0.8_f32 * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * sniper_scale;
+        let expect_sniper_u = (1.0_f32 * 0.8_f32 * IDLE_SWAY_RATE_Y).sin()
+            * IDLE_SWAY_AMP_M
+            * IDLE_SWAY_UP_FACTOR
+            * sniper_scale;
+        assert!(
+            (sniper_r - expect_sniper_r).abs() < 1e-9,
+            "sniper right {sniper_r} vs {expect_sniper_r}"
+        );
+        assert!(
+            (sniper_u - expect_sniper_u).abs() < 1e-9,
+            "sniper up {sniper_u} vs {expect_sniper_u}"
+        );
+        let (smg_r, smg_u) = viewmodel_idle_sway_for(1.0, 0.0, "smg");
+        let smg_scale = viewmodel_idle_scale("smg");
+        let expect_smg_r =
+            (1.0_f32 * 1.3_f32 * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * smg_scale;
+        let expect_smg_u = (1.0_f32 * 1.3_f32 * IDLE_SWAY_RATE_Y).sin()
+            * IDLE_SWAY_AMP_M
+            * IDLE_SWAY_UP_FACTOR
+            * smg_scale;
+        assert!(
+            (smg_r - expect_smg_r).abs() < 1e-9,
+            "smg right {smg_r} vs {expect_smg_r}"
+        );
+        assert!(
+            (smg_u - expect_smg_u).abs() < 1e-9,
+            "smg up {smg_u} vs {expect_smg_u}"
+        );
+        // Equivalence to idle_sway(t * rate, m) times the amplitude scale.
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let rate = viewmodel_idle_rate_scale(id);
+            let scale = viewmodel_idle_scale(id);
+            for t in [0.1_f32, 0.7, 2.3] {
+                for moving in [0.0_f32, 0.4] {
+                    let (r, u) = viewmodel_idle_sway_for(t, moving, id);
+                    let (base_r, base_u) = idle_sway(t * rate, moving);
+                    assert!(
+                        (r - base_r * scale).abs() < 1e-9,
+                        "{id} t {t} m {moving} right"
+                    );
+                    assert!(
+                        (u - base_u * scale).abs() < 1e-9,
+                        "{id} t {t} m {moving} up"
+                    );
+                }
+            }
+        }
+        // Guards hold for every id.
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in all_ids {
+            assert_eq!(viewmodel_idle_sway_for(0.0, 0.0, id), (0.0, 0.0), "{id} t0");
+            assert_eq!(viewmodel_idle_sway_for(2.5, 1.0, id), (0.0, 0.0), "{id} m1");
+            assert_eq!(viewmodel_idle_sway_for(2.5, 2.0, id), (0.0, 0.0), "{id} m2");
+            assert_eq!(
+                viewmodel_idle_sway_for(2.5, f32::NAN, id),
+                (0.0, 0.0),
+                "{id} nan m"
+            );
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_idle_sway_for(bad_t, 0.0, id),
+                    (0.0, 0.0),
+                    "{id} t {bad_t}"
+                );
+            }
+        }
+        // Bounds and determinism across a 200-sample sweep per id.
+        for id in all_ids {
+            let scale = viewmodel_idle_scale(id);
+            let max_right = IDLE_SWAY_AMP_M * scale + 1e-9;
+            let max_up = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale + 1e-9;
+            for i in 0..200 {
+                let t = i as f32 * 0.3;
+                let (r, u) = viewmodel_idle_sway_for(t, 0.0, id);
+                assert!(r.is_finite() && u.is_finite(), "{id} t {t} ({r}, {u})");
+                assert!(r.abs() <= max_right, "{id} t {t} right {r}");
+                assert!(u.abs() <= max_up, "{id} t {t} up {u}");
+                assert_eq!(
+                    viewmodel_idle_sway_for(t, 0.0, id),
+                    (r, u),
+                    "{id} t {t} nondeterministic"
+                );
+            }
+        }
+        // Per-axis periodicity: each axis repeats at its scaled period.
+        let tau = std::f32::consts::TAU;
+        for id in ["sniper", "rifle", "smg"] {
+            let rate = viewmodel_idle_rate_scale(id);
+            let t = 0.05_f32;
+            let (r0, u0) = viewmodel_idle_sway_for(t, 0.0, id);
+            let (r1, _) = viewmodel_idle_sway_for(t + tau / (IDLE_SWAY_RATE_X * rate), 0.0, id);
+            let (_, u1) = viewmodel_idle_sway_for(t + tau / (IDLE_SWAY_RATE_Y * rate), 0.0, id);
+            assert!((r1 - r0).abs() < 1e-5, "{id} right period {r1} vs {r0}");
+            assert!((u1 - u0).abs() < 1e-5, "{id} up period {u1} vs {u0}");
         }
     }
 
