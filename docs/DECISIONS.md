@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1026)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1028)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7308,6 +7308,50 @@
   and
   `reload_flash_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing hud tests unchanged; 976 tests at merge).
+- **Smoothstep-eased hit-flinch and landing-dip impact ramps (#1028)**:
+  `game.rs` adds two documented public pure helpers right after their
+  legacy counterparts: `hit_flinch_kick_eased(prev_hp: f32, now_hp: f32,
+  max_hp: f32) -> f32` and `landing_dip_scale_eased(prev_vy: f32) -> f32`.
+  `hit_flinch_kick_eased`: `0.0` when any input is non-finite, `max_hp <=
+  0.0` or `now_hp >= prev_hp`; else `frac = ((prev_hp - now_hp) /
+  max_hp).max(0.0)`, `t = (frac / HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0)`
+  with `HIT_FLINCH_FULL_FRAC = 0.25`, cubic smoothstep `s = t * t * (3.0 -
+  2.0 * t)` and returns `HIT_FLINCH_MIN_KICK + (1.0 -
+  HIT_FLINCH_MIN_KICK) * s` with `HIT_FLINCH_MIN_KICK = 0.35`. Endpoints
+  and midpoint unchanged (0.0 for no drop; 0.35 minimum baseline; 0.675 at
+  12.5% lost, `t = 0.5`, `s = 0.5`, equal to legacy
+  `hit_flinch_kick`; 1.0 at or past 25% max health lost, e.g. 100 -> 75 on
+  max 100), while small chips soften (6.25% lost, `t = 0.25`, `s =
+  0.15625` -> 0.4515625 vs legacy 0.5125) and big hits ramp sooner
+  (18.75% lost, `t = 0.75`, `s = 0.84375` -> 0.8984375 vs legacy 0.8375);
+  bounded `0.0..=1.0` (0.0 for no drop, otherwise `0.35..=1.0`),
+  non-decreasing in lost health fraction, zero slope at `t = 0` and
+  `t = 1`, finite/deterministic/pure.
+  `landing_dip_scale_eased`: non-finite `prev_vy` or `prev_vy >
+  LAND_DIP_MIN_VY` (`-4.0` m/s) -> 0.0; else `t = ((LAND_DIP_MIN_VY -
+  prev_vy) / (LAND_DIP_MIN_VY - LAND_DIP_FULL_VY)).clamp(0.0, 1.0)` with
+  `LAND_DIP_FULL_VY = -12.0` m/s, cubic smoothstep `s = t * t * (3.0 - 2.0
+  * t)` returned. Thresholds/endpoints unchanged (0.0 at -4.0 m/s or
+  gentler including upward motion; 1.0 at -12.0 m/s or harder), midpoint
+  preserved (-8.0 m/s, `t = 0.5` -> 0.5 equal to legacy
+  `landing_dip_scale`), gentle impacts soften (-6.0 m/s, `t = 0.25` ->
+  0.15625 vs legacy 0.25) and hard impacts ramp sooner (-10.0 m/s, `t =
+  0.75` -> 0.84375 vs legacy 0.75); bounded `0.0..=1.0`, non-increasing as
+  `prev_vy` rises (non-decreasing as descent speed increases), zero slope
+  at both thresholds, finite/deterministic/pure. Wired into the ack
+  health-drop handler inside the unchanged `if health_damage_drop(prev_hp,
+  local.state.health)` gate as `local.hit_flinch =
+  hit_flinch_kick_eased(prev_hp, local.state.health,
+  world.cfg.max_health)` and into the landing system as `local.land_dip =
+  landing_dip_scale_eased(local.prev_vy)`; decay calls
+  (`hit_flinch_decay_for`, `land_dip_decay_for`), `landing_dip_offset`,
+  viewmodel offsets, thresholds, gates and all other logic untouched.
+  Legacy linear `hit_flinch_kick` and `landing_dip_scale` keep
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. Module docs, constant docs, helper docs and
+  inline comments updated; tests `impact_ramps_eased_settle_smoothly` and
+  `impact_ramps_eased_match_legacy_at_ends_and_soften_chips` added
+  (existing game tests unchanged; 978 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

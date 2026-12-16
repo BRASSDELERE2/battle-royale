@@ -2189,14 +2189,27 @@ Working, in the current build:
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
   rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
   damage does not flinch), and the flinch kick weight now scales with the
-  size of the authoritative health drop via
-  `hit_flinch_kick(prev_hp, now_hp, max_hp)`: `0.0` for no drop/healing,
-  non-finite inputs or non-positive max health; otherwise the fractional
-  loss ramps linearly from `HIT_FLINCH_MIN_KICK = 0.35` at zero lost to
-  full `1.0` at `HIT_FLINCH_FULL_FRAC = 0.25` (25% of max health lost in
-  one hit), clamping at 1.0 for bigger hits/death, wired into the ack
-  health-drop trigger (`local.hit_flinch = hit_flinch_kick(prev_hp,
-  local.state.health, world.cfg.max_health)`), and its recovery rate now
+  size of the authoritative health drop via the cubic-smoothstep runtime
+  ramp `hit_flinch_kick_eased(prev_hp, now_hp, max_hp)`: `0.0` for no
+  drop/healing, non-finite inputs or non-positive max health; otherwise
+  `frac = ((prev_hp - now_hp) / max_hp).max(0.0)`, `t = (frac /
+  HIT_FLINCH_FULL_FRAC).clamp(0.0, 1.0)` and the cubic smoothstep
+  `s = t * t * (3.0 - 2.0 * t)`, returning
+  `HIT_FLINCH_MIN_KICK + (1.0 - HIT_FLINCH_MIN_KICK) * s` with
+  `HIT_FLINCH_MIN_KICK = 0.35` and `HIT_FLINCH_FULL_FRAC = 0.25` (25% of
+  max health lost in one hit). Endpoints and midpoint are preserved (0.0
+  for no drop, 0.35 minimum baseline for the smallest chip, 0.675 at half
+  the full fraction = legacy, 1.0 at or past 25% max health lost), while
+  small chips stay closer to the minimum (0.4515625 vs legacy 0.5125 at a
+  quarter of the full fraction) and heavy hits ramp quickly toward 1.0
+  (0.8984375 vs legacy 0.8375 at three quarters); bounded `0.0..=1.0`
+  (`0.0` for no drop, else `0.35..=1.0`), non-decreasing in lost health
+  fraction, finite/deterministic/pure with zero slope at `t = 0` and
+  `t = 1`, wired into the ack health-drop trigger (`local.hit_flinch =
+  hit_flinch_kick_eased(prev_hp, local.state.health,
+  world.cfg.max_health)`), while the legacy linear `hit_flinch_kick`
+  keeps its body/signature unchanged and is marked `#[allow(dead_code)]`
+  as a compatibility/test curve, and its recovery rate now
   scales per weapon via `hit_flinch_recovery_scale(weapon_id)` (sniper
   0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0;
   bounded [0.8, 1.3]) through
@@ -2227,9 +2240,23 @@ Working, in the current build:
   dt, &local.weapon.id)`, with the initial punch weight `cam_punch_scale`,
   the pitch/roll amplitudes and the shared two-camera rotation unchanged)
   and a landing dip on hard
-  landings; the shared camera landing dip's helpers, trigger and amplitudes
-  stay unchanged (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m, ramping
-  between `LAND_DIP_MIN_VY = -4.0` and `LAND_DIP_FULL_VY = -12.0` m/s) while
+  landings; the shared camera landing dip's trigger and amplitudes stay
+  unchanged (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m) and its
+  weight now follows the cubic-smoothstep runtime ramp
+  `landing_dip_scale_eased(prev_vy)`: non-finite `prev_vy` or
+  `prev_vy > LAND_DIP_MIN_VY` (-4.0 m/s, including upward motion) -> 0.0;
+  otherwise `t = ((LAND_DIP_MIN_VY - prev_vy) / (LAND_DIP_MIN_VY -
+  LAND_DIP_FULL_VY)).clamp(0.0, 1.0)` (ramping between -4.0 and -12.0 m/s)
+  and the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`. Endpoints and
+  midpoint are preserved (0 at -4 m/s or gentler, 0.5 at -8 m/s = legacy,
+  1.0 at -12 m/s or harder), gentle impacts soften (0.15625 at -6 m/s vs
+  legacy 0.25) and hard impacts ramp sooner (0.84375 at -10 m/s vs legacy
+  0.75); bounded `0.0..=1.0`, non-increasing as `prev_vy` rises
+  (non-decreasing as descent speed increases), finite/deterministic/pure
+  with zero slope at both speed thresholds, wired into the landing edge as
+  `local.land_dip = landing_dip_scale_eased(local.prev_vy)` while the
+  legacy linear `landing_dip_scale` keeps its body/signature unchanged and
+  is marked `#[allow(dead_code)]` as a compatibility/test curve, while
   its recovery rate now scales per weapon via `land_dip_recovery_scale(
   weapon_id)` (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
   rifle/unknown/empty 1.0; bounded [0.8, 1.3]) through
