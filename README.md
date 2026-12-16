@@ -802,14 +802,21 @@ Working, in the current build:
   `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S * scale`
   gives the flash lifetime (base 0.18 s; sniper 0.225 s, shotgun 0.207 s,
   lmg 0.198 s, smg 0.153 s; bounds 0.153..=0.225), with
-  `reload_flash_alpha_for` / `reload_flash_color_for` handling the bar
-  flash opacity/colour and `ammo_font_size_for_eased` giving the big ammo
-  digits the matching per-weapon quadratic punch window (peak 49.56 px,
-  base 42 px) - the per-weapon helpers (`reload_flash_alpha_for`,
-  `reload_flash_color_for`, `ammo_font_size_for_eased`) each delegate
-  exactly to their unchanged base counterpart (`reload_flash_alpha`,
-  `reload_flash_color`, `ammo_font_size_eased`) for rifle/unknown/empty
-  ids - wired in `update_reload_bar` (which arms `reload_flash_timer =
+  `reload_flash_alpha_for_eased` / `reload_flash_color_for_eased` handling
+  the bar flash opacity/colour on the cubic smoothstep runtime curve (their
+  legacy linear counterparts `reload_flash_alpha_for` /
+  `reload_flash_color_for` stay unchanged with `#[allow(dead_code)]`) and
+  `ammo_font_size_for_eased` giving the big ammo digits the matching
+  per-weapon quadratic punch window (peak 49.56 px, base 42 px) - the
+  per-weapon runtime helpers (`reload_flash_alpha_for_eased`,
+  `reload_flash_color_for_eased`, `ammo_font_size_for_eased`) each delegate
+  exactly to their base counterpart (`reload_flash_alpha_eased`,
+  `reload_flash_color_eased`, `ammo_font_size_eased`) for
+  rifle/unknown/empty ids, and the legacy linear `reload_flash_alpha` /
+  `reload_flash_color` / `reload_flash_alpha_for` / `reload_flash_color_for`
+  keep their bodies/signatures unchanged and are marked `#[allow(dead_code)]`
+  as compatibility/test curves - wired in `update_reload_bar` (which arms
+  `reload_flash_timer =
   reload_flash_duration_for(weapon_id)` from `LocalPlayer.weapon.id`) and
   `update_hud`'s ammo branch as `FontSize::Px(ammo_font_size_for_eased(
   hud.reload_flash_timer, &local.weapon.id))`, while the ammo colour/
@@ -1073,20 +1080,50 @@ Working, in the current build:
   exactly, RGB stays 0.0..=1.0) and is wired in `update_reload_bar`'s
   non-flash branch as `reload_bar_live_color(progress, time.elapsed_secs())`
   in place of the direct `reload_bar_fill_color(progress)`, while the
-  per-weapon completion flash branch (`reload_flash_color_for`) and the
-  base `reload_bar_fill_color` helper stay unchanged; when a visible reload
+  base `reload_bar_fill_color` helper and the legacy linear per-weapon
+  completion flash helpers (`reload_flash_alpha_for` /
+  `reload_flash_color_for`) stay unchanged; when a visible reload
   completes, the bar briefly
   flashes full (100%) in the pale-gold done colour for a per-weapon window
   `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S *
   reload_flash_duration_scale(weapon_id)` (base 0.18 s for rifle/unknown/
   empty, sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s, smg 0.153 s; bounds
   0.153..=0.225; scale sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85,
-  rifle/unknown/empty 1.0), fading its alpha linearly to zero via
-  `reload_flash_alpha_for` / `reload_flash_color_for` (exact parity with
-  `reload_flash_alpha` / `reload_flash_color` at scale 1.0, so heavier
-  weapons keep the pale-gold confirmation on screen longer while the SMG's
-  snaps past quicker), while menus, the F10-hidden HUD and death clear
-  the completion edge so no flash is armed; the ammo-digit punch uses the
+  rifle/unknown/empty 1.0), now fading its alpha to zero on the cubic
+  smoothstep runtime curve via the documented pure helpers
+  `reload_flash_alpha_eased(timer)`, `reload_flash_color_eased(timer)`,
+  `reload_flash_alpha_for_eased(timer, weapon_id)` and
+  `reload_flash_color_for_eased(timer, weapon_id)` (each right after its
+  legacy linear counterpart): non-finite or non-positive timers yield
+  `0.0`, otherwise `f = (timer / window).clamp(0.0, 1.0)` (base window
+  `RELOAD_COMPLETE_FLASH_S = 0.18` s; the per-weapon helper uses
+  `reload_flash_duration_for(weapon_id)` unless
+  `reload_flash_duration_scale(weapon_id) == 1.0`, in which case it
+  delegates exactly to the base eased helper for rifle/unknown/empty ids)
+  and the cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`; the hold and
+  endpoints are unchanged (timer >= 0.18 -> 1.0, timer <= 0 or non-finite
+  -> 0.0), the midpoint is preserved (`timer = 0.09`, `f = 0.5` -> 0.5
+  equal to legacy `reload_flash_alpha`), the flash stays brighter early in
+  the decay (`timer = 0.135`, `f = 0.75` -> 0.84375 vs legacy 0.75) and
+  eases gently to zero near expiry (`timer = 0.045`, `f = 0.25` ->
+  0.15625 vs legacy 0.25), bounded `0.0..=1.0`, non-decreasing in timer,
+  finite/deterministic/pure with zero slope at expiry and at full flash;
+  per-weapon scaling changes only the timer denominator so every weapon
+  id keeps the same shape (half-window -> 0.5, three-quarter window ->
+  0.84375, quarter window -> 0.15625), the colour helpers keep
+  `RELOAD_BAR_DONE_COLOR` RGB with alpha `done.alpha * alpha`, and
+  `update_reload_bar` computes `let flash =
+  reload_flash_alpha_for_eased(flash_timer, weapon_id);` (driving
+  `show = visible || flash > 0.0` and the 100% progress) and uses
+  `reload_flash_color_for_eased(flash_timer, weapon_id)` for flash-only
+  frames while widths, visible-branch colours, timer arming/decay and
+  visibility are untouched; the legacy linear `reload_flash_alpha` /
+  `reload_flash_color` / `reload_flash_alpha_for` / `reload_flash_color_for`
+  keep their bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves (so heavier weapons
+  keep the pale-gold confirmation on screen longer while the SMG's snaps
+  past quicker), while menus, the F10-hidden HUD and death clear the
+  completion edge so no flash is armed; the ammo-digit punch uses the
   same window via `ammo_font_size_for_eased`), compass, zone timer, a colour-coded kill feed
   (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
