@@ -41,7 +41,12 @@
 //! linearly up to 0 over [`RENDER_TOAST_POP_S`] (0.24 s), written to the
 //! node's `UiTransform.translation` y as `+slide` (positive = downward
 //! because screen Y grows downward); non-finite or settled timers return
-//! 0 px, bounded `0.0..=RENDER_TOAST_SLIDE_PX`.
+//! 0 px, bounded `0.0..=RENDER_TOAST_SLIDE_PX`. During the final fade tail
+//! the toast also drifts upward by up to [`RENDER_TOAST_EXIT_PX`] (6 px) as
+//! it fades out via the pure guarded [`render_toast_exit_px`] helper
+//! (0 while `timer >= RENDER_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
+//! composed with the arm slide as `slide - exit` so positive Y stays
+//! downward).
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -468,6 +473,12 @@ pub const RENDER_TOAST_POP_S: f32 = 0.24;
 /// [`render_toast_slide_px`], in sync with the arm-time font-size pop.
 pub const RENDER_TOAST_SLIDE_PX: f32 = 8.0;
 
+/// Upward exit-float distance (HUD px) of the render toast during its final
+/// fade-out tail: as the toast fades over [`RENDER_TOAST_FADE_S`] it also
+/// drifts up by this many pixels from rest via [`render_toast_exit_px`], so
+/// it lifts away as it vanishes.
+pub const RENDER_TOAST_EXIT_PX: f32 = 6.0;
+
 /// Vertical offset from the bottom of the screen for the render toast, in
 /// pixels. Stacked above the audio toast (104 px) and the F12 screenshot
 /// toast (72 px) so the three never overlap.
@@ -602,6 +613,25 @@ pub fn render_toast_slide_px(timer: f32) -> f32 {
     RENDER_TOAST_SLIDE_PX * (1.0 - t)
 }
 
+/// Upward exit-float offset (HUD px, positive = upward drift, applied by
+/// subtracting from `UiTransform.translation` y because negative Y is upward
+/// on screen) of the render toast during its fade-out tail at remaining
+/// `timer` seconds: non-finite `timer` returns 0.0 (no drift); otherwise
+/// `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)` and returns
+/// `RENDER_TOAST_EXIT_PX * (1.0 - remaining / RENDER_TOAST_FADE_S)`, so the
+/// toast holds its resting height while `timer >= RENDER_TOAST_FADE_S` and
+/// drifts linearly upward from 0 to `RENDER_TOAST_EXIT_PX` (6 px) as the
+/// timer runs from the start of the fade tail down to 0 (clamping at 6 px
+/// for negative timers). Always finite, bounded `0.0..=RENDER_TOAST_EXIT_PX`,
+/// non-increasing as `timer` grows, deterministic. Pure.
+pub fn render_toast_exit_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S);
+    RENDER_TOAST_EXIT_PX * (1.0 - remaining / RENDER_TOAST_FADE_S)
+}
+
 /// Text tint RGB for the graphics hotkey toast line `text`: picks the
 /// setting-kind colour from the line prefix - `QUALITY ` ->
 /// [`RENDER_TOAST_QUALITY_RGB`], `AA ` -> [`RENDER_TOAST_AA_RGB`], `CAS ` ->
@@ -703,7 +733,9 @@ fn spawn_render_toast(mut commands: Commands) {
 /// over [`RENDER_TOAST_POP_S`]). Drives the synced vertical settle slide
 /// ([`render_toast_slide_px`]) through `UiTransform.translation` y over the
 /// same pop window, starting 8 px below rest at arm and sliding linearly up
-/// to 0. Hidden whenever the timer is zero.
+/// to 0, and during the final fade tail drifts the text gently upward by up
+/// to 6 px ([`render_toast_exit_px`]) so it lifts away as it fades out.
+/// Hidden whenever the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
     mut toast: ResMut<RenderToast>,
@@ -735,6 +767,7 @@ fn update_render_toast(
     let tint = render_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(render_toast_font_size(toast.timer));
     let slide = render_toast_slide_px(toast.timer);
+    let exit = render_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
@@ -743,7 +776,9 @@ fn update_render_toast(
         if font.font_size != next_size {
             font.font_size = next_size;
         }
-        let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+        // Arm settle slide (downward at arm) minus the fade-tail exit float
+        // (upward as the toast fades), since positive Y is downward on screen.
+        let target = Val2::new(Val::Px(0.0), Val::Px(slide - exit));
         if tr.translation != target {
             tr.translation = target;
         }
@@ -3019,6 +3054,125 @@ mod tests {
         let end_size = render_toast_font_size(end_timer);
         assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
         assert!((end_size - base).abs() < 1e-5, "end_size={end_size}");
+    }
+
+    #[test]
+    fn render_toast_exit_px_floats_during_fade_and_guards() {
+        let exit = RENDER_TOAST_EXIT_PX;
+        let fade = RENDER_TOAST_FADE_S;
+        let total = RENDER_TOAST_S;
+
+        // Pinned exit-float distance, fade window, and lifetime.
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((total - 1.2).abs() < 1e-6, "total={total}");
+
+        // At or above the fade window the toast holds its resting height.
+        for timer in [fade, 0.6f32, total, total + 1.0] {
+            let e = render_toast_exit_px(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} e={e}");
+        }
+
+        // Through the fade tail: linear float from 0 to the full 6 px.
+        let half = render_toast_exit_px(fade * 0.5);
+        assert!((half - exit * 0.5).abs() < 1e-5, "half={half}");
+        let quarter = render_toast_exit_px(fade * 0.25);
+        assert!((quarter - exit * 0.75).abs() < 1e-5, "quarter={quarter}");
+        let expiry = render_toast_exit_px(0.0);
+        assert!((expiry - exit).abs() < 1e-5, "expiry={expiry}");
+        let negative = render_toast_exit_px(-0.2);
+        assert!((negative - exit).abs() < 1e-5, "negative={negative}");
+
+        // Non-finite timers return exactly zero drift.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let e = render_toast_exit_px(timer);
+            assert_eq!(e, 0.0, "timer={timer} e={e}");
+        }
+
+        // Sweep timer 0..=total: finite, bounded, deterministic, non-increasing.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let timer = total * i as f32 / 100.0;
+            let e = render_toast_exit_px(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!((0.0..=exit + 1e-5).contains(&e), "i={i} e={e}");
+            assert!(e <= prev + 1e-6, "i={i} prev={prev} e={e}");
+            prev = e;
+            assert_eq!(e.to_bits(), render_toast_exit_px(timer).to_bits(), "i={i}");
+        }
+    }
+
+    #[test]
+    fn render_toast_exit_px_composes_with_slide_settle() {
+        let total = RENDER_TOAST_S;
+        let pop = RENDER_TOAST_POP_S;
+        let fade = RENDER_TOAST_FADE_S;
+        let slide = RENDER_TOAST_SLIDE_PX;
+        let exit = RENDER_TOAST_EXIT_PX;
+
+        // At arm: full settle slide below rest, no exit drift yet.
+        let arm_slide = render_toast_slide_px(total);
+        let arm_exit = render_toast_exit_px(total);
+        let arm_combined = arm_slide - arm_exit;
+        assert!((arm_slide - slide).abs() < 1e-5, "arm_slide={arm_slide}");
+        assert!((slide - 8.0).abs() < 1e-6, "slide={slide}");
+        assert!(arm_exit.abs() < 1e-6, "arm_exit={arm_exit}");
+        assert!(
+            (arm_combined - slide).abs() < 1e-5,
+            "arm_combined={arm_combined}"
+        );
+
+        // End of the pop window: settled at rest, still no exit drift.
+        let settled_slide = render_toast_slide_px(total - pop);
+        let settled_exit = render_toast_exit_px(total - pop);
+        let settled_combined = settled_slide - settled_exit;
+        assert!(settled_slide.abs() < 1e-5, "settled_slide={settled_slide}");
+        assert!(settled_exit.abs() < 1e-6, "settled_exit={settled_exit}");
+        assert!(
+            settled_combined.abs() < 1e-5,
+            "settled_combined={settled_combined}"
+        );
+
+        // Fade start: still resting at 0, exit float about to begin.
+        let fade_slide = render_toast_slide_px(fade);
+        let fade_exit = render_toast_exit_px(fade);
+        let fade_combined = fade_slide - fade_exit;
+        assert!(fade_slide.abs() < 1e-5, "fade_slide={fade_slide}");
+        assert!(fade_exit.abs() < 1e-6, "fade_exit={fade_exit}");
+        assert!(fade_combined.abs() < 1e-5, "fade_combined={fade_combined}");
+
+        // Mid-fade: half the exit float, upward (negative translation y).
+        let mid_slide = render_toast_slide_px(fade * 0.5);
+        let mid_exit = render_toast_exit_px(fade * 0.5);
+        let mid_combined = mid_slide - mid_exit;
+        assert!(mid_slide.abs() < 1e-5, "mid_slide={mid_slide}");
+        assert!((mid_exit - exit * 0.5).abs() < 1e-5, "mid_exit={mid_exit}");
+        assert!(
+            (mid_combined - (-3.0)).abs() < 1e-5,
+            "mid_combined={mid_combined}"
+        );
+
+        // Expiry: full 6 px upward exit float.
+        let expiry_slide = render_toast_slide_px(0.0);
+        let expiry_exit = render_toast_exit_px(0.0);
+        let expiry_combined = expiry_slide - expiry_exit;
+        assert!(expiry_slide.abs() < 1e-5, "expiry_slide={expiry_slide}");
+        assert!(
+            (expiry_exit - 6.0).abs() < 1e-5,
+            "expiry_exit={expiry_exit}"
+        );
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!(
+            (expiry_combined - (-6.0)).abs() < 1e-5,
+            "expiry_combined={expiry_combined}"
+        );
+
+        // Deterministic across repeated evaluation at every sampled timer.
+        for timer in [total, total - pop, fade, fade * 0.5, 0.0] {
+            let first = render_toast_slide_px(timer) - render_toast_exit_px(timer);
+            let second = render_toast_slide_px(timer) - render_toast_exit_px(timer);
+            assert_eq!(first.to_bits(), second.to_bits(), "timer={timer}");
+        }
     }
 
     #[test]
