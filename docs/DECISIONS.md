@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#793)
+## Client feature/graphics pass (2026-12-15, PRs #394-#795)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3943,6 +3943,31 @@
   `decal_spawn_pop_pops_and_settles` and
   `decal_spawn_pop_composes_with_fade_and_base_scale` added (existing tests
   unchanged; 721 tests at merge).
+- **Per-weapon viewmodel look-sway easing rate (#795)**: `game.rs` adds pure
+  `pub fn viewmodel_sway_response_scale(weapon_id: &str) -> f32` right after
+  `sway_step`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (always finite and positive, bounded [0.8, 1.3]), so
+  heavy weapons' look sway follows and settles a little slower while the
+  SMG's snaps quicker (mirrors `viewmodel_air_lag_response_scale`,
+  `viewmodel_strafe_lag_response_scale` and `strafe_lean_response_scale`).
+  Pure `pub fn sway_step_for(current: f32, target: f32, dt: f32, weapon_id:
+  &str) -> f32` scales positive finite `dt` by
+  `viewmodel_sway_response_scale(weapon_id)` and delegates to unchanged
+  `sway_step`, preserving every guard of `sway_step` (non-finite current
+  snaps to the finite target or 0.0, non-finite target or non-finite/
+  non-positive `dt` holds the current, large `dt` lands exactly on the
+  target) while easing at `SWAY_RESPONSE_PER_S * scale` per second (base
+  12.0/s); rifle/unknown/empty ids reproduce `sway_step` exactly.
+  `update_viewmodel` now eases both look-sway axes (`sway_x`, `sway_y`) via
+  `sway_step_for(..., dt, &local.weapon.id)` in place of `sway_step(...)`.
+  Sway gain/clamp/amplitude (`SWAY_GAIN_M_PER_RAD`, `SWAY_MAX_M`,
+  `sway_target`, `viewmodel_sway_offsets`) and `viewmodel_lag_scale` stay
+  unchanged. Module lag clause, `SWAY_RESPONSE_PER_S` doc, look-sway comment
+  block and `Viewmodel::sway_x`/`sway_y` field docs updated; tests
+  `viewmodel_sway_response_scale_per_weapon_and_catalog` and
+  `sway_step_for_scales_response_and_guards` added (60 Hz frames to reach
+  99% of the 0.01 m target: smg 17, rifle 21, sniper 25, asserted exact;
+  existing tests unchanged; 723 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
