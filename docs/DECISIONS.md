@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1082)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1084)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8469,6 +8469,50 @@
   and `camera_bob_lateral_and_roll_follow_eased_speed_weight` added
   (existing camera bob/motion tests pass unchanged; 1036 tests at merge:
   1034 baseline + 2).
+- **Cubic-smoothstep eased particle swell ramp (#1084)**: `vfx.rs` adds
+  documented public pure helpers before `ParticleKind`:
+  `particle_swell_progress_eased(t01) -> f32` (non-finite `t01` -> 0.0;
+  else `t = t01.clamp(0.0, 1.0)`, `p = (t * 2.0).clamp(0.0, 1.0)` — the
+  legacy linear swell completes at mid-life — and returns cubic
+  smoothstep `p * p * (3.0 - 2.0 * p)`; `0.0` exactly for `t <= 0.0`
+  including `0.0` / `-0.5`; `0.15625` at `t = 0.125` vs legacy 0.25;
+  `0.5` at `t = 0.25` parity; `0.84375` at `t = 0.375` vs legacy 0.75;
+  `1.0` exactly for `t >= 0.5` (`0.5`, `0.75`, `1.0`, `2.0`) so the swell
+  completes at mid-life and holds through the shrink half; zero slope at
+  spawn (`t = 0.005` -> ~0.000298) and at the mid-life join (`t = 0.495`
+  -> ~0.999702); bounded `0.0..=1.0`, non-decreasing, deterministic pure)
+  and `particle_swell_size_eased(base_size, t01, grow) -> f32` (sanitizes
+  `t` = non-finite `0.0` else `t01.clamp(0.0, 1.0)`, `base` = non-finite
+  `0.0` else `base_size.max(0.0)`, `g` = non-finite `1.0` else
+  `grow.max(1.0)`; `fade = (1.0 - t).max(0.0)`; returns `base * (1.0 +
+  (g - 1.0) * particle_swell_progress_eased(t)) *
+  fade.sqrt().max(0.05)`). For `base_size = 0.06`, `grow = 2.0`: `0.06`
+  at `t = 0.0`; ~0.064894 at `t = 0.125` (`0.06 * 1.15625 * sqrt(0.875)`,
+  vs legacy linear 0.070156); ~0.077942 at `t = 0.25` (`0.06 * 1.5 *
+  sqrt(0.75)`, parity); ~0.087457 at `t = 0.375` (`0.06 * 1.84375 *
+  sqrt(0.625)`, vs legacy 0.083010); ~0.084853 at `t = 0.5` (`0.06 * 2.0 *
+  sqrt(0.5)`, parity); `0.006` at `t = 1.0` (`0.06 * 2.0 * 0.05`, floor
+  parity); grow 2.2 at `t = 0.25` -> `0.06 * 1.6 * sqrt(0.75)` ~0.083138.
+  Guards: non-finite base (`NAN`, `INF`, `NEG_INF`) -> 0.0, negative base
+  -> 0.0, non-finite `t01` -> `t = 0.0` -> base, non-finite grow or grow
+  below 1.0 (e.g. 0.5) -> neutral `g = 1.0` (`base * sqrt(1 - t).max(
+  0.05)`), negative `t01` -> `t = 0.0` -> base; bounded `0.0..=base * g`
+  for finite inputs, continuous, finite, deterministic pure. Wired in
+  `update_vfx`'s particle loop: the `if grow > 1.0` branch now calls
+  `particle_swell_size_eased(p.size, t, grow)` (Dust grow 2.0, base 0.06;
+  MuzzleSmoke grow 2.2, base 0.035), while the non-grow shrink branch
+  `p.size * fade.powf(0.4).max(0.05)`, spawn-pop layering, the
+  `(s * spawn_pop).max(0.004)` scale floor, tumble easing, gravity/drag,
+  pooling and emission stay unchanged; the legacy linear ramp is just the
+  old inline `(t * 2.0).min(1.0)` formula (no named legacy helper). Module
+  docs, `ParticleKind::Dust` / `ParticleKind::MuzzleSmoke` docs, helper
+  docs and particle loop comment updated (same endpoints, midpoint and
+  mid-life completion; dust puffs and muzzle smoke swell in softly and
+  hand off smoothly into the shrink half). Tests
+  `particle_swell_progress_eased_settles_smoothly` and
+  `particle_swell_size_eased_matches_legacy_ramp_at_ends_and_midpoint`
+  added (existing vfx tests pass unchanged; 1038 tests at merge: 1036
+  baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
