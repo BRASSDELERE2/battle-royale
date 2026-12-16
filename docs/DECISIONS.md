@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#810)
+## Client feature/graphics pass (2026-12-15, PRs #394-#813)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4162,6 +4162,67 @@
   tests `audio_toast_tint_at_breathes_toward_white_and_guards` and
   `audio_toast_tint_at_keeps_kinds_distinct` added (existing tests
   unchanged; 739 tests at merge).
+- **HUD banner tint breath (#812)**: `hud.rs` adds
+  `pub const ZONE_BANNER_RGB: [f32; 3] = [1.0, 0.55, 0.22]` and
+  `pub const ZONE_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.76, 0.5]`
+  right after `ZONE_BANNER_POP_S`, plus
+  `pub const FIGHT_BANNER_RGB: [f32; 3] = [1.0, 0.85, 0.3]` and
+  `pub const FIGHT_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.96, 0.62]`
+  right after `FIGHT_BANNER_POP_S`. Pure
+  `pub fn zone_banner_tint_at(t: f32) -> [f32; 3]` right after
+  `zone_banner_font_size`: non-finite `t` returns base `ZONE_BANNER_RGB`
+  exactly; otherwise `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)`
+  (6.0 rad/s, same phase as the alpha pulse) interpolates each channel from
+  base (trough, s = 0) to crest (s = 1); t = 0 gives the midpoint
+  `[1.0, 0.655, 0.36]`, crest is `[1.0, 0.76, 0.5]`, every channel bounded
+  between base and crest, period `TAU / 6.0`, finite and deterministic.
+  Pure `pub fn zone_banner_color_at(timer: f32, duration: f32, t: f32) ->
+  Color` composes that RGB with the alpha of unchanged
+  `zone_banner_pulse_alpha(timer, duration, t)` (0.0 when
+  hidden/expired/invalid). Pure `pub fn fight_banner_tint_at(t: f32) ->
+  [f32; 3]` right after `fight_banner_font_size`: non-finite `t` returns
+  base `FIGHT_BANNER_RGB`; otherwise
+  `s = 0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)` (8.0 rad/s)
+  interpolates base to crest; t = 0 midpoint `[1.0, 0.905, 0.46]`, crest
+  `[1.0, 0.96, 0.62]`, bounded base..crest, period `TAU / 8.0`. Pure
+  `pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color`
+  composes RGB with unchanged `fight_banner_pulse_alpha(timer, duration, t)`.
+  `update_hud` now writes `zone_banner_color_at(hud.zone_banner_timer,
+  ZONE_BANNER_S, t)` and `fight_banner_color_at(hud.fight_banner_timer,
+  FIGHT_BANNER_S, t)` in place of the old inline `Color::srgba(1.0, 0.55,
+  0.22, ...)` / `Color::srgba(1.0, 0.85, 0.30, ...)`; text rebuild,
+  visibility and font-size pops are untouched, and all existing
+  alpha/pulse/font-size helpers stay unchanged. Module docs for both
+  banners updated; tests `zone_banner_tint_at_breathes_and_guards`,
+  `fight_banner_tint_at_breathes_and_guards` and
+  `banner_color_at_composes_tint_and_alpha_guards` added (739 before + 3;
+  742 tests at merge).
+- **Per-weapon world-camera FOV smoothing response (#813)**: `game.rs` adds
+  pure `pub fn fov_response_scale(weapon_id: &str) -> f32` right after
+  `fov_step`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (finite and positive, bounded [0.8, 1.3]; heavy
+  weapons widen and settle the speed FOV a little slower, the SMG snaps
+  quicker; mirrors `viewmodel_sprint_response_scale`,
+  `slide_tilt_response_scale` and `viewmodel_air_lag_response_scale`). Pure
+  `pub fn fov_step_for(current: f32,
+  target: f32, dt: f32, weapon_id: &str) -> f32` right after it scales
+  positive finite `dt` by `fov_response_scale(weapon_id)` and delegates to
+  unchanged `fov_step`, preserving every guard (non-finite `current` snaps
+  to `target`; non-finite `target` or non-finite/non-positive `dt` leaves
+  a finite `current` unchanged) while easing at `FOV_RESPONSE_PER_S * scale`
+  per second (base `FOV_RESPONSE_PER_S = 8.0`/s); rifle/unknown/empty ids
+  reproduce `fov_step` exactly. `update_camera` now sets `p.fov =
+  fov_step_for(p.fov, target, dt, &local.weapon.id)` (was `fov_step(...)`)
+  and the sprint-FOV comment notes the per-weapon response;
+  `speed_fov`, `fov_speed_with_grapple`, `user_base_fov`, `fov_step`,
+  `SPRINT_FOV_KICK_RAD`, `FOV_RESPONSE_PER_S` and the fixed viewmodel FOV
+  stay unchanged (only the `FOV_RESPONSE_PER_S` doc was updated; no module
+  doc paragraph described world-camera FOV smoothing). Tests
+  `fov_response_scale_per_weapon_and_catalog` and
+  `fov_step_for_scales_response_and_guards` added (60 Hz frames to reach at
+  least 90% of the sprint FOV kick: smg 13, rifle 17, lmg 18, shotgun 19,
+  sniper 20, asserted exact; existing tests unchanged; 742 + 2 = 744 tests
+  at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
