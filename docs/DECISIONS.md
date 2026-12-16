@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#956)
+## Client feature/graphics pass (2026-12-15, PRs #394-#958)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6105,6 +6105,41 @@
   `shield_flash_tint_at_pulses_bounded_and_guards` and
   `shield_fill_color_at_pulses_flash_only_and_composes` added (existing
   tests unchanged; 901 tests at merge).
+- **Health flash colour pulse (#958)**: `hud.rs` adds documented public
+  `HEALTH_FLASH_PULSE_COLOR: Color = Color::srgb(1.0, 0.55, 0.42)` and
+  `HEALTH_FLASH_PULSE_RAD_PER_S: f32 = 10.0` right after
+  `HEALTH_FLASH_COLOR` (0.92, 0.28, 0.20), plus documented pure guarded
+  `pub fn health_flash_tint_at(t: f32) -> Color` right after
+  `health_line_color`: non-finite `t` returns `HEALTH_FLASH_COLOR`
+  exactly (s = 0 fallback); otherwise
+  `s = 0.5 + 0.5 * sin(t * HEALTH_FLASH_PULSE_RAD_PER_S)` (10 rad/s,
+  ~0.63 s cycle) and each sRGB channel is lerped
+  `base + (crest - base) * s` from `HEALTH_FLASH_COLOR` (trough) toward
+  `HEALTH_FLASH_PULSE_COLOR` (warm crest); always opaque, finite, each
+  channel bounded between base and crest, periodic `TAU / 10`, and
+  deterministic. Documented pure guarded
+  `pub fn health_fill_color_at(hp_frac: f32, hp_flash: f32, t: f32) ->
+  Color` normalizes `hp_flash` like `health_fill_color` (non-finite ->
+  0.0, clamp 0..=1); while it exceeds `HEALTH_FLASH_TINT_MIN` (0.05) it
+  returns `health_flash_tint_at(t)` (the pulsing flash colour), otherwise
+  it delegates to the unchanged `health_fill_color(hp_frac, flash, t)` so
+  the empty/low-HP pulse and normal green are preserved exactly.
+  Documented pure guarded `pub fn health_line_color_at(hp_frac: f32,
+  hp_flash: f32, t: f32) -> Color` uses the same threshold to return
+  `health_flash_tint_at(t)`, otherwise delegating to the unchanged
+  `health_line_color(hp_frac, flash, t)` so dead/low-HP/white readout
+  colours are preserved exactly and the bottom-left health readout pulses
+  in sync with the bar fill. Wired in `update_hud` as
+  `let hp_color = health_fill_color_at(hp_frac, hud.flash, t);` for the
+  health bar fill and `c.0 = health_line_color_at(hp_frac, hud.flash, t);`
+  for the readout; the legacy `health_fill_color` / `health_line_color`
+  bodies, shield pulse helpers, vignette, flash decay and low-HP pulses
+  are unchanged. Module docs (health/shield paragraph), health flash
+  constant docs and helper docs updated; tests
+  `health_flash_tint_at_pulses_bounded_and_guards`,
+  `health_fill_color_at_pulses_flash_only_and_composes` and
+  `health_line_color_at_matches_health_fill_flash_pulse` added (existing
+  tests unchanged; 904 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
