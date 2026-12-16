@@ -1728,7 +1728,16 @@ Working, in the current build:
   decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age)`, so
   impacts stamp in with a quick pop before settling to their jittered full
   size and then holding/fading as before; existing fade/lifetime helpers
-  are unchanged. While the grapple is ready,
+  are unchanged. Impact and death voxel chips' cumulative tumble angle also
+  eases linearly over life via `chip_tumble_angle_scale(t01)` with
+  `CHIP_TUMBLE_DECAY = 0.4` (multiplier 1.0 at spawn down to 0.6 at end of
+  life, so the instantaneous rate runs 1.0x spin down to 0.2x and stays
+  positive so the tumble never reverses; non-finite `t01` returns 1.0;
+  bounded [0.6, 1.0], finite and deterministic), wired in `update_vfx`'s
+  `tumble_age` match for `ParticleKind::ImpactChip | ParticleKind::DeathChip`
+  only, so debris spins fastest at impact and settles as it falls while
+  casings and muzzle-smoke wisps keep their own easing helpers and dust and
+  sparks keep constant-rate tumble. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
