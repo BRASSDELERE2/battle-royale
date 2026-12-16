@@ -228,7 +228,19 @@
 //!   while outside the zone ([`status_color`]); in a live match with the
 //!   timer counting down through its last [`ZONE_TIMER_WARN_S`] seconds
 //!   inside the zone it pulses warm amber to bright warning orange
-//!   ([`status_color_at`]), unless the outside-zone red already wins. After
+//!   ([`status_color_at`]), unless the outside-zone red already wins. While
+//!   the local player is outside a live zone the status line's red warning
+//!   now also breathes in sync with the compass strip above it via the pure
+//!   guarded [`status_color_live_at`]`(outside, live, zone_remain, t)`
+//!   wrapper: `outside && live` returns [`compass_warn_pulse_color`]`(t)`
+//!   (pulsing between the `status_color(true)` trough and the
+//!   [`COMPASS_WARN_PULSE_COLOR`] crest at [`COMPASS_WARN_PULSE_RAD_PER_S`]
+//!   = 6 rad/s, non-finite t falling back to the exact base red-orange,
+//!   opaque, bounded, periodic, deterministic), otherwise it delegates to
+//!   the unchanged [`status_color_at`]`(outside, live, zone_remain, t)`
+//!   (low-zone-timer pulse, pale-blue inside and non-live cases preserved
+//!   exactly); `update_hud` writes the status colour through
+//!   [`status_color_live_at`] and the legacy helpers are unchanged. After
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
 //!   seconds while gently breathing its alpha between 78% and 100% of that
@@ -3792,6 +3804,24 @@ pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> C
     )
 }
 
+/// Live status-line colour with a breathing outside-zone warning: while
+/// `outside && live` returns [`compass_warn_pulse_color`]`(t)`, so the status
+/// line directly below the compass strip pulses between `status_color(true)`
+/// (red-orange trough) and [`COMPASS_WARN_PULSE_COLOR`] (warm crest) at
+/// [`COMPASS_WARN_PULSE_RAD_PER_S`] in lockstep with the compass warning;
+/// every other combination (inside, non-live, low-zone-timer warning) simply
+/// delegates to the unchanged [`status_color_at`]`(outside, live,
+/// zone_remain, t)`, preserving the low-zone-timer pulse, pale-blue inside
+/// colour and flat non-live outside red exactly. Always opaque, finite,
+/// deterministic. Pure.
+pub fn status_color_live_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
+    if outside && live {
+        compass_warn_pulse_color(t)
+    } else {
+        status_color_at(outside, live, zone_remain, t)
+    }
+}
+
 /// Live graphics-state line for the F1 debug overlay (single line, pure).
 ///
 /// Formats the runtime-tunable graphics settings cycled in-game by F2
@@ -6480,9 +6510,10 @@ fn update_hud(
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the
             // low-zone-timer amber pulse animates smoothly while the text
-            // stays cached; the outside-zone red warning still wins.
+            // stays cached; the pulsing outside-zone red warning still wins
+            // and breathes in sync with the compass strip above.
             if let Some(mut c) = color {
-                c.0 = status_color_at(outside_zone, local.lobby_state == 2, zone_remain, t);
+                c.0 = status_color_live_at(outside_zone, local.lobby_state == 2, zone_remain, t);
             }
         } else if debug.is_some() {
             if let Some(s) = &debug_line
@@ -18040,6 +18071,131 @@ mod tests {
             status_color_at(true, true, 5.0, 0.3).to_srgba(),
             outside.to_srgba()
         );
+    }
+
+    #[test]
+    fn status_color_live_at_pulses_outside_live_only() {
+        use std::f32::consts::FRAC_PI_2;
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() <= 1e-6);
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+
+        // Every non-pulsing combination delegates to status_color_at exactly:
+        // inside pale blue, inside live low-timer pulse, and flat non-live
+        // outside red.
+        for (outside, live, remain) in [
+            (false, true, 5.0f32),
+            (false, true, 0.5),
+            (true, false, 5.0),
+            (false, false, 5.0),
+            (true, false, 0.5),
+        ] {
+            for t in [0.0f32, 0.31, crest_t, 1.7] {
+                assert!(
+                    srgba_close(
+                        status_color_live_at(outside, live, remain, t),
+                        status_color_at(outside, live, remain, t),
+                        1e-6
+                    ),
+                    "delegation mismatch outside={outside} live={live} remain={remain} t={t}"
+                );
+            }
+        }
+
+        // Outside in a live match pulses in lockstep with the compass warning,
+        // taking precedence even when the zone timer is nearly expired.
+        for remain in [5.0f32, 0.1] {
+            for t in [0.0f32, 0.31, crest_t, trough_t] {
+                assert!(
+                    srgba_close(
+                        status_color_live_at(true, true, remain, t),
+                        compass_warn_pulse_color(t),
+                        1e-6
+                    ),
+                    "live outside pulse mismatch remain={remain} t={t}"
+                );
+            }
+        }
+
+        let base = status_color(true);
+        let crest = status_color_live_at(true, true, 5.0, crest_t);
+        let crest_expected = COMPASS_WARN_PULSE_COLOR;
+        assert!(srgba_close(crest, crest_expected, 1e-5));
+        let static_outside = status_color_at(true, true, 5.0, crest_t);
+        let green_gain = crest.to_srgba().green - static_outside.to_srgba().green;
+        assert!(
+            green_gain >= 0.1,
+            "crest must brighten green over static red: {green_gain}"
+        );
+        assert!(srgba_close(
+            status_color_live_at(true, true, 5.0, trough_t),
+            base,
+            1e-5
+        ));
+
+        // Deterministic: repeated calls are bit-identical per channel.
+        for t in [0.0f32, 0.31, crest_t, trough_t, 1.7] {
+            let a = status_color_live_at(true, true, 5.0, t).to_srgba();
+            let b = status_color_live_at(true, true, 5.0, t).to_srgba();
+            assert_eq!(a.red.to_bits(), b.red.to_bits());
+            assert_eq!(a.green.to_bits(), b.green.to_bits());
+            assert_eq!(a.blue.to_bits(), b.blue.to_bits());
+            assert_eq!(a.alpha.to_bits(), b.alpha.to_bits());
+        }
+    }
+
+    #[test]
+    fn status_color_live_at_matches_compass_pulse_phase() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let base = status_color(true);
+
+        // Status line and compass strip breathe in lockstep at every phase.
+        for t in [0.0f32, 0.13, 0.37, crest_t, trough_t, 1.1] {
+            assert!(
+                srgba_close(
+                    status_color_live_at(true, true, 4.0, t),
+                    compass_warn_pulse_color(t),
+                    1e-6
+                ),
+                "status/compass phase mismatch at t={t}"
+            );
+        }
+
+        // Non-finite time falls back to the exact base red-orange.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                srgba_close(status_color_live_at(true, true, 4.0, bad_t), base, 1e-6),
+                "bad_t={bad_t} must fall back to base"
+            );
+        }
+
+        // One full period returns to the same colour.
+        assert!(srgba_close(
+            status_color_live_at(true, true, 4.0, 0.31 + TAU / rate),
+            status_color_live_at(true, true, 4.0, 0.31),
+            1e-4
+        ));
+
+        // Inside a live match the low-zone-timer pulse is preserved exactly.
+        for t in [0.0f32, 0.31, 1.1] {
+            assert!(srgba_close(
+                status_color_live_at(false, true, 0.5, t),
+                status_color_at(false, true, 0.5, t),
+                1e-6
+            ));
+        }
+
+        // Deterministic: repeated calls are bit-identical per channel.
+        let a = status_color_live_at(true, true, 4.0, crest_t).to_srgba();
+        let b = status_color_live_at(true, true, 4.0, crest_t).to_srgba();
+        assert_eq!(a.red.to_bits(), b.red.to_bits());
+        assert_eq!(a.green.to_bits(), b.green.to_bits());
+        assert_eq!(a.blue.to_bits(), b.blue.to_bits());
+        assert_eq!(a.alpha.to_bits(), b.alpha.to_bits());
     }
 
     #[test]
