@@ -173,7 +173,23 @@ Working, in the current build:
   downward, so a positive bob floats the splash up), and the
   splash spawn uses the same `SPLASH_BASE_ROT_DEG` resting constant;
   `pulse_splash` writes the tint to the splash `TextColor` only when it
-  changed. Splash text, re-roll logic
+  changed. The main-menu wordmark (`BATTLE ROYALE`) now also breathes
+  slowly in colour via pure guarded `wordmark_tint(t)` / `wordmark_color(t)`
+  helpers: `s = 0.5 + 0.5 * sin(t * WORDMARK_BREATH_RAD_PER_S)` with
+  `WORDMARK_BREATH_RAD_PER_S = 1.4` rad/s (~4.5 s per cycle, much slower
+  than the splash's 6.0 rad/s wobble) linearly interpolates each channel
+  from the calm silver-white trough `WORDMARK_TINT_BASE_RGB = [0.90, 0.90,
+  0.92]` to the pure white crest `WORDMARK_TINT_CREST_RGB = [1.0, 1.0,
+  1.0]` (`t = 0` sits at the midpoint `[0.95, 0.95, 0.96]`; non-finite
+  time returns the base trough tint; always opaque, finite, each channel
+  bounded between base and crest, period `TAU / 1.4`, deterministic), and
+  `wordmark_color(t)` wraps that tint in `Color::srgb`. The spawn
+  `shadowed_label` entity is tagged with the `WordmarkText` marker and
+  `pulse_wordmark` writes `wordmark_color(t)` to its `TextColor` only when
+  it changed, registered right after `pulse_splash` in the chained Update
+  tuple; the spawn colour literal `Color::srgb(0.97, 0.97, 0.97)` and all
+  existing splash helpers/constants/system stay unchanged. Splash text,
+  re-roll logic
   (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
   breath, rotation sway, font, shadow and all buttons/screens are unchanged;
   active, unpressed, hovered or keyboard-selected menu buttons now also
@@ -577,7 +593,23 @@ Working, in the current build:
   reload_s` and hidden when not reloading, dead, behind a menu, or with the
   F10 HUD hidden; the amber fill brightens from warm amber toward pale gold
   `[1.0, 0.95, 0.72, 1.0]` as progress approaches 1.0, resetting to the
-  start amber while hidden; when a visible reload completes, the bar briefly
+  start amber while hidden, and while visible its RGB also breathes gently
+  in brightness via pure guarded `reload_bar_breath_scale(t)`:
+  `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and
+  `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)` with
+  `RELOAD_BAR_BREATH_AMP = 0.10` and `RELOAD_BAR_BREATH_RAD_PER_S = 5.0`
+  rad/s, running 0.90x at the trough to exactly 1.0x at the crest with
+  `t = 0` at the midpoint 0.95x (non-finite time returns 1.0; always
+  finite, positive, bounded `[0.90, 1.0]`, period `TAU / 5.0`,
+  deterministic); pure guarded `reload_bar_live_color(progress, t)`
+  multiplies each RGB channel of `reload_bar_fill_color(progress)` by that
+  scale with alpha preserved (non-finite time reproduces the base colour
+  exactly, RGB stays 0.0..=1.0) and is wired in `update_reload_bar`'s
+  non-flash branch as `reload_bar_live_color(progress, time.elapsed_secs())`
+  in place of the direct `reload_bar_fill_color(progress)`, while the
+  per-weapon completion flash branch (`reload_flash_color_for`) and the
+  base `reload_bar_fill_color` helper stay unchanged; when a visible reload
+  completes, the bar briefly
   flashes full (100%) in the pale-gold done colour for a per-weapon window
   `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S *
   reload_flash_duration_scale(weapon_id)` (base 0.18 s for rifle/unknown/
