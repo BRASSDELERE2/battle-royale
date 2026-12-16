@@ -51,10 +51,17 @@
 //!   magazine is low (at or below a quarter, at least 1), the ammo subline
 //!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
 //!   counter tells new players which key reloads. The subline colour keys off
-//!   the same ammo state ([`ammo_sub_color`]): warm amber
-//!   [`AMMO_RELOAD_COLOR`] while reloading, the same red-orange low-ammo
-//!   pulse while alive on a low magazine, and otherwise the resting cool
-//!   grey-blue [`AMMO_SUB_COLOR`] (including dead players).
+//!   the same ammo state ([`ammo_sub_color`] / [`ammo_sub_color_for`]): warm
+//!   amber [`AMMO_RELOAD_COLOR`] while reloading, the same red-orange
+//!   low-ammo pulse while alive on a low magazine, and otherwise the resting
+//!   cool grey-blue [`AMMO_SUB_COLOR`] (including dead players). The low-ammo
+//!   pulse rate is scaled per equipped weapon via
+//!   [`low_ammo_pulse_rate_scale`]`(weapon_id)` (sniper 0.8, shotgun 0.85,
+//!   lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
+//!   [`low_ammo_pulse_rate_for`]`(weapon_id)` = `AMMO_PULSE_RAD_PER_S * scale`
+//!   (rifle 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s),
+//!   shared by the `_for` colour helpers so the ammo counter, subline, weapon
+//!   slot strip and ammo-panel bar all pulse in sync at the weapon's rate.
 //! - Owned weapon slots: `LocalPlayer.owned_weapons` (server-synced, slot
 //!   order) and `LocalPlayer.ammo_by_weapon` (last known magazine per weapon
 //!   id) feed the bottom-right slot strip ([`weapon_slots_line`], e.g.
@@ -67,10 +74,11 @@
 //!   ([`WEAPON_SLOTS_BASE_FONT_PX`]) up to 18.9 px
 //!   ([`WEAPON_SLOTS_POP_SCALE_AMP`]), decaying linearly back to 14 px over
 //!   [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]). The strip's colour
-//!   also syncs with the ammo state ([`weapon_slots_color`]): amber
-//!   [`AMMO_RELOAD_COLOR`] while reloading, the red-orange low-ammo pulse
-//!   while alive and not reloading, and the resting steel-blue
-//!   [`WEAPON_SLOTS_COLOR`] otherwise (including dead players).
+//!   also syncs with the ammo state ([`weapon_slots_color`] /
+//!   [`weapon_slots_color_for`]): amber [`AMMO_RELOAD_COLOR`] while
+//!   reloading, the red-orange low-ammo pulse at the equipped weapon's
+//!   per-weapon rate while alive and not reloading, and the resting
+//!   steel-blue [`WEAPON_SLOTS_COLOR`] otherwise (including dead players).
 //! - Grapple: the bottom-right grapple status line ([`grapple_hud_line`])
 //!   shows `GRAPPLE REJECTED`, `GRAPPLE ATTACHED`, `GRAPPLE CD {s}s`, or
 //!   `GRAPPLE READY`; when ready with a valid finite aim anchor
@@ -257,10 +265,11 @@
 //!   actively reloading, so it heats in sync from warm amber toward bright
 //!   pale gold; when not reloading (or during an invalid reload duration)
 //!   it falls back to the magazine fraction, where low ammo while alive
-//!   pulses in sync with the big ammo counter (same
-//!   [`AMMO_PULSE_RAD_PER_S`] phase/rate, [`AMMO_BAR_LOW_COLOR`] to
-//!   [`AMMO_BAR_LOW_PULSE_COLOR`] via [`ammo_bar_low_color`]) and otherwise
-//!   sits at the idle grey-blue.
+//!   pulses in sync with the big ammo counter (same per-weapon phase/rate
+//!   from [`low_ammo_pulse_rate_for`], base [`AMMO_PULSE_RAD_PER_S`];
+//!   rifle 7.0 rad/s, sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s,
+//!   [`AMMO_BAR_LOW_COLOR`] to [`AMMO_BAR_LOW_PULSE_COLOR`] via
+//!   [`ammo_bar_low_color_for`]) and otherwise sits at the idle grey-blue.
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -447,8 +456,12 @@ pub const AMMO_LOW_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
 /// Big ammo counter: brighter warning red at the bright peak of the
 /// low-ammo pulse.
 pub const AMMO_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
-/// Angular rate (radians per second) of the low-ammo pulse: one full
+/// Base angular rate (radians per second) of the low-ammo pulse: one full
 /// deep-red -> bright-red -> deep-red cycle takes `2*PI / 7.0` (~0.90 s).
+/// This is the rifle/unknown/empty rate; the runtime pulse rate is scaled per
+/// equipped weapon by [`low_ammo_pulse_rate_scale`] /
+/// [`low_ammo_pulse_rate_for`] (sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3,
+/// rifle and unknown/empty ids 1.0).
 pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// Vignette palette. Health damage and the low-HP pulse stay red
 /// (`vignette_alpha`, up to 0.35 on a fresh hit); the low-HP pulse warms
@@ -2060,6 +2073,82 @@ pub fn ammo_bar_color(
     }
 }
 
+/// Per-weapon multiplier for the low-ammo warning pulse rate: sniper 0.8,
+/// shotgun 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0. The
+/// SMG's low-ammo warning pulses faster and heavier single-shot guns slower,
+/// while all HUD readouts share the same per-weapon phase. Always finite and
+/// positive, bounded [0.8, 1.3]. Pure.
+pub fn low_ammo_pulse_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "shotgun" => 0.85,
+        "lmg" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Low-ammo warning pulse angular rate (rad/s) for `weapon_id`:
+/// `AMMO_PULSE_RAD_PER_S * low_ammo_pulse_rate_scale(weapon_id)`. Rifle and
+/// unknown/empty ids give exactly `AMMO_PULSE_RAD_PER_S` (7.0 rad/s); sniper
+/// 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s. Bounded [5.6, 9.1], finite and
+/// positive. Pure.
+pub fn low_ammo_pulse_rate_for(weapon_id: &str) -> f32 {
+    AMMO_PULSE_RAD_PER_S * low_ammo_pulse_rate_scale(weapon_id)
+}
+
+/// Low-ammo pulse colour for the ammo-panel bar at time `t` seconds for
+/// `weapon_id`: delegates exactly to [`ammo_bar_low_color`] when
+/// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; otherwise the same
+/// per-channel sRGB lerp from [`AMMO_BAR_LOW_COLOR`] to
+/// [`AMMO_BAR_LOW_PULSE_COLOR`] with
+/// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
+/// (non-finite `t` treated as 0.0 -> midpoint). Always opaque, finite and
+/// deterministic. Pure.
+pub fn ammo_bar_low_color_for(t: f32, weapon_id: &str) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return ammo_bar_low_color(t);
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+    let lo = AMMO_BAR_LOW_COLOR.to_srgba();
+    let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
+/// Fill colour for the bottom-right ammo-panel bar for `weapon_id`: while
+/// actively reloading with valid finite positive durations,
+/// [`reload_bar_fill_color`] for `progress`; otherwise when
+/// `low_ammo && alive`, [`ammo_bar_low_color_for`]`(t, weapon_id)`; else
+/// [`AMMO_BAR_IDLE_COLOR`]. Delegates exactly to [`ammo_bar_color`] when
+/// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; non-finite/invalid reload
+/// durations take the low/idle branch. Always finite. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn ammo_bar_color_for(
+    reloading: f32,
+    reload_s: f32,
+    low_ammo: bool,
+    alive: bool,
+    progress: f32,
+    t: f32,
+    weapon_id: &str,
+) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return ammo_bar_color(reloading, reload_s, low_ammo, alive, progress, t);
+    }
+    if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
+        reload_bar_fill_color(progress)
+    } else if low_ammo && alive {
+        ammo_bar_low_color_for(t, weapon_id)
+    } else {
+        AMMO_BAR_IDLE_COLOR
+    }
+}
+
 /// True on the frame a previously visible reload bar stops being visible
 /// because the reload ended: `was_visible` (the bar was shown on the
 /// previous frame), still live and alive, no menu open, HUD not F10-hidden,
@@ -2811,6 +2900,99 @@ pub const WEAPON_SLOTS_COLOR: Color = Color::srgba(0.82, 0.88, 0.96, 0.92);
 pub fn weapon_slots_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color {
     if reloading || (low_ammo && alive) {
         ammo_sub_color(reloading, low_ammo, alive, t)
+    } else {
+        WEAPON_SLOTS_COLOR
+    }
+}
+
+/// Low-ammo pulse colour for the big ammo counter at time `t` seconds for
+/// `weapon_id`: delegates exactly to [`ammo_color`] when
+/// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; otherwise identical
+/// branches (amber while reloading, resting white otherwise) with the low
+/// pulse per-channel sRGB lerp from [`AMMO_LOW_COLOR`] to
+/// [`AMMO_LOW_PULSE_COLOR`] at
+/// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
+/// (non-finite `t` -> midpoint). Pure.
+pub fn ammo_color_for(
+    reloading: bool,
+    low_ammo: bool,
+    alive: bool,
+    t: f32,
+    weapon_id: &str,
+) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return ammo_color(reloading, low_ammo, alive, t);
+    }
+    if reloading {
+        AMMO_RELOAD_COLOR
+    } else if low_ammo && alive {
+        let tt = if t.is_finite() { t } else { 0.0 };
+        let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            lo.red + (hi.red - lo.red) * s,
+            lo.green + (hi.green - lo.green) * s,
+            lo.blue + (hi.blue - lo.blue) * s,
+        )
+    } else {
+        Color::WHITE
+    }
+}
+
+/// Low-ammo pulse colour for the bottom-right ammo subline at time `t`
+/// seconds for `weapon_id`: delegates exactly to [`ammo_sub_color`] when
+/// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; otherwise identical
+/// branches (amber while reloading, cool grey-blue otherwise) with the low
+/// pulse per-channel sRGB lerp from [`AMMO_LOW_COLOR`] to
+/// [`AMMO_LOW_PULSE_COLOR`] at
+/// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
+/// (non-finite `t` -> midpoint). Pure.
+pub fn ammo_sub_color_for(
+    reloading: bool,
+    low_ammo: bool,
+    alive: bool,
+    t: f32,
+    weapon_id: &str,
+) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return ammo_sub_color(reloading, low_ammo, alive, t);
+    }
+    if reloading {
+        AMMO_RELOAD_COLOR
+    } else if low_ammo && alive {
+        let tt = if t.is_finite() { t } else { 0.0 };
+        let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+        let lo = AMMO_LOW_COLOR.to_srgba();
+        let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+        Color::srgb(
+            lo.red + (hi.red - lo.red) * s,
+            lo.green + (hi.green - lo.green) * s,
+            lo.blue + (hi.blue - lo.blue) * s,
+        )
+    } else {
+        AMMO_SUB_COLOR
+    }
+}
+
+/// Colour of the bottom-right weapon slot strip for `weapon_id`: delegates
+/// exactly to [`weapon_slots_color`] when `low_ammo_pulse_rate_scale(weapon_id)
+/// == 1.0`; otherwise amber [`AMMO_RELOAD_COLOR`] while reloading (wins over
+/// the low pulse), the per-weapon-rate [`ammo_sub_color_for`] pulse when
+/// `low_ammo && alive`, else the resting steel-blue [`WEAPON_SLOTS_COLOR`]
+/// (alpha 0.92, including dead players). Always finite and deterministic. Pure.
+pub fn weapon_slots_color_for(
+    reloading: bool,
+    low_ammo: bool,
+    alive: bool,
+    t: f32,
+    weapon_id: &str,
+) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return weapon_slots_color(reloading, low_ammo, alive, t);
+    }
+    if reloading || (low_ammo && alive) {
+        ammo_sub_color_for(reloading, low_ammo, alive, t, weapon_id)
     } else {
         WEAPON_SLOTS_COLOR
     }
@@ -4262,13 +4444,14 @@ fn update_hud(
     // otherwise it pulses deep-blue to bright-cyan when shield is low and
     // settles back to the spawn colour SHIELD_COLOR.
     let shield_color = shield_fill_color(sh_frac, hud.shield_flash, t);
-    let reload_color = ammo_bar_color(
+    let reload_color = ammo_bar_color_for(
         local.reloading,
         local.weapon.reload_s,
         low_ammo,
         local.state.alive,
         reload_frac,
         t,
+        &local.weapon.id,
     );
     for (mut node, mut bg, hp, ghost, sh, sh_ghost, rl, vig_piece) in fills.iter_mut() {
         if hp.is_some() {
@@ -4604,9 +4787,16 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the
-            // low-ammo pulse animates smoothly while the digits stay cached.
+            // per-weapon low-ammo pulse animates smoothly while the digits
+            // stay cached.
             if let Some(mut c) = color {
-                c.0 = ammo_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
+                c.0 = ammo_color_for(
+                    local.reloading > 0.0,
+                    low_ammo,
+                    local.state.alive,
+                    t,
+                    &local.weapon.id,
+                );
             }
             // Reload-complete punch: the big ammo digits pop with the
             // reload-bar completion flash and decay back to the base size
@@ -4625,10 +4815,16 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
-            // amber and the low-ammo pulse animate smoothly while the subline
-            // stays cached.
+            // amber and the per-weapon low-ammo pulse animate smoothly while
+            // the subline stays cached.
             if let Some(mut c) = color {
-                c.0 = ammo_sub_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
+                c.0 = ammo_sub_color_for(
+                    local.reloading > 0.0,
+                    low_ammo,
+                    local.state.alive,
+                    t,
+                    &local.weapon.id,
+                );
             }
         } else if weapon_slots_m.is_some() {
             if let Some(s) = &weapon_slots
@@ -4645,10 +4841,16 @@ fn update_hud(
                 }
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
-            // amber and the low-ammo pulse animate smoothly while the strip
-            // stays cached.
+            // amber and the per-weapon low-ammo pulse animate smoothly while
+            // the strip stays cached.
             if let Some(mut c) = color {
-                c.0 = weapon_slots_color(local.reloading > 0.0, low_ammo, local.state.alive, t);
+                c.0 = weapon_slots_color_for(
+                    local.reloading > 0.0,
+                    low_ammo,
+                    local.state.alive,
+                    t,
+                    &local.weapon.id,
+                );
             }
         } else if grapple.is_some() {
             if let Some(s) = &grapple_line
@@ -12634,6 +12836,341 @@ mod tests {
                 (b.red, b.green, b.blue, b.alpha)
             );
         }
+    }
+
+    #[test]
+    fn low_ammo_pulse_rate_scale_and_rate_per_weapon() {
+        let base = AMMO_PULSE_RAD_PER_S;
+        assert_eq!(base, 7.0);
+        // Per-weapon multipliers: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3,
+        // rifle and unknown/empty ids 1.0.
+        for (id, want) in [
+            ("sniper", 0.8f32),
+            ("shotgun", 0.85),
+            ("lmg", 0.9),
+            ("smg", 1.3),
+            ("rifle", 1.0),
+            ("", 1.0),
+            ("railgun", 1.0),
+        ] {
+            let got = low_ammo_pulse_rate_scale(id);
+            assert!(
+                (got - want).abs() <= 1e-6,
+                "id={id:?} scale={got} want={want}"
+            );
+            assert!(
+                got.is_finite() && got > 0.0 && (0.8 - 1e-6..=1.3 + 1e-6).contains(&got),
+                "id={id:?} scale={got}"
+            );
+        }
+        // Ordering: SMG fastest, then rifle > lmg > shotgun > sniper.
+        let smg = low_ammo_pulse_rate_scale("smg");
+        let rifle = low_ammo_pulse_rate_scale("rifle");
+        let lmg = low_ammo_pulse_rate_scale("lmg");
+        let shotgun = low_ammo_pulse_rate_scale("shotgun");
+        let sniper = low_ammo_pulse_rate_scale("sniper");
+        assert!(smg > rifle && rifle > lmg && lmg > shotgun && shotgun > sniper);
+        // Rate = AMMO_PULSE_RAD_PER_S * scale for every id.
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in ids {
+            let rate = low_ammo_pulse_rate_for(id);
+            let expected = base * low_ammo_pulse_rate_scale(id);
+            assert!(
+                (rate - expected).abs() <= 1e-6,
+                "id={id:?} rate={rate} expected={expected}"
+            );
+            assert!(rate.is_finite() && rate > 0.0, "id={id:?} rate={rate}");
+            assert!(
+                (5.6 - 1e-6..=9.1 + 1e-6).contains(&rate),
+                "id={id:?} rate={rate}"
+            );
+            assert_eq!(rate, low_ammo_pulse_rate_for(id), "id={id:?}");
+        }
+        // Exact base for rifle/unknown/empty; documented values otherwise.
+        for id in ["rifle", "", "unknown"] {
+            assert_eq!(low_ammo_pulse_rate_for(id), 7.0, "id={id:?}");
+        }
+        for (id, want) in [
+            ("sniper", 5.6f32),
+            ("shotgun", 5.95),
+            ("lmg", 6.3),
+            ("smg", 9.1),
+        ] {
+            let rate = low_ammo_pulse_rate_for(id);
+            assert!(
+                (rate - want).abs() <= 1e-5,
+                "id={id:?} rate={rate} want={want}"
+            );
+        }
+    }
+
+    #[test]
+    fn ammo_colors_for_delegate_at_baseline_and_guards() {
+        let ts = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.05,
+            0.2244,
+            1.0,
+        ];
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            (s.red, s.green, s.blue, s.alpha)
+        };
+        for id in ["rifle", "", "railgun"] {
+            for reloading in [false, true] {
+                for low in [false, true] {
+                    for alive in [false, true] {
+                        for t in ts {
+                            assert_eq!(
+                                rgba(ammo_color_for(reloading, low, alive, t, id)),
+                                rgba(ammo_color(reloading, low, alive, t)),
+                                "ammo id={id:?} r={reloading} low={low} alive={alive} t={t}"
+                            );
+                            assert_eq!(
+                                rgba(ammo_sub_color_for(reloading, low, alive, t, id)),
+                                rgba(ammo_sub_color(reloading, low, alive, t)),
+                                "sub id={id:?} r={reloading} low={low} alive={alive} t={t}"
+                            );
+                            assert_eq!(
+                                rgba(weapon_slots_color_for(reloading, low, alive, t, id)),
+                                rgba(weapon_slots_color(reloading, low, alive, t)),
+                                "slots id={id:?} r={reloading} low={low} alive={alive} t={t}"
+                            );
+                            let r = if reloading { 1.0f32 } else { 0.0 };
+                            assert_eq!(
+                                rgba(ammo_bar_color_for(r, 2.0, low, alive, 0.5, t, id)),
+                                rgba(ammo_bar_color(r, 2.0, low, alive, 0.5, t)),
+                                "bar id={id:?} r={reloading} low={low} alive={alive} t={t}"
+                            );
+                        }
+                    }
+                }
+            }
+            for t in ts {
+                assert_eq!(
+                    rgba(ammo_bar_low_color_for(t, id)),
+                    rgba(ammo_bar_low_color(t)),
+                    "bar_low id={id:?} t={t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ammo_colors_for_pulse_at_per_weapon_rate() {
+        let tau = std::f32::consts::TAU;
+        let mid_low = {
+            let lo = AMMO_LOW_COLOR.to_srgba();
+            let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
+            Color::srgb(
+                (lo.red + hi.red) * 0.5,
+                (lo.green + hi.green) * 0.5,
+                (lo.blue + hi.blue) * 0.5,
+            )
+        };
+        let bar_mid = ammo_bar_low_midpoint();
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let rate = low_ammo_pulse_rate_for(id);
+            let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+            let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+            let period = tau / rate;
+            // Crest: bright warning red-orange.
+            let crest = Color::srgb(1.0, 0.48, 0.36);
+            assert!(
+                ammo_srgba_close(ammo_color_for(false, true, true, crest_t, id), crest, 1e-5),
+                "id={id} big crest"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_color_for(false, true, true, trough_t, id),
+                    AMMO_LOW_COLOR,
+                    1e-5
+                ),
+                "id={id} big trough"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_sub_color_for(false, true, true, crest_t, id),
+                    crest,
+                    1e-5
+                ),
+                "id={id} sub crest"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_sub_color_for(false, true, true, trough_t, id),
+                    AMMO_LOW_COLOR,
+                    1e-5
+                ),
+                "id={id} sub trough"
+            );
+            assert!(
+                ammo_srgba_close(
+                    weapon_slots_color_for(false, true, true, crest_t, id),
+                    crest,
+                    1e-5
+                ),
+                "id={id} slots crest"
+            );
+            assert!(
+                ammo_srgba_close(
+                    weapon_slots_color_for(false, true, true, trough_t, id),
+                    AMMO_LOW_COLOR,
+                    1e-5
+                ),
+                "id={id} slots trough"
+            );
+            // Bar low pulse crest/trough.
+            assert!(
+                ammo_srgba_close(
+                    ammo_bar_low_color_for(crest_t, id),
+                    AMMO_BAR_LOW_PULSE_COLOR,
+                    1e-5
+                ),
+                "id={id} bar crest"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_bar_low_color_for(trough_t, id),
+                    AMMO_BAR_LOW_COLOR,
+                    1e-5
+                ),
+                "id={id} bar trough"
+            );
+            // Periodicity at the weapon's own period.
+            let t = 0.07f32;
+            assert!(
+                ammo_srgba_close(
+                    ammo_color_for(false, true, true, t, id),
+                    ammo_color_for(false, true, true, t + period, id),
+                    1e-4
+                ),
+                "id={id} big period"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_bar_low_color_for(t, id),
+                    ammo_bar_low_color_for(t + period, id),
+                    1e-4
+                ),
+                "id={id} bar period"
+            );
+            // Midpoint at t=0 and at non-finite t.
+            for t in [0.0f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(
+                    ammo_srgba_close(ammo_color_for(false, true, true, t, id), mid_low, 1e-5),
+                    "id={id} big mid t={t}"
+                );
+                assert!(
+                    ammo_srgba_close(ammo_sub_color_for(false, true, true, t, id), mid_low, 1e-5),
+                    "id={id} sub mid t={t}"
+                );
+                assert!(
+                    ammo_srgba_close(
+                        weapon_slots_color_for(false, true, true, t, id),
+                        mid_low,
+                        1e-5
+                    ),
+                    "id={id} slots mid t={t}"
+                );
+                assert!(
+                    ammo_srgba_close(ammo_bar_low_color_for(t, id), bar_mid, 1e-5),
+                    "id={id} bar mid t={t}"
+                );
+            }
+            // Reloading wins for all text helpers: exact amber.
+            for alive in [false, true] {
+                for low in [false, true] {
+                    assert_eq!(
+                        ammo_color_for(true, low, alive, crest_t, id),
+                        AMMO_RELOAD_COLOR,
+                        "id={id} big reload"
+                    );
+                    assert_eq!(
+                        ammo_sub_color_for(true, low, alive, crest_t, id),
+                        AMMO_RELOAD_COLOR,
+                        "id={id} sub reload"
+                    );
+                    assert_eq!(
+                        weapon_slots_color_for(true, low, alive, crest_t, id),
+                        AMMO_RELOAD_COLOR,
+                        "id={id} slots reload"
+                    );
+                }
+            }
+            // Dead low-ammo rests at the non-pulse colours.
+            assert_eq!(
+                ammo_color_for(false, true, false, crest_t, id),
+                Color::WHITE,
+                "id={id} dead big"
+            );
+            assert_eq!(
+                ammo_sub_color_for(false, true, false, crest_t, id),
+                AMMO_SUB_COLOR,
+                "id={id} dead sub"
+            );
+            assert_eq!(
+                weapon_slots_color_for(false, true, false, crest_t, id),
+                WEAPON_SLOTS_COLOR,
+                "id={id} dead slots"
+            );
+            assert!(
+                ammo_srgba_close(
+                    ammo_bar_color_for(0.0, 2.0, true, false, 0.0, crest_t, id),
+                    AMMO_BAR_IDLE_COLOR,
+                    1e-6
+                ),
+                "id={id} dead bar"
+            );
+            // Bar low branch matches the per-weapon low pulse exactly.
+            let bar_low = ammo_bar_color_for(0.0, 2.0, true, true, 0.0, crest_t, id).to_srgba();
+            let low_for = ammo_bar_low_color_for(crest_t, id).to_srgba();
+            assert_eq!(
+                (bar_low.red, bar_low.green, bar_low.blue, bar_low.alpha),
+                (low_for.red, low_for.green, low_for.blue, low_for.alpha),
+                "id={id} bar low exact"
+            );
+            // Active valid reload returns reload_bar_fill_color regardless of
+            // weapon.
+            for progress in [0.0f32, 0.5, 1.0] {
+                let got = ammo_bar_color_for(1.0, 2.0, false, true, progress, crest_t, id);
+                assert!(
+                    ammo_srgba_close(got, reload_bar_fill_color(progress), 1e-6),
+                    "id={id} progress={progress}"
+                );
+            }
+        }
+        // Rate ordering: at the SMG crest time the SMG is at its bright crest
+        // while the rifle (slower 7.0 rad/s) has not yet reached its crest.
+        let smg_crest_t = std::f32::consts::FRAC_PI_2 / 9.1;
+        let smg = ammo_color_for(false, true, true, smg_crest_t, "smg");
+        assert!(
+            ammo_srgba_close(smg, Color::srgb(1.0, 0.48, 0.36), 1e-5),
+            "smg crest got {smg:?}"
+        );
+        let rifle = ammo_color_for(false, true, true, smg_crest_t, "rifle").to_srgba();
+        let smg_s = smg.to_srgba();
+        assert!(
+            (rifle.red - smg_s.red).abs() > 0.005
+                || (rifle.green - smg_s.green).abs() > 0.005
+                || (rifle.blue - smg_s.blue).abs() > 0.005,
+            "rifle should differ from the SMG crest at t={smg_crest_t}"
+        );
+        // Later in the cycle the per-weapon rates diverge clearly: at t = 0.4
+        // s the SMG is deep in its trough half while the rifle is still near
+        // its bright side, so the channels differ by more than 0.05.
+        let rifle_late = ammo_color_for(false, true, true, 0.4, "rifle").to_srgba();
+        let smg_late = ammo_color_for(false, true, true, 0.4, "smg").to_srgba();
+        assert!(
+            (rifle_late.red - smg_late.red).abs() > 0.05
+                || (rifle_late.green - smg_late.green).abs() > 0.05
+                || (rifle_late.blue - smg_late.blue).abs() > 0.05,
+            "rifle and SMG should diverge at t=0.4"
+        );
     }
 
     #[test]
