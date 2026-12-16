@@ -57,11 +57,17 @@
 //! the per-weapon lifetime multiplier [`decal_life_scale`] carried in
 //! [`VfxEvent::ImpactDecal`] (see [`decal_fade_scale_scaled_eased`]), so heavy
 //! guns' scorch marks linger a little longer and the SMG's clear faster. Every freshly placed decal also
-//! plays a brief one-shot spawn pop ([`decal_spawn_pop`]): it appears at
-//! `1.25x` its jittered full size at placement and decays linearly back to
-//! `1.0` over [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to `1.0`),
-//! multiplied into the pooled scale before the hold/fade, so each impact
-//! stamps in with a quick pop before settling to its jittered full size.
+//! plays a brief one-shot spawn pop via the pure guarded
+//! [`decal_spawn_pop_eased`]`(age)` helper: it appears at
+//! `1.0 + DECAL_SPAWN_POP_AMP` (`1.25x`) its jittered full size at placement
+//! and settles quadratically as `1.0 + AMP * (1 - t)^2` back to `1.0` over
+//! [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to `1.0`) with zero
+//! slope at the window end, so the fresh mark pops out and settles smoothly
+//! (faster initial settle than the legacy linear [`decal_spawn_pop`], which
+//! stays unchanged for compatibility and tests). The runtime `update_vfx`
+//! decal loop multiplies `base_scale * decal_fade_scale_scaled_eased(age,
+//! life_scale) * decal_spawn_pop_eased(age)`, so each impact stamps in with a
+//! quick pop before settling to its jittered full size.
 //! In sync with that pop, each freshly placed decal also twists in-plane
 //! about its surface normal: its residual in-plane spin offset is
 //! [`decal_spawn_spin`]`(age)`, which starts at
@@ -252,8 +258,9 @@ pub const DECAL_FADE_S: f32 = 2.0;
 /// Total pooled scorch decal lifetime (s): hold plus fade.
 pub const DECAL_LIFETIME_S: f32 = DECAL_HOLD_S + DECAL_FADE_S;
 /// Duration (seconds) of the one-shot spawn pop on a freshly placed scorch
-/// decal: the pop factor starts at `1.0 + DECAL_SPAWN_POP_AMP` and decays
-/// linearly back to `1.0` over this window, then holds at full size.
+/// decal: the pop factor starts at `1.0 + DECAL_SPAWN_POP_AMP` at placement
+/// and settles quadratically back to `1.0` over this window with zero slope
+/// at the end (see [`decal_spawn_pop_eased`]), then holds at full size.
 pub const DECAL_SPAWN_POP_S: f32 = 0.08;
 /// Fractional extra scale at the instant a scorch decal is placed: the pop
 /// factor peaks at `1.0 + AMP` (1.25x) so each impact stamp visibly pops in
@@ -263,8 +270,9 @@ pub const DECAL_SPAWN_POP_AMP: f32 = 0.25;
 /// decal at the moment of placement: the scorch quad starts rotated this
 /// many radians about its surface normal and eases back to its resting
 /// random spin over [`DECAL_SPAWN_POP_S`] via [`decal_spawn_spin`] in sync
-/// with the scale spawn pop ([`decal_spawn_pop`]), so fresh impacts snap
-/// into place. 0.55 rad is about 31.5 degrees; bounded residual offset
+/// with the eased scale spawn pop ([`decal_spawn_pop_eased`]), so fresh
+/// impacts snap into place. 0.55 rad is about 31.5 degrees; bounded residual
+/// offset
 /// `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`.
 pub const DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55;
 
@@ -416,6 +424,7 @@ pub fn decal_fade_scale_scaled_eased(age: f32, life_scale: f32) -> f32 {
 /// to rest. Multiplied with [`decal_fade_scale_scaled_eased`] when driving the
 /// pooled decal transform scale. Bounded `1.0..=1.25`, finite and
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear spawn-pop curve kept for compatibility and tests; runtime uses decal_spawn_pop_eased
 pub fn decal_spawn_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
         return 1.0;
@@ -425,6 +434,32 @@ pub fn decal_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + DECAL_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// Eased one-shot spawn scale-pop factor for a scorch decal at `age` seconds
+/// since placement: `1.0` for non-finite `age` or once `age >=
+/// DECAL_SPAWN_POP_S`; `1.0 + DECAL_SPAWN_POP_AMP` (1.25) at `age <= 0.0`;
+/// otherwise `t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 -
+/// t` and returns `1.0 + DECAL_SPAWN_POP_AMP * rest * rest` - a quadratic
+/// ease-out settle from the full 1.25x pop at placement to 1.0x over
+/// [`DECAL_SPAWN_POP_S`] (0.08 s) with zero slope at the window end, so the
+/// fresh mark pops out and settles smoothly (faster initial settle than the
+/// legacy linear [`decal_spawn_pop`], equal at the endpoints and bounded
+/// between 1.0 and the linear curve inside the window). Multiplied with the
+/// eased fade curve `decal_fade_scale_scaled_eased` when driving pooled decal
+/// transforms; [`decal_spawn_pop`] stays unchanged for compatibility/tests.
+/// Always finite, bounded `1.0..=1.0 + DECAL_SPAWN_POP_AMP` (1.0..=1.25),
+/// non-increasing as `age` grows, deterministic. Pure.
+pub fn decal_spawn_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + DECAL_SPAWN_POP_AMP;
+    }
+    let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + DECAL_SPAWN_POP_AMP * rest * rest
 }
 
 /// Residual in-plane spawn-twist offset (radians) for a scorch decal at
@@ -595,9 +630,10 @@ pub struct VfxPool {
 /// jittered full-size edge length, age since last placement and whether the
 /// slot is currently showing. Scale is faded from `base_scale` via the eased
 /// [`decal_fade_scale_scaled_eased`] curve and popped in on placement via
-/// [`decal_spawn_pop`] because all decals share one material: the transform
-/// scale is `base_scale * decal_fade_scale_scaled_eased(age, life_scale) *
-/// decal_spawn_pop(age)`. In sync with that pop, each freshly placed decal
+/// the eased [`decal_spawn_pop_eased`] curve because all decals share one
+/// material: the transform scale is `base_scale *
+/// decal_fade_scale_scaled_eased(age, life_scale) *
+/// decal_spawn_pop_eased(age)`. In sync with that pop, each freshly placed decal
 /// also twists in-plane about its surface normal: the transform rotation is
 /// `base_rot * Quat::from_rotation_y(decal_spawn_spin(age))`, where
 /// [`decal_spawn_spin`] starts at [`DECAL_SPAWN_SPIN_AMP_RAD`] (0.55 rad,
@@ -736,7 +772,10 @@ pub enum VfxEvent {
         life_scale: f32,
     },
     /// One scorch decal aligned to the world surface hit at `pos` with
-    /// outward `normal` (see [`decal_placement`]). Not density-scaled.
+    /// outward `normal` (see [`decal_placement`]). Not density-scaled; the
+    /// freshly placed mark plays the eased quadratic spawn pop
+    /// ([`decal_spawn_pop_eased`]) from `1.25x` down to its resting size over
+    /// [`DECAL_SPAWN_POP_S`].
     /// `size_scale` is the per-weapon scorch size multiplier (see
     /// [`decal_weapon_scale`]): it multiplies the jittered [`decal_size`]
     /// base edge length and is sanitized at emit (non-finite falls back to
@@ -2466,9 +2505,9 @@ fn update_vfx(
         }
     }
 
-    // --- scorch decals: brief spawn pop plus an eased in-plane spawn twist
-    // about the surface normal, hold full size, then melt away on an eased
-    // curve and hide ---
+    // --- scorch decals: brief eased quadratic spawn pop settle plus an eased
+    // in-plane spawn twist about the surface normal, hold full size, then
+    // melt away on an eased curve and hide ---
     for d in pool.decals.iter_mut() {
         if !d.active {
             continue;
@@ -2483,7 +2522,7 @@ fn update_vfx(
             continue;
         }
         if let Ok((mut tf, _)) = transforms.get_mut(d.entity) {
-            tf.scale = Vec3::splat(d.base_scale * s * decal_spawn_pop(d.age));
+            tf.scale = Vec3::splat(d.base_scale * s * decal_spawn_pop_eased(d.age));
             tf.rotation = d.base_rot * Quat::from_rotation_y(decal_spawn_spin(d.age));
         }
     }
@@ -2739,8 +2778,11 @@ fn emit_event(
 /// `life_scale` is the per-weapon lifetime multiplier, sanitized the same way
 /// (see [`decal_life_scale`] / [`sanitize_impact_scale`]) and stored on the
 /// slot so [`decal_fade_scale_scaled_eased`] stretches both the hold and fade
-/// windows together. Fade still melts from the stored `base_scale`. The
-/// initial rotation starts at the full in-plane spawn twist
+/// windows together. Fade still melts from the stored `base_scale`, and the
+/// fresh mark plays the one-shot eased quadratic spawn pop via
+/// [`decal_spawn_pop_eased`]`(age)` (peak `1.25x` at placement settling to
+/// `1.0x` over [`DECAL_SPAWN_POP_S`]). The initial rotation starts at the
+/// full in-plane spawn twist
 /// (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`) and the
 /// resting `rotation` is stored as the slot's `base_rot` so the decal loop
 /// can ease the twist back to rest via [`decal_spawn_spin`]. No
@@ -5919,6 +5961,114 @@ mod tests {
                 (at_pop_end - rest).abs() < 1e-6,
                 "life_scale {life_scale}: {at_pop_end} vs {rest}"
             );
+        }
+    }
+
+    #[test]
+    fn decal_spawn_pop_eased_pops_and_settles_quadratically() {
+        let s = DECAL_SPAWN_POP_S;
+        let amp = DECAL_SPAWN_POP_AMP;
+        assert!((s - 0.08).abs() < 1e-6, "pop duration {s}");
+        assert!((amp - 0.25).abs() < 1e-6, "pop amp {amp}");
+        assert!(amp > 0.0 && amp <= 0.5, "pop amp {amp}");
+        // Non-finite ages settle exactly at rest.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(decal_spawn_pop_eased(bad), 1.0, "non-finite age {bad}");
+        }
+        // Placement instant and negative age both pop at full 1.25x.
+        assert!((decal_spawn_pop_eased(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((decal_spawn_pop_eased(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        // End of the window and beyond settle exactly at rest.
+        assert_eq!(decal_spawn_pop_eased(s), 1.0);
+        assert_eq!(decal_spawn_pop_eased(s * 2.0), 1.0);
+        // Quarter points follow 1 + amp * (1 - t)^2.
+        assert!((decal_spawn_pop_eased(s * 0.25) - (1.0 + amp * 0.5625)).abs() < 1e-5);
+        assert!((decal_spawn_pop_eased(s * 0.5) - (1.0 + amp * 0.25)).abs() < 1e-5);
+        assert!((decal_spawn_pop_eased(s * 0.75) - (1.0 + amp * 0.0625)).abs() < 1e-5);
+        // Just before the window end the quadratic settle flattens to rest.
+        assert!((decal_spawn_pop_eased(s - 1e-4) - 1.0).abs() < 1e-5);
+        // Endpoints match the legacy linear curve; interior stays below it.
+        assert!((decal_spawn_pop_eased(0.0) - decal_spawn_pop(0.0)).abs() < 1e-6);
+        assert!((decal_spawn_pop_eased(0.0) - 1.25).abs() < 1e-6);
+        assert!((decal_spawn_pop_eased(s) - decal_spawn_pop(s)).abs() < 1e-6);
+        assert!((decal_spawn_pop_eased(s) - 1.0).abs() < 1e-6);
+        for f in [0.25f32, 0.5, 0.75] {
+            let age = s * f;
+            let eased = decal_spawn_pop_eased(age);
+            let linear = decal_spawn_pop(age);
+            assert!(
+                eased <= linear - 1e-4,
+                "eased {eased} not below linear {linear} at {age}"
+            );
+            assert!(eased >= 1.0 - 1e-6, "eased {eased} below rest at {age}");
+        }
+        // Sweep 100 samples across the pop window: finite, bounded,
+        // non-increasing and deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let p = decal_spawn_pop_eased(age);
+            assert!(p.is_finite(), "not finite at {age}: {p}");
+            assert!(
+                p >= 1.0 - 1e-6 && p <= 1.0 + amp + 1e-5,
+                "out of range at {age}: {p}"
+            );
+            assert!(prev >= p - 1e-6, "increased at {age}: {prev} -> {p}");
+            assert_eq!(
+                p.to_bits(),
+                decal_spawn_pop_eased(age).to_bits(),
+                "not deterministic at {age}"
+            );
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn decal_spawn_pop_eased_composes_with_fade_and_base_scale() {
+        let base = 0.14f32;
+        let s = DECAL_SPAWN_POP_S;
+        let hold = DECAL_HOLD_S;
+        let fade = DECAL_FADE_S;
+        // At placement the eased pop peaks at 1.25x and the fade is neutral.
+        let eased0 = decal_spawn_pop_eased(0.0);
+        assert!((eased0 - 1.25).abs() < 1e-6);
+        let composed0 = base * decal_fade_scale_scaled_eased(0.0, 1.0) * eased0;
+        assert!((composed0 - base * 1.25).abs() < 1e-6);
+        // Once the pop window has elapsed the pop contributes exactly 1.0.
+        for age in [s, 5.0f32, hold] {
+            assert_eq!(decal_spawn_pop_eased(age), 1.0, "pop at {age}");
+            let fade_only = base * decal_fade_scale_scaled_eased(age, 1.0);
+            let composed = fade_only * decal_spawn_pop_eased(age);
+            assert!((composed - fade_only).abs() < 1e-6, "at {age}: {composed}");
+        }
+        // Halfway through the fade the eased fade curve leaves 0.75x.
+        let mid_fade = hold + fade * 0.5;
+        assert_eq!(decal_spawn_pop_eased(mid_fade), 1.0);
+        let mid_scale =
+            base * decal_fade_scale_scaled_eased(mid_fade, 1.0) * decal_spawn_pop_eased(mid_fade);
+        assert!(
+            (mid_scale - base * 0.75).abs() < 1e-5,
+            "mid-fade {mid_scale}"
+        );
+        assert!((mid_scale - 0.105).abs() < 1e-5, "mid-fade {mid_scale}");
+        // Full-lifetime sweep: finite, positive and deterministic.
+        for i in 0..100 {
+            let age = DECAL_LIFETIME_S * i as f32 / 99.0;
+            let v = base * decal_fade_scale_scaled_eased(age, 1.0) * decal_spawn_pop_eased(age);
+            // The final sample lands exactly on the lifetime end, where the
+            // fade has fully melted to zero; every earlier sample stays
+            // strictly positive.
+            assert!(v.is_finite(), "non-finite scale at {age}: {v}");
+            assert!(
+                if age >= DECAL_LIFETIME_S {
+                    v == 0.0
+                } else {
+                    v > 0.0
+                },
+                "bad scale at {age}: {v}"
+            );
+            let again = base * decal_fade_scale_scaled_eased(age, 1.0) * decal_spawn_pop_eased(age);
+            assert_eq!(v.to_bits(), again.to_bits(), "not deterministic at {age}");
         }
     }
 
