@@ -197,7 +197,12 @@
 //!   [`equip_toast_pulse_rate_for`]`(weapon_id)` =
 //!   `EQUIP_TOAST_PULSE_RAD_PER_S * scale` (rifle 6.0 rad/s; sniper 4.8,
 //!   shotgun 5.1, lmg 5.4, smg 7.8 rad/s), applied by
-//!   [`equip_toast_pulse_alpha_for`]`(timer, duration, t, weapon_id)`. Its font size also
+//!   [`equip_toast_pulse_alpha_for`]`(timer, duration, t, weapon_id)`. Its
+//!   tint also breathes in sync with the same per-weapon pulse phase from the
+//!   weapon's base tracer tint toward white by [`EQUIP_TOAST_TINT_CREST_PULL`]
+//!   (0.35) via [`equip_toast_tint_at`]`(weapon_id, t)` (non-finite time ->
+//!   base tint), composed with the guarded alpha by
+//!   [`equip_toast_color_at`]`(weapon_id, alpha, t)`. Its font size also
 //!   pops at arm time, from the 20 px base ([`EQUIP_TOAST_BASE_FONT_PX`]) up
 //!   to 24 px (factor 1.2, [`EQUIP_TOAST_POP_SCALE_AMP`]), decaying linearly
 //!   back to 20 px over [`EQUIP_TOAST_POP_S`] ([`equip_toast_font_size`]).
@@ -413,6 +418,11 @@ pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
 /// scaled per weapon by [`equip_toast_pulse_rate_scale`] /
 /// [`equip_toast_pulse_rate_for`].
 pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
+/// Fractional pull of each equip-toast channel toward white at the crest of
+/// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
+/// sync with the weapon's per-weapon [`equip_toast_pulse_rate_for`] via
+/// [`equip_toast_tint_at`].
+pub const EQUIP_TOAST_TINT_CREST_PULL: f32 = 0.35;
 /// Resting font size (px) of the weapon equip toast; the spawn size and the
 /// floor the start-size pop decays back to.
 pub const EQUIP_TOAST_BASE_FONT_PX: f32 = 20.0;
@@ -1290,7 +1300,9 @@ pub fn equip_toast_stats_line(def: &shared::data::WeaponDef) -> String {
 /// `weapon_id`'s tracer base tint (`crate::game::tracer_tint(..).base`,
 /// sRGB) with the given `alpha`. Non-finite `alpha` collapses to 0.0 and
 /// finite alpha clamps to `0.0..=1.0`, so the output is always finite.
-/// Unknown/empty ids fall back to the rifle amber tint. Pure.
+/// Unknown/empty ids fall back to the rifle amber tint. This is the base /
+/// trough tint; [`equip_toast_color_at`] composes it with the synced tint
+/// breath. Pure.
 pub fn equip_toast_color(weapon_id: &str, alpha: f32) -> Color {
     let base = crate::game::tracer_tint(weapon_id).base;
     let a = if alpha.is_finite() {
@@ -1299,6 +1311,41 @@ pub fn equip_toast_color(weapon_id: &str, alpha: f32) -> Color {
         0.0
     };
     Color::srgba(base[0], base[1], base[2], a)
+}
+
+/// sRGB tint of the equip toast for `weapon_id` at time `t` seconds: starts
+/// from the weapon's base tracer tint (`crate::game::tracer_tint(weapon_id).base`)
+/// and gently brightens toward white `[1.0, 1.0, 1.0]` in sync with the
+/// weapon's own pulse rate [`equip_toast_pulse_rate_for`]`(weapon_id)` via
+/// `s = 0.5 + 0.5 * sin(t * rate)`: each channel is `base + (1.0 - base) *
+/// EQUIP_TOAST_TINT_CREST_PULL * s`, so at the pulse trough the base weapon
+/// tint is unchanged and at the crest it is 35% lighter. Non-finite `t`
+/// returns the base tint exactly. Always finite, every channel in `0.0..=1.0`,
+/// deterministic. Pure.
+pub fn equip_toast_tint_at(weapon_id: &str, t: f32) -> [f32; 3] {
+    let base = crate::game::tracer_tint(weapon_id).base;
+    if !t.is_finite() {
+        return base;
+    }
+    let s = 0.5 + 0.5 * (t * equip_toast_pulse_rate_for(weapon_id)).sin();
+    let k = EQUIP_TOAST_TINT_CREST_PULL * s;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
+/// Colour of the equip toast for `weapon_id` at opacity `alpha` and time `t`
+/// seconds: [`equip_toast_tint_at`]`(weapon_id, t)` RGB composed with the
+/// guarded alpha of [`equip_toast_color`]`(weapon_id, alpha)` (non-finite or
+/// negative alpha -> 0.0, finite alpha clamps to `0.0..=1.0`). Delegates the
+/// alpha guard to [`equip_toast_color`] so the result is always finite and
+/// never opaque above 1.0. Pure.
+pub fn equip_toast_color_at(weapon_id: &str, alpha: f32, t: f32) -> Color {
+    let base = equip_toast_color(weapon_id, alpha).to_srgba();
+    let tint = equip_toast_tint_at(weapon_id, t);
+    Color::srgba(tint[0], tint[1], tint[2], base.alpha)
 }
 
 /// Whether the lobby state transition from `prev_lobby_state` to
@@ -4583,7 +4630,10 @@ fn update_hud(
     // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at the
     // per-weapon pulse rate (EQUIP_TOAST_PULSE_RAD_PER_S scaled by
     // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for). Its
-    // font size also pops at arm time
+    // tint also breathes in sync with that same per-weapon pulse phase from
+    // the base tracer tint toward white by EQUIP_TOAST_TINT_CREST_PULL
+    // (equip_toast_tint_at), composed with the guarded pulse alpha by
+    // equip_toast_color_at. Its font size also pops at arm time
     // (24 px down to 20 px) over EQUIP_TOAST_POP_S of toast age.
     for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
@@ -4593,7 +4643,7 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = equip_toast_color(
+            color.0 = equip_toast_color_at(
                 &local.weapon.id,
                 equip_toast_pulse_alpha_for(
                     hud.equip_toast_timer,
@@ -4601,6 +4651,7 @@ fn update_hud(
                     t,
                     &local.weapon.id,
                 ),
+                t,
             );
             // Arming size pop: peaks when the toast arms and decays linearly
             // back to the base size over the pop window.
@@ -9751,6 +9802,164 @@ mod tests {
             equip_toast_color("shotgun", 0.4),
             equip_toast_color("shotgun", 0.4)
         );
+    }
+
+    #[test]
+    fn equip_toast_tint_at_breathes_and_guards() {
+        let pull = EQUIP_TOAST_TINT_CREST_PULL;
+        assert!((pull - 0.35).abs() < 1e-6, "pull={pull}");
+        assert!(pull > 0.0 && pull < 1.0, "pull={pull}");
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"] {
+            let base = crate::game::tracer_tint(id).base;
+            let rate = equip_toast_pulse_rate_for(id);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(equip_toast_tint_at(id, bad), base, "id={id} t={bad}");
+            }
+            // t = 0 -> half-way up the breath: s = 0.5.
+            let zero = equip_toast_tint_at(id, 0.0);
+            let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+            let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+            let mid_t = std::f32::consts::PI / rate;
+            let crest = equip_toast_tint_at(id, crest_t);
+            let trough = equip_toast_tint_at(id, trough_t);
+            let mid = equip_toast_tint_at(id, mid_t);
+            for c in 0..3 {
+                let expected_zero = base[c] + (1.0 - base[c]) * 0.35 * 0.5;
+                let expected_crest = base[c] + (1.0 - base[c]) * 0.35;
+                assert!(
+                    (zero[c] - expected_zero).abs() < 1e-5,
+                    "id={id} c={c} zero={} expected={expected_zero}",
+                    zero[c]
+                );
+                assert!(
+                    (crest[c] - expected_crest).abs() < 1e-5,
+                    "id={id} c={c} crest={} expected={expected_crest}",
+                    crest[c]
+                );
+                assert!(
+                    (trough[c] - base[c]).abs() < 1e-5,
+                    "id={id} c={c} trough={} base={}",
+                    trough[c],
+                    base[c]
+                );
+                assert!(
+                    (mid[c] - expected_zero).abs() < 1e-5,
+                    "id={id} c={c} mid={} expected={expected_zero}",
+                    mid[c]
+                );
+            }
+            // Periodicity.
+            for t in [0.05f32, 0.2] {
+                let a = equip_toast_tint_at(id, t);
+                let b = equip_toast_tint_at(id, t + std::f32::consts::TAU / rate);
+                for c in 0..3 {
+                    assert!(
+                        (b[c] - a[c]).abs() < 1e-4,
+                        "id={id} t={t} c={c} a={} b={}",
+                        a[c],
+                        b[c]
+                    );
+                }
+            }
+            // 100-sample sweep across one full period: bounded, finite,
+            // deterministic.
+            let period = std::f32::consts::TAU / rate;
+            for i in 0..=100 {
+                let t = period * (i as f32 / 100.0);
+                let a = equip_toast_tint_at(id, t);
+                let b = equip_toast_tint_at(id, t);
+                assert_eq!(a, b, "id={id} t={t} non-deterministic");
+                for c in 0..3 {
+                    assert!(a[c].is_finite(), "id={id} t={t} c={c} non-finite");
+                    assert!(
+                        a[c] >= base[c] - 1e-5 && a[c] <= 1.0 + 1e-5,
+                        "id={id} t={t} c={c} val={} base={}",
+                        a[c],
+                        base[c]
+                    );
+                    assert!(
+                        (0.0..=1.0).contains(&a[c]),
+                        "id={id} t={t} c={c} val={}",
+                        a[c]
+                    );
+                }
+            }
+        }
+        // Distinct weapons stay distinct at the crest.
+        let sniper_crest_t = std::f32::consts::FRAC_PI_2 / equip_toast_pulse_rate_for("sniper");
+        let smg_crest_t = std::f32::consts::FRAC_PI_2 / equip_toast_pulse_rate_for("smg");
+        let sniper_crest = equip_toast_tint_at("sniper", sniper_crest_t);
+        let smg_crest = equip_toast_tint_at("smg", smg_crest_t);
+        let max_diff = (0..3)
+            .map(|c| (sniper_crest[c] - smg_crest[c]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff > 0.05, "sniper/smg crest too close: {max_diff}");
+    }
+
+    #[test]
+    fn equip_toast_color_at_composes_tint_and_alpha_guards() {
+        let pull = EQUIP_TOAST_TINT_CREST_PULL;
+        for id in ["sniper", "rifle", "smg", ""] {
+            let base = crate::game::tracer_tint(id).base;
+            let rate = equip_toast_pulse_rate_for(id);
+            let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+            let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+            for alpha in [0.0f32, 0.5, 1.0, 2.0, -1.0, f32::NAN, f32::INFINITY] {
+                for t in [0.0f32, crest_t, trough_t, f32::NAN, f32::INFINITY] {
+                    let c = equip_toast_color_at(id, alpha, t).to_srgba();
+                    let expected_tint = equip_toast_tint_at(id, t);
+                    let expected_alpha = equip_toast_color(id, alpha).to_srgba().alpha;
+                    let rgb = [c.red, c.green, c.blue];
+                    for ch in 0..3 {
+                        assert!(
+                            (rgb[ch] - expected_tint[ch]).abs() < 1e-5,
+                            "id={id} alpha={alpha} t={t} ch={ch} got={} want={}",
+                            rgb[ch],
+                            expected_tint[ch]
+                        );
+                    }
+                    assert!(
+                        (c.alpha - expected_alpha).abs() < 1e-6,
+                        "id={id} alpha={alpha} t={t} got={} want={expected_alpha}",
+                        c.alpha
+                    );
+                    if !alpha.is_finite() || alpha < 0.0 {
+                        assert_eq!(c.alpha, 0.0, "id={id} alpha={alpha} t={t}");
+                    }
+                    if alpha == 2.0 {
+                        assert_eq!(c.alpha, 1.0, "id={id} t={t}");
+                    }
+                    for ch in [c.red, c.green, c.blue, c.alpha] {
+                        assert!(ch.is_finite(), "id={id} alpha={alpha} t={t} ch={ch}");
+                        assert!(
+                            (0.0..=1.0).contains(&ch),
+                            "id={id} alpha={alpha} t={t} ch={ch} val={ch}"
+                        );
+                    }
+                    if alpha == 1.0 && t == crest_t {
+                        let want = [
+                            base[0] + (1.0 - base[0]) * pull,
+                            base[1] + (1.0 - base[1]) * pull,
+                            base[2] + (1.0 - base[2]) * pull,
+                        ];
+                        for ch in 0..3 {
+                            assert!(
+                                (rgb[ch] - want[ch]).abs() < 1e-5,
+                                "id={id} crest ch={ch} got={} want={}",
+                                rgb[ch],
+                                want[ch]
+                            );
+                        }
+                    }
+                    let again = equip_toast_color_at(id, alpha, t).to_srgba();
+                    assert_eq!(
+                        (c.red, c.green, c.blue, c.alpha),
+                        (again.red, again.green, again.blue, again.alpha),
+                        "id={id} alpha={alpha} t={t} non-deterministic"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
