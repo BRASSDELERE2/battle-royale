@@ -1056,12 +1056,13 @@ Working, in the current build:
   calls `shield_fill_color_at` in place of `shield_fill_color`, while
   health/vignette/flash decay and the legacy helpers stay unchanged. While health is low
   (above 0 and below 30%) the health bar pulses between deep red and
-  warning red-orange, a fresh damage flash takes precedence in flat red,
-  and an empty bar is shown deep red. The bottom-left `HP | SH` readout
+  warning red-orange, a fresh damage flash takes precedence with a
+  pulsing warm red, and an empty bar is shown deep red. The bottom-left
+  `HP | SH` readout
   text now mirrors those bar cues via `health_line_color(hp_frac,
   hud.flash, t)`: plain white while healthy (`hp_frac >= LOW_HP_FRAC`,
-  0.30), flat `HEALTH_FLASH_COLOR` `[0.92, 0.28, 0.20]` while a damage
-  flash is active (finite `hp_flash` above `HEALTH_FLASH_TINT_MIN`),
+  0.30), the pulsing damage-flash colour while a damage flash is active
+  (finite `hp_flash` above `HEALTH_FLASH_TINT_MIN`),
   deep red `HEALTH_LOW_COLOR` `[0.70, 0.14, 0.10]` at zero (or negative)
   health, and the same red-orange low-HP pulse between deep red and
   bright `[1.0, 0.45, 0.30]` at 6.0 rad/s (`s = 0.5 + 0.5 * sin(t * 6.0)`,
@@ -1069,8 +1070,28 @@ Working, in the current build:
   written per frame (not gated on the ~0.1 s text refresh; the spawn
   colour stays white); non-finite `hp_frac` is treated as full health and
   the result is always opaque, finite and deterministic, while the readout
-  text (`HP {:.0} | SH {:.0}`), 16 px size, position, health bar fill
-  colours and shield logic stay unchanged. Health damage also kicks
+  text (`HP {:.0} | SH {:.0}`), 16 px size, position, normal/low-HP
+  health bar fill colours and shield logic stay unchanged. The fresh
+  health damage flash now pulses on BOTH the health bar fill and the
+  bottom-left readout: pure guarded `health_flash_tint_at(t)` breathes
+  each sRGB channel between `HEALTH_FLASH_COLOR` `[0.92, 0.28, 0.20]`
+  (trough) and the warm crest `HEALTH_FLASH_PULSE_COLOR` `[1.0, 0.55,
+  0.42]` at `HEALTH_FLASH_PULSE_RAD_PER_S = 10.0` rad/s (~0.63 s cycle;
+  `s = 0.5 + 0.5 * sin(t * 10.0)`, non-finite `t` returns
+  `HEALTH_FLASH_COLOR` exactly, always opaque, finite, channels bounded
+  between base and crest, periodic `TAU / 10`, deterministic). Pure
+  guarded `health_fill_color_at(hp_frac, hp_flash, t)` and
+  `health_line_color_at(hp_frac, hp_flash, t)` normalize `hp_flash` like
+  the legacy helpers (non-finite -> 0.0, clamp 0..=1) and return
+  `health_flash_tint_at(t)` while it exceeds `HEALTH_FLASH_TINT_MIN`
+  (0.05), otherwise delegating to the unchanged `health_fill_color` /
+  `health_line_color` (empty/low-HP pulse, normal green/white and dead
+  colours preserved exactly); `update_hud` wires both `_at` helpers
+  (`let hp_color = health_fill_color_at(hp_frac, hud.flash, t);` for the
+  bar fill and `c.0 = health_line_color_at(hp_frac, hud.flash, t);` for
+  the readout) so bar fill and readout pulse together, while the legacy
+  helpers, shield pulse helpers, vignette, flash decay and low-HP pulses
+  stay unchanged. Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
