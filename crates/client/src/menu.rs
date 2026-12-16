@@ -132,6 +132,12 @@
 //! `menu_button_animated_scale(...)` (0.98x..1.02x at
 //! `MENU_BTN_PULSE_RAD_PER_S` = 4.0 rad/s; inactive/rest/pressed buttons
 //! keep their exact static scale); the same active hovered or
+//! keyboard-selected unpressed button also nudges 4 px to the right via the
+//! pure guarded `menu_button_nudge_px(active, selected, hovered, pressed)`
+//! helper (`MENU_BTN_HOVER_NUDGE_PX = 4.0`), written as
+//! `UiTransform.translation = Val2::new(Val::Px(nudge), Val::Px(0.0))` only
+//! when changed, while pressed, resting and inactive buttons return exactly
+//! 0 px and scale/fill/label pulses stay unchanged; the same active hovered or
 //! keyboard-selected unpressed button's blue-grey fill also breathes in
 //! sync from `MENU_BTN_HOVER_RGB` (0.52, 0.57, 0.69) at the pulse trough to
 //! a brighter `MENU_BTN_HOVER_CREST_RGB` (0.64, 0.70, 0.84) at the crest via
@@ -1553,6 +1559,12 @@ pub const MENU_BTN_PULSE_AMP: f32 = 0.02;
 /// Angular rate (radians per second) of the hovered / keyboard-selected menu
 /// button breathing pulse (~1.57 s per full cycle at 4.0 rad/s).
 pub const MENU_BTN_PULSE_RAD_PER_S: f32 = 4.0;
+/// Horizontal nudge (HUD px, positive = right) applied to an active menu
+/// button while it is hovered or keyboard-selected and unpressed: the button
+/// shifts this far right of its resting spot via [`menu_button_nudge_px`],
+/// complementing the hover scale/fill/label pulses; pressed, resting and
+/// inactive buttons stay at 0 px.
+pub const MENU_BTN_HOVER_NUDGE_PX: f32 = 4.0;
 
 fn btn_color(_primary: bool, selected: bool, hovered: bool, pressed: bool) -> Color {
     if pressed {
@@ -1640,6 +1652,20 @@ pub fn menu_button_animated_scale(
         base * menu_button_pulse_scale(t)
     } else {
         base
+    }
+}
+
+/// Horizontal nudge (HUD px, positive = right) for a menu button: an active
+/// button that is hovered or keyboard-selected and not pressed returns
+/// `MENU_BTN_HOVER_NUDGE_PX` (4 px), while pressed, resting and inactive
+/// combinations return exactly 0.0 px, mirroring the same active set as
+/// [`menu_button_animated_scale`]'s pulse. Always finite, bounded
+/// `0.0..=MENU_BTN_HOVER_NUDGE_PX`, deterministic. Pure.
+pub fn menu_button_nudge_px(active: bool, selected: bool, hovered: bool, pressed: bool) -> f32 {
+    if active && (selected || hovered) && !pressed {
+        MENU_BTN_HOVER_NUDGE_PX
+    } else {
+        0.0
     }
 }
 
@@ -3006,8 +3032,10 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 ///
 /// An active hovered or keyboard-selected unpressed button also gets a
 /// gentle time-based breathing pulse around its hover scale via
-/// [`menu_button_animated_scale`] / [`menu_button_pulse_scale`]; inactive,
-/// resting and pressed buttons keep their exact static scale.
+/// [`menu_button_animated_scale`] / [`menu_button_pulse_scale`] and a
+/// synced 4 px rightward horizontal nudge via [`menu_button_nudge_px`];
+/// inactive, resting and pressed buttons keep their exact static scale and
+/// 0 px nudge.
 ///
 /// Also emits one `SfxEvent::UiHover` tick when the pointer enters a
 /// button on the active screen. This system ticks pointer hover only
@@ -3047,6 +3075,11 @@ fn style_menu_buttons(
         let target = Vec2::splat(scale);
         if xf.scale != target {
             xf.scale = target;
+        }
+        let nudge = menu_button_nudge_px(active, selected, hovered.0, pressed);
+        let nudge_target = Val2::new(Val::Px(nudge), Val::Px(0.0));
+        if xf.translation != nudge_target {
+            xf.translation = nudge_target;
         }
         let now_hovered = hovered.0 && active;
         let was = tracker.hovered.contains(&entity);
@@ -6052,6 +6085,88 @@ mod tests {
                             assert!((crest - base * (1.0 + amp)).abs() < 1e-6);
                             assert!((trough - base * (1.0 - amp)).abs() < 1e-6);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_nudge_px_nudges_only_active_hover_or_selected() {
+        let nudge = MENU_BTN_HOVER_NUDGE_PX;
+        assert!((nudge - 4.0).abs() < 1e-6);
+        assert!(nudge > 0.0 && nudge <= 8.0);
+        assert!((menu_button_nudge_px(true, true, false, false) - nudge).abs() < 1e-6);
+        assert!((menu_button_nudge_px(true, false, true, false) - nudge).abs() < 1e-6);
+        assert!((menu_button_nudge_px(true, true, true, false) - nudge).abs() < 1e-6);
+        let mut zero_count = 0;
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let want_nudge = active && (selected || hovered) && !pressed;
+                        if want_nudge {
+                            continue;
+                        }
+                        let got = menu_button_nudge_px(active, selected, hovered, pressed);
+                        assert_eq!(
+                            got, 0.0,
+                            "active={active} selected={selected} hovered={hovered} \
+                             pressed={pressed}: expected exactly 0 px"
+                        );
+                        zero_count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(zero_count, 13);
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let got = menu_button_nudge_px(active, selected, hovered, pressed);
+                        let again = menu_button_nudge_px(active, selected, hovered, pressed);
+                        assert_eq!(got.to_bits(), again.to_bits(), "not deterministic");
+                        assert!(got.is_finite(), "non-finite nudge {got}");
+                        assert!(got >= 0.0 && got <= nudge + 1e-6, "out of range {got}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_nudge_px_matches_animated_scale_active_set() {
+        let nudge = MENU_BTN_HOVER_NUDGE_PX;
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let pred = active && (selected || hovered) && !pressed;
+                        let got = menu_button_nudge_px(active, selected, hovered, pressed);
+                        let scale_animated =
+                            menu_button_animated_scale(active, selected, hovered, pressed, 0.37);
+                        let scale_static = menu_button_scale(active, selected, hovered, pressed);
+                        assert_eq!(
+                            got > 0.0,
+                            pred,
+                            "active={active} selected={selected} hovered={hovered} \
+                             pressed={pressed}: active set mismatch"
+                        );
+                        if pred {
+                            assert!(
+                                (got - nudge).abs() < 1e-6,
+                                "expected nudge {nudge}, got {got}"
+                            );
+                        } else {
+                            assert_eq!(got, 0.0, "expected exactly 0 px");
+                            assert!(
+                                (scale_animated - scale_static).abs() < 1e-6,
+                                "inactive/rest/pressed scale pulse changed"
+                            );
+                        }
+                        assert!(got.is_finite(), "non-finite nudge {got}");
+                        assert!(got >= 0.0 && got <= nudge + 1e-6, "out of range {got}");
                     }
                 }
             }
