@@ -88,7 +88,15 @@
 //! `wordmark_color(t)` helpers (non-finite time falls back to the base
 //! tint; `t = 0` sits at the midpoint 0.95, 0.95, 0.96), written to the
 //! wordmark `TextColor` per frame in `pulse_wordmark` only when it changed;
-//! the main-menu footer controls hint text (`footer_hint_text`) also
+//! in sync with that tint breath the wordmark also gently breathes its
+//! scale via the pure guarded `wordmark_breath_scale(t)` helper (`1.0 +
+//! WORDMARK_BREATH_SCALE_AMP * sin(t * WORDMARK_BREATH_RAD_PER_S)`,
+//! `WORDMARK_BREATH_SCALE_AMP = 0.025`, so 0.975 at the trough to 1.025 at
+//! the crest, non-finite time falls back to 1.0 exactly, periodic with
+//! `TAU / 1.4` ~4.5 s, positive, finite, deterministic), written to the
+//! wordmark `UiTransform.scale` in `pulse_wordmark` only when it changed;
+//! translation and rotation stay untouched; the main-menu footer controls
+//! hint text (`footer_hint_text`) also
 //! breathes its `TextColor` from the muted grey trough
 //! (`FOOTER_HINT_TINT_BASE_RGB`, 0.65, 0.65, 0.68) to a brighter, slightly
 //! cooler grey crest (`FOOTER_HINT_TINT_CREST_RGB`, 0.82, 0.84, 0.90) at
@@ -1461,6 +1469,12 @@ pub const WORDMARK_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 /// breath (~4.5 s per full cycle at 1.4 rad/s, calm and much slower than the
 /// splash's 6.0 rad/s wobble).
 pub const WORDMARK_BREATH_RAD_PER_S: f32 = 1.4;
+/// Fractional scale-breath amplitude of the main-menu wordmark: its
+/// `UiTransform.scale` oscillates between `1.0 - WORDMARK_BREATH_SCALE_AMP`
+/// (0.975) and `1.0 + WORDMARK_BREATH_SCALE_AMP` (1.025) at
+/// [`WORDMARK_BREATH_RAD_PER_S`] in sync with its colour breath via
+/// [`wordmark_breath_scale`], so the title swells slightly as it brightens.
+pub const WORDMARK_BREATH_SCALE_AMP: f32 = 0.025;
 /// sRGB colour of the main-menu footer controls hint at the trough of its
 /// slow colour breath: the classic muted grey (matches the spawn colour).
 pub const FOOTER_HINT_TINT_BASE_RGB: [f32; 3] = [0.65, 0.65, 0.68];
@@ -2187,6 +2201,21 @@ pub fn wordmark_color(t: f32) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
+/// Scale multiplier for the main-menu wordmark's gentle breath at time `t`
+/// seconds: non-finite `t` returns 1.0 (resting scale); otherwise `1.0 +
+/// WORDMARK_BREATH_SCALE_AMP * sin(t * WORDMARK_BREATH_RAD_PER_S)`,
+/// oscillating between 0.975 (trough, in step with the base silver-white
+/// tint) and 1.025 (crest, in step with the pure-white wordmark tint).
+/// Always finite and positive, bounded `[1.0 - WORDMARK_BREATH_SCALE_AMP,
+/// 1.0 + WORDMARK_BREATH_SCALE_AMP]` (0.975..=1.025), periodic with
+/// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn wordmark_breath_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + WORDMARK_BREATH_SCALE_AMP * (t * WORDMARK_BREATH_RAD_PER_S).sin()
+}
+
 /// sRGB tint of the main-menu footer controls hint at time `t` seconds:
 /// non-finite `t` returns the base trough tint [`FOOTER_HINT_TINT_BASE_RGB`];
 /// otherwise `s = 0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)` and
@@ -2274,16 +2303,25 @@ fn pulse_splash(
     }
 }
 
-/// Gently breathe the main-menu wordmark colour between the silver-white
-/// trough and pure white crest via [`wordmark_color`] at the current elapsed
-/// time. Writes the `TextColor` only when it changed; layout and transforms
-/// stay untouched.
-fn pulse_wordmark(time: Res<Time>, mut q: Query<&mut TextColor, With<WordmarkText>>) {
+/// Gently breathe the main-menu wordmark: its colour between the
+/// silver-white trough and pure white crest via [`wordmark_color`] and its
+/// scale between `1.0 - WORDMARK_BREATH_SCALE_AMP` and `1.0 +
+/// WORDMARK_BREATH_SCALE_AMP` via [`wordmark_breath_scale`], both at the
+/// current elapsed time in sync. Writes `TextColor` and `UiTransform.scale`
+/// only when they changed; translation/rotation and layout stay untouched.
+fn pulse_wordmark(
+    time: Res<Time>,
+    mut q: Query<(&mut TextColor, &mut UiTransform), With<WordmarkText>>,
+) {
     let t = time.elapsed_secs();
     let want = wordmark_color(t);
-    for mut color in &mut q {
+    let scale = Vec2::splat(wordmark_breath_scale(t));
+    for (mut color, mut tr) in q.iter_mut() {
         if color.0 != want {
             color.0 = want;
+        }
+        if tr.scale != scale {
+            tr.scale = scale;
         }
     }
 }
@@ -2455,7 +2493,9 @@ fn spawn_menu(
         Color::srgb(0.97, 0.97, 0.97),
         4.0,
     );
-    commands.entity(wordmark).insert(WordmarkText);
+    commands
+        .entity(wordmark)
+        .insert((WordmarkText, UiTransform::IDENTITY));
     // Initial splash seed (fresh per launch); later returns to the main
     // menu re-roll from `MenuState::splash_seed` via `next_splash`.
     let seed = std::time::SystemTime::now()
@@ -5126,6 +5166,135 @@ mod tests {
                 "color not deterministic at t={t}"
             );
         }
+    }
+
+    #[test]
+    fn wordmark_breath_scale_breathes_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let amp = WORDMARK_BREATH_SCALE_AMP;
+        let rate = WORDMARK_BREATH_RAD_PER_S;
+        assert!((amp - 0.025).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 1.4).abs() < 1e-6, "rate {rate}");
+        assert!(amp > 0.0 && amp < 0.2, "amp {amp}");
+        assert!(rate > 0.0, "rate {rate}");
+
+        // Non-finite time falls back to the exact resting scale 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = wordmark_breath_scale(bad);
+            assert_eq!(got, 1.0, "non-finite t={bad}: {got}");
+        }
+
+        // t = 0 sits at the midpoint.
+        assert!(
+            (wordmark_breath_scale(0.0) - 1.0).abs() < 1e-6,
+            "t=0: {}",
+            wordmark_breath_scale(0.0)
+        );
+
+        // Crest and trough of the sine breath.
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crest_scale = wordmark_breath_scale(crest_t);
+        let trough_scale = wordmark_breath_scale(trough_t);
+        assert!(
+            (crest_scale - (1.0 + amp)).abs() < 1e-5,
+            "crest scale {crest_scale}"
+        );
+        assert!(
+            (crest_scale - 1.025).abs() < 1e-5,
+            "crest scale {crest_scale}"
+        );
+        assert!(
+            (trough_scale - (1.0 - amp)).abs() < 1e-5,
+            "trough scale {trough_scale}"
+        );
+        assert!(
+            (trough_scale - 0.975).abs() < 1e-5,
+            "trough scale {trough_scale}"
+        );
+
+        // Sync with the tint breath: crest pure white at largest scale,
+        // trough base silver-white at smallest scale.
+        let crest_tint = wordmark_tint(crest_t);
+        let base_tint = wordmark_tint(trough_t);
+        for ch in 0..3 {
+            assert!(
+                (crest_tint[ch] - WORDMARK_TINT_CREST_RGB[ch]).abs() < 1e-5,
+                "crest tint ch {ch}: {}",
+                crest_tint[ch]
+            );
+            assert!(
+                (base_tint[ch] - WORDMARK_TINT_BASE_RGB[ch]).abs() < 1e-5,
+                "trough tint ch {ch}: {}",
+                base_tint[ch]
+            );
+        }
+        assert!((crest_scale - (1.0 + amp)).abs() < 1e-5);
+        assert!((trough_scale - (1.0 - amp)).abs() < 1e-5);
+
+        // Sweep over one full period: finite, positive, bounded, deterministic.
+        let period = TAU / rate;
+        let lo = 1.0 - amp - 1e-5;
+        let hi = 1.0 + amp + 1e-5;
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = wordmark_breath_scale(t);
+            let again = wordmark_breath_scale(t);
+            assert!(got.is_finite(), "non-finite at t={t}: {got}");
+            assert!(got > 0.9, "not positive at t={t}: {got}");
+            assert!(
+                (lo..=hi).contains(&got),
+                "out of bounds at t={t}: {got} not in {lo}..={hi}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic at t={t}");
+        }
+    }
+
+    #[test]
+    fn wordmark_breath_scale_is_periodic_and_centered() {
+        use std::f32::consts::TAU;
+        let rate = WORDMARK_BREATH_RAD_PER_S;
+        let amp = WORDMARK_BREATH_SCALE_AMP;
+        let period = TAU / rate;
+
+        // Periodic with TAU / rate and bit-deterministic.
+        for t in [0.0_f32, 0.31, 1.0, 2.7] {
+            let a = wordmark_breath_scale(t);
+            let b = wordmark_breath_scale(t + period);
+            assert!((a - b).abs() < 1e-4, "period t={t}: {a} vs {b}");
+            assert_eq!(
+                wordmark_breath_scale(t).to_bits(),
+                wordmark_breath_scale(t).to_bits(),
+                "not deterministic at t={t}"
+            );
+        }
+
+        // Two-period sweep: centered around 1.0, finite positive, deterministic.
+        let mut max = f32::MIN;
+        let mut min = f32::MAX;
+        for i in 0..100 {
+            let t = (2.0 * TAU / rate) * i as f32 / 99.0;
+            let got = wordmark_breath_scale(t);
+            let again = wordmark_breath_scale(t);
+            assert!(got.is_finite() && got > 0.0, "bad value at t={t}: {got}");
+            assert!(
+                (got - 1.0).abs() <= amp + 1e-5,
+                "off-center at t={t}: {got}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic at t={t}");
+            max = max.max(got);
+            min = min.min(got);
+        }
+
+        // Midpoint checks where sin = 0.
+        for t in [0.0_f32, TAU / rate] {
+            let got = wordmark_breath_scale(t);
+            assert!((got - 1.0).abs() < 1e-5, "midpoint t={t}: {got}");
+        }
+
+        // The sweep actually reaches near the crest and trough.
+        assert!(max >= 1.0 + amp - 1e-3, "max {max}");
+        assert!(min <= 1.0 - amp + 1e-3, "min {min}");
     }
 
     #[test]
