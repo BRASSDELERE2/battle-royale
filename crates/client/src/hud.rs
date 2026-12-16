@@ -123,7 +123,15 @@
 //!   scaled per weapon via [`crosshair_hit_pop_for`] /
 //!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
 //!   smg 0.85, rifle and unknown/empty ids 1.0) so heavy weapons kick the
-//!   ticks out further while the SMG's pop stays tighter. The resting gap
+//!   ticks out further while the SMG's pop stays tighter. A kill confirm now
+//!   boosts the tick pop by [`HIT_KILL_POP_BOOST`] (1.25) via
+//!   [`crosshair_hit_pop_event`]`(hitmarker_timer, weapon_id, killed)` while
+//!   body hits delegate exactly to the unchanged [`crosshair_hit_pop_for`]
+//!   (kill peaks: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px; max sniper
+//!   kill 8.125 px), and the gap clamp uses
+//!   [`crosshair_hit_pop_cap_for`]`(weapon_id, killed)` (body cap
+//!   `CROSS_HIT_POP_PX * scale`, kill cap 1.25x); non-finite or non-positive
+//!   timers still add 0.0 px. The resting gap
 //!   itself now scales per weapon via [`crosshair_rest_scale`] /
 //!   [`crosshair_gap_for`] (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px,
 //!   lmg 1.1 = 6.6 px, smg 0.85 = 5.1 px, rifle and unknown/empty ids
@@ -1756,6 +1764,37 @@ pub fn crosshair_hit_pop_weapon_scale(weapon_id: &str) -> f32 {
 /// scale]`. Finite and deterministic. Pure.
 pub fn crosshair_hit_pop_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
     crosshair_hit_pop(hitmarker_timer) * crosshair_hit_pop_weapon_scale(weapon_id)
+}
+
+/// Crosshair hit-confirm tick pop (px) for a hit event: `killed == false`
+/// delegates exactly to [`crosshair_hit_pop_for`] (body hits unchanged); a
+/// kill confirm (`killed == true`) multiplies the tick pop by
+/// [`HIT_KILL_POP_BOOST`] (1.25), so the ticks kick out further on an
+/// eliminating hit. Non-positive or non-finite timers still return 0.0;
+/// bounded `[0.0, CROSS_HIT_POP_PX *
+/// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST]` (kill
+/// peaks: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px; absolute max sniper
+/// kill 8.125 px). Finite and deterministic. Pure.
+pub fn crosshair_hit_pop_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !killed {
+        return crosshair_hit_pop_for(hitmarker_timer, weapon_id);
+    }
+    crosshair_hit_pop_for(hitmarker_timer, weapon_id) * HIT_KILL_POP_BOOST
+}
+
+/// Upper bound (px) on the crosshair tick pop for `weapon_id` at hit event
+/// `killed`: `CROSS_HIT_POP_PX * crosshair_hit_pop_weapon_scale(weapon_id)`
+/// for body hits, multiplied by [`HIT_KILL_POP_BOOST`] for kill confirms
+/// (rifle 5.0 / 6.25 px, sniper 6.25 / 7.8125 px, SMG 4.25 / 5.3125 px).
+/// Used as the overflow allowance on top of [`CROSS_CAP_PX`] in
+/// `update_hud`; always finite and positive, bounded `[4.0, 8.125]`. Pure.
+pub fn crosshair_hit_pop_cap_for(weapon_id: &str, killed: bool) -> f32 {
+    let base = CROSS_HIT_POP_PX * crosshair_hit_pop_weapon_scale(weapon_id);
+    if killed {
+        base * HIT_KILL_POP_BOOST
+    } else {
+        base
+    }
 }
 
 /// Font size (px) for the centre hitmarker `X` at remaining
@@ -4477,15 +4516,19 @@ fn update_hud(
     // Dynamic crosshair: weapon-scaled resting gap plus spread from
     // horizontal speed, recoil/muzzle heat and airtime; wider + dimmed while
     // reloading, hidden while the HUD is hidden (menu open / F10 toggle) or
-    // while dead. Confirmed hits add the weapon-scaled tick pop, clamped to
-    // the matching scaled cap. Only Val/Color writes, no allocation.
+    // while dead. Confirmed hits add the weapon-scaled tick pop, boosted by
+    // HIT_KILL_POP_BOOST on a kill confirm, clamped to the matching scaled
+    // (and kill-boosted) cap. Only Val/Color writes, no allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
         0.0
     };
-    let hit_pop_scale = crosshair_hit_pop_weapon_scale(&local.weapon.id);
-    let hit_pop = crosshair_hit_pop_for(local.hitmarker_timer, &local.weapon.id);
+    let hit_pop = crosshair_hit_pop_event(
+        local.hitmarker_timer,
+        &local.weapon.id,
+        local.last_hit_killed,
+    );
     let gap = (crosshair_gap_for(
         hs,
         cfg.sprint_speed,
@@ -4495,7 +4538,7 @@ fn update_hud(
         local.reloading > 0.0,
         &local.weapon.id,
     ) + hit_pop)
-        .min(CROSS_CAP_PX + CROSS_HIT_POP_PX * hit_pop_scale);
+        .min(CROSS_CAP_PX + crosshair_hit_pop_cap_for(&local.weapon.id, local.last_hit_killed));
     let cross_show = !hide_hud && local.state.alive;
     // Enemy-target cue (red-orange ticks) only when the tint can show:
     // crosshair visible, not reloading, no active hitmarker flash. Same
@@ -7096,6 +7139,179 @@ mod tests {
                 prev = p;
             }
         }
+    }
+
+    #[test]
+    fn crosshair_hit_pop_event_kill_boost_and_body_parity() {
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        let all_timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            CROSS_HIT_POP_S * 0.25,
+            CROSS_HIT_POP_S,
+            CROSS_HIT_POP_S * 2.0,
+        ];
+        for id in ids {
+            for t in all_timers {
+                let body = crosshair_hit_pop_event(t, id, false);
+                let base = crosshair_hit_pop_for(t, id);
+                assert_eq!(
+                    body.to_bits(),
+                    base.to_bits(),
+                    "id={id} t={t} body={body} base={base}"
+                );
+            }
+        }
+        // Invalid timers add nothing even on a kill confirm.
+        for t in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for id in ids {
+                let p = crosshair_hit_pop_event(t, id, true);
+                assert_eq!(p, 0.0, "id={id} t={t} kill pop={p}");
+            }
+        }
+        // Valid timers: kill pop is exactly body pop times the boost.
+        let samples = [
+            CROSS_HIT_POP_S,
+            CROSS_HIT_POP_S * 0.5,
+            CROSS_HIT_POP_S * 2.0,
+        ];
+        for id in ids {
+            for t in samples {
+                let kill = crosshair_hit_pop_event(t, id, true);
+                let expected = crosshair_hit_pop_for(t, id) * HIT_KILL_POP_BOOST;
+                assert!(
+                    (kill - expected).abs() < 1e-5,
+                    "id={id} t={t} kill={kill} expected={expected}"
+                );
+            }
+        }
+        // Kill peaks at the full hitmarker window.
+        let rifle_kill = crosshair_hit_pop_event(CROSS_HIT_POP_S, "rifle", true);
+        assert!((rifle_kill - 6.25).abs() < 1e-4, "rifle kill={rifle_kill}");
+        let sniper_kill = crosshair_hit_pop_event(CROSS_HIT_POP_S, "sniper", true);
+        assert!(
+            (sniper_kill - 7.8125).abs() < 1e-4,
+            "sniper kill={sniper_kill}"
+        );
+        let smg_kill = crosshair_hit_pop_event(CROSS_HIT_POP_S, "smg", true);
+        assert!((smg_kill - 5.3125).abs() < 1e-4, "smg kill={smg_kill}");
+        for id in ["sniper", "rifle", "smg"] {
+            let kill = crosshair_hit_pop_event(CROSS_HIT_POP_S, id, true);
+            let body = crosshair_hit_pop_event(CROSS_HIT_POP_S, id, false);
+            assert!(kill > body, "id={id} kill={kill} body={body}");
+        }
+        // Sweep the decay window: finite, bounded, deterministic and
+        // non-decreasing in the timer.
+        let upper = CROSS_HIT_POP_PX * 1.3 * 1.25 + 1e-4;
+        for id in ["sniper", "smg"] {
+            let mut prev = crosshair_hit_pop_event(0.0, id, true);
+            assert_eq!(prev, 0.0);
+            for i in 1..=100 {
+                let t = CROSS_HIT_POP_S * 1.5 * i as f32 / 100.0;
+                let p = crosshair_hit_pop_event(t, id, true);
+                assert!(p.is_finite(), "id={id} i={i} p={p}");
+                assert!(
+                    (-1e-6..=upper).contains(&p),
+                    "id={id} i={i} p={p} upper={upper}"
+                );
+                assert!(p >= prev, "id={id} i={i} p={p} below prev={prev}");
+                let again = crosshair_hit_pop_event(t, id, true);
+                assert_eq!(p, again, "id={id} i={i} not deterministic");
+                prev = p;
+            }
+            assert!(
+                (prev - CROSS_HIT_POP_PX * crosshair_hit_pop_weapon_scale(id) * 1.25).abs() < 1e-4,
+                "id={id} full kill pop={prev}"
+            );
+        }
+        // Just above zero the kill pop is small, positive and shrinks as the
+        // timer decreases toward zero.
+        let tiny = crosshair_hit_pop_event(1e-4, "rifle", true);
+        let tinier = crosshair_hit_pop_event(1e-5, "rifle", true);
+        let zero = crosshair_hit_pop_event(0.0, "rifle", true);
+        assert!(tiny > 0.0 && tiny < 0.1, "tiny={tiny}");
+        assert!(tinier <= tiny, "tinier={tinier} tiny={tiny}");
+        assert_eq!(zero, 0.0, "zero={zero}");
+        let body_tiny = crosshair_hit_pop_event(1e-4, "rifle", false);
+        assert!(body_tiny > 0.0, "body_tiny={body_tiny}");
+        assert!(tiny > body_tiny, "tiny={tiny} body_tiny={body_tiny}");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_cap_for_body_and_kill() {
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "railgun"];
+        let lower = 4.0 - 1e-5;
+        let upper = 8.125 + 1e-5;
+        for id in ids {
+            let scale = crosshair_hit_pop_weapon_scale(id);
+            let body_cap = crosshair_hit_pop_cap_for(id, false);
+            let expected_body = CROSS_HIT_POP_PX * scale;
+            assert!(
+                (body_cap - expected_body).abs() < 1e-6,
+                "id={id} body_cap={body_cap} expected={expected_body}"
+            );
+            let kill_cap = crosshair_hit_pop_cap_for(id, true);
+            let expected_kill = body_cap * HIT_KILL_POP_BOOST;
+            assert!(
+                (kill_cap - expected_kill).abs() < 1e-6,
+                "id={id} kill_cap={kill_cap} expected={expected_kill}"
+            );
+            assert!(
+                body_cap.is_finite() && body_cap > 0.0,
+                "id={id} body={body_cap}"
+            );
+            assert!(
+                kill_cap.is_finite() && kill_cap > 0.0,
+                "id={id} kill={kill_cap}"
+            );
+            assert!(
+                (lower..=upper).contains(&body_cap),
+                "id={id} body_cap={body_cap} outside bounds"
+            );
+            assert!(
+                (lower..=upper).contains(&kill_cap),
+                "id={id} kill_cap={kill_cap} outside bounds"
+            );
+            let body_full = crosshair_hit_pop_event(CROSS_HIT_POP_S, id, false);
+            let kill_full = crosshair_hit_pop_event(CROSS_HIT_POP_S, id, true);
+            assert!(
+                body_cap >= body_full,
+                "id={id} body_cap={body_cap} body_full={body_full}"
+            );
+            assert!(
+                kill_cap >= kill_full,
+                "id={id} kill_cap={kill_cap} kill_full={kill_full}"
+            );
+            // Deterministic.
+            assert_eq!(body_cap, crosshair_hit_pop_cap_for(id, false));
+            assert_eq!(kill_cap, crosshair_hit_pop_cap_for(id, true));
+            assert!(
+                kill_cap > body_cap,
+                "id={id} kill_cap={kill_cap} body_cap={body_cap}"
+            );
+        }
+        // Named per-weapon caps.
+        let rifle_body = crosshair_hit_pop_cap_for("rifle", false);
+        let rifle_kill = crosshair_hit_pop_cap_for("rifle", true);
+        assert!((rifle_body - 5.0).abs() < 1e-5, "rifle body={rifle_body}");
+        assert!((rifle_kill - 6.25).abs() < 1e-5, "rifle kill={rifle_kill}");
+        let sniper_body = crosshair_hit_pop_cap_for("sniper", false);
+        let sniper_kill = crosshair_hit_pop_cap_for("sniper", true);
+        assert!(
+            (sniper_body - 6.25).abs() < 1e-5,
+            "sniper body={sniper_body}"
+        );
+        assert!(
+            (sniper_kill - 7.8125).abs() < 1e-5,
+            "sniper kill={sniper_kill}"
+        );
+        let smg_body = crosshair_hit_pop_cap_for("smg", false);
+        let smg_kill = crosshair_hit_pop_cap_for("smg", true);
+        assert!((smg_body - 4.25).abs() < 1e-5, "smg body={smg_body}");
+        assert!((smg_kill - 5.3125).abs() < 1e-5, "smg kill={smg_kill}");
     }
 
     #[test]
