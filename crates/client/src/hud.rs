@@ -621,17 +621,23 @@
 //!   HUD toggle, death or an idle weapon ([`reload_bar_visible`]). Driven
 //!   every frame by `update_reload_bar`, whose fill width is
 //!   [`reload_progress`] * 100% (`1 - reloading / reload_s` clamped to
-//!   `0..=1`) and whose fill colour lerps from warm amber
+//!   `0..=1`) and whose fill colour ramps from warm amber
 //!   [`RELOAD_BAR_COLOR`] toward bright pale gold [`RELOAD_BAR_DONE_COLOR`]
-//!   via [`reload_bar_fill_color`] as the reload nears completion. While the
+//!   via the cubic smoothstep-eased [`reload_bar_fill_color_eased`] (weight
+//!   [`reload_bar_color_weight_eased`]: `p * p * (3.0 - 2.0 * p)` with zero
+//!   slope at empty and full reload progress), so the bar holds the warm
+//!   amber a little longer near the start and settles more gently into the
+//!   bright pale gold near completion. While the
 //!   reload bar is visible the fill's RGB also gently breathes via the pure
 //!   guarded [`reload_bar_breath_scale`] helper (`s = 0.5 + 0.5 * sin(t *
 //!   RELOAD_BAR_BREATH_RAD_PER_S)`, scale `1.0 - RELOAD_BAR_BREATH_AMP * (1.0
 //!   - s)` -> 0.90x at the pulse trough and 1.0x at the crest, non-finite time
-//!   -> 1.0), applied per RGB channel by [`reload_bar_live_color`] (alpha
-//!   preserved, base [`reload_bar_fill_color`] unchanged) and wired into
+//!   -> 1.0), applied per RGB channel by [`reload_bar_live_color_eased`] (alpha
+//!   preserved, base [`reload_bar_fill_color_eased`] unchanged) and wired into
 //!   `update_reload_bar`'s non-flash branch, so the bar shimmers softly while
 //!   the reload runs and the completion-flash colour branch stays untouched.
+//!   The legacy linear helpers [`reload_bar_fill_color`] /
+//!   [`reload_bar_live_color`] remain unchanged for compatibility and tests.
 //!   When a visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for a per-weapon flash window
 //!   ([`reload_flash_duration_scale`] / [`reload_flash_duration_for`]) and
@@ -1248,10 +1254,15 @@ const RELOAD_BAR_HEIGHT_PX: f32 = 4.0;
 /// about `CROSS_BASE_PX + CROSS_CAP_PX` ~ 16 px, plus the weapon-scaled hit
 /// pop of up to `CROSS_HIT_POP_PX * 1.25` = 6.25 px).
 const RELOAD_BAR_OFFSET_Y_PX: f32 = 24.0;
-/// Warm amber fill of the reload progress bar, matching the ammo reload hue.
+/// Warm amber fill of the reload progress bar at empty progress (0.0),
+/// matching the ammo reload hue; start of the eased warm-to-bright ramp
+/// [`reload_bar_fill_color_eased`] (and the legacy linear
+/// [`reload_bar_fill_color`]).
 pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
 /// Bright pale-gold fill of the reload progress bar at full progress
-/// (1.0), for the warm-to-bright completion lerp [`reload_bar_fill_color`].
+/// (1.0), for the warm-to-bright completion ramps
+/// [`reload_bar_fill_color_eased`] (cubic smoothstep runtime curve) and the
+/// legacy linear [`reload_bar_fill_color`].
 /// Same warm family as [`RELOAD_BAR_COLOR`] but lighter in green/blue and
 /// fully opaque, so the bar visibly heats up as the reload finishes.
 pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
@@ -4793,11 +4804,30 @@ pub fn reload_progress(reloading: f32, reload_s: f32) -> f32 {
     (1.0 - reloading / reload_s).clamp(0.0, 1.0)
 }
 
-/// Fill colour for the reload progress bar at `progress` in `0.0..=1.0`:
-/// per-channel sRGB interpolation from [`RELOAD_BAR_COLOR`] (progress 0)
-/// to [`RELOAD_BAR_DONE_COLOR`] (progress 1). Non-finite `progress` falls
-/// back to the start colour; finite values clamp to `0..=1`. Always finite
-/// and deterministic. Pure.
+/// Eased colour-ramp weight for the reload progress bar at `progress` in
+/// `0.0..=1.0`: non-finite `progress` falls back to `0.0`; otherwise
+/// `p = progress.clamp(0.0, 1.0)` and the result is the cubic smoothstep
+/// `p * p * (3.0 - 2.0 * p)`. The curve has zero slope at empty (0.0) and
+/// full (1.0) reload progress, so the runtime fill colour holds the warm
+/// amber a little longer near the start and settles more gently into the
+/// bright pale gold near completion (`0.25 -> 0.15625`, `0.5 -> 0.5`,
+/// `0.75 -> 0.84375`). Always finite, bounded in `0.0..=1.0`,
+/// non-decreasing and deterministic. Pure.
+pub fn reload_bar_color_weight_eased(progress: f32) -> f32 {
+    if !progress.is_finite() {
+        return 0.0;
+    }
+    let p = progress.clamp(0.0, 1.0);
+    p * p * (3.0 - 2.0 * p)
+}
+
+/// Legacy linear fill colour for the reload progress bar at `progress` in
+/// `0.0..=1.0`: per-channel sRGB interpolation from [`RELOAD_BAR_COLOR`]
+/// (progress 0) to [`RELOAD_BAR_DONE_COLOR`] (progress 1). Non-finite
+/// `progress` falls back to the start colour; finite values clamp to
+/// `0..=1`. Always finite and deterministic. Pure. Unchanged for
+/// compatibility and tests; runtime uses the cubic smoothstep-eased
+/// [`reload_bar_fill_color_eased`].
 pub fn reload_bar_fill_color(progress: f32) -> Color {
     let p = if progress.is_finite() {
         progress.clamp(0.0, 1.0)
@@ -4811,6 +4841,36 @@ pub fn reload_bar_fill_color(progress: f32) -> Color {
         lo.green + (hi.green - lo.green) * p,
         lo.blue + (hi.blue - lo.blue) * p,
         lo.alpha + (hi.alpha - lo.alpha) * p,
+    )
+}
+
+/// Eased fill colour for the reload progress bar at `progress` in
+/// `0.0..=1.0`: sanitises `progress` exactly like the legacy linear
+/// [`reload_bar_fill_color`] (non-finite -> 0.0, finite clamped to `0..=1`)
+/// then per-channel sRGB interpolation from [`RELOAD_BAR_COLOR`] (progress
+/// 0) to [`RELOAD_BAR_DONE_COLOR`] (progress 1) using the cubic
+/// smoothstep weight [`reload_bar_color_weight_eased`]`(progress)`. Shares
+/// the legacy endpoints (0.0 and 1.0) and midpoint (0.5), while holding
+/// the warm amber a little longer near the start and settling more gently
+/// into the bright pale gold near completion. Non-finite `progress` falls
+/// back to the start colour; always finite, bounded per channel between
+/// the start and done channels, and deterministic. Pure. Runtime helper
+/// wired into `update_reload_bar`; the legacy linear
+/// [`reload_bar_fill_color`] remains unchanged for compatibility and tests.
+pub fn reload_bar_fill_color_eased(progress: f32) -> Color {
+    let p = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let w = reload_bar_color_weight_eased(p);
+    let lo = RELOAD_BAR_COLOR.to_srgba();
+    let hi = RELOAD_BAR_DONE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * w,
+        lo.green + (hi.green - lo.green) * w,
+        lo.blue + (hi.blue - lo.blue) * w,
+        lo.alpha + (hi.alpha - lo.alpha) * w,
     )
 }
 
@@ -4830,15 +4890,33 @@ pub fn reload_bar_breath_scale(t: f32) -> f32 {
     1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)
 }
 
-/// Live fill colour for the reload progress bar at `progress` and time `t`
-/// seconds: the unchanged [`reload_bar_fill_color`]`(progress)` sRGB colour
-/// with each RGB channel multiplied by [`reload_bar_breath_scale`]`(t)` and
-/// alpha preserved, so the bar gently breathes in brightness while a reload
-/// is progressing. Non-finite `t` returns the base fill colour exactly (no
-/// dimming); RGB channels stay in 0.0..=1.0, always finite and
-/// deterministic. Pure.
+/// Legacy linear live fill colour for the reload progress bar at `progress`
+/// and time `t` seconds: the unchanged [`reload_bar_fill_color`]`(progress)`
+/// sRGB colour with each RGB channel multiplied by
+/// [`reload_bar_breath_scale`]`(t)` and alpha preserved, so the bar gently
+/// breathes in brightness while a reload is progressing. Non-finite `t`
+/// returns the base fill colour exactly (no dimming); RGB channels stay in
+/// 0.0..=1.0, always finite and deterministic. Pure. Unchanged for
+/// compatibility and tests; runtime uses [`reload_bar_live_color_eased`].
+#[allow(dead_code)] // legacy linear reload-bar colour ramp kept for compatibility and tests; runtime uses reload_bar_live_color_eased
 pub fn reload_bar_live_color(progress: f32, t: f32) -> Color {
     let base = reload_bar_fill_color(progress).to_srgba();
+    let m = reload_bar_breath_scale(t);
+    Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)
+}
+
+/// Eased live fill colour for the reload progress bar at `progress` and
+/// time `t` seconds: the [`reload_bar_fill_color_eased`]`(progress)` sRGB
+/// colour with each RGB channel multiplied by the unchanged
+/// [`reload_bar_breath_scale`]`(t)` and alpha preserved, so the runtime bar
+/// breathes gently in brightness while its fill ramps along the cubic
+/// smoothstep curve. Non-finite `t` returns the eased base fill colour
+/// exactly (no dimming); RGB channels stay in 0.0..=1.0, always finite and
+/// deterministic. Pure. Runtime helper wired into `update_reload_bar`; the
+/// legacy linear [`reload_bar_live_color`] remains unchanged for
+/// compatibility and tests.
+pub fn reload_bar_live_color_eased(progress: f32, t: f32) -> Color {
+    let base = reload_bar_fill_color_eased(progress).to_srgba();
     let m = reload_bar_breath_scale(t);
     Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)
 }
@@ -8825,10 +8903,11 @@ type ReloadBarFillQuery<'w, 's> = Query<
 
 /// Show and fill the pooled reload progress bar: visible only when
 /// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%` and
-/// fill colour lerped from [`RELOAD_BAR_COLOR`] toward
-/// [`RELOAD_BAR_DONE_COLOR`] via [`reload_bar_fill_color`] as progress
-/// approaches 1, with its RGB gently breathing in brightness via
-/// [`reload_bar_live_color`] / [`reload_bar_breath_scale`] while visible.
+/// fill colour ramped from [`RELOAD_BAR_COLOR`] toward
+/// [`RELOAD_BAR_DONE_COLOR`] on the cubic smoothstep runtime curve
+/// [`reload_bar_fill_color_eased`] as progress approaches 1, with its RGB
+/// gently breathing in brightness via [`reload_bar_live_color_eased`] /
+/// [`reload_bar_breath_scale`] while visible.
 /// When a visible reload finishes ([`reload_completed_edge`])
 /// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for a
 /// per-weapon window ([`reload_flash_duration_for`], base
@@ -8903,15 +8982,16 @@ fn update_reload_bar(
             0.0
         };
         node.width = Val::Percent(pct);
-        // Visible reload frames heat the fill up toward bright pale gold and
-        // gently breathe its brightness; flash-only frames show the done
-        // colour at 100% with its alpha eased out via the cubic smoothstep
-        // runtime curve; fully hidden frames reset progress to 0.0 (warm
-        // start amber).
+        // Visible reload frames heat the fill up toward bright pale gold on
+        // the cubic-smoothstep-eased fill colour ramp (zero slope at empty
+        // and full reload progress) and gently breathe its brightness;
+        // flash-only frames show the done colour at 100% with its alpha eased
+        // out via the cubic smoothstep runtime curve; fully hidden frames
+        // reset progress to 0.0 (warm start amber).
         bg.0 = if !visible && flash > 0.0 {
             reload_flash_color_for_eased(flash_timer, weapon_id)
         } else {
-            reload_bar_live_color(progress, time.elapsed_secs())
+            reload_bar_live_color_eased(progress, time.elapsed_secs())
         };
     }
 }
@@ -25793,6 +25873,209 @@ mod tests {
         assert!((mid.green - base.green * 0.95).abs() < 1e-5);
         assert!((mid.blue - base.blue * 0.95).abs() < 1e-5);
         assert!((mid.alpha - base.alpha).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reload_bar_color_eased_settles_smoothly() {
+        // Non-finite progress -> exactly 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_bar_color_weight_eased(bad), 0.0, "bad={bad}");
+        }
+        for low in [0.0f32, -0.5] {
+            assert!(
+                (reload_bar_color_weight_eased(low) - 0.0).abs() < 1e-6,
+                "low={low}"
+            );
+        }
+        for high in [1.0f32, 2.0] {
+            assert!(
+                (reload_bar_color_weight_eased(high) - 1.0).abs() < 1e-6,
+                "high={high}"
+            );
+        }
+        // Cubic smoothstep quarter / midpoint / three-quarter weights.
+        for (p, want) in [(0.25f32, 0.15625f32), (0.5, 0.5), (0.75, 0.84375)] {
+            let got = reload_bar_color_weight_eased(p);
+            assert!((got - want).abs() < 1e-6, "p={p} got={got} want={want}");
+        }
+        // Zero slope near empty and full progress.
+        assert!(reload_bar_color_weight_eased(0.01) <= 1e-3);
+        assert!(reload_bar_color_weight_eased(0.99) >= 0.999);
+        // Sweep 0..=100%: finite, bounded, non-decreasing.
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..100u32 {
+            let progress = i as f32 / 99.0;
+            let v = reload_bar_color_weight_eased(progress);
+            assert!(v.is_finite(), "progress={progress} v={v}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "progress={progress} v={v}"
+            );
+            assert!(v >= prev - 1e-5, "progress={progress} v={v} prev={prev}");
+            prev = v;
+        }
+        // Deterministic bit pattern.
+        assert_eq!(
+            reload_bar_color_weight_eased(0.37).to_bits(),
+            reload_bar_color_weight_eased(0.37).to_bits()
+        );
+
+        // Eased fill colour endpoints and documented channel values.
+        let start = RELOAD_BAR_COLOR.to_srgba();
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        for (got, want) in [
+            (start.red, 1.0f32),
+            (start.green, 0.78),
+            (start.blue, 0.32),
+            (start.alpha, 0.95),
+            (done.red, 1.0),
+            (done.green, 0.95),
+            (done.blue, 0.72),
+            (done.alpha, 1.0),
+        ] {
+            assert!((got - want).abs() < 1e-6, "got={got} want={want}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = reload_bar_fill_color_eased(bad).to_srgba();
+            assert!((c.red - start.red).abs() < 1e-6, "bad={bad}");
+            assert!((c.green - start.green).abs() < 1e-6, "bad={bad}");
+            assert!((c.blue - start.blue).abs() < 1e-6, "bad={bad}");
+            assert!((c.alpha - start.alpha).abs() < 1e-6, "bad={bad}");
+        }
+        let neg = reload_bar_fill_color_eased(-0.5).to_srgba();
+        assert!((neg.red - start.red).abs() < 1e-6);
+        assert!((neg.green - start.green).abs() < 1e-6);
+        assert!((neg.blue - start.blue).abs() < 1e-6);
+        assert!((neg.alpha - start.alpha).abs() < 1e-6);
+        let over = reload_bar_fill_color_eased(2.0).to_srgba();
+        assert!((over.red - done.red).abs() < 1e-6);
+        assert!((over.green - done.green).abs() < 1e-6);
+        assert!((over.blue - done.blue).abs() < 1e-6);
+        assert!((over.alpha - done.alpha).abs() < 1e-6);
+        // Quarter and three-quarter samples on the eased ramp.
+        let q1 = reload_bar_fill_color_eased(0.25).to_srgba();
+        for (got, want) in [
+            (q1.red, 1.0f32),
+            (q1.green, 0.8065625),
+            (q1.blue, 0.3825),
+            (q1.alpha, 0.9578125),
+        ] {
+            assert!((got - want).abs() < 1e-5, "q1 got={got} want={want}");
+        }
+        let q3 = reload_bar_fill_color_eased(0.75).to_srgba();
+        for (got, want) in [
+            (q3.red, 1.0f32),
+            (q3.green, 0.9234375),
+            (q3.blue, 0.6575),
+            (q3.alpha, 0.9921875),
+        ] {
+            assert!((got - want).abs() < 1e-5, "q3 got={got} want={want}");
+        }
+        // Midpoint matches the legacy linear ramp.
+        assert!(ammo_srgba_close(
+            reload_bar_fill_color_eased(0.5),
+            reload_bar_fill_color(0.5),
+            1e-6
+        ));
+        // Deterministic repeated channels.
+        for progress in [0.0f32, 0.25, 0.37, 0.5, 0.75, 1.0] {
+            let a = reload_bar_fill_color_eased(progress).to_srgba();
+            let b = reload_bar_fill_color_eased(progress).to_srgba();
+            assert_eq!(
+                (a.red, a.green, a.blue, a.alpha),
+                (b.red, b.green, b.blue, b.alpha),
+                "progress={progress}"
+            );
+        }
+    }
+
+    #[test]
+    fn reload_bar_live_color_eased_matches_legacy_and_smoothsteps_interior() {
+        let t_mid = 0.0f32;
+        // Endpoints and midpoint match the legacy linear live colour.
+        for progress in [0.0f32, 0.5, 1.0] {
+            for t in [t_mid, 0.3f32] {
+                let eased = reload_bar_live_color_eased(progress, t);
+                let legacy = reload_bar_live_color(progress, t);
+                assert!(
+                    ammo_srgba_close(eased, legacy, 1e-5),
+                    "progress={progress} t={t}"
+                );
+            }
+        }
+        // Non-finite time -> breath multiplier 1.0 -> eased fill colour.
+        let samples = [0.0f32, 0.25, 0.5, 0.75, 1.0];
+        for p in samples {
+            let live = reload_bar_live_color_eased(p, f32::NAN).to_srgba();
+            let base = reload_bar_fill_color_eased(p).to_srgba();
+            assert!(ammo_srgba_close(
+                reload_bar_live_color_eased(p, f32::NAN),
+                reload_bar_fill_color_eased(p),
+                1e-6
+            ));
+            assert!((live.alpha - base.alpha).abs() < 1e-6, "p={p}");
+        }
+        // Quarter progress: eased ramp holds the warm amber (cooler green and
+        // blue than legacy), red unchanged, alpha preserved.
+        let eased_q1 = reload_bar_live_color_eased(0.25, t_mid).to_srgba();
+        let legacy_q1 = reload_bar_live_color(0.25, t_mid).to_srgba();
+        assert!((eased_q1.red - legacy_q1.red).abs() < 1e-6);
+        assert!(eased_q1.green <= legacy_q1.green - 1e-4);
+        assert!(eased_q1.blue <= legacy_q1.blue - 1e-4);
+        assert!((eased_q1.alpha - reload_bar_fill_color_eased(0.25).to_srgba().alpha).abs() < 1e-6);
+        // Three-quarter progress: eased ramp settles brighter (hotter green
+        // and blue than legacy), red unchanged, alpha preserved.
+        let eased_q3 = reload_bar_live_color_eased(0.75, t_mid).to_srgba();
+        let legacy_q3 = reload_bar_live_color(0.75, t_mid).to_srgba();
+        assert!((eased_q3.red - legacy_q3.red).abs() < 1e-6);
+        assert!(eased_q3.green >= legacy_q3.green + 1e-4);
+        assert!(eased_q3.blue >= legacy_q3.blue + 1e-4);
+        assert!((eased_q3.alpha - reload_bar_fill_color_eased(0.75).to_srgba().alpha).abs() < 1e-6);
+        // Bounds over progress and time samples.
+        for progress in samples {
+            let fill = reload_bar_fill_color_eased(progress).to_srgba();
+            for t in [0.0f32, 0.31, 1.0] {
+                let live = reload_bar_live_color_eased(progress, t).to_srgba();
+                assert!(
+                    live.red.is_finite()
+                        && live.green.is_finite()
+                        && live.blue.is_finite()
+                        && live.alpha.is_finite(),
+                    "progress={progress} t={t}"
+                );
+                for (ch, name) in [
+                    (live.red, "red"),
+                    (live.green, "green"),
+                    (live.blue, "blue"),
+                ] {
+                    assert!(
+                        (0.0..=1.0 + 1e-5).contains(&ch),
+                        "progress={progress} t={t} {name}={ch}"
+                    );
+                }
+                assert!(
+                    (live.alpha - fill.alpha).abs() < 1e-6,
+                    "progress={progress} t={t}"
+                );
+            }
+        }
+        // Guards: non-finite progress + finite time -> start colour * breath.
+        let start = RELOAD_BAR_COLOR.to_srgba();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let m = reload_bar_breath_scale(0.3);
+            let live = reload_bar_live_color_eased(bad, 0.3).to_srgba();
+            assert!((live.red - start.red * m).abs() < 1e-6, "bad={bad}");
+            assert!((live.green - start.green * m).abs() < 1e-6, "bad={bad}");
+            assert!((live.blue - start.blue * m).abs() < 1e-6, "bad={bad}");
+            assert!((live.alpha - start.alpha).abs() < 1e-6, "bad={bad}");
+        }
+        // Deterministic repeated channels.
+        let a = reload_bar_live_color_eased(0.4, 0.3).to_srgba();
+        let b = reload_bar_live_color_eased(0.4, 0.3).to_srgba();
+        assert_eq!(
+            (a.red, a.green, a.blue, a.alpha),
+            (b.red, b.green, b.blue, b.alpha)
+        );
     }
 
     #[test]
