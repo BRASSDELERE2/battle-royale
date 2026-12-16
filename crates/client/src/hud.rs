@@ -262,27 +262,33 @@
 //!   compatibility and tests, but settles faster right after arming with
 //!   zero slope at the end of the pop window). The
 //!   banner also slides down into place at arm time via the pure guarded
-//!   [`zone_banner_slide_px`]`(timer, duration)` helper: at arm
+//!   runtime [`zone_banner_slide_px_eased`]`(timer, duration)` helper: at arm
 //!   (`timer = duration`) it starts [`ZONE_BANNER_SLIDE_PX`] (10 px) above
-//!   its resting position and slides linearly down to 0 over
-//!   [`ZONE_BANNER_POP_S`] (0.3 s, settled by timer 2.2 for the base 2.5 s
-//!   duration), written to the pooled node's `UiTransform.translation` y as
-//!   `-slide` (negative Y = upward because screen Y grows downward);
-//!   non-finite timer/duration or non-positive duration returns 0 px, bounded
-//!   `0.0..=ZONE_BANNER_SLIDE_PX`. During the final [`ZONE_BANNER_FADE_S`]
-//!   seconds of its fade tail the banner also drifts upward by up to
-//!   [`ZONE_BANNER_EXIT_PX`] (6 px) via the pure guarded
-//!   [`zone_banner_exit_px`] helper (0 while `timer >= ZONE_BANNER_FADE_S`,
-//!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
-//!   timers; non-finite timer returns 0 px), composed on
-//!   `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
-//!   screen), so fading warnings lift away rather than just dissolving in
-//!   place. In sync with that upward exit float and fade, during the same
-//!   final `ZONE_BANNER_FADE_S` (0.6 s) fade tail the banner's font size also
-//!   recedes linearly by up to [`ZONE_BANNER_EXIT_SHRINK_FRAC`] (10%, from
-//!   26 px down to 23.4 px at expiry) via the pure guarded
-//!   [`zone_banner_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   runtime eased [`zone_banner_font_size_eased`] pop (the legacy linear
+//!   its resting position and eases down to 0 over [`ZONE_BANNER_POP_S`]
+//!   (0.3 s, settled by timer 2.2 for the base 2.5 s duration) on a quadratic
+//!   ease-out (`rest = 1 - t`, offset `10 * rest * rest`; faster initial
+//!   settle, zero slope at the end), written to the pooled node's
+//!   `UiTransform.translation` y as `-slide` (negative Y = upward because
+//!   screen Y grows downward); non-finite timer/duration or non-positive
+//!   duration returns 0 px, bounded `0.0..=ZONE_BANNER_SLIDE_PX` (the legacy
+//!   linear [`zone_banner_slide_px`] stays unchanged for compatibility and
+//!   tests). During the final [`ZONE_BANNER_FADE_S`] seconds of its fade tail
+//!   the banner also drifts upward by up to [`ZONE_BANNER_EXIT_PX`] (6 px) via
+//!   the pure guarded runtime [`zone_banner_exit_px_eased`] helper (0 while
+//!   `timer >= ZONE_BANNER_FADE_S`, cubic smoothstep to 6 px as `timer` falls
+//!   to 0 with zero velocity at tail start and expiry, clamping at 6 px for
+//!   negative timers; non-finite timer returns 0 px; the legacy linear
+//!   [`zone_banner_exit_px`] stays unchanged for compatibility and tests),
+//!   composed on `UiTransform.translation` y as `-(slide + exit)` (negative Y
+//!   = upward on screen), so fading warnings lift away rather than just
+//!   dissolving in place. In sync with that upward exit float and fade,
+//!   during the same final `ZONE_BANNER_FADE_S` (0.6 s) fade tail the banner's
+//!   font size also recedes by up to [`ZONE_BANNER_EXIT_SHRINK_FRAC`] (10%,
+//!   from 26 px down to 23.4 px at expiry) via the pure guarded runtime
+//!   [`zone_banner_exit_shrink_scale_eased`]`(timer)` smoothstep multiplier
+//!   (the legacy linear [`zone_banner_exit_shrink_scale`] stays unchanged for
+//!   compatibility and tests) composed with the runtime eased
+//!   [`zone_banner_font_size_eased`] pop (the legacy linear
 //!   [`zone_banner_font_size`] stays unchanged for compatibility and tests).
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
@@ -657,7 +663,13 @@ pub const LOW_HP_FRAC: f32 = 0.30;
 /// `ZoneWarning` step drops the local radius.
 pub const ZONE_BANNER_S: f32 = 2.5;
 /// Length of the banner's fade-out tail (seconds): full opacity while the
-/// timer is at or above this, then linear fade to 0 at timer 0.
+/// timer is at or above this, then linear fade to 0 at timer 0. During this
+/// tail the runtime also drives the cubic smoothstep exit-float
+/// [`zone_banner_exit_px_eased`] and exit-shrink
+/// [`zone_banner_exit_shrink_scale_eased`] curves (zero velocity at tail start
+/// and expiry), while the legacy linear [`zone_banner_exit_px`] /
+/// [`zone_banner_exit_shrink_scale`] helpers stay unchanged for compatibility
+/// and tests.
 pub const ZONE_BANNER_FADE_S: f32 = 0.6;
 /// Minimum radius decrease (metres) that counts as a shrink step; smaller
 /// changes (noise, float rounding) and rises/resets are ignored.
@@ -689,20 +701,27 @@ pub const ZONE_BANNER_POP_SCALE_AMP: f32 = 0.22;
 pub const ZONE_BANNER_POP_S: f32 = 0.3;
 /// Vertical settle-slide distance (HUD px) of the zone-shrink warning
 /// banner: right when it arms the text sits this far above its resting
-/// position and slides linearly down to rest over [`ZONE_BANNER_POP_S`] via
-/// [`zone_banner_slide_px`], in sync with the arm-time font-size pop.
+/// position and eases down to rest over [`ZONE_BANNER_POP_S`] via the runtime
+/// quadratic ease-out [`zone_banner_slide_px_eased`] (faster initial settle,
+/// zero slope at the end), in sync with the arm-time font-size pop; the
+/// legacy linear [`zone_banner_slide_px`] helper stays unchanged for
+/// compatibility and tests.
 pub const ZONE_BANNER_SLIDE_PX: f32 = 10.0;
 /// Upward exit-float distance (HUD px) of the zone shrink warning banner
 /// during its fade-out tail: while the banner fades over its last
 /// [`ZONE_BANNER_FADE_S`] seconds it also drifts up by up to this many
-/// pixels via [`zone_banner_exit_px`], so fading warnings lift away rather
-/// than just dissolving in place.
+/// pixels via the runtime cubic smoothstep [`zone_banner_exit_px_eased`]
+/// curve, so fading warnings lift away rather than just dissolving in place;
+/// the legacy linear [`zone_banner_exit_px`] helper stays unchanged for
+/// compatibility and tests.
 pub const ZONE_BANNER_EXIT_PX: f32 = 6.0;
 /// Fractional font-size recede of the zone shrink warning banner during its
 /// final fade-out tail: as the banner fades over [`ZONE_BANNER_FADE_S`] its
-/// font size also shrinks linearly by up to this fraction (10%, 26 px ->
-/// 23.4 px) via [`zone_banner_exit_shrink_scale`], so it recedes softly as
-/// it lifts away.
+/// font size also shrinks by up to this fraction (10%, 26 px -> 23.4 px) via
+/// the runtime cubic smoothstep [`zone_banner_exit_shrink_scale_eased`]
+/// curve, so it recedes softly as it lifts away; the legacy linear
+/// [`zone_banner_exit_shrink_scale`] helper stays unchanged for compatibility
+/// and tests.
 pub const ZONE_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
 /// identical to the previous inline colour. Interpolated toward
@@ -1561,7 +1580,10 @@ pub fn zone_banner_font_size_eased(timer: f32, duration: f32) -> f32 {
 /// timers longer than the duration clamp at the full 10 px offset
 /// (already-armed frames) and settled/expired/negative timers return 0.0.
 /// Always finite, bounded `0.0..=ZONE_BANNER_SLIDE_PX`, non-decreasing as
-/// `timer` grows toward `duration`, deterministic. Pure.
+/// `timer` grows toward `duration`, deterministic. Pure. Legacy linear curve
+/// kept for compatibility and tests; runtime `update_hud` uses
+/// [`zone_banner_slide_px_eased`].
+#[allow(dead_code)] // legacy linear zone-banner slide curve kept for compatibility and tests; runtime uses zone_banner_slide_px_eased
 pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
         return 0.0;
@@ -1569,6 +1591,32 @@ pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
     ZONE_BANNER_SLIDE_PX * (1.0 - t)
+}
+
+/// Eased runtime vertical settle-slide offset (HUD px, positive = above the
+/// resting spot, applied as `-slide` on `UiTransform.translation` y because
+/// screen Y grows downward) of the zone-shrink warning banner at remaining
+/// `timer` seconds of `duration`: same guards as [`zone_banner_slide_px`]
+/// (non-finite `timer` or `duration`, or non-positive `duration`, returns
+/// 0.0). Otherwise `elapsed = (duration - timer).max(0.0)`,
+/// `t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`, and
+/// returns `ZONE_BANNER_SLIDE_PX * rest * rest` (quadratic ease-out). Shares
+/// the exact arm (`timer = duration`, 10 px) and settled
+/// (`elapsed >= ZONE_BANNER_POP_S`, 0 px) endpoints with the legacy linear
+/// [`zone_banner_slide_px`], but settles faster right after arming, stays
+/// strictly inside the legacy curve between the endpoints, and eases out with
+/// zero slope as the pop window ends (e.g. 5.625 px at elapsed 0.075 s,
+/// 2.5 px at elapsed 0.15 s, 0.625 px at elapsed 0.225 s). Always finite,
+/// bounded `0.0..=ZONE_BANNER_SLIDE_PX`, non-increasing as `elapsed` grows
+/// (non-decreasing as `timer` grows toward `duration`), deterministic. Pure.
+pub fn zone_banner_slide_px_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    ZONE_BANNER_SLIDE_PX * rest * rest
 }
 
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
@@ -1581,13 +1629,41 @@ pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32 {
 /// drifts linearly upward from 0 to `ZONE_BANNER_EXIT_PX` (6 px) as the
 /// timer runs from the start of the fade tail down to 0 (clamping at 6 px
 /// for negative timers). Always finite, bounded `0.0..=ZONE_BANNER_EXIT_PX`,
-/// non-increasing as `timer` grows, deterministic. Pure.
+/// non-increasing as `timer` grows, deterministic. Pure. Legacy linear curve
+/// kept for compatibility and tests; runtime `update_hud` uses
+/// [`zone_banner_exit_px_eased`].
+#[allow(dead_code)] // legacy linear zone-banner exit drift curve kept for compatibility and tests; runtime uses zone_banner_exit_px_eased
 pub fn zone_banner_exit_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
     }
     let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
     ZONE_BANNER_EXIT_PX * (1.0 - remaining / ZONE_BANNER_FADE_S)
+}
+
+/// Eased runtime upward exit-float offset (HUD px, positive = upward drift,
+/// applied by subtracting from `UiTransform.translation` y because negative Y
+/// is upward on screen) of the zone shrink warning banner during its fade-out
+/// tail at remaining `timer` seconds: non-finite `timer` returns 0.0 (no
+/// drift); otherwise `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)`,
+/// `f = (1.0 - remaining / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` returns
+/// `ZONE_BANNER_EXIT_PX * s`. Holds its resting height while
+/// `timer >= ZONE_BANNER_FADE_S` (0 px) and drifts upward to
+/// `ZONE_BANNER_EXIT_PX` (6 px) at expiry (clamping at 6 px for negative
+/// timers), matching the legacy linear [`zone_banner_exit_px`] at the
+/// hold/expiry endpoints and midpoint while trailing it early in the tail and
+/// leading it late, with zero velocity at tail start and expiry. Always
+/// finite, bounded `0.0..=ZONE_BANNER_EXIT_PX`, non-increasing as `timer`
+/// grows, deterministic. Pure.
+pub fn zone_banner_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
+    let f = (1.0 - remaining / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    ZONE_BANNER_EXIT_PX * s
 }
 
 /// Font-size recede multiplier of the zone shrink warning banner during its
@@ -1603,13 +1679,44 @@ pub fn zone_banner_exit_px(timer: f32) -> f32 {
 /// [`zone_banner_font_size`] stays unchanged for compatibility and tests).
 /// Always finite, bounded
 /// `[1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
-/// non-decreasing as `timer` grows, deterministic. Pure.
+/// non-decreasing as `timer` grows, deterministic. Pure. Legacy linear curve
+/// kept for compatibility and tests; runtime `update_hud` uses
+/// [`zone_banner_exit_shrink_scale_eased`].
+#[allow(dead_code)] // legacy linear zone-banner exit shrink curve kept for compatibility and tests; runtime uses zone_banner_exit_shrink_scale_eased
 pub fn zone_banner_exit_shrink_scale(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 1.0;
     }
     let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
     1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * (1.0 - remaining / ZONE_BANNER_FADE_S)
+}
+
+/// Eased runtime font-size recede multiplier of the zone shrink warning
+/// banner during its fade-out tail at remaining `timer` seconds: non-finite
+/// `timer` returns 1.0 (no shrink); otherwise
+/// `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)`,
+/// `f = (1.0 - remaining / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` returns
+/// `1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * s`. Keeps full size while
+/// `timer >= ZONE_BANNER_FADE_S` (0.6 s) and recedes to
+/// `1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the
+/// start of the fade tail down to 0 (clamping at 0.90 for negative timers),
+/// matching the legacy linear [`zone_banner_exit_shrink_scale`] at the
+/// hold/expiry endpoints and midpoint with zero velocity at tail start and
+/// expiry. Multiplied with the runtime eased
+/// [`zone_banner_font_size_eased`]`(timer, duration)` pop when driving the
+/// pooled node's `FontSize` (the legacy linear [`zone_banner_font_size`] stays
+/// unchanged for compatibility and tests). Always finite, bounded
+/// `[1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn zone_banner_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
+    let f = (1.0 - remaining / ZONE_BANNER_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * s
 }
 
 /// sRGB tint of the zone shrink warning banner at time `t` seconds: a sine
@@ -6444,14 +6551,15 @@ fn update_hud(
     // (zone_banner_font_size_eased: faster initial settle, zero slope at the
     // end). In sync with that pop, it slides down
     // into place at arm time: zone_banner_slide_px px above rest (negative Y
-    // = upward, applied as -slide) easing linearly down to rest over
-    // ZONE_BANNER_POP_S via UiTransform. During the fade tail it also drifts
-    // upward by up to ZONE_BANNER_EXIT_PX px (zone_banner_exit_px): the
-    // translation y is -(slide + exit) (negative Y = upward on screen), so
-    // fading warnings lift away rather than just dissolving in place. In sync
-    // with that upward exit float and fade, during the same fade tail its font
-    // size also recedes linearly by up to ZONE_BANNER_EXIT_SHRINK_FRAC (10%,
-    // 26 px down to 23.4 px at expiry) via zone_banner_exit_shrink_scale
+    // = upward, applied as -slide) easing down to rest over ZONE_BANNER_POP_S
+    // on a quadratic ease-out via zone_banner_slide_px_eased and UiTransform.
+    // During the fade tail it also drifts upward by up to ZONE_BANNER_EXIT_PX
+    // px on a cubic smoothstep (zone_banner_exit_px_eased): the translation y
+    // is -(slide + exit) (negative Y = upward on screen), so fading warnings
+    // lift away rather than just dissolving in place. In sync with that upward
+    // exit float and fade, during the same fade tail its font size also
+    // recedes by up to ZONE_BANNER_EXIT_SHRINK_FRAC (10%, 26 px down to 23.4 px
+    // at expiry) on a cubic smoothstep (zone_banner_exit_shrink_scale_eased)
     // multiplied onto the pop font size.
     for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
@@ -6465,22 +6573,24 @@ fn update_hud(
             // Shrink-start size pop: peaks when the banner arms and eases
             // quadratically back to the base size over the pop window
             // (faster initial settle, zero slope at the end); in the fade
-            // tail the synced exit shrink recedes it softly.
+            // tail the synced exit shrink recedes it softly on a cubic
+            // smoothstep (zero velocity at tail start and expiry).
             let next = FontSize::Px(
                 zone_banner_font_size_eased(hud.zone_banner_timer, ZONE_BANNER_S)
-                    * zone_banner_exit_shrink_scale(hud.zone_banner_timer),
+                    * zone_banner_exit_shrink_scale_eased(hud.zone_banner_timer),
             );
             if font.font_size != next {
                 font.font_size = next;
             }
             // Synced settle slide plus fade-tail upward exit drift: negative Y
             // translation moves the banner up above its resting spot on screen
-            // (screen Y grows downward), easing linearly down to rest over the
-            // pop window; in the fade tail the exit float adds to that upward
+            // (screen Y grows downward), quadratic ease-out down to rest over
+            // the pop window (faster initial settle, zero slope at the end); in
+            // the fade tail the cubic smoothstep exit float adds to that upward
             // offset (-(slide + exit)), so fading warnings lift away rather
             // than just dissolving in place.
-            let slide = zone_banner_slide_px(hud.zone_banner_timer, ZONE_BANNER_S);
-            let exit = zone_banner_exit_px(hud.zone_banner_timer);
+            let slide = zone_banner_slide_px_eased(hud.zone_banner_timer, ZONE_BANNER_S);
+            let exit = zone_banner_exit_px_eased(hud.zone_banner_timer);
             let target = Val2::new(Val::Px(0.0), Val::Px(-(slide + exit)));
             if tr.translation != target {
                 tr.translation = target;
@@ -12766,6 +12876,246 @@ mod tests {
                 assert!(prev <= s + 1e-6, "i={i} timer={timer} prev={prev} s={s}");
             }
         }
+    }
+
+    #[test]
+    fn zone_banner_eased_slide_and_exit_settle_smoothly() {
+        let pop = ZONE_BANNER_POP_S;
+        let slide_px = ZONE_BANNER_SLIDE_PX;
+        let fade = ZONE_BANNER_FADE_S;
+        let exit_px = ZONE_BANNER_EXIT_PX;
+        let frac = ZONE_BANNER_EXIT_SHRINK_FRAC;
+        let dur = ZONE_BANNER_S;
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+        assert!((slide_px - 10.0).abs() < 1e-6, "slide_px={slide_px}");
+        assert!((fade - 0.6).abs() < 1e-6, "fade={fade}");
+        assert!((exit_px - 6.0).abs() < 1e-6, "exit_px={exit_px}");
+        assert!((frac - 0.10).abs() < 1e-6, "frac={frac}");
+        assert!((dur - 2.5).abs() < 1e-6, "dur={dur}");
+
+        // Slide guards: non-finite timers/durations and non-positive duration
+        // settle at 0 px.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_banner_slide_px_eased(bad, dur), 0.0, "timer={bad}");
+            assert_eq!(zone_banner_slide_px_eased(dur, bad), 0.0, "duration={bad}");
+            assert_eq!(zone_banner_exit_px_eased(bad), 0.0, "timer={bad}");
+            assert_eq!(zone_banner_exit_shrink_scale_eased(bad), 1.0, "timer={bad}");
+        }
+        for bad_dur in [0.0f32, -0.1] {
+            assert_eq!(
+                zone_banner_slide_px_eased(dur, bad_dur),
+                0.0,
+                "duration={bad_dur}"
+            );
+        }
+
+        // Slide endpoints: full 10 px at arm and when over-armed, 0 px once
+        // the pop window has elapsed.
+        let at_arm = zone_banner_slide_px_eased(dur, dur);
+        assert!((at_arm - 10.0).abs() < 1e-4, "at_arm={at_arm}");
+        let over = zone_banner_slide_px_eased(dur + 1.0, dur);
+        assert!((over - 10.0).abs() < 1e-4, "over={over}");
+        let q1 = zone_banner_slide_px_eased(dur - pop * 0.25, dur);
+        assert!((q1 - 10.0 * 0.5625).abs() < 1e-3, "q1={q1}");
+        let half = zone_banner_slide_px_eased(dur - pop * 0.5, dur);
+        assert!((half - 2.5).abs() < 1e-3, "half={half}");
+        let q3 = zone_banner_slide_px_eased(dur - pop * 0.75, dur);
+        assert!((q3 - 0.625).abs() < 1e-3, "q3={q3}");
+        for timer in [dur - pop, dur - pop * 2.0] {
+            let settled = zone_banner_slide_px_eased(timer, dur);
+            assert!(settled.abs() < 1e-4, "timer={timer} settled={settled}");
+        }
+
+        // Slide sweep: finite, bounded, non-increasing as elapsed grows,
+        // inside the legacy linear curve, deterministic.
+        let mut prev = zone_banner_slide_px_eased(dur, dur);
+        for i in 0..=100 {
+            let elapsed = pop * 1.5 * i as f32 / 99.0;
+            let timer = dur - elapsed;
+            let v = zone_banner_slide_px_eased(timer, dur);
+            assert!(v.is_finite(), "i={i} v={v}");
+            assert!(
+                (-1e-4..=slide_px + 1e-4).contains(&v),
+                "i={i} timer={timer} v={v}"
+            );
+            assert!(v <= prev + 1e-4, "i={i} prev={prev} v={v}");
+            prev = v;
+            let legacy = zone_banner_slide_px(timer, dur);
+            assert!(
+                v <= legacy + 1e-4,
+                "i={i} timer={timer} v={v} legacy={legacy}"
+            );
+            assert_eq!(
+                v.to_bits(),
+                zone_banner_slide_px_eased(timer, dur).to_bits(),
+                "i={i}"
+            );
+        }
+
+        // Exit hold: no drift/shrink while the timer is at or above the tail.
+        for timer in [fade, 0.9, 1.3] {
+            let e = zone_banner_exit_px_eased(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} exit={e}");
+            let s = zone_banner_exit_shrink_scale_eased(timer);
+            assert!((s - 1.0).abs() < 1e-6, "timer={timer} shrink={s}");
+        }
+        // Expiry and negative timers clamp at full float and full shrink.
+        for timer in [0.0f32, -0.2] {
+            let e = zone_banner_exit_px_eased(timer);
+            assert!((e - 6.0).abs() < 1e-6, "timer={timer} exit={e}");
+            let s = zone_banner_exit_shrink_scale_eased(timer);
+            assert!((s - 0.90).abs() < 1e-6, "timer={timer} shrink={s}");
+        }
+        // Smoothstep values: f = 0.25 -> s = 0.15625, f = 0.5 -> s = 0.5,
+        // f = 0.75 -> s = 0.84375.
+        let q3_exit = zone_banner_exit_px_eased(fade * 0.75);
+        assert!((q3_exit - 0.9375).abs() < 1e-4, "q3_exit={q3_exit}");
+        let q3_shrink = zone_banner_exit_shrink_scale_eased(fade * 0.75);
+        assert!((q3_shrink - 0.984375).abs() < 1e-5, "q3_shrink={q3_shrink}");
+        let half_exit = zone_banner_exit_px_eased(fade * 0.5);
+        assert!((half_exit - 3.0).abs() < 1e-4, "half_exit={half_exit}");
+        let half_shrink = zone_banner_exit_shrink_scale_eased(fade * 0.5);
+        assert!(
+            (half_shrink - 0.95).abs() < 1e-5,
+            "half_shrink={half_shrink}"
+        );
+        let q1_exit = zone_banner_exit_px_eased(fade * 0.25);
+        assert!((q1_exit - 5.0625).abs() < 1e-4, "q1_exit={q1_exit}");
+        let q1_shrink = zone_banner_exit_shrink_scale_eased(fade * 0.25);
+        assert!((q1_shrink - 0.915625).abs() < 1e-5, "q1_shrink={q1_shrink}");
+
+        // Tail sweep: exit non-increasing in timer bounded to the configured
+        // range; shrink non-decreasing in timer bounded to the configured
+        // range; finite and deterministic.
+        let mut prev_exit = zone_banner_exit_px_eased(0.0);
+        let mut prev_shrink = zone_banner_exit_shrink_scale_eased(0.0);
+        for i in 0..=100 {
+            let timer = fade * i as f32 / 99.0;
+            let e = zone_banner_exit_px_eased(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!(
+                (-1e-5..=exit_px + 1e-5).contains(&e),
+                "i={i} timer={timer} e={e}"
+            );
+            assert!(e <= prev_exit + 1e-5, "i={i} prev_exit={prev_exit} e={e}");
+            prev_exit = e;
+            let s = zone_banner_exit_shrink_scale_eased(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s),
+                "i={i} timer={timer} s={s}"
+            );
+            assert!(
+                s >= prev_shrink - 1e-5,
+                "i={i} prev_shrink={prev_shrink} s={s}"
+            );
+            prev_shrink = s;
+            assert_eq!(
+                e.to_bits(),
+                zone_banner_exit_px_eased(timer).to_bits(),
+                "i={i}"
+            );
+            assert_eq!(
+                s.to_bits(),
+                zone_banner_exit_shrink_scale_eased(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn zone_banner_eased_slide_and_exit_match_legacy_and_settle_faster() {
+        let dur = ZONE_BANNER_S;
+        let pop = ZONE_BANNER_POP_S;
+        let fade = ZONE_BANNER_FADE_S;
+
+        // Slide endpoints match legacy exactly.
+        for timer in [dur, dur - pop, dur - pop * 2.0, 0.5, dur + 1.0] {
+            let eased = zone_banner_slide_px_eased(timer, dur);
+            let legacy = zone_banner_slide_px(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+        }
+        // Interior: eased stays inside the legacy curve and settles faster.
+        for frac in [0.25f32, 0.5, 0.75] {
+            let timer = dur - pop * frac;
+            let eased = zone_banner_slide_px_eased(timer, dur);
+            let legacy = zone_banner_slide_px(timer, dur);
+            assert!(
+                eased <= legacy - 1e-3,
+                "frac={frac} eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= -1e-4, "frac={frac} eased={eased}");
+        }
+
+        // Exit float and shrink endpoints match legacy exactly.
+        for timer in [0.0f32, -0.2, fade, 0.9] {
+            let eased_exit = zone_banner_exit_px_eased(timer);
+            let legacy_exit = zone_banner_exit_px(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            let eased_shrink = zone_banner_exit_shrink_scale_eased(timer);
+            let legacy_shrink = zone_banner_exit_shrink_scale(timer);
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+        // Midpoint matches legacy exactly.
+        let mid = fade * 0.5;
+        assert!(
+            (zone_banner_exit_px_eased(mid) - zone_banner_exit_px(mid)).abs() < 1e-5,
+            "mid={mid}"
+        );
+        assert!(
+            (zone_banner_exit_shrink_scale_eased(mid) - zone_banner_exit_shrink_scale(mid)).abs()
+                < 1e-5,
+            "mid={mid}"
+        );
+        // Third quarter (f = 0.25): eased trails legacy linearly.
+        let q3 = fade * 0.75;
+        let legacy_exit_q3 = zone_banner_exit_px(q3);
+        let legacy_shrink_q3 = zone_banner_exit_shrink_scale(q3);
+        assert!(
+            zone_banner_exit_px_eased(q3) <= legacy_exit_q3 - 1e-3,
+            "q3={q3}"
+        );
+        assert!(
+            zone_banner_exit_shrink_scale_eased(q3) >= legacy_shrink_q3 + 1e-4,
+            "q3={q3}"
+        );
+        // First quarter (f = 0.75): eased leads legacy linearly.
+        let q1 = fade * 0.25;
+        let legacy_exit_q1 = zone_banner_exit_px(q1);
+        let legacy_shrink_q1 = zone_banner_exit_shrink_scale(q1);
+        assert!(
+            zone_banner_exit_px_eased(q1) >= legacy_exit_q1 + 1e-3,
+            "q1={q1}"
+        );
+        assert!(
+            zone_banner_exit_shrink_scale_eased(q1) <= legacy_shrink_q1 - 1e-4,
+            "q1={q1}"
+        );
+
+        // Deterministic bit-for-bit on repeated calls.
+        let probe_timer = fade * 0.3;
+        assert_eq!(
+            zone_banner_exit_px_eased(probe_timer).to_bits(),
+            zone_banner_exit_px_eased(probe_timer).to_bits()
+        );
+        assert_eq!(
+            zone_banner_exit_shrink_scale_eased(probe_timer).to_bits(),
+            zone_banner_exit_shrink_scale_eased(probe_timer).to_bits()
+        );
+        let probe_slide = dur - pop * 0.3;
+        assert_eq!(
+            zone_banner_slide_px_eased(probe_slide, dur).to_bits(),
+            zone_banner_slide_px_eased(probe_slide, dur).to_bits()
+        );
     }
 
     #[test]
