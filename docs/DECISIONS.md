@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#785)
+## Client feature/graphics pass (2026-12-15, PRs #394-#787)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3846,6 +3846,35 @@
   to reach 90% of max easing: smg 12, rifle 15, sniper 17, asserted exact;
   ease-out ends at exactly 0.0 within 120 frames for every id; existing tests
   unchanged; 712 tests at merge).
+- **Per-weapon equip-toast pulse rate (#787)**: `hud.rs` adds pure
+  `pub fn equip_toast_pulse_rate_scale(weapon_id: &str) -> f32` right after
+  `equip_toast_pulse_alpha`: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3,
+  rifle and unknown/empty ids 1.0 (always finite and positive, bounded
+  [0.8, 1.3]), so the SMG's equip confirmation breathes faster while heavy
+  guns stay calmer. Pure
+  `pub fn equip_toast_pulse_rate_for(weapon_id: &str) -> f32` returns
+  `EQUIP_TOAST_PULSE_RAD_PER_S * equip_toast_pulse_rate_scale(weapon_id)`:
+  rifle/unknown/empty exactly 6.0 rad/s; sniper 4.8, shotgun 5.1, lmg 5.4,
+  smg 7.8 rad/s (bounded [4.8, 7.8], finite and positive). Pure
+  `pub fn equip_toast_pulse_alpha_for(timer: f32, duration: f32, t: f32,
+  weapon_id: &str) -> f32` delegates bit-exactly to unchanged
+  `equip_toast_pulse_alpha(timer, duration, t)` when the rate scale is 1.0
+  (rifle/unknown/empty); otherwise it uses the same fade envelope
+  `equip_toast_alpha(timer, duration)` (0.0 when the envelope is zero) times
+  `EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * (0.5 + 0.5 *
+  sin(t * equip_toast_pulse_rate_for(weapon_id)))` (non-finite `t` treated
+  as 0.0 -> midpoint factor), bounded 0.0..=1.0. `update_hud`'s equip-toast
+  row now calls `equip_toast_pulse_alpha_for(hud.equip_toast_timer,
+  EQUIP_TOAST_S, t, &local.weapon.id)` in place of
+  `equip_toast_pulse_alpha(...)`; the base helper, `EQUIP_TOAST_PULSE_MIN`
+  (0.78), `EQUIP_TOAST_PULSE_RAD_PER_S` (6.0), font pop
+  (`equip_toast_font_size`), colour, stats line and visibility logic stay
+  unchanged. Module equip-toast mention, `EQUIP_TOAST_PULSE_RAD_PER_S` doc
+  and the nearby row comment updated; tests
+  `equip_toast_pulse_rate_scale_and_rate_per_weapon`,
+  `equip_toast_pulse_alpha_for_delegates_at_baseline_and_guards` and
+  `equip_toast_pulse_alpha_for_pulses_at_per_weapon_rate` added (existing
+  tests unchanged; 715 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

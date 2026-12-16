@@ -622,7 +622,21 @@ Working, in the current build:
   gold, and now composes that fade envelope with a gentle breathing alpha
   pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time using the
   midpoint factor and zero when hidden/expired so the fade tail is
-  respected), and its font size now also pops at arm time from the 20 px
+  respected), whose breathing pulse rate now scales per weapon via
+  `equip_toast_pulse_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85,
+  lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
+  `equip_toast_pulse_rate_for(weapon_id)` = `EQUIP_TOAST_PULSE_RAD_PER_S *
+  scale` (base 6.0 rad/s; sniper 4.8, shotgun 5.1, lmg 5.4, smg 7.8 rad/s;
+  bounds 4.8..=7.8), applied by
+  `equip_toast_pulse_alpha_for(timer, duration, t, weapon_id)`, which
+  delegates bit-exactly to the unchanged `equip_toast_pulse_alpha` for
+  rifle/unknown/empty ids and otherwise breathes at the per-weapon rate
+  within the same fade envelope with the same `EQUIP_TOAST_PULSE_MIN = 0.78`
+  floor (non-finite time uses the midpoint factor and zero when
+  hidden/expired so the fade tail is respected), wired in `update_hud`'s
+  equip-toast row with `&local.weapon.id` (the base helper, constants, font
+  pop, colour, stats line and visibility stay unchanged), and its font size
+  now also pops at arm time from the 20 px
   base up to 24 px (`20 * 1.2`) via `equip_toast_font_size`, decaying
   linearly back to 20 px over 0.25 s of toast age (`EQUIP_TOAST_POP_S`;
   elapsed = duration - timer, with timer > duration clamping to the peak
