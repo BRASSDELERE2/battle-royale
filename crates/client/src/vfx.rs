@@ -101,8 +101,15 @@
 //! weapon changes, so the flash matches that weapon's tracer tint
 //! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`]. The cross
 //! flash quads also scale their base size per weapon via
-//! [`muzzle_flash_scale`] / [`muzzle_flash_size`], so sniper/shotgun/LMG
-//! flashes read larger and SMG smaller. The quad size is also multiplied by
+//! [`muzzle_flash_scale`] / [`muzzle_flash_size_eased`], so sniper/shotgun/LMG
+//! flashes read larger and SMG smaller. The runtime quad size follows the
+//! eased quadratic curve [`muzzle_flash_size_eased`]`(t01, weapon_id)`
+//! (`(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t^2) * scale`):
+//! it keeps the same peak at `t = 1` (`0.22` before the per-weapon scale) and
+//! the same floor at `t = 0` (`0.13`) as the legacy linear
+//! [`muzzle_flash_size`] (kept unchanged for compatibility and tests), but
+//! shrinks faster right after the shot and feathers into the floor with zero
+//! slope at expiry. The quad size is also multiplied by
 //! a fast flicker [`muzzle_flash_flicker`]`(t)` (`1.0 +
 //! MUZZLE_FLASH_FLICKER_AMP * sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`,
 //! `MUZZLE_FLASH_FLICKER_AMP = 0.08`, `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0`,
@@ -1067,8 +1074,10 @@ pub fn muzzle_flash_colors(weapon_id: &str) -> MuzzleFlashColors {
 pub const MUZZLE_FLASH_BASE_SCALE: f32 = 0.13;
 
 /// Extra muzzle-flash quad scale added across the per-weapon flash lifetime
-/// (`game::muzzle_flash_life_s`), so the full growth span at `t = 1` is
-/// `BASE + GROW = 0.22` before the per-weapon multiplier.
+/// (`game::muzzle_flash_life_s`): the runtime eased curve
+/// [`muzzle_flash_size_eased`] adds `GROW * t^2`, so the full span at `t = 1`
+/// is still `BASE + GROW = 0.22` before the per-weapon multiplier while
+/// mid-flash sizes stay below the legacy linear curve.
 pub const MUZZLE_FLASH_GROW_SCALE: f32 = 0.09;
 
 /// Fractional amplitude of the muzzle-flash flicker: the flash quads' size
@@ -1205,19 +1214,40 @@ pub fn sanitize_impact_scale(size_scale: f32) -> f32 {
     }
 }
 
-/// Muzzle-flash quad base size at normalized lifetime `t01` (0 = fire,
-/// 1 = end of the per-weapon muzzle-flash window, `game::muzzle_flash_life_s`)
-/// for `weapon_id`. Non-finite `t01` yields 0.0; finite
-/// values clamp to `[0, 1]` and return
+/// Legacy linear muzzle-flash quad base size at normalized lifetime `t01`
+/// (0 = fire, 1 = end of the per-weapon muzzle-flash window,
+/// `game::muzzle_flash_life_s`) for `weapon_id`. Kept unchanged for
+/// compatibility and tests; the runtime uses [`muzzle_flash_size_eased`].
+/// Non-finite `t01` yields 0.0; finite values clamp to `[0, 1]` and return
 /// `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)`.
 /// Always finite and positive for finite `t01`, bounded by 0.0975 (SMG at
 /// `t = 0`) to 0.319 (sniper at `t = 1`).
+#[allow(dead_code)] // legacy linear muzzle-flash size curve kept for compatibility and tests; runtime uses muzzle_flash_size_eased
 pub fn muzzle_flash_size(t01: f32, weapon_id: &str) -> f32 {
     if !t01.is_finite() {
         return 0.0;
     }
     let t = t01.clamp(0.0, 1.0);
     (MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)
+}
+
+/// Runtime eased muzzle-flash quad base size at normalized lifetime `t01`
+/// (0 = fire, 1 = end of the per-weapon muzzle-flash window,
+/// `game::muzzle_flash_life_s`) for `weapon_id`. Non-finite `t01` yields 0.0;
+/// finite values clamp to `[0, 1]` and return
+/// `(MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t * t) * muzzle_flash_scale(weapon_id)`.
+/// Matches the legacy linear [`muzzle_flash_size`] at both endpoints
+/// (`t = 0` floor 0.13, `t = 1` peak 0.22 before the per-weapon scale) and
+/// sits strictly below it in between, decaying faster right after the shot
+/// and reaching zero slope at expiry. Always finite and positive for finite
+/// `t01`, non-decreasing in `t`, bounded by 0.0975 (SMG at `t = 0`) to 0.319
+/// (sniper at `t = 1`), deterministic and pure.
+pub fn muzzle_flash_size_eased(t01: f32, weapon_id: &str) -> f32 {
+    if !t01.is_finite() {
+        return 0.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    (MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t * t) * muzzle_flash_scale(weapon_id)
 }
 
 /// Muzzle-flash flicker multiplier at time `t` seconds: non-finite `t`
@@ -2572,7 +2602,10 @@ fn update_muzzle(
     // spin the cross by an angle that varies with recent frames.
     let spin = (state.frame.wrapping_mul(37) % 360) as f32 * 0.01;
     let flicker = muzzle_flash_flicker(now);
-    let s = muzzle_flash_size(t, &local.weapon.id) * flicker * if lit { 1.0 } else { 0.0 };
+    // Eased quadratic size settle: same shot-time peak and expiry floor as
+    // the legacy linear curve, shrinking faster right after the shot and
+    // feathering into the floor with zero slope at expiry.
+    let s = muzzle_flash_size_eased(t, &local.weapon.id) * flicker * if lit { 1.0 } else { 0.0 };
     for (i, e) in pool.muzzle.iter().enumerate() {
         if let Ok(mut v) = visibility.get_mut(*e) {
             *v = if lit {
@@ -6472,6 +6505,138 @@ mod tests {
                 assert!(
                     s.is_finite() && s > 0.0 && (0.0975 - 1e-6..=0.319 + 1e-6).contains(&s),
                     "{id} t={t}: size {s} out of bounds"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_size_eased_settles_quadratically() {
+        let base = MUZZLE_FLASH_BASE_SCALE;
+        let grow = MUZZLE_FLASH_GROW_SCALE;
+        assert!((base - 0.13).abs() < 1e-6, "base {base}");
+        assert!((grow - 0.09).abs() < 1e-6, "grow {grow}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+        for id in ids {
+            for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    muzzle_flash_size_eased(t, id),
+                    0.0,
+                    "{id}: non-finite t={t} must return 0.0"
+                );
+            }
+            let sc = muzzle_flash_scale(id);
+            for t in [1.0_f32, 2.0] {
+                let v = muzzle_flash_size_eased(t, id);
+                assert!(
+                    (v - (base + grow) * sc).abs() < 1e-6,
+                    "{id} t={t}: {v} vs {}",
+                    (base + grow) * sc
+                );
+            }
+            for t in [0.0_f32, -1.0] {
+                let v = muzzle_flash_size_eased(t, id);
+                assert!(
+                    (v - base * sc).abs() < 1e-6,
+                    "{id} t={t}: {v} vs {}",
+                    base * sc
+                );
+            }
+            let half = muzzle_flash_size_eased(0.5, id);
+            assert!(
+                (half - (base + grow * 0.25) * sc).abs() < 1e-6,
+                "{id} t=0.5: {half} vs {}",
+                (base + grow * 0.25) * sc
+            );
+            let quarter = muzzle_flash_size_eased(0.25, id);
+            assert!(
+                (quarter - (base + grow * 0.0625) * sc).abs() < 1e-6,
+                "{id} t=0.25: {quarter} vs {}",
+                (base + grow * 0.0625) * sc
+            );
+            let three_quarter = muzzle_flash_size_eased(0.75, id);
+            assert!(
+                (three_quarter - (base + grow * 0.5625) * sc).abs() < 1e-6,
+                "{id} t=0.75: {three_quarter} vs {}",
+                (base + grow * 0.5625) * sc
+            );
+            let lo = base * sc - 1e-6;
+            let hi = (base + grow) * sc + 1e-6;
+            let mut prev = f32::NEG_INFINITY;
+            for i in 0..100 {
+                let t = i as f32 / 99.0;
+                let v = muzzle_flash_size_eased(t, id);
+                assert!(v.is_finite(), "{id} t={t}: non-finite {v}");
+                assert!(
+                    v >= prev - 1e-6,
+                    "{id} t={t}: eased {v} decreased from {prev}"
+                );
+                assert!(v >= lo && v <= hi, "{id} t={t}: {v} outside {lo}..={hi}");
+                let legacy = muzzle_flash_size(t, id);
+                assert!(
+                    v <= legacy + 1e-6,
+                    "{id} t={t}: eased {v} exceeds legacy {legacy}"
+                );
+                assert_eq!(
+                    v.to_bits(),
+                    muzzle_flash_size_eased(t, id).to_bits(),
+                    "{id} t={t}: non-deterministic"
+                );
+                prev = v;
+            }
+        }
+        // Rifle spot values: 0.13 + 0.09 * t^2.
+        assert!((muzzle_flash_size_eased(0.5, "rifle") - 0.1525).abs() < 1e-6);
+    }
+
+    #[test]
+    fn muzzle_flash_size_eased_matches_legacy_at_ends_and_composes_with_flicker_and_scale() {
+        let base = MUZZLE_FLASH_BASE_SCALE;
+        let famp = MUZZLE_FLASH_FLICKER_AMP;
+        assert!((famp - 0.08).abs() < 1e-6, "flicker amp {famp}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+        for id in ids {
+            let sc = muzzle_flash_scale(id);
+            let floor = base * sc;
+            for t in [0.0_f32, 1.0, -1.0, 2.0] {
+                let eased = muzzle_flash_size_eased(t, id);
+                let legacy = muzzle_flash_size(t, id);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "{id} t={t}: eased {eased} vs legacy {legacy}"
+                );
+            }
+            for t in [0.25_f32, 0.5, 0.75] {
+                let eased = muzzle_flash_size_eased(t, id);
+                let legacy = muzzle_flash_size(t, id);
+                assert!(
+                    eased <= legacy - 1e-3,
+                    "{id} t={t}: eased {eased} not strictly below legacy {legacy}"
+                );
+                assert!(
+                    eased >= floor - 1e-6,
+                    "{id} t={t}: eased {eased} below floor {floor}"
+                );
+            }
+            let e = muzzle_flash_size_eased(0.5, id);
+            let legacy_mid = muzzle_flash_size(0.5, id);
+            for now in [0.0_f32, 0.013, 0.31, 1.7] {
+                let v = e * muzzle_flash_flicker(now);
+                assert!(v.is_finite(), "{id} now={now}: non-finite {v}");
+                let lo = e * (1.0 - famp) - 1e-5;
+                let hi = e * (1.0 + famp) + 1e-5;
+                assert!(
+                    v >= lo && v <= hi,
+                    "{id} now={now}: {v} outside {lo}..={hi}"
+                );
+                assert!(
+                    v <= legacy_mid * (1.0 + famp) + 1e-5,
+                    "{id} now={now}: {v} exceeds legacy bound"
+                );
+                assert_eq!(
+                    v.to_bits(),
+                    (e * muzzle_flash_flicker(now)).to_bits(),
+                    "{id} now={now}: non-deterministic"
                 );
             }
         }
