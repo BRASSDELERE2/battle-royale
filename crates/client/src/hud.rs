@@ -300,8 +300,16 @@
 //!   [`reload_progress`] * 100% (`1 - reloading / reload_s` clamped to
 //!   `0..=1`) and whose fill colour lerps from warm amber
 //!   [`RELOAD_BAR_COLOR`] toward bright pale gold [`RELOAD_BAR_DONE_COLOR`]
-//!   via [`reload_bar_fill_color`] as the reload nears completion. When a
-//!   visible reload finishes, the bar flashes full in
+//!   via [`reload_bar_fill_color`] as the reload nears completion. While the
+//!   reload bar is visible the fill's RGB also gently breathes via the pure
+//!   guarded [`reload_bar_breath_scale`] helper (`s = 0.5 + 0.5 * sin(t *
+//!   RELOAD_BAR_BREATH_RAD_PER_S)`, scale `1.0 - RELOAD_BAR_BREATH_AMP * (1.0
+//!   - s)` -> 0.90x at the pulse trough and 1.0x at the crest, non-finite time
+//!   -> 1.0), applied per RGB channel by [`reload_bar_live_color`] (alpha
+//!   preserved, base [`reload_bar_fill_color`] unchanged) and wired into
+//!   `update_reload_bar`'s non-flash branch, so the bar shimmers softly while
+//!   the reload runs and the completion-flash colour branch stays untouched.
+//!   When a visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for a per-weapon flash window
 //!   ([`reload_flash_duration_scale`] / [`reload_flash_duration_for`]) and
 //!   its alpha fades linearly to zero ([`reload_completed_edge`],
@@ -660,6 +668,15 @@ pub const RELOAD_BAR_COLOR: Color = Color::srgba(1.0, 0.78, 0.32, 0.95);
 pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 /// Dark translucent track behind the reload progress bar fill.
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
+/// Fractional dip of the reload progress bar fill's gentle breathing
+/// brightness while a reload is in progress: the fill RGB is multiplied per
+/// channel by `reload_bar_breath_scale(t)` between `1.0 - AMP` (0.90x) at
+/// the pulse trough and 1.0x at the crest, so the warm fill softly dims and
+/// brightens while it fills without ever pushing a channel above 1.0.
+pub const RELOAD_BAR_BREATH_AMP: f32 = 0.10;
+/// Angular rate (radians per second) of the reload progress bar fill's
+/// breathing brightness (~1.26 s per full cycle at 5.0 rad/s).
+pub const RELOAD_BAR_BREATH_RAD_PER_S: f32 = 5.0;
 /// Low-ammo fill colour for the bottom-right ammo-panel bar: deep red at the
 /// dark (resting) end of the pulse when the magazine is at or below a quarter
 /// while the local player is alive and not reloading ([`ammo_bar_color`] /
@@ -2415,6 +2432,35 @@ pub fn reload_bar_fill_color(progress: f32) -> Color {
         lo.blue + (hi.blue - lo.blue) * p,
         lo.alpha + (hi.alpha - lo.alpha) * p,
     )
+}
+
+/// Breathing brightness multiplier for the reload progress bar fill at time
+/// `t` seconds: non-finite `t` returns 1.0 (full base fill, no dimming);
+/// otherwise `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and the
+/// result is `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)`, breathing between
+/// `1.0 - AMP` (0.90x) at the pulse trough and exactly 1.0 at the crest,
+/// with t = 0 at the midpoint (0.95x). Always finite, positive, bounded in
+/// `[1.0 - RELOAD_BAR_BREATH_AMP, 1.0]`, periodic with
+/// `TAU / RELOAD_BAR_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn reload_bar_breath_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * RELOAD_BAR_BREATH_RAD_PER_S).sin();
+    1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)
+}
+
+/// Live fill colour for the reload progress bar at `progress` and time `t`
+/// seconds: the unchanged [`reload_bar_fill_color`]`(progress)` sRGB colour
+/// with each RGB channel multiplied by [`reload_bar_breath_scale`]`(t)` and
+/// alpha preserved, so the bar gently breathes in brightness while a reload
+/// is progressing. Non-finite `t` returns the base fill colour exactly (no
+/// dimming); RGB channels stay in 0.0..=1.0, always finite and
+/// deterministic. Pure.
+pub fn reload_bar_live_color(progress: f32, t: f32) -> Color {
+    let base = reload_bar_fill_color(progress).to_srgba();
+    let m = reload_bar_breath_scale(t);
+    Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)
 }
 
 /// Fill fraction for the bottom-right ammo-panel bar: while actively
@@ -5577,7 +5623,9 @@ type ReloadBarFillQuery<'w, 's> = Query<
 /// [`reload_bar_visible`] holds, fill width `= reload_progress * 100%` and
 /// fill colour lerped from [`RELOAD_BAR_COLOR`] toward
 /// [`RELOAD_BAR_DONE_COLOR`] via [`reload_bar_fill_color`] as progress
-/// approaches 1. When a visible reload finishes ([`reload_completed_edge`])
+/// approaches 1, with its RGB gently breathing in brightness via
+/// [`reload_bar_live_color`] / [`reload_bar_breath_scale`] while visible.
+/// When a visible reload finishes ([`reload_completed_edge`])
 /// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for a
 /// per-weapon window ([`reload_flash_duration_for`], base
 /// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids), alpha fading
@@ -5648,13 +5696,14 @@ fn update_reload_bar(
             0.0
         };
         node.width = Val::Percent(pct);
-        // Visible reload frames heat the fill up toward bright pale gold;
-        // flash-only frames show the faded done colour at 100%; fully hidden
-        // frames reset progress to 0.0 (warm start amber).
+        // Visible reload frames heat the fill up toward bright pale gold and
+        // gently breathe its brightness; flash-only frames show the faded done
+        // colour at 100%; fully hidden frames reset progress to 0.0 (warm
+        // start amber).
         bg.0 = if !visible && flash > 0.0 {
             reload_flash_color_for(flash_timer, weapon_id)
         } else {
-            reload_bar_fill_color(progress)
+            reload_bar_live_color(progress, time.elapsed_secs())
         };
     }
 }
@@ -14499,6 +14548,154 @@ mod tests {
                 (b.red, b.green, b.blue, b.alpha)
             );
         }
+    }
+
+    #[test]
+    fn reload_bar_breath_scale_breathes_bounded_and_guards() {
+        let amp = RELOAD_BAR_BREATH_AMP;
+        let rate = RELOAD_BAR_BREATH_RAD_PER_S;
+        assert!((amp - 0.10).abs() < 1e-6, "amp={amp}");
+        assert!((rate - 5.0).abs() < 1e-6, "rate={rate}");
+        assert!(amp > 0.0 && amp < 1.0);
+        // Non-finite time -> exactly 1.0 (no dimming).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_bar_breath_scale(bad), 1.0, "t={bad}");
+        }
+        let cycle = std::f32::consts::TAU / rate;
+        let crest = std::f32::consts::TAU / (4.0 * rate);
+        let trough = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        assert!(
+            (reload_bar_breath_scale(crest) - 1.0).abs() < 1e-5,
+            "crest={}",
+            reload_bar_breath_scale(crest)
+        );
+        assert!(
+            (reload_bar_breath_scale(trough) - (1.0 - amp)).abs() < 1e-5,
+            "trough={}",
+            reload_bar_breath_scale(trough)
+        );
+        assert!(
+            (reload_bar_breath_scale(0.0) - (1.0 - amp * 0.5)).abs() < 1e-5,
+            "mid={}",
+            reload_bar_breath_scale(0.0)
+        );
+        // Periodic over one full cycle.
+        assert!(
+            (reload_bar_breath_scale(0.31 + cycle) - reload_bar_breath_scale(0.31)).abs() < 1e-4
+        );
+        // Sweep one cycle: finite, positive, bounded, deterministic.
+        let lo = 1.0 - amp - 1e-6;
+        let hi = 1.0 + 1e-6;
+        for i in 0..200u32 {
+            let t = cycle * (i as f32) / 199.0;
+            let s = reload_bar_breath_scale(t);
+            assert!(s.is_finite() && s > 0.0, "t={t} s={s}");
+            assert!(s >= lo && s <= hi, "t={t} s={s}");
+            assert_eq!(s, reload_bar_breath_scale(t), "t={t}");
+        }
+    }
+
+    #[test]
+    fn reload_bar_live_color_breathes_base_and_guards() {
+        let crest = std::f32::consts::TAU / (4.0 * RELOAD_BAR_BREATH_RAD_PER_S);
+        let trough = 3.0 * crest;
+        for progress in [-0.5f32, 0.0, 0.35, 0.5, 1.0, 2.0, f32::NAN] {
+            let base = reload_bar_fill_color(progress).to_srgba();
+            for t in [0.0f32, 0.31, crest, trough] {
+                let live = reload_bar_live_color(progress, t).to_srgba();
+                let m = reload_bar_breath_scale(t);
+                assert!(
+                    (live.alpha - base.alpha).abs() < 1e-6,
+                    "progress={progress} t={t}"
+                );
+                for (ch, want) in [
+                    (live.red, base.red * m),
+                    (live.green, base.green * m),
+                    (live.blue, base.blue * m),
+                ] {
+                    assert!(
+                        (ch - want).abs() < 1e-5,
+                        "progress={progress} t={t} ch={ch} want={want}"
+                    );
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0).contains(&ch),
+                        "progress={progress} t={t} ch={ch}"
+                    );
+                }
+            }
+            // Bad time -> base colour exactly (no dimming fallback).
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let live = reload_bar_live_color(progress, bad).to_srgba();
+                assert!(
+                    (live.red - base.red).abs() < 1e-6,
+                    "progress={progress} t={bad}"
+                );
+                assert!(
+                    (live.green - base.green).abs() < 1e-6,
+                    "progress={progress} t={bad}"
+                );
+                assert!(
+                    (live.blue - base.blue).abs() < 1e-6,
+                    "progress={progress} t={bad}"
+                );
+                assert!(
+                    (live.alpha - base.alpha).abs() < 1e-6,
+                    "progress={progress} t={bad}"
+                );
+            }
+            // Crest -> base RGBA exactly.
+            let live_crest = reload_bar_live_color(progress, crest).to_srgba();
+            assert!(
+                (live_crest.red - base.red).abs() < 1e-6,
+                "progress={progress}"
+            );
+            assert!(
+                (live_crest.green - base.green).abs() < 1e-6,
+                "progress={progress}"
+            );
+            assert!(
+                (live_crest.blue - base.blue).abs() < 1e-6,
+                "progress={progress}"
+            );
+            assert!(
+                (live_crest.alpha - base.alpha).abs() < 1e-6,
+                "progress={progress}"
+            );
+            // Trough -> RGB dimmed by 1 - AMP, alpha preserved.
+            let live_trough = reload_bar_live_color(progress, trough).to_srgba();
+            let dim = 1.0 - RELOAD_BAR_BREATH_AMP;
+            assert!(
+                (live_trough.red - base.red * dim).abs() < 1e-5,
+                "progress={progress}"
+            );
+            assert!(
+                (live_trough.green - base.green * dim).abs() < 1e-5,
+                "progress={progress}"
+            );
+            assert!(
+                (live_trough.blue - base.blue * dim).abs() < 1e-5,
+                "progress={progress}"
+            );
+            assert!(
+                (live_trough.alpha - base.alpha).abs() < 1e-6,
+                "progress={progress}"
+            );
+            // Deterministic.
+            let a = reload_bar_live_color(progress, 0.31).to_srgba();
+            let b = reload_bar_live_color(progress, 0.31).to_srgba();
+            assert_eq!(
+                (a.red, a.green, a.blue, a.alpha),
+                (b.red, b.green, b.blue, b.alpha),
+                "progress={progress}"
+            );
+        }
+        // t = 0 is the midpoint (0.95x of base).
+        let base = reload_bar_fill_color(0.5).to_srgba();
+        let mid = reload_bar_live_color(0.5, 0.0).to_srgba();
+        assert!((mid.red - base.red * 0.95).abs() < 1e-5);
+        assert!((mid.green - base.green * 0.95).abs() < 1e-5);
+        assert!((mid.blue - base.blue * 0.95).abs() < 1e-5);
+        assert!((mid.alpha - base.alpha).abs() < 1e-6);
     }
 
     #[test]
