@@ -228,7 +228,15 @@
 //!   duration), written to the pooled node's `UiTransform.translation` y as
 //!   `-slide` (negative Y = upward because screen Y grows downward);
 //!   non-finite timer/duration or non-positive duration returns 0 px, bounded
-//!   `0.0..=ZONE_BANNER_SLIDE_PX`.
+//!   `0.0..=ZONE_BANNER_SLIDE_PX`. During the final [`ZONE_BANNER_FADE_S`]
+//!   seconds of its fade tail the banner also drifts upward by up to
+//!   [`ZONE_BANNER_EXIT_PX`] (6 px) via the pure guarded
+//!   [`zone_banner_exit_px`] helper (0 while `timer >= ZONE_BANNER_FADE_S`,
+//!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
+//!   timers; non-finite timer returns 0 px), composed on
+//!   `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
+//!   screen), so fading warnings lift away rather than just dissolving in
+//!   place; alpha/tint/font/slide behaviour unchanged.
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
@@ -537,6 +545,12 @@ pub const ZONE_BANNER_POP_S: f32 = 0.3;
 /// position and slides linearly down to rest over [`ZONE_BANNER_POP_S`] via
 /// [`zone_banner_slide_px`], in sync with the arm-time font-size pop.
 pub const ZONE_BANNER_SLIDE_PX: f32 = 10.0;
+/// Upward exit-float distance (HUD px) of the zone shrink warning banner
+/// during its fade-out tail: while the banner fades over its last
+/// [`ZONE_BANNER_FADE_S`] seconds it also drifts up by up to this many
+/// pixels via [`zone_banner_exit_px`], so fading warnings lift away rather
+/// than just dissolving in place.
+pub const ZONE_BANNER_EXIT_PX: f32 = 6.0;
 /// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
 /// identical to the previous inline colour. Interpolated toward
 /// [`ZONE_BANNER_TINT_CREST_RGB`] by [`zone_banner_tint_at`].
@@ -1302,6 +1316,25 @@ pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0);
     ZONE_BANNER_SLIDE_PX * (1.0 - t)
+}
+
+/// Upward exit-float offset (HUD px, positive = upward drift, applied by
+/// subtracting from `UiTransform.translation` y because negative Y is upward
+/// on screen) of the zone shrink warning banner during its fade-out tail at
+/// remaining `timer` seconds: non-finite `timer` returns 0.0 (no drift);
+/// otherwise `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)` and returns
+/// `ZONE_BANNER_EXIT_PX * (1.0 - remaining / ZONE_BANNER_FADE_S)`, so the
+/// banner holds its resting height while `timer >= ZONE_BANNER_FADE_S` and
+/// drifts linearly upward from 0 to `ZONE_BANNER_EXIT_PX` (6 px) as the
+/// timer runs from the start of the fade tail down to 0 (clamping at 6 px
+/// for negative timers). Always finite, bounded `0.0..=ZONE_BANNER_EXIT_PX`,
+/// non-increasing as `timer` grows, deterministic. Pure.
+pub fn zone_banner_exit_px(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
+    ZONE_BANNER_EXIT_PX * (1.0 - remaining / ZONE_BANNER_FADE_S)
 }
 
 /// sRGB tint of the zone shrink warning banner at time `t` seconds: a sine
@@ -5271,7 +5304,10 @@ fn update_hud(
     // ZONE_BANNER_POP_S of banner age. In sync with that pop, it slides down
     // into place at arm time: zone_banner_slide_px px above rest (negative Y
     // = upward, applied as -slide) easing linearly down to rest over
-    // ZONE_BANNER_POP_S via UiTransform.
+    // ZONE_BANNER_POP_S via UiTransform. During the fade tail it also drifts
+    // upward by up to ZONE_BANNER_EXIT_PX px (zone_banner_exit_px): the
+    // translation y is -(slide + exit) (negative Y = upward on screen), so
+    // fading warnings lift away rather than just dissolving in place.
     for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -5287,11 +5323,15 @@ fn update_hud(
             if font.font_size != next {
                 font.font_size = next;
             }
-            // Synced settle slide: negative Y translation moves the banner up
-            // above its resting spot on screen (screen Y grows downward),
-            // easing linearly down to rest over the pop window.
+            // Synced settle slide plus fade-tail upward exit drift: negative Y
+            // translation moves the banner up above its resting spot on screen
+            // (screen Y grows downward), easing linearly down to rest over the
+            // pop window; in the fade tail the exit float adds to that upward
+            // offset (-(slide + exit)), so fading warnings lift away rather
+            // than just dissolving in place.
             let slide = zone_banner_slide_px(hud.zone_banner_timer, ZONE_BANNER_S);
-            let target = Val2::new(Val::Px(0.0), Val::Px(-slide));
+            let exit = zone_banner_exit_px(hud.zone_banner_timer);
+            let target = Val2::new(Val::Px(0.0), Val::Px(-(slide + exit)));
             if tr.translation != target {
                 tr.translation = target;
             }
@@ -10406,6 +10446,137 @@ mod tests {
                 zone_banner_slide_px(timer, total).to_bits(),
                 "f={f}"
             );
+        }
+    }
+
+    #[test]
+    fn zone_banner_exit_px_drifts_up_and_guards() {
+        let exit = ZONE_BANNER_EXIT_PX;
+        let fade = ZONE_BANNER_FADE_S;
+        let ttl = ZONE_BANNER_S;
+        assert!((exit - 6.0).abs() < 1e-6, "exit={exit}");
+        assert!((fade - 0.6).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 2.5).abs() < 1e-6, "ttl={ttl}");
+        assert!(exit > 0.0 && exit <= 12.0, "exit={exit}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        // Non-finite timers never drift.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_banner_exit_px(bad), 0.0, "timer={bad}");
+        }
+        // Rest while alive and right at the start of the fade tail.
+        for timer in [ttl, 1.5, fade + 0.3, fade] {
+            let got = zone_banner_exit_px(timer);
+            assert!(got.abs() < 1e-6, "timer={timer} got={got}");
+        }
+        // Expiry and negative timers clamp at the full exit distance.
+        let zero = zone_banner_exit_px(0.0);
+        assert!((zero - exit).abs() < 1e-5, "zero={zero}");
+        let neg = zone_banner_exit_px(-0.4);
+        assert!((neg - exit).abs() < 1e-5, "neg={neg}");
+        // Linear drift through the fade tail: 75% remaining -> 25% drifted.
+        let q3 = zone_banner_exit_px(fade * 0.75);
+        assert!((q3 - exit * 0.25).abs() < 1e-5, "q3={q3}");
+        let half = zone_banner_exit_px(fade * 0.5);
+        assert!((half - exit * 0.5).abs() < 1e-5, "half={half}");
+        let q1 = zone_banner_exit_px(fade * 0.25);
+        assert!((q1 - exit * 0.75).abs() < 1e-5, "q1={q1}");
+
+        // Ascending sweep toward expiry: finite, bounded, deterministic and
+        // non-increasing as timer grows (drift shrinks as timer grows).
+        let mut prev = zone_banner_exit_px(0.0);
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let a = zone_banner_exit_px(timer);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (0.0..=exit + 1e-5).contains(&a),
+                "i={i} timer={timer} a={a}"
+            );
+            assert!(prev >= a - 1e-6, "i={i} prev={prev} a={a}");
+            prev = a;
+            assert_eq!(a.to_bits(), zone_banner_exit_px(timer).to_bits(), "i={i}");
+        }
+    }
+
+    #[test]
+    fn zone_banner_exit_px_composes_with_slide_in() {
+        let exit = ZONE_BANNER_EXIT_PX;
+        let ttl = ZONE_BANNER_S;
+        let fade = ZONE_BANNER_FADE_S;
+        let pop = ZONE_BANNER_POP_S;
+        let slide_px = ZONE_BANNER_SLIDE_PX;
+        // The slide-in pop window and the fade tail never overlap.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        // Arm time: full settle slide above rest, no exit drift yet.
+        let arm_slide = zone_banner_slide_px(ttl, ttl);
+        let arm_exit = zone_banner_exit_px(ttl);
+        let arm_combined = -(arm_slide + arm_exit);
+        assert!((arm_slide - slide_px).abs() < 1e-5, "arm_slide={arm_slide}");
+        assert!(arm_exit.abs() < 1e-6, "arm_exit={arm_exit}");
+        assert!(
+            (arm_combined - -slide_px).abs() < 1e-5,
+            "arm_combined={arm_combined}"
+        );
+
+        // Pop end: settled at rest, still no exit drift.
+        let end_timer = ttl - pop;
+        let end_slide = zone_banner_slide_px(end_timer, ttl);
+        let end_exit = zone_banner_exit_px(end_timer);
+        let end_combined = -(end_slide + end_exit);
+        assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
+        assert!(end_exit.abs() < 1e-6, "end_exit={end_exit}");
+        assert!(end_combined.abs() < 1e-5, "end_combined={end_combined}");
+
+        // Mid-life and fade start: resting at zero, no drift.
+        let mid_slide = zone_banner_slide_px(1.2, ttl);
+        let mid_exit = zone_banner_exit_px(1.2);
+        let mid_combined = -(mid_slide + mid_exit);
+        assert!(mid_exit.abs() < 1e-6, "mid_exit={mid_exit}");
+        assert!(mid_combined.abs() < 1e-6, "mid_combined={mid_combined}");
+        let fade_slide = zone_banner_slide_px(fade, ttl);
+        let fade_exit = zone_banner_exit_px(fade);
+        let fade_combined = -(fade_slide + fade_exit);
+        assert!(fade_exit.abs() < 1e-6, "fade_exit={fade_exit}");
+        assert!(fade_combined.abs() < 1e-6, "fade_combined={fade_combined}");
+
+        // Mid-fade: no slide left, half the exit drift upward (negative Y).
+        let half_timer = fade * 0.5;
+        let half_slide = zone_banner_slide_px(half_timer, ttl);
+        let half_exit = zone_banner_exit_px(half_timer);
+        let half_combined = -(half_slide + half_exit);
+        assert!(half_slide.abs() < 1e-6, "half_slide={half_slide}");
+        assert!(
+            (half_exit - exit * 0.5).abs() < 1e-5,
+            "half_exit={half_exit}"
+        );
+        assert!(
+            (half_combined - -(exit * 0.5)).abs() < 1e-5,
+            "half_combined={half_combined}"
+        );
+
+        // Expiry: full exit drift upward.
+        let zero_slide = zone_banner_slide_px(0.0, ttl);
+        let zero_exit = zone_banner_exit_px(0.0);
+        let zero_combined = -(zero_slide + zero_exit);
+        assert!((zero_exit - exit).abs() < 1e-5, "zero_exit={zero_exit}");
+        assert!(
+            (zero_combined - -exit).abs() < 1e-5,
+            "zero_combined={zero_combined}"
+        );
+
+        // Whole-lifetime sweep: the combined offset is finite, deterministic
+        // and reaches the full upward drift at expiry.
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let combined = -(zone_banner_slide_px(timer, ttl) + zone_banner_exit_px(timer));
+            assert!(combined.is_finite(), "i={i} combined={combined}");
+            let again = -(zone_banner_slide_px(timer, ttl) + zone_banner_exit_px(timer));
+            assert_eq!(combined.to_bits(), again.to_bits(), "i={i}");
+            if i == 0 {
+                assert!((combined - -exit).abs() < 1e-5, "combined={combined}");
+            }
         }
     }
 
