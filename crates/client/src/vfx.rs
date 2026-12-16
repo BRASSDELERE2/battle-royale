@@ -39,7 +39,13 @@
 //! windows scale together with the per-weapon lifetime multiplier
 //! [`decal_life_scale`] carried in [`VfxEvent::ImpactDecal`]
 //! (see [`decal_fade_scale_scaled`]), so heavy guns' scorch marks linger a
-//! little longer and the SMG's clear faster. Emission sites
+//! little longer and the SMG's clear faster. Every freshly placed decal also
+//! plays a brief one-shot spawn pop ([`decal_spawn_pop`]): it appears at
+//! `1.25x` its jittered full size at placement and decays linearly back to
+//! `1.0` over [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to `1.0`),
+//! multiplied into the pooled scale before the hold/fade, so each impact
+//! stamps in with a quick pop before settling to its jittered full size.
+//! Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
 //! local and remote shot world hits); this module owns all entities.
@@ -139,6 +145,14 @@ pub const DECAL_HOLD_S: f32 = 10.0;
 pub const DECAL_FADE_S: f32 = 2.0;
 /// Total pooled scorch decal lifetime (s): hold plus fade.
 pub const DECAL_LIFETIME_S: f32 = DECAL_HOLD_S + DECAL_FADE_S;
+/// Duration (seconds) of the one-shot spawn pop on a freshly placed scorch
+/// decal: the pop factor starts at `1.0 + DECAL_SPAWN_POP_AMP` and decays
+/// linearly back to `1.0` over this window, then holds at full size.
+pub const DECAL_SPAWN_POP_S: f32 = 0.08;
+/// Fractional extra scale at the instant a scorch decal is placed: the pop
+/// factor peaks at `1.0 + AMP` (1.25x) so each impact stamp visibly pops in
+/// before settling to its jittered base size.
+pub const DECAL_SPAWN_POP_AMP: f32 = 0.25;
 
 /// World placement for a scorch decal stuck to a surface hit at `point`
 /// with outward `normal`.
@@ -250,6 +264,24 @@ pub fn decal_fade_scale_scaled(age: f32, life_scale: f32) -> f32 {
     1.0 - (age - hold) / fade
 }
 
+/// One-shot spawn pop factor for a scorch decal at `age` seconds since
+/// placement: `1.0` for non-finite `age` or once `age >= DECAL_SPAWN_POP_S`;
+/// `1.0 + DECAL_SPAWN_POP_AMP` (1.25) at `age <= 0.0`; otherwise
+/// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+/// to rest. Multiplied with [`decal_fade_scale_scaled`] when driving the
+/// pooled decal transform scale. Bounded `1.0..=1.25`, finite and
+/// deterministic. Pure.
+pub fn decal_spawn_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + DECAL_SPAWN_POP_AMP;
+    }
+    let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
+    1.0 + DECAL_SPAWN_POP_AMP * (1.0 - t)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble).
@@ -347,7 +379,10 @@ pub struct VfxPool {
 /// Per-slot state for a pooled scorch decal: its pre-spawned entity, the
 /// jittered full-size edge length, age since last placement and whether the
 /// slot is currently showing. Scale is faded from `base_scale` via
-/// [`decal_fade_scale_scaled`] because all decals share one material.
+/// [`decal_fade_scale_scaled`] and popped in on placement via
+/// [`decal_spawn_pop`] because all decals share one material: the transform
+/// scale is `base_scale * decal_fade_scale_scaled(age, life_scale) *
+/// decal_spawn_pop(age)`.
 #[derive(Clone, Copy)]
 pub struct Decal {
     pub entity: Entity,
@@ -1841,7 +1876,8 @@ fn update_vfx(
         }
     }
 
-    // --- scorch decals: hold full size, then shrink linearly and hide ---
+    // --- scorch decals: brief spawn pop, hold full size, then shrink
+    // linearly and hide ---
     for d in pool.decals.iter_mut() {
         if !d.active {
             continue;
@@ -1856,7 +1892,7 @@ fn update_vfx(
             continue;
         }
         if let Ok((mut tf, _)) = transforms.get_mut(d.entity) {
-            tf.scale = Vec3::splat(d.base_scale * s);
+            tf.scale = Vec3::splat(d.base_scale * s * decal_spawn_pop(d.age));
         }
     }
 
@@ -3818,6 +3854,117 @@ mod tests {
             assert!(s <= prev + 1e-6, "increased at {age}: {prev} -> {s}");
             assert_eq!(s, decal_fade_scale_scaled(age, sniper), "nondeterministic");
             prev = s;
+        }
+    }
+
+    #[test]
+    fn decal_spawn_pop_pops_and_settles() {
+        let s = DECAL_SPAWN_POP_S;
+        let amp = DECAL_SPAWN_POP_AMP;
+        assert!((s - 0.08).abs() < 1e-6, "pop duration {s}");
+        assert!((amp - 0.25).abs() < 1e-6, "pop amp {amp}");
+        assert!(s.is_finite() && s > 0.0, "pop duration {s}");
+        assert!(amp.is_finite() && amp > 0.0 && amp < 1.0, "pop amp {amp}");
+        // Placement instant and negative age both pop at full 1.25x.
+        assert!((decal_spawn_pop(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((decal_spawn_pop(0.0) - 1.25).abs() < 1e-6);
+        assert!((decal_spawn_pop(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        // End of the window and beyond settle exactly at rest.
+        assert!((decal_spawn_pop(s) - 1.0).abs() < 1e-6);
+        assert!((decal_spawn_pop(s * 2.0) - 1.0).abs() < 1e-6);
+        // Halfway through the window the pop has decayed halfway.
+        assert!((decal_spawn_pop(s * 0.5) - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((decal_spawn_pop(s * 0.5) - 1.125).abs() < 1e-5);
+        // Non-finite ages map to rest exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(decal_spawn_pop(bad), 1.0, "non-finite age {bad}");
+        }
+        // Sweep 100 samples: finite, bounded, non-increasing, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = -0.05 + (s * 1.5 + 0.05) * i as f32 / 99.0;
+            let p = decal_spawn_pop(age);
+            assert!(p.is_finite(), "not finite at {age}: {p}");
+            assert!(
+                p >= 1.0 - 1e-6 && p <= 1.0 + amp + 1e-6,
+                "out of range at {age}: {p}"
+            );
+            assert!(p <= prev + 1e-6, "increased at {age}: {prev} -> {p}");
+            assert_eq!(p, decal_spawn_pop(age), "not deterministic at {age}");
+            prev = p;
+        }
+    }
+
+    #[test]
+    fn decal_spawn_pop_composes_with_fade_and_base_scale() {
+        let base = DECAL_SIZE_M;
+        let amp = DECAL_SPAWN_POP_AMP;
+        for life_scale in [1.0f32, 1.15, 0.85] {
+            let ages = [
+                0.0f32,
+                0.02,
+                0.04,
+                0.08,
+                1.0,
+                DECAL_HOLD_S * life_scale,
+                DECAL_HOLD_S * life_scale + DECAL_FADE_S * life_scale * 0.5,
+                DECAL_LIFETIME_S * life_scale,
+                DECAL_LIFETIME_S * life_scale * 1.5,
+            ];
+            for age in ages {
+                let composed =
+                    base * decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age);
+                assert!(
+                    composed.is_finite() && composed >= 0.0,
+                    "life_scale {life_scale} age {age}: bad composed {composed}"
+                );
+                if age == 0.0 {
+                    assert!(
+                        (composed - base * (1.0 + amp)).abs() < 1e-5,
+                        "life_scale {life_scale} age 0: {composed}"
+                    );
+                } else if age >= DECAL_SPAWN_POP_S {
+                    let rest = base * decal_fade_scale_scaled(age, life_scale);
+                    assert!(
+                        (composed - rest).abs() < 1e-6,
+                        "life_scale {life_scale} age {age}: {composed} vs {rest}"
+                    );
+                } else {
+                    // Still inside the pop window: the decal is larger than
+                    // its full size, decaying linearly toward it.
+                    let expected = base
+                        * decal_fade_scale_scaled(age, life_scale)
+                        * (1.0 + amp * (1.0 - age / DECAL_SPAWN_POP_S));
+                    assert!(
+                        (composed - expected).abs() < 1e-5 && composed > base,
+                        "life_scale {life_scale} age {age}: {composed} vs {expected}"
+                    );
+                }
+                let end_of_fade = DECAL_HOLD_S * life_scale + DECAL_FADE_S * life_scale;
+                if age >= DECAL_LIFETIME_S * life_scale {
+                    assert!(
+                        composed <= 1e-6,
+                        "life_scale {life_scale} age {age}: should be hidden, got {composed}"
+                    );
+                }
+                if age >= end_of_fade {
+                    assert_eq!(
+                        composed, 0.0,
+                        "life_scale {life_scale} age {age}: should be hidden"
+                    );
+                }
+                let again = base * decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age);
+                assert_eq!(composed, again, "nondeterministic at {age}");
+            }
+            // Right at the end of the pop window the pop no longer contributes.
+            let at_pop_end = base
+                * decal_fade_scale_scaled(DECAL_SPAWN_POP_S, life_scale)
+                * decal_spawn_pop(DECAL_SPAWN_POP_S);
+            let rest = base * decal_fade_scale_scaled(DECAL_SPAWN_POP_S, life_scale);
+            assert!(
+                (at_pop_end - rest).abs() < 1e-6,
+                "life_scale {life_scale}: {at_pop_end} vs {rest}"
+            );
         }
     }
 
