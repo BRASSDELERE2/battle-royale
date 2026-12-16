@@ -76,17 +76,21 @@
 //! bit-identical.
 //!
 //! Viewmodel sprint pose: the carry dip, pull-back and view-axis cant come
-//! from [`viewmodel_sprint_pose`], i.e. the eased sprint pose weight scaled
-//! per equipped weapon by [`viewmodel_sprint_scale`] (sniper deepest carry
-//! pose, lmg and shotgun close behind, smg shallowest, rifle baseline). The
-//! easing response rate also scales per weapon via
+//! from the runtime eased helper [`viewmodel_sprint_pose_eased`], i.e. the
+//! raw sprint pose weight mapped through the cubic smoothstep
+//! [`viewmodel_sprint_weight_eased`] (zero slope at rest and full sprint,
+//! midpoint preserved) and scaled per equipped weapon by
+//! [`viewmodel_sprint_scale`] (sniper deepest carry pose, lmg and shotgun
+//! close behind, smg shallowest, rifle baseline). The legacy linear
+//! [`viewmodel_sprint_pose`] remains for compatibility and tests. The easing
+//! response rate also scales per weapon via
 //! [`viewmodel_sprint_response_scale`] / [`sprint_pose_step_for`] (sniper
 //! 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0), so heavy
 //! weapons ease into and out of the sprint carry pose a little slower while
-//! the SMG snaps in and out quicker; the pose amplitude scaling
-//! ([`viewmodel_sprint_scale`], [`viewmodel_sprint_pose`]) and all
-//! offsets/constants stay unchanged. The weight is exactly `0.0` at rest,
-//! leaving the resting pose and rotation bit-identical.
+//! the SMG snaps in and out quicker; raw smoothing via
+//! [`sprint_pose_step_for`] and all offsets/constants stay unchanged. The
+//! weight is exactly `0.0` at rest, leaving the resting pose and rotation
+//! bit-identical.
 //!
 //! Viewmodel dry-fire click: the empty-click down/back nudge comes from
 //! [`dry_fire_kick_offset`] scaled per weapon by [`viewmodel_dry_fire_scale`]
@@ -5374,16 +5378,55 @@ pub fn viewmodel_sprint_scale(weapon_id: &str) -> f32 {
     }
 }
 
-/// Per-weapon viewmodel sprint pose weight from the eased pose `weight`
-/// (0.0 = rest, 1.0 = full sprint): non-finite weight yields exactly 0.0,
-/// otherwise `weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)`.
+/// Display-time cubic smoothstep easing for the viewmodel sprint pose
+/// weight: non-finite `weight` -> `0.0`; otherwise `w = weight.clamp(0.0, 1.0)`
+/// and `w * w * (3.0 - 2.0 * w)`. Guards, endpoints and midpoint are preserved
+/// (`0.0` -> `0.0`, `0.5` -> `0.5`, `1.0` -> `1.0`), with zero slope at rest
+/// and full sprint so the carry pose settles softly into and out of the
+/// sprint dip; a quarter weight eases to `0.15625` and three quarters to
+/// `0.84375`. The raw [`LocalPlayer::sprint_pose`] weight is still smoothed
+/// per frame via [`sprint_pose_step_for`] in `update_viewmodel`; only the
+/// display weight is mapped through this helper via
+/// [`viewmodel_sprint_pose_eased`]. Bounded `0.0..=1.0`, non-decreasing,
+/// finite and deterministic. Pure.
+pub fn viewmodel_sprint_weight_eased(weight: f32) -> f32 {
+    if !weight.is_finite() {
+        return 0.0;
+    }
+    let w = weight.clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
+}
+
+/// Legacy linear per-weapon viewmodel sprint pose weight from the eased pose
+/// `weight` (0.0 = rest, 1.0 = full sprint): non-finite weight yields exactly
+/// 0.0, otherwise `weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)`.
 /// Exactly 0.0 at rest so the resting pose/rotation is unchanged; bounded
-/// `0.0..=1.5`; finite and deterministic. Pure.
+/// `0.0..=1.5`; finite and deterministic. Pure. Kept for compatibility and
+/// tests; the runtime maps the display weight through the cubic smoothstep
+/// [`viewmodel_sprint_weight_eased`] via [`viewmodel_sprint_pose_eased`].
+#[allow(dead_code)] // legacy linear viewmodel sprint-pose curve kept for compatibility and tests; runtime uses viewmodel_sprint_pose_eased
 pub fn viewmodel_sprint_pose(weight: f32, weapon_id: &str) -> f32 {
     if !weight.is_finite() {
         return 0.0;
     }
     weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)
+}
+
+/// Per-weapon viewmodel sprint pose weight for runtime display from the eased
+/// pose `weight` (0.0 = rest, 1.0 = full sprint): non-finite weight yields
+/// exactly 0.0, otherwise
+/// `viewmodel_sprint_weight_eased(weight) * viewmodel_sprint_scale(weapon_id)`.
+/// This maps the display weight through the cubic smoothstep
+/// [`viewmodel_sprint_weight_eased`] (zero slope at rest and full sprint,
+/// midpoint preserved, quarter `0.15625` and three quarters `0.84375`) while
+/// per-weapon scaling stays identical to the legacy linear
+/// [`viewmodel_sprint_pose`]. Exactly 0.0 at rest so the resting pose/rotation
+/// is unchanged; bounded `0.0..=1.5`; finite and deterministic. Pure.
+pub fn viewmodel_sprint_pose_eased(weight: f32, weapon_id: &str) -> f32 {
+    if !weight.is_finite() {
+        return 0.0;
+    }
+    viewmodel_sprint_weight_eased(weight) * viewmodel_sprint_scale(weapon_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -6388,7 +6431,7 @@ fn update_viewmodel(
     // back to exactly 0.0 at rest (any non-sprint move state). The easing
     // rate scales per equipped weapon (heavy guns lower/raise a little
     // slower, SMG snaps in/out quicker, rifle baseline) while the pose
-    // amplitude stays on `viewmodel_sprint_pose`.
+    // amplitude stays on `viewmodel_sprint_pose_eased`.
     viewmodel.sprint_pose = sprint_pose_step_for(
         viewmodel.sprint_pose,
         sprint_pose_target(local.state.move_state),
@@ -6504,11 +6547,14 @@ fn update_viewmodel(
     // pose bit-identical.
     let land_extra =
         viewmodel_landing_offset(land_dip_weight_eased(local.land_dip), &local.weapon.id);
-    // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The
-    // weight scales per equipped weapon (heavy guns deeper carry pose, SMG
-    // shallower; easing rate/constants unchanged), and is exactly 0.0 at
-    // rest so the resting pose/rotation stays bit-identical.
-    let sp = viewmodel_sprint_pose(viewmodel.sprint_pose, &local.weapon.id);
+    // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The raw
+    // weight is smoothed per frame via `sprint_pose_step_for`; only the
+    // display weight is mapped through the cubic smoothstep
+    // `viewmodel_sprint_weight_eased` via `viewmodel_sprint_pose_eased`
+    // (zero slope at rest and full sprint, midpoint preserved; per-weapon
+    // scaling unchanged). It is exactly 0.0 at rest so the resting
+    // pose/rotation stays bit-identical.
+    let sp = viewmodel_sprint_pose_eased(viewmodel.sprint_pose, &local.weapon.id);
     // Viewmodel recoil kick: the raw `local.recoil` weight decays linearly per
     // frame via `viewmodel_kick_decay`; only the display weight is mapped
     // through the cubic smoothstep `viewmodel_recoil_weight_eased` so the
@@ -16303,6 +16349,160 @@ mod tests {
             let p = viewmodel_sprint_pose(weight, "rifle");
             assert!((p - weight).abs() < 1e-6, "rifle weight {weight} gave {p}");
         }
+    }
+
+    #[test]
+    fn viewmodel_sprint_weight_eased_settles_smoothly() {
+        // Non-finite weights yield exactly 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let eased = viewmodel_sprint_weight_eased(bad);
+            assert_eq!(eased, 0.0, "weight {bad} gave {eased}");
+        }
+        // Non-positive weights clamp to exactly 0.0.
+        for low in [0.0_f32, -0.5] {
+            let eased = viewmodel_sprint_weight_eased(low);
+            assert_eq!(eased, 0.0, "weight {low} gave {eased}");
+        }
+        // Weights at or above 1.0 clamp to exactly 1.0.
+        for high in [1.0_f32, 2.0] {
+            let eased = viewmodel_sprint_weight_eased(high);
+            assert!((eased - 1.0).abs() < 1e-6, "weight {high} gave {eased}");
+        }
+        // Cubic smoothstep interior values: quarter 0.15625, midpoint 0.5,
+        // three quarters 0.84375.
+        let quarter = viewmodel_sprint_weight_eased(0.25);
+        assert!((quarter - 0.15625).abs() < 1e-6, "quarter gave {quarter}");
+        let half = viewmodel_sprint_weight_eased(0.5);
+        assert!((half - 0.5).abs() < 1e-6, "half gave {half}");
+        let three_quarter = viewmodel_sprint_weight_eased(0.75);
+        assert!(
+            (three_quarter - 0.84375).abs() < 1e-6,
+            "three quarters gave {three_quarter}"
+        );
+        // Zero slope near rest: 0.01 eases well below linear (<= 1e-3).
+        let near_rest = viewmodel_sprint_weight_eased(0.01);
+        assert!(
+            (0.0..=1e-3).contains(&near_rest),
+            "near rest gave {near_rest}"
+        );
+        // Zero slope near full sprint: 0.99 already within 1e-3 of 1.0.
+        let near_full = viewmodel_sprint_weight_eased(0.99);
+        assert!(
+            (0.999..=1.0 + 1e-5).contains(&near_full),
+            "near full gave {near_full}"
+        );
+        // Sweep the whole range: finite, bounded, non-decreasing and
+        // deterministic at every sample.
+        let mut prev = 0.0_f32;
+        for step in 0..=100 {
+            let w = step as f32 / 99.0;
+            let v = viewmodel_sprint_weight_eased(w);
+            assert!(v.is_finite(), "weight {w} gave {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "weight {w} gave {v}");
+            assert!(v >= prev - 1e-5, "weight {w} fell: {v} < {prev}");
+            prev = v;
+        }
+        let a = viewmodel_sprint_weight_eased(0.37);
+        let b = viewmodel_sprint_weight_eased(0.37);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn viewmodel_sprint_pose_eased_matches_legacy_and_smoothsteps_interior() {
+        let quarter = 0.25_f32;
+        let half = 0.5_f32;
+        let three = 0.75_f32;
+        let ids = ["sniper", "lmg", "shotgun", "smg", "rifle", ""];
+        // Endpoint and guard parity with the legacy linear helper across all
+        // ids: rest, full, over-full, negative and non-finite weights.
+        for id in ids {
+            for weight in [
+                0.0_f32,
+                1.0,
+                2.0,
+                -0.5,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let eased = viewmodel_sprint_pose_eased(weight, id);
+                let legacy = viewmodel_sprint_pose(weight, id);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "{id} weight {weight}: eased {eased} vs legacy {legacy}"
+                );
+            }
+            // Guards yield exactly 0.0.
+            for bad in [-0.5_f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_sprint_pose_eased(bad, id),
+                    0.0,
+                    "{id} weight {bad}"
+                );
+            }
+            let scale = viewmodel_sprint_scale(id);
+            // Midpoint parity across all ids (smoothstep(0.5) == 0.5).
+            let half_eased = viewmodel_sprint_pose_eased(half, id);
+            let half_legacy = viewmodel_sprint_pose(half, id);
+            assert!(
+                (half_eased - half_legacy).abs() < 1e-6,
+                "{id} half eased {half_eased} vs legacy {half_legacy}"
+            );
+            // Quarter weight eases below linear and equals 0.15625 * scale.
+            let q_eased = viewmodel_sprint_pose_eased(quarter, id);
+            let q_legacy = viewmodel_sprint_pose(quarter, id);
+            assert!(
+                q_eased <= q_legacy - 1e-4,
+                "{id} quarter eased {q_eased} vs legacy {q_legacy}"
+            );
+            let q_expected = 0.15625 * scale;
+            assert!(
+                (q_eased - q_expected).abs() < 1e-5,
+                "{id} quarter eased {q_eased} vs expected {q_expected}"
+            );
+            // Three-quarter weight eases above linear and equals 0.84375 * scale.
+            let t_eased = viewmodel_sprint_pose_eased(three, id);
+            let t_legacy = viewmodel_sprint_pose(three, id);
+            assert!(
+                t_eased >= t_legacy + 1e-4,
+                "{id} three quarters eased {t_eased} vs legacy {t_legacy}"
+            );
+            let t_expected = 0.84375 * scale;
+            assert!(
+                (t_eased - t_expected).abs() < 1e-5,
+                "{id} three quarters eased {t_eased} vs expected {t_expected}"
+            );
+            // Sweep the whole range: finite, bounded, monotone non-decreasing
+            // and deterministic.
+            let mut prev = 0.0_f32;
+            for step in 0..=100 {
+                let weight = step as f32 / 99.0;
+                let v = viewmodel_sprint_pose_eased(weight, id);
+                assert!(v.is_finite(), "{id} weight {weight} gave {v}");
+                assert!(
+                    (-1e-5..=1.5 + 1e-5).contains(&v),
+                    "{id} weight {weight} gave {v}"
+                );
+                assert!(v >= prev - 1e-5, "{id} weight {weight} fell: {v} < {prev}");
+                prev = v;
+            }
+        }
+        // Rifle baseline absolute checks.
+        let rifle_q = viewmodel_sprint_pose_eased(quarter, "rifle");
+        assert!((rifle_q - 0.15625).abs() < 1e-6, "rifle quarter {rifle_q}");
+        let rifle_h = viewmodel_sprint_pose_eased(half, "rifle");
+        assert!((rifle_h - 0.5).abs() < 1e-6, "rifle half {rifle_h}");
+        let rifle_t = viewmodel_sprint_pose_eased(three, "rifle");
+        assert!((rifle_t - 0.84375).abs() < 1e-6, "rifle three {rifle_t}");
+        // Per-weapon absolute checks: sniper deepest, smg shallowest.
+        let sniper_t = viewmodel_sprint_pose_eased(three, "sniper");
+        assert!((sniper_t - 1.0125).abs() < 1e-5, "sniper three {sniper_t}");
+        let smg_q = viewmodel_sprint_pose_eased(quarter, "smg");
+        assert!((smg_q - 0.1328125).abs() < 1e-5, "smg quarter {smg_q}");
+        // Deterministic repeated calls return bit-identical values.
+        let d0 = viewmodel_sprint_pose_eased(0.37, "smg");
+        let d1 = viewmodel_sprint_pose_eased(0.37, "smg");
+        assert_eq!(d0.to_bits(), d1.to_bits());
     }
 
     #[test]
