@@ -694,7 +694,23 @@ Working, in the current build:
   stay unchanged,
   a camera look sway and a subtle idle breathing sway, a strafe inertia lag (the weapon
   trails up to 12 mm opposite lateral motion in camera space, eased at
-  10/s, exactly zero at rest and when dead), a sprint pose (while
+  10/s, exactly zero at rest and when dead; the easing rate now scales per
+  weapon via `viewmodel_strafe_lag_response_scale(weapon_id)` (sniper 0.85,
+  shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0; bounded
+  [0.8, 1.3]) through `viewmodel_strafe_lag_step_for(current, target, dt,
+  weapon_id)`, which scales only positive finite `dt` and delegates to
+  unchanged `viewmodel_strafe_lag_step` (all guards, the
+  `-VIEWMODEL_STRAFE_LAG_MAX_M..=VIEWMODEL_STRAFE_LAG_MAX_M` clamp and the
+  1e-6 target-zero snap preserved; easing rate
+  `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S * scale` = 10.0/s * scale, so heavy
+  weapons trail into and out of the strafe lag a little slower while the
+  SMG snaps quicker, and rifle/unknown/empty ids reproduce
+  `viewmodel_strafe_lag_step` exactly), wired into `update_viewmodel` as
+  `viewmodel_strafe_lag_step_for(viewmodel.strafe_lag, lag_target, dt,
+  &local.weapon.id)`, with the lag amplitude/target
+  (`VIEWMODEL_STRAFE_LAG_MAX_M`, `viewmodel_strafe_lag_target`), the base
+  `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S` rate and `viewmodel_lag_scale`
+  unchanged), a sprint pose (while
   sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
   about the view axis, returning when not sprinting; the carry pose scales
   per equipped weapon — sniper 1.2x deepest, LMG 1.15x, shotgun 1.1x, SMG
