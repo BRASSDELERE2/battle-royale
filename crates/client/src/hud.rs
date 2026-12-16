@@ -339,8 +339,15 @@
 //!   `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s`
 //!   (84%..100% of the fade alpha); non-finite `elapsed` or `t` returns the
 //!   unchanged `death_color(elapsed)` exactly; bounded between base and crest
-//!   per channel, alpha in 0..=fade alpha, periodic and deterministic; font
-//!   pop/slide/visibility/alive reset unchanged.
+//!   per channel, alpha in 0..=fade alpha, periodic and deterministic. In sync
+//!   with that pulse the label's `UiTransform.scale` also breathes via the
+//!   pure guarded [`death_text_breath_scale`]`(t)` helper:
+//!   `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`
+//!   (`DEATH_TEXT_BREATH_SCALE_AMP = 0.02`, oscillating 0.98..=1.02, crest-
+//!   aligned with the warm tint and full fade alpha); non-finite `t` returns
+//!   1.0 exactly; positive, finite, bounded and deterministic, periodic with
+//!   `TAU / 3.2` (~1.96 s), written to `UiTransform.scale` only when changed;
+//!   translation slide, font pop/visibility/alive reset unchanged.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
@@ -2376,6 +2383,13 @@ pub const DEATH_TEXT_BREATH_MIN_ALPHA: f32 = 0.84;
 /// Angular rate (radians per second) of the death-screen label's breathing
 /// pulse: one full cycle is about 1.96 s at 3.2 rad/s.
 pub const DEATH_TEXT_BREATH_RAD_PER_S: f32 = 3.2;
+/// Fractional scale-breath amplitude of the death-screen `YOU DIED` label:
+/// its `UiTransform.scale` oscillates between `1.0 -
+/// DEATH_TEXT_BREATH_SCALE_AMP` (0.98) and `1.0 + DEATH_TEXT_BREATH_SCALE_AMP`
+/// (1.02) at [`DEATH_TEXT_BREATH_RAD_PER_S`] in sync with its tint/alpha pulse
+/// via [`death_text_breath_scale`], so the label swells slightly at each
+/// breath crest.
+pub const DEATH_TEXT_BREATH_SCALE_AMP: f32 = 0.02;
 
 /// Fade-in alpha for the centre death screen `elapsed` seconds after local
 /// death: non-finite or non-positive elapsed returns 0.0 (fully
@@ -2429,6 +2443,22 @@ pub fn death_text_color_at(elapsed: f32, t: f32) -> Color {
         base.blue + (DEATH_TEXT_TINT_CREST_RGB[2] - base.blue) * k,
         base.alpha * breath,
     )
+}
+
+/// Scale multiplier for the death-screen `YOU DIED` label's gentle breath at
+/// time `t` seconds: non-finite `t` returns 1.0 (resting scale); otherwise
+/// `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`,
+/// oscillating between 0.98 (trough, in step with the base death-red tint and
+/// 84% fade alpha) and 1.02 (crest, in step with the warm tint crest and full
+/// fade alpha). Always finite and positive, bounded `[1.0 -
+/// DEATH_TEXT_BREATH_SCALE_AMP, 1.0 + DEATH_TEXT_BREATH_SCALE_AMP]`
+/// (0.98..=1.02), periodic with `TAU / DEATH_TEXT_BREATH_RAD_PER_S`, exactly
+/// 1.0 for non-finite `t`, deterministic. Pure.
+pub fn death_text_breath_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + DEATH_TEXT_BREATH_SCALE_AMP * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin()
 }
 
 /// Font size (px) for the centre death screen at `elapsed` seconds after
@@ -6289,14 +6319,20 @@ fn update_hud(
                     f.font_size = next;
                 }
             }
-            // Synced settle slide: positive Y translation moves the text down
-            // below its resting spot on screen (screen Y grows downward),
-            // sliding linearly up to rest over the same pop window.
+            // Synced settle slide plus breathing scale: positive Y translation
+            // moves the text down below its resting spot on screen (screen Y
+            // grows downward), sliding linearly up to rest over the same pop
+            // window, while the scale breathes in sync with the tint/alpha
+            // pulse (largest at the crest, smallest at the trough).
             if let Some(mut tr) = tr {
                 let slide = death_slide_px(hud.death_fade_timer);
                 let target = Val2::new(Val::Px(0.0), Val::Px(slide));
                 if tr.translation != target {
                     tr.translation = target;
+                }
+                let scale = Vec2::splat(death_text_breath_scale(t));
+                if tr.scale != scale {
+                    tr.scale = scale;
                 }
             }
             show = show && death_line.is_some();
@@ -12959,6 +12995,180 @@ mod tests {
             assert_eq!(a.blue.to_bits(), b.blue.to_bits(), "blue {elapsed} {t}");
             assert_eq!(a.alpha.to_bits(), b.alpha.to_bits(), "alpha {elapsed} {t}");
         }
+    }
+
+    #[test]
+    fn death_text_breath_scale_breathes_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let amp = DEATH_TEXT_BREATH_SCALE_AMP;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let fade_s = DEATH_FADE_S;
+        let min_a = DEATH_TEXT_BREATH_MIN_ALPHA;
+        let pull = DEATH_TEXT_BREATH_PULL;
+        let base_rgb = DEATH_TEXT_RGB;
+        let crest_rgb = DEATH_TEXT_TINT_CREST_RGB;
+
+        assert!((amp - 0.02).abs() < 1e-6, "amp={amp}");
+        assert!((rate - 3.2).abs() < 1e-6, "rate={rate}");
+        assert!(amp > 0.0 && amp < 0.1, "amp={amp}");
+        assert!(rate > 0.0, "rate={rate}");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(death_text_breath_scale(bad), 1.0, "bad={bad}");
+        }
+        assert!(
+            (death_text_breath_scale(0.0) - 1.0).abs() < 1e-6,
+            "zero={}",
+            death_text_breath_scale(0.0)
+        );
+
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crest_scale = death_text_breath_scale(crest_t);
+        let trough_scale = death_text_breath_scale(trough_t);
+        assert!(
+            (crest_scale - (1.0 + amp)).abs() < 1e-5,
+            "crest_scale={crest_scale} want={}",
+            1.0 + amp
+        );
+        assert!(
+            (trough_scale - (1.0 - amp)).abs() < 1e-5,
+            "trough_scale={trough_scale} want={}",
+            1.0 - amp
+        );
+        assert!(crest_scale > 1.0, "crest_scale={crest_scale}");
+        assert!(trough_scale < 1.0, "trough_scale={trough_scale}");
+
+        // Phase sync with the colour/alpha breath: warm crest tint at full
+        // fade alpha coincides with the largest scale, and the base death-red
+        // tint at the breath minimum alpha coincides with the smallest scale.
+        let crest_color = death_text_color_at(fade_s, crest_t).to_srgba();
+        let trough_color = death_text_color_at(fade_s, trough_t).to_srgba();
+        for (i, (got, want)) in [
+            (
+                crest_color.red,
+                base_rgb[0] + (crest_rgb[0] - base_rgb[0]) * pull,
+            ),
+            (
+                crest_color.green,
+                base_rgb[1] + (crest_rgb[1] - base_rgb[1]) * pull,
+            ),
+            (
+                crest_color.blue,
+                base_rgb[2] + (crest_rgb[2] - base_rgb[2]) * pull,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                (got - want).abs() < 1e-5,
+                "crest_color[{i}] got={got} want={want}"
+            );
+        }
+        assert!(
+            (crest_color.alpha - 1.0).abs() < 1e-5,
+            "crest alpha={}",
+            crest_color.alpha
+        );
+        for (i, (got, want)) in [
+            (trough_color.red, base_rgb[0]),
+            (trough_color.green, base_rgb[1]),
+            (trough_color.blue, base_rgb[2]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                (got - want).abs() < 1e-5,
+                "trough_color[{i}] got={got} want={want}"
+            );
+        }
+        assert!(
+            (trough_color.alpha - min_a).abs() < 1e-5,
+            "trough alpha={} want={min_a}",
+            trough_color.alpha
+        );
+        assert!(
+            crest_color.alpha > trough_color.alpha,
+            "crest alpha={} trough alpha={}",
+            crest_color.alpha,
+            trough_color.alpha
+        );
+
+        // 120-sample sweep over one cycle: finite, positive, bounded,
+        // deterministic.
+        let period = TAU / rate;
+        let lo = 1.0 - amp - 1e-5;
+        let hi = 1.0 + amp + 1e-5;
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = death_text_breath_scale(t);
+            assert!(got.is_finite() && got > 0.0, "i={i} t={t} got={got}");
+            assert!(
+                (lo..=hi).contains(&got),
+                "i={i} t={t} got={got} lo={lo} hi={hi}"
+            );
+            let again = death_text_breath_scale(t);
+            assert_eq!(
+                got.to_bits(),
+                again.to_bits(),
+                "i={i} t={t} got={got} again={again}"
+            );
+        }
+    }
+
+    #[test]
+    fn death_text_breath_scale_is_periodic_and_centered() {
+        use std::f32::consts::TAU;
+
+        let amp = DEATH_TEXT_BREATH_SCALE_AMP;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let period = TAU / rate;
+
+        for t in [0.0f32, 0.31, 0.77, 1.5] {
+            let a = death_text_breath_scale(t);
+            let b = death_text_breath_scale(t + period);
+            assert!((a - b).abs() < 1e-4, "t={t} a={a} b={b} period={period}");
+            assert_eq!(a.to_bits(), death_text_breath_scale(t).to_bits(), "t={t}");
+        }
+
+        for t in [0.0f32, period] {
+            let got = death_text_breath_scale(t);
+            assert!((got - 1.0).abs() < 1e-5, "t={t} got={got}");
+        }
+
+        // 100-sample sweep across two periods: finite, centered on 1.0,
+        // bounded by the amplitude, deterministic, and reaching near both
+        // extremes.
+        let mut max = f32::MIN;
+        let mut min = f32::MAX;
+        for i in 0..100 {
+            let t = (2.0 * TAU / rate) * i as f32 / 99.0;
+            let got = death_text_breath_scale(t);
+            assert!(got.is_finite(), "i={i} t={t} got={got}");
+            assert!(
+                (got - 1.0).abs() <= amp + 1e-5,
+                "i={i} t={t} got={got} amp={amp}"
+            );
+            assert_eq!(
+                got.to_bits(),
+                death_text_breath_scale(t).to_bits(),
+                "i={i} t={t} got={got}"
+            );
+            max = max.max(got);
+            min = min.min(got);
+        }
+        assert!(
+            max >= 1.0 + amp - 1e-3,
+            "max={max} want>={}",
+            1.0 + amp - 1e-3
+        );
+        assert!(
+            min <= 1.0 - amp + 1e-3,
+            "min={min} want<={}",
+            1.0 - amp + 1e-3
+        );
     }
 
     #[test]
