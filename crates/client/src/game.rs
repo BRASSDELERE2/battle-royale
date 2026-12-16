@@ -124,7 +124,11 @@
 //! 1.25, rifle/unknown/empty 1.0), so heavy weapons' look sway follows and
 //! settles a little slower and they trail into and out of the strafe and
 //! airborne inertia lag a little slower while the SMG snaps in and out
-//! quicker; the sway amplitude/gain/clamp and lag amplitudes
+//! quicker. The look-sway target response itself is the signed cubic
+//! smoothstep [`sway_target_eased`] in `update_viewmodel` (zero slope at
+//! rest and at the clamp, sign preserved per axis), while the legacy linear
+//! `sway_target` stays for compatibility/tests; the sway amplitude/gain/clamp
+//! and lag amplitudes
 //! ([`SWAY_GAIN_M_PER_RAD`], [`SWAY_MAX_M`], [`viewmodel_sway_offsets`],
 //! [`VIEWMODEL_STRAFE_LAG_MAX_M`], [`viewmodel_strafe_lag_target`],
 //! [`viewmodel_strafe_lag_target_eased`], [`VIEWMODEL_AIR_LAG_MAX_M`],
@@ -1151,7 +1155,7 @@ pub struct Viewmodel {
     /// Camera pitch (radians) sampled on the previous viewmodel update.
     pub last_pitch: f32,
     /// Current right-axis look-sway offset (metres, camera frame), eased
-    /// toward `sway_target(dyaw, dpitch)` via [`sway_step_for`] (which
+    /// toward [`sway_target_eased`]`(dyaw, dpitch)` via [`sway_step_for`] (which
     /// delegates to [`sway_step`] with `dt` scaled by the per-weapon
     /// [`viewmodel_sway_response_scale`], so heavy weapons follow and settle
     /// a little slower and the SMG snaps quicker, rifle baseline) in
@@ -6086,11 +6090,17 @@ fn next_switch_timer(
 
 /// Look-sway lag distance (metres) per radian of per-frame camera look
 /// delta: the weapon trails the view direction by this much per radian
-/// of yaw/pitch change, then eases back to rest.
+/// of yaw/pitch change, then eases back to rest. Used by both the legacy
+/// linear [`sway_target`] (kept for compatibility and tests) and the eased
+/// runtime target [`sway_target_eased`], whose signed cubic smoothstep
+/// response reaches full deflection at `SWAY_MAX_M / SWAY_GAIN_M_PER_RAD`.
 const SWAY_GAIN_M_PER_RAD: f32 = 0.25;
 /// Hard clamp (metres) on each component of the look-sway offset so a
 /// huge single-frame camera snap (teleport, cutscene) never throws the
-/// weapon out of the sight line.
+/// weapon out of the sight line. Shared by the legacy linear [`sway_target`]
+/// (clamps the raw offset) and the runtime [`sway_target_eased`] (clamps the
+/// normalized response to `-1.0..=1.0` before the cubic smoothstep and
+/// rescales by this value).
 const SWAY_MAX_M: f32 = 0.035;
 /// Settle/track rate (per second) of the sway spring-free exponential:
 /// per frame the offset moves `dt * SWAY_RESPONSE_PER_S` of the way to
@@ -6107,12 +6117,48 @@ const SWAY_RESPONSE_PER_S: f32 = 12.0;
 /// increases pitch (looking up), so the gun appears to drag down: a
 /// negative up offset. Each component scales linearly with look speed
 /// and clamps to [`SWAY_MAX_M`]. Non-finite input yields `(0.0, 0.0)`.
+///
+/// Legacy linear target kept for compatibility and tests; the runtime
+/// viewmodel eases toward [`sway_target_eased`].
+#[allow(dead_code)] // legacy linear viewmodel sway target kept for compatibility and tests; runtime uses sway_target_eased
 fn sway_target(dyaw: f32, dpitch: f32) -> (f32, f32) {
     if !dyaw.is_finite() || !dpitch.is_finite() {
         return (0.0, 0.0);
     }
     let right_m = (dyaw * SWAY_GAIN_M_PER_RAD).clamp(-SWAY_MAX_M, SWAY_MAX_M);
     let up_m = (-dpitch * SWAY_GAIN_M_PER_RAD).clamp(-SWAY_MAX_M, SWAY_MAX_M);
+    (right_m, up_m)
+}
+
+/// Eased target look-sway offsets `(right_m, up_m)` in the camera frame
+/// (metres) for one frame of camera look delta `(dyaw, dpitch)` in radians,
+/// using a signed cubic smoothstep per axis.
+///
+/// Non-finite input on either axis yields exactly `(0.0, 0.0)`. Otherwise
+/// each axis normalizes its raw response to `r = (delta *
+/// SWAY_GAIN_M_PER_RAD / SWAY_MAX_M).clamp(-1.0, 1.0)` with `delta = dyaw`
+/// for the right axis and `delta = -dpitch` for the up axis (mouse right
+/// decreases yaw so the gun lags left, negative right; mouse up increases
+/// pitch so the gun drags down, negative up), applies the odd-symmetric
+/// cubic smoothstep `r * |r| * (3.0 - 2.0 * |r|)` (sign preserved per axis,
+/// exactly `0.0` at zero delta), and rescales by [`SWAY_MAX_M`]. The
+/// response has zero slope at rest and at the clamp, reaching full
+/// deflection at `|delta| = SWAY_MAX_M / SWAY_GAIN_M_PER_RAD` (0.14 rad):
+/// magnitudes are `0.15625 * SWAY_MAX_M` at a quarter of full deflection,
+/// `0.5 * SWAY_MAX_M` at half (matching [`sway_target`]) and
+/// `0.84375 * SWAY_MAX_M` at three quarters, with full-deflection and
+/// beyond endpoints identical to the legacy clamp. Bounded per component
+/// `-SWAY_MAX_M..=SWAY_MAX_M`, odd-symmetric per axis, monotone (right_m
+/// non-decreasing in `dyaw`, up_m non-increasing in `dpitch`), finite,
+/// deterministic and pure.
+pub fn sway_target_eased(dyaw: f32, dpitch: f32) -> (f32, f32) {
+    if !dyaw.is_finite() || !dpitch.is_finite() {
+        return (0.0, 0.0);
+    }
+    let yaw_r = (dyaw * SWAY_GAIN_M_PER_RAD / SWAY_MAX_M).clamp(-1.0, 1.0);
+    let right_m = yaw_r * yaw_r.abs() * (3.0 - 2.0 * yaw_r.abs()) * SWAY_MAX_M;
+    let pitch_r = (-dpitch * SWAY_GAIN_M_PER_RAD / SWAY_MAX_M).clamp(-1.0, 1.0);
+    let up_m = pitch_r * pitch_r.abs() * (3.0 - 2.0 * pitch_r.abs()) * SWAY_MAX_M;
     (right_m, up_m)
 }
 
@@ -6454,16 +6500,18 @@ fn update_viewmodel(
         viewmodel_air_lag_step_for(viewmodel.air_lag, air_target, dt, &local.weapon.id);
 
     // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
-    // across the +/-PI seam) into a clamped camera-frame lag target and
-    // ease the current offset toward it at the per-weapon easing rate
-    // (heavy guns follow and settle a little slower, SMG snaps quicker,
-    // rifle baseline) while the sway amplitude stays on
-    // `viewmodel_sway_offsets`. The first frame after startup only
-    // records the baseline so there is no phantom sway jolt.
+    // across the +/-PI seam) into a clamped camera-frame lag target via the
+    // signed cubic smoothstep response `sway_target_eased` (zero slope at
+    // rest and at the clamp, sign preserved per axis) and ease the current
+    // offset toward it at the per-weapon easing rate (heavy guns follow and
+    // settle a little slower, SMG snaps quicker, rifle baseline) while the
+    // sway amplitude stays on `viewmodel_sway_offsets`. The first frame
+    // after startup only records the baseline so there is no phantom sway
+    // jolt.
     let (sway_x, sway_y) = if viewmodel.sway_init {
         let dyaw = wrap_yaw(cam.yaw - viewmodel.last_yaw);
         let dpitch = cam.pitch - viewmodel.last_pitch;
-        let (tx, ty) = sway_target(dyaw, dpitch);
+        let (tx, ty) = sway_target_eased(dyaw, dpitch);
         (
             sway_step_for(viewmodel.sway_x, tx, dt, &local.weapon.id),
             sway_step_for(viewmodel.sway_y, ty, dt, &local.weapon.id),
@@ -9581,6 +9629,182 @@ mod tests {
             assert_eq!(sway_target(0.05, bad), (0.0, 0.0));
             assert_eq!(sway_target(bad, bad), (0.0, 0.0));
         }
+    }
+
+    #[test]
+    fn sway_target_eased_settles_smoothly() {
+        let max = SWAY_MAX_M;
+        let gain = SWAY_GAIN_M_PER_RAD;
+        let full_rad = max / gain;
+        assert!((max - 0.035).abs() < 1e-6);
+        assert!((gain - 0.25).abs() < 1e-6);
+        assert!((full_rad - 0.14).abs() < 1e-5);
+
+        // Non-finite inputs on either axis yield exactly (0.0, 0.0).
+        for &(dyaw, dpitch) in &[
+            (f32::NAN, 0.05_f32),
+            (0.05, f32::NAN),
+            (f32::NAN, f32::NAN),
+            (f32::INFINITY, 0.0),
+            (0.0, f32::NEG_INFINITY),
+            (f32::NEG_INFINITY, 0.0),
+        ] {
+            assert_eq!(sway_target_eased(dyaw, dpitch), (0.0, 0.0));
+        }
+        assert_eq!(sway_target_eased(0.0, 0.0), (0.0, 0.0));
+
+        // Yaw axis: right_m smoothsteps from 0 to +max over 0..=full_rad.
+        for &(factor, expected) in &[
+            (0.25_f32, 0.15625 * max),
+            (0.5, 0.5 * max),
+            (0.75, 0.84375 * max),
+            (1.0, max),
+            (5.0, max),
+        ] {
+            let (right, up) = sway_target_eased(full_rad * factor, 0.0);
+            assert!(
+                (right - expected).abs() < 1e-6,
+                "yaw factor {factor}: right {right} != {expected}"
+            );
+            assert!(up.abs() < 1e-9);
+        }
+        let (right_neg, up_neg) = sway_target_eased(-full_rad * 0.25, 0.0);
+        assert!((right_neg + 0.15625 * max).abs() < 1e-6);
+        assert!(up_neg.abs() < 1e-9);
+
+        // Pitch axis: mouse up (positive dpitch) drags the gun down (negative
+        // up offset), mirrored about zero.
+        for &(factor, expected) in &[
+            (0.25_f32, -0.15625 * max),
+            (-0.5, 0.5 * max),
+            (0.75, -0.84375 * max),
+            (2.0, -max),
+        ] {
+            let (right, up) = sway_target_eased(0.0, full_rad * factor);
+            assert!(
+                (up - expected).abs() < 1e-6,
+                "pitch factor {factor}: up {up} != {expected}"
+            );
+            assert!(right.abs() < 1e-9);
+        }
+        let (right_p2, up_p2) = sway_target_eased(0.0, -full_rad * 0.5);
+        assert!(right_p2.abs() < 1e-9);
+        assert!((up_p2 - 0.5 * max).abs() < 1e-6);
+
+        // Zero slope at rest: a 1% look delta moves the target by well under
+        // 1e-3 of max (linear extrapolation would already give 1% of max).
+        let near_rest = sway_target_eased(full_rad * 0.01, 0.0).0.abs();
+        assert!(near_rest <= 1e-3 * max);
+        // Zero slope at clamp: 99% of full deflection is already within 0.1%
+        // of max and never overshoots the clamp.
+        let near = sway_target_eased(full_rad * 0.99, 0.0).0;
+        assert!(near >= 0.999 * max);
+        assert!(near <= max + 1e-6);
+
+        // Odd symmetry per axis.
+        for &factor in &[0.25_f32, 0.5, 0.75, 1.0, 1.7] {
+            let x = full_rad * factor;
+            let pos = sway_target_eased(x, 0.0).0;
+            let neg = sway_target_eased(-x, 0.0).0;
+            assert!((neg + pos).abs() < 1e-6, "factor {factor}: {neg} vs -{pos}");
+        }
+
+        // 100-sample yaw sweep: finite, bounded, non-decreasing.
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..100 {
+            let t = i as f32 / 99.0;
+            let dyaw = (-2.0 + 4.0 * t) * full_rad;
+            let (right, up) = sway_target_eased(dyaw, 0.0);
+            assert!(right.is_finite() && up.is_finite());
+            assert!(right >= -max - 1e-5 && right <= max + 1e-5);
+            assert!(right >= prev - 1e-6, "yaw {dyaw}: {right} < prev {prev}");
+            prev = right;
+        }
+
+        // Deterministic: repeated calls are bit-identical.
+        let a = sway_target_eased(0.037, -0.052);
+        let b = sway_target_eased(0.037, -0.052);
+        assert_eq!(a.0.to_bits(), b.0.to_bits());
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
+    }
+
+    #[test]
+    fn sway_target_eased_matches_legacy_and_smoothsteps_interior() {
+        let max = SWAY_MAX_M;
+        let full_rad = max / SWAY_GAIN_M_PER_RAD;
+
+        // Endpoints, clamps and non-finite guards match the legacy target.
+        for &(dyaw, dpitch) in &[
+            (0.0_f32, 0.0_f32),
+            (full_rad, 0.0),
+            (-full_rad, 0.0),
+            (full_rad * 5.0, full_rad * 5.0),
+            // Mixed axes: both saturated (0.02 rad of pitch is interior, so
+            // only the saturated endpoints match the legacy clamp there).
+            (-full_rad * 3.0, full_rad * 2.0),
+            (f32::NAN, 0.05),
+            (0.05, f32::NAN),
+            (f32::INFINITY, 0.0),
+            (0.0, f32::NEG_INFINITY),
+        ] {
+            let eased = sway_target_eased(dyaw, dpitch);
+            let legacy = sway_target(dyaw, dpitch);
+            assert!(
+                (eased.0 - legacy.0).abs() < 1e-6,
+                "({dyaw}, {dpitch}) right"
+            );
+            assert!((eased.1 - legacy.1).abs() < 1e-6, "({dyaw}, {dpitch}) up");
+        }
+
+        // Midpoint is preserved exactly.
+        let mid_eased = sway_target_eased(full_rad * 0.5, full_rad * 0.5);
+        let mid_legacy = sway_target(full_rad * 0.5, full_rad * 0.5);
+        assert!((mid_eased.0 - mid_legacy.0).abs() < 1e-6);
+        assert!((mid_eased.1 - mid_legacy.1).abs() < 1e-6);
+
+        // Quarter deflection: the smoothstep eases in, so the magnitude is
+        // 0.15625*max vs the legacy 0.25*max (0.00546875 vs 0.00875).
+        let q_eased = sway_target_eased(full_rad * 0.25, full_rad * 0.25);
+        let q_legacy = sway_target(full_rad * 0.25, full_rad * 0.25);
+        assert!(q_eased.0 <= q_legacy.0 - 1e-4);
+        assert!(q_eased.1 >= q_legacy.1 + 1e-4);
+        assert!((q_eased.0 - 0.15625 * max).abs() < 1e-6);
+        assert!((q_eased.1 + 0.15625 * max).abs() < 1e-6);
+
+        // Three-quarter deflection: the smoothstep flattens into the clamp,
+        // so the magnitude is 0.84375*max vs the legacy 0.75*max
+        // (0.02953125 vs 0.02625).
+        let t_eased = sway_target_eased(full_rad * 0.75, full_rad * 0.75);
+        let t_legacy = sway_target(full_rad * 0.75, full_rad * 0.75);
+        assert!(t_eased.0 >= t_legacy.0 + 1e-4);
+        assert!(t_eased.1 <= t_legacy.1 - 1e-4);
+        assert!((t_eased.0 - 0.84375 * max).abs() < 1e-6);
+        assert!((t_eased.1 + 0.84375 * max).abs() < 1e-6);
+
+        // Axes stay independent away from zero.
+        let yaw_only = sway_target_eased(full_rad * 0.25, 0.0);
+        assert!(yaw_only.1.abs() < 1e-9);
+        let pitch_only = sway_target_eased(0.0, full_rad * 0.75);
+        assert!(pitch_only.0.abs() < 1e-9);
+
+        // Bounds sweep on both axes across the full range and beyond.
+        for &factor in &[
+            -2.0_f32, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0,
+        ] {
+            let delta = factor * full_rad;
+            for &(dyaw, dpitch) in &[(delta, 0.0_f32), (0.0, delta), (delta, delta)] {
+                let (right, up) = sway_target_eased(dyaw, dpitch);
+                assert!(right.is_finite() && up.is_finite());
+                assert!(right >= -max - 1e-5 && right <= max + 1e-5);
+                assert!(up >= -max - 1e-5 && up <= max + 1e-5);
+            }
+        }
+
+        // Deterministic: repeated calls are bit-identical.
+        let a = sway_target_eased(0.031, -0.047);
+        let b = sway_target_eased(0.031, -0.047);
+        assert_eq!(a.0.to_bits(), b.0.to_bits());
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
     }
 
     #[test]
