@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#838)
+## Client feature/graphics pass (2026-12-15, PRs #394-#839)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4534,6 +4534,41 @@
   updated; tests `loot_beam_shimmer_rate_scale_per_weapon_and_catalog` and
   `loot_beam_shimmer_for_scales_tempo_and_guards` added (existing tests
   unchanged; 770 tests at merge).
+- **Zone wall danger tint breath (#839)**: `zone_fx.rs` adds documented
+  public `ZONE_WALL_DANGER_TINT_BREATH_AMP: f32 = 0.08` right after
+  `ZONE_WALL_BREACH_FLASH_AMP` (kept well below
+  `ZONE_WALL_CLOSE_FLASH_AMP`), plus pure
+  `pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32` right after
+  `wall_base_color_flash`: non-finite `t` returns 1.0 (no breath);
+  otherwise `b = blend.clamp(0.0, 1.0)` (non-finite `blend` -> 0.0) and
+  returns `1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (t *
+  ZONE_WALL_PULSE_RAD_PER_S).sin()` (rate 5.0), breathing 0.92x..=1.08x at
+  full danger (blend 1.0) at the outside alpha pulse rate and exactly 1.0
+  at blend 0.0 so the safe inside wall never shimmers in colour; always
+  finite, bounded [1 - AMP, 1 + AMP], periodic with TAU/5.0, deterministic.
+  Pure `pub fn wall_tint_rgb_flash_breath(blend: f32, flash: f32, t: f32) ->
+  [f32; 3]` right after that scales the unchanged
+  `wall_tint_rgb_flash(blend, flash)` tint per channel by
+  `wall_tint_breath_scale(t, blend)`; with non-finite `t` or blend 0.0 it
+  equals `wall_tint_rgb_flash(blend, flash)` exactly; always finite. Pure
+  `pub fn wall_base_color_flash_breath(blend: f32, alpha: f32, flash: f32,
+  t: f32) -> Color` right after that builds linear RGBA from
+  `wall_tint_rgb_flash_breath` with alpha guards matching
+  `wall_base_color_flash` exactly (non-finite -> 1.0, finite clamped
+  0.0..=1.0), so only rgb breathes; with non-finite `t` or blend 0.0 it
+  equals `wall_base_color_flash(blend, alpha, flash)` exactly. Wired in
+  `update_zone_wall`: `want = scale.map(|_| wall_base_color_flash_breath(*blend,
+  alpha, flash, time.elapsed_secs()))`; blend easing, timers,
+  breach/closing flash logic, alpha computation, transforms, visibility and
+  the material update loop are untouched. `wall_base_color_flash` body and
+  signature stay unchanged and it now carries `#[allow(dead_code)]` (not
+  reached directly by the non-test bin build after the wiring change;
+  compatibility/test endpoint kept); existing helpers unchanged. Module
+  "Danger tint breath" paragraph and constant/helper docs updated; tests
+  `wall_tint_breath_scale_breathes_and_guards`,
+  `wall_tint_rgb_flash_breath_composes_and_guards` and
+  `wall_base_color_flash_breath_keeps_alpha_and_base_shape` added (existing
+  tests unchanged; 771 on its branch, 773 on main with #838 merged).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

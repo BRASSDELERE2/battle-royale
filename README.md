@@ -1246,7 +1246,26 @@ Working, in the current build:
   the edge, decayed by dt, both reset while hidden) before
   `wall_base_color_flash`, so both flashes compose without exceeding the
   existing brightness clamp; closing-flash logic, danger blend, pulse and
-  existing helpers are unchanged,
+  existing helpers are unchanged, and while the player is outside the zone
+  the danger tint rgb now also breathes at the outside pulse rate via
+  `wall_tint_breath_scale(t, blend)` = `1.0 +
+  ZONE_WALL_DANGER_TINT_BREATH_AMP * blend.clamp(0, 1) * sin(t *
+  ZONE_WALL_PULSE_RAD_PER_S)` (`ZONE_WALL_DANGER_TINT_BREATH_AMP = 0.08`,
+  kept well below `ZONE_WALL_CLOSE_FLASH_AMP`, so 0.92x..=1.08x at full
+  danger blend 1.0 at 5.0 rad/s; non-finite time -> 1.0, non-finite blend
+  -> 0.0, and exactly 1.0 at blend 0.0 so the safe inside wall never
+  shimmers in colour; always finite, bounded 1 - AMP..=1 + AMP, periodic
+  with TAU/5.0), composed by `wall_tint_rgb_flash_breath(blend, flash, t)`
+  (scales the unchanged `wall_tint_rgb_flash(blend, flash)` tint per channel)
+  and `wall_base_color_flash_breath(blend, alpha, flash, t)` (same alpha
+  guards as `wall_base_color_flash`, so only rgb breathes), wired in
+  `update_zone_wall`'s `want` expression as
+  `wall_base_color_flash_breath(*blend, alpha, flash, time.elapsed_secs())`;
+  with non-finite time or blend 0.0 the breath helpers equal their
+  unchanged base helpers exactly, and the existing closing/breach flash,
+  tint blend, alpha pulse, transforms, visibility and `wall_base_color_flash`
+  helpers stay unchanged (`wall_base_color_flash` now carries
+  `#[allow(dead_code)]` as a compatibility/test endpoint),
   while geometry, visibility and the top-to-ground fade are
   unchanged),
   floating weapon crates over floor loot tinted per weapon with
