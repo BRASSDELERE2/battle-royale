@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#941)
+## Client feature/graphics pass (2026-12-15, PRs #394-#943)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5918,6 +5918,28 @@
   `dust_spawn_pop_pops_and_settles` and
   `dust_spawn_pop_composes_with_swell_shrink` added (existing tests
   unchanged; 885 tests at merge).
+- **Kill-feed row font recede (#943)**: `hud.rs` adds documented public
+  `FEED_EXIT_SHRINK_FRAC: f32 = 0.08` right after `FEED_EXIT_PX`, plus
+  documented pure guarded `pub fn feed_exit_shrink_scale(age: f32) -> f32`
+  right after `feed_exit_px`: non-finite `age` returns 1.0 (no shrink);
+  otherwise `fade_start = FEED_TTL_S - FEED_FADE_S` (5.0 s),
+  `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)` and it returns
+  `1.0 - FEED_EXIT_SHRINK_FRAC * f`, i.e. full size through the first
+  5.0 s, receding linearly to 0.92 at age 6.0 (`FEED_TTL_S`) and clamping
+  at 0.92 for older ages; bounded `0.92..=1.0`, positive, non-increasing
+  with age, finite and deterministic. Wired in `update_hud`'s kill-feed
+  loop as `let next = FontSize::Px(feed_font_size(*age) *
+  feed_exit_shrink_scale(*age));`, composed with the unchanged arrival
+  font pop (`FEED_BASE_FONT_PX = 14.0`, `FEED_POP_SCALE_AMP = 0.2` peak
+  16.8 px, `FEED_POP_S = 0.2`; the pop settles at age 0.2 long before the
+  fade tail starts at 5.0) so the live row size spans 12.88 px (age 6.0,
+  14 * 0.92) to 16.8 px (arrival peak); fade alpha/fade-in, colours
+  (`feed_row_color`), text, slide-in and extra 8 px left exit slide
+  (`feed_exit_px`, `-(slide + exit)`) unchanged. Module docs kill-feed
+  bullet and loop comment updated; tests
+  `feed_exit_shrink_scale_recedes_and_guards` and
+  `feed_exit_shrink_scale_composes_with_font_pop_and_exit` added (existing
+  tests unchanged; 887 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
