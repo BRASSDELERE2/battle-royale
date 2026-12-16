@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#842)
+## Client feature/graphics pass (2026-12-15, PRs #394-#844)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4595,6 +4595,33 @@
   `sun_glare_flicker_bounded_guards_and_periodic` and
   `sun_pulse_layers_flicker_onto_base_pulse` added (existing sky tests
   unchanged; 775 tests at merge).
+- **Per-mote ambient drift speed (#844)**: `ambient_fx.rs` adds documented
+  public constants right after `MOTE_DRIFT_MPS`: `MOTE_DRIFT_SCALE_MIN: f32 =
+  0.75` and `MOTE_DRIFT_SCALE_MAX: f32 = 1.25`, plus pure
+  `pub fn mote_drift_scale(index: usize) -> f32` right after `mote_offset`:
+  `s = hash_unit(index, 0x44_52_49_46)` interpolates linearly from min to max
+  (`MOTE_DRIFT_SCALE_MIN + (MOTE_DRIFT_SCALE_MAX - MOTE_DRIFT_SCALE_MIN) * s`),
+  so some motes drift a little slower and some a little faster than the shared
+  `MOTE_DRIFT_MPS` baseline while every mote still moves forward along the
+  same direction; always finite and positive, bounded 0.75..=1.25,
+  deterministic in `index`. Private shared helper
+  `mote_position_with_drift(index, camera, t, drift_scale)` holds the
+  position/opacity math with drift term `MOTE_DRIFT_MPS * (t * drift_scale)`
+  and the same non-finite guards; existing `mote_position(index, camera, t)`
+  delegates with scale 1.0 (bit-identical behaviour for existing tests) and
+  carries `#[allow(dead_code)]` with the comment `// constant-drift API kept
+  for compatibility and tests; the live path uses mote_position_at`; new
+  documented pure
+  `pub fn mote_position_at(index: usize, camera: Vec3, t: f32) -> (Vec3, f32)`
+  right after `mote_position` delegates with `mote_drift_scale(index)`. Wired
+  in `update_motes`: `let (pos, a) = mote_position_at(index, camera, t);`
+  replaces `mote_position(index, camera, t)`; twinkle/size/tint loops, mesh
+  rewrite, visibility, camera/live-match gating and per-mote sway/shared
+  gust/wrap/fade guards all unchanged. Module docs add a "Per-mote drift pace"
+  paragraph between "Gentle sway" and "Shared gust"; tests
+  `mote_drift_scale_is_bounded_varied_and_deterministic` and
+  `mote_position_at_scales_drift_per_mote` added (existing tests unchanged;
+  777 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
