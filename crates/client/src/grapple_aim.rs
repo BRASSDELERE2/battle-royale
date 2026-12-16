@@ -92,6 +92,15 @@
 //! extra X/Z rotation on top of the reverse Y spin in `update_grapple_anchor`
 //! so the anchor rocks and rings down as it pops in; non-finite or expired
 //! ages return (0.0, 0.0) so the resting rotation equals the plain Y spin.
+//! A fresh attach also twirls the marker in with an ease-out spin-in boost:
+//! the steady reverse Y spin receives an extra cumulative angle from the pure
+//! guarded [`grapple_anchor_attach_spin_boost`] helper rising with `u * (2 - u)`
+//! (u = `(age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`) from 0.0 to
+//! [`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`] (1.2 rad) over the same
+//! [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s) window — about 10.9 rad/s of extra
+//! spin at attach tapering linearly to 0 so the spin joins the steady rate
+//! smoothly — then keeps that phase offset; non-finite age returns 0.0 and the
+//! angle stays bounded 0.0..=1.2 rad.
 //!
 //! Wiring (see `main.rs`, after `game::install`): `crate::grapple_aim::install(&mut app);`
 
@@ -171,6 +180,13 @@ pub const GRAPPLE_ANCHOR_ATTACH_POP_AMP: f32 = 0.35;
 /// the additive base and emissive colours), decaying linearly back to 1.0
 /// over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] in sync with the attach scale pop.
 pub const GRAPPLE_ANCHOR_ATTACH_GLOW_AMP: f32 = 0.35;
+/// Extra cumulative spin angle (radians) the attached-anchor marker accrues
+/// while it twirls in on a fresh attach: the steady reverse Y spin gets an
+/// ease-out boost from 0 up to this many radians over
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] via [`grapple_anchor_attach_spin_boost`]
+/// (about 10.9 rad/s extra right at attach, tapering linearly to 0), then
+/// keeps that phase offset.
+pub const GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD: f32 = 1.2;
 /// Peak tilt amplitude (radians) of the brief damped attach wobble played by
 /// the attached-anchor marker right after a fresh grapple attach: the X-axis
 /// tilt swings up to this amplitude and the Z-axis tilt up to
@@ -409,6 +425,27 @@ pub fn grapple_anchor_attach_wobble(age: f32) -> (f32, f32) {
             * decay
             * (phase * 1.3).sin(),
     )
+}
+
+/// Cumulative extra spin angle (radians) accrued by the attached-anchor
+/// marker `age` seconds after a fresh attach: exactly 0.0 for non-finite
+/// `age` (safe fallback); otherwise `u = (age /
+/// GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)` and returns
+/// `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * u * (2.0 - u)`, an ease-out curve
+/// that rises from 0.0 at age 0 (or younger) to
+/// `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD` (1.2 rad) at the end of
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s) and stays clamped at that phase
+/// offset for older ages. Its derivative `2.0 * AMP * (1.0 - u) / S` starts
+/// at about 10.9 rad/s of extra spin right at attach and tapers linearly to
+/// 0 at the window end, so the twirl joins the steady Y spin smoothly.
+/// Always finite, bounded `0.0..=GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`,
+/// non-decreasing with `age`, deterministic. Pure.
+pub fn grapple_anchor_attach_spin_boost(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let u = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD * u * (2.0 - u)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
@@ -652,10 +689,14 @@ pub fn spawn_grapple_anchor_marker(
 /// over the same window. In sync it also rocks the marker with a brief damped
 /// attach wobble tilt ([`grapple_anchor_attach_wobble`]) layered as extra X/Z
 /// rotation on top of the reverse Y spin, decaying linearly to zero over the
-/// same window so the resting rotation equals the plain Y spin. Changing the
-/// anchor or re-attaching after being hidden restarts all three. Uses
-/// optional resources so headless/test Apps without game resources or an asset
-/// plugin never panic, and does no per-frame allocation.
+/// same window so the resting rotation equals the plain Y spin. In sync it
+/// also twirls the marker in with an ease-out spin-in boost from
+/// [`grapple_anchor_attach_spin_boost`] added to the steady reverse Y spin
+/// angle, rising to [`GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD`] over the same
+/// window and keeping that phase offset afterwards. Changing the anchor or
+/// re-attaching after being hidden restarts all of these. Uses optional
+/// resources so headless/test Apps without game resources or an asset plugin
+/// never panic, and does no per-frame allocation.
 pub fn update_grapple_anchor(
     time: Res<Time>,
     mut last_anchor: Local<Option<Vec3>>,
@@ -689,12 +730,13 @@ pub fn update_grapple_anchor(
         }
         let pop = grapple_anchor_attach_pop(*attach_age);
         let (wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age);
+        let spin_boost = grapple_anchor_attach_spin_boost(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
         let glow_boost = grapple_anchor_attach_glow(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
-            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE)
+            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost)
                 * Quat::from_rotation_x(wobble_x)
                 * Quat::from_rotation_z(wobble_z);
             tf.scale = Vec3::splat(grapple_anchor_marker_scale(t) * pop);
@@ -1598,6 +1640,120 @@ mod tests {
         assert_eq!(
             grapple_aim_appear_spin_boost(0.07),
             grapple_aim_appear_spin_boost(0.07)
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_attach_spin_boost_twirls_and_guards() {
+        let amp = GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD;
+        assert!((amp - 1.2).abs() < 1e-6, "amp {amp}");
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        assert!((s - 0.22).abs() < 1e-6, "window {s}");
+        // Non-finite ages rest at exactly 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_anchor_attach_spin_boost(bad), 0.0);
+        }
+        // Attach and negative ages start at 0.0.
+        assert!((grapple_anchor_attach_spin_boost(0.0) - 0.0).abs() < 1e-6);
+        assert!((grapple_anchor_attach_spin_boost(-0.1) - 0.0).abs() < 1e-6);
+        // End of the window and older ages hold the full phase offset.
+        assert!((grapple_anchor_attach_spin_boost(s) - amp).abs() < 1e-5);
+        for older in [0.5f32, 2.0] {
+            let b = grapple_anchor_attach_spin_boost(older);
+            assert!((b - amp).abs() < 1e-5, "older age {older}: {b} vs {amp}");
+        }
+        // Ease-out samples: u * (2 - u).
+        let q1 = grapple_anchor_attach_spin_boost(s * 0.25);
+        assert!((q1 - amp * 0.4375).abs() < 1e-5, "q1 {q1}");
+        assert!((q1 - 0.525).abs() < 1e-5, "q1 {q1}");
+        let q2 = grapple_anchor_attach_spin_boost(s * 0.5);
+        assert!((q2 - amp * 0.75).abs() < 1e-5, "q2 {q2}");
+        assert!((q2 - 0.9).abs() < 1e-5, "q2 {q2}");
+        let q3 = grapple_anchor_attach_spin_boost(s * 0.75);
+        assert!((q3 - amp * 0.9375).abs() < 1e-5, "q3 {q3}");
+        assert!((q3 - 1.125).abs() < 1e-5, "q3 {q3}");
+
+        // 100-sample ascending sweep: finite, bounded, non-decreasing,
+        // deterministic.
+        let mut prev = -1.0f32;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let b = grapple_anchor_attach_spin_boost(age);
+            assert!(b.is_finite(), "non-finite boost at age {age}");
+            assert!(
+                b >= 0.0 && b <= amp + 1e-5,
+                "boost {b} out of bounds at age {age}"
+            );
+            assert!(
+                b >= prev - 1e-6,
+                "boost decreased at age {age}: {b} vs {prev}"
+            );
+            assert_eq!(b, grapple_anchor_attach_spin_boost(age));
+            prev = b;
+        }
+
+        // Ease-out: the first half of the window gains much more angle than
+        // the second half.
+        let first_half =
+            grapple_anchor_attach_spin_boost(s * 0.5) - grapple_anchor_attach_spin_boost(0.0);
+        let second_half =
+            grapple_anchor_attach_spin_boost(s) - grapple_anchor_attach_spin_boost(s * 0.5);
+        assert!(
+            first_half - second_half >= 0.5,
+            "first half {first_half} vs second half {second_half}"
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_attach_spin_boost_keeps_rest_and_settles() {
+        let amp = GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD;
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        assert_eq!(grapple_anchor_attach_spin_boost(0.0), 0.0);
+        let fresh = Quat::from_rotation_y(0.0 + grapple_anchor_attach_spin_boost(0.0));
+        assert!((fresh.x - Quat::IDENTITY.x).abs() < 1e-6);
+        assert!((fresh.y - Quat::IDENTITY.y).abs() < 1e-6);
+        assert!((fresh.z - Quat::IDENTITY.z).abs() < 1e-6);
+        assert!((fresh.w - Quat::IDENTITY.w).abs() < 1e-6);
+
+        let base = -1.7f32;
+        for age in [0.0f32, 0.055, 0.11, 0.22, 0.5] {
+            let q = Quat::from_rotation_y(base + grapple_anchor_attach_spin_boost(age));
+            assert!(q.is_finite(), "non-finite quat at age {age}: {q:?}");
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "non-unit quat at age {age}: {}",
+                q.length_squared()
+            );
+        }
+        // Settled age keeps the full phase offset constant.
+        let settled_age = 0.5f32;
+        let settled_boost = grapple_anchor_attach_spin_boost(settled_age);
+        assert!((settled_boost - amp).abs() < 1e-5);
+        let settled = Quat::from_rotation_y(base + settled_boost);
+        let expected = Quat::from_rotation_y(base + amp);
+        assert!((settled.x - expected.x).abs() < 1e-6);
+        assert!((settled.y - expected.y).abs() < 1e-6);
+        assert!((settled.z - expected.z).abs() < 1e-6);
+        assert!((settled.w - expected.w).abs() < 1e-6);
+
+        // Mid-window the boosted orientation visibly differs from unboosted.
+        let boosted = Quat::from_rotation_y(base + 0.9);
+        let unboosted = Quat::from_rotation_y(base);
+        assert!(
+            boosted.dot(unboosted).abs() < 0.9999,
+            "boost did not visibly change orientation: dot {}",
+            boosted.dot(unboosted)
+        );
+        let mid = Quat::from_rotation_y(base + grapple_anchor_attach_spin_boost(s * 0.5));
+        assert!((mid.x - boosted.x).abs() < 1e-6);
+        assert!((mid.y - boosted.y).abs() < 1e-6);
+        assert!((mid.z - boosted.z).abs() < 1e-6);
+        assert!((mid.w - boosted.w).abs() < 1e-6);
+
+        // Deterministic.
+        assert_eq!(
+            grapple_anchor_attach_spin_boost(0.07),
+            grapple_anchor_attach_spin_boost(0.07)
         );
     }
 
