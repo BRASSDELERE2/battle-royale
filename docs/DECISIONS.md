@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#854)
+## Client feature/graphics pass (2026-12-15, PRs #394-#856)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4777,6 +4777,32 @@
   updated; tests `audio_toast_slide_px_settles_and_guards` and
   `audio_toast_slide_px_syncs_with_pop_window` added, existing tests
   unchanged (789 tests at merge).
+- **Render toast settle-up slide (#856)**: `render.rs` adds documented public
+  constant `RENDER_TOAST_SLIDE_PX: f32 = 8.0` right after
+  `RENDER_TOAST_POP_S` (0.24) and documented pure
+  `pub fn render_toast_slide_px(timer: f32) -> f32` right after
+  `render_toast_font_size`: non-finite timers return 0.0 (settled);
+  otherwise `elapsed = (RENDER_TOAST_S - timer).max(0.0)` and
+  `t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+  `RENDER_TOAST_SLIDE_PX * (1.0 - t)`. At arm (`timer = RENDER_TOAST_S =
+  1.2`) the toast starts 8 px below its resting position and slides
+  linearly up to 0 by the end of `RENDER_TOAST_POP_S` (timer 0.96); timers
+  longer than the total clamp at the full 8 px offset, settled/negative
+  timers return 0.0; always finite, bounded `0.0..=8.0` px, non-decreasing
+  as the timer grows toward arm time, deterministic. `spawn_render_toast`
+  now adds `UiTransform::IDENTITY` to the pooled toast tuple (after
+  `TextLayout::justify(Justify::Center)`); the `update_render_toast` node
+  query includes `&mut UiTransform`, the hidden early-return pattern
+  arity was updated, `slide = render_toast_slide_px(toast.timer)` is
+  precomputed before the visible loop, and
+  `Val2::new(Val::Px(0.0), Val::Px(slide))` is written to
+  `UiTransform.translation` only when changed (positive Y = downward
+  because screen Y grows downward). Timer countdown, alpha check,
+  tint/colour, font-size pop, visibility and the rest of `render.rs` are
+  untouched. Module toast paragraph and `update_render_toast` doc comment
+  updated; tests `render_toast_slide_px_settles_and_guards` and
+  `render_toast_slide_px_syncs_with_pop_window` added, existing tests
+  unchanged (791 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
