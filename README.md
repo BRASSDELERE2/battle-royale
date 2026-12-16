@@ -2938,21 +2938,34 @@ Working, in the current build:
   `VfxEvent::HitPop.spin_scale` field from `hit_pop_for` and sanitized to
   0.5..1.5 (non-finite fallback 1.0), with legacy `hit_pop` staying neutral
   at 1.0 while the kill/hit base spin rates, pop scale curve and pooling
-  stay unchanged, and the pop diamond's cumulative tumble angle also eases
-  linearly over its life via pure guarded `hit_pop_tumble_angle_scale(t01)`
-  with `HIT_POP_TUMBLE_DECAY = 0.35` (non-finite `t01` returns 1.0; otherwise
-  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - HIT_POP_TUMBLE_DECAY * t`,
-  so the multiplier runs 1.0 at spawn down to 0.65 at end of life and the
-  instantaneous spin rate 1.0x -> 0.3x, still positive so the tumble never
-  reverses; bounded [0.65, 1.0], finite and deterministic), wired in
-  `update_vfx`'s hit-pop rotation block as
-  `let angle_t = t * hit_pop_tumble_angle_scale(t);` (t = normalized life
-  `hp.age / life`) multiplied into both yaw and pitch spin angles
+  stay unchanged, and the pop diamond's cumulative tumble angle now eases
+  along the cubic cumulative curve via pure guarded
+  `hit_pop_tumble_angle_scale_eased(t01)` with `HIT_POP_TUMBLE_DECAY = 0.35`
+  (non-finite `t01` returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)` and it
+  returns `1.0 - HIT_POP_TUMBLE_DECAY * t * t * (2.0 - t)`, i.e. ease-in
+  `t^2 * (2 - t)`: `t01 <= 0` -> 1.0, `t01 >= 1` -> 0.65). Multiplying a
+  `spin * age` angle by this factor gives the instantaneous spin-rate factor
+  `1 - 2 * D * smoothstep(t)` (= `1 - 2D * (3 t^2 - 2 t^3)`): the rate starts
+  at 1.0x with zero rate slope at spawn, passes through `1 - D` = 0.65x at
+  the midpoint (same as the legacy linear midpoint rate), and ends at the
+  same residual `1 - 2D` = 0.3x with zero rate slope at expiry (always
+  positive so the tumble never reverses), while cumulative endpoints match
+  legacy (`1.0` at t = 0, `0.65` at t = 1) so end orientation is unchanged
+  and the eased multiplier stays at or above the legacy linear multiplier
+  inside the window (holds spin speed early, sheds more late). Quarter/half/
+  three-quarter/end values are 0.96171875 / 0.86875 / 0.75390625 / 0.65 vs
+  legacy 0.9125 / 0.825 / 0.7375 / 0.65; bounded [0.65, 1.0], non-increasing,
+  finite and deterministic. Wired in `update_vfx`'s hit-pop rotation block as
+  `let angle_t = t * hit_pop_tumble_angle_scale_eased(t);` (t = normalized
+  life `hp.age / life`) multiplied into both yaw and pitch spin angles
   (`Quat::from_euler(EulerRot::YXZ, angle_t * yaw * spin, angle_t * pitch *
   spin, 0.0)` in place of `t * yaw * spin` / `t * pitch * spin`), so a fresh
-  hit pop spins fastest as it punches out and its tumble eases off as it
-  shrinks away, while the pop scale (`hit_pop_scale`, `pop_scale`), spin
-  rates (`hit_pop_spin_rates`), per-weapon spin/life scales, spark counts and
+  hit pop spins fullest as it punches out and its tumble eases smoothly off
+  with zero rate slope at spawn and expiry as it shrinks away; legacy linear
+  `hit_pop_tumble_angle_scale` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]` as a compatibility/test curve, while the pop
+  scale (`hit_pop_scale`, `pop_scale`), spin rates (`hit_pop_spin_rates`),
+  spawn pop, rotation formula, per-weapon spin/life scales, spark counts and
   visibility stay unchanged, and the particle counts now also scale per
   weapon via
   `hit_pop_spark_count_for` (12 kill / 5 hit base sparks) and
@@ -3037,20 +3050,35 @@ Working, in the current build:
   clamp to 0.5..1.5; scale 1.0 returns `spin` exactly), wired in
   `emit_muzzle_smoke` so heavy guns' bigger puffs tumble a little more while
   the SMG's tighter wisp rolls less, and the wisps' cumulative tumble angle
-  also eases off linearly over their life via
-  `muzzle_smoke_tumble_angle_scale(t01)` with
-  `MUZZLE_SMOKE_TUMBLE_DECAY = 0.45` (multiplier 1.0 at spawn down to 0.55 at
-  end of life, so the instantaneous rate runs 1.0x spin down to 0.1x and
-  stays positive so the tumble never reverses; non-finite `t01` returns 1.0;
-  bounded [0.55, 1.0], finite and deterministic), wired in `update_vfx`'s
-  `tumble_age` match for `ParticleKind::MuzzleSmoke` only while casings keep
-  their own `casing_tumble_angle_scale` easing and other particle kinds keep
+  now eases along the cubic cumulative curve via pure guarded
+  `muzzle_smoke_tumble_angle_scale_eased(t01)` with
+  `MUZZLE_SMOKE_TUMBLE_DECAY = 0.45` (non-finite `t01` returns 1.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY *
+  t * t * (2.0 - t)`, i.e. ease-in `t^2 * (2 - t)`: `t01 <= 0` -> 1.0,
+  `t01 >= 1` -> 0.55). Multiplying a `spin * age` angle by this factor gives
+  the instantaneous spin-rate factor `1 - 2 * D * smoothstep(t)`: the rate
+  starts at 1.0x with zero rate slope at spawn, passes through `1 - D` = 0.55x
+  at the midpoint (same as legacy), and ends at the same residual `1 - 2D` =
+  0.1x with zero rate slope at expiry (always positive so the tumble never
+  reverses), while cumulative endpoints match legacy (`1.0` at t = 0, `0.55`
+  at t = 1) so end orientation is unchanged and the eased multiplier stays at
+  or above the legacy linear curve inside the window (holds spin speed early,
+  sheds more late). Quarter/half/three-quarter/end values are 0.95078125 /
+  0.83125 / 0.68359375 / 0.55 vs legacy 0.8875 / 0.775 / 0.6625 / 0.55;
+  bounded [0.55, 1.0], non-increasing, finite and deterministic. Wired in
+  `update_vfx`'s `tumble_age` match as
+  `ParticleKind::MuzzleSmoke => p.age *
+  muzzle_smoke_tumble_angle_scale_eased(p.age / p.life)` while casings,
+  chips, dust and hit pops keep their own eased helpers and sparks keep
   constant-rate `p.age` tumble, so fresh gun smoke rolls livelier off the
-  muzzle and calms as it rises, while smoke size, lifetime
-  (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`), plume velocity,
-  particle params and other emitters remain unchanged, as do the
-  one-wisp-per-shot rule and pooling; still one wisp per local shot and
-  never density-scaled), pooled impact chip bursts scaling per weapon too
+  muzzle and calms smoothly as it rises; legacy linear
+  `muzzle_smoke_tumble_angle_scale` keeps its body/signature unchanged and
+  is marked `#[allow(dead_code)]` as a compatibility/test curve, and smoke
+  size, lifetime (`MUZZLE_SMOKE_LIFE_S`, `muzzle_smoke_life_scale`), plume
+  velocity, rotation formula, spawn pop, particle params and other emitters
+  remain unchanged, as do the one-wisp-per-shot rule and pooling; still one
+  wisp per local shot and never density-scaled), pooled impact chip bursts
+  scaling per weapon too
   (sniper 1.4x, shotgun 1.3x, LMG 1.15x, SMG 0.8x, rifle/unknown 1.0x), which scales
   chip size and throw speed (2.6 m/s baseline) while the dust puff's 3-cube
   size now also follows the per-weapon `size_scale` at half strength via
@@ -3078,15 +3106,31 @@ Working, in the current build:
   casing tumble spin also scales with that same per-weapon `size_scale`
   multiplier (base spin 5.5/3.0/7.5 rad/s per axis, clamped 0.5..1.5 with
   a non-finite fallback of 1.0), and the casing's cumulative tumble angle
-  also eases off linearly over its life via `casing_tumble_angle_scale(t01)`
-  (shedding `CASING_TUMBLE_DECAY = 0.35`, so the multiplier runs from 1.0
-  at spawn down to 0.65 at end of life; non-finite `t01` falls back to
-  1.0; the instantaneous tumble rate starts at 1.0x spin and ends at 0.3x,
-  keeping rotation continuous and monotonic), wired in `update_vfx` via
-  `tumble_age = p.age * casing_tumble_angle_scale(p.age / p.life)` for
-  `ParticleKind::Casing` only (other particle kinds keep the exact
-  constant-rate `p.age` tumble), so brass spins fastest off the muzzle and
-  settles into a slower roll, and the ejected casing lifetime also
+  now eases along the cubic cumulative curve via pure guarded
+  `casing_tumble_angle_scale_eased(t01)` with `CASING_TUMBLE_DECAY = 0.35`
+  (non-finite `t01` returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)` and it
+  returns `1.0 - CASING_TUMBLE_DECAY * t * t * (2.0 - t)`, i.e. ease-in
+  `t^2 * (2 - t)`: `t01 <= 0` -> 1.0, `t01 >= 1` -> 0.65). Multiplying a
+  `spin * age` angle by this factor gives the instantaneous spin-rate factor
+  `1 - 2 * D * smoothstep(t)`: the rate starts at 1.0x with zero rate slope
+  at spawn, passes through `1 - D` = 0.65x at the midpoint (same as legacy),
+  and ends at the same residual `1 - 2D` = 0.3x with zero rate slope at
+  expiry (always positive so the tumble never reverses), while cumulative
+  endpoints match legacy (`1.0` at t = 0, `0.65` at t = 1) so end orientation
+  is unchanged and the eased multiplier stays at or above the legacy linear
+  curve inside the window (holds spin speed early, sheds more late).
+  Quarter/half/three-quarter/end values are 0.96171875 / 0.86875 /
+  0.75390625 / 0.65 vs legacy 0.9125 / 0.825 / 0.7375 / 0.65; bounded
+  [0.65, 1.0], non-increasing, finite and deterministic. Wired in
+  `update_vfx`'s `tumble_age` match as
+  `ParticleKind::Casing => p.age * casing_tumble_angle_scale_eased(p.age /
+  p.life)` while muzzle smoke, chips and dust keep their own eased arms and
+  sparks keep constant-rate `p.age` tumble, so brass holds its spin early and
+  settles smoothly into a slower roll with zero rate slope at spawn and
+  expiry; legacy linear `casing_tumble_angle_scale` keeps its body/signature
+  unchanged and is marked `#[allow(dead_code)]` as a compatibility/test
+  curve, and the rotation formula, spawn pop, scale and visibility stay
+  unchanged, and the ejected casing lifetime also
   scales per weapon via `casing_life_scale` (sniper 1.25x, LMG 1.15x,
   shotgun 1.1x, SMG 0.85x, rifle/unknown 1.0x, so the 0.9 s base lifetime
   becomes 1.125 s for the sniper and 0.765 s for the SMG), carried in the
@@ -3167,28 +3211,52 @@ Working, in the current build:
   post-multiplying about local +Y keeps the quad flush in plane. Scale
   pop, hold/shrink fade, sizes, life scaling, materials, pooling and other
   particles/systems stay unchanged. Impact and death voxel chips'
-  cumulative tumble angle also
-  eases linearly over life via `chip_tumble_angle_scale(t01)` with
-  `CHIP_TUMBLE_DECAY = 0.4` (multiplier 1.0 at spawn down to 0.6 at end of
-  life, so the instantaneous rate runs 1.0x spin down to 0.2x and stays
-  positive so the tumble never reverses; non-finite `t01` returns 1.0;
-  bounded [0.6, 1.0], finite and deterministic), wired in `update_vfx`'s
-  `tumble_age` match for `ParticleKind::ImpactChip | ParticleKind::DeathChip`
-  only, so debris spins fastest at impact and settles as it falls while
-  casings and muzzle-smoke wisps keep their own easing helpers and sparks
-  keep constant-rate tumble, and dust puff particles' cumulative tumble angle
-  also eases linearly over life via pure guarded `dust_tumble_angle_scale(t01)`
+  cumulative tumble angle now eases along the cubic cumulative curve via pure
+  guarded `chip_tumble_angle_scale_eased(t01)` with `CHIP_TUMBLE_DECAY = 0.4`
+  (non-finite `t01` returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)` and it
+  returns `1.0 - CHIP_TUMBLE_DECAY * t * t * (2.0 - t)`, i.e. ease-in
+  `t^2 * (2 - t)`: `t01 <= 0` -> 1.0, `t01 >= 1` -> 0.6). Multiplying a
+  `spin * age` angle by this factor gives the instantaneous spin-rate factor
+  `1 - 2 * D * smoothstep(t)`: the rate starts at 1.0x with zero rate slope
+  at spawn, passes through `1 - D` = 0.6x at the midpoint (same as legacy),
+  and ends at the same residual `1 - 2D` = 0.2x with zero rate slope at
+  expiry (always positive so the tumble never reverses), while cumulative
+  endpoints match legacy (`1.0` at t = 0, `0.6` at t = 1) so end orientation
+  is unchanged and the eased multiplier stays at or above the legacy linear
+  curve inside the window (holds spin speed early, sheds more late).
+  Quarter/half/three-quarter/end values are 0.95625 / 0.85 / 0.71875 / 0.6 vs
+  legacy 0.9 / 0.8 / 0.7 / 0.6; bounded [0.6, 1.0], non-increasing, finite
+  and deterministic. Wired in `update_vfx`'s `tumble_age` match as
+  `ParticleKind::ImpactChip | ParticleKind::DeathChip => p.age *
+  chip_tumble_angle_scale_eased(p.age / p.life)` while casings, muzzle-smoke
+  wisps and dust keep their own eased arms and sparks keep constant-rate
+  `p.age` tumble, so debris holds its spin early and settles smoothly as it
+  falls; legacy linear `chip_tumble_angle_scale` keeps its body/signature
+  unchanged and is marked `#[allow(dead_code)]` as a compatibility/test
+  curve, with rotation formula, spawn pop, scale and visibility unchanged,
+  and dust puff particles' cumulative tumble angle now also eases along the
+  cubic cumulative curve via pure guarded `dust_tumble_angle_scale_eased(t01)`
   with `DUST_TUMBLE_DECAY = 0.45` (non-finite `t01` returns 1.0; otherwise
-  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - DUST_TUMBLE_DECAY * t`,
-  so the multiplier runs 1.0 at spawn down to 0.55 at end of life and the
-  instantaneous rate 1.0x -> 0.1x, still positive so the tumble never
-  reverses; bounded [0.55, 1.0], finite and deterministic), wired in
-  `update_vfx`'s `tumble_age` match as
-  `ParticleKind::Dust => p.age * dust_tumble_angle_scale(p.age / p.life)`
-  before `_ => p.age` while casings, muzzle smoke and chips keep their own
-  easing arms and sparks stay constant-rate, so fresh dust puffs spin
-  livelier when kicked up and settle into a calmer roll as they swell and
-  fade. Fresh spark particles also play a brief one-shot spawn scale pop
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - DUST_TUMBLE_DECAY * t * t *
+  (2.0 - t)`, i.e. ease-in `t^2 * (2 - t)`: `t01 <= 0` -> 1.0, `t01 >= 1` ->
+  0.55). Its instantaneous spin-rate factor is `1 - 2 * D * smoothstep(t)`:
+  1.0x with zero rate slope at spawn, `1 - D` = 0.55x at the midpoint (same
+  as legacy), ending at the same residual `1 - 2D` = 0.1x with zero rate
+  slope at expiry (always positive so the tumble never reverses); cumulative
+  endpoints match legacy (`1.0` at t = 0, `0.55` at t = 1), the eased
+  multiplier stays at or above the legacy linear curve inside the window
+  (holds spin speed early, sheds more late), quarter/half/three-quarter/end
+  values are 0.95078125 / 0.83125 / 0.68359375 / 0.55 vs legacy 0.8875 /
+  0.775 / 0.6625 / 0.55, bounded [0.55, 1.0], non-increasing, finite and
+  deterministic. Wired in `update_vfx`'s `tumble_age` match as
+  `ParticleKind::Dust => p.age * dust_tumble_angle_scale_eased(p.age /
+  p.life)` before `_ => p.age` while casings, muzzle smoke, chips and hit
+  pops keep their eased helpers and sparks stay constant-rate, so fresh dust
+  puffs hold their spin early and settle smoothly into a calmer roll as they
+  swell and fade; legacy linear `dust_tumble_angle_scale` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]` as a
+  compatibility/test curve, and rotation formula, spawn pop, scale and
+  visibility stay unchanged. Fresh spark particles also play a brief one-shot spawn scale pop
   via the pure guarded `spark_spawn_pop_eased(age)` helper
   (`SPARK_SPAWN_POP_S = 0.06` s, `SPARK_SPAWN_POP_AMP = 0.35`): 1.35x
   their normal shrink-curve size right at spawn (`age <= 0.0`), settling
