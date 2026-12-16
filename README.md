@@ -962,9 +962,21 @@ Working, in the current build:
   scale, so heavy weapons widen and settle the speed FOV a little slower
   while the SMG snaps quicker, and rifle/unknown/empty ids reproduce
   `fov_step` exactly), wired in `update_camera` as `fov_step_for(p.fov,
-  target, dt, &local.weapon.id)`, with `SPRINT_FOV_KICK_RAD`, `speed_fov`,
-  `fov_speed_with_grapple`, `user_base_fov` and the viewmodel camera FOV
-  unchanged), a subtle roll lean
+  target, dt, &local.weapon.id)`, and the sprint FOV kick amount now also
+  scales per weapon via `fov_kick_scale(weapon_id)` (sniper 1.15, lmg 1.1,
+  shotgun 1.05, smg 0.85, rifle/unknown/empty 1.0; finite, positive, bounded
+  [0.8, 1.3]) through `speed_fov_for(base_fov, hspeed, walk_speed,
+  sprint_speed, weapon_id)`, which delegates bit-identically to unchanged
+  `speed_fov(base_fov, hspeed, walk_speed, sprint_speed)` for
+  rifle/unknown/empty ids and otherwise applies the same guards (non-finite
+  speed inputs or sprint_speed at or below walk speed -> base FOV),
+  smoothstep ramp and cap, returning `base_fov + SPRINT_FOV_KICK_RAD *
+  fov_kick_scale(weapon_id) * s` (heavy weapons widen the sprint kick a touch
+  more while the SMG widens less), wired in `update_camera` as
+  `speed_fov_for(base_fov, fov_speed, world.cfg.walk_speed,
+  world.cfg.sprint_speed, &local.weapon.id)`, with `SPRINT_FOV_KICK_RAD`
+  (6 deg base), `speed_fov`, `fov_speed_with_grapple`, `user_base_fov` and
+  the viewmodel camera FOV unchanged), a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding; the slide camera-tilt easing rate now scales
   per weapon via `slide_tilt_response_scale(weapon_id)` (sniper 0.85,
