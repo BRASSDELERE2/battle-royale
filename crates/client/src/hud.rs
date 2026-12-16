@@ -210,7 +210,20 @@
 //!   [`crosshair_gap_for`] (sniper 1.2 = 7.2 px, shotgun 1.15 = 6.9 px,
 //!   lmg 1.1 = 6.6 px, smg 0.85 = 5.1 px, rifle and unknown/empty ids
 //!   1.0 = 6 px), while the spread terms (move, recoil, muzzle heat,
-//!   airtime), reload add, cap and per-weapon hit pop stay unchanged. They also turn
+//!   airtime), reload add, cap and per-weapon hit pop stay unchanged. The
+//!   live HUD drives the spread response on the cubic smoothstep eased
+//!   helper [`crosshair_gap_for_eased`] (sharing
+//!   [`crosshair_gap_eased`] and [`crosshair_spread_weight_eased`]): each
+//!   continuous spread input (movement, recoil, muzzle heat) is eased
+//!   through `w * w * (3 - 2w)` before scaling, so the ticks open and close
+//!   with zero slope at rest and at full spread. It matches the legacy
+//!   linear [`crosshair_gap_for`] at rest, full spread and the midpoint,
+//!   stays tighter near rest (quarter inputs add 0.15625 of the 16 px
+//!   continuous spread, e.g. rifle 8.5 px vs 10.0 px) and opens gently
+//!   toward full spread (three-quarter inputs add 0.84375, e.g. 19.5 px vs
+//!   18.0 px); airtime, reload add, cap and hit pop are unchanged. The
+//!   legacy linear [`crosshair_gap`] and [`crosshair_gap_for`] stay
+//!   unchanged for compatibility and tests. They also turn
 //!   red-orange while the local aim ray intersects a live
 //!   remote player's target cylinder (same 0.55 m cylinder and weapon range
 //!   as the fire path, occluded by closer world geometry; [`aim_direction`],
@@ -3724,6 +3737,26 @@ pub fn death_slide_px_eased(elapsed: f32) -> f32 {
     DEATH_SLIDE_PX * s
 }
 
+/// Eased normalised crosshair spread weight in `0.0..=1.0`: maps a raw
+/// clamped spread input through the cubic smoothstep `s = w * w * (3.0 -
+/// 2.0 * w)` so the crosshair opens and closes smoothly with zero slope at
+/// rest (`w = 0`) and at full spread (`w = 1`).
+///
+/// Non-finite `weight` returns 0.0; otherwise `w = weight.clamp(0.0, 1.0)`
+/// and the result is `w * w * (3.0 - 2.0 * w)`. Endpoints are preserved
+/// (non-positive or non-finite gives 0.0, `weight >= 1` gives 1.0), the
+/// midpoint is preserved (`0.5` gives `0.5`), while `0.25` gives `0.15625`
+/// (stays tighter near rest) and `0.75` gives `0.84375` (opens toward full
+/// spread). Always finite, bounded `0.0..=1.0`, non-decreasing in `weight`,
+/// and deterministic. Pure.
+pub fn crosshair_spread_weight_eased(weight: f32) -> f32 {
+    if !weight.is_finite() {
+        return 0.0;
+    }
+    let w = weight.clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
+}
+
 /// Crosshair tick gap: distance in HUD px from the screen centre to each
 /// of the four tick marks.
 ///
@@ -3741,6 +3774,10 @@ pub fn death_slide_px_eased(elapsed: f32) -> f32 {
 /// `CROSS_BASE_PX..=CROSS_CAP_PX` (`CROSS_CAP_PX` = 26 px, the sum of
 /// all spread terms; reload also clamps to this cap) so the ticks never
 /// fly off-screen.
+///
+/// Legacy linear spread curve kept unchanged for compatibility and tests;
+/// the runtime HUD uses [`crosshair_gap_eased`].
+#[allow(dead_code)] // legacy linear crosshair spread curve kept for compatibility and tests; runtime uses crosshair_gap_eased
 pub fn crosshair_gap(
     speed: f32,
     sprint_speed: f32,
@@ -3775,6 +3812,56 @@ pub fn crosshair_gap(
     gap.clamp(CROSS_BASE_PX, CROSS_CAP_PX)
 }
 
+/// Eased crosshair tick gap: the runtime spread curve. Same guarded inputs,
+/// flat terms (`airborne` adds [`CROSS_AIR_PX`], `reloading` adds
+/// [`CROSS_RELOAD_PX`]) and `CROSS_BASE_PX..=CROSS_CAP_PX` clamp as
+/// [`crosshair_gap`], but each continuous spread input (normalised movement
+/// against `sprint_speed`, `recoil`, muzzle heat over
+/// [`CROSS_MUZZLE_HOT_S`]) is first passed through
+/// [`crosshair_spread_weight_eased`]. The ticks therefore sit at rest and
+/// at full spread with zero slope, staying tighter than the legacy linear
+/// curve near rest (`0.25` weight adds `0.15625` of the 16 px continuous
+/// spread, rifle ground 8.5 px vs 10.0 px) and opening gently toward full
+/// spread (`0.75` weight adds `0.84375`, 19.5 px vs 18.0 px). Matches
+/// [`crosshair_gap`] exactly at rest, at full spread and at the `0.5`
+/// midpoint (14.0 px). Always finite, bounded
+/// `CROSS_BASE_PX..=CROSS_CAP_PX`, and deterministic. Pure.
+pub fn crosshair_gap_eased(
+    speed: f32,
+    sprint_speed: f32,
+    recoil: f32,
+    muzzle_timer: f32,
+    airborne: bool,
+    reloading: bool,
+) -> f32 {
+    let move01 = crosshair_spread_weight_eased(
+        if speed.is_finite() && sprint_speed.is_finite() && sprint_speed > 0.0 {
+            (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    );
+    let recoil01 = crosshair_spread_weight_eased(if recoil.is_finite() {
+        recoil.clamp(0.0, 1.0)
+    } else {
+        0.0
+    });
+    let muzzle01 = crosshair_spread_weight_eased(if muzzle_timer.is_finite() {
+        (muzzle_timer / CROSS_MUZZLE_HOT_S).clamp(0.0, 1.0)
+    } else {
+        0.0
+    });
+    let air = if airborne { CROSS_AIR_PX } else { 0.0 };
+    let reload = if reloading { CROSS_RELOAD_PX } else { 0.0 };
+    let gap = CROSS_BASE_PX
+        + CROSS_MOVE_PX * move01
+        + CROSS_RECOIL_PX * recoil01
+        + CROSS_MUZZLE_PX * muzzle01
+        + air
+        + reload;
+    gap.clamp(CROSS_BASE_PX, CROSS_CAP_PX)
+}
+
 /// Per-weapon resting crosshair gap multiplier: sniper 1.2, shotgun 1.15,
 /// lmg 1.1, smg 0.85, rifle and unknown/empty ids 1.0. Heavy weapons hold a
 /// slightly wider idle crosshair while the SMG sits a touch tighter. Always
@@ -3798,6 +3885,10 @@ pub fn crosshair_rest_scale(weapon_id: &str) -> f32 {
 /// SMG rest (5.1 px) is never pulled back up to the unscaled base. Rifle
 /// and unknown/empty ids reproduce [`crosshair_gap`] exactly. Finite and
 /// deterministic. Pure.
+///
+/// Legacy linear spread curve kept unchanged for compatibility and tests;
+/// the runtime HUD uses [`crosshair_gap_for_eased`].
+#[allow(dead_code)] // legacy linear crosshair spread curve kept for compatibility and tests; runtime uses crosshair_gap_for_eased
 pub fn crosshair_gap_for(
     speed: f32,
     sprint_speed: f32,
@@ -3834,6 +3925,66 @@ pub fn crosshair_gap_for(
     } else {
         0.0
     };
+    let air = if airborne { CROSS_AIR_PX } else { 0.0 };
+    let reload = if reloading { CROSS_RELOAD_PX } else { 0.0 };
+    let rest = CROSS_BASE_PX * crosshair_rest_scale(weapon_id);
+    let gap = rest
+        + CROSS_MOVE_PX * move01
+        + CROSS_RECOIL_PX * recoil01
+        + CROSS_MUZZLE_PX * muzzle01
+        + air
+        + reload;
+    gap.clamp(rest, CROSS_CAP_PX)
+}
+
+/// Per-weapon eased crosshair tick gap: the runtime curve. Delegates
+/// exactly to [`crosshair_gap_eased`] when
+/// [`crosshair_rest_scale`]`(weapon_id)` is 1.0 (rifle and unknown/empty
+/// ids); otherwise it repeats the guarded eased spread calculation with
+/// `rest = CROSS_BASE_PX * scale` and clamps `rest..=CROSS_CAP_PX`. All
+/// continuous spread inputs are eased through
+/// [`crosshair_spread_weight_eased`], while the flat airtime and reload
+/// adds are unchanged. Matches [`crosshair_gap_for`] exactly at rest, at
+/// full spread and at the 0.5 midpoint; at quarter inputs it adds 2.5 px
+/// to the weapon rest (sniper 9.7 px, shotgun 9.4 px, lmg 9.1 px, smg
+/// 7.6 px, rifle 8.5 px). Always finite and deterministic. Pure.
+pub fn crosshair_gap_for_eased(
+    speed: f32,
+    sprint_speed: f32,
+    recoil: f32,
+    muzzle_timer: f32,
+    airborne: bool,
+    reloading: bool,
+    weapon_id: &str,
+) -> f32 {
+    // Unscaled rest reproduces the base eased helper exactly.
+    if crosshair_rest_scale(weapon_id) == 1.0 {
+        return crosshair_gap_eased(
+            speed,
+            sprint_speed,
+            recoil,
+            muzzle_timer,
+            airborne,
+            reloading,
+        );
+    }
+    let move01 = crosshair_spread_weight_eased(
+        if speed.is_finite() && sprint_speed.is_finite() && sprint_speed > 0.0 {
+            (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    );
+    let recoil01 = crosshair_spread_weight_eased(if recoil.is_finite() {
+        recoil.clamp(0.0, 1.0)
+    } else {
+        0.0
+    });
+    let muzzle01 = crosshair_spread_weight_eased(if muzzle_timer.is_finite() {
+        (muzzle_timer / CROSS_MUZZLE_HOT_S).clamp(0.0, 1.0)
+    } else {
+        0.0
+    });
     let air = if airborne { CROSS_AIR_PX } else { 0.0 };
     let reload = if reloading { CROSS_RELOAD_PX } else { 0.0 };
     let rest = CROSS_BASE_PX * crosshair_rest_scale(weapon_id);
@@ -7705,12 +7856,15 @@ fn update_hud(
     let show_hit = local.hitmarker_timer > 0.0;
 
     // Dynamic crosshair: weapon-scaled resting gap plus spread from
-    // horizontal speed, recoil/muzzle heat and airtime; wider + dimmed while
-    // reloading, hidden while the HUD is hidden (menu open / F10 toggle) or
-    // while dead. Confirmed hits add the weapon-scaled eased smoothstep tick
-    // pop over the hitmarker window, boosted by HIT_KILL_POP_BOOST on a kill
-    // confirm, clamped to the matching scaled (and kill-boosted) cap. Only
-    // Val/Color writes, no allocation.
+    // horizontal speed, recoil/muzzle heat and airtime, with the continuous
+    // spread inputs eased through a cubic smoothstep (`crosshair_gap_for_eased`)
+    // so the ticks open and close smoothly with zero slope at rest and at
+    // full spread; wider + dimmed while reloading, hidden while the HUD is
+    // hidden (menu open / F10 toggle) or while dead. Confirmed hits add the
+    // weapon-scaled eased smoothstep tick pop over the hitmarker window,
+    // boosted by HIT_KILL_POP_BOOST on a kill confirm, clamped to the
+    // matching scaled (and kill-boosted) cap. Only Val/Color writes, no
+    // allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
@@ -7721,7 +7875,7 @@ fn update_hud(
         &local.weapon.id,
         local.last_hit_killed,
     );
-    let gap = (crosshair_gap_for(
+    let gap = (crosshair_gap_for_eased(
         hs,
         cfg.sprint_speed,
         local.recoil,
@@ -9665,6 +9819,209 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn crosshair_spread_weight_eased_settles_smoothly() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = crosshair_spread_weight_eased(bad);
+            assert_eq!(got.to_bits(), 0.0f32.to_bits(), "bad={bad} got={got}");
+        }
+        for low in [0.0f32, -0.5] {
+            let got = crosshair_spread_weight_eased(low);
+            assert_eq!(got.to_bits(), 0.0f32.to_bits(), "low={low} got={got}");
+        }
+        for high in [1.0f32, 2.0] {
+            let got = crosshair_spread_weight_eased(high);
+            assert_eq!(got.to_bits(), 1.0f32.to_bits(), "high={high} got={got}");
+        }
+        for (w, want) in [(0.25f32, 0.15625f32), (0.5, 0.5), (0.75, 0.84375)] {
+            let got = crosshair_spread_weight_eased(w);
+            assert!((got - want).abs() < 1e-6, "w={w} got={got} want={want}");
+        }
+        // 100-sample sweep: finite, bounded, non-decreasing, deterministic.
+        let mut prev = crosshair_spread_weight_eased(0.0);
+        for i in 0..=99 {
+            let w = i as f32 / 99.0;
+            let v = crosshair_spread_weight_eased(w);
+            assert!(v.is_finite(), "w={w} v={v}");
+            assert!(
+                (-1e-5f32..=1.0f32 + 1e-5).contains(&v),
+                "w={w} v={v} outside eased bounds"
+            );
+            assert!(v >= prev - 1e-5, "w={w} v={v} below prev={prev}");
+            let again = crosshair_spread_weight_eased(w);
+            assert_eq!(v.to_bits(), again.to_bits(), "w={w} not deterministic");
+            prev = v;
+        }
+
+        let sprint = 7.0f32;
+        let base = CROSS_BASE_PX;
+        let cap = CROSS_CAP_PX;
+        let hot = CROSS_MUZZLE_HOT_S;
+        assert!((base - 6.0).abs() < 1e-6, "base={base}");
+        assert!((cap - 26.0).abs() < 1e-6, "cap={cap}");
+        assert!((hot - 0.08).abs() < 1e-6, "hot={hot}");
+
+        let rest = crosshair_gap_eased(0.0, sprint, 0.0, 0.0, false, false);
+        assert!((rest - base).abs() < 1e-5, "rest={rest}");
+        let quarter = crosshair_gap_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false);
+        assert!((quarter - 8.5).abs() < 1e-4, "quarter={quarter}");
+        let half = crosshair_gap_eased(sprint * 0.5, sprint, 0.5, hot * 0.5, false, false);
+        assert!((half - 14.0).abs() < 1e-5, "half={half}");
+        let three_quarter =
+            crosshair_gap_eased(sprint * 0.75, sprint, 0.75, hot * 0.75, false, false);
+        assert!(
+            (three_quarter - 19.5).abs() < 1e-4,
+            "three_quarter={three_quarter}"
+        );
+        let maxed = crosshair_gap_eased(sprint * 2.0, sprint, 2.0, hot * 2.0, true, true);
+        assert!((maxed - cap).abs() < 1e-5, "maxed={maxed}");
+        let air_only = crosshair_gap_eased(0.0, sprint, 0.0, 0.0, true, false);
+        let want_air = base + CROSS_AIR_PX;
+        assert!((air_only - want_air).abs() < 1e-5, "air_only={air_only}");
+        assert!((air_only - 10.0).abs() < 1e-5, "air_only={air_only}");
+        let reload_only = crosshair_gap_eased(0.0, sprint, 0.0, 0.0, false, true);
+        let want_reload = base + CROSS_RELOAD_PX;
+        assert!(
+            (reload_only - want_reload).abs() < 1e-5,
+            "reload_only={reload_only}"
+        );
+        assert!(
+            (reload_only - 14.0).abs() < 1e-5,
+            "reload_only={reload_only}"
+        );
+        let guarded =
+            crosshair_gap_eased(f32::NAN, sprint, f32::NEG_INFINITY, f32::NAN, false, false);
+        assert!((guarded - base).abs() < 1e-5, "guarded={guarded}");
+        // Per-weapon quarter inputs: rest + 0.15625 * 16 px = rest + 2.5 px.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", ""] {
+            let want = base * crosshair_rest_scale(id) + 2.5;
+            let got =
+                crosshair_gap_for_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false, id);
+            assert!((got - want).abs() < 1e-4, "id={id:?} got={got} want={want}");
+        }
+        let quarter_base =
+            crosshair_gap_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false);
+        for id in ["rifle", "", "railgun"] {
+            let got =
+                crosshair_gap_for_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false, id);
+            assert!(
+                (got - quarter_base).abs() < 1e-6,
+                "id={id:?} got={got} base={quarter_base}"
+            );
+        }
+        let eased_a = crosshair_gap_eased(sprint * 0.3, sprint, 0.3, hot * 0.3, false, false);
+        let eased_b = crosshair_gap_eased(sprint * 0.3, sprint, 0.3, hot * 0.3, false, false);
+        assert_eq!(eased_a.to_bits(), eased_b.to_bits());
+        let smg_a = crosshair_gap_for_eased(sprint * 0.3, sprint, 0.3, 0.024, false, false, "smg");
+        let smg_b = crosshair_gap_for_eased(sprint * 0.3, sprint, 0.3, 0.024, false, false, "smg");
+        assert_eq!(smg_a.to_bits(), smg_b.to_bits());
+    }
+
+    #[test]
+    fn crosshair_spread_eased_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let sprint = 7.0f32;
+        let hot = CROSS_MUZZLE_HOT_S;
+        // Endpoints, flat terms and guard fallbacks match the legacy curve.
+        let endpoints = [
+            (0.0f32, sprint, 0.0f32, 0.0f32, false, false),
+            (sprint, sprint, 1.0, hot, false, false),
+            (sprint * 2.0, sprint, 2.0, hot * 2.0, false, false),
+            (sprint, sprint, 1.0, hot, true, false),
+            (0.0, sprint, 0.0, 0.0, true, true),
+            (f32::NAN, sprint, 0.0, 0.0, false, false),
+            (0.0, sprint, f32::NAN, 0.0, false, false),
+            (0.0, sprint, 0.0, f32::NAN, false, false),
+            (0.0, 0.0, 0.0, 0.0, false, false),
+            (0.0, -1.0, 0.0, 0.0, false, false),
+        ];
+        for (speed, sprint_speed, recoil, muzzle, air, reload) in endpoints {
+            let eased = crosshair_gap_eased(speed, sprint_speed, recoil, muzzle, air, reload);
+            let legacy = crosshair_gap(speed, sprint_speed, recoil, muzzle, air, reload);
+            assert!(
+                (eased - legacy).abs() < 1e-5,
+                "speed={speed} sprint={sprint_speed} recoil={recoil} muzzle={muzzle} \
+                 air={air} reload={reload} eased={eased} legacy={legacy}"
+            );
+        }
+        // Midpoint parity.
+        let mid_eased = crosshair_gap_eased(sprint * 0.5, sprint, 0.5, hot * 0.5, false, false);
+        let mid_legacy = crosshair_gap(sprint * 0.5, sprint, 0.5, hot * 0.5, false, false);
+        assert!(
+            (mid_eased - mid_legacy).abs() < 1e-5,
+            "mid eased={mid_eased} legacy={mid_legacy}"
+        );
+        // Interior points: eased stays tighter at quarter, opens wider at
+        // three-quarter (8.5 vs 10.0 and 19.5 vs 18.0 for all three inputs).
+        let q_eased = crosshair_gap_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false);
+        let q_legacy = crosshair_gap(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false);
+        assert!(
+            q_eased <= q_legacy - 1e-3,
+            "quarter eased={q_eased} legacy={q_legacy}"
+        );
+        let t_eased = crosshair_gap_eased(sprint * 0.75, sprint, 0.75, hot * 0.75, false, false);
+        let t_legacy = crosshair_gap(sprint * 0.75, sprint, 0.75, hot * 0.75, false, false);
+        assert!(
+            t_eased >= t_legacy + 1e-3,
+            "three-quarter eased={t_eased} legacy={t_legacy}"
+        );
+        // Single-input checks: recoil quarter 6.9375 vs 7.5, muzzle
+        // three-quarter 8.53125 vs 8.25.
+        let r_eased = crosshair_gap_eased(0.0, sprint, 0.25, 0.0, false, false);
+        let r_legacy = crosshair_gap(0.0, sprint, 0.25, 0.0, false, false);
+        assert!(
+            r_eased <= r_legacy - 1e-3,
+            "recoil quarter eased={r_eased} legacy={r_legacy}"
+        );
+        let m_eased = crosshair_gap_eased(0.0, sprint, 0.0, hot * 0.75, false, false);
+        let m_legacy = crosshair_gap(0.0, sprint, 0.0, hot * 0.75, false, false);
+        assert!(
+            m_eased >= m_legacy + 1e-3,
+            "muzzle three-quarter eased={m_eased} legacy={m_legacy}"
+        );
+        // Per-weapon parity at the ends and midpoint, smoothstep inside.
+        for id in ["sniper", "smg", "rifle"] {
+            for (speed, sprint_speed, recoil, muzzle) in [
+                (0.0f32, sprint, 0.0f32, 0.0f32),
+                (sprint, sprint, 1.0, hot),
+                (sprint * 0.5, sprint, 0.5, hot * 0.5),
+            ] {
+                let eased =
+                    crosshair_gap_for_eased(speed, sprint_speed, recoil, muzzle, false, false, id);
+                let legacy =
+                    crosshair_gap_for(speed, sprint_speed, recoil, muzzle, false, false, id);
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "id={id:?} speed={speed} recoil={recoil} muzzle={muzzle} \
+                     eased={eased} legacy={legacy}"
+                );
+            }
+            let q_for_eased =
+                crosshair_gap_for_eased(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false, id);
+            let q_for_legacy =
+                crosshair_gap_for(sprint * 0.25, sprint, 0.25, hot * 0.25, false, false, id);
+            assert!(
+                q_for_eased <= q_for_legacy - 1e-3,
+                "id={id:?} quarter eased={q_for_eased} legacy={q_for_legacy}"
+            );
+            let t_for_eased =
+                crosshair_gap_for_eased(sprint * 0.75, sprint, 0.75, hot * 0.75, false, false, id);
+            let t_for_legacy =
+                crosshair_gap_for(sprint * 0.75, sprint, 0.75, hot * 0.75, false, false, id);
+            assert!(
+                t_for_eased >= t_for_legacy + 1e-3,
+                "id={id:?} three-quarter eased={t_for_eased} legacy={t_for_legacy}"
+            );
+        }
+        let base_a = crosshair_gap_eased(sprint * 0.3, sprint, 0.3, 0.02, false, false);
+        let base_b = crosshair_gap_eased(sprint * 0.3, sprint, 0.3, 0.02, false, false);
+        assert_eq!(base_a.to_bits(), base_b.to_bits());
+        let sniper_a =
+            crosshair_gap_for_eased(sprint * 0.3, sprint, 0.3, 0.02, false, false, "sniper");
+        let sniper_b =
+            crosshair_gap_for_eased(sprint * 0.3, sprint, 0.3, 0.02, false, false, "sniper");
+        assert_eq!(sniper_a.to_bits(), sniper_b.to_bits());
     }
 
     #[test]
