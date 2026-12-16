@@ -354,11 +354,36 @@ Working, in the current build:
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored) and shows a brief bottom-centre `Screenshot saved:
-  shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s. While
-  visible, this screenshot toast's fade envelope is modulated by a gentle
-  breathing alpha pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time
-  at the midpoint; zero when hidden or expired so the fade tail and hide
-  gate are respected), and its text is tinted a soft success green
+  shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s. Its fade
+  alpha is eased by the public pure helper
+  `screenshot_toast_alpha_eased(timer)`: non-finite or non-positive timers
+  return 0.0; otherwise fade progress
+  `f = (timer / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)`
+  (`SCREENSHOT_TOAST_FADE_S = 0.4`) is shaped by the cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `s`. It holds 1.0 for
+  timer >= 0.4 and reaches 0.0 at timer <= 0 (negative timers clamp),
+  matches the legacy linear `screenshot_toast_alpha` at the endpoints and
+  the midpoint (timer 0.2, `f = s = 0.5` -> 0.5), stays brighter early in
+  the fade (timer 0.3, `f = 0.75`, `s = 0.84375` vs legacy 0.75) and
+  dimmer near expiry (timer 0.1, `f = 0.25`, `s = 0.15625` vs legacy 0.25)
+  with zero velocity at the start of the fade tail and at expiry; always
+  finite, bounded 0.0..=1.0, non-decreasing as `timer` grows, deterministic
+  and pure. While visible, this eased fade envelope is modulated by a
+  gentle breathing alpha pulse via the public pure helper
+  `screenshot_toast_pulse_alpha_eased(timer, t)`: `base =
+  screenshot_toast_alpha_eased(timer)`, returning 0.0 when `base <= 0.0`
+  (so the fade tail and hide gate are respected); non-finite `t` uses 0.0,
+  otherwise `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)`
+  (`SCREENSHOT_TOAST_PULSE_RAD_PER_S = 6.0`, multiplier range
+  `SCREENSHOT_TOAST_PULSE_MIN = 0.78`..1.0) and it returns
+  `base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)`,
+  so the pulse crest equals `base` and the trough is `base * 0.78` (at
+  timer 0.2, eased base 0.5: crest 0.5, trough 0.39, non-finite `t`
+  midpoint factor 0.89 -> 0.445), always within `base * 0.78..=base`, zero
+  when `base` is zero, periodic with `TAU / 6.0`, finite, deterministic
+  and pure. `update_screenshot_toast` reads
+  `let alpha = screenshot_toast_pulse_alpha_eased(toast.timer, t);`.
+  Its text is tinted a soft success green
   (`SCREENSHOT_TOAST_RGB = [0.72, 1.0, 0.82]`, the trough) whose colour
   now breathes in sync with the alpha pulse: `screenshot_toast_tint_at(t)`
   interpolates each channel from the base green (trough) to the paler,
@@ -451,9 +476,11 @@ Working, in the current build:
   slide and exit with `let slide = screenshot_toast_slide_px_eased(toast.timer);`
   and `let exit = screenshot_toast_exit_px_eased(toast.timer);`, so the live
   font size spans 15.84 px..21.96 px (the pop settles at timer 1.16, well
-  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint,
-  colour composition, hide gate, stacking position and pooling are unchanged.
-  The legacy linear helpers `screenshot_toast_font_size`,
+  before the 0.4 s fade tail starts). Font pop, slide, exit float/shrink,
+  tint breath, colour composition, fade/exit/hidden-branch logic, hide gate,
+  stacking position and pooling are otherwise unchanged.
+  The legacy linear helpers `screenshot_toast_alpha`,
+  `screenshot_toast_pulse_alpha`, `screenshot_toast_font_size`,
   `screenshot_toast_slide_px`, `screenshot_toast_exit_px` and
   `screenshot_toast_exit_shrink_scale` keep their bodies/signatures unchanged
   and are marked `#[allow(dead_code)]` as compatibility/test curves.
