@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#804)
+## Client feature/graphics pass (2026-12-15, PRs #394-#806)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4092,6 +4092,35 @@
   `viewmodel_idle_rate_scale_per_weapon_and_catalog` and
   `viewmodel_idle_sway_for_scales_rate_and_guards` added (existing tests
   unchanged; 733 tests at merge).
+- **Screenshot toast tint breath (#806)**: `screenshot_key.rs` adds
+  `pub const SCREENSHOT_TOAST_TINT_CREST_RGB: [f32; 3] = [0.88, 1.0, 0.9]`
+  right after `SCREENSHOT_TOAST_RGB = [0.72, 1.0, 0.82]` (the base/trough
+  endpoint; its docs note the breathing tint), plus pure
+  `pub fn screenshot_toast_tint_at(t: f32) -> [f32; 3]` right after
+  `screenshot_toast_pulse_alpha`: non-finite `t` returns the base
+  `SCREENSHOT_TOAST_RGB` exactly; otherwise
+  `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)` (6.0 rad/s,
+  same phase as the alpha pulse so the alpha crest and brightest tint
+  coincide) interpolates each channel from base (trough, s = 0) to crest
+  (s = 1); t = 0 gives the midpoint `[0.8, 1.0, 0.86]`, crest is
+  `[0.88, 1.0, 0.9]`, trough is base `[0.72, 1.0, 0.82]`; every channel
+  bounded between base and crest, periodic with `TAU / 6.0`, finite and
+  deterministic. Also adds pure
+  `pub fn screenshot_toast_color_at(alpha: f32, t: f32) -> Color` right
+  after `screenshot_toast_color`: RGB from `screenshot_toast_tint_at(t)`
+  composed with the guarded alpha of unchanged
+  `screenshot_toast_color(alpha)` (non-finite or negative alpha -> 0.0,
+  finite alpha clamps to 0.0..=1.0). `update_screenshot_toast` now writes
+  `color.0 = screenshot_toast_color_at(alpha, t);` in place of
+  `screenshot_toast_color(alpha)`; existing helpers
+  (`screenshot_toast_alpha`, `screenshot_toast_pulse_alpha`,
+  `screenshot_toast_font_size`, `screenshot_toast_color`) and constants
+  stay unchanged apart from docs. Module confirmation-toast paragraph,
+  `SCREENSHOT_TOAST_RGB`/crest constant docs, helper docs and the
+  `update_screenshot_toast` doc comment updated; tests
+  `screenshot_toast_tint_at_breathes_and_guards` and
+  `screenshot_toast_color_at_composes_tint_and_alpha_guards` added
+  (existing tests unchanged; 735 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
