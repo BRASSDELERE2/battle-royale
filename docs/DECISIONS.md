@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1055)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1057)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7925,6 +7925,47 @@
   `ghost_drain_eased_settles_smoothly` and
   `ghost_bar_eased_drain_holds_and_smoothsteps` added (existing hud tests
   unchanged; 1008 tests at merge).
+- **Cubic smoothstep eased camera bob and strafe bank curves (#1057)**:
+  `game.rs` adds documented public pure helpers
+  `camera_bob_weight_eased(speed, sprint_speed)` (non-finite
+  speed/sprint_speed or `sprint_speed <= 0.0` -> 0.0; else
+  `s = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)` and cubic
+  smoothstep `s * s * (3.0 - 2.0 * s)`; `speed <= 0` -> 0.0, `speed >=
+  sprint_speed` -> 1.0; `0.25 * sprint` -> 0.15625, `0.5 * sprint` -> 0.5,
+  `0.75 * sprint` -> 0.84375, `0.01 * sprint` -> ~0.000298, `0.99 *
+  sprint` -> ~0.999702; bounded 0.0..=1.0, non-decreasing, zero slope at
+  rest and full sprint, finite/deterministic/pure),
+  `camera_bob_offset_eased(bob_phase, speed, sprint_speed, alive)` (same
+  guards as legacy: not alive, non-finite phase/speed/sprint_speed, or
+  `sprint_speed <= 0.0` -> exactly 0.0; else `(bob_phase * 2.0).sin() *
+  CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)`,
+  `CAMERA_BOB_AMP_M = 0.008`, bounded `-0.008..=+0.008`; at peak phase
+  `FRAC_PI_4` (`sin(2*phase) = 1`) quarter sprint -> `0.00125` vs legacy
+  `0.002`, half -> `0.004` equal to legacy, three-quarter -> `0.00675` vs
+  legacy `0.006`, full or above -> `0.008` equal to legacy, trough
+  `3*FRAC_PI_4` negated), and `strafe_lean_target_eased(lateral_speed)`
+  (non-finite -> 0.0; else `r = (lateral_speed / STRAFE_REF_SPEED_MPS
+  (5.0)).clamp(-1.0, 1.0)`, `a = |r|`, returns odd-symmetric `r * a *
+  (3.0 - 2.0 * a) * STRAFE_ROLL_RAD (0.02)` with no `signum()` so zero is
+  exact; `0.0` -> 0.0, `+-1.25 m/s` (`r = +-0.25`) -> `+-0.003125`,
+  `+-2.5` -> `+-0.01`, `+-3.75` (`r = +-0.75`) -> `+-0.016875`, `+-5.0`
+  and beyond -> `+-0.02`; bounded `+-STRAFE_ROLL_RAD`, non-decreasing, zero
+  slope at zero speed and the clamp ends, finite/deterministic/pure).
+  `update_camera` now evaluates `let bob = camera_bob_offset_eased(
+  local.bob_phase, hspeed, world.cfg.sprint_speed, local.state.alive)`
+  feeding `+ Vec3::Y * bob` on the shared eye and
+  `strafe_lean_target_eased(lateral)` inside the unchanged alive guard /
+  `strafe_lean_step_for(local.strafe_lean, lean_target, dt,
+  &local.weapon.id)` per-weapon smoothing; roll application, constants and
+  the alive guard stay unchanged. Legacy linear `camera_bob_offset` and
+  `strafe_lean_target` keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]` as compatibility/test curves. Module docs,
+  constant/field docs (`CAMERA_BOB_AMP_M`, `STRAFE_REF_SPEED_MPS`,
+  `LocalPlayer::strafe_lean`, `LocalPlayer::bob_phase`) and the
+  `update_camera` comment updated; tests
+  `camera_motion_weight_eased_settles_smoothly` and
+  `camera_motion_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing legacy tests unchanged; 1010 tests at merge: 1008 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

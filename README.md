@@ -2512,10 +2512,24 @@ Working, in the current build:
   easing rate `STRAFE_LEAN_RESPONSE_PER_S * scale` = 9.0/s * scale, so heavy
   weapons bank into and out of strafing a little slower while the SMG banks
   quicker, and rifle/unknown/empty ids reproduce `strafe_lean_step`
-  exactly), wired into `update_camera` as
-  `strafe_lean_step_for(local.strafe_lean, lean_target, dt,
-  &local.weapon.id)`, with the roll amplitude `STRAFE_ROLL_RAD`,
-  `strafe_lean_target` and roll application unchanged), taking health
+  exactly), with the bank target now the cubic smoothstep pure helper
+  `strafe_lean_target_eased(lateral_speed)` instead of the legacy linear
+  `strafe_lean_target`: non-finite speeds return 0.0, otherwise
+  `r = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0)`,
+  `a = |r|`, and result `r * a * (3.0 - 2.0 * a) * STRAFE_ROLL_RAD`
+  (`STRAFE_REF_SPEED_MPS = 5.0`, `STRAFE_ROLL_RAD = 0.02` rad / ~1.15 deg),
+  an odd-symmetric smoothstep with zero slope at rest and at the clamp
+  ends: `0.0` -> `0.0` exactly, `+-1.25 m/s` (`r = +-0.25`) -> `+-0.003125`
+  rad, `+-2.5 m/s` -> `+-0.01` rad (midpoint preserved), `+-3.75 m/s`
+  (`r = +-0.75`) -> `+-0.016875` rad, `+-5.0 m/s` and beyond -> `+-0.02`
+  rad, bounded `-0.02..=0.02` rad, non-decreasing in lateral speed,
+  finite/deterministic/pure, wired into `update_camera` as
+  `strafe_lean_target_eased(lateral)` inside the alive guard (alive guard
+  and `strafe_lean_step_for(local.strafe_lean, lean_target, dt,
+  &local.weapon.id)` per-weapon smoothing unchanged), with the roll
+  amplitude `STRAFE_ROLL_RAD` and roll application unchanged and the legacy
+  linear `strafe_lean_target` keeping its body/signature unchanged and
+  marked `#[allow(dead_code)]`), taking health
   damage briefly flinches both cameras
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
   rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
@@ -2571,9 +2585,32 @@ Working, in the current build:
   `HIT_FLINCH_PITCH_RAD = 0.012`, `HIT_FLINCH_ROLL_RAD = 0.008`,
   `HIT_FLINCH_DECAY_PER_S = 6.0` base decay and shield-only no-flinch
   behaviour stay unchanged, a subtle first-person camera walk bob (up to
-  8 mm vertical eye offset at full sprint, scaled by horizontal speed and
-  using the matching viewmodel bob phase; zero at rest or when dead, shared
-  by the world and viewmodel cameras), and both cameras get a
+  8 mm vertical eye offset at full sprint, using the matching viewmodel
+  bob phase; zero at rest or when dead, shared by the world and viewmodel
+  cameras; the amplitude now scales with horizontal speed through the
+  cubic smoothstep pure helpers `camera_bob_weight_eased(speed,
+  sprint_speed)` and `camera_bob_offset_eased(bob_phase, speed,
+  sprint_speed, alive)` instead of the legacy linear `camera_bob_offset`:
+  non-finite speed/sprint_speed or `sprint_speed <= 0.0` -> 0.0, otherwise
+  `s = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0)` and weight
+  `s * s * (3.0 - 2.0 * s)` (weight `0.0` at `speed <= 0`, `1.0` at
+  `speed >= sprint_speed`; `0.25 * sprint` -> `0.15625`, `0.5 * sprint` ->
+  0.5, `0.75 * sprint` -> `0.84375`, `0.01 * sprint` -> ~0.000298,
+  `0.99 * sprint` -> ~0.999702; bounded 0.0..=1.0, non-decreasing, zero
+  slope at rest and full sprint, finite/deterministic/pure), with
+  `camera_bob_offset_eased` applying the same guards as legacy (not alive,
+  non-finite phase/speed/sprint_speed, or non-positive sprint_speed ->
+  exactly 0.0) and returning `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M
+  (0.008) * camera_bob_weight_eased(speed, sprint_speed)`, bounded
+  -0.008..=+0.008 m; at peak phase `FRAC_PI_4` (`sin(2*phase) = 1`) the
+  offset is `0.00125` m at quarter sprint (vs legacy `0.002`), `0.004` m
+  at half sprint (equal to legacy), `0.00675` m at three-quarter sprint
+  (vs legacy `0.006`), `0.008` m at full sprint or above (equal to legacy),
+  with the `3*FRAC_PI_4` trough negated; wired into `update_camera` as
+  `let bob = camera_bob_offset_eased(local.bob_phase, hspeed,
+  world.cfg.sprint_speed, local.state.alive)` feeding `+ Vec3::Y * bob`
+  on the shared eye, while the legacy linear `camera_bob_offset` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]`), and both cameras get a
   brief per-weapon recoil punch on each shot (now recovering at a per-weapon
   rate: `cam_punch_decay(punch, dt, weapon_id)` scales positive finite `dt`
   by `cam_punch_recovery_scale` (sniper 0.85, shotgun 0.9, lmg 0.95,
