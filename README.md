@@ -1115,25 +1115,57 @@ Working, in the current build:
   4 px tall on a dark translucent backdrop appears 24 px below the
   crosshair while reloading, filling left-to-right by `1 - reloading /
   reload_s` and hidden when not reloading, dead, behind a menu, or with the
-  F10 HUD hidden; the amber fill brightens from warm amber toward pale gold
-  `[1.0, 0.95, 0.72, 1.0]` as progress approaches 1.0, resetting to the
-  start amber while hidden, and while visible its RGB also breathes gently
-  in brightness via pure guarded `reload_bar_breath_scale(t)`:
+  F10 HUD hidden; the amber fill brightens from warm amber
+  `RELOAD_BAR_COLOR` `[1.0, 0.78, 0.32, 0.95]` toward pale gold
+  `RELOAD_BAR_DONE_COLOR` `[1.0, 0.95, 0.72, 1.0]` as progress approaches
+  1.0 on the cubic smoothstep runtime curve, resetting to the start amber
+  while hidden: pure guarded `reload_bar_color_weight_eased(progress)`
+  returns 0.0 for non-finite progress, else `p = progress.clamp(0.0, 1.0)`
+  and the cubic smoothstep `p * p * (3.0 - 2.0 * p)` (`0.25` -> `0.15625`,
+  `0.5` -> `0.5`, `0.75` -> `0.84375`; guards: non-finite or `<= 0` -> 0.0,
+  `>= 1` -> 1.0; zero slope at empty and full reload progress, so `0.01` ->
+  ~0.000298 `<= 1e-3` and `0.99` -> ~0.999702 `>= 0.999`; bounded
+  `0.0..=1.0`, non-decreasing, finite/deterministic/pure), and pure guarded
+  `reload_bar_fill_color_eased(progress)` right after the legacy linear
+  `reload_bar_fill_color` sanitises progress exactly like legacy (non-finite
+  -> 0.0, finite clamped `0..=1`), takes `w =
+  reload_bar_color_weight_eased(progress)`, and per-channel sRGB-lerps
+  `lo + (hi - lo) * w` from `RELOAD_BAR_COLOR` to `RELOAD_BAR_DONE_COLOR`
+  including alpha: the endpoints (0.0, 1.0) and midpoint (0.5) match the
+  legacy linear fill exactly, while at progress `0.25` the eased weight
+  gives red `1.0`, green `0.8065625` (legacy `0.8225`), blue `0.3825`
+  (legacy `0.42`) and alpha `0.9578125` (legacy `0.9625`), and at `0.75`
+  green `0.9234375` (legacy `0.9075`), blue `0.6575` (legacy `0.62`) and
+  alpha `0.9921875` (legacy `0.9875`) - the eased ramp holds the warm amber
+  a little longer near the start and settles more gently into the bright
+  pale gold near completion (non-finite progress -> legacy start colour,
+  each channel bounded between the start and done channels,
+  finite/deterministic/pure); while visible its RGB also breathes gently in
+  brightness via the unchanged pure guarded `reload_bar_breath_scale(t)`:
   `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and
   `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)` with
   `RELOAD_BAR_BREATH_AMP = 0.10` and `RELOAD_BAR_BREATH_RAD_PER_S = 5.0`
   rad/s, running 0.90x at the trough to exactly 1.0x at the crest with
   `t = 0` at the midpoint 0.95x (non-finite time returns 1.0; always
   finite, positive, bounded `[0.90, 1.0]`, period `TAU / 5.0`,
-  deterministic); pure guarded `reload_bar_live_color(progress, t)`
-  multiplies each RGB channel of `reload_bar_fill_color(progress)` by that
-  scale with alpha preserved (non-finite time reproduces the base colour
-  exactly, RGB stays 0.0..=1.0) and is wired in `update_reload_bar`'s
-  non-flash branch as `reload_bar_live_color(progress, time.elapsed_secs())`
-  in place of the direct `reload_bar_fill_color(progress)`, while the
-  base `reload_bar_fill_color` helper and the legacy linear per-weapon
-  completion flash helpers (`reload_flash_alpha_for` /
-  `reload_flash_color_for`) stay unchanged; when a visible reload
+  deterministic); pure guarded `reload_bar_live_color_eased(progress, t)`
+  right after the legacy linear `reload_bar_live_color` takes
+  `base = reload_bar_fill_color_eased(progress)` and multiplies each RGB
+  channel by that breath scale with alpha preserved (non-finite time ->
+  multiplier 1.0 reproduces the eased fill colour exactly, RGB stays
+  0.0..=1.0, finite/deterministic/pure; matches the legacy live colour at
+  progress 0.0, 0.5 and 1.0 for finite time, while at progress `0.25` with
+  `t = 0` the 0.95x breath gives green `0.7662344` vs legacy `0.781375` and
+  blue `0.363375` vs legacy `0.399`, and at `0.75` green `0.8772656` vs
+  legacy `0.862125` and blue `0.624625` vs legacy `0.589`, alpha preserved)
+  and is wired in `update_reload_bar`'s non-flash branch as
+  `reload_bar_live_color_eased(progress, time.elapsed_secs())`, while the
+  legacy linear `reload_bar_fill_color` helper and the
+  `#[allow(dead_code)]` legacy linear `reload_bar_live_color` helper keep
+  their bodies/signatures unchanged for compatibility and tests, and the
+  legacy linear per-weapon completion flash helpers
+  (`reload_flash_alpha_for` / `reload_flash_color_for`) stay unchanged;
+  when a visible reload
   completes, the bar briefly
   flashes full (100%) in the pale-gold done colour for a per-weapon window
   `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S *
