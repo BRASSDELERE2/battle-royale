@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1046)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1048)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7700,6 +7700,54 @@
   updated; tests `banner_fade_alphas_eased_settle_smoothly` and
   `banner_fade_alphas_eased_match_legacy_at_ends_and_smoothstep_interior`
   added (existing hud tests unchanged; 998 tests at merge).
+- **Cubic cumulative particle tumble-angle decay easing (#1048)**: `vfx.rs`
+  adds five documented pure guarded public helpers right after their legacy
+  counterparts: `casing_tumble_angle_scale_eased(t01: f32) -> f32`,
+  `muzzle_smoke_tumble_angle_scale_eased(t01: f32) -> f32`,
+  `chip_tumble_angle_scale_eased(t01: f32) -> f32`,
+  `hit_pop_tumble_angle_scale_eased(t01: f32) -> f32` and
+  `dust_tumble_angle_scale_eased(t01: f32) -> f32`. Each returns 1.0 for
+  non-finite `t01`; otherwise `t = t01.clamp(0.0, 1.0)` and it returns
+  `1.0 - D * t * t * (2.0 - t)` (ease-in `t^2 * (2 - t)`) with its own
+  decay constant: `CASING_TUMBLE_DECAY = 0.35`,
+  `MUZZLE_SMOKE_TUMBLE_DECAY = 0.45`, `CHIP_TUMBLE_DECAY = 0.4`,
+  `HIT_POP_TUMBLE_DECAY = 0.35`, `DUST_TUMBLE_DECAY = 0.45`. The multiplier
+  scales the cumulative rotation `spin * age`; differentiating
+  `t * (1 - D * t^2 * (2 - t))` gives the instantaneous angular rate factor
+  `1 - 2 * D * (3 t^2 - 2 t^3) = 1 - 2D * smoothstep(t)`: it starts at 1.0x
+  with zero rate slope at spawn, passes through `1 - D` at the midpoint
+  (same as the legacy linear midpoint rate), and ends at the same residual
+  `1 - 2D` with zero rate slope at expiry (casing/hit-pop 0.3x, muzzle
+  smoke/dust 0.1x, chip 0.2x; always positive so the tumble never reverses).
+  Cumulative endpoints match legacy (`1.0` at t = 0, `1 - D` at t = 1) so
+  end orientations are unchanged, and the eased multiplier stays at or above
+  the legacy linear curve inside the window (holds spin speed early, sheds
+  more late). Sample values with `g(t) = t^2 * (2 - t)` (0.25 -> 0.109375,
+  0.5 -> 0.375, 0.75 -> 0.703125, 1 -> 1): casing/hit-pop 0.96171875 /
+  0.86875 / 0.75390625 / 0.65 (legacy 0.9125 / 0.825 / 0.7375 / 0.65),
+  muzzle smoke/dust 0.95078125 / 0.83125 / 0.68359375 / 0.55 (legacy 0.8875
+  / 0.775 / 0.6625 / 0.55), chip 0.95625 / 0.85 / 0.71875 / 0.6 (legacy 0.9
+  / 0.8 / 0.7 / 0.6). Guards/clamps: non-finite -> 1.0, `t01 <= 0` -> 1.0,
+  `t01 >= 1` -> `1 - D`; bounded `[1 - D, 1.0]` (casing/hit-pop [0.65, 1.0],
+  muzzle smoke/dust [0.55, 1.0], chip [0.6, 1.0]), non-increasing in `t01`,
+  finite, deterministic and pure. Wired in `update_vfx`: the `tumble_age`
+  match arms call `casing_tumble_angle_scale_eased(p.age / p.life)`,
+  `muzzle_smoke_tumble_angle_scale_eased(p.age / p.life)`,
+  `chip_tumble_angle_scale_eased(p.age / p.life)` and
+  `dust_tumble_angle_scale_eased(p.age / p.life)` (chips for
+  `ParticleKind::ImpactChip | ParticleKind::DeathChip`, dust before
+  `_ => p.age`), and the hit-pop rotation block uses
+  `let angle_t = t * hit_pop_tumble_angle_scale_eased(t);`; the
+  `Quat::from_euler` rotation formula, eased spawn pops, scale and
+  visibility are unchanged. Legacy linear `casing_tumble_angle_scale`,
+  `muzzle_smoke_tumble_angle_scale`, `chip_tumble_angle_scale`,
+  `hit_pop_tumble_angle_scale` and `dust_tumble_angle_scale` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. Module docs, particle-kind docs, constant docs,
+  helper docs and runtime comments updated; tests
+  `particle_tumble_angle_scales_eased_settle_smoothly` and
+  `particle_tumble_angle_scales_eased_match_legacy_at_ends_and_ease_spin_rate`
+  added (existing vfx tests unchanged; 1000 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
