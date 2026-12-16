@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1065)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1066)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8120,6 +8120,45 @@
   and `viewmodel_sprint_pose_eased_matches_legacy_and_smoothsteps_interior`
   added (existing legacy sprint-pose and smoothing tests pass unchanged;
   1018 tests at merge: 1016 baseline + 2).
+- **Cubic smoothstep eased ammo-panel reload colour ramp (#1066)**:
+  `hud.rs` adds documented public pure
+  `ammo_bar_color_eased(reloading, reload_s, low_ammo, alive, progress, t)
+  -> Color` right after the legacy linear `ammo_bar_color`: identical
+  branch guards and order (`reloading.is_finite() && reloading > 0.0 &&
+  reload_s.is_finite() && reload_s > 0.0`), but the active-reload branch
+  returns `reload_bar_fill_color_eased(progress)` (cubic smoothstep sRGB
+  ramp from `RELOAD_BAR_COLOR` `(1.0, 0.78, 0.32, 0.95)` to
+  `RELOAD_BAR_DONE_COLOR` `(1.0, 0.95, 0.72, 1.0)`, zero slope at empty and
+  full), so progress `0.0` -> `(1.0, 0.78, 0.32, 0.95)`, `0.25` ->
+  `(1.0, 0.8065625, 0.3825, 0.9578125)` vs legacy linear `(1.0, 0.8225,
+  0.42, 0.9625)`, `0.5` -> midpoint `(1.0, 0.865, 0.52, 0.975)` equal to
+  legacy, `0.75` -> `(1.0, 0.9234375, 0.6575, 0.9921875)` vs legacy `(1.0,
+  0.9075, 0.62, 0.9875)`, `1.0` -> `(1.0, 0.95, 0.72, 1.0)`. Otherwise
+  when `low_ammo && alive` -> unchanged `ammo_bar_low_color(t)`, else idle
+  `AMMO_BAR_IDLE_COLOR`; invalid/non-finite reloading or reload_s falls
+  through exactly to the legacy low/idle branches; valid active reload
+  wins over low/dead flags; always finite, deterministic and pure. Public
+  pure `ammo_bar_color_for_eased(..., weapon_id) -> Color` right after the
+  legacy `ammo_bar_color_for`: delegates exactly to `ammo_bar_color_eased`
+  when `low_ammo_pulse_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty),
+  else identical branches with the active reload returning
+  `reload_bar_fill_color_eased(progress)`, low/alive via unchanged
+  `ammo_bar_low_color_for(t, weapon_id)` (per-weapon slow/fast low pulses
+  unchanged: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/
+  empty 1.0) and idle `AMMO_BAR_IDLE_COLOR`; valid active reload still
+  wins over low/dead flags; invalid reload fallback and determinism
+  preserved. Runtime `update_hud` wires
+  `let reload_color = ammo_bar_color_for_eased(local.reloading,
+  local.weapon.reload_s, low_ammo, local.state.alive, reload_frac, t,
+  &local.weapon.id);`. Legacy linear `ammo_bar_color` and
+  `ammo_bar_color_for` keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]` for compatibility and tests (legacy linear
+  `reload_bar_fill_color` untouched and not dead-code). Module docs,
+  helper docs and `update_hud` comment updated; tests
+  `ammo_bar_color_eased_uses_eased_reload_ramp_and_guards` and
+  `ammo_bar_color_for_eased_matches_base_low_idle_and_per_weapon` added
+  (existing ammo/reload tests pass unchanged; 1020 tests at merge: 1018
+  baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
