@@ -167,7 +167,16 @@
 //! (0.82) and 1.0 at [`MUZZLE_LIGHT_FLICKER_RAD_PER_S`] (110 rad/s, about 1.4
 //! cycles across the rifle's 0.08 s flash) so the flash reads as a crisp spark
 //! rather than a smooth ramp; the peak never exceeds [`muzzle_light_intensity`],
-//! and non-finite time returns 1.0.
+//! and non-finite time returns 1.0. The live light colour is also refreshed
+//! every frame in `update_viewmodel` via the pure guarded
+//! [`muzzle_light_flicker_warm_color`] helper, which pulls each sRGB channel
+//! of the unchanged [`muzzle_light_color`]`(weapon_id)` toward
+//! [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] (warm bright near-white
+//! `[1.0, 0.93, 0.78]`) by up to [`MUZZLE_LIGHT_FLICKER_WARM_PULL`] (0.22) in
+//! sync with the flicker crest (normalized [`muzzle_light_flicker`]`(t)` 0 at
+//! trough..=1 at crest), so each flash pulses warm and cools back to its
+//! weapon hue internally while keeping that hue; non-finite time returns the
+//! base colour exactly and alpha stays 1.0.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -1298,6 +1307,17 @@ pub const MUZZLE_LIGHT_FLICKER_MIN: f32 = 0.82;
 /// Angular rate (radians per second) of the muzzle-light flicker: ~17.5 Hz
 /// at 110 rad/s, about 1.4 cycles across the rifle's 0.08 s flash window.
 pub const MUZZLE_LIGHT_FLICKER_RAD_PER_S: f32 = 110.0;
+/// Crest target sRGB colour the live muzzle `PointLight` tint warms toward
+/// at each flicker crest: a bright warm near-white (`r >= g >= b`) pulled in
+/// by [`MUZZLE_LIGHT_FLICKER_WARM_PULL`] via
+/// [`muzzle_light_flicker_warm_color`], so flashes pulse warm at their
+/// brightest flicker and cool back to the weapon's [`muzzle_light_color`]
+/// through the trough.
+pub const MUZZLE_LIGHT_FLICKER_WARM_RGB: [f32; 3] = [1.0, 0.93, 0.78];
+/// Fraction of each sRGB channel pulled from [`muzzle_light_color`] toward
+/// [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] at the flicker crest (22% at crest,
+/// 0% at trough), synchronized with [`muzzle_light_flicker`].
+pub const MUZZLE_LIGHT_FLICKER_WARM_PULL: f32 = 0.22;
 
 /// Flicker multiplier for the muzzle `PointLight` at elapsed time `t`
 /// seconds: `MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) *
@@ -1313,6 +1333,39 @@ pub fn muzzle_light_flicker(t: f32) -> f32 {
     }
     let s = 0.5 + 0.5 * (t * MUZZLE_LIGHT_FLICKER_RAD_PER_S).sin();
     MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * s
+}
+
+/// Live warm-flicker colour of a weapon's muzzle `PointLight` at elapsed
+/// time `t` seconds: non-finite `t` returns the unchanged
+/// [`muzzle_light_color`]`(weapon_id)` exactly (no shimmer). Otherwise
+/// `f = muzzle_light_flicker(t)`, `s = ((f - MUZZLE_LIGHT_FLICKER_MIN) /
+/// (1.0 - MUZZLE_LIGHT_FLICKER_MIN)).clamp(0.0, 1.0)` (0 at flicker trough,
+/// 1 at flicker crest) and `k = MUZZLE_LIGHT_FLICKER_WARM_PULL * s`; each
+/// sRGB channel of the base colour is lerped `base + (warm - base) * k`
+/// toward [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] with alpha 1.0, so the flash
+/// warms at its brightest flickers and returns to the per-weapon hue at
+/// troughs. Always finite, every channel bounded between the base colour and
+/// the warm target, alpha 1.0, deterministic. Pure.
+pub fn muzzle_light_flicker_warm_color(weapon_id: &str, t: f32) -> Color {
+    let base = muzzle_light_color(weapon_id);
+    if !t.is_finite() {
+        return base;
+    }
+    let b = base.to_srgba();
+    let f = muzzle_light_flicker(t);
+    let span = 1.0 - MUZZLE_LIGHT_FLICKER_MIN;
+    let s = if span <= 0.0 {
+        0.0
+    } else {
+        ((f - MUZZLE_LIGHT_FLICKER_MIN) / span).clamp(0.0, 1.0)
+    };
+    let k = MUZZLE_LIGHT_FLICKER_WARM_PULL * s;
+    Color::srgba(
+        b.red + (MUZZLE_LIGHT_FLICKER_WARM_RGB[0] - b.red) * k,
+        b.green + (MUZZLE_LIGHT_FLICKER_WARM_RGB[1] - b.green) * k,
+        b.blue + (MUZZLE_LIGHT_FLICKER_WARM_RGB[2] - b.blue) * k,
+        1.0,
+    )
 }
 
 /// Base muzzle-flash window in seconds at the rifle baseline (the historical
@@ -5569,7 +5622,8 @@ fn update_viewmodel(
         apply_weapon_finish(&mut viewmodel, &mut materials, &local.weapon.id);
         // Keep the muzzle light in the same per-weapon hue, reach and
         // intensity family as the tracer and muzzle-flash materials (seeded
-        // for the rifle in setup).
+        // for the rifle in setup). The live flicker tint below overlays this
+        // weapon hue per frame.
         if let Some(light_e) = viewmodel.muzzle_light
             && let Ok(mut pl) = lights.get_mut(light_e)
         {
@@ -5820,6 +5874,13 @@ fn update_viewmodel(
         if let Ok(mut pl) = lights.get_mut(light_e) {
             pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)
                 * muzzle_light_flicker(time.elapsed_secs());
+            // Warm flicker tint: sync the live light colour to the same
+            // intensity flicker phase so flashes pulse warm at crests and
+            // cool back to the weapon hue at troughs (written only on change).
+            let want = muzzle_light_flicker_warm_color(&local.weapon.id, time.elapsed_secs());
+            if pl.color != want {
+                pl.color = want;
+            }
         }
     }
 }
@@ -7337,6 +7398,212 @@ mod tests {
                 assert!(
                     (0.0..=base + 1e-3).contains(&modulated),
                     "{id} half @ {t} modulated {modulated} outside [0, {base}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_warm_color_breathes_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let warm = MUZZLE_LIGHT_FLICKER_WARM_RGB;
+        let pull = MUZZLE_LIGHT_FLICKER_WARM_PULL;
+        assert!((pull - 0.22).abs() < 1e-6, "warm pull {pull}");
+        assert!(pull > 0.0 && pull <= 1.0, "warm pull {pull} out of range");
+        for c in warm {
+            assert!(c.is_finite(), "warm channel {c} not finite");
+            assert!((0.0..=1.5).contains(&c), "warm channel {c} out of range");
+        }
+        assert!(
+            warm[0] >= warm[1] && warm[1] >= warm[2],
+            "warm ordering {warm:?}"
+        );
+        let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let base_color = muzzle_light_color(id);
+            let base = base_color.to_srgba();
+            let base_ch = [base.red, base.green, base.blue];
+            // Non-finite time returns the unchanged base colour exactly.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    muzzle_light_flicker_warm_color(id, bad),
+                    base_color,
+                    "{id} bad time {bad}"
+                );
+            }
+            // Trough sits on the base weapon hue with alpha 1.0.
+            let trough = muzzle_light_flicker_warm_color(id, trough_t).to_srgba();
+            let trough_ch = [trough.red, trough.green, trough.blue];
+            for (&c, b) in trough_ch.iter().zip(base_ch) {
+                assert!((c - b).abs() < 1e-5, "{id} trough {c} vs base {b}");
+            }
+            assert!(
+                (trough.alpha - 1.0).abs() < 1e-6,
+                "{id} trough alpha {}",
+                trough.alpha
+            );
+            // Crest reaches the full warm pull from the base colour.
+            let crest = muzzle_light_flicker_warm_color(id, crest_t).to_srgba();
+            let crest_ch = [crest.red, crest.green, crest.blue];
+            for ((&g, b), w) in crest_ch.iter().zip(base_ch).zip(warm) {
+                let want = b + (w - b) * pull;
+                assert!((g - want).abs() < 1e-5, "{id} crest {g} vs {want}");
+            }
+            assert!(
+                (crest.alpha - 1.0).abs() < 1e-6,
+                "{id} crest alpha {}",
+                crest.alpha
+            );
+            // Full-cycle sweep: finite, bounded between base and warm target,
+            // alpha 1.0 and bit-deterministic across repeated calls.
+            let period = TAU / rate;
+            for i in 0..120 {
+                let t = period * (i as f32 / 119.0);
+                let got = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                let got_ch = [got.red, got.green, got.blue];
+                for ((&g, b), w) in got_ch.iter().zip(base_ch).zip(warm) {
+                    assert!(g.is_finite(), "{id} sweep t {t} not finite");
+                    let lo = b.min(w) - 1e-5;
+                    let hi = b.max(w) + 1e-5;
+                    assert!(
+                        (lo..=hi).contains(&g),
+                        "{id} sweep t {t}: {g} outside [{lo}, {hi}]"
+                    );
+                }
+                assert!((got.alpha - 1.0).abs() < 1e-6, "{id} sweep alpha");
+                let again = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                assert_eq!(
+                    got.red.to_bits(),
+                    again.red.to_bits(),
+                    "{id} @ {t} red nondeterministic"
+                );
+                assert_eq!(
+                    got.green.to_bits(),
+                    again.green.to_bits(),
+                    "{id} @ {t} green nondeterministic"
+                );
+                assert_eq!(
+                    got.blue.to_bits(),
+                    again.blue.to_bits(),
+                    "{id} @ {t} blue nondeterministic"
+                );
+                assert_eq!(
+                    got.alpha.to_bits(),
+                    again.alpha.to_bits(),
+                    "{id} @ {t} alpha nondeterministic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_warm_color_syncs_with_flicker() {
+        use std::f32::consts::FRAC_PI_2;
+        let warm = MUZZLE_LIGHT_FLICKER_WARM_RGB;
+        let pull = MUZZLE_LIGHT_FLICKER_WARM_PULL;
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        for id in ["rifle", "sniper", "smg", "unknown"] {
+            let base = muzzle_light_color(id).to_srgba();
+            let base_ch = [base.red, base.green, base.blue];
+            for t in [0.0f32, 0.01, 0.173, 0.5] {
+                let f = muzzle_light_flicker(t);
+                let s = ((f - min) / (1.0 - min)).clamp(0.0, 1.0);
+                let got = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                let got_ch = [got.red, got.green, got.blue];
+                for ((&g, b), w) in got_ch.iter().zip(base_ch).zip(warm) {
+                    let want = b + (w - b) * (pull * s);
+                    assert!((g - want).abs() < 1e-5, "{id} @ {t}: {g} vs {want}");
+                }
+                assert!((got.alpha - 1.0).abs() < 1e-6, "{id} @ {t} alpha");
+            }
+            // t = 0 sits mid-flicker, so the warm pull is half strength.
+            let f0 = muzzle_light_flicker(0.0);
+            let s0 = ((f0 - min) / (1.0 - min)).clamp(0.0, 1.0);
+            assert!((s0 - 0.5).abs() < 1e-5, "{id} t=0 pull fraction {s0}");
+            let mid = muzzle_light_flicker_warm_color(id, 0.0).to_srgba();
+            let mid_ch = [mid.red, mid.green, mid.blue];
+            for ((&g, b), w) in mid_ch.iter().zip(base_ch).zip(warm) {
+                let want = b + (w - b) * (pull * 0.5);
+                assert!((g - want).abs() < 1e-5, "{id} t=0: {g} vs half-pull {want}");
+                assert!((mid.alpha - 1.0).abs() < 1e-6, "{id} t=0 alpha");
+            }
+            // Ascending toward the crest: the pull fraction and the per-channel
+            // warm shift grow monotonically up to the full-pull crest value.
+            let mut prev_s = 0.0f32;
+            let mut prev_shift = [0.0f32; 3];
+            let mut last_shift = [0.0f32; 3];
+            for i in 0..60 {
+                let t = crest_t * (i as f32 / 59.0);
+                let f = muzzle_light_flicker(t);
+                let s = ((f - min) / (1.0 - min)).clamp(0.0, 1.0);
+                assert!(
+                    s + 1e-6 >= prev_s,
+                    "{id} sample {i}: pull fraction dropped {s} below {prev_s}"
+                );
+                prev_s = s;
+                let got = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                let got_ch = [got.red, got.green, got.blue];
+                for ((prev, last), (&g, b)) in prev_shift
+                    .iter_mut()
+                    .zip(last_shift.iter_mut())
+                    .zip(got_ch.iter().zip(base_ch))
+                {
+                    let shift = (g - b).abs();
+                    assert!(
+                        shift + 1e-6 >= *prev,
+                        "{id} sample {i}: warm shift dropped {shift} below {prev}"
+                    );
+                    *prev = shift;
+                    *last = shift;
+                }
+                let again = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                assert_eq!(
+                    got.red.to_bits(),
+                    again.red.to_bits(),
+                    "{id} @ {t} red nondeterministic"
+                );
+                assert_eq!(
+                    got.green.to_bits(),
+                    again.green.to_bits(),
+                    "{id} @ {t} green nondeterministic"
+                );
+                assert_eq!(
+                    got.blue.to_bits(),
+                    again.blue.to_bits(),
+                    "{id} @ {t} blue nondeterministic"
+                );
+            }
+            let mut max_full = 0.0f32;
+            for (&last, (&b, w)) in last_shift.iter().zip(base_ch.iter().zip(warm)) {
+                let full = (w - b).abs() * pull;
+                max_full = max_full.max(full);
+                assert!(
+                    (last - full).abs() < 1e-5,
+                    "{id}: crest shift {last} vs full-pull {full}"
+                );
+            }
+            assert!(max_full > 0.0, "{id}: no warm shift at crest");
+            // Trough endpoint: zero warm shift on every channel.
+            let trough = muzzle_light_flicker_warm_color(id, 3.0 * FRAC_PI_2 / rate).to_srgba();
+            let trough_ch = [trough.red, trough.green, trough.blue];
+            for ((&g, b), w) in trough_ch.iter().zip(base_ch).zip(warm) {
+                let shift = (g - b).abs();
+                let full = (w - b).abs() * pull;
+                assert!(
+                    shift <= 1e-5 && shift <= full + 1e-5,
+                    "{id}: trough shift {shift} (full {full})"
                 );
             }
         }
