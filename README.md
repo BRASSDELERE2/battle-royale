@@ -345,7 +345,21 @@ Working, in the current build:
   to 14 px over 0.25 s (`WEAPON_SLOTS_POP_S`), armed on the same
   `weapon_changed` trigger as the equip toast (never on the first
   observed frame; a non-finite or non-positive pop timer shows the base
-  size); the strip colour now syncs with the ammo state via
+  size); that switch-punch font pop depth now scales per weapon via
+  `weapon_slots_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
+  lmg 1.1, smg 0.85, rifle/unknown/empty 1.0) through
+  `weapon_slots_font_size_for(pop_timer, weapon_id)`, which delegates
+  exactly to the unchanged `weapon_slots_font_size` for rifle/unknown/empty
+  ids; otherwise non-finite or non-positive timers return the 14 px base
+  (`WEAPON_SLOTS_BASE_FONT_PX`) and finite timers use
+  `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` with size
+  `14.0 * (1.0 + 0.35 * scale * t)` (peaks: rifle 18.9 px, sniper 20.125
+  px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px; bounds
+  `14.0..=20.125`), wired in `update_hud`'s weapon-slots row with
+  `&local.weapon.id`, while the base helper, constants
+  (`WEAPON_SLOTS_BASE_FONT_PX = 14.0`, `WEAPON_SLOTS_POP_SCALE_AMP = 0.35`,
+  `WEAPON_SLOTS_POP_S = 0.25`) and strip text/colours stay unchanged;
+  the strip colour now syncs with the ammo state via
   `weapon_slots_color` — amber `AMMO_RELOAD_COLOR` while reloading
   (winning over the low pulse), the same red-orange low-ammo pulse
   between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s

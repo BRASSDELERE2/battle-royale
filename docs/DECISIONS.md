@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#800)
+## Client feature/graphics pass (2026-12-15, PRs #394-#802)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4036,6 +4036,33 @@
   `splash_pulse_bob_px_follows_phase_and_guards` and
   `splash_pulse_bob_px_same_phase_as_scale_tint_and_tilt` added (existing
   tests unchanged; 729 tests at merge).
+- **HUD weapon-slot strip per-weapon switch pop (#802)**: `hud.rs` adds
+  pure `pub fn weapon_slots_pop_weapon_scale(weapon_id: &str) -> f32` right
+  after `weapon_slots_font_size`: sniper 1.25, shotgun 1.15, lmg 1.1, smg
+  0.85, rifle and unknown/empty ids 1.0 (same mapping as
+  `crosshair_hit_pop_weapon_scale`; heavy weapons punch the strip out
+  further while the SMG's pop stays tighter; finite, positive, bounded
+  `[0.8, 1.3]`), plus pure
+  `pub fn weapon_slots_font_size_for(pop_timer: f32, weapon_id: &str) -> f32`:
+  delegates exactly to the unchanged `weapon_slots_font_size` when
+  `weapon_slots_pop_weapon_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+  otherwise non-finite or non-positive timers return
+  `WEAPON_SLOTS_BASE_FONT_PX` (14 px) and finite timers use
+  `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` with size
+  `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP *
+  weapon_slots_pop_weapon_scale(weapon_id) * t)` - peaks: rifle 18.9 px,
+  sniper 20.125 px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px;
+  bounded `14.0..=20.125`, finite and deterministic. `update_hud`'s
+  weapon-slots row calls
+  `weapon_slots_font_size_for(hud.weapon_slots_pop_timer, &local.weapon.id)`
+  in place of the base call; the base helper `weapon_slots_font_size`,
+  constants (`WEAPON_SLOTS_BASE_FONT_PX = 14.0`,
+  `WEAPON_SLOTS_POP_SCALE_AMP = 0.35`, `WEAPON_SLOTS_POP_S = 0.25`), strip
+  text/colours and visibility stay unchanged. Module "Owned weapon slots"
+  bullet, constant/helper docs and the row comment updated; tests
+  `weapon_slots_pop_weapon_scale_per_weapon_and_bounds` and
+  `weapon_slots_font_size_for_scales_pop_and_guards` added (existing tests
+  unchanged; 731 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
