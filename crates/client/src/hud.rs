@@ -203,10 +203,16 @@
 //!   symbol on the strip is replaced by `Z` ([`compass_line_with_zone`]) so
 //!   the player can see which way safety lies; non-live states keep the
 //!   plain strip. The strip's colour stays resting white ([`COMPASS_COLOR`])
-//!   inside the zone or outside a live match and switches to the status
-//!   line's red-orange outside-zone warning ([`status_color`]`(true)`) while
-//!   the local player is outside the zone in a live match, via
-//!   [`compass_color`], written per frame while the cached strip text stays
+//!   inside the zone or outside a live match and turns to the status line's
+//!   red-orange outside-zone warning ([`status_color`]`(true)`) while the
+//!   local player is outside the zone in a live match. In that live warning
+//!   state the colour breathes per sRGB channel between the red-orange
+//!   trough ([`status_color`]`(true)`) and the warmer brighter crest
+//!   [`COMPASS_WARN_PULSE_COLOR`] at [`COMPASS_WARN_PULSE_RAD_PER_S`] (6
+//!   rad/s, ~1.05 s per cycle) via [`compass_warn_pulse_color`]`(t)` /
+//!   [`compass_color_at`]`(outside, live, t)`; resting/inside strips stay
+//!   exactly [`COMPASS_COLOR`], and the legacy static [`compass_color`] is
+//!   unchanged. Written per frame while the cached strip text stays
 //!   unchanged.
 //! - Zone bearing hint: in a live match the status line appends a short
 //!   camera-relative direction + distance-to-safety hint ([`zone_bearing_hint`],
@@ -3681,6 +3687,15 @@ const ZONE_TIMER_PULSE_RAD_PER_S: f32 = 6.0;
 /// matching its spawn colour (white). Also used inside the zone or
 /// outside a live match.
 pub const COMPASS_COLOR: Color = Color::WHITE;
+/// Crest colour of the outside-zone compass warning pulse: while the strip
+/// is in its live outside-zone warning state its colour breathes per sRGB
+/// channel between `status_color(true)` (trough red-orange) and this warmer
+/// brighter crest via [`compass_warn_pulse_color`] / [`compass_color_at`].
+pub const COMPASS_WARN_PULSE_COLOR: Color = Color::srgb(1.0, 0.55, 0.38);
+/// Angular rate (radians per second) of the compass outside-zone warning
+/// pulse: ~1.05 s per cycle at 6 rad/s (`TAU / 6.0`), matching the
+/// low-HP/low-ammo HUD pulse cadence.
+pub const COMPASS_WARN_PULSE_RAD_PER_S: f32 = 6.0;
 
 /// Colour of the top-centre compass strip: the outside-zone warning
 /// red-orange [`status_color`]`(true)` while `outside && live` (matching
@@ -3691,6 +3706,45 @@ pub fn compass_color(outside: bool, live: bool) -> Color {
         status_color(true)
     } else {
         COMPASS_COLOR
+    }
+}
+
+/// Breathing warning colour of the top-centre compass strip while the local
+/// player is outside a live zone at time `t` seconds: non-finite `t` returns
+/// `status_color(true)` exactly (trough, s = 0); otherwise `s = 0.5 + 0.5 *
+/// sin(t * COMPASS_WARN_PULSE_RAD_PER_S)` (0 at the trough, 1 at the crest)
+/// and each sRGB channel is lerped `base + (crest - base) * s` from
+/// `status_color(true)` (red-orange 1.0, 0.35, 0.25) toward
+/// [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38). Always opaque,
+/// finite, channels bounded between base and crest, periodic with `TAU /
+/// COMPASS_WARN_PULSE_RAD_PER_S` (~1.05 s), deterministic. Pure.
+pub fn compass_warn_pulse_color(t: f32) -> Color {
+    let lo = status_color(true).to_srgba();
+    let hi = COMPASS_WARN_PULSE_COLOR.to_srgba();
+    let s = if t.is_finite() {
+        0.5 + 0.5 * (t * COMPASS_WARN_PULSE_RAD_PER_S).sin()
+    } else {
+        0.0
+    };
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+        1.0,
+    )
+}
+
+/// Compass strip colour with a breathing outside-zone warning: while
+/// `outside && live` returns [`compass_warn_pulse_color`]`(t)` (pulsing
+/// between the red-orange warning and the warm crest), otherwise delegates
+/// to the unchanged [`compass_color`]`(outside, live)` so resting/inside
+/// strips stay exactly [`COMPASS_COLOR`] (white). Always opaque, finite,
+/// deterministic. Pure.
+pub fn compass_color_at(outside: bool, live: bool, t: f32) -> Color {
+    if outside && live {
+        compass_warn_pulse_color(t)
+    } else {
+        compass_color(outside, live)
     }
 }
 
@@ -6413,9 +6467,10 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame so the outside-zone warning tint follows the zone
-            // state while the cached strip text stays unchanged.
+            // state and gently pulses while the cached strip text stays
+            // unchanged.
             if let Some(mut c) = color {
-                c.0 = compass_color(outside_zone, local.lobby_state == 2);
+                c.0 = compass_color_at(outside_zone, local.lobby_state == 2, t);
             }
         } else if status_m.is_some() {
             if let Some(s) = &status
@@ -13774,6 +13829,241 @@ mod tests {
             compass_color(false, true).to_srgba(),
             "outside live must differ from inside live"
         );
+    }
+
+    #[test]
+    fn compass_warn_pulse_color_pulses_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() <= 1e-6, "rate={rate}");
+        assert!(rate > 0.0, "rate={rate}");
+        let base = status_color(true).to_srgba();
+        let crest = COMPASS_WARN_PULSE_COLOR.to_srgba();
+        for v in [base.red, base.green, base.blue] {
+            assert!(v.is_finite(), "base channel finite: {v}");
+        }
+        assert!((base.red - 1.0).abs() <= 1e-6, "base red={}", base.red);
+        assert!(
+            (base.green - 0.35).abs() <= 1e-6,
+            "base green={}",
+            base.green
+        );
+        assert!((base.blue - 0.25).abs() <= 1e-6, "base blue={}", base.blue);
+        assert!((crest.red - 1.0).abs() <= 1e-6, "crest red={}", crest.red);
+        assert!(
+            (crest.green - 0.55).abs() <= 1e-6,
+            "crest green={}",
+            crest.green
+        );
+        assert!(
+            (crest.blue - 0.38).abs() <= 1e-6,
+            "crest blue={}",
+            crest.blue
+        );
+        assert!(crest.green > base.green, "crest G must exceed base G");
+        assert!(crest.blue > base.blue, "crest B must exceed base B");
+
+        // Non-finite time falls back to the trough warning colour.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = compass_warn_pulse_color(bad).to_srgba();
+            for (label, g, w) in [
+                ("red", got.red, base.red),
+                ("green", got.green, base.green),
+                ("blue", got.blue, base.blue),
+            ] {
+                assert!((g - w).abs() <= 1e-6, "t={bad} {label} got={g} want={w}");
+            }
+            assert!(
+                (got.alpha - 1.0).abs() <= 1e-6,
+                "t={bad} alpha={}",
+                got.alpha
+            );
+        }
+
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let trough = compass_warn_pulse_color(trough_t).to_srgba();
+        for (label, g, w) in [
+            ("red", trough.red, base.red),
+            ("green", trough.green, base.green),
+            ("blue", trough.blue, base.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-5, "trough {label} got={g} want={w}");
+        }
+        let crest_t = FRAC_PI_2 / rate;
+        let top = compass_warn_pulse_color(crest_t).to_srgba();
+        for (label, g, w) in [
+            ("red", top.red, crest.red),
+            ("green", top.green, crest.green),
+            ("blue", top.blue, crest.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-5, "crest {label} got={g} want={w}");
+        }
+
+        // t = 0 -> sin = 0 -> s = 0.5 -> midpoint between base and crest.
+        let mid = compass_warn_pulse_color(0.0).to_srgba();
+        for (label, g, b, c) in [
+            ("red", mid.red, base.red, crest.red),
+            ("green", mid.green, base.green, crest.green),
+            ("blue", mid.blue, base.blue, crest.blue),
+        ] {
+            let want = b + (c - b) * 0.5;
+            assert!((g - want).abs() <= 1e-5, "t=0 {label} got={g} want={want}");
+        }
+
+        // Full-cycle sweep: finite, bounded per channel, opaque, deterministic.
+        let period = TAU / rate;
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = compass_warn_pulse_color(t).to_srgba();
+            for (label, g, b, c) in [
+                ("red", got.red, base.red, crest.red),
+                ("green", got.green, base.green, crest.green),
+                ("blue", got.blue, base.blue, crest.blue),
+            ] {
+                assert!(g.is_finite(), "i={i} t={t} {label} finite: {g}");
+                let lo = b.min(c) - 1e-5;
+                let hi = b.max(c) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&g),
+                    "i={i} t={t} {label}={g} range={lo}..={hi}"
+                );
+            }
+            assert!(
+                got.alpha.is_finite() && (got.alpha - 1.0).abs() <= 1e-6,
+                "i={i} t={t} alpha={}",
+                got.alpha
+            );
+            let again = compass_warn_pulse_color(t).to_srgba();
+            assert_eq!(
+                got.red.to_bits(),
+                again.red.to_bits(),
+                "i={i} red deterministic"
+            );
+            assert_eq!(
+                got.green.to_bits(),
+                again.green.to_bits(),
+                "i={i} green deterministic"
+            );
+            assert_eq!(
+                got.blue.to_bits(),
+                again.blue.to_bits(),
+                "i={i} blue deterministic"
+            );
+            assert_eq!(
+                got.alpha.to_bits(),
+                again.alpha.to_bits(),
+                "i={i} alpha deterministic"
+            );
+        }
+
+        // Periodic with TAU / rate.
+        let a = compass_warn_pulse_color(0.31).to_srgba();
+        let b = compass_warn_pulse_color(0.31 + period).to_srgba();
+        for (label, x, y) in [
+            ("red", a.red, b.red),
+            ("green", a.green, b.green),
+            ("blue", a.blue, b.blue),
+        ] {
+            assert!((x - y).abs() <= 1e-4, "period {label} got={x} want={y}");
+        }
+    }
+
+    #[test]
+    fn compass_color_at_pulses_warning_only_outside_live() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let base = status_color(true).to_srgba();
+        let crest = COMPASS_WARN_PULSE_COLOR.to_srgba();
+        let rest = COMPASS_COLOR.to_srgba();
+
+        // Non-warning combinations stay exactly static compass_color (white).
+        for (outside, live) in [(false, true), (true, false), (false, false)] {
+            let static_c = compass_color(outside, live).to_srgba();
+            assert_eq!(
+                static_c.red.to_bits(),
+                rest.red.to_bits(),
+                "outside={outside} live={live} rests white"
+            );
+            assert_eq!(
+                static_c.green.to_bits(),
+                rest.green.to_bits(),
+                "outside={outside} live={live} rests white"
+            );
+            assert_eq!(
+                static_c.blue.to_bits(),
+                rest.blue.to_bits(),
+                "outside={outside} live={live} rests white"
+            );
+            for t in [0.0f32, 0.31, crest_t, 1.7] {
+                let got = compass_color_at(outside, live, t).to_srgba();
+                for (label, g, w) in [
+                    ("red", got.red, static_c.red),
+                    ("green", got.green, static_c.green),
+                    ("blue", got.blue, static_c.blue),
+                ] {
+                    assert!(
+                        (g - w).abs() <= 1e-6,
+                        "outside={outside} live={live} t={t} {label} got={g} want={w}"
+                    );
+                }
+            }
+        }
+
+        // Live outside the zone: crest/trough endpoints match the palette.
+        let top = compass_color_at(true, true, crest_t).to_srgba();
+        for (label, g, w) in [
+            ("red", top.red, crest.red),
+            ("green", top.green, crest.green),
+            ("blue", top.blue, crest.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-5, "crest {label} got={g} want={w}");
+        }
+        let trough = compass_color_at(true, true, trough_t).to_srgba();
+        for (label, g, w) in [
+            ("red", trough.red, base.red),
+            ("green", trough.green, base.green),
+            ("blue", trough.blue, base.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-5, "trough {label} got={g} want={w}");
+        }
+        // The crest is visibly warmer than the static warning, never just a
+        // repackaged constant: green rises by at least 0.1.
+        let static_warn = compass_color(true, true).to_srgba();
+        assert!(
+            top.green - static_warn.green >= 0.1,
+            "crest green={} static={}",
+            top.green,
+            static_warn.green
+        );
+
+        // Bounded between base and crest across a full sweep, deterministic.
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = period * i as f32 / 99.0;
+            let got = compass_color_at(true, true, t).to_srgba();
+            for (label, g, b, c) in [
+                ("red", got.red, base.red, crest.red),
+                ("green", got.green, base.green, crest.green),
+                ("blue", got.blue, base.blue, crest.blue),
+            ] {
+                assert!(g.is_finite(), "i={i} t={t} {label} finite: {g}");
+                let lo = b.min(c) - 1e-5;
+                let hi = b.max(c) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&g),
+                    "i={i} t={t} {label}={g} range={lo}..={hi}"
+                );
+            }
+            let again = compass_color_at(true, true, t).to_srgba();
+            assert_eq!(got.red.to_bits(), again.red.to_bits(), "i={i} red");
+            assert_eq!(got.green.to_bits(), again.green.to_bits(), "i={i} green");
+            assert_eq!(got.blue.to_bits(), again.blue.to_bits(), "i={i} blue");
+            assert_eq!(got.alpha.to_bits(), again.alpha.to_bits(), "i={i} alpha");
+        }
     }
 
     #[test]
