@@ -241,6 +241,22 @@
 //! [`camera_bob_offset`] / [`strafe_lean_target`] curves stay unchanged for
 //! compatibility and tests.
 //!
+//! Walk-bob lateral sway and roll: alongside the vertical eye bob
+//! ([`camera_bob_offset_eased`], amplitude [`CAMERA_BOB_AMP_M`] at twice the
+//! step frequency `sin(2 * bob_phase)`), the shared first-person camera also
+//! gets a subtle side-to-side lateral sway via
+//! [`camera_bob_lateral_offset`] (peak [`CAMERA_BOB_LATERAL_AMP_M`] = 0.004 m
+//! at full sprint, along the camera right vector `(cos(yaw), 0, -sin(yaw))`)
+//! and a gentle camera roll via [`camera_bob_roll_rad`] (peak
+//! [`CAMERA_BOB_ROLL_RAD`] = 0.004 rad, about 0.23 degrees, at full sprint).
+//! Both new terms run at the step frequency `sin(bob_phase)` (half the
+//! vertical bob's rate, in sync with the viewmodel's horizontal bob) and use
+//! the same cubic smoothstep speed weight [`camera_bob_weight_eased`] (zero
+//! slope at rest and full sprint) and guards as [`camera_bob_offset_eased`]:
+//! they are exactly `0.0` at rest, when dead, or for non-finite / non-positive
+//! inputs, so the resting eye and rotation stay bit-identical, and the lateral
+//! sway and roll peak together while the head traces a subtle figure-eight.
+//!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
 //! plus its magazine size, total damage per shot (`damage * pellets`), fire
@@ -4627,6 +4643,78 @@ pub fn camera_bob_offset_eased(bob_phase: f32, speed: f32, sprint_speed: f32, al
     (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
 }
 
+/// Maximum side-to-side lateral eye sway (metres) of the walk bob at full
+/// sprint: a subtle 4 mm sway along the camera right vector
+/// (`(cos(yaw), 0, -sin(yaw))`, matching [`strafe_lateral_speed`]). It runs at
+/// the step frequency `sin(bob_phase)` (half the vertical bob's `sin(2 *
+/// bob_phase)` rate) so the head traces a subtle figure-eight in sync with the
+/// viewmodel's horizontal bob. Like [`camera_bob_offset_eased`], the runtime
+/// amplitude is scaled by the cubic smoothstep [`camera_bob_weight_eased`]
+/// (zero slope at rest and full sprint) and is exactly zero at rest, when
+/// dead, or for degenerate inputs.
+pub const CAMERA_BOB_LATERAL_AMP_M: f32 = 0.004;
+
+/// Maximum gentle camera roll (radians, about 0.23 degrees) of the walk bob at
+/// full sprint: a slight side-to-side cant that runs at the step frequency
+/// `sin(bob_phase)` (half the vertical bob's `sin(2 * bob_phase)` rate),
+/// peaking together with the lateral sway in [`camera_bob_lateral_offset`].
+/// Scaled by the cubic smoothstep [`camera_bob_weight_eased`] with the same
+/// guards as [`camera_bob_offset_eased`], so it is exactly zero at rest, when
+/// dead, or for degenerate inputs.
+pub const CAMERA_BOB_ROLL_RAD: f32 = 0.004;
+
+/// Lateral eye-sway offset in metres for the shared first-person camera with
+/// the cubic smoothstep speed response: same guards and phase as
+/// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
+/// non-positive sprint_speed yield exactly `0.0`), then
+/// `bob_phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_bob_weight_eased(speed, sprint_speed)`.
+/// Runs at the step frequency (half the vertical bob's `sin(2 * bob_phase)`
+/// rate), so the sway and the gentle roll from [`camera_bob_roll_rad`] peak
+/// together while the vertical bob alternates twice as fast. Zero slope in
+/// speed at rest and at full sprint (`0.5` weight at half sprint, `0.15625` at
+/// quarter, `0.84375` at three-quarter), bounded
+/// `[-CAMERA_BOB_LATERAL_AMP_M, +CAMERA_BOB_LATERAL_AMP_M]`; pure and
+/// deterministic.
+pub fn camera_bob_lateral_offset(
+    bob_phase: f32,
+    speed: f32,
+    sprint_speed: f32,
+    alive: bool,
+) -> f32 {
+    if !alive
+        || !bob_phase.is_finite()
+        || !speed.is_finite()
+        || !sprint_speed.is_finite()
+        || sprint_speed <= 0.0
+    {
+        return 0.0;
+    }
+    bob_phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
+}
+
+/// Gentle camera roll offset in radians for the shared first-person camera
+/// with the cubic smoothstep speed response: same guards and phase as
+/// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
+/// non-positive sprint_speed yield exactly `0.0`), then
+/// `bob_phase.sin() * CAMERA_BOB_ROLL_RAD * camera_bob_weight_eased(speed, sprint_speed)`.
+/// Runs at the step frequency (half the vertical bob's `sin(2 * bob_phase)`
+/// rate) so the mild side-to-side cant peaks together with the lateral sway
+/// from [`camera_bob_lateral_offset`]. Zero slope in speed at rest and at full
+/// sprint (`0.5` weight at half sprint, `0.15625` at quarter, `0.84375` at
+/// three-quarter), bounded `[-CAMERA_BOB_ROLL_RAD, +CAMERA_BOB_ROLL_RAD]`;
+/// pure and deterministic.
+pub fn camera_bob_roll_rad(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
+    if !alive
+        || !bob_phase.is_finite()
+        || !speed.is_finite()
+        || !sprint_speed.is_finite()
+        || sprint_speed <= 0.0
+    {
+        return 0.0;
+    }
+    bob_phase.sin() * CAMERA_BOB_ROLL_RAD * camera_bob_weight_eased(speed, sprint_speed)
+}
+
 // ---------------------------------------------------------------------------
 // Landing camera dip: hard landings briefly pull the first-person eye down
 // ---------------------------------------------------------------------------
@@ -5763,16 +5851,23 @@ fn update_camera(
     );
     // Landing camera dip + subtle walk bob: lower the eye by the decaying dip
     // offset, then add the speed-scaled vertical walk bob (up to
-    // CAMERA_BOB_AMP_M at full sprint) on top. Both cameras receive this eye
-    // so the viewmodel follows the dip and bob. The raw `local.land_dip` weight
-    // still decays linearly per frame; only the display weight is mapped
-    // through the cubic smoothstep `land_dip_weight_eased` (smoothstep(0) is
-    // exactly 0.0), so at land_dip 0.0 the dip offset is exactly 0.0, and the
-    // bob is exactly 0.0 at rest, when dead, or for non-finite inputs so the
-    // eye is unchanged. The walk-bob amplitude uses the cubic smoothstep
-    // `camera_bob_weight_eased` via `camera_bob_offset_eased`, easing the
-    // display amplitude to zero slope at rest and at full sprint while the
-    // legacy linear `camera_bob_offset` curve stays unchanged.
+    // CAMERA_BOB_AMP_M at full sprint) plus the subtle side-to-side lateral
+    // sway (up to CAMERA_BOB_LATERAL_AMP_M at full sprint, along the camera
+    // right vector `(cos(yaw), 0, -sin(yaw))`) on top. Both cameras receive
+    // this eye so the viewmodel follows the dip and bob. The raw
+    // `local.land_dip` weight still decays linearly per frame; only the display
+    // weight is mapped through the cubic smoothstep `land_dip_weight_eased`
+    // (smoothstep(0) is exactly 0.0), so at land_dip 0.0 the dip offset is
+    // exactly 0.0, and the bob and lateral sway are exactly 0.0 at rest, when
+    // dead, or for non-finite inputs so the eye is unchanged. All three walk
+    // terms use the cubic smoothstep `camera_bob_weight_eased` via
+    // `camera_bob_offset_eased`, `camera_bob_lateral_offset` and
+    // `camera_bob_roll_rad`, easing their amplitudes to zero slope at rest and
+    // at full sprint while the legacy linear `camera_bob_offset` curve stays
+    // unchanged. The vertical bob runs at `sin(2 * bob_phase)` while the
+    // lateral sway and gentle roll run at the step frequency
+    // `sin(bob_phase)` (in sync with the viewmodel's horizontal bob), so the
+    // head traces a subtle figure-eight in sync with the weapon.
     let punch_w = cam_punch_weight_eased(local.cam_punch);
     let flinch_w = hit_flinch_weight_eased(local.hit_flinch);
     let dip_w = land_dip_weight_eased(local.land_dip);
@@ -5782,8 +5877,23 @@ fn update_camera(
         world.cfg.sprint_speed,
         local.state.alive,
     );
+    let bob_lateral = camera_bob_lateral_offset(
+        local.bob_phase,
+        hspeed,
+        world.cfg.sprint_speed,
+        local.state.alive,
+    );
+    let bob_roll = camera_bob_roll_rad(
+        local.bob_phase,
+        hspeed,
+        world.cfg.sprint_speed,
+        local.state.alive,
+    );
+    // Camera right vector at yaw 0 looks down -Z, so right is `(cos, 0, -sin)`.
+    let bob_right = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
     let eye = local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(dip_w)
-        + Vec3::Y * bob;
+        + Vec3::Y * bob
+        + bob_right * bob_lateral;
     // Strafe bank: ease the camera roll slightly into sideways movement
     // relative to the view yaw, relaxing back to upright when not strafing or
     // when dead. The easing rate scales per weapon (heavy guns bank a little
@@ -5806,23 +5916,28 @@ fn update_camera(
     // applying its downward pitch offset and tiny roll below alongside
     // recoil, slide and strafe.
     local.hit_flinch = hit_flinch_decay_for(local.hit_flinch, dt, &local.weapon.id);
-    // Camera recoil punch + slide tilt + strafe bank + hit flinch: add the
-    // decaying upward pitch kick, tiny punch roll, the smoothed slide lean
-    // roll, the subtle strafe bank roll, and the decaying downward hit-flinch
-    // pitch + tiny roll on top of the look angles. Both cameras get this
-    // rotation so the viewmodel stays aligned with the eye. The raw
-    // `local.cam_punch`, `local.hit_flinch` and `local.land_dip` weights still
-    // decay linearly per frame; only their display weights are mapped through
-    // the cubic smoothstep helpers `cam_punch_weight_eased`,
-    // `hit_flinch_weight_eased` and `land_dip_weight_eased` before composing
-    // the visual offsets. Slide roll is the exception on the raw-weight side:
-    // its display weight uses the cubic smoothstep `slide_camera_roll_eased`
-    // (zero slope at upright and full slide tilt, settling the lean in and
-    // out softly) while the raw slide tilt smoothing via `slide_tilt_step_for`
-    // in `update_viewmodel` stays unchanged. At punch 0.0, slide_tilt 0.0,
-    // strafe_lean 0.0 and hit_flinch 0.0 the eased weights are exactly 0.0
-    // (smoothstep(0) = 0), so the offsets are exactly 0.0 and the rotation
-    // matches the plain look rotation.
+    // Camera recoil punch + slide tilt + strafe bank + walk-bob roll + hit
+    // flinch: add the decaying upward pitch kick, tiny punch roll, the smoothed
+    // slide lean roll, the subtle strafe bank roll, the gentle walk-bob roll
+    // (up to CAMERA_BOB_ROLL_RAD at full sprint, at the step frequency
+    // `sin(bob_phase)` alongside the lateral sway, using the same cubic
+    // smoothstep `camera_bob_weight_eased` with zero slope at rest and full
+    // sprint), and the decaying downward hit-flinch pitch + tiny roll on top
+    // of the look angles. Both cameras get this rotation so the viewmodel stays
+    // aligned with the eye. The raw `local.cam_punch`, `local.hit_flinch` and
+    // `local.land_dip` weights still decay linearly per frame; only their
+    // display weights are mapped through the cubic smoothstep helpers
+    // `cam_punch_weight_eased`, `hit_flinch_weight_eased` and
+    // `land_dip_weight_eased` before composing the visual offsets. Slide roll
+    // is the exception on the raw-weight side: its display weight uses the
+    // cubic smoothstep `slide_camera_roll_eased` (zero slope at upright and
+    // full slide tilt, settling the lean in and out softly) while the raw
+    // slide tilt smoothing via `slide_tilt_step_for` in `update_viewmodel`
+    // stays unchanged. At punch 0.0, slide_tilt 0.0, strafe_lean 0.0,
+    // hit_flinch 0.0, and at rest / zero speed / dead / non-finite inputs the
+    // bob roll and all eased weights are exactly 0.0 (smoothstep(0) = 0), so
+    // the offsets are exactly 0.0 and the rotation matches the plain look
+    // rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
@@ -5830,6 +5945,7 @@ fn update_camera(
         camera_punch_roll(punch_w)
             + slide_camera_roll_eased(local.slide_tilt)
             + local.strafe_lean
+            + bob_roll
             + hit_flinch_roll(flinch_w),
     );
     let mut saw_world = false;
@@ -14457,6 +14573,170 @@ mod tests {
         for i in 0..50 {
             let phase = i as f32 * 0.11;
             assert_eq!(camera_bob_offset(phase, 0.0, sprint, true), 0.0);
+        }
+    }
+
+    #[test]
+    fn camera_bob_lateral_and_roll_guards_and_phase() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        type BobFn = fn(f32, f32, f32, bool) -> f32;
+
+        let lat = CAMERA_BOB_LATERAL_AMP_M;
+        let roll = CAMERA_BOB_ROLL_RAD;
+        assert!((lat - 0.004).abs() < 1e-6, "lateral amp {lat}");
+        assert!((roll - 0.004).abs() < 1e-6, "roll amp {roll}");
+        assert!(lat.is_finite() && lat > 0.0);
+        assert!(roll.is_finite() && roll > 0.0);
+        let sprint = 10.0_f32;
+        let helpers: [(BobFn, f32, &str); 2] = [
+            (camera_bob_lateral_offset, lat, "lateral"),
+            (camera_bob_roll_rad, roll, "roll"),
+        ];
+        for (f, amp, name) in helpers {
+            // Dead -> exactly 0.0 regardless of speed/phase.
+            assert_eq!(f(FRAC_PI_2, sprint, sprint, false), 0.0, "{name} dead");
+
+            // Zero and negative speed -> exactly 0.0.
+            for &speed in &[0.0_f32, -3.0] {
+                assert_eq!(
+                    f(FRAC_PI_2, speed, sprint, true),
+                    0.0,
+                    "{name} speed {speed}"
+                );
+            }
+
+            // Non-finite phase / speed / sprint_speed -> exactly 0.0.
+            for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(f(bad, sprint, sprint, true), 0.0, "{name} phase {bad}");
+                assert_eq!(f(FRAC_PI_2, bad, sprint, true), 0.0, "{name} speed {bad}");
+                assert_eq!(f(FRAC_PI_2, sprint, bad, true), 0.0, "{name} sprint {bad}");
+            }
+
+            // Non-positive sprint_speed -> exactly 0.0.
+            assert_eq!(f(FRAC_PI_2, sprint, 0.0, true), 0.0, "{name} sprint 0");
+            assert_eq!(f(FRAC_PI_2, sprint, -5.0, true), 0.0, "{name} sprint neg");
+
+            // Phase 0 and PI are zero crossings (step-frequency sin(bob_phase)).
+            for &phase in &[0.0_f32, PI] {
+                let v = f(phase, sprint, sprint, true);
+                assert!(v.abs() < 1e-6, "{name} phase {phase} gave {v}");
+            }
+
+            // Peaks at +-FRAC_PI_2.
+            let peak = f(FRAC_PI_2, sprint, sprint, true);
+            assert!((peak - amp).abs() < 1e-6, "{name} peak {peak} vs {amp}");
+            let trough = f(-FRAC_PI_2, sprint, sprint, true);
+            assert!(
+                (trough + amp).abs() < 1e-6,
+                "{name} trough {trough} vs -{amp}"
+            );
+
+            // Eased speed weights: quarter 0.15625, half 0.5, three-quarter 0.84375.
+            for &(frac, weight) in &[
+                (0.25_f32, 0.15625_f32),
+                (0.5, 0.5),
+                (0.75, 0.84375),
+                (1.0, 1.0),
+            ] {
+                let v = f(FRAC_PI_2, sprint * frac, sprint, true);
+                let want = amp * weight;
+                assert!((v - want).abs() < 1e-6, "{name} frac {frac}: {v} vs {want}");
+            }
+            let quarter = f(FRAC_PI_2, sprint * 0.25, sprint, true);
+            assert!(
+                (quarter - 0.000625).abs() < 1e-6,
+                "{name} quarter {quarter}"
+            );
+            let half = f(FRAC_PI_2, sprint * 0.5, sprint, true);
+            assert!((half - 0.002).abs() < 1e-6, "{name} half {half}");
+            let three_quarter = f(FRAC_PI_2, sprint * 0.75, sprint, true);
+            assert!(
+                (three_quarter - 0.003375).abs() < 1e-6,
+                "{name} three-quarter {three_quarter}"
+            );
+
+            // Speed above sprint clamps to the full amplitude.
+            let over = f(FRAC_PI_2, sprint * 2.5, sprint, true);
+            assert!((over - amp).abs() < 1e-6, "{name} over {over}");
+
+            // Phase + PI negates the value.
+            for &phase in &[0.3_f32, 1.234] {
+                let a = f(phase, sprint * 0.6, sprint, true);
+                let b = f(phase + PI, sprint * 0.6, sprint, true);
+                assert!((a + b).abs() < 1e-6, "{name} phase {phase}: {a} vs {b}");
+            }
+
+            // Bounded by the amplitude across phases and speeds.
+            for i in 0..200 {
+                let phase = i as f32 * 0.037;
+                for &frac in &[0.0_f32, 0.25, 0.5, 0.75, 1.0, 2.5] {
+                    let v = f(phase, sprint * frac, sprint, true);
+                    assert!(v.is_finite(), "{name} phase {phase} frac {frac} gave {v}");
+                    assert!(
+                        (-amp..=amp).contains(&v),
+                        "{name} phase {phase} frac {frac} gave {v} beyond amplitude"
+                    );
+                }
+            }
+
+            // Deterministic: repeated calls are bit-identical.
+            assert_eq!(
+                f(1.234, 2.5, sprint, true).to_bits(),
+                f(1.234, 2.5, sprint, true).to_bits(),
+                "{name} not deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn camera_bob_lateral_and_roll_follow_eased_speed_weight() {
+        use std::f32::consts::FRAC_PI_2;
+        type BobFn = fn(f32, f32, f32, bool) -> f32;
+
+        let lat = CAMERA_BOB_LATERAL_AMP_M;
+        let roll = CAMERA_BOB_ROLL_RAD;
+        assert!((lat - 0.004).abs() < 1e-6, "lateral amp {lat}");
+        assert!((roll - 0.004).abs() < 1e-6, "roll amp {roll}");
+        let sprint = 10.0_f32;
+        let phase = FRAC_PI_2;
+        assert!((phase.sin() - 1.0).abs() < 1e-6);
+
+        let helpers: [(BobFn, f32, &str); 2] = [
+            (camera_bob_lateral_offset, lat, "lateral"),
+            (camera_bob_roll_rad, roll, "roll"),
+        ];
+        for (f, amp, name) in helpers {
+            let mut prev = 0.0_f32;
+            for &speed in &[
+                0.0_f32,
+                sprint * 0.25,
+                sprint * 0.5,
+                sprint * 0.75,
+                sprint,
+                sprint * 2.0,
+            ] {
+                let v = f(phase, speed, sprint, true);
+                let want = phase.sin() * amp * camera_bob_weight_eased(speed, sprint);
+                assert!(v.is_finite(), "{name} speed {speed} gave {v}");
+                assert!(
+                    (v - want).abs() < 1e-6,
+                    "{name} speed {speed}: {v} vs {want}"
+                );
+                assert!(
+                    v.abs() >= prev.abs() - 1e-6,
+                    "{name} speed {speed}: {v} fell below {prev}"
+                );
+                assert!(
+                    (0.0..=amp + 1e-6).contains(&v),
+                    "{name} speed {speed} out of range: {v}"
+                );
+                prev = v;
+            }
+            assert_eq!(
+                f(0.37, 3.3, sprint, true).to_bits(),
+                f(0.37, 3.3, sprint, true).to_bits(),
+                "{name} not deterministic"
+            );
         }
     }
 
