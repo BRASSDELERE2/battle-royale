@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1080)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1082)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8431,6 +8431,44 @@
   `daylight_breath_matches_base_at_t0_and_stays_subtle` added (existing
   lighting/CAS/tonemap tests pass unchanged; 1034 tests at merge: 1032
   baseline + 2).
+- **Lateral and roll walk-bob sway (#1082)**: `game.rs` adds documented
+  public constants after `CAMERA_BOB_AMP_M`: `CAMERA_BOB_LATERAL_AMP_M:
+  f32 = 0.004` (4 mm max side-to-side eye sway at full sprint along the
+  camera right vector `(cos(yaw), 0, -sin(yaw))`) and
+  `CAMERA_BOB_ROLL_RAD: f32 = 0.004` (radians, ~0.23 deg gentle camera
+  roll at full sprint, peaking together with the lateral sway). Both run
+  at the step frequency `sin(bob_phase)` (half the vertical bob's
+  `sin(2 * bob_phase)` rate) so the head traces a subtle figure-eight in
+  sync with the viewmodel's horizontal bob. Documented public pure helpers
+  right after `camera_bob_offset_eased`: `camera_bob_lateral_offset(bob_phase,
+  speed, sprint_speed, alive) -> f32` and `camera_bob_roll_rad(...)`, each
+  with the same guards as `camera_bob_offset_eased` (not alive, non-finite
+  phase/speed/sprint_speed, or `sprint_speed <= 0.0` -> exactly 0.0) and
+  otherwise `bob_phase.sin() * AMP *
+  camera_bob_weight_eased(speed, sprint_speed)` (AMP =
+  `CAMERA_BOB_LATERAL_AMP_M` / `CAMERA_BOB_ROLL_RAD`). Values (metres
+  lateral / radians roll) at peak phase `FRAC_PI_2`: quarter sprint ->
+  `0.000625`, half -> `0.002`, three-quarter -> `0.003375`, full or above
+  -> `0.004`; trough `-FRAC_PI_2` -> `-0.004`; phase 0.0 / PI -> ~0.0;
+  adding PI negates the value (within 1e-6); bounded -0.004..=+0.004,
+  zero slope in speed at rest and full sprint via the cubic smoothstep
+  weight, finite/deterministic/pure. Runtime `update_camera` computes
+  `bob_lateral = camera_bob_lateral_offset(local.bob_phase, hspeed,
+  world.cfg.sprint_speed, local.state.alive)` and `bob_roll =
+  camera_bob_roll_rad(...)` beside `bob`, builds `bob_right =
+  Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin())`, feeds `+ bob_right *
+  bob_lateral` into the shared eye after the unchanged `+ Vec3::Y * bob`
+  and adds `+ bob_roll` to the shared rotation roll beside
+  `camera_punch_roll`, `slide_camera_roll_eased`, `local.strafe_lean` and
+  `hit_flinch_roll`; at rest, zero speed, dead or non-finite inputs the
+  new terms are exactly 0.0 so eye and rotation stay bit-identical.
+  `camera_bob_weight_eased`, `camera_bob_offset_eased`, the legacy
+  `camera_bob_offset` (`#[allow(dead_code)]`) and the vertical bob curve
+  stay unchanged; module docs, constant/helper docs and `update_camera`
+  comments updated. Tests `camera_bob_lateral_and_roll_guards_and_phase`
+  and `camera_bob_lateral_and_roll_follow_eased_speed_weight` added
+  (existing camera bob/motion tests pass unchanged; 1036 tests at merge:
+  1034 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
