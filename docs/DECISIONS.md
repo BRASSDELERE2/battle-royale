@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#846)
+## Client feature/graphics pass (2026-12-15, PRs #394-#849)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4648,6 +4648,59 @@
   `grapple_anchor_attach_wobble_tilts_decays_and_guards` and
   `grapple_anchor_attach_wobble_keeps_rest_rotation` added (existing tests
   unchanged; 779 tests at merge).
+- **Main-menu wordmark colour breath (#848)**: `menu.rs` adds three
+  documented public constants right after `SPLASH_BOB_AMP_PX`:
+  `WORDMARK_TINT_BASE_RGB: [f32; 3] = [0.90, 0.90, 0.92]` (trough, calm
+  silver-white with a faintly cool cast), `WORDMARK_TINT_CREST_RGB: [f32;
+  3] = [1.0, 1.0, 1.0]` (crest, pure crisp white) and
+  `WORDMARK_BREATH_RAD_PER_S: f32 = 1.4` (~4.5 s per cycle, much slower
+  than the splash's 6.0 rad/s wobble), plus `struct WordmarkText;` marker
+  after `SplashText`. Documented pure `pub fn wordmark_tint(t: f32) ->
+  [f32; 3]` right after `splash_pulse_bob_px`: non-finite `t` returns
+  `WORDMARK_TINT_BASE_RGB`; otherwise `s = 0.5 + 0.5 * sin(t *
+  WORDMARK_BREATH_RAD_PER_S)` and each channel interpolates linearly from
+  base (`s = 0` trough) to crest (`s = 1` crest); `t = 0` sits at the
+  midpoint `(0.95, 0.95, 0.96)`; always opaque, finite, bounded per channel
+  between base and crest, periodic with `TAU / 1.4`, deterministic.
+  Documented pure `pub fn wordmark_color(t: f32) -> Color` right after it
+  wraps `wordmark_tint(t)` in `Color::srgb` (non-finite `t` returns the base
+  trough tint colour). In `spawn_menu` the `shadowed_label` return for
+  `"BATTLE ROYALE"` is bound to `let wordmark = ...` and tagged with
+  `commands.entity(wordmark).insert(WordmarkText)` (spawn colour literal
+  `Color::srgb(0.97, 0.97, 0.97)` untouched); `pulse_wordmark(time, q:
+  Query<&mut TextColor, With<WordmarkText>>)` right after `pulse_splash`
+  sets `TextColor` to `wordmark_color(t)` only when changed and is
+  registered right after `pulse_splash` in the chained Update system tuple.
+  Existing splash helpers/constants/system, layout and spawn literal stay
+  unchanged. Module presentation docs updated; tests
+  `wordmark_tint_breathes_between_base_and_crest` and
+  `wordmark_tint_slower_than_splash_pulse` added (existing tests unchanged;
+  781 tests at merge).
+- **Reload progress bar fill breath (#849)**: `hud.rs` adds two documented
+  public constants right after `RELOAD_BAR_BACKDROP_COLOR`:
+  `RELOAD_BAR_BREATH_AMP: f32 = 0.10` and
+  `RELOAD_BAR_BREATH_RAD_PER_S: f32 = 5.0` (~1.26 s per cycle), plus
+  documented pure `pub fn reload_bar_breath_scale(t: f32) -> f32` right
+  after `reload_bar_fill_color`: non-finite `t` returns 1.0; otherwise
+  `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and the result is
+  `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)`, breathing between 0.90x at the
+  trough and exactly 1.0x at the crest with `t = 0` at the midpoint 0.95x
+  (always finite, positive, bounded `[1.0 - AMP, 1.0]`, periodic
+  `TAU / 5.0`, deterministic), and documented pure
+  `pub fn reload_bar_live_color(progress: f32, t: f32) -> Color` right
+  after: `reload_bar_fill_color(progress)` sRGB RGB channels each
+  multiplied by `reload_bar_breath_scale(t)` with alpha preserved
+  (non-finite `t` returns the base fill colour exactly, RGB stays
+  0.0..=1.0, always finite and deterministic). Wired in `update_reload_bar`'s
+  non-flash branch: `reload_bar_live_color(progress, time.elapsed_secs())`
+  replaces the direct `reload_bar_fill_color(progress)`, while the
+  per-weapon completion flash branch (`reload_flash_color_for`) is untouched
+  and `reload_bar_fill_color` stays unchanged and runtime-reachable via the
+  new helper. Module reload-bar bullet and `update_reload_bar` doc comment
+  (plus nearby comment) updated; tests
+  `reload_bar_breath_scale_breathes_bounded_and_guards` and
+  `reload_bar_live_color_breathes_base_and_guards` added (existing tests
+  unchanged; 783 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
