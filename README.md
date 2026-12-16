@@ -1283,45 +1283,64 @@ Working, in the current build:
   deterministic; the legacy linear `zone_banner_font_size` body and
   signature stay unchanged and it is marked `#[allow(dead_code)]`; in
   sync with that
-  pop the banner also slides down into place at arm via
-  `zone_banner_slide_px(timer, duration)` (`ZONE_BANNER_SLIDE_PX = 10.0`):
-  at arm (`timer = duration`, base 2.5 s) it starts 10 px above rest and
-  slides linearly down to 0 over `ZONE_BANNER_POP_S` (0.3 s; settled by
-  timer 2.2, ~f32 rounding at the exact boundary), written to the pooled
-  node's `UiTransform.translation` y as `-slide` (negative Y = upward,
-  screen Y grows downward) only when changed; non-finite timer/duration or
-  non-positive duration returns 0, timers past duration clamp at 10 px,
-  settled/negative timers return 0, always bounded 0..=10 px and
-  non-decreasing toward arm; during the final `ZONE_BANNER_FADE_S` (0.6 s)
-  fade tail the banner also drifts upward by up to `ZONE_BANNER_EXIT_PX =
-  6.0` px via the pure guarded `zone_banner_exit_px(timer)` helper
-  (`remaining = timer.clamp(0.0, 0.6)`, returning `6.0 * (1.0 - remaining /
-  0.6)`; 0 while timer >= 0.6, ramping linearly from 0 to 6 px as timer
-  runs from fade start 0.6 s down to 0, clamping at 6 px for negative
-  timers; non-finite timer -> 0.0; bounded 0.0..=6.0, non-increasing as
-  timer grows, finite and deterministic), composed on the same
+  pop the banner also slides down into place at arm via the pure guarded
+  quadratic ease-out `zone_banner_slide_px_eased(timer, duration)`
+  (`ZONE_BANNER_SLIDE_PX = 10.0`): non-finite timer or duration, or
+  non-positive duration, returns 0; otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`
+  (`ZONE_BANNER_POP_S = 0.3`), `rest = 1.0 - t`, returning
+  `10.0 * rest * rest`. At arm/over-armed (`timer >= duration`) it starts
+  10 px above rest; quarter elapsed 0.075 s -> 5.625 px (legacy 7.5),
+  half elapsed 0.15 s -> 2.5 px (legacy 5.0), three-quarter elapsed 0.225 s
+  -> 0.625 px (legacy 2.5), and settled (`elapsed >= 0.3`, timer <= 2.2) ->
+  0 px; it equals the legacy linear `zone_banner_slide_px` at both
+  endpoints, settles faster right after arming, has zero slope at the end
+  of the pop window and sits strictly inside the legacy curve between the
+  endpoints, bounded 0.0..=10.0, non-increasing as elapsed grows (as `timer`
+  grows toward `duration`), finite and deterministic. During the final
+  `ZONE_BANNER_FADE_S` (0.6 s) fade tail the banner also drifts upward by
+  up to `ZONE_BANNER_EXIT_PX = 6.0` px via the pure guarded cubic smoothstep
+  `zone_banner_exit_px_eased(timer)`: non-finite timer -> 0.0; otherwise
+  `remaining = timer.clamp(0.0, 0.6)`,
+  `f = (1.0 - remaining / 0.6).clamp(0.0, 1.0)`, `s = f * f * (3.0 - 2.0 * f)`,
+  returning `6.0 * s`; 0 px while timer >= 0.6 (hold), 6 px at timer <= 0
+  (expiry, negative timers clamp there), matching the legacy linear
+  `zone_banner_exit_px` at the endpoints and midpoint (timer 0.3, `f = 0.5`,
+  `s = 0.5`, 3.0 px), trailing it at timer 0.45 (`f = 0.25`,
+  `s = 0.15625`, 0.9375 px vs legacy 1.5 px) and leading it at timer 0.15
+  (`f = 0.75`, `s = 0.84375`, 5.0625 px vs legacy 4.5 px), with zero
+  velocity at tail start and expiry; bounded 0.0..=6.0, non-increasing as
+  timer grows, finite and deterministic. Composed on the same
   `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
   screen) so fading warnings lift away rather than just dissolving in
   place, and during that same final `ZONE_BANNER_FADE_S` (0.6 s) fade tail
-  the banner's font size also recedes linearly by up to
+  the banner's font size also recedes by up to
   `ZONE_BANNER_EXIT_SHRINK_FRAC = 0.10` (10%: 26 px down to 23.4 px at
-  expiry) via the pure guarded `zone_banner_exit_shrink_scale(timer)`
-  helper (`remaining = timer.clamp(0.0, 0.6)`, returning `1.0 - 0.10 *
-  (1.0 - remaining / 0.6)`; 1.0 while timer >= 0.6, receding linearly to
-  0.90 as timer runs from fade start down to 0, clamping at 0.90 for
-  negative timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
-  non-decreasing as timer grows, finite deterministic), multiplied with the
-  eased `zone_banner_font_size_eased(hud.zone_banner_timer, ZONE_BANNER_S)`
-  pop in `update_hud`
+  expiry) via the pure guarded cubic smoothstep
+  `zone_banner_exit_shrink_scale_eased(timer)`: non-finite timer -> 1.0;
+  same `remaining`/`f`/`s` as the exit float, returning
+  `1.0 - 0.10 * s`; 1.0 while timer >= 0.6 (hold), 0.90 at timer <= 0
+  (expiry, negative timers clamp there), equal to the legacy linear
+  `zone_banner_exit_shrink_scale` at the endpoints and midpoint (timer 0.3
+  -> 0.95), trailing it at timer 0.45 (0.984375) and leading it at timer
+  0.15 (0.915625), with zero velocity at tail start and expiry; bounded
+  0.90..=1.0, positive, non-decreasing as timer grows, finite and
+  deterministic. In `update_hud` the eased exit shrink multiplies the eased
+  `zone_banner_font_size_eased(hud.zone_banner_timer, ZONE_BANNER_S)` pop
   (`FontSize::Px(zone_banner_font_size_eased(hud.zone_banner_timer,
-  ZONE_BANNER_S) * zone_banner_exit_shrink_scale(hud.zone_banner_timer))`),
-  so the live size spans 23.4 px (expiry) .. 31.72 px (peak) and the 0.3 s
-  pop settles at timer 2.2 before the 0.6 s fade tail starts; alpha pulse,
-  tint breath, text, slide, exit float and visibility are unchanged (the
-  unchanged `zone_banner_exit_shrink_scale`, `zone_banner_slide_px`,
-  `zone_banner_exit_px` and `zone_banner_color_at` remain wired in the same
-  `update_hud` banner block, and the legacy linear `zone_banner_font_size`
-  stays marked with `#[allow(dead_code)]`); the
+  ZONE_BANNER_S) * zone_banner_exit_shrink_scale_eased(hud.zone_banner_timer))`)
+  and the slide/exit drive the transform
+  (`let slide = zone_banner_slide_px_eased(hud.zone_banner_timer,
+  ZONE_BANNER_S);`, `let exit = zone_banner_exit_px_eased(hud.zone_banner_timer);`,
+  `Val2::new(Val::Px(0.0), Val::Px(-(slide + exit)))`), so the live size
+  spans 23.4 px (expiry) .. 31.72 px (peak) and the 0.3 s pop settles at
+  timer 2.2 before the 0.6 s fade tail starts; the minus-sum composition,
+  colour/pulse alpha (`zone_banner_color_at`), text and visibility are
+  unchanged, and the legacy linear `zone_banner_font_size`,
+  `zone_banner_slide_px`, `zone_banner_exit_px` and
+  `zone_banner_exit_shrink_scale` bodies/signatures stay unchanged and are
+  marked `#[allow(dead_code)]` as compatibility/test curves; the
   0.3 s slide-in pop window (ends at timer 2.2) still never overlaps the
   0.6 s fade tail, and its tint now
   also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
