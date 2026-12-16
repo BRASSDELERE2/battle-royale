@@ -8,8 +8,11 @@
 //!   brief bottom-centre [`AudioToast`] confirmation line — `AUDIO MUTED`/
 //!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — tinted per state by
 //!   [`audio_toast_tint_rgb`] (warm coral muted, green on, cyan debug on,
-//!   cool grey debug off), whose fade-out envelope carries a gentle
-//!   breathing alpha pulse, [`audio_toast_pulse_alpha`], whose tint gently
+//!   cool grey debug off), whose fade-out envelope eases via cubic smoothstep
+//!   ([`audio_toast_alpha_eased`]) and carries a gentle
+//!   breathing alpha pulse, [`audio_toast_pulse_alpha_eased`] (the legacy
+//!   linear [`audio_toast_alpha`] and [`audio_toast_pulse_alpha`] helpers
+//!   remain unchanged for compatibility and tests), whose tint gently
 //!   brightens toward white in sync with that pulse via
 //!   [`audio_toast_tint_at`] (pull [`AUDIO_TOAST_TINT_CREST_PULL`]` = 0.35`:
 //!   base tint unchanged at the trough, 35% lighter toward white at the
@@ -1738,7 +1741,10 @@ pub const AUDIO_TOAST_S: f32 = 1.2;
 
 /// Length of the final fade-out tail of the audio toggle toast, in seconds.
 /// The toast is fully opaque while its timer is at or above this value and
-/// fades linearly to zero alpha over the last [`AUDIO_TOAST_FADE_S`] seconds.
+/// fades to zero alpha over the last [`AUDIO_TOAST_FADE_S`] seconds via the
+/// cubic-smoothstep [`audio_toast_alpha_eased`] runtime helper (zero velocity
+/// at both ends of the tail, midpoint preserved); the legacy linear
+/// [`audio_toast_alpha`] helper stays unchanged for compatibility and tests.
 pub const AUDIO_TOAST_FADE_S: f32 = 0.4;
 
 /// Trough opacity factor of the audio toggle toast's breathing pulse: while
@@ -1842,6 +1848,26 @@ pub fn audio_toast_alpha(timer: f32) -> f32 {
     (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)
 }
 
+/// Eased opacity of the audio toggle toast for the remaining `timer` seconds
+/// (as a value in `[0.0, 1.0]`), used by the runtime toast system. Non-finite
+/// or non-positive timers yield `0.0`. While `timer` is at or above
+/// [`AUDIO_TOAST_FADE_S`] the toast is fully opaque; below that the linear
+/// fade fraction `f = (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)` is shaped
+/// by the cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`, easing the alpha
+/// toward zero with zero velocity at both the start of the fade tail and at
+/// expiry. The midpoint `timer = AUDIO_TOAST_FADE_S * 0.5` stays `0.5`, the
+/// toast remains brighter early in the fade and dimmer near expiry than the
+/// legacy linear [`audio_toast_alpha`] curve (which stays unchanged for
+/// compatibility and tests). Bounded `0.0..=1.0`, non-decreasing in `timer`,
+/// finite and deterministic. Pure.
+pub fn audio_toast_alpha_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let f = (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Animated alpha for the audio toggle confirmation toast: the fade
 /// envelope [`audio_toast_alpha`]`(timer)` multiplied by a breathing
 /// factor in [`AUDIO_TOAST_PULSE_MIN`, 1.0] driven by
@@ -1851,6 +1877,25 @@ pub fn audio_toast_alpha(timer: f32) -> f32 {
 /// bounded `0.0..=1.0`. Finite and deterministic. Pure.
 pub fn audio_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let base = audio_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * AUDIO_TOAST_PULSE_RAD_PER_S).sin();
+    base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)
+}
+
+/// Eased animated alpha for the audio toggle confirmation toast, used by the
+/// runtime toast system: the cubic-smoothstep fade envelope
+/// [`audio_toast_alpha_eased`]`(timer)` multiplied by a breathing factor in
+/// [`AUDIO_TOAST_PULSE_MIN`, 1.0] driven by
+/// `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
+/// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
+/// (hidden/expired/invalid), so it always respects the eased fade tail and is
+/// bounded `0.0..=1.0`. The legacy linear [`audio_toast_pulse_alpha`] stays
+/// unchanged for compatibility and tests. Finite and deterministic. Pure.
+pub fn audio_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
+    let base = audio_toast_alpha_eased(timer);
     if base <= 0.0 {
         return 0.0;
     }
@@ -2125,9 +2170,11 @@ fn spawn_audio_toast(mut commands: Commands) {
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, tint it per state with a gentle brush toward
 /// white synced to the pulse via [`audio_toast_tint_at`],
-/// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with a
-/// gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
-/// elapsed time, pop its font size at arm time
+/// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds on a
+/// cubic-smoothstep eased curve with a
+/// gentle breathing alpha pulse ([`audio_toast_pulse_alpha_eased`]) driven by
+/// elapsed time (the legacy linear [`audio_toast_pulse_alpha`] helper stays
+/// unchanged for compatibility and tests), pop its font size at arm time
 /// ([`audio_toast_font_size_eased`], 18 px up to ~22 px easing back to 18 px
 /// on a quadratic curve over [`AUDIO_TOAST_POP_S`]), and drive the synced
 /// vertical settle slide ([`audio_toast_slide_px_eased`]) through
@@ -2163,7 +2210,7 @@ fn update_audio_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = audio_toast_pulse_alpha(toast.timer, t);
+    let alpha = audio_toast_pulse_alpha_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -3172,6 +3219,167 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    fn audio_toast_eased_alpha_settles_smoothly() {
+        use std::f32::consts::{PI, TAU};
+
+        // Constants are bound to locals to avoid const assertions.
+        let fade = AUDIO_TOAST_FADE_S;
+        let pmin = AUDIO_TOAST_PULSE_MIN;
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        assert!((fade - 0.4).abs() < 1e-6, "fade {fade}");
+        assert!((pmin - 0.78).abs() < 1e-6, "pmin {pmin}");
+        assert!((rate - 6.0).abs() < 1e-6, "rate {rate}");
+
+        // Guards: non-finite and non-positive timers always hide the toast.
+        for bad_timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(audio_toast_alpha_eased(bad_timer), 0.0);
+        }
+
+        // Hold region: fully opaque at and above the fade tail.
+        for timer in [fade, 0.8, 1.2] {
+            let alpha = audio_toast_alpha_eased(timer);
+            assert!((alpha - 1.0).abs() < 1e-6, "hold alpha {alpha} at {timer}");
+        }
+
+        // Smoothstep checkpoints: midpoint preserved, brighter early, dimmer
+        // near expiry.
+        let mid = audio_toast_alpha_eased(fade * 0.5);
+        assert!((mid - 0.5).abs() < 1e-5, "mid alpha {mid}");
+        let early = audio_toast_alpha_eased(fade * 0.75);
+        assert!((early - 0.84375).abs() < 1e-5, "early alpha {early}");
+        let late = audio_toast_alpha_eased(fade * 0.25);
+        assert!((late - 0.15625).abs() < 1e-5, "late alpha {late}");
+
+        // Sweep: finite, bounded, non-decreasing with timer, deterministic.
+        let mut prev = 0.0_f32;
+        for i in 0..100 {
+            let timer = fade * i as f32 / 99.0;
+            let alpha = audio_toast_alpha_eased(timer);
+            assert!(alpha.is_finite(), "non-finite alpha at {timer}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&alpha),
+                "out-of-bounds alpha {alpha} at {timer}"
+            );
+            assert!(alpha >= prev - 1e-5, "alpha decreased at {timer}");
+            assert_eq!(alpha.to_bits(), audio_toast_alpha_eased(timer).to_bits());
+            prev = alpha;
+        }
+
+        // Pulse: at the eased midpoint (base 0.5), non-finite t uses the
+        // midpoint factor, crest/trough hit the endpoints, and the pulse is
+        // periodic, bounded and deterministic.
+        let half_timer = fade * 0.5;
+        let base = audio_toast_alpha_eased(half_timer);
+        assert!((base - 0.5).abs() < 1e-5, "base {base}");
+        let mid_alpha = base * (pmin + (1.0 - pmin) * 0.5);
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = audio_toast_pulse_alpha_eased(half_timer, bad_t);
+            assert!((alpha - mid_alpha).abs() < 1e-5, "bad t {bad_t}: {alpha}");
+        }
+        let crest = audio_toast_pulse_alpha_eased(half_timer, PI / (2.0 * rate));
+        assert!((crest - base).abs() < 1e-5, "crest {crest}");
+        let trough = audio_toast_pulse_alpha_eased(half_timer, 3.0 * PI / (2.0 * rate));
+        assert!((trough - base * pmin).abs() < 1e-5, "trough {trough}");
+
+        let a = audio_toast_pulse_alpha_eased(half_timer, 0.13 + TAU / rate);
+        let b = audio_toast_pulse_alpha_eased(half_timer, 0.13);
+        assert!((a - b).abs() < 1e-4, "period drift: {a} vs {b}");
+
+        let lower = 0.5 * pmin - 1e-5;
+        let upper = 0.5 + 1e-5;
+        for i in 0..100 {
+            let t = (TAU / rate) * i as f32 / 99.0;
+            let alpha = audio_toast_pulse_alpha_eased(half_timer, t);
+            assert!(alpha.is_finite(), "non-finite pulse at t {t}");
+            assert!(
+                (lower..=upper).contains(&alpha),
+                "pulse alpha {alpha} out of bounds at t {t}"
+            );
+            assert_eq!(
+                alpha.to_bits(),
+                audio_toast_pulse_alpha_eased(half_timer, t).to_bits()
+            );
+        }
+
+        // Zero alpha for expired or invalid timers, for any t.
+        for bad_timer in [0.0, -0.1, f32::NAN] {
+            for t in [0.0, 0.3, 1.0, f32::NAN] {
+                assert_eq!(audio_toast_pulse_alpha_eased(bad_timer, t), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn audio_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = AUDIO_TOAST_FADE_S;
+        let pmin = AUDIO_TOAST_PULSE_MIN;
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+
+        // Endpoints and guards match the legacy linear curve.
+        for timer in [0.0_f32, -0.1, fade, 1.2] {
+            let eased = audio_toast_alpha_eased(timer);
+            let legacy = audio_toast_alpha(timer);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint mismatch at {timer}: {eased} vs {legacy}"
+            );
+        }
+
+        // Midpoint is preserved.
+        let half = fade * 0.5;
+        let eased_half = audio_toast_alpha_eased(half);
+        let legacy_half = audio_toast_alpha(half);
+        assert!(
+            (eased_half - legacy_half).abs() < 1e-5,
+            "midpoint mismatch: {eased_half} vs {legacy_half}"
+        );
+
+        // Smoothstep interior: stays brighter early and dimmer near expiry.
+        let early = fade * 0.75;
+        let eased_early = audio_toast_alpha_eased(early);
+        let legacy_early = audio_toast_alpha(early);
+        assert!(
+            eased_early >= legacy_early + 1e-3,
+            "early eased {eased_early} vs legacy {legacy_early}"
+        );
+        let late = fade * 0.25;
+        let eased_late = audio_toast_alpha_eased(late);
+        let legacy_late = audio_toast_alpha(late);
+        assert!(
+            eased_late <= legacy_late - 1e-3,
+            "late eased {eased_late} vs legacy {legacy_late}"
+        );
+
+        // Eased pulse = eased envelope * breathing factor, bounded by the
+        // envelope, deterministic.
+        for timer in [0.1_f32, 0.2, 0.3] {
+            let base = audio_toast_alpha_eased(timer);
+            for t in [0.0, 0.13, 0.31, 1.7] {
+                let alpha = audio_toast_pulse_alpha_eased(timer, t);
+                let factor = pmin + (1.0 - pmin) * (0.5 + 0.5 * (t * rate).sin());
+                let expected = base * factor;
+                assert!(
+                    (alpha - expected).abs() < 1e-5,
+                    "pulse mismatch at timer {timer}, t {t}: {alpha} vs {expected}"
+                );
+                assert!(
+                    alpha >= base * pmin - 1e-5,
+                    "pulse below envelope floor at timer {timer}, t {t}: {alpha}"
+                );
+                assert!(
+                    alpha <= base + 1e-5,
+                    "pulse above envelope ceiling at timer {timer}, t {t}: {alpha}"
+                );
+            }
+        }
+        let probe = audio_toast_pulse_alpha_eased(0.3, 0.31);
+        assert_eq!(
+            probe.to_bits(),
+            audio_toast_pulse_alpha_eased(0.3, 0.31).to_bits()
+        );
     }
 
     #[test]
