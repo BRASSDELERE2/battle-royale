@@ -346,7 +346,15 @@
 //!   offset, bounded `0.0..=FEED_SLIDE_PX`, non-increasing with age),
 //!   written to the row's `UiTransform.translation` x as `-slide` (negative
 //!   X = left because screen X grows rightward) only when changed, in sync
-//!   with the fade-in alpha.
+//!   with the fade-in alpha. During the row's final [`FEED_FADE_S`] (1.0 s)
+//!   fade-out tail (ages `FEED_TTL_S - FEED_FADE_S` = 5.0 s to
+//!   [`FEED_TTL_S`] = 6.0 s) it also slides an extra [`FEED_EXIT_PX`]
+//!   (8 px) further left via the pure guarded [`feed_exit_px`] helper (0.0
+//!   until age 5.0 s, ramping linearly to 8 px at age 6.0 s and clamping at
+//!   8 px for older ages; non-finite age -> 0; bounded `0.0..=8` px,
+//!   non-decreasing with age), written as `-(slide + exit)` on
+//!   `UiTransform.translation` x in sync with the fade-out alpha, while the
+//!   fade-in slide, fade-out alpha and font-size pop stay unchanged.
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -474,6 +482,11 @@ pub const FEED_FADE_IN_S: f32 = 0.15;
 /// slides linearly right to rest over [`FEED_FADE_IN_S`] via
 /// [`feed_slide_px`], in sync with the fade-in alpha.
 pub const FEED_SLIDE_PX: f32 = 12.0;
+/// Horizontal fade-tail slide-out distance (HUD px) of a kill-feed row: while
+/// the row fades out over its final [`FEED_FADE_S`], it also drifts this many
+/// pixels further left of rest via [`feed_exit_px`], so older rows exit left
+/// as they vanish.
+pub const FEED_EXIT_PX: f32 = 8.0;
 /// Resting font size (px) of every pooled kill-feed row.
 pub const FEED_BASE_FONT_PX: f32 = 14.0;
 /// Relative font-size boost applied to a kill-feed row at arrival: the peak
@@ -3542,6 +3555,24 @@ pub fn feed_slide_px(age: f32) -> f32 {
     FEED_SLIDE_PX * (1.0 - t)
 }
 
+/// Horizontal fade-tail slide-out offset (HUD px, positive = further left of
+/// the resting spot) of a kill-feed row at entry `age` seconds: non-finite
+/// `age` returns 0.0 (no drift); otherwise `fade_start = FEED_TTL_S -
+/// FEED_FADE_S` (5.0 s) and `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0,
+/// 1.0)`, returning `FEED_EXIT_PX * f` — 0.0 through the first 5.0 s,
+/// ramping linearly from 0 to `FEED_EXIT_PX` (8 px) across the final
+/// [`FEED_FADE_S`] (1.0 s) fade-out tail, clamping at 8 px for older ages.
+/// Always finite, bounded `0.0..=FEED_EXIT_PX`, non-decreasing with `age`,
+/// deterministic. Pure.
+pub fn feed_exit_px(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let fade_start = FEED_TTL_S - FEED_FADE_S;
+    let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
+    FEED_EXIT_PX * f
+}
+
 /// Kill-feed row colour at `age` seconds old: the kind's hue from
 /// [`feed_color`] with alpha from [`feed_fade_alpha`] at [`FEED_TTL_S`]
 /// multiplied by [`feed_fade_in_alpha`] (a brief [`FEED_FADE_IN_S`] intro
@@ -5162,7 +5193,9 @@ fn update_hud(
     // TTL), its font size pops up at arrival then decays back to the base
     // size over `FEED_POP_S` seconds, and it slides in horizontally in sync
     // with the fade-in: `feed_slide_px(age)` px left of rest at arrival,
-    // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`. Hidden
+    // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`; during
+    // the final `FEED_FADE_S` fade-out tail it also drifts an extra
+    // `feed_exit_px(age)` px further left so fading rows exit left. Hidden
     // while the HUD is hidden (menu open or F10 toggle) or when the row has
     // no live entry.
     for (row, mut text, mut color, mut vis, mut font, mut tr) in panels_texts.p4().iter_mut() {
@@ -5178,10 +5211,13 @@ fn update_hud(
             if font.font_size != next {
                 font.font_size = next;
             }
-            // Synced horizontal slide-in: negative X translation moves the
-            // row left of its resting spot on screen (screen X grows rightward).
+            // Synced horizontal slide-in plus fade-tail slide-out: negative X
+            // translation moves the row left of its resting spot on screen
+            // (screen X grows rightward), and the extra exit drift rides on
+            // top during the final fade-out tail.
             let slide = feed_slide_px(*age);
-            let target = Val2::new(Val::Px(-slide), Val::Px(0.0));
+            let exit = feed_exit_px(*age);
+            let target = Val2::new(Val::Px(-(slide + exit)), Val::Px(0.0));
             if tr.translation != target {
                 tr.translation = target;
             }
@@ -13772,6 +13808,90 @@ mod tests {
         // Mid-window: half alpha, half offset.
         assert!((feed_fade_in_alpha(win * 0.5) - 0.5).abs() < 1e-5);
         assert!((feed_slide_px(win * 0.5) - 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn feed_exit_px_slides_out_and_guards() {
+        let exit = FEED_EXIT_PX;
+        let ttl = FEED_TTL_S;
+        let fade = FEED_FADE_S;
+        assert!((exit - 8.0).abs() < 1e-6);
+        assert!((ttl - 6.0).abs() < 1e-6);
+        assert!((fade - 1.0).abs() < 1e-6);
+        let start = ttl - fade;
+        assert!((start - 5.0).abs() < 1e-6);
+        // No exit drift at or before the fade-out tail starts.
+        for age in [0.0f32, 0.5, 2.0, start] {
+            assert!(feed_exit_px(age).abs() < 1e-6, "age={age}");
+        }
+        // Linear ramp across the final fade-out tail.
+        assert!((feed_exit_px(start + fade * 0.25) - exit * 0.25).abs() < 1e-5);
+        assert!((feed_exit_px(start + fade * 0.5) - exit * 0.5).abs() < 1e-5);
+        assert!((feed_exit_px(ttl) - exit).abs() < 1e-5);
+        // Older ages clamp at the full exit distance.
+        assert!((feed_exit_px(ttl + 1.0) - exit).abs() < 1e-5);
+        // Non-finite ages produce no drift.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_exit_px(age), 0.0, "age={age}");
+        }
+        // 100-sample ascending sweep across the lifetime: finite, bounded,
+        // deterministic, and non-decreasing with age.
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let age = ttl * i as f32 / 99.0;
+            let e = feed_exit_px(age);
+            assert!(
+                e.is_finite() && (0.0..=exit + 1e-5).contains(&e),
+                "age={age} e={e}"
+            );
+            assert!(e >= prev - 1e-6, "age={age}: {e} fell below {prev}");
+            assert_eq!(e, feed_exit_px(age), "age={age}");
+            prev = e;
+        }
+    }
+
+    #[test]
+    fn feed_exit_px_composes_with_slide_in() {
+        let slide = FEED_SLIDE_PX;
+        let exit = FEED_EXIT_PX;
+        let ttl = FEED_TTL_S;
+        let pop_in = FEED_FADE_IN_S;
+        let fade = FEED_FADE_S;
+        // Arrival: full arrival slide-in, no exit drift yet.
+        assert!((feed_slide_px(0.0) - slide).abs() < 1e-5);
+        assert!(feed_exit_px(0.0).abs() < 1e-6);
+        let at_arrival = -(feed_slide_px(0.0) + feed_exit_px(0.0));
+        assert!((at_arrival - -12.0).abs() < 1e-5);
+        // Settled after the pop-in: at rest with no exit drift.
+        assert!(feed_slide_px(pop_in).abs() < 1e-5);
+        assert!(feed_exit_px(pop_in).abs() < 1e-6);
+        assert!((-(feed_slide_px(pop_in) + feed_exit_px(pop_in))).abs() < 1e-5);
+        // Mid-life: both offsets zero.
+        let mid_life = 3.0f32;
+        assert!(feed_slide_px(mid_life).abs() < 1e-6);
+        assert!(feed_exit_px(mid_life).abs() < 1e-6);
+        assert!((-(feed_slide_px(mid_life) + feed_exit_px(mid_life))).abs() < 1e-6);
+        // Fade start: still at rest.
+        let fade_start = ttl - fade;
+        assert!(feed_slide_px(fade_start).abs() < 1e-6);
+        assert!(feed_exit_px(fade_start).abs() < 1e-6);
+        assert!((-(feed_slide_px(fade_start) + feed_exit_px(fade_start))).abs() < 1e-6);
+        // Mid-fade: half the exit drift further left.
+        let mid_fade = ttl - fade * 0.5;
+        assert!(feed_slide_px(mid_fade).abs() < 1e-5);
+        assert!((feed_exit_px(mid_fade) - exit * 0.5).abs() < 1e-5);
+        let at_mid_fade = -(feed_slide_px(mid_fade) + feed_exit_px(mid_fade));
+        assert!((at_mid_fade - -4.0).abs() < 1e-5);
+        // Expiry: full exit drift further left, no arrival slide.
+        assert!(feed_slide_px(ttl).abs() < 1e-5);
+        assert!((feed_exit_px(ttl) - 8.0).abs() < 1e-5);
+        let at_expiry = -(feed_slide_px(ttl) + feed_exit_px(ttl));
+        assert!((at_expiry - -8.0).abs() < 1e-5);
+        // Deterministic at every probe.
+        for age in [0.0f32, pop_in, mid_life, fade_start, mid_fade, ttl] {
+            let combined = -(feed_slide_px(age) + feed_exit_px(age));
+            assert_eq!(combined, -(feed_slide_px(age) + feed_exit_px(age)));
+        }
     }
 
     #[test]
