@@ -126,11 +126,15 @@
 //! `landing_dip_offset(dip) * (scale - 1.0)`): heavy guns dip deeper, the
 //! SMG lighter, and rifle/unknown are exactly zero. The extra offset is
 //! exactly `0.0` at `land_dip == 0.0`, leaving the resting pose bit-identical;
-//! a non-finite dip gives `0.0`. The landing-dip recovery rate also scales
-//! per weapon via [`land_dip_recovery_scale`] / [`land_dip_decay_for`]
-//! (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0),
-//! so heavy weapons settle out of the dip a touch slower while the SMG
-//! recovers quicker; `landing_dip_scale`, `landing_dip_offset`,
+//! a non-finite dip gives `0.0`. The raw [`LocalPlayer::land_dip`] weight
+//! decays linearly per frame at the per-weapon rate via
+//! [`land_dip_recovery_scale`] / [`land_dip_decay_for`] (sniper 0.85,
+//! shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0), so heavy
+//! weapons settle out of the dip a touch slower while the SMG recovers
+//! quicker; the runtime maps the display weight through the cubic smoothstep
+//! [`land_dip_weight_eased`] before [`landing_dip_offset`] and
+//! [`viewmodel_landing_offset`] (shared endpoints and midpoint, zero slope at
+//! rest and full weight). `landing_dip_scale`, `landing_dip_offset`,
 //! `viewmodel_landing_scale`, `viewmodel_landing_offset`, `LAND_DIP_MAX_M`
 //! and the landing trigger stay unchanged.
 //!
@@ -171,11 +175,29 @@
 //!
 //! Camera recoil punch recovery: each local shot sets
 //! [`LocalPlayer::cam_punch`] from [`cam_punch_scale`] and `update_viewmodel`
-//! settles it via [`cam_punch_decay`], which delegates to [`punch_decay`] at
-//! [`CAM_PUNCH_DECAY_PER_S`] (7.5/s) with `dt` scaled per weapon by
-//! [`cam_punch_recovery_scale`] (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
-//! rifle/unknown 1.0), so heavy weapons' camera punches settle a little slower
-//! while the SMG's snaps back quicker, mirroring the viewmodel kick recovery.
+//! settles the raw weight linearly via [`cam_punch_decay`], which delegates to
+//! [`punch_decay`] at [`CAM_PUNCH_DECAY_PER_S`] (7.5/s) with `dt` scaled per
+//! weapon by [`cam_punch_recovery_scale`] (sniper 0.85, shotgun 0.9, lmg 0.95,
+//! smg 1.25, rifle/unknown 1.0), so heavy weapons' camera punches settle a
+//! little slower while the SMG's snaps back quicker, mirroring the viewmodel
+//! kick recovery.
+//!
+//! Eased camera offset display weights: the raw [`LocalPlayer::cam_punch`],
+//! [`LocalPlayer::hit_flinch`] and [`LocalPlayer::land_dip`] weights keep their
+//! unchanged linear per-frame decay, and the runtime maps only their display
+//! weights through the cubic smoothstep (`s = t * t * (3.0 - 2.0 * t)`)
+//! helpers [`cam_punch_weight_eased`], [`hit_flinch_weight_eased`] and
+//! [`land_dip_weight_eased`] before composing the camera pitch/roll kicks, the
+//! eye landing dip and the viewmodel landing offset. Guards, endpoints and
+//! midpoints are preserved (non-finite and `<= 0.0` give `0.0`, `>= 1.0` gives
+//! `1.0`, `0.5` gives `0.5`), so rest is exactly `0.0` and the rotation/eye
+//! are unchanged at rest; quarter weight eases to `0.15625` and three quarters
+//! to `0.84375`, with zero slope at rest and full weight so each kick/dip
+//! leaves and returns to rest softly. The legacy linear mapping and decay
+//! helpers (`camera_punch_pitch`, `camera_punch_roll`, `hit_flinch_pitch`,
+//! `hit_flinch_roll`, `landing_dip_offset`, `viewmodel_landing_offset`,
+//! `punch_decay`, `hit_flinch_decay`, `hit_flinch_decay_for`, `land_dip_decay`,
+//! `land_dip_decay_for`) stay unchanged for compatibility and tests.
 //!
 //! Floor-loot prompt: while a loot item is in pickup range the HUD interact
 //! line is built by [`loot_pickup_prompt`], which shows the weapon's name
@@ -550,12 +572,14 @@ pub struct LocalPlayer {
     /// proportion to this weight.
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
-    /// (scaled by [`cam_punch_scale`]) and decayed to zero in ~133 ms by
-    /// [`punch_decay`], with the decay rate scaled per weapon by
+    /// (scaled by [`cam_punch_scale`]) and decayed linearly to zero in ~133 ms
+    /// by [`punch_decay`], with the decay rate scaled per weapon by
     /// [`cam_punch_recovery_scale`] via [`cam_punch_decay`] (heavy weapons
-    /// settle a little slower, the SMG snaps back quicker), kicking the
-    /// camera view up (plus a tiny roll) in `update_camera` so both the world
-    /// and viewmodel cameras share it.
+    /// settle a little slower, the SMG snaps back quicker). The runtime maps
+    /// the display weight through [`cam_punch_weight_eased`] before
+    /// [`camera_punch_pitch`] / [`camera_punch_roll`] in `update_camera`,
+    /// kicking the camera view up (plus a tiny roll) so both the world and
+    /// viewmodel cameras share it; the raw weight keeps its linear decay.
     pub cam_punch: f32,
     /// Hit flinch weight (`0.0..=1.0`): set from [`hit_flinch_kick_eased`]
     /// when an authoritative ack drops local health (via
@@ -565,25 +589,29 @@ pub struct LocalPlayer {
     /// it while heavy hits ramp quickly) and reaches `1.0` at
     /// [`HIT_FLINCH_FULL_FRAC`] of max health lost in one hit (bigger
     /// hits clamp at `1.0`); the legacy linear [`hit_flinch_kick`] stays
-    /// unchanged for compatibility and tests. Decayed to zero by
+    /// unchanged for compatibility and tests. Decayed linearly to zero by
     /// [`hit_flinch_decay_for`] at
     /// the start of `update_camera`, with the decay rate scaled per weapon by
     /// [`hit_flinch_recovery_scale`] (heavy weapons settle slower, the SMG
-    /// quicker; rifle baseline, ~167 ms for a full rifle flinch). Kicks the
-    /// first-person camera briefly
-    /// down plus a tiny roll via [`hit_flinch_pitch`] / [`hit_flinch_roll`] so
-    /// damage has physical weight; at rest `0.0` leaves the camera rotation
-    /// unchanged. Shield-only damage does not trigger it.
+    /// quicker; rifle baseline, ~167 ms for a full rifle flinch). The runtime
+    /// maps the display weight through [`hit_flinch_weight_eased`] before
+    /// [`hit_flinch_pitch`] / [`hit_flinch_roll`], kicking the first-person
+    /// camera briefly down plus a tiny roll so damage has physical weight; at
+    /// rest `0.0` leaves the camera rotation unchanged (smoothstep(0) = 0).
+    /// Shield-only damage does not trigger it.
     pub hit_flinch: f32,
     /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
     /// landing (scaled by [`landing_dip_scale_eased`], the runtime
     /// cubic-smoothstep ramp with the same thresholds as the legacy linear
     /// [`landing_dip_scale`], from the pre-contact descent
-    /// speed) and decayed by [`land_dip_decay_for`] with the per-weapon
-    /// [`land_dip_recovery_scale`] (heavy weapons settle slower, the SMG
-    /// quicker; rifle baseline, ~154 ms base for rifle). Drops
-    /// the first-person eye by [`landing_dip_offset`] in `update_camera`
-    /// (shared by the world and viewmodel cameras) so landings have weight.
+    /// speed) and decayed linearly by [`land_dip_decay_for`] with the
+    /// per-weapon [`land_dip_recovery_scale`] (heavy weapons settle slower,
+    /// the SMG quicker; rifle baseline, ~154 ms base for rifle). The runtime
+    /// maps the display weight through [`land_dip_weight_eased`] before
+    /// [`landing_dip_offset`] in `update_camera` (shared by the world and
+    /// viewmodel cameras) and [`viewmodel_landing_offset`] in
+    /// `update_viewmodel`, dropping the first-person eye so landings have
+    /// weight; the raw weight keeps its linear decay.
     pub land_dip: f32,
     /// Slide camera tilt weight (`0.0..=1.0`): eased toward `1.0` while the
     /// local player is [`MoveState::Sliding`] and back toward `0.0` once
@@ -3896,6 +3924,8 @@ const CAM_PUNCH_DECAY_PER_S: f32 = 7.5;
 /// Camera pitch kick (radians) for a punch weight: clamp `punch` to
 /// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`CAM_PUNCH_PITCH_RAD`].
 /// Returns exactly `0.0` at punch 0.0 so the resting camera is unchanged.
+/// Legacy linear mapping kept unchanged for compatibility and tests; the
+/// runtime passes display weights eased through [`cam_punch_weight_eased`].
 fn camera_punch_pitch(punch: f32) -> f32 {
     if !punch.is_finite() {
         return 0.0;
@@ -3904,7 +3934,9 @@ fn camera_punch_pitch(punch: f32) -> f32 {
 }
 
 /// Camera roll kick (radians) for a punch weight: same clamp as
-/// [`camera_punch_pitch`], scaled by [`CAM_PUNCH_ROLL_RAD`].
+/// [`camera_punch_pitch`], scaled by [`CAM_PUNCH_ROLL_RAD`]. Legacy linear
+/// mapping kept unchanged for compatibility and tests; the runtime passes
+/// display weights eased through [`cam_punch_weight_eased`].
 fn camera_punch_roll(punch: f32) -> f32 {
     if !punch.is_finite() {
         return 0.0;
@@ -3919,6 +3951,8 @@ fn camera_punch_roll(punch: f32) -> f32 {
 /// sticks or poisons the camera rotation. A non-finite or non-positive
 /// `dt` leaves the punch unchanged (still clamped to `0.0..=1.0`), and an
 /// out-of-range finite punch clamps into range instead of overshooting.
+/// This is the unchanged linear raw-weight decay; the eased runtime display
+/// weight is derived separately via [`cam_punch_weight_eased`].
 fn punch_decay(punch: f32, dt: f32) -> f32 {
     if !punch.is_finite() {
         return 0.0;
@@ -3951,7 +3985,9 @@ pub fn cam_punch_recovery_scale(weapon_id: &str) -> f32 {
 /// (non-finite `punch` -> 0.0; clamped `0.0..=1.0`; non-finite or
 /// non-positive `dt` -> clamped punch unchanged) and decay runs at
 /// `CAM_PUNCH_DECAY_PER_S * cam_punch_recovery_scale(weapon_id)` per
-/// second, floored at 0.0. Finite and deterministic. Pure.
+/// second, floored at 0.0. Finite and deterministic. Pure. Legacy linear
+/// raw-weight decay kept unchanged for compatibility and tests; the runtime
+/// maps the display weight through [`cam_punch_weight_eased`].
 pub fn cam_punch_decay(punch: f32, dt: f32, weapon_id: &str) -> f32 {
     let scaled_dt = if dt.is_finite() && dt > 0.0 {
         dt * cam_punch_recovery_scale(weapon_id)
@@ -3959,6 +3995,25 @@ pub fn cam_punch_decay(punch: f32, dt: f32, weapon_id: &str) -> f32 {
         dt
     };
     punch_decay(punch, scaled_dt)
+}
+
+/// Display-time cubic smoothstep easing for the camera recoil punch weight:
+/// non-finite `punch` -> `0.0`; otherwise `p = punch.clamp(0.0, 1.0)` and
+/// `p * p * (3.0 - 2.0 * p)`. Guards, endpoints and midpoint are preserved
+/// (`0.0` -> `0.0`, `0.5` -> `0.5`, `1.0` -> `1.0`), with zero slope at rest
+/// and full weight so the kick snaps in softly and settles softly; a quarter
+/// weight eases to `0.15625` and three quarters to `0.84375`. The raw
+/// [`LocalPlayer::cam_punch`] weight still decays linearly per frame via
+/// [`cam_punch_decay`] / [`punch_decay`]; the runtime maps only the display
+/// weight through this helper before [`camera_punch_pitch`] /
+/// [`camera_punch_roll`]. Bounded `0.0..=1.0`, non-decreasing, finite and
+/// deterministic. Pure.
+pub fn cam_punch_weight_eased(punch: f32) -> f32 {
+    if !punch.is_finite() {
+        return 0.0;
+    }
+    let p = punch.clamp(0.0, 1.0);
+    p * p * (3.0 - 2.0 * p)
 }
 
 // ---------------------------------------------------------------------------
@@ -3991,7 +4046,9 @@ pub const HIT_FLINCH_FULL_FRAC: f32 = 0.25;
 /// Camera pitch kick (radians) for a hit flinch weight: clamp `flinch` to
 /// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`HIT_FLINCH_PITCH_RAD`],
 /// negated so positive flinch pitches the view downward. Returns exactly
-/// `0.0` at flinch 0.0 so the resting camera is unchanged.
+/// `0.0` at flinch 0.0 so the resting camera is unchanged. Legacy linear
+/// mapping kept unchanged for compatibility and tests; the runtime passes
+/// display weights eased through [`hit_flinch_weight_eased`].
 pub fn hit_flinch_pitch(flinch: f32) -> f32 {
     if !flinch.is_finite() {
         return 0.0;
@@ -4001,7 +4058,9 @@ pub fn hit_flinch_pitch(flinch: f32) -> f32 {
 
 /// Camera roll kick (radians) for a hit flinch weight: same clamp as
 /// [`hit_flinch_pitch`], scaled by [`HIT_FLINCH_ROLL_RAD`]. Returns exactly
-/// `0.0` at flinch 0.0.
+/// `0.0` at flinch 0.0. Legacy linear mapping kept unchanged for
+/// compatibility and tests; the runtime passes display weights eased through
+/// [`hit_flinch_weight_eased`].
 pub fn hit_flinch_roll(flinch: f32) -> f32 {
     if !flinch.is_finite() {
         return 0.0;
@@ -4016,7 +4075,9 @@ pub fn hit_flinch_roll(flinch: f32) -> f32 {
 /// so a bad value never sticks or poisons the camera rotation. A non-finite
 /// or non-positive `dt` leaves the flinch unchanged (still clamped to
 /// `0.0..=1.0`), and an out-of-range finite flinch clamps into range instead
-/// of overshooting.
+/// of overshooting. This is the unchanged linear raw-weight decay; the eased
+/// runtime display weight is derived separately via
+/// [`hit_flinch_weight_eased`].
 pub fn hit_flinch_decay(flinch: f32, dt: f32) -> f32 {
     if !flinch.is_finite() {
         return 0.0;
@@ -4051,7 +4112,9 @@ pub fn hit_flinch_recovery_scale(weapon_id: &str) -> f32 {
 /// clamped flinch, finite flinch clamps to 0.0..=1.0) while decaying linearly
 /// at `HIT_FLINCH_DECAY_PER_S * hit_flinch_recovery_scale(weapon_id)` per
 /// second. Rifle and unknown/empty ids reproduce [`hit_flinch_decay`]
-/// exactly. Finite and deterministic. Pure.
+/// exactly. Finite and deterministic. Pure. Legacy linear raw-weight decay
+/// kept unchanged for compatibility and tests; the runtime maps the display
+/// weight through [`hit_flinch_weight_eased`].
 pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32 {
     let scaled_dt = if dt.is_finite() && dt > 0.0 {
         dt * hit_flinch_recovery_scale(weapon_id)
@@ -4059,6 +4122,25 @@ pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32 {
         dt
     };
     hit_flinch_decay(flinch, scaled_dt)
+}
+
+/// Display-time cubic smoothstep easing for the hit flinch weight: non-finite
+/// `flinch` -> `0.0`; otherwise `f = flinch.clamp(0.0, 1.0)` and
+/// `f * f * (3.0 - 2.0 * f)`. Guards, endpoints and midpoint are preserved
+/// (`0.0` -> `0.0`, `0.5` -> `0.5`, `1.0` -> `1.0`), with zero slope at rest
+/// and full weight so the flinch kicks in softly and settles softly; a
+/// quarter weight eases to `0.15625` and three quarters to `0.84375`. The raw
+/// [`LocalPlayer::hit_flinch`] weight still decays linearly per frame via
+/// [`hit_flinch_decay_for`] / [`hit_flinch_decay`]; the runtime maps only the
+/// display weight through this helper before [`hit_flinch_pitch`] /
+/// [`hit_flinch_roll`]. Bounded `0.0..=1.0`, non-decreasing, finite and
+/// deterministic. Pure.
+pub fn hit_flinch_weight_eased(flinch: f32) -> f32 {
+    if !flinch.is_finite() {
+        return 0.0;
+    }
+    let f = flinch.clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
 }
 
 /// Hit-flinch kick weight for a single authoritative health drop from
@@ -4423,6 +4505,8 @@ pub fn landing_dip_scale_eased(prev_vy: f32) -> f32 {
 /// Downward eye offset (metres) for a landing dip weight: clamp `dip` to
 /// `0.0..=1.0` (non-finite -> `0.0`) and scale by [`LAND_DIP_MAX_M`].
 /// Returns exactly `0.0` at dip 0.0 so the resting camera is unchanged.
+/// Legacy linear mapping kept unchanged for compatibility and tests; the
+/// runtime passes display weights eased through [`land_dip_weight_eased`].
 pub fn landing_dip_offset(dip: f32) -> f32 {
     if !dip.is_finite() {
         return 0.0;
@@ -4452,6 +4536,8 @@ pub fn viewmodel_landing_scale(weapon_id: &str) -> f32 {
 /// non-finite `dip`, and beyond the clamped range of `landing_dip_offset`;
 /// bounded `-0.3 * LAND_DIP_MAX_M ..= 0.3 * LAND_DIP_MAX_M` (SNIPER +0.25x,
 /// SMG -0.15x of the shared camera dip). Finite and deterministic. Pure.
+/// Legacy linear mapping kept unchanged for compatibility and tests; the
+/// runtime passes display weights eased through [`land_dip_weight_eased`].
 pub fn viewmodel_landing_offset(dip: f32, weapon_id: &str) -> f32 {
     landing_dip_offset(dip) * (viewmodel_landing_scale(weapon_id) - 1.0)
 }
@@ -4462,7 +4548,9 @@ pub fn viewmodel_landing_offset(dip: f32, weapon_id: &str) -> f32 {
 /// A non-finite `dip` (NaN/Inf) resets to `0.0` so a bad value never sticks
 /// or poisons the eye position. A non-finite or non-positive `dt` leaves
 /// the dip unchanged (still clamped to `0.0..=1.0`), and an out-of-range
-/// finite dip clamps into range instead of overshooting.
+/// finite dip clamps into range instead of overshooting. This is the unchanged
+/// linear raw-weight decay; the eased runtime display weight is derived
+/// separately via [`land_dip_weight_eased`].
 pub fn land_dip_decay(dip: f32, dt: f32) -> f32 {
     if !dip.is_finite() {
         return 0.0;
@@ -4497,7 +4585,9 @@ pub fn land_dip_recovery_scale(weapon_id: &str) -> f32 {
 /// clamped dip, finite dip clamps to 0.0..=1.0) while decaying linearly at
 /// `LAND_DIP_DECAY_PER_S * land_dip_recovery_scale(weapon_id)` per second.
 /// Rifle and unknown/empty ids reproduce [`land_dip_decay`] exactly. Finite
-/// and deterministic. Pure.
+/// and deterministic. Pure. Legacy linear raw-weight decay kept unchanged
+/// for compatibility and tests; the runtime maps the display weight through
+/// [`land_dip_weight_eased`].
 pub fn land_dip_decay_for(dip: f32, dt: f32, weapon_id: &str) -> f32 {
     let scaled_dt = if dt.is_finite() && dt > 0.0 {
         dt * land_dip_recovery_scale(weapon_id)
@@ -4505,6 +4595,25 @@ pub fn land_dip_decay_for(dip: f32, dt: f32, weapon_id: &str) -> f32 {
         dt
     };
     land_dip_decay(dip, scaled_dt)
+}
+
+/// Display-time cubic smoothstep easing for the landing camera dip weight:
+/// non-finite `dip` -> `0.0`; otherwise `d = dip.clamp(0.0, 1.0)` and
+/// `d * d * (3.0 - 2.0 * d)`. Guards, endpoints and midpoint are preserved
+/// (`0.0` -> `0.0`, `0.5` -> `0.5`, `1.0` -> `1.0`), with zero slope at rest
+/// and full weight so the eye dip leaves and returns to rest softly; a
+/// quarter weight eases to `0.15625` and three quarters to `0.84375`. The raw
+/// [`LocalPlayer::land_dip`] weight still decays linearly per frame via
+/// [`land_dip_decay_for`] / [`land_dip_decay`]; the runtime maps only the
+/// display weight through this helper before [`landing_dip_offset`] and
+/// [`viewmodel_landing_offset`]. Bounded `0.0..=1.0`, non-decreasing, finite
+/// and deterministic. Pure.
+pub fn land_dip_weight_eased(dip: f32) -> f32 {
+    if !dip.is_finite() {
+        return 0.0;
+    }
+    let d = dip.clamp(0.0, 1.0);
+    d * d * (3.0 - 2.0 * d)
 }
 
 // ---------------------------------------------------------------------------
@@ -5381,17 +5490,22 @@ fn update_camera(
     // Landing camera dip + subtle walk bob: lower the eye by the decaying dip
     // offset, then add the speed-scaled vertical walk bob (up to
     // CAMERA_BOB_AMP_M at full sprint) on top. Both cameras receive this eye
-    // so the viewmodel follows the dip and bob; at land_dip 0.0 the dip offset
-    // is exactly 0.0, and the bob is exactly 0.0 at rest, when dead, or for
-    // non-finite inputs so the eye is unchanged.
+    // so the viewmodel follows the dip and bob. The raw `local.land_dip` weight
+    // still decays linearly per frame; only the display weight is mapped
+    // through the cubic smoothstep `land_dip_weight_eased` (smoothstep(0) is
+    // exactly 0.0), so at land_dip 0.0 the dip offset is exactly 0.0, and the
+    // bob is exactly 0.0 at rest, when dead, or for non-finite inputs so the
+    // eye is unchanged.
+    let punch_w = cam_punch_weight_eased(local.cam_punch);
+    let flinch_w = hit_flinch_weight_eased(local.hit_flinch);
+    let dip_w = land_dip_weight_eased(local.land_dip);
     let bob = camera_bob_offset(
         local.bob_phase,
         hspeed,
         world.cfg.sprint_speed,
         local.state.alive,
     );
-    let eye = local.state.eye_pos() + local.visual_offset
-        - Vec3::Y * landing_dip_offset(local.land_dip)
+    let eye = local.state.eye_pos() + local.visual_offset - Vec3::Y * landing_dip_offset(dip_w)
         + Vec3::Y * bob;
     // Strafe bank: ease the camera roll slightly into sideways movement
     // relative to the view yaw, relaxing back to upright when not strafing or
@@ -5405,26 +5519,34 @@ fn update_camera(
         0.0
     };
     local.strafe_lean = strafe_lean_step_for(local.strafe_lean, lean_target, dt, &local.weapon.id);
-    // Hit flinch: decay the health-damage camera kick at a per-weapon recovery
-    // rate (heavy weapons settle slower, the SMG quicker, rifle baseline),
-    // then apply its downward pitch offset and tiny roll below alongside
+    // Hit flinch: decay the raw health-damage camera kick weight at a
+    // per-weapon recovery rate (heavy weapons settle slower, the SMG quicker,
+    // rifle baseline) in a linear per-frame step; only its display weight is
+    // mapped through the cubic smoothstep `hit_flinch_weight_eased` before
+    // applying its downward pitch offset and tiny roll below alongside
     // recoil, slide and strafe.
     local.hit_flinch = hit_flinch_decay_for(local.hit_flinch, dt, &local.weapon.id);
     // Camera recoil punch + slide tilt + strafe bank + hit flinch: add the
     // decaying upward pitch kick, tiny punch roll, the smoothed slide lean
     // roll, the subtle strafe bank roll, and the decaying downward hit-flinch
     // pitch + tiny roll on top of the look angles. Both cameras get this
-    // rotation so the viewmodel stays aligned with the eye; at punch 0.0,
-    // slide_tilt 0.0, strafe_lean 0.0 and hit_flinch 0.0 the offsets are
-    // exactly 0.0 and the rotation matches the plain look rotation.
+    // rotation so the viewmodel stays aligned with the eye. The raw
+    // `local.cam_punch`, `local.hit_flinch` and `local.land_dip` weights still
+    // decay linearly per frame; only their display weights are mapped through
+    // the cubic smoothstep helpers `cam_punch_weight_eased`,
+    // `hit_flinch_weight_eased` and `land_dip_weight_eased` before composing
+    // the visual offsets. At punch 0.0, slide_tilt 0.0, strafe_lean 0.0 and
+    // hit_flinch 0.0 the eased weights are exactly 0.0 (smoothstep(0) = 0),
+    // so the offsets are exactly 0.0 and the rotation matches the plain look
+    // rotation.
     let rotation = Quat::from_euler(
         EulerRot::YXZ,
         cam.yaw,
-        cam.pitch + camera_punch_pitch(local.cam_punch) + hit_flinch_pitch(local.hit_flinch),
-        camera_punch_roll(local.cam_punch)
+        cam.pitch + camera_punch_pitch(punch_w) + hit_flinch_pitch(flinch_w),
+        camera_punch_roll(punch_w)
             + slide_camera_roll(local.slide_tilt)
             + local.strafe_lean
-            + hit_flinch_roll(local.hit_flinch),
+            + hit_flinch_roll(flinch_w),
     );
     let mut saw_world = false;
     for (mut tf, world, viewmodel_cam) in cameras.iter_mut() {
@@ -6134,9 +6256,13 @@ fn update_viewmodel(
     // rest, leaving `base` bit-identical when the player is not dry-firing.
     let (dry_down, dry_back) = viewmodel_dry_fire_offset(local.dry_fire_kick, &local.weapon.id);
     // Landing dip: heavy guns dip a little deeper than the shared camera
-    // while the SMG stays lighter; exactly 0.0 at rest / rifle, leaving the
-    // resting pose bit-identical.
-    let land_extra = viewmodel_landing_offset(local.land_dip, &local.weapon.id);
+    // while the SMG stays lighter. The raw `local.land_dip` weight decays
+    // linearly per frame; only the display weight is mapped through the cubic
+    // smoothstep `land_dip_weight_eased` (smoothstep(0) is exactly 0.0), so
+    // the extra offset is exactly 0.0 at rest / rifle, leaving the resting
+    // pose bit-identical.
+    let land_extra =
+        viewmodel_landing_offset(land_dip_weight_eased(local.land_dip), &local.weapon.id);
     // Sprint pose weight: 0.0 at rest, easing to 1.0 while sprinting. The
     // weight scales per equipped weapon (heavy guns deeper carry pose, SMG
     // shallower; easing rate/constants unchanged), and is exactly 0.0 at
@@ -12639,6 +12765,163 @@ mod tests {
             }
         }
         assert_eq!(flinch, 0.0);
+    }
+
+    #[test]
+    fn camera_offset_weights_eased_settle_smoothly() {
+        type EaseFn = fn(f32) -> f32;
+        let helpers: [(&str, EaseFn); 3] = [
+            ("cam_punch", cam_punch_weight_eased),
+            ("hit_flinch", hit_flinch_weight_eased),
+            ("land_dip", land_dip_weight_eased),
+        ];
+        for (name, ease) in helpers {
+            // Non-finite weights map to exactly zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(ease(bad), 0.0, "{name} non-finite {bad}");
+            }
+            // Guards at the endpoints keep exact 0.0 / 1.0.
+            for w in [0.0_f32, -0.5] {
+                assert_eq!(ease(w), 0.0, "{name} at or below rest {w}");
+            }
+            for w in [1.0_f32, 1.5] {
+                assert_eq!(ease(w), 1.0, "{name} at or above full {w}");
+            }
+            // Smoothstep preserves midpoint and pins the quarter points.
+            let quarter = ease(0.25);
+            assert!(
+                (quarter - 0.15625).abs() < 1e-6,
+                "{name} quarter gave {quarter}"
+            );
+            let mid = ease(0.5);
+            assert!((mid - 0.5).abs() < 1e-6, "{name} midpoint gave {mid}");
+            let three_quarter = ease(0.75);
+            assert!(
+                (three_quarter - 0.84375).abs() < 1e-6,
+                "{name} three-quarter gave {three_quarter}"
+            );
+            // 100-sample sweep: finite, bounded, non-decreasing, deterministic.
+            let mut prev = 0.0_f32;
+            for i in 0..100 {
+                let w = i as f32 / 99.0;
+                let v = ease(w);
+                assert!(v.is_finite(), "{name} sample {i} non-finite {v}");
+                assert!(
+                    (-1e-5..=1.0 + 1e-5).contains(&v),
+                    "{name} sample {i} out of bounds {v}"
+                );
+                assert!(v >= prev - 1e-5, "{name} sample {i} fell: {v} < {prev}");
+                assert_eq!(
+                    v.to_bits(),
+                    ease(w).to_bits(),
+                    "{name} sample {i} nondeterministic"
+                );
+                prev = v;
+            }
+        }
+    }
+
+    #[test]
+    fn camera_offset_weights_eased_match_legacy_and_smoothstep_offsets() {
+        type EaseFn = fn(f32) -> f32;
+        let helpers: [(&str, EaseFn); 3] = [
+            ("cam_punch", cam_punch_weight_eased),
+            ("hit_flinch", hit_flinch_weight_eased),
+            ("land_dip", land_dip_weight_eased),
+        ];
+        for (name, ease) in helpers {
+            // Endpoints match the clamped legacy weight.
+            for w in [0.0_f32, -0.5, 1.0, 1.5] {
+                assert!(
+                    (ease(w) - w.clamp(0.0, 1.0)).abs() < 1e-6,
+                    "{name} endpoint {w} gave {}",
+                    ease(w)
+                );
+            }
+            assert!(
+                (ease(0.5) - 0.5_f32.clamp(0.0, 1.0)).abs() < 1e-6,
+                "{name} midpoint drifted"
+            );
+            // Soft lower quarter, early upper three-quarter versus linear.
+            assert!(
+                ease(0.25) <= 0.25_f32 - 1e-3,
+                "{name} lower quarter not softened: {}",
+                ease(0.25)
+            );
+            assert!(
+                ease(0.75) >= 0.75_f32 + 1e-3,
+                "{name} upper three-quarter not raised: {}",
+                ease(0.75)
+            );
+            assert_eq!(
+                ease(0.3).to_bits(),
+                ease(0.3).to_bits(),
+                "{name} nondeterministic at 0.3"
+            );
+        }
+
+        let pitch_max = CAM_PUNCH_PITCH_RAD;
+        let punch_roll_max = CAM_PUNCH_ROLL_RAD;
+        let flinch_pitch_max = HIT_FLINCH_PITCH_RAD;
+        let flinch_roll_max = HIT_FLINCH_ROLL_RAD;
+        let dip_max = LAND_DIP_MAX_M;
+        let low = 0.15625_f32;
+        let high = 0.84375_f32;
+        assert!((pitch_max - 0.014).abs() < 1e-7);
+        assert!((punch_roll_max - 0.006).abs() < 1e-7);
+        assert!((flinch_pitch_max - 0.012).abs() < 1e-7);
+        assert!((flinch_roll_max - 0.008).abs() < 1e-7);
+        assert!((dip_max - 0.07).abs() < 1e-7);
+
+        // Composed camera offsets use the eased display weight.
+        let punch_pitch = camera_punch_pitch(cam_punch_weight_eased(0.25));
+        assert!(
+            (punch_pitch - pitch_max * low).abs() < 1e-7,
+            "punch pitch {punch_pitch}"
+        );
+        assert!(punch_pitch < camera_punch_pitch(0.25));
+        let punch_roll = camera_punch_roll(cam_punch_weight_eased(0.75));
+        assert!(
+            (punch_roll - punch_roll_max * high).abs() < 1e-7,
+            "punch roll {punch_roll}"
+        );
+        let flinch_pitch = hit_flinch_pitch(hit_flinch_weight_eased(0.25));
+        assert!(
+            (flinch_pitch - (-flinch_pitch_max * low)).abs() < 1e-7,
+            "flinch pitch {flinch_pitch}"
+        );
+        let flinch_roll = hit_flinch_roll(hit_flinch_weight_eased(0.75));
+        assert!(
+            (flinch_roll - flinch_roll_max * high).abs() < 1e-7,
+            "flinch roll {flinch_roll}"
+        );
+        let dip_quarter = landing_dip_offset(land_dip_weight_eased(0.25));
+        assert!(
+            (dip_quarter - dip_max * low).abs() < 1e-6,
+            "dip quarter {dip_quarter}"
+        );
+        let dip_three_quarter = landing_dip_offset(land_dip_weight_eased(0.75));
+        assert!(
+            (dip_three_quarter - dip_max * high).abs() < 1e-6,
+            "dip three-quarter {dip_three_quarter}"
+        );
+        let sniper_extra = viewmodel_landing_offset(land_dip_weight_eased(0.75), "sniper");
+        assert!(
+            (sniper_extra - dip_max * high * 0.25).abs() < 1e-6,
+            "sniper extra {sniper_extra}"
+        );
+        let smg_extra = viewmodel_landing_offset(land_dip_weight_eased(0.25), "smg");
+        assert!(
+            (smg_extra - dip_max * low * -0.15).abs() < 1e-6,
+            "smg extra {smg_extra}"
+        );
+        // Rest gives exactly zero; full weight gives the full pitch kick.
+        assert_eq!(camera_punch_pitch(cam_punch_weight_eased(0.0)), 0.0);
+        let full_pitch = camera_punch_pitch(cam_punch_weight_eased(1.0));
+        assert!(
+            (full_pitch - pitch_max).abs() < 1e-7,
+            "full punch pitch {full_pitch}"
+        );
     }
 
     #[test]
