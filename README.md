@@ -514,9 +514,25 @@ Working, in the current build:
   non-increasing as the timer grows, deterministic. Wired in
   `update_render_toast` as `let exit = render_toast_exit_px(toast.timer);`
   and `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`; the arm settle
-  slide window and the fade-tail exit do not overlap. Its line text,
-  alpha pulse, fade envelope, tint breath helpers and colour composition,
-  font-size pop, hide gate, stacking position and pooling are unchanged.
+  slide window and the fade-tail exit do not overlap. During that same
+  final `RENDER_TOAST_FADE_S` (0.4 s) fade tail the toast font size also
+  recedes linearly by up to `RENDER_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%:
+  18 px -> 15.84 px at expiry) via the pure guarded
+  `render_toast_exit_shrink_scale(timer)` helper: non-finite `timer`
+  returns 1.0 (no shrink), otherwise
+  `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)` and it returns
+  `1.0 - 0.12 * (1.0 - remaining / RENDER_TOAST_FADE_S)`, so it is 1.0
+  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
+  0, clamps at 0.88 for negative timers, and is always finite, bounded
+  0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
+  `update_render_toast` multiplies it with the unchanged
+  `render_toast_font_size(timer)` arm-time pop via
+  `FontSize::Px(render_toast_font_size(toast.timer) *
+  render_toast_exit_shrink_scale(toast.timer))`, so the live font size
+  spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
+  the 0.4 s fade tail starts). Its line text, tint/colour and pulse
+  alpha, fade envelope, slide and exit float, hide gate, stacking
+  position and pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
