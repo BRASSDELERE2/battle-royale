@@ -43,7 +43,16 @@
 //! marker's additive base and emissive colours also flash by 1.35x via
 //! [`grapple_aim_appear_glow`] (fractional amplitude
 //! [`GRAPPLE_AIM_APPEAR_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over the
-//! same [`GRAPPLE_AIM_APPEAR_POP_S`] window. It never casts or receives shadows
+//! same [`GRAPPLE_AIM_APPEAR_POP_S`] window. On first appearing for a new aim
+//! anchor it also twirls in with a brief ease-out spin-in boost: the steady Y
+//! spin receives an extra cumulative angle from the pure guarded
+//! [`grapple_aim_appear_spin_boost`] helper rising with `u * (2 - u)` (u =
+//! `(age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0)`) from 0.0 to
+//! [`GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`] (1.2 rad) over the same
+//! [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s) window — about 15 rad/s extra spin at
+//! appearance tapering linearly to 0 so the spin joins the steady rate
+//! smoothly — then keeps that phase offset; non-finite age returns 0.0 and the
+//! angle stays bounded 0.0..=1.2 rad. It never casts or receives shadows
 //! (`NotShadowCaster`, `NotShadowReceiver`) and is never frustum-culled
 //! (`NoFrustumCulling`) because its scale changes every frame.
 //!
@@ -133,6 +142,13 @@ pub const GRAPPLE_AIM_APPEAR_POP_AMP: f32 = 0.30;
 /// (1.35x on the additive base and emissive colours), decaying linearly
 /// back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] in sync with the scale pop.
 pub const GRAPPLE_AIM_APPEAR_GLOW_AMP: f32 = 0.35;
+/// Extra cumulative spin angle (radians) the grapple aim marker accrues
+/// while it twirls in on first appearing for a new aim anchor: the steady Y
+/// spin gets an ease-out boost from 0 up to this many radians over
+/// [`GRAPPLE_AIM_APPEAR_POP_S`] via [`grapple_aim_appear_spin_boost`] (about
+/// 15 rad/s extra right at appearance, tapering linearly to 0), then keeps
+/// that phase offset.
+pub const GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD: f32 = 1.2;
 
 /// Uniform attached-anchor marker size in metres at zero pulse (slightly
 /// larger than the aim marker).
@@ -260,6 +276,27 @@ pub fn grapple_aim_appear_glow(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP * (1.0 - t)
+}
+
+/// Cumulative extra spin angle (radians) accrued by the grapple aim marker
+/// `age` seconds after it first appeared for the current aim anchor: exactly
+/// 0.0 for non-finite `age` (safe fallback); otherwise
+/// `u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0)` and returns
+/// `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * u * (2.0 - u)`, an ease-out curve that
+/// rises from 0.0 at age 0 (or younger) to `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`
+/// (1.2 rad) at the end of [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s) and stays
+/// clamped at that phase offset for older ages. Its derivative
+/// `2.0 * AMP * (1.0 - u) / S` starts at 15 rad/s of extra spin right at
+/// appearance and tapers linearly to 0 at the window end, so the twirl joins
+/// the steady Y spin smoothly. Always finite, bounded
+/// `0.0..=GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD`, non-decreasing with `age`,
+/// deterministic. Pure.
+pub fn grapple_aim_appear_spin_boost(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * u * (2.0 - u)
 }
 
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
@@ -487,9 +524,12 @@ pub fn spawn_grapple_aim_marker(
 /// decaying linearly back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s),
 /// and in sync the base and emissive colours are scaled by
 /// [`grapple_aim_appear_glow`], flashing 1.35x brighter at appearance and
-/// settling linearly back to 1.0 over the same window; moving the aim to a
-/// different anchor or reappearing after being hidden restarts the pop and
-/// glow flash (tracked with `Local` state). Uses optional resources
+/// settling linearly back to 1.0 over the same window, with a synced spin-in
+/// boost from [`grapple_aim_appear_spin_boost`] added to the steady Y spin
+/// angle so the marker twirls in and keeps that phase offset; moving the aim
+/// to a different anchor or reappearing after being hidden restarts the pop,
+/// glow flash and spin-in boost (tracked with `Local` state). Uses optional
+/// resources
 /// (`Option<Res<LocalPlayer>>`, `Option<ResMut<Assets<StandardMaterial>>>`)
 /// so headless/test Apps without game resources or an asset plugin never
 /// panic, and does no per-frame allocation.
@@ -528,11 +568,12 @@ pub fn update_grapple_aim(
         }
         let pop = grapple_aim_appear_pop(*appear_age);
         let glow_boost = grapple_aim_appear_glow(*appear_age);
+        let spin_boost = grapple_aim_appear_spin_boost(*appear_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_aim_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
-            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE);
+            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE + spin_boost);
             tf.scale = Vec3::splat(grapple_aim_marker_scale(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
@@ -1445,6 +1486,119 @@ mod tests {
                 rest * grapple_aim_appear_pop(0.0)
             );
         }
+    }
+
+    #[test]
+    fn grapple_aim_appear_spin_boost_twirls_and_guards() {
+        let amp = GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD;
+        assert!((amp - 1.2).abs() < 1e-6, "amp {amp}");
+        let s = GRAPPLE_AIM_APPEAR_POP_S;
+        assert!((s - 0.16).abs() < 1e-6, "window {s}");
+        // Non-finite ages rest at exactly 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_aim_appear_spin_boost(bad), 0.0);
+        }
+        // Appearance and negative ages start at 0.0.
+        assert!((grapple_aim_appear_spin_boost(0.0) - 0.0).abs() < 1e-6);
+        assert!((grapple_aim_appear_spin_boost(-0.1) - 0.0).abs() < 1e-6);
+        // End of the window and older ages hold the full phase offset.
+        assert!((grapple_aim_appear_spin_boost(s) - amp).abs() < 1e-5);
+        for older in [0.5f32, 2.0] {
+            let b = grapple_aim_appear_spin_boost(older);
+            assert!((b - amp).abs() < 1e-5, "older age {older}: {b} vs {amp}");
+        }
+        // Ease-out samples: u * (2 - u).
+        let q1 = grapple_aim_appear_spin_boost(s * 0.25);
+        assert!((q1 - amp * 0.4375).abs() < 1e-5, "q1 {q1}");
+        assert!((q1 - 0.525).abs() < 1e-5, "q1 {q1}");
+        let q2 = grapple_aim_appear_spin_boost(s * 0.5);
+        assert!((q2 - amp * 0.75).abs() < 1e-5, "q2 {q2}");
+        assert!((q2 - 0.9).abs() < 1e-5, "q2 {q2}");
+        let q3 = grapple_aim_appear_spin_boost(s * 0.75);
+        assert!((q3 - amp * 0.9375).abs() < 1e-5, "q3 {q3}");
+        assert!((q3 - 1.125).abs() < 1e-5, "q3 {q3}");
+
+        // 100-sample ascending sweep: finite, bounded, non-decreasing,
+        // deterministic.
+        let mut prev = -1.0f32;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let b = grapple_aim_appear_spin_boost(age);
+            assert!(b.is_finite(), "non-finite boost at age {age}");
+            assert!(
+                b >= 0.0 && b <= amp + 1e-5,
+                "boost {b} out of bounds at age {age}"
+            );
+            assert!(
+                b >= prev - 1e-6,
+                "boost decreased at age {age}: {b} vs {prev}"
+            );
+            assert_eq!(b, grapple_aim_appear_spin_boost(age));
+            prev = b;
+        }
+
+        // Ease-out: the first half of the window gains much more angle than
+        // the second half.
+        let first_half =
+            grapple_aim_appear_spin_boost(s * 0.5) - grapple_aim_appear_spin_boost(0.0);
+        let second_half = grapple_aim_appear_spin_boost(s) - grapple_aim_appear_spin_boost(s * 0.5);
+        assert!(
+            first_half - second_half >= 0.5,
+            "first half {first_half} vs second half {second_half}"
+        );
+    }
+
+    #[test]
+    fn grapple_aim_appear_spin_boost_keeps_rest_and_settles() {
+        let amp = GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD;
+        let s = GRAPPLE_AIM_APPEAR_POP_S;
+        assert_eq!(grapple_aim_appear_spin_boost(0.0), 0.0);
+        let fresh = Quat::from_rotation_y(0.0 + grapple_aim_appear_spin_boost(0.0));
+        assert!((fresh.x - Quat::IDENTITY.x).abs() < 1e-6);
+        assert!((fresh.y - Quat::IDENTITY.y).abs() < 1e-6);
+        assert!((fresh.z - Quat::IDENTITY.z).abs() < 1e-6);
+        assert!((fresh.w - Quat::IDENTITY.w).abs() < 1e-6);
+
+        let base = 1.7f32;
+        for age in [0.0f32, 0.04, 0.08, 0.16, 0.5] {
+            let q = Quat::from_rotation_y(base + grapple_aim_appear_spin_boost(age));
+            assert!(q.is_finite(), "non-finite quat at age {age}: {q:?}");
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "non-unit quat at age {age}: {}",
+                q.length_squared()
+            );
+        }
+        // Settled age keeps the full phase offset constant.
+        let settled_age = 0.5f32;
+        let settled_boost = grapple_aim_appear_spin_boost(settled_age);
+        assert!((settled_boost - amp).abs() < 1e-5);
+        let settled = Quat::from_rotation_y(base + settled_boost);
+        let expected = Quat::from_rotation_y(base + amp);
+        assert!((settled.x - expected.x).abs() < 1e-6);
+        assert!((settled.y - expected.y).abs() < 1e-6);
+        assert!((settled.z - expected.z).abs() < 1e-6);
+        assert!((settled.w - expected.w).abs() < 1e-6);
+
+        // Mid-window the boosted orientation visibly differs from unboosted.
+        let boosted = Quat::from_rotation_y(base + 0.9);
+        let unboosted = Quat::from_rotation_y(base);
+        assert!(
+            boosted.dot(unboosted).abs() < 0.9999,
+            "boost did not visibly change orientation: dot {}",
+            boosted.dot(unboosted)
+        );
+        let mid = Quat::from_rotation_y(base + grapple_aim_appear_spin_boost(s * 0.5));
+        assert!((mid.x - boosted.x).abs() < 1e-6);
+        assert!((mid.y - boosted.y).abs() < 1e-6);
+        assert!((mid.z - boosted.z).abs() < 1e-6);
+        assert!((mid.w - boosted.w).abs() < 1e-6);
+
+        // Deterministic.
+        assert_eq!(
+            grapple_aim_appear_spin_boost(0.07),
+            grapple_aim_appear_spin_boost(0.07)
+        );
     }
 
     #[test]
