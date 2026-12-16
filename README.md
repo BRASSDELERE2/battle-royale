@@ -2368,7 +2368,35 @@ Working, in the current build:
   `sprint_pose_step` exactly), wired into `update_viewmodel` as
   `sprint_pose_step_for(viewmodel.sprint_pose,
   sprint_pose_target(local.state.move_state), dt, &local.weapon.id)`, with
-  the pose amplitude scaling, offsets and roll cant unchanged), an airborne vertical
+  the pose amplitude scaling, offsets and roll cant unchanged; the raw
+  stored `viewmodel.sprint_pose` weight keeps smoothing via
+  `sprint_pose_step_for`, while only the display weight is mapped through
+  the pure guarded cubic smoothstep helper
+  `viewmodel_sprint_weight_eased(weight)`: non-finite weight -> 0.0 exactly,
+  otherwise `w = weight.clamp(0.0, 1.0)` and `w * w * (3.0 - 2.0 * w)`, so
+  weight <= 0 -> 0.0 exactly, 0.25 -> 0.15625, 0.5 -> 0.5, 0.75 ->
+  0.84375, weight >= 1.0 -> 1.0, near rest 0.01 -> ~0.000298 (<= 1e-3) and
+  near full 0.99 -> ~0.999702 (>= 0.999), bounded 0.0..=1.0, non-decreasing,
+  zero slope at rest and at full sprint, finite, deterministic and pure.
+  `viewmodel_sprint_pose_eased(weight, weapon_id)` applies the same
+  non-finite -> 0.0 guard and returns
+  `viewmodel_sprint_weight_eased(weight) * viewmodel_sprint_scale(weapon_id)`
+  with `viewmodel_sprint_scale` unchanged (sniper 1.2 deepest, LMG 1.15,
+  shotgun 1.1, SMG 0.85 shallowest, rifle/unknown/empty 1.0), so weight 0.0
+  -> 0.0; 0.25 -> 0.15625 * scale (sniper 0.1875, lmg 0.1796875, shotgun
+  0.171875, smg 0.1328125, rifle 0.15625); 0.5 -> 0.5 * scale, parity with
+  legacy (sniper 0.6, lmg 0.575, shotgun 0.55, smg 0.425, rifle 0.5); 0.75
+  -> 0.84375 * scale (sniper 1.0125, lmg 0.9703125, shotgun 0.928125, smg
+  0.7171875, rifle 0.84375); weight >= 1.0 -> scale (sniper 1.2, lmg 1.15,
+  shotgun 1.1, smg 0.85, rifle 1.0); non-finite weight or <= 0 -> 0.0
+  exactly; bounded 0.0..=1.5, finite, deterministic and pure. Wired into
+  `update_viewmodel` as
+  `let sp = viewmodel_sprint_pose_eased(viewmodel.sprint_pose, &local.weapon.id);`
+  (the raw smoothing call, offsets and roll cant unchanged), while the
+  legacy linear `viewmodel_sprint_pose(weight, weapon_id)` keeps its
+  body/signature unchanged (non-finite -> 0.0, else
+  `weight.clamp(0.0, 1.0) * viewmodel_sprint_scale(weapon_id)`) and is
+  marked `#[allow(dead_code)]`), an airborne vertical
   inertia lag (while airborne the weapon trails up to 10 mm opposite
   vertical velocity - jumping lags it down, falling lags it up - eased at
   9/s and exactly zero when grounded or dead; the easing rate now scales per
