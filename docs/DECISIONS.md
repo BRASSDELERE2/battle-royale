@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1044)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1046)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7638,6 +7638,68 @@
   `hud_flash_weight_eased_settles_smoothly` and
   `hud_flash_weight_eased_matches_legacy_and_smoothsteps_flash_display`
   added (existing hud tests unchanged; 996 tests at merge).
+- **Cubic smoothstep HUD banner fade-alpha easing (#1046)**: `hud.rs` adds
+  nine documented public pure helpers right after their legacy counterparts:
+  `zone_banner_alpha_eased(timer, duration)`,
+  `zone_banner_pulse_alpha_eased(timer, duration, t)`,
+  `zone_banner_color_at_eased(timer, duration, t)`,
+  `equip_toast_alpha_eased(timer, duration)`,
+  `equip_toast_pulse_alpha_eased(timer, duration, t)`,
+  `equip_toast_pulse_alpha_for_eased(timer, duration, t, weapon_id)`,
+  `fight_banner_alpha_eased(timer, duration)`,
+  `fight_banner_pulse_alpha_eased(timer, duration, t)` and
+  `fight_banner_color_at_eased(timer, duration, t)`. Each eased fade
+  envelope keeps the legacy guards (non-finite timer or duration, or
+  timer <= 0 or duration <= 0 -> 0.0), then computes
+  `fade = (timer / FADE_S).clamp(0.0, 1.0)`,
+  `cap = (duration / FADE_S).clamp(0.0, 1.0)`, `f = fade.min(cap)` and
+  cubic smoothstep `f * f * (3.0 - 2.0 * f)` (equivalently the minimum of
+  the smoothstepped fade and cap) with each banner's own fade window:
+  `ZONE_BANNER_FADE_S = 0.6` (with `ZONE_BANNER_S = 2.5`,
+  `ZONE_BANNER_PULSE_MIN = 0.78`, `ZONE_BANNER_PULSE_RAD_PER_S = 6.0`),
+  `EQUIP_TOAST_FADE_S = 0.5` (with `EQUIP_TOAST_S = 1.8`,
+  `EQUIP_TOAST_PULSE_MIN = 0.78`, `EQUIP_TOAST_PULSE_RAD_PER_S = 6.0`) and
+  `FIGHT_BANNER_FADE_S = 0.35` (with `FIGHT_BANNER_S = 0.9`,
+  `FIGHT_BANNER_PULSE_MIN = 0.78`, `FIGHT_BANNER_PULSE_RAD_PER_S = 8.0`).
+  Hold and endpoints are preserved (1.0 while timer >= the fade window for
+  normal durations, 0.0 at timer 0), the midpoint equals legacy
+  (timer 0.75 / 0.6 s of the window -> 0.5), the early tail stays brighter
+  (0.75 of the window -> 0.84375 vs legacy 0.75) and the late tail dims
+  gently to zero (0.25 of the window -> 0.15625 vs legacy 0.25), with zero
+  velocity at the start and expiry of the tail; short durations are capped
+  by the smoothstepped cap (duration = 0.3 * fade window -> 0.216 at
+  timer >= duration vs legacy 0.3, and 0.06075 at half that short lifetime);
+  bounded 0.0..=1.0, non-decreasing in timer, finite, deterministic and
+  pure. Each eased pulse takes `base = alpha_eased(timer, duration)`,
+  returns 0.0 when base <= 0.0, treats non-finite `t` as 0.0,
+  `s = 0.5 + 0.5 * sin(tt * PULSE_RAD_PER_S)` and returns
+  `base * (PULSE_MIN + (1.0 - PULSE_MIN) * s)` (crest equals base, trough
+  base * 0.78, midpoint factor 0.89; at base 0.5: crest 0.5, trough 0.39,
+  non-finite `t` 0.445; periodic with `TAU / rate`, zero when base is zero).
+  `equip_toast_pulse_alpha_for_eased` delegates bit-exactly to
+  `equip_toast_pulse_alpha_eased` when `equip_toast_pulse_rate_scale` is
+  1.0 (rifle/unknown/empty) and otherwise breathes at
+  `equip_toast_pulse_rate_for(weapon_id)` (base 6.0 rad/s; sniper 4.8,
+  shotgun 5.1, lmg 5.4, smg 7.8) with the same breathing factor. The eased
+  colour wrappers compose the unchanged `zone_banner_tint_at(t)` /
+  `fight_banner_tint_at(t)` RGB with the eased pulse alphas; `update_hud`
+  wires `color.0 = zone_banner_color_at_eased(hud.zone_banner_timer,
+  ZONE_BANNER_S, t);`, `equip_toast_color_at(&local.weapon.id,
+  equip_toast_pulse_alpha_for_eased(hud.equip_toast_timer, EQUIP_TOAST_S,
+  t, &local.weapon.id), t)` and `color.0 =
+  fight_banner_color_at_eased(hud.fight_banner_timer, FIGHT_BANNER_S, t);`.
+  Legacy linear helpers (`zone_banner_alpha`, `zone_banner_pulse_alpha`,
+  `zone_banner_color_at`, `equip_toast_alpha`,
+  `equip_toast_pulse_alpha`, `equip_toast_pulse_alpha_for`,
+  `fight_banner_alpha`, `fight_banner_pulse_alpha`,
+  `fight_banner_color_at`) keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]` as compatibility/test curves;
+  `equip_toast_color_at` is unchanged and still runtime-used. Font
+  pop/slide/exit/shrink, visibility, text and tint logic stay unchanged.
+  Module docs, inline comment blocks, constant docs and helper docs
+  updated; tests `banner_fade_alphas_eased_settle_smoothly` and
+  `banner_fade_alphas_eased_match_legacy_at_ends_and_smoothstep_interior`
+  added (existing hud tests unchanged; 998 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -1490,8 +1490,10 @@ Working, in the current build:
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
-  server drops the zone radius, its alpha gently breathing between 78% and
-  100% of its fade envelope at 6 rad/s without ever exceeding the fade-out,
+  server drops the zone radius (`ZONE_BANNER_S = 2.5`), its alpha gently
+  breathing between 78% and 100% of its smoothstep-eased fade envelope at
+  6 rad/s (`ZONE_BANNER_FADE_S = 0.6`, `ZONE_BANNER_PULSE_MIN = 0.78`,
+  `ZONE_BANNER_PULSE_RAD_PER_S = 6.0`) without ever exceeding the fade-out,
   and its font size now also pops from the 26 px base up to 31.72 px
   (`26 * 1.22`) when the banner arms and settles back to 26 px over 0.3 s
   of banner age on a quadratic ease via pure guarded
@@ -1567,8 +1569,8 @@ Working, in the current build:
   `Val2::new(Val::Px(0.0), Val::Px(-(slide + exit)))`), so the live size
   spans 23.4 px (expiry) .. 31.72 px (peak) and the 0.3 s pop settles at
   timer 2.2 before the 0.6 s fade tail starts; the minus-sum composition,
-  colour/pulse alpha (`zone_banner_color_at`), text and visibility are
-  unchanged, and the legacy linear `zone_banner_font_size`,
+  text and visibility are unchanged, and the legacy linear
+  `zone_banner_font_size`,
   `zone_banner_slide_px`, `zone_banner_exit_px` and
   `zone_banner_exit_shrink_scale` bodies/signatures stay unchanged and are
   marked `#[allow(dead_code)]` as compatibility/test curves; the
@@ -1579,12 +1581,37 @@ Working, in the current build:
   (trough), otherwise `s = 0.5 + 0.5 * sin(t * 6.0)` interpolates each
   channel from base to `ZONE_BANNER_TINT_CREST_RGB = [1.0, 0.76, 0.5]`
   (crest), giving the midpoint `[1.0, 0.655, 0.36]` at t = 0 and a TAU/6.0
-  period (bounded base..crest), with `zone_banner_color_at(timer, duration,
-  t)` composing that RGB with the unchanged `zone_banner_pulse_alpha` alpha,
-  wired in `update_hud`'s zone banner block
-  (`zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t)`) in place
-  of the old inline orange colour, while its alpha pulse, fade envelope,
-  text, base position and visibility stay unchanged,
+  period (bounded base..crest), with the eased runtime wrapper
+  `zone_banner_color_at_eased(timer, duration, t)` composing that RGB with
+  the alpha of `zone_banner_pulse_alpha_eased(timer, duration, t)`, wired in
+  `update_hud`'s zone banner block (`color.0 =
+  zone_banner_color_at_eased(hud.zone_banner_timer, ZONE_BANNER_S, t);`) in
+  place of the old inline orange colour. The eased fade envelope
+  `zone_banner_alpha_eased(timer, duration)` uses the same guards as legacy
+  (non-finite timer or duration, or timer <= 0 or duration <= 0 -> 0.0);
+  otherwise `fade = (timer / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)`,
+  `cap = (duration / ZONE_BANNER_FADE_S).clamp(0.0, 1.0)`,
+  `f = fade.min(cap)` and cubic smoothstep `f * f * (3.0 - 2.0 * f)`
+  (equivalently the minimum of the smoothstepped fade and cap), so normal
+  durations (>= the 0.6 s fade window) hold 1.0 while timer >= 0.6, expire
+  at 0.0 at timer 0, equal legacy 0.5 at the midpoint (timer 0.3), stay
+  brighter early in the tail (timer 0.45 -> 0.84375 vs legacy 0.75) and dim
+  gently late (timer 0.15 -> 0.15625 vs legacy 0.25), with zero velocity at
+  the start and expiry of the fade tail; short durations are capped by the
+  smoothstepped cap (duration 0.18 s = 0.3 * fade window -> 0.216 at
+  timer >= 0.18 vs legacy 0.3, and 0.06075 at timer 0.09), bounded
+  0.0..=1.0, non-decreasing in timer, finite, deterministic and pure. The
+  eased pulse `zone_banner_pulse_alpha_eased(timer, duration, t)` takes
+  `base = zone_banner_alpha_eased(timer, duration)`, returns 0.0 when base
+  <= 0.0, treats non-finite `t` as 0.0, computes
+  `s = 0.5 + 0.5 * sin(tt * 6.0)` and returns `base * (0.78 + 0.22 * s)`; at
+  timer 0.3 (base 0.5) the crest `t = PI / 12` equals 0.5, the trough
+  `t = 3 * PI / 12` is 0.39 and non-finite `t` gives 0.445 (midpoint factor
+  0.89), bounded `base * 0.78..=base`, periodic with `TAU / 6.0` and zero
+  when base is zero. Legacy linear `zone_banner_alpha`,
+  `zone_banner_pulse_alpha` and `zone_banner_color_at` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`; the font
+  pop/slide/exit/shrink, text, base position and visibility stay unchanged,
   the big gold centre countdown number now pops its font size on each tick
   change (3 -> 2 -> 1) from the 92 px base (`COUNTDOWN_BASE_FONT_PX`) up
   to 112.24 px (`92 * 1.22`), settling back to 92 px over
@@ -1619,10 +1646,10 @@ Working, in the current build:
   bodies/signatures unchanged with `#[allow(dead_code)]` compatibility
   comments, while the number text/logic and visibility stay unchanged,
   a "FIGHT!" banner marks the transition
-  from countdown to live, its alpha composing the fade envelope with a
-  gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite
-  time using the midpoint factor and zero when hidden/expired so the fade
-  tail is respected), and its font size now also pops at match start from
+  from countdown to live, its alpha composing the smoothstep-eased fade
+  envelope with a gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s,
+  non-finite time using the midpoint factor and zero when hidden/expired so
+  the fade tail is respected), and its font size now also pops at match start from
   the 84 px base up to the unchanged 105 px peak (`84 * 1.25`) via the
   pure guarded `fight_banner_font_size_eased(timer, duration)` helper,
   settling back to 84 px along a quadratic ease over 0.3 s of banner age
@@ -1645,12 +1672,38 @@ Working, in the current build:
   `s = 0.5 + 0.5 * sin(t * 8.0)` interpolates each channel from base to
   `FIGHT_BANNER_TINT_CREST_RGB = [1.0, 0.96, 0.62]` (crest), giving the
   midpoint `[1.0, 0.905, 0.46]` at t = 0 and a TAU/8.0 period (bounded
-  base..crest), with `fight_banner_color_at(timer, duration, t)` composing
-  that RGB with the unchanged `fight_banner_pulse_alpha` alpha, wired in
-  `update_hud`'s fight banner block (`fight_banner_color_at(
-  hud.fight_banner_timer, FIGHT_BANNER_S, t)`) in place of the old inline
-  gold colour, while its alpha pulse, fade envelope, text and visibility
-  stay unchanged, and its position also rises into place at arm via the
+  base..crest), with the eased runtime wrapper
+  `fight_banner_color_at_eased(timer, duration, t)` composing that RGB with
+  the alpha of `fight_banner_pulse_alpha_eased(timer, duration, t)`, wired in
+  `update_hud`'s fight banner block (`color.0 =
+  fight_banner_color_at_eased(hud.fight_banner_timer, FIGHT_BANNER_S, t);`)
+  in place of the old inline gold colour. The eased fade envelope
+  `fight_banner_alpha_eased(timer, duration)` uses the same guards as legacy
+  (non-finite timer or duration, or timer <= 0 or duration <= 0 -> 0.0);
+  otherwise `f = min((timer / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0),
+  (duration / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0))` with
+  `FIGHT_BANNER_S = 0.9` and `FIGHT_BANNER_FADE_S = 0.35` is passed through
+  cubic smoothstep `f * f * (3.0 - 2.0 * f)`: holds 1.0 while timer >= 0.35
+  for normal durations, expires to 0.0 at timer 0, equals legacy 0.5 at the
+  midpoint (timer 0.175), stays brighter early in the tail (timer 0.2625 ->
+  0.84375 vs legacy 0.75) and dims gently late (timer 0.0875 -> 0.15625 vs
+  legacy 0.25) with zero velocity at the tail start and expiry; short
+  durations are capped by the smoothstepped cap (duration 0.105 s = 0.3 *
+  fade window -> 0.216 at timer >= 0.105 vs legacy 0.3, and 0.06075 at timer
+  0.0525), bounded 0.0..=1.0, non-decreasing in timer, finite, deterministic
+  and pure. The eased pulse `fight_banner_pulse_alpha_eased(timer, duration,
+  t)` takes `base = fight_banner_alpha_eased(timer, duration)`, returns 0.0
+  when base <= 0.0, uses `tt = 0.0` for non-finite `t`, otherwise
+  `s = 0.5 + 0.5 * sin(tt * 8.0)` and returns `base * (0.78 + 0.22 * s)`
+  (`FIGHT_BANNER_PULSE_MIN = 0.78`,
+  `FIGHT_BANNER_PULSE_RAD_PER_S = 8.0`); at timer 0.175 (base 0.5) the crest
+  `t = PI / 16` equals 0.5, the trough `t = 3 * PI / 16` is 0.39 and
+  non-finite `t` gives 0.445 (midpoint factor 0.89), bounded
+  `base * 0.78..=base`, periodic with `TAU / 8.0`, zero when base is zero.
+  Legacy linear `fight_banner_alpha`, `fight_banner_pulse_alpha` and
+  `fight_banner_color_at` keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]`; the tint breath, text and visibility stay
+  unchanged, and its position also rises into place at arm via the
   public pure `fight_banner_slide_px_eased(timer, duration)` helper with
   `FIGHT_BANNER_SLIDE_PX = 14.0`: same guards as `fight_banner_slide_px`
   (non-finite timer/duration or non-positive duration -> 0.0); otherwise
@@ -1705,8 +1758,7 @@ Working, in the current build:
   the live size spans 75.6 px (expiry) .. 105 px (peak) and the 0.3 s pop
   settles at timer 0.6 before the 0.35 s fade tail starts (the 0.3 s
   slide-in rise window ends at timer 0.6 and never overlaps the 0.35 s fade
-  tail). Colour/pulse alpha (`fight_banner_color_at`, `fight_banner_pulse_alpha`),
-  tint breath, text and visibility are unchanged. The legacy linear
+  tail). Tint breath, text and visibility are unchanged. The legacy linear
   `fight_banner_font_size`, `fight_banner_slide_px`, `fight_banner_exit_px`
   and `fight_banner_exit_shrink_scale` keep their bodies/signatures
   unchanged; `fight_banner_font_size` and the three legacy slide/exit
@@ -1731,23 +1783,49 @@ Working, in the current build:
   mode, reload and headshot stats), while its text stays tinted with the equipped
   weapon's tracer base colour (sniper pale cyan, shotgun orange, SMG
   yellow, LMG red-orange, rifle/unknown amber) instead of a fixed warm
-  gold, and now composes that fade envelope with a gentle breathing alpha
-  pulse (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time using the
+  gold, and now composes its smoothstep-eased fade envelope with a gentle
+  breathing alpha pulse (multiplier 0.78..1.0, non-finite time using the
   midpoint factor and zero when hidden/expired so the fade tail is
-  respected), whose breathing pulse rate now scales per weapon via
+  respected), whose breathing pulse rate scales per weapon via
   `equip_toast_pulse_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85,
   lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
   `equip_toast_pulse_rate_for(weapon_id)` = `EQUIP_TOAST_PULSE_RAD_PER_S *
   scale` (base 6.0 rad/s; sniper 4.8, shotgun 5.1, lmg 5.4, smg 7.8 rad/s;
-  bounds 4.8..=7.8), applied by
-  `equip_toast_pulse_alpha_for(timer, duration, t, weapon_id)`, which
-  delegates bit-exactly to the unchanged `equip_toast_pulse_alpha` for
-  rifle/unknown/empty ids and otherwise breathes at the per-weapon rate
-  within the same fade envelope with the same `EQUIP_TOAST_PULSE_MIN = 0.78`
-  floor (non-finite time uses the midpoint factor and zero when
-  hidden/expired so the fade tail is respected), wired in `update_hud`'s
-  equip-toast row with `&local.weapon.id` (the base helper, constants, font
-  pop, stats line and visibility stay unchanged), and the toast tint now
+  bounds 4.8..=7.8). The eased fade envelope
+  `equip_toast_alpha_eased(timer, duration)` matches legacy guards
+  (non-finite timer or duration, or timer <= 0 or duration <= 0 -> 0.0) and
+  otherwise applies cubic smoothstep to
+  `f = min((timer / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0),
+  (duration / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0))` with
+  `EQUIP_TOAST_S = 1.8`, `EQUIP_TOAST_FADE_S = 0.5` and
+  `EQUIP_TOAST_PULSE_MIN = 0.78`: holds 1.0 while timer >= 0.5 for normal
+  durations, expires to 0.0 at timer 0, equals legacy 0.5 at the midpoint
+  (timer 0.25), stays brighter early in the tail (timer 0.375 -> 0.84375 vs
+  legacy 0.75) and dims gently late (timer 0.125 -> 0.15625 vs legacy 0.25),
+  with zero velocity at the tail start and expiry; short durations are capped
+  by the smoothstepped cap (duration 0.15 s = 0.3 * fade window -> 0.216 at
+  timer >= 0.15 vs legacy 0.3, and 0.06075 at timer 0.075), bounded
+  0.0..=1.0, non-decreasing in timer, finite, deterministic and pure. The
+  eased pulse `equip_toast_pulse_alpha_eased(timer, duration, t)` takes
+  `base = equip_toast_alpha_eased(timer, duration)`, returns 0.0 when base
+  <= 0.0, uses `tt = 0.0` for non-finite `t` and otherwise
+  `s = 0.5 + 0.5 * sin(tt * 6.0)` returning `base * (0.78 + 0.22 * s)`; at
+  timer 0.25 (base 0.5) the crest `t = PI / 12` equals 0.5, the trough
+  `t = 3 * PI / 12` is 0.39 and non-finite `t` gives 0.445 (midpoint factor
+  0.89), bounded `base * 0.78..=base`, periodic with `TAU / 6.0` and zero
+  when base is zero. `equip_toast_pulse_alpha_for_eased(timer, duration, t,
+  weapon_id)` delegates bit-exactly to `equip_toast_pulse_alpha_eased` when
+  `equip_toast_pulse_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty)
+  and otherwise uses the same eased base with phase rate
+  `equip_toast_pulse_rate_for(weapon_id)` and the same breathing factor;
+  wired in `update_hud`'s equip-toast row with `&local.weapon.id` as
+  `equip_toast_color_at(&local.weapon.id,
+  equip_toast_pulse_alpha_for_eased(hud.equip_toast_timer, EQUIP_TOAST_S,
+  t, &local.weapon.id), t)`. Legacy linear `equip_toast_alpha`,
+  `equip_toast_pulse_alpha` and `equip_toast_pulse_alpha_for` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`; the
+  base constants, font pop, stats line and visibility stay unchanged, and
+  the toast tint now
   breathes in sync with the weapon's own pulse rate: `EQUIP_TOAST_TINT_CREST_PULL
   = 0.35` and pure `equip_toast_tint_at(weapon_id, t)` start from the
   weapon's tracer base tint and pull each channel toward white
@@ -1756,11 +1834,11 @@ Working, in the current build:
   base weapon tint unchanged, crest = 35% lighter toward white; non-finite
   time returns the base tint exactly; every channel bounded base..=1, finite
   and deterministic), while pure `equip_toast_color_at(weapon_id, alpha, t)`
-  composes that tint with the same guarded alpha as unchanged
-  `equip_toast_color(weapon_id, alpha)` (non-finite/negative -> 0.0, finite
-  clamped 0..=1); wired in `update_hud`'s equip-toast row with
-  `equip_toast_color_at(...)` in place of `equip_toast_color(...)` (the
-  existing pulse/rate/font-size helpers stay unchanged), and its font size
+  (still runtime-used) composes that tint with the same guarded alpha as
+  unchanged `equip_toast_color(weapon_id, alpha)` (non-finite/negative ->
+  0.0, finite clamped 0..=1); wired in `update_hud`'s equip-toast row in
+  place of `equip_toast_color(...)` (the existing pulse/rate/font-size
+  helpers stay unchanged), and its font size
   now also pops at arm time from the 20 px
   base up to 24 px (`20 * 1.2`) over 0.25 s of toast age
   (`EQUIP_TOAST_POP_S`) on a quadratic ease via the pure guarded helpers
