@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1005)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1007)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6915,6 +6915,36 @@
   `screenshot_toast_eased_exit_float_and_shrink_settle_smoothly` and
   `screenshot_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing screenshot tests unchanged; 954 tests at merge).
+- **Quadratic ease-out fight banner arm pop (#1007)**: `hud.rs` adds a
+  documented public pure helper right after its legacy counterpart:
+  `pub fn fight_banner_font_size_eased(timer: f32, duration: f32) -> f32`.
+  Guards: non-finite `timer` or `duration`, or either `<= 0.0`, returns
+  `FIGHT_BANNER_BASE_FONT_PX` (84 px). Otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)`
+  (`FIGHT_BANNER_POP_S = 0.3`), quadratic ease `s = t * t`, returning
+  `84 * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * s)` (`0.25`). Arm-time peak
+  unchanged at 105 px (timer == duration; over-armed timers clamp at the
+  peak), half elapsed (0.15 s, `t = 0.5`, `s = 0.25`) -> 89.25 px, quarter
+  elapsed (0.075 s, `t = 0.75`, `s = 0.5625`) -> 95.8125 px, three-quarter
+  elapsed (0.225 s, `t = 0.25`, `s = 0.0625`) -> 85.3125 px, settled
+  (`elapsed >= 0.3` or `timer <= 0`) -> 84 px. Equal to the legacy linear
+  `fight_banner_font_size` at the endpoints, faster initial settle right
+  after match start, zero slope at the end of the pop window, strictly
+  inside legacy between the endpoints, bounded `84.0..=105.0`,
+  non-decreasing as `timer` grows toward `duration`, finite, deterministic
+  and pure. Runtime wiring in `update_hud`:
+  `fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)`
+  multiplied by unchanged `fight_banner_exit_shrink_scale`; slide
+  (`fight_banner_slide_px`), exit float (`fight_banner_exit_px`),
+  colour/pulse alpha, text and visibility unchanged. Legacy linear
+  `fight_banner_font_size` keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]`. Module docs, constant docs (`FIGHT_BANNER_S`,
+  `FIGHT_BANNER_BASE_FONT_PX`, `FIGHT_BANNER_POP_SCALE_AMP`,
+  `FIGHT_BANNER_POP_S`), helper docs, exit-shrink docs and inline comments
+  updated; tests `fight_banner_eased_font_size_settles_quadratically` and
+  `fight_banner_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing hud tests unchanged; 956 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
