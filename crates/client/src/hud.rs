@@ -285,7 +285,15 @@
 //!   [`feed_fade_alpha`] / [`feed_row_color`]. Each arriving row also pops
 //!   its font size from a 14 px base ([`FEED_BASE_FONT_PX`]) up to ~17 px
 //!   at arrival ([`FEED_POP_SCALE_AMP`]), decaying linearly back to 14 px
-//!   over [`FEED_POP_S`] seconds ([`feed_font_size`]).
+//!   over [`FEED_POP_S`] seconds ([`feed_font_size`]). Each arriving row
+//!   also slides in horizontally from [`FEED_SLIDE_PX`] (12 px) left of
+//!   its resting spot to 0 over its first [`FEED_FADE_IN_S`] (0.15 s)
+//!   seconds via the pure guarded [`feed_slide_px`] helper (non-finite age
+//!   -> 0, settled/older ages -> 0, negative ages clamp at the full 12 px
+//!   offset, bounded `0.0..=FEED_SLIDE_PX`, non-increasing with age),
+//!   written to the row's `UiTransform.translation` x as `-slide` (negative
+//!   X = left because screen X grows rightward) only when changed, in sync
+//!   with the fade-in alpha.
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -408,6 +416,11 @@ pub const FEED_FADE_S: f32 = 1.0;
 /// linearly from alpha 0 at age 0 to alpha 1 at `FEED_FADE_IN_S`, then stays
 /// opaque until the final [`FEED_FADE_S`] fade-out.
 pub const FEED_FADE_IN_S: f32 = 0.15;
+/// Horizontal slide-in distance (HUD px) of a newly arriving kill-feed row:
+/// right at arrival the row sits this far left of its resting position and
+/// slides linearly right to rest over [`FEED_FADE_IN_S`] via
+/// [`feed_slide_px`], in sync with the fade-in alpha.
+pub const FEED_SLIDE_PX: f32 = 12.0;
 /// Resting font size (px) of every pooled kill-feed row.
 pub const FEED_BASE_FONT_PX: f32 = 14.0;
 /// Relative font-size boost applied to a kill-feed row at arrival: the peak
@@ -3297,6 +3310,28 @@ pub fn feed_fade_in_alpha(age: f32) -> f32 {
     }
 }
 
+/// Horizontal slide-in offset (HUD px, positive = left of the resting spot)
+/// of a kill-feed row at entry `age` seconds: non-finite `age` returns 0.0
+/// (settled); `age >= FEED_FADE_IN_S` returns 0.0 (settled); `age <= 0.0`
+/// returns `FEED_SLIDE_PX` (full arrival offset); otherwise
+/// `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)` and returns
+/// `FEED_SLIDE_PX * (1.0 - t)`, so a fresh row starts `FEED_SLIDE_PX`
+/// (12 px) left of rest and slides linearly right to 0 over
+/// [`FEED_FADE_IN_S`] (0.15 s) in sync with the fade-in alpha
+/// ([`feed_fade_in_alpha`]). Always finite, bounded
+/// `0.0..=FEED_SLIDE_PX`, non-increasing as `age` grows, deterministic.
+/// Pure.
+pub fn feed_slide_px(age: f32) -> f32 {
+    if !age.is_finite() || age >= FEED_FADE_IN_S {
+        return 0.0;
+    }
+    if age <= 0.0 {
+        return FEED_SLIDE_PX;
+    }
+    let t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0);
+    FEED_SLIDE_PX * (1.0 - t)
+}
+
 /// Kill-feed row colour at `age` seconds old: the kind's hue from
 /// [`feed_color`] with alpha from [`feed_fade_alpha`] at [`FEED_TTL_S`]
 /// multiplied by [`feed_fade_in_alpha`] (a brief [`FEED_FADE_IN_S`] intro
@@ -4483,6 +4518,7 @@ fn spawn_hud(mut commands: Commands) {
         commands.entity(e).insert((
             FeedRow(i),
             Visibility::Hidden,
+            UiTransform::IDENTITY,
             Name::new(format!("FeedRow{i}")),
         ));
     }
@@ -4631,13 +4667,15 @@ fn update_hud(
             >,
             Query<CrosshairTickRow>,
             Query<&mut Text, With<ScoreboardText>>,
-            // Pooled kill-feed rows: each has its own colour, visibility, and font size.
+            // Pooled kill-feed rows: each has its own colour, visibility, font
+            // size, and slide-in transform.
             Query<(
                 &FeedRow,
                 &mut Text,
                 &mut TextColor,
                 &mut Visibility,
                 &mut TextFont,
+                &mut UiTransform,
             )>,
             // Pooled zone shrink warning banner: text + fading colour + visibility + font size.
             Query<
@@ -4847,10 +4885,13 @@ fn update_hud(
     // entry changed; colour follows the entry kind, eases in over its first
     // `FEED_FADE_IN_S` seconds and fades its alpha over the entry's final
     // `FEED_FADE_S` seconds (opaque from 0.15 s through age 5 s at the 6 s
-    // TTL), and its font size pops up at arrival then decays back to the
-    // base size over `FEED_POP_S` seconds. Hidden while the HUD is hidden
-    // (menu open or F10 toggle) or when the row has no live entry.
-    for (row, mut text, mut color, mut vis, mut font) in panels_texts.p4().iter_mut() {
+    // TTL), its font size pops up at arrival then decays back to the base
+    // size over `FEED_POP_S` seconds, and it slides in horizontally in sync
+    // with the fade-in: `feed_slide_px(age)` px left of rest at arrival,
+    // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`. Hidden
+    // while the HUD is hidden (menu open or F10 toggle) or when the row has
+    // no live entry.
+    for (row, mut text, mut color, mut vis, mut font, mut tr) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
         if let Some((kind, msg, age)) = entry {
             if **text != *msg {
@@ -4862,6 +4903,13 @@ fn update_hud(
             let next = FontSize::Px(feed_font_size(*age));
             if font.font_size != next {
                 font.font_size = next;
+            }
+            // Synced horizontal slide-in: negative X translation moves the
+            // row left of its resting spot on screen (screen X grows rightward).
+            let slide = feed_slide_px(*age);
+            let target = Val2::new(Val::Px(-slide), Val::Px(0.0));
+            if tr.translation != target {
+                tr.translation = target;
             }
             *vis = Visibility::Inherited;
         } else {
@@ -12563,6 +12611,65 @@ mod tests {
             prev = a;
         }
         assert!(FEED_FADE_IN_S.is_finite() && FEED_FADE_IN_S > 0.0);
+    }
+
+    #[test]
+    fn feed_slide_px_slides_in_and_guards() {
+        let slide = FEED_SLIDE_PX;
+        let win = FEED_FADE_IN_S;
+        assert!((slide - 12.0).abs() < 1e-6);
+        assert!((win - 0.15).abs() < 1e-6);
+        // Full offset at arrival, half offset at mid-window, settled at the end.
+        assert!((feed_slide_px(0.0) - slide).abs() < 1e-5);
+        assert!((feed_slide_px(win * 0.5) - slide * 0.5).abs() < 1e-5);
+        assert!(feed_slide_px(win).abs() < 1e-6);
+        for age in [0.3f32, 5.0, 6.0] {
+            assert!(feed_slide_px(age).abs() < 1e-6, "age={age}");
+        }
+        // Negative ages clamp at the full arrival offset.
+        assert!((feed_slide_px(-0.1) - slide).abs() < 1e-5);
+        // Non-finite ages are settled at rest.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_slide_px(age), 0.0, "age={age}");
+        }
+        // 100-sample ascending sweep across the window: finite, bounded,
+        // deterministic, and non-increasing with age.
+        let mut prev = slide;
+        for i in 0..100 {
+            let age = win * i as f32 / 99.0;
+            let s = feed_slide_px(age);
+            assert!(
+                s.is_finite() && (0.0..=slide + 1e-5).contains(&s),
+                "age={age} s={s}"
+            );
+            assert!(prev >= s - 1e-6, "age={age}: {s} rose above {prev}");
+            assert_eq!(s, feed_slide_px(age), "age={age}");
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn feed_slide_px_syncs_with_fade_in_window() {
+        let slide = FEED_SLIDE_PX;
+        let win = FEED_FADE_IN_S;
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let age = win * f;
+            let s = feed_slide_px(age);
+            let a = feed_fade_in_alpha(age);
+            assert!((s - slide * (1.0 - f)).abs() < 1e-5, "f={f} s={s}");
+            assert!((a - f).abs() < 1e-5, "f={f} a={a}");
+            assert_eq!(s, feed_slide_px(age), "f={f}");
+            assert_eq!(a, feed_fade_in_alpha(age), "f={f}");
+        }
+        // Transparent at max left offset on arrival.
+        assert_eq!(feed_fade_in_alpha(0.0), 0.0);
+        assert!((feed_slide_px(0.0) - 12.0).abs() < 1e-5);
+        // Opaque exactly at rest once the window completes.
+        assert!((feed_fade_in_alpha(win) - 1.0).abs() < 1e-5);
+        assert!(feed_slide_px(win).abs() < 1e-5);
+        // Mid-window: half alpha, half offset.
+        assert!((feed_fade_in_alpha(win * 0.5) - 0.5).abs() < 1e-5);
+        assert!((feed_slide_px(win * 0.5) - 6.0).abs() < 1e-5);
     }
 
     #[test]
