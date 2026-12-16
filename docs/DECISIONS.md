@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#875)
+## Client feature/graphics pass (2026-12-15, PRs #394-#877)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5067,6 +5067,33 @@
   updated; tests `footer_hint_tint_breathes_between_base_and_crest` and
   `footer_hint_tint_distinct_tempo_from_wordmark` added (813 tests at
   merge).
+- **Interact-prompt ammo subline breathing pulse (#877)**: `hud.rs` adds
+  documented public constants right after `AMMO_SUB_COLOR`:
+  `INTERACT_PROMPT_BASE_RGB: [f32; 3] = [0.78, 0.90, 1.0]` (trough, cool
+  pale blue-white), `INTERACT_PROMPT_CREST_RGB: [f32; 3] = [1.0, 0.93,
+  0.62]` (crest, warm pale gold) and `INTERACT_PROMPT_PULSE_RAD_PER_S: f32
+  = 4.0` (~1.57 s cycle). Documented pure `pub fn interact_prompt_color(t:
+  f32) -> Color` right after `ammo_sub_color_for`: non-finite `t` returns
+  the trough `INTERACT_PROMPT_BASE_RGB` colour; otherwise `s = 0.5 + 0.5 *
+  sin(t * INTERACT_PROMPT_PULSE_RAD_PER_S)` and each sRGB channel
+  interpolates linearly from base (`s = 0` trough) to crest (`s = 1`
+  crest), so `t = 0` sits at the midpoint `(0.89, 0.915, 0.81)`; always
+  opaque, finite, each channel bounded base..crest (red/green rise base ->
+  crest while blue falls 1.0 -> 0.62), periodic with `TAU / 4.0`,
+  deterministic. Wired in `update_hud`'s ammo-subline colour block: `c.0 =
+  if !local.interact_prompt.is_empty() { interact_prompt_color(t) } else {
+  ammo_sub_color_for(local.reloading > 0.0, low_ammo, local.state.alive, t,
+  &local.weapon.id) };` — while the floor-loot interact prompt is present
+  on the bottom-right ammo subline (`local.interact_prompt` appended after a
+  newline by `game::loot_pickup_prompt`) the subline colour breathes
+  between cool pale blue-white and warm pale gold; when the prompt is empty
+  the unchanged reload-amber / per-weapon low-ammo pulse / resting
+  steel-blue colours from `ammo_sub_color_for` apply. Module docs (Ammo
+  description) and nearby comment updated; `ammo_sub_color_for` and all
+  other helpers untouched; tests
+  `interact_prompt_color_pulses_between_base_and_crest` and
+  `interact_prompt_color_stands_out_from_ammo_subline` added, existing tests
+  unchanged (815 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

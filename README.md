@@ -516,7 +516,24 @@ Working, in the current build:
   `update_hud` readout sites (ammo-panel bar, big ammo counter, ammo
   subline, weapon slot strip) with `&local.weapon.id` so all readouts stay
   in sync, while the base helpers and constants
-  (`AMMO_PULSE_RAD_PER_S = 7.0` etc.) stay unchanged), the local floor-loot pickup
+  (`AMMO_PULSE_RAD_PER_S = 7.0` etc.) stay unchanged); while the floor-loot
+  interact prompt is present on the bottom-right ammo subline
+  (`local.interact_prompt` non-empty) the subline colour switches to a
+  gentle breathing pulse between `INTERACT_PROMPT_BASE_RGB = [0.78, 0.90,
+  1.0]` (cool pale blue-white trough) and `INTERACT_PROMPT_CREST_RGB = [1.0,
+  0.93, 0.62]` (warm pale gold crest) at `INTERACT_PROMPT_PULSE_RAD_PER_S =
+  4.0` rad/s (~1.57 s cycle) via pure guarded `interact_prompt_color(t)`
+  (`s = 0.5 + 0.5 * sin(t * 4.0)`, per-channel sRGB lerp from base at
+  `s = 0` to crest at `s = 1`; `t = 0` sits at the midpoint `(0.89, 0.915,
+  0.81)`, non-finite time returns the trough `INTERACT_PROMPT_BASE_RGB`
+  colour exactly, always opaque, finite, each channel bounded base..crest
+  with red/green rising and blue falling, period `TAU / 4.0`,
+  deterministic), wired in `update_hud`'s ammo-subline colour block as
+  `c.0 = if !local.interact_prompt.is_empty() { interact_prompt_color(t) }
+  else { ammo_sub_color_for(local.reloading > 0.0, low_ammo,
+  local.state.alive, t, &local.weapon.id) };`, overriding the
+  reload/low-ammo/resting colour only while the prompt shows, with
+  `ammo_sub_color_for` and all other helpers unchanged; the local floor-loot pickup
   prompt `[E] Pick up {label} ({mag} mag, {dmg:.0} dmg, {mode}, {reload:.1}s reload, {hs:.1}x head)`,
   e.g. `[E] Pick up Rifle (30 mag, 25 dmg, auto, 1.5s reload, 1.8x head)`, where
   total damage per shot is damage x pellets (pellets treated as at least 1;
