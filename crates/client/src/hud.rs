@@ -131,40 +131,39 @@
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
 //!   centre `X` turns red-orange on a confirmed kill and white on a body
 //!   hit, and its font size pops from the 34 px base
-//!   ([`HITMARKER_BASE_FONT_PX`]) up to ~46 px at hit confirm, decaying
-//!   linearly back to 34 px with the hitmarker timer
-//!   ([`hitmarker_font_size`], same 0.1 s window as the crosshair tick
-//!   pop), while the small subline below it (`ELIMINATED` / `-{damage}`) is
-//!   tinted gold on kills ([`HIT_SUB_KILL_COLOR`], matching the kill-feed
-//!   own-kill tone) and pale warm gold on damage numbers
-//!   ([`HIT_SUB_HIT_COLOR`]) via [`hit_sub_color`]. The subline gets the same
-//!   weapon-punch size pop: from its 16 px base ([`HIT_SUB_BASE_FONT_PX`]) up
-//!   to ~22 px at hit confirm (peak 21.6 px, [`HIT_SUB_POP_SCALE_AMP`]),
-//!   decaying linearly back to 16 px with the hitmarker timer
-//!   ([`hit_sub_font_size`]). Both pops now scale their amplitude per weapon
-//!   via [`hitmarker_font_size_for`] / [`hit_sub_font_size_for`] using
-//!   [`crosshair_hit_pop_weapon_scale`] (sniper 1.25, shotgun 1.15, lmg 1.1,
-//!   smg 0.85, rifle and unknown/empty ids 1.0): the sniper peaks at ~48.9 px
-//!   for the `X` and ~23.0 px for the subline, the SMG stays tighter at
-//!   ~44.1 px / ~20.8 px, rifle/unknown/empty ids reproduce the original
-//!   45.9 px / 21.6 px exactly, and non-positive or non-finite timers return
-//!   the 34 px / 16 px base for every weapon. Kill confirms now boost the pop
-//!   amplitude by [`HIT_KILL_POP_BOOST`] = 1.25 via
-//!   [`hitmarker_font_size_event`] / [`hit_sub_font_size_event`] (killed hit
-//!   peaks: rifle X 48.875 px, sniper 52.59375 px, SMG 46.64375 px; subline
-//!   rifle 23.0 px, sniper 24.75 px, SMG 21.95 px; bounds X
-//!   34.0..=53.3375, subline 16.0..=25.1), while body hits still delegate to
-//!   the unchanged `*_for` helpers and invalid timers return the 34 px /
-//!   16 px bases. The hitmarker `X` colour also flashes at hit confirm in
-//!   sync with the same 0.1 s window via the pure guarded
-//!   [`hitmarker_flash_color`]`(hitmarker_timer, killed)` helper: body hits
-//!   flash from the warm gold crest [`HITMARKER_CREST_RGB`] (1.0, 0.90,
-//!   0.50) back to white [`HITMARKER_BASE_RGB`] (1.0, 1.0, 1.0), while kill
-//!   confirms flash from the hot bright orange crest
+//!   ([`HITMARKER_BASE_FONT_PX`]) up to ~46 px at hit confirm, while the
+//!   small subline below it (`ELIMINATED` / `-{damage}`) is tinted gold on
+//!   kills ([`HIT_SUB_KILL_COLOR`], matching the kill-feed own-kill tone)
+//!   and pale warm gold on damage numbers ([`HIT_SUB_HIT_COLOR`]) via
+//!   [`hit_sub_color`]. The subline gets the same weapon-punch size pop from
+//!   its 16 px base ([`HIT_SUB_BASE_FONT_PX`]) up to ~22 px at hit confirm
+//!   (peak 21.6 px, [`HIT_SUB_POP_SCALE_AMP`]). Both pops scale their
+//!   amplitude per weapon via [`crosshair_hit_pop_weapon_scale`] (sniper
+//!   1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle and unknown/empty ids
+//!   1.0), and kill confirms boost the pop amplitude by
+//!   [`HIT_KILL_POP_BOOST`] = 1.25 (killed hit peaks: rifle X 48.875 px,
+//!   sniper 52.59375 px, SMG 46.64375 px; subline rifle 23.0 px, sniper
+//!   24.75 px, SMG 21.95 px; bounds X 34.0..=53.3375, subline
+//!   16.0..=25.1). The live HUD now settles the hitmarker `X` size, subline
+//!   size and flash colour on the eased quadratic helpers
+//!   [`hitmarker_font_size_event_eased`], [`hit_sub_font_size_event_eased`]
+//!   and [`hitmarker_flash_color_eased`]: `u = (timer /
+//!   CROSS_HIT_POP_S).clamp(0, 1)`, with pop and flash scaled by `u^2`, so
+//!   the pop starts dropping faster right after hit confirm and settles to
+//!   rest with zero slope as the 0.1 s timer drains while the full-timer
+//!   peaks stay unchanged. The legacy linear helpers
+//!   ([`hitmarker_font_size`], [`hitmarker_font_size_for`],
+//!   [`hitmarker_font_size_event`], [`hit_sub_font_size`],
+//!   [`hit_sub_font_size_for`], [`hit_sub_font_size_event`],
+//!   [`hitmarker_flash_color`]) stay unchanged for compatibility and tests.
+//!   Body hits flash from the warm gold crest [`HITMARKER_CREST_RGB`] (1.0,
+//!   0.90, 0.50) back to white [`HITMARKER_BASE_RGB`] (1.0, 1.0, 1.0), while
+//!   kill confirms flash from the hot bright orange crest
 //!   [`HITMARKER_KILL_CREST_RGB`] (1.0, 0.70, 0.32) back to the historical
 //!   kill red [`HITMARKER_KILL_BASE_RGB`] (1.0, 0.25, 0.18); non-finite or
-//!   non-positive timers return the resting base colours, and every channel
-//!   is bounded between base and crest, opaque and finite. The dynamic
+//!   non-positive timers return the resting base colours / 34 px / 16 px
+//!   sizes, and every channel is bounded between base and crest, opaque and
+//!   finite. The dynamic
 //!   crosshair ticks also
 //!   pop outward on a confirmed hit over the same [`CROSS_HIT_POP_S`] window,
 //!   scaled per weapon via [`crosshair_hit_pop_for`] /
@@ -2743,6 +2742,7 @@ pub fn crosshair_hit_pop_cap_for(weapon_id: &str, killed: bool) -> f32 {
 /// is `HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * t)` —
 /// peak 45.9 px right at hit confirm, decaying linearly to 34 px as the
 /// timer expires. Bounded `34.0..=45.9`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hitmarker_font_size_event_eased
 pub fn hitmarker_font_size(hitmarker_timer: f32) -> f32 {
     if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
         return HITMARKER_BASE_FONT_PX;
@@ -2906,6 +2906,7 @@ pub fn hit_sub_color(killed: bool) -> Color {
 /// [`CROSS_HIT_POP_S`] (0.1 s), clamping at the crest for over-long timers.
 /// Always opaque, finite, each channel bounded between base and crest,
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hitmarker_flash_color_eased
 pub fn hitmarker_flash_color(hitmarker_timer: f32, killed: bool) -> Color {
     let (base, crest) = if killed {
         (HITMARKER_KILL_BASE_RGB, HITMARKER_KILL_CREST_RGB)
@@ -2923,6 +2924,40 @@ pub fn hitmarker_flash_color(hitmarker_timer: f32, killed: bool) -> Color {
     )
 }
 
+/// Eased sRGB colour of the centre hitmarker `X` at remaining
+/// `hitmarker_timer` seconds: same base/crest pair and guards as
+/// [`hitmarker_flash_color`] (non-finite or non-positive timers return the
+/// resting base colour, white [`HITMARKER_BASE_RGB`] for a body hit and
+/// kill red [`HITMARKER_KILL_BASE_RGB`] for a kill confirm), otherwise
+/// `u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` and
+/// `s = u * u`, with each channel interpolated as
+/// `base + (crest - base) * s` from rest ([`HITMARKER_CREST_RGB`] warm gold
+/// / [`HITMARKER_KILL_CREST_RGB`] hot orange crest at `u = 1`) back toward
+/// the resting colour as the timer drains. The quadratic ease matches the
+/// endpoints and crest peak of [`hitmarker_flash_color`] exactly, declines
+/// faster than the legacy linear flash inside the window (`u^2 <= u`), and
+/// settles to rest with zero slope at expiry; at half timer (`u = 0.5`) the
+/// body flash is `base + 0.25 * (crest - base)` = `(1.0, 0.975, 0.875)`.
+/// Always opaque (alpha 1.0), finite, each channel bounded between base and
+/// crest (and in `0.0..=1.0`), deterministic. Pure.
+pub fn hitmarker_flash_color_eased(hitmarker_timer: f32, killed: bool) -> Color {
+    let (base, crest) = if killed {
+        (HITMARKER_KILL_BASE_RGB, HITMARKER_KILL_CREST_RGB)
+    } else {
+        (HITMARKER_BASE_RGB, HITMARKER_CREST_RGB)
+    };
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return Color::srgb(base[0], base[1], base[2]);
+    }
+    let u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    let s = u * u;
+    Color::srgb(
+        base[0] + (crest[0] - base[0]) * s,
+        base[1] + (crest[1] - base[1]) * s,
+        base[2] + (crest[2] - base[2]) * s,
+    )
+}
+
 /// Font size (px) for the centre damage/kill subline at remaining
 /// `hitmarker_timer` seconds: non-finite or non-positive timers return
 /// [`HIT_SUB_BASE_FONT_PX`] (16 px); otherwise
@@ -2931,6 +2966,7 @@ pub fn hitmarker_flash_color(hitmarker_timer: f32, killed: bool) -> Color {
 /// peak 21.6 px right at hit confirm, decaying linearly to 16 px as the
 /// timer expires (same window and shape as [`hitmarker_font_size`]).
 /// Bounded `16.0..=21.6`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hit_sub_font_size_event_eased
 pub fn hit_sub_font_size(hitmarker_timer: f32) -> f32 {
     if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
         return HIT_SUB_BASE_FONT_PX;
@@ -2949,6 +2985,7 @@ pub fn hit_sub_font_size(hitmarker_timer: f32) -> f32 {
 /// stays tighter (~44.1 px), and rifle/unknown/empty ids reproduce
 /// [`hitmarker_font_size`] exactly (45.9 px peak). Bounded
 /// `34.0..=48.875`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hitmarker_font_size_event_eased
 pub fn hitmarker_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
     let w = crosshair_hit_pop_weapon_scale(weapon_id);
     if w == 1.0 {
@@ -2970,6 +3007,7 @@ pub fn hitmarker_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
 /// giving a sniper peak of ~23.0 px, SMG ~20.8 px, and rifle/unknown/empty
 /// ids reproducing [`hit_sub_font_size`] exactly (21.6 px peak). Bounded
 /// `16.0..=23.0`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hit_sub_font_size_event_eased
 pub fn hit_sub_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
     let w = crosshair_hit_pop_weapon_scale(weapon_id);
     if w == 1.0 {
@@ -2993,6 +3031,7 @@ pub fn hit_sub_font_size_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
 /// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST * t)`.
 /// Kill peaks: rifle 48.875 px, sniper 52.59375 px, SMG 46.64375 px.
 /// Bounded 34.0..=53.3375, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hitmarker_font_size_event_eased
 pub fn hitmarker_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
     if !killed {
         return hitmarker_font_size_for(hitmarker_timer, weapon_id);
@@ -3005,6 +3044,32 @@ pub fn hitmarker_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: 
     HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * w * HIT_KILL_POP_BOOST * t)
 }
 
+/// Eased font size (px) for the centre hitmarker `X` at remaining
+/// `hitmarker_timer` seconds for a hit event: non-finite or non-positive
+/// timers return [`HITMARKER_BASE_FONT_PX`] (34 px); otherwise
+/// `u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)`,
+/// `w = crosshair_hit_pop_weapon_scale(weapon_id)`,
+/// `boost = HIT_KILL_POP_BOOST` when `killed` else `1.0`, and the size is
+/// `HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * w * boost *
+/// u^2)`. Endpoints and full-timer peaks match [`hitmarker_font_size_event`]
+/// (rifle body 45.9 px, rifle kill 48.875 px, sniper kill 52.59375 px), but
+/// the pop declines faster than the legacy linear curve inside the window
+/// (`u^2 <= u`) and settles to rest with zero slope at expiry; at half timer
+/// (`u = 0.5`, factor `0.25`) the rifle body is `34 * (1 + 0.35 * 0.25)` =
+/// 36.975 px and the rifle kill is `34 * (1 + 0.35 * 1.25 * 0.25)` =
+/// 37.71875 px. Bounded `34.0..=53.3375` (rest to peak), finite,
+/// deterministic. Pure.
+pub fn hitmarker_font_size_event_eased(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HITMARKER_BASE_FONT_PX;
+    }
+    let u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    let s = u * u;
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    let boost = if killed { HIT_KILL_POP_BOOST } else { 1.0 };
+    HITMARKER_BASE_FONT_PX * (1.0 + HITMARKER_POP_SCALE_AMP * w * boost * s)
+}
+
 /// Font size (px) for the hitmarker subline (`ELIMINATED` / `-{damage}`)
 /// at remaining `hitmarker_timer` seconds for a hit event: `killed ==
 /// false` delegates to [`hit_sub_font_size_for`] exactly; a kill confirm
@@ -3015,6 +3080,7 @@ pub fn hitmarker_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: 
 /// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST * t)`.
 /// Kill peaks: rifle 23.0 px, sniper 24.75 px, SMG 21.95 px. Bounded
 /// 16.0..=25.1, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear hitmarker curve kept for compatibility and tests; runtime uses hit_sub_font_size_event_eased
 pub fn hit_sub_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
     if !killed {
         return hit_sub_font_size_for(hitmarker_timer, weapon_id);
@@ -3025,6 +3091,31 @@ pub fn hit_sub_font_size_event(hitmarker_timer: f32, weapon_id: &str, killed: bo
     let t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
     let w = crosshair_hit_pop_weapon_scale(weapon_id);
     HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * HIT_KILL_POP_BOOST * t)
+}
+
+/// Eased font size (px) for the hitmarker subline (`ELIMINATED` /
+/// `-{damage}`) at remaining `hitmarker_timer` seconds for a hit event:
+/// non-finite or non-positive timers return [`HIT_SUB_BASE_FONT_PX`]
+/// (16 px); otherwise `u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0,
+/// 1.0)`, `w = crosshair_hit_pop_weapon_scale(weapon_id)`,
+/// `boost = HIT_KILL_POP_BOOST` when `killed` else `1.0`, and the size is
+/// `HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * boost * u^2)`.
+/// Endpoints and full-timer peaks match [`hit_sub_font_size_event`] (rifle
+/// body 21.6 px, rifle kill 23.0 px, sniper kill 24.75 px), but the pop
+/// declines faster than the legacy linear curve inside the window
+/// (`u^2 <= u`) and settles to rest with zero slope at expiry; at half timer
+/// (`u = 0.5`, factor `0.25`) the rifle body is `16 * (1 + 0.35 * 0.25)` =
+/// 17.4 px. Bounded `16.0..=25.1` (rest to peak), finite, deterministic.
+/// Pure.
+pub fn hit_sub_font_size_event_eased(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        return HIT_SUB_BASE_FONT_PX;
+    }
+    let u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+    let s = u * u;
+    let w = crosshair_hit_pop_weapon_scale(weapon_id);
+    let boost = if killed { HIT_KILL_POP_BOOST } else { 1.0 };
+    HIT_SUB_BASE_FONT_PX * (1.0 + HIT_SUB_POP_SCALE_AMP * w * boost * s)
 }
 
 /// Reload progress in `0.0..=1.0` from the seconds of reload remaining
@@ -6416,16 +6507,18 @@ fn update_hud(
             show = show && show_hit;
             // Colour flash synced with the 0.1 s hit-confirm pop window:
             // warm gold crest back to white on body hits, hot orange back
-            // to kill red on kill confirms.
+            // to kill red on kill confirms, settling on the eased quadratic
+            // curve (faster initial decline, zero slope at expiry).
             if let Some(mut c) = color {
-                c.0 = hitmarker_flash_color(local.hitmarker_timer, local.last_hit_killed);
+                c.0 = hitmarker_flash_color_eased(local.hitmarker_timer, local.last_hit_killed);
             }
-            // Weapon-punch style size pop: peak at hit confirm, decaying
-            // linearly back to the base size over the hitmarker window; the
-            // amplitude scales per weapon like the crosshair tick pop, with
-            // kill confirms boosted by `HIT_KILL_POP_BOOST`.
+            // Weapon-punch style size pop: peak at hit confirm, settling
+            // back to the base size on the eased quadratic curve over the
+            // hitmarker window; the amplitude scales per weapon like the
+            // crosshair tick pop, with kill confirms boosted by
+            // `HIT_KILL_POP_BOOST`.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hitmarker_font_size_event(
+                let next = FontSize::Px(hitmarker_font_size_event_eased(
                     local.hitmarker_timer,
                     &local.weapon.id,
                     local.last_hit_killed,
@@ -6445,11 +6538,11 @@ fn update_hud(
                 c.0 = hit_sub_color(local.last_hit_killed);
             }
             // Matching weapon-punch size pop: the subline peaks with the
-            // hitmarker, decays linearly back to its base over the same
-            // window, scales its amplitude per weapon the same way and gets
-            // the same kill-confirm boost.
+            // hitmarker, settles back to its base on the eased quadratic
+            // curve over the same window, scales its amplitude per weapon the
+            // same way and gets the same kill-confirm boost.
             if let Some(mut f) = font {
-                let next = FontSize::Px(hit_sub_font_size_event(
+                let next = FontSize::Px(hit_sub_font_size_event_eased(
                     local.hitmarker_timer,
                     &local.weapon.id,
                     local.last_hit_killed,
@@ -9582,6 +9675,161 @@ mod tests {
     }
 
     #[test]
+    fn hitmarker_eased_pop_helpers_settle_quadratically() {
+        let s = CROSS_HIT_POP_S;
+        let base = HITMARKER_BASE_FONT_PX;
+        let amp = HITMARKER_POP_SCALE_AMP;
+        let sub_base = HIT_SUB_BASE_FONT_PX;
+        let sub_amp = HIT_SUB_POP_SCALE_AMP;
+        let boost = HIT_KILL_POP_BOOST;
+        assert!((s - 0.1).abs() < 1e-6, "window {s} != 0.1");
+        assert!((base - 34.0).abs() < 1e-6, "base {base} != 34.0");
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp} != 0.35");
+        assert!(
+            (sub_base - 16.0).abs() < 1e-6,
+            "sub base {sub_base} != 16.0"
+        );
+        assert!((sub_amp - 0.35).abs() < 1e-6, "sub amp {sub_amp} != 0.35");
+        assert!((boost - 1.25).abs() < 1e-6, "boost {boost} != 1.25");
+        let bad_timers = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05];
+        let ids = ["rifle", "sniper", "smg", "lmg", "shotgun"];
+        for id in ids {
+            let w = crosshair_hit_pop_weapon_scale(id);
+            for killed in [false, true] {
+                let k = if killed { boost } else { 1.0 };
+                let peak = base * (1.0 + amp * w * k);
+                let sub_peak = sub_base * (1.0 + sub_amp * w * k);
+                for timer in bad_timers {
+                    let got = hitmarker_font_size_event_eased(timer, id, killed);
+                    assert_eq!(
+                        got, base,
+                        "id={id} killed={killed} timer={timer} size={got}"
+                    );
+                    let sub = hit_sub_font_size_event_eased(timer, id, killed);
+                    assert_eq!(
+                        sub, sub_base,
+                        "id={id} killed={killed} timer={timer} sub={sub}"
+                    );
+                }
+                // Full-timer (and over-long, clamped) peaks match the legacy
+                // linear curve exactly.
+                for timer in [s, s * 2.0] {
+                    let want = base * (1.0 + amp * w * k);
+                    let got = hitmarker_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "id={id} killed={killed} timer={timer}: {got} != {want}"
+                    );
+                    let sub_want = sub_base * (1.0 + sub_amp * w * k);
+                    let sub = hit_sub_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        (sub - sub_want).abs() < 1e-5,
+                        "id={id} killed={killed} timer={timer}: sub {sub} != {sub_want}"
+                    );
+                }
+                // Quadratic ease: at u = 0.5 the pop factor is 0.25, at
+                // u = 0.25 it is 0.0625 and at u = 0.75 it is 0.5625.
+                for (frac, ease) in [(0.5_f32, 0.25_f32), (0.25, 0.0625), (0.75, 0.5625)] {
+                    let timer = s * frac;
+                    let want = base * (1.0 + amp * w * k * ease);
+                    let got = hitmarker_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "id={id} killed={killed} frac={frac}: {got} != {want}"
+                    );
+                    let sub_want = sub_base * (1.0 + sub_amp * w * k * ease);
+                    let sub = hit_sub_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        (sub - sub_want).abs() < 1e-5,
+                        "id={id} killed={killed} frac={frac}: sub {sub} != {sub_want}"
+                    );
+                }
+                // Half-timer expected values: rifle body X 36.975 px, rifle
+                // kill X 37.71875 px, rifle body subline 17.4 px.
+                if id == "rifle" {
+                    let body_half = hitmarker_font_size_event_eased(s * 0.5, id, false);
+                    assert!(
+                        (body_half - 36.975).abs() < 1e-4,
+                        "rifle body half {body_half} != 36.975"
+                    );
+                    let kill_half = hitmarker_font_size_event_eased(s * 0.5, id, true);
+                    assert!(
+                        (kill_half - 37.71875).abs() < 1e-4,
+                        "rifle kill half {kill_half} != 37.71875"
+                    );
+                    let sub_half = hit_sub_font_size_event_eased(s * 0.5, id, false);
+                    assert!(
+                        (sub_half - 17.4).abs() < 1e-4,
+                        "rifle body sub half {sub_half} != 17.4"
+                    );
+                }
+                // 100-sample ascending sweep over the pop window: finite,
+                // bounded between base and peak, non-decreasing with timer,
+                // never above the legacy linear value inside the window
+                // (the quadratic settles faster), and deterministic.
+                let mut prev = hitmarker_font_size_event_eased(0.0, id, killed);
+                let mut prev_sub = hit_sub_font_size_event_eased(0.0, id, killed);
+                for i in 0..100 {
+                    let timer = s * i as f32 / 99.0;
+                    let got = hitmarker_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        got.is_finite(),
+                        "id={id} killed={killed} timer={timer} size={got}"
+                    );
+                    assert!(
+                        (base - 1e-6..=peak + 1e-5).contains(&got),
+                        "id={id} killed={killed} timer={timer} size={got} out of bounds \
+                         (peak {peak})"
+                    );
+                    assert!(
+                        got >= prev - 1e-6,
+                        "id={id} killed={killed} timer={timer}: {got} below {prev}"
+                    );
+                    let legacy = hitmarker_font_size_event(timer, id, killed);
+                    assert!(
+                        got <= legacy + 1e-5,
+                        "id={id} killed={killed} timer={timer}: eased {got} above linear {legacy}"
+                    );
+                    let again = hitmarker_font_size_event_eased(timer, id, killed);
+                    assert_eq!(
+                        got.to_bits(),
+                        again.to_bits(),
+                        "id={id} killed={killed} timer={timer} not deterministic"
+                    );
+                    let sub = hit_sub_font_size_event_eased(timer, id, killed);
+                    assert!(
+                        sub.is_finite(),
+                        "id={id} killed={killed} timer={timer} sub={sub}"
+                    );
+                    assert!(
+                        (sub_base - 1e-6..=sub_peak + 1e-5).contains(&sub),
+                        "id={id} killed={killed} timer={timer} sub={sub} out of bounds \
+                         (peak {sub_peak})"
+                    );
+                    assert!(
+                        sub >= prev_sub - 1e-6,
+                        "id={id} killed={killed} timer={timer}: sub {sub} below {prev_sub}"
+                    );
+                    let legacy_sub = hit_sub_font_size_event(timer, id, killed);
+                    assert!(
+                        sub <= legacy_sub + 1e-5,
+                        "id={id} killed={killed} timer={timer}: eased sub {sub} above linear \
+                         {legacy_sub}"
+                    );
+                    let again_sub = hit_sub_font_size_event_eased(timer, id, killed);
+                    assert_eq!(
+                        sub.to_bits(),
+                        again_sub.to_bits(),
+                        "id={id} killed={killed} timer={timer} sub not deterministic"
+                    );
+                    prev = got;
+                    prev_sub = sub;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn weapon_slots_font_size_pops_and_decays() {
         // Non-positive and non-finite timers rest at the base 14 px size.
         for t in [
@@ -10513,6 +10761,168 @@ mod tests {
                 hitmarker_font_size(win * 0.5),
                 hitmarker_font_size(win * 0.5)
             );
+        }
+    }
+
+    #[test]
+    fn hitmarker_flash_color_eased_flashes_and_settles_quadratically() {
+        let s = CROSS_HIT_POP_S;
+        assert!((s - 0.1).abs() < 1e-6, "window {s} != 0.1");
+        let bad_timers = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05];
+        for killed in [false, true] {
+            let (base, crest) = if killed {
+                (HITMARKER_KILL_BASE_RGB, HITMARKER_KILL_CREST_RGB)
+            } else {
+                (HITMARKER_BASE_RGB, HITMARKER_CREST_RGB)
+            };
+            let check = |timer: f32, factor: f32, label: &str| {
+                let c = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                let got = [c.red, c.green, c.blue];
+                for ch in 0..3 {
+                    let want = base[ch] + (crest[ch] - base[ch]) * factor;
+                    assert!(
+                        (got[ch] - want).abs() < 1e-5,
+                        "killed={killed} {label} channel {ch}: {} != {want}",
+                        got[ch]
+                    );
+                }
+                assert!(
+                    (c.alpha - 1.0).abs() < 1e-6,
+                    "killed={killed} {label} not opaque: {:?}",
+                    c.alpha
+                );
+            };
+            // Invalid timers rest at the base colour, opaque.
+            for timer in bad_timers {
+                let c = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                for (got, want, name) in [
+                    (c.red, base[0], "red"),
+                    (c.green, base[1], "green"),
+                    (c.blue, base[2], "blue"),
+                ] {
+                    assert!(
+                        (got - want).abs() < 1e-6,
+                        "killed={killed} bad timer {timer}: {name} {got} != base {want}"
+                    );
+                }
+                assert!(
+                    (c.alpha - 1.0).abs() < 1e-6,
+                    "killed={killed} bad timer {timer} not opaque: {c:?}"
+                );
+            }
+            // Full-timer crest and over-long clamped crest.
+            for timer in [s, s * 2.0] {
+                let c = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                for (got, want, name) in [
+                    (c.red, crest[0], "red"),
+                    (c.green, crest[1], "green"),
+                    (c.blue, crest[2], "blue"),
+                ] {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "killed={killed} crest timer {timer}: {name} {got} != {want}"
+                    );
+                }
+                assert!(
+                    (c.alpha - 1.0).abs() < 1e-6,
+                    "killed={killed} crest timer {timer} not opaque: {:?}",
+                    c.alpha
+                );
+            }
+            // Quadratic ease factors: 0.25 at u = 0.5, 0.0625 at u = 0.25,
+            // 0.5625 at u = 0.75.
+            check(s * 0.5, 0.25, "half timer");
+            check(s * 0.25, 0.0625, "quarter timer");
+            check(s * 0.75, 0.5625, "three-quarter timer");
+            // Half-timer body flash: base + 0.25 * (crest - base).
+            if !killed {
+                let half = hitmarker_flash_color_eased(s * 0.5, false).to_srgba();
+                for (got, want, name) in [
+                    (half.red, 1.0_f32, "red"),
+                    (half.green, 0.975, "green"),
+                    (half.blue, 0.875, "blue"),
+                ] {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "body half {name}: {got} != {want}"
+                    );
+                }
+            }
+            // 100-sample sweep: opaque, finite, each channel bounded between
+            // base and crest, deterministic bits.
+            for i in 0..100 {
+                let timer = s * i as f32 / 99.0;
+                let c = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                let again = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                assert!(
+                    (c.alpha - 1.0).abs() < 1e-6,
+                    "killed={killed} sweep timer={timer} alpha {:?}",
+                    c.alpha
+                );
+                let got = [c.red, c.green, c.blue];
+                for ch in 0..3 {
+                    let lo = base[ch].min(crest[ch]) - 1e-5;
+                    let hi = base[ch].max(crest[ch]) + 1e-5;
+                    assert!(
+                        got[ch].is_finite() && (lo..=hi).contains(&got[ch]),
+                        "killed={killed} sweep timer={timer} channel {ch} out of bounds {}",
+                        got[ch]
+                    );
+                }
+                assert_eq!(
+                    (
+                        c.red.to_bits(),
+                        c.green.to_bits(),
+                        c.blue.to_bits(),
+                        c.alpha.to_bits()
+                    ),
+                    (
+                        again.red.to_bits(),
+                        again.green.to_bits(),
+                        again.blue.to_bits(),
+                        again.alpha.to_bits()
+                    ),
+                    "killed={killed} sweep timer={timer} not deterministic"
+                );
+            }
+            // At half timer the eased flash stays closer to base than the
+            // legacy linear flash on every channel whose crest differs.
+            let eased = hitmarker_flash_color_eased(s * 0.5, killed).to_srgba();
+            let legacy = hitmarker_flash_color(s * 0.5, killed).to_srgba();
+            let eased_ch = [eased.red, eased.green, eased.blue];
+            let legacy_ch = [legacy.red, legacy.green, legacy.blue];
+            for ch in 0..3 {
+                if (crest[ch] - base[ch]).abs() < 1e-6 {
+                    continue;
+                }
+                let eased_dist = (eased_ch[ch] - base[ch]).abs();
+                let legacy_dist = (legacy_ch[ch] - base[ch]).abs();
+                assert!(
+                    eased_dist < legacy_dist - 1e-4,
+                    "killed={killed} channel {ch}: eased dist {eased_dist} not closer to base \
+                     than legacy {legacy_dist}"
+                );
+            }
+            // Flash progress is synced with the eased font pop: both scale
+            // their progress by u^2.
+            let base_px = HITMARKER_BASE_FONT_PX;
+            let amp = HITMARKER_POP_SCALE_AMP;
+            let boost = HIT_KILL_POP_BOOST;
+            assert!((base_px - 34.0).abs() < 1e-6, "base_px {base_px}");
+            assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+            assert!((boost - 1.25).abs() < 1e-6, "boost {boost}");
+            let k = if killed { boost } else { 1.0 };
+            for timer in [s * 0.2, s * 0.5, s * 0.8] {
+                let c = hitmarker_flash_color_eased(timer, killed).to_srgba();
+                let flash_progress = (c.green - base[1]) / (crest[1] - base[1]);
+                let font_progress = (hitmarker_font_size_event_eased(timer, "rifle", killed)
+                    - base_px)
+                    / (base_px * amp * 1.0 * k);
+                assert!(
+                    (flash_progress - font_progress).abs() < 1e-4,
+                    "killed={killed} timer={timer}: flash {flash_progress} != font {font_progress}"
+                );
+            }
         }
     }
 
