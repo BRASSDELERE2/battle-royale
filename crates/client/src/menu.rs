@@ -111,7 +111,17 @@
 //! the pure guarded `menu_button_pulse_color(t)` helper (non-finite time
 //! falls back to the base hover colour; t = 0 midpoint 0.58, 0.635, 0.765)
 //! and `menu_button_color_at(...)`, while pressed, resting and inactive
-//! buttons keep their exact `btn_color` values, UiClick sound on pointer
+//! buttons keep their exact `btn_color` values; the same button's label
+//! text also warms in sync from its spawn colour toward the warm
+//! sunlit-cream crest `MENU_BTN_LABEL_CREST_RGB` (1.0, 0.93, 0.76) via the
+//! pure guarded `menu_button_label_pulse_color(base, t)` /
+//! `menu_button_label_color_at(base, active, selected, hovered, pressed, t)`
+//! helpers (non-finite time returns the base colour; s = 0.5 + 0.5 * sin(t *
+//! 4.0); t = 0 midpoint 1.0, 0.965, 0.88 for a white base; alpha preserved;
+//! per-channel bounded between base and crest), written per frame in
+//! `style_menu_button_labels` only when it changed, while pressed, resting
+//! and inactive buttons keep their exact spawn label colour, UiClick sound
+//! on pointer
 //! activation and on Enter/Space/ArrowLeft/ArrowRight keyboard activations
 //! (Esc stays silent), soft UiHover tick on pointer entry and on keyboard
 //! row moves), corner footer
@@ -1377,6 +1387,15 @@ struct MenuBtn {
     primary: bool,
 }
 
+/// Text label child of a menu button: remembers its parent button entity and
+/// resting spawn colour so the hovered / keyboard-selected label can warm
+/// toward the crest tint in sync with the button's scale and fill pulse.
+#[derive(Component)]
+struct MenuBtnLabel {
+    button: Entity,
+    base: Color,
+}
+
 /// Menu buttons the pointer was hovering on the previous frame, used by
 /// `style_menu_buttons` to play one `SfxEvent::UiHover` tick per pointer
 /// entry onto a button of the active screen.
@@ -1453,6 +1472,10 @@ pub const MENU_BTN_HOVER_RGB: [f32; 3] = [0.52, 0.57, 0.69];
 /// button at the top of its breathing pulse: a slightly brighter blue-grey
 /// that keeps the hovered fill lively in step with the scale pulse.
 pub const MENU_BTN_HOVER_CREST_RGB: [f32; 3] = [0.64, 0.70, 0.84];
+/// sRGB crest tint of a hovered / keyboard-selected unpressed active menu
+/// button label at the top of its breathing pulse: a warm sunlit cream that
+/// visibly warms the label in step with the scale and fill pulses.
+pub const MENU_BTN_LABEL_CREST_RGB: [f32; 3] = [1.0, 0.93, 0.76];
 const BTN_HOVER: Color = Color::srgb(
     MENU_BTN_HOVER_RGB[0],
     MENU_BTN_HOVER_RGB[1],
@@ -1588,6 +1611,50 @@ pub fn menu_button_color_at(
     }
 }
 
+/// Breathing label colour for a hovered / keyboard-selected unpressed active
+/// menu button at time `t` seconds: non-finite `t` returns `base` exactly
+/// (no pulse); otherwise `s = 0.5 + 0.5 * sin(t * MENU_BTN_PULSE_RAD_PER_S)`
+/// and each sRGB channel interpolates linearly from `base` (s = 0, pulse
+/// trough) to [`MENU_BTN_LABEL_CREST_RGB`] (s = 1, pulse crest, in step with
+/// the scale and fill pulses), preserving `base`'s alpha, so a white label
+/// sits at the midpoint (1.0, 0.965, 0.88) at t = 0 and warms to sunlit
+/// cream at the crest. Always finite, each channel bounded between base and
+/// crest, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic.
+/// Pure.
+pub fn menu_button_label_pulse_color(base: Color, t: f32) -> Color {
+    if !t.is_finite() {
+        return base;
+    }
+    let s = 0.5 + 0.5 * (t * MENU_BTN_PULSE_RAD_PER_S).sin();
+    let b = base.to_srgba();
+    Color::srgba(
+        b.red + (MENU_BTN_LABEL_CREST_RGB[0] - b.red) * s,
+        b.green + (MENU_BTN_LABEL_CREST_RGB[1] - b.green) * s,
+        b.blue + (MENU_BTN_LABEL_CREST_RGB[2] - b.blue) * s,
+        b.alpha,
+    )
+}
+
+/// Final label colour for a menu button at time `t` seconds: the active
+/// hovered-or-selected unpressed combination (`active && (selected ||
+/// hovered) && !pressed`) returns [`menu_button_label_pulse_color`]`(base,
+/// t)`, while every other combination (inactive, rest, pressed) returns
+/// `base` exactly. Always finite and deterministic. Pure.
+pub fn menu_button_label_color_at(
+    base: Color,
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> Color {
+    if active && (selected || hovered) && !pressed {
+        menu_button_label_pulse_color(base, t)
+    } else {
+        base
+    }
+}
+
 /// Whether keyboard row navigation moved the selection and should play the
 /// soft `UiHover` tick (same cue as pointer hover). Pure: true only when
 /// the selected index before and after the ArrowUp/ArrowDown handling
@@ -1644,6 +1711,7 @@ pub fn install(app: &mut App) {
                 sync_menu_cursor,
                 update_menu_texts,
                 style_menu_buttons,
+                style_menu_button_labels,
                 pulse_splash,
                 pulse_wordmark,
                 pulse_footer_hint,
@@ -1821,6 +1889,10 @@ fn menu_button_sized(
     commands.entity(text_entity).insert(TextShadow {
         offset: Vec2::splat(2.0),
         color: TEXT_SHADOW,
+    });
+    commands.entity(text_entity).insert(MenuBtnLabel {
+        button: btn,
+        base: text_color,
     });
     (btn, text_entity)
 }
@@ -2830,6 +2902,30 @@ fn style_menu_buttons(
         }
     }
     tracker.hovered = next_hovered;
+}
+
+/// Warm-pulse the label text of every active hovered or keyboard-selected
+/// unpressed menu button in step with the button scale/fill pulse via
+/// [`menu_button_label_color_at`], writing `TextColor` only when it changed;
+/// pressed, resting and inactive labels keep their exact spawn colour.
+fn style_menu_button_labels(
+    menu: Res<MenuState>,
+    time: Res<Time>,
+    buttons: Query<(&MenuBtn, &Hovered, Has<Pressed>)>,
+    mut labels: Query<(&MenuBtnLabel, &mut TextColor)>,
+) {
+    let t = time.elapsed_secs();
+    for (label, mut color) in &mut labels {
+        let Ok((btn, hovered, pressed)) = buttons.get(label.button) else {
+            continue;
+        };
+        let active = menu.screen == btn.screen;
+        let selected = active && menu.selected == btn.idx;
+        let want = menu_button_label_color_at(label.base, active, selected, hovered.0, pressed, t);
+        if color.0 != want {
+            color.0 = want;
+        }
+    }
 }
 
 fn setting_value_text(
@@ -5527,6 +5623,179 @@ mod tests {
                         ));
                         let b = rgba(menu_button_color_at(
                             active, selected, hovered, pressed, crest_t,
+                        ));
+                        assert_eq!(a, b, "not deterministic");
+                        assert!((a[3] - 1.0).abs() < 1e-6, "alpha {a:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_label_pulse_color_warms_and_guards() {
+        let crest = MENU_BTN_LABEL_CREST_RGB;
+        let want_crest = [1.0_f32, 0.93, 0.76];
+        for (c, w) in crest.iter().zip(want_crest.iter()) {
+            assert!((*c - *w).abs() < 1e-6, "crest {c} vs {w}");
+            assert!(c.is_finite() && (0.0..=1.0).contains(c));
+        }
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        assert!((rate - 4.0).abs() < 1e-6, "rate {rate}");
+
+        let white = Color::WHITE;
+        let white_rgb = [1.0_f32, 1.0, 1.0];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(menu_button_label_pulse_color(white, bad));
+            assert!(
+                rgb_close(got, white_rgb, 1e-6),
+                "white t={bad}: got {got:?}"
+            );
+        }
+        let cooler = Color::srgb(0.8, 0.9, 1.0);
+        let cooler_rgb = [0.8_f32, 0.9, 1.0];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(menu_button_label_pulse_color(cooler, bad));
+            assert!(
+                rgb_close(got, cooler_rgb, 1e-6),
+                "cooler t={bad}: got {got:?}"
+            );
+        }
+
+        let at_zero = rgba(menu_button_label_pulse_color(white, 0.0));
+        let mid = [1.0_f32, 0.965, 0.88];
+        assert!(rgb_close(at_zero, mid, 1e-5), "t=0: got {at_zero:?}");
+
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        let at_crest = rgba(menu_button_label_pulse_color(white, crest_t));
+        assert!(
+            rgb_close(at_crest, crest, 1e-5),
+            "white crest: {at_crest:?}"
+        );
+        let cooler_crest = rgba(menu_button_label_pulse_color(cooler, crest_t));
+        assert!(
+            rgb_close(cooler_crest, crest, 1e-5),
+            "cooler crest: {cooler_crest:?}"
+        );
+        let at_trough = rgba(menu_button_label_pulse_color(white, trough_t));
+        assert!(
+            rgb_close(at_trough, white_rgb, 1e-5),
+            "white trough: {at_trough:?}"
+        );
+        let cooler_trough = rgba(menu_button_label_pulse_color(cooler, trough_t));
+        assert!(
+            rgb_close(cooler_trough, cooler_rgb, 1e-5),
+            "cooler trough: {cooler_trough:?}"
+        );
+
+        // Alpha is preserved through the pulse.
+        let translucent = Color::srgba(1.0, 1.0, 1.0, 0.7);
+        let faded_crest = rgba(menu_button_label_pulse_color(translucent, crest_t));
+        assert!(
+            (faded_crest[3] - 0.7).abs() < 1e-6,
+            "alpha: {faded_crest:?}"
+        );
+        for c in 0..3 {
+            assert!(
+                (faded_crest[c] - crest[c]).abs() < 1e-5,
+                "faded channel {c}: {faded_crest:?}"
+            );
+        }
+
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = rgba(menu_button_label_pulse_color(white, t));
+            let again = rgba(menu_button_label_pulse_color(white, t));
+            assert_eq!(got, again, "not deterministic at t={t}");
+            for (c, v) in got.iter().enumerate() {
+                assert!(v.is_finite(), "non-finite channel {c} at t={t}");
+                if c < 3 {
+                    let lo = white_rgb[c].min(crest[c]) - 1e-5;
+                    let hi = white_rgb[c].max(crest[c]) + 1e-5;
+                    assert!(*v >= lo && *v <= hi, "t={t}: {v} not in {lo}..={hi}");
+                }
+            }
+            assert!((got[3] - 1.0).abs() < 1e-6, "alpha at t={t}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn menu_button_label_color_at_pulses_only_hovered_selected() {
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let tc = std::f32::consts::TAU / (4.0 * rate);
+        let tt = 3.0 * tc;
+        let base = Color::WHITE;
+        let base_rgb = [1.0_f32, 1.0, 1.0];
+        let crest = MENU_BTN_LABEL_CREST_RGB;
+
+        for (t, want) in [(tc, crest), (tt, base_rgb)] {
+            let pulses = rgba(menu_button_label_pulse_color(base, t));
+            for (selected, hovered) in [(false, true), (true, false), (true, true)] {
+                let got = rgba(menu_button_label_color_at(
+                    base, true, selected, hovered, false, t,
+                ));
+                assert!(
+                    rgb_close(got, want, 1e-6),
+                    "active sel={selected} hov={hovered} t={t}: {got:?}"
+                );
+                assert_eq!(got, pulses, "sel={selected} hov={hovered} t={t}");
+            }
+            for (selected, hovered) in [(false, true), (true, false)] {
+                let got = rgba(menu_button_label_color_at(
+                    base, true, selected, hovered, true, t,
+                ));
+                assert!(
+                    rgb_close(got, base_rgb, 1e-6),
+                    "pressed sel={selected} hov={hovered} t={t}: {got:?}"
+                );
+            }
+            let got = rgba(menu_button_label_color_at(
+                base, false, false, false, false, t,
+            ));
+            assert!(rgb_close(got, base_rgb, 1e-6), "inactive t={t}: {got:?}");
+            let got = rgba(menu_button_label_color_at(
+                base, false, true, true, false, t,
+            ));
+            assert!(
+                rgb_close(got, base_rgb, 1e-6),
+                "inactive sel+hov t={t}: {got:?}"
+            );
+            let got = rgba(menu_button_label_color_at(
+                base, true, false, false, false, t,
+            ));
+            assert!(rgb_close(got, base_rgb, 1e-6), "resting t={t}: {got:?}");
+        }
+
+        let nan = rgba(menu_button_label_color_at(
+            base,
+            true,
+            false,
+            true,
+            false,
+            f32::NAN,
+        ));
+        assert!(rgb_close(nan, base_rgb, 1e-6), "nan hover: {nan:?}");
+
+        let cooler = Color::srgb(0.8, 0.9, 1.0);
+        let cooler_crest = rgba(menu_button_label_color_at(
+            cooler, true, false, true, false, tc,
+        ));
+        assert!(
+            rgb_close(cooler_crest, crest, 1e-5),
+            "cooler crest: {cooler_crest:?}"
+        );
+
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let a = rgba(menu_button_label_color_at(
+                            base, active, selected, hovered, pressed, tc,
+                        ));
+                        let b = rgba(menu_button_label_color_at(
+                            base, active, selected, hovered, pressed, tc,
                         ));
                         assert_eq!(a, b, "not deterministic");
                         assert!((a[3] - 1.0).abs() < 1e-6, "alpha {a:?}");
