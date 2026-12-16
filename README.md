@@ -1574,7 +1574,9 @@ Working, in the current build:
   scales per weapon: sniper 1.35x tall / 1.15x wide, LMG 1.2x tall /
   1.1x wide, shotgun 1.1x tall / 1.15x wide, rifle/unknown 1.0x baseline,
   SMG 0.85x tall / 0.9x wide, with the beam centre raised so its base
-  stays just above the crate, and beams still never bob; the crate
+  stays just above the crate, and beams stay centred on their steady beacon
+  height rather than following the crate's bob (plus the gentle float below);
+  the crate
   hover-bob amplitude now scales per weapon (sniper 1.25, LMG 1.15,
   shotgun 1.1, SMG 0.85, rifle/unknown 1.0, so the 0.06 m base bob peaks
   at 0.075 m for the sniper and non-finite time/phase rests at the
@@ -1633,7 +1635,23 @@ Working, in the current build:
   base beacon scale and the highlighted-slot breathing, while beam
   position/height centring, crate transforms, highlight
   lift/bob/spin/wobble, the `loot_beam_shimmer` helper body/signature and the
-  other existing helpers stay unchanged; hovering crates
+  other existing helpers stay unchanged; every visible marker beam also drifts
+  gently vertically around its steady centre via pure guarded
+  `loot_beam_float(t, phase)` = `(t * 0.9 + phase).sin() * 0.04`
+  (`LOOT_BEAM_FLOAT_AMP_M = 0.04` m, `LOOT_BEAM_FLOAT_RATE_RAD_PER_S = 0.9`
+  rad/s, ~6.98 s period) and its per-weapon form
+  `loot_beam_float_for(t, phase, weapon_id)` = `loot_beam_float(t, phase) *
+  loot_beam_weapon_scale(weapon_id).y` (sniper 1.35, lmg 1.2, shotgun 1.1,
+  smg 0.85, rifle/unknown/empty 1.0, so tall heavy beacons drift a little
+  more and the SMG less), returning exactly 0.0 (steady centre) for
+  non-finite time or phase, bounded +-0.04 m (weapon-scaled up to +-0.054 m
+  for the sniper), finite and deterministic, layered in `update_loot_visuals`
+  on top of the steady beam centre and highlighted lift as
+  `loot_beam_center_y_for(anchor.y, &item.weapon_id) + lift +
+  loot_beam_float_for(t, phase, &item.weapon_id)` with per-slot
+  `phase = i as f32 * 0.9`, while the steady beam centre helpers still return
+  the centre only and crate bob/spin/wobble, highlight lift/scale, beam
+  shimmer scale, material swap and visibility stay unchanged; hovering crates
   also wobble gently by up to ~4 degrees per axis at 1.3 rad/s via a
   two-axis phase-shifted tilt composed after the Y spin, and that wobble
   amplitude now scales per weapon via `loot_wobble_for(t, phase, weapon_id)` /
