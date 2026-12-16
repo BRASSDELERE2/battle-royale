@@ -30,12 +30,16 @@
 //! multiplier ([`ZONE_WALL_DANGER_TINT_RGB`]) outside the zone via
 //! [`wall_tint_rgb`] / [`wall_base_color`], turning the electric-blue wall
 //! into a danger glow. Crossing the zone boundary does not snap the tint:
-//! `update_zone_wall` keeps a per-system danger blend in `0.0..=1.0` stepped
-//! toward 1.0 while outside / 0.0 while inside by [`wall_danger_blend_step`]
-//! at [`ZONE_WALL_DANGER_FADE_PER_S`] (4.0/s, a full 0.25 s cross-fade), and
-//! renders it through [`wall_tint_rgb_blend`] / [`wall_base_color_blend`] so
-//! the wall eases smoothly between electric blue and the warm orange-red
-//! danger glow. The material is unlit (pure emissive look, independent of sun
+//! `update_zone_wall` keeps a per-system raw danger blend in `0.0..=1.0`
+//! stepped toward 1.0 while outside / 0.0 while inside by
+//! [`wall_danger_blend_step`] at [`ZONE_WALL_DANGER_FADE_PER_S`] (4.0/s, a
+//! full 0.25 s cross-fade), then maps that stepped raw blend through the
+//! smoothstep-eased [`wall_danger_blend_eased`] at runtime and renders the
+//! eased value through [`wall_tint_rgb_blend`] / [`wall_base_color_blend`]
+//! so the wall eases smoothly between electric blue and the warm orange-red
+//! danger glow with zero slope at the neutral and full-danger ends; the
+//! linear helpers themselves stay unchanged for compatibility and tests.
+//! The material is unlit (pure emissive look, independent of sun
 //! and shadows), blended (`AlphaMode::Blend`) so the alpha fade works, and
 //! `fog_enabled: false` so scene fog does not wash out or brighten the far
 //! side of the wall. `cull_mode: None` because the whole match happens
@@ -57,12 +61,14 @@
 //! and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`], and its base-colour rgb is
 //! multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so the electric-blue vertex
 //! colour shifts to a warm orange-red danger glow. Both the rgb shift and
-//! the alpha pulse strength are eased with the same danger blend over
+//! the alpha pulse strength are driven by the same raw danger blend over
 //! [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade) instead of
-//! snapping at the boundary: the pulse strength interpolates from the gentle
-//! inside breath toward the strong outside pulse via
+//! snapping at the boundary, mapped through the smoothstep
+//! [`wall_danger_blend_eased`] at runtime so the transition eases in and out
+//! with zero slope at both ends: the pulse strength interpolates from the
+//! gentle inside breath toward the strong outside pulse via
 //! [`wall_shimmer_alpha_blend`] in sync with the tint (boolean
-//! [`wall_shimmer_alpha`] keeps the unblended endpoints); the blend step
+//! [`wall_shimmer_alpha`] keeps the unblended endpoints); the raw blend step
 //! ignores non-finite or non-positive `dt` and clamps non-finite/out-of-range
 //! blend state so the tint and alpha can never receive NaN or inf. Inside
 //! the zone the wall breathes gently via [`wall_inside_pulse`] between
@@ -79,9 +85,10 @@
 //! pulse rate). Non-finite time returns 1.0; non-finite blend falls back to
 //! 0.0 so the multiplier stays 1.0. It is composed with the flash by
 //! [`wall_tint_rgb_flash_breath`] / [`wall_base_color_flash_breath`] and
-//! wired in `update_zone_wall`; at blend 0.0 (inside the zone) the multiplier
-//! is exactly 1.0 so the safe wall is unchanged, and alpha stays the shimmer
-//! pulse.
+//! wired in `update_zone_wall`, which passes the smoothstep-mapped
+//! [`wall_danger_blend_eased`] value as the runtime blend; at blend 0.0
+//! (inside the zone) the multiplier is exactly 1.0 so the safe wall is
+//! unchanged, and alpha stays the shimmer pulse.
 //!
 //! Closing flash: when the zone radius shrinks while the wall is shown,
 //! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
@@ -511,6 +518,29 @@ pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32 {
     }
 }
 
+/// Eased danger blend for the wall's runtime tint and pulse strength: maps
+/// the linearly stepped raw blend in `0.0..=1.0` through smoothstep
+/// `b * b * (3.0 - 2.0 * b)` so the transition between the safe inside look
+/// and the danger tint/pulse eases in and out with zero slope at both ends
+/// instead of moving linearly. Non-finite `blend` falls back to `0.0`;
+/// finite values clamp into `0.0..=1.0` before mapping, so `0.0` or below
+/// returns exactly `0.0` and `1.0` or above returns exactly `1.0`. The curve
+/// matches the identity at `0.0`, `0.5` and `1.0`, stays below the blend in
+/// the lower half (`0.25` -> `0.15625`) and above it in the upper half
+/// (`0.75` -> `0.84375`), and is symmetric about `0.5`. Monotone
+/// non-decreasing, bounded `0.0..=1.0`, finite and deterministic. Pure.
+/// `update_zone_wall` maps the raw stepped blend from
+/// [`wall_danger_blend_step`] through this helper and feeds the result to
+/// [`wall_shimmer_alpha_blend`] and [`wall_base_color_flash_breath`]; the
+/// linear helpers themselves stay unchanged for compatibility and tests.
+pub fn wall_danger_blend_eased(blend: f32) -> f32 {
+    if !blend.is_finite() {
+        return 0.0;
+    }
+    let b = blend.clamp(0.0, 1.0);
+    b * b * (3.0 - 2.0 * b)
+}
+
 /// Linear RGB tint multiplier for danger blend `blend` in `0.0..=1.0`:
 /// per-channel lerp from neutral white `[1.0, 1.0, 1.0]` (blend 0.0) to
 /// [`ZONE_WALL_DANGER_TINT_RGB`] (blend 1.0). Non-finite `blend` falls back
@@ -689,14 +719,17 @@ pub fn spawn_zone_wall(
 /// gently; while they are outside it pulses strongly in alpha and shifts to
 /// the warm orange-red danger tint ([`ZONE_WALL_DANGER_TINT_RGB`]). Both the
 /// tint and the alpha pulse strength cross-fade instead of snapping: a
-/// per-system `Local<f32>` danger blend in `0.0..=1.0` is stepped toward
+/// per-system `Local<f32>` raw danger blend in `0.0..=1.0` is stepped toward
 /// 1.0 while outside / 0.0 while inside by [`wall_danger_blend_step`] using
 /// the frame delta at [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s
 /// transition; non-finite or non-positive `dt` leaves the blend unchanged,
-/// non-finite/out-of-range state is clamped), and the eased tint and pulse
-/// are rendered through [`wall_base_color_blend`] and
-/// [`wall_shimmer_alpha_blend`] with that same blend, so entering and
-/// leaving the zone transitions tint and pulse in sync.
+/// non-finite/out-of-range state is clamped), then mapped through the
+/// smoothstep [`wall_danger_blend_eased`] so the transition eases in and out
+/// with zero slope at both ends. The eased tint and pulse are rendered
+/// through [`wall_base_color_blend`] and [`wall_shimmer_alpha_blend`] with
+/// that smoothstep-mapped danger value, so entering and leaving the zone
+/// transitions tint and pulse in sync while the raw `Local<f32>` keeps the
+/// original linear step timing and target.
 /// While the wall is shown and the zone radius decreases between shown
 /// frames (by more than [`ZONE_WALL_CLOSE_EPS_M`]), a per-system countdown
 /// `Local<f32>` is topped up to [`ZONE_WALL_CLOSE_FLASH_S`] and decays
@@ -756,9 +789,11 @@ pub fn update_zone_wall(
     } else {
         None
     };
-    // Ease the danger tint and pulse strength toward the current side of the boundary.
+    // Ease the danger tint and pulse strength toward the current side of the boundary:
+    // step the raw blend linearly, then map it through the smoothstep runtime blend.
     let dt = time.delta_secs();
     *blend = wall_danger_blend_step(*blend, outside, dt);
+    let danger = wall_danger_blend_eased(*blend);
     // Top up the closing-flash timer while the shown zone keeps shrinking.
     if scale.is_some() {
         let shrinking = last_radius.is_some_and(|prev| radius < prev - ZONE_WALL_CLOSE_EPS_M);
@@ -795,7 +830,7 @@ pub fn update_zone_wall(
         wall_breach_flash_eased(*breach_timer),
     );
     let alpha = if scale.is_some() {
-        wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)
+        wall_shimmer_alpha_blend(time.elapsed_secs(), danger)
     } else {
         1.0
     };
@@ -806,7 +841,7 @@ pub fn update_zone_wall(
     };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
     let want =
-        scale.map(|_| wall_base_color_flash_breath(*blend, alpha, flash, time.elapsed_secs()));
+        scale.map(|_| wall_base_color_flash_breath(danger, alpha, flash, time.elapsed_secs()));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -1573,6 +1608,99 @@ mod tests {
                 wall_danger_blend_step(0.8, false, 0.05)
             );
         }
+    }
+
+    #[test]
+    fn wall_danger_blend_eased_smoothsteps_and_guards() {
+        // Non-finite inputs fall back to neutral exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_danger_blend_eased(bad), 0.0);
+        }
+        // Clamped endpoints: 0 or below -> 0, 1 or above -> 1.
+        for low in [0.0f32, -0.2] {
+            assert!((wall_danger_blend_eased(low) - 0.0).abs() <= 1e-6);
+        }
+        for high in [1.0f32, 2.0, 0.5 + 10.0] {
+            assert!((wall_danger_blend_eased(high) - 1.0).abs() <= 1e-6);
+        }
+        // Key values of the smoothstep curve.
+        assert!((wall_danger_blend_eased(0.25) - 0.15625).abs() < 1e-5);
+        assert!((wall_danger_blend_eased(0.5) - 0.5).abs() < 1e-6);
+        assert!((wall_danger_blend_eased(0.75) - 0.84375).abs() < 1e-5);
+        // Symmetric about 0.5: eased(b) + eased(1 - b) == 1.
+        let sym = wall_danger_blend_eased(0.25) + wall_danger_blend_eased(0.75);
+        assert!((sym - 1.0).abs() < 1e-5);
+        // 100-sample sweep: finite, bounded, non-decreasing, deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let b = i as f32 / 99.0;
+            let v = wall_danger_blend_eased(b);
+            assert!(v.is_finite(), "non-finite eased blend at b={b}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "eased blend {v} out of range at b={b}"
+            );
+            assert!(
+                v >= prev - 1e-5,
+                "eased blend decreased at b={b}: {prev} -> {v}"
+            );
+            assert_eq!(v.to_bits(), wall_danger_blend_eased(b).to_bits());
+            prev = v;
+        }
+        // Slope near the endpoints is much gentler than the identity.
+        assert!(wall_danger_blend_eased(0.01) <= 0.01 - 1e-4);
+        assert!(wall_danger_blend_eased(0.99) >= 0.99 + 1e-4);
+    }
+
+    #[test]
+    fn wall_danger_blend_eased_matches_identity_at_ends_and_smoothsteps_interior() {
+        // Endpoints match the clamped identity: 0 / negative -> 0, 1 / over -> 1.
+        for blend in [0.0f32, -0.1, 1.0, 1.1] {
+            let eased = wall_danger_blend_eased(blend);
+            let identity = blend.clamp(0.0, 1.0);
+            assert!(
+                (eased - identity).abs() < 1e-6,
+                "endpoint eased({blend}) = {eased} != {identity}"
+            );
+        }
+        // Midpoint matches the identity.
+        assert!((wall_danger_blend_eased(0.5) - 0.5).abs() < 1e-6);
+        // Interior: below the identity in the lower half, above it in the upper half.
+        let low = wall_danger_blend_eased(0.25);
+        assert!(low <= 0.25 - 1e-3);
+        assert!(low >= 0.0);
+        let high = wall_danger_blend_eased(0.75);
+        assert!(high >= 0.75 + 1e-3);
+        assert!(high <= 1.0);
+        // Composition with the unchanged linear runtime helpers.
+        let t = 1.3f32;
+        let eased = wall_danger_blend_eased(0.25);
+        let blended = wall_shimmer_alpha_blend(t, eased);
+        assert_eq!(
+            blended.to_bits(),
+            wall_shimmer_alpha_blend(t, eased).to_bits()
+        );
+        let inside = wall_shimmer_alpha_blend(t, 0.0);
+        let outside = wall_shimmer_alpha_blend(t, 1.0);
+        let lo = inside.min(outside);
+        let hi = inside.max(outside);
+        assert!(
+            (lo..=hi).contains(&blended),
+            "blended alpha {blended} outside [{lo}, {hi}]"
+        );
+        let alpha = 0.42f32;
+        let flash = 0.2f32;
+        let color = wall_base_color_flash_breath(eased, alpha, flash, t).to_linear();
+        assert!(
+            color.red.is_finite()
+                && color.green.is_finite()
+                && color.blue.is_finite()
+                && color.alpha.is_finite()
+        );
+        // Deterministic repeated to_bits equality at an interior point.
+        let a = wall_danger_blend_eased(0.3);
+        let b = wall_danger_blend_eased(0.3);
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 
     #[test]
