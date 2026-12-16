@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#781)
+## Client feature/graphics pass (2026-12-15, PRs #394-#783)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3791,6 +3791,31 @@
   `strafe_lean_step_for_scales_response_and_guards` added (60 Hz frames to
   reach 90% of max easing: smg 12, rifle 15, sniper 17; existing tests
   unchanged; 708 tests at merge).
+- **Crosshair tick pop kill-confirm boost (#783)**: `hud.rs` adds pure
+  `pub fn crosshair_hit_pop_event(hitmarker_timer: f32, weapon_id: &str,
+  killed: bool) -> f32` right after `crosshair_hit_pop_for`: body hits
+  (`killed == false`) delegate exactly to `crosshair_hit_pop_for`
+  (bit-identical), while kill confirms multiply the tick pop by
+  `HIT_KILL_POP_BOOST` (1.25); non-positive or non-finite timers still
+  return 0.0 for both, and kill peaks at the full 0.1 s `CROSS_HIT_POP_S`
+  window are rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px (absolute max
+  sniper kill `CROSS_HIT_POP_PX` (5.0) * 1.3 * 1.25 = 8.125 px). Pure
+  `pub fn crosshair_hit_pop_cap_for(weapon_id: &str, killed: bool) -> f32`
+  returns `CROSS_HIT_POP_PX * crosshair_hit_pop_weapon_scale(weapon_id) *
+  (HIT_KILL_POP_BOOST if killed else 1.0)`: body caps rifle 5.0, sniper
+  6.25, SMG 4.25; kill caps rifle 6.25, sniper 7.8125, SMG 5.3125; always
+  finite and positive, bounded [4.0, 8.125]. `update_hud` now computes the
+  hit pop via `crosshair_hit_pop_event(local.hitmarker_timer,
+  &local.weapon.id, local.last_hit_killed)` and clamps the crosshair gap
+  to `CROSS_CAP_PX + crosshair_hit_pop_cap_for(&local.weapon.id,
+  local.last_hit_killed)` (the now-unused `hit_pop_scale` binding was
+  removed). Existing `crosshair_hit_pop`,
+  `crosshair_hit_pop_weapon_scale`, `crosshair_hit_pop_for`,
+  `CROSS_HIT_POP_PX` and `CROSS_HIT_POP_S` stay unchanged. Module docs
+  hitmarker bullet and the nearby `update_hud` comment updated; tests
+  `crosshair_hit_pop_event_kill_boost_and_body_parity` and
+  `crosshair_hit_pop_cap_for_body_and_kill` added (existing tests
+  unchanged; 710 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
