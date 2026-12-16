@@ -199,6 +199,17 @@
 //! midpoint preserved) while leaving the linear excess above `1.0` untouched so
 //! the heavy-weapon peak amplitudes (sniper 1.35, shotgun 1.25) are unchanged.
 //!
+//! FOV recoil kick: the world-camera FOV target adds a subtle recoil FOV
+//! punch [`FOV_RECOIL_KICK_RAD`] (0.006 rad, ~0.34 deg at recoil display
+//! weight 1.0) on top of the speed-FOV target in `update_camera`. The pulse
+//! comes from [`fov_recoil_kick`], i.e. [`viewmodel_recoil_weight_eased`]
+//! scaled by the constant, so it eases in and out with zero slope at rest and
+//! at full weight while the linear excess above 1.0 preserves heavy-weapon
+//! peaks (sniper 1.35 -> 0.0081 rad, shotgun 1.25 -> 0.0075 rad, clamped at
+//! 1.5 -> 0.009 rad) and is exactly zero at rest, leaving the resting/base
+//! FOV unchanged; the summed target is smoothed by [`fov_step_for`] and the
+//! viewmodel camera keeps its fixed FOV.
+//!
 //! Camera recoil punch recovery: each local shot sets
 //! [`LocalPlayer::cam_punch`] from [`cam_punch_scale`] and `update_viewmodel`
 //! settles the raw weight linearly via [`cam_punch_decay`], which delegates to
@@ -534,6 +545,12 @@ pub const VIEWMODEL_LAYER: usize = 1;
 /// amount is scaled per weapon by [`fov_kick_scale`] through
 /// [`speed_fov_for`] (base kick for rifle/unknown/empty ids).
 pub const SPRINT_FOV_KICK_RAD: f32 = 6.0_f32.to_radians();
+/// Extra world-camera field of view (radians, ~0.34 deg at recoil display
+/// weight 1.0) added as a subtle recoil FOV punch on top of the speed-FOV
+/// target in `update_camera`. Scaled by the eased recoil display weight via
+/// [`fov_recoil_kick`] (sniper/shotgun peaks add ~0.46 deg), zero at rest so
+/// the resting/base view is unchanged, and smoothed by [`fov_step_for`].
+pub const FOV_RECOIL_KICK_RAD: f32 = 0.006;
 /// Response rate (1/s) of the world-camera FOV smoothing. The rate is
 /// scaled per weapon by [`fov_response_scale`] through [`fov_step_for`]
 /// (base 8.0/s for rifle/unknown/empty ids).
@@ -3894,6 +3911,23 @@ pub fn speed_fov_for(
     base_fov + SPRINT_FOV_KICK_RAD * fov_kick_scale(weapon_id) * s
 }
 
+/// Subtle recoil FOV punch (radians) for the raw [`LocalPlayer::recoil`]
+/// weight: non-finite `recoil` -> `0.0`; otherwise
+/// [`viewmodel_recoil_weight_eased`]`(recoil) * FOV_RECOIL_KICK_RAD`, so the
+/// pulse eases in and out with zero slope at rest and at full weight while
+/// the linear excess above 1.0 preserves heavy-weapon peak amplitudes
+/// (`0.0` -> `0.0`, `0.25` -> `0.0009375`, `0.5` -> `0.003`, `0.75` ->
+/// `0.0050625`, `1.0` -> `0.006`, `1.25` -> `0.0075`, `1.35` -> `0.0081`,
+/// clamped at `1.5` -> `0.009`). Added on top of [`speed_fov_for`] in
+/// `update_camera`. Bounded `0.0..=0.009`, non-decreasing, finite and
+/// deterministic. Pure.
+pub fn fov_recoil_kick(recoil: f32) -> f32 {
+    if !recoil.is_finite() {
+        return 0.0;
+    }
+    viewmodel_recoil_weight_eased(recoil) * FOV_RECOIL_KICK_RAD
+}
+
 /// Speed fed into [`speed_fov`]: while the grapple is attached
 /// (`attached == true`) and both inputs are finite, returns the total 3D
 /// speed `sqrt(hspeed^2 + vertical_speed^2)` (falling back to `hspeed` if
@@ -5961,13 +5995,18 @@ fn update_camera(
             tf.rotation = rotation;
         }
     }
-    // Sprint FOV kick: widen the world camera a touch at speed for
-    // game feel; while the grapple is attached, pulls also count vertical
-    // speed toward the kick. Both the smoothing response rate and the kick
-    // depth scale per weapon via `fov_step_for` / `speed_fov_for`: heavy
-    // guns widen deeper and settle a little slower, the SMG shallower and
-    // quicker, rifle baseline. The viewmodel camera keeps its fixed FOV so
-    // the weapon itself does not visibly distort.
+    // Sprint FOV kick + recoil FOV punch: widen the world camera a touch at
+    // speed for game feel, and add a subtle recoil FOV punch on top of the
+    // speed target on each shot using the eased recoil display weight
+    // (`fov_recoil_kick`, heavy-weapon peaks preserved). The recoil pulse is
+    // zero at rest, so the resting/base FOV is unchanged; both terms are
+    // smoothed by `fov_step_for`. While the grapple is attached, pulls also
+    // count vertical speed toward the speed kick. Both the smoothing
+    // response rate and the sprint kick depth scale per weapon via
+    // `fov_step_for` / `speed_fov_for`: heavy guns widen deeper and settle a
+    // little slower, the SMG shallower and quicker, rifle baseline. The
+    // viewmodel camera keeps its fixed FOV so the weapon itself does not
+    // visibly distort.
     let base_fov = user_base_fov(
         user_settings
             .as_deref()
@@ -5980,7 +6019,7 @@ fn update_camera(
         world.cfg.walk_speed,
         world.cfg.sprint_speed,
         &local.weapon.id,
-    );
+    ) + fov_recoil_kick(local.recoil);
     for mut projection in world_fov.iter_mut() {
         if let Projection::Perspective(p) = &mut *projection {
             p.fov = fov_step_for(p.fov, target, dt, &local.weapon.id);
@@ -7776,6 +7815,95 @@ mod tests {
         assert!((full - 96.0_f32.to_radians()).abs() < 1e-5);
         // Walk speed stays exactly at the user's base FOV.
         assert_eq!(speed_fov(base, 4.5, 4.5, 7.0), base);
+    }
+
+    #[test]
+    fn fov_recoil_kick_settles_smoothly() {
+        let kick = FOV_RECOIL_KICK_RAD;
+        assert!((kick - 0.006).abs() < 1e-6);
+        // Non-finite recoil never poisons the camera FOV.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fov_recoil_kick(bad), 0.0, "recoil {bad}");
+        }
+        // Zero and negative recoil give exactly zero kick (rest unchanged).
+        for rest in [0.0_f32, -0.5] {
+            assert_eq!(fov_recoil_kick(rest), 0.0, "recoil {rest}");
+        }
+        // Eased display weight: sub-unit smoothstep, linear excess above 1.0.
+        for (recoil, expect) in [
+            (0.25_f32, 0.0009375_f32),
+            (0.5, 0.003),
+            (0.75, 0.0050625),
+            (1.0, 0.006),
+            (1.25, 0.0075),
+            (1.35, 0.0081),
+            (1.5, 0.009),
+            (2.5, 0.009),
+        ] {
+            let got = fov_recoil_kick(recoil);
+            assert!(
+                (got - expect).abs() < 1e-6,
+                "recoil {recoil} got {got} expect {expect}"
+            );
+        }
+        // Near rest the kick eases in with zero slope.
+        let near_rest = fov_recoil_kick(0.01);
+        assert!(
+            (0.0..=1e-3 * kick).contains(&near_rest),
+            "near rest {near_rest}"
+        );
+        // Near full weight the kick is within tolerance of the peak.
+        assert!((fov_recoil_kick(0.99) - kick).abs() < 1e-5);
+        // 100-sample sweep up to the clamp: finite, bounded, non-decreasing,
+        // and deterministic.
+        let upper = 0.009_f32 + 1e-5;
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..=100 {
+            let recoil = i as f32 / 99.0 * 1.5;
+            let got = fov_recoil_kick(recoil);
+            assert!(got.is_finite(), "recoil {recoil}");
+            assert!(
+                (-1e-5_f32..=upper).contains(&got),
+                "recoil {recoil} got {got}"
+            );
+            assert!(got >= prev - 1e-6, "recoil {recoil} got {got} prev {prev}");
+            assert_eq!(
+                got.to_bits(),
+                fov_recoil_kick(recoil).to_bits(),
+                "recoil {recoil}"
+            );
+            prev = got;
+        }
+        assert_eq!(
+            fov_recoil_kick(0.37).to_bits(),
+            fov_recoil_kick(0.37).to_bits()
+        );
+    }
+
+    #[test]
+    fn fov_recoil_kick_adds_to_speed_fov_without_touching_rest() {
+        let kick = FOV_RECOIL_KICK_RAD;
+        let base = WORLD_FOV_RAD;
+        let speed = speed_fov_for(base, 7.0, 4.5, 7.0, "rifle");
+        // Zero recoil leaves the speed-FOV target unchanged.
+        let rest = speed + fov_recoil_kick(0.0);
+        assert!((rest - speed).abs() < 1e-6);
+        // The recoil punch layers on top of the speed kick.
+        assert!((speed + fov_recoil_kick(0.5) - speed - 0.003).abs() < 1e-5);
+        assert!((speed + fov_recoil_kick(1.0) - speed - kick).abs() < 1e-5);
+        // Heavy-weapon peak amplitude is preserved on the scaled speed FOV.
+        let sniper = speed_fov_for(base, 7.0, 4.5, 7.0, "sniper");
+        let sniper_peak = sniper + fov_recoil_kick(1.35);
+        assert!((sniper_peak - sniper - 0.0081).abs() < 1e-5);
+        // Non-finite recoil adds nothing.
+        assert!((speed + fov_recoil_kick(f32::NAN) - speed).abs() < 1e-6);
+        // Clamped recoil keeps the target bounded.
+        assert!(speed + fov_recoil_kick(2.0) <= speed + 0.009 + 1e-6);
+        // Deterministic composition.
+        assert_eq!(
+            (speed + fov_recoil_kick(0.37)).to_bits(),
+            (speed + fov_recoil_kick(0.37)).to_bits()
+        );
     }
 
     #[test]
