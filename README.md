@@ -187,8 +187,25 @@ Working, in the current build:
   while `active && (selected || hovered) && !pressed` (inactive, resting and
   pressed buttons return the exact static scale); `style_menu_buttons` takes
   `time: Res<Time>` and calls it with `time.elapsed_secs()`, while
-  `menu_button_scale`, button colours, hover sound tracking and
-  `next_hovered` stay unchanged;
+  `menu_button_scale`, `btn_color`, hover sound tracking and
+  `next_hovered` stay unchanged; the active, hovered or keyboard-selected
+  unpressed button's blue-grey fill also breathes in sync with the scale
+  pulse from `MENU_BTN_HOVER_RGB = [0.52, 0.57, 0.69]` at the pulse trough
+  to `MENU_BTN_HOVER_CREST_RGB = [0.64, 0.70, 0.84]` at the crest via pure
+  guarded `menu_button_pulse_color(t)` (`s = 0.5 + 0.5 * sin(t * 4.0)`, so
+  `t = 0` sits at the midpoint `[0.58, 0.635, 0.765]`; non-finite time
+  returns the base hover fill exactly; always opaque, finite, each channel
+  bounded between base and crest, period TAU/4.0), and pure
+  `menu_button_color_at(active, selected, hovered, pressed, t)` returns
+  that pulse colour only for `active && (selected || hovered) && !pressed`
+  and otherwise the exact unchanged `btn_color(false, selected, hovered,
+  pressed)` fill (normal/hover/pressed), wired in `style_menu_buttons` as
+  `*bg = BackgroundColor(menu_button_color_at(active, selected, hovered.0,
+  pressed, t))`; `BTN_HOVER` now derives from `MENU_BTN_HOVER_RGB` (same
+  value), `BTN_NORMAL` `[0.44, 0.44, 0.45]` and `BTN_PRESSED` `[0.30,
+  0.30, 0.32]` stay untouched, and the `menu_button_scale` /
+  `menu_button_pulse_scale` / `menu_button_animated_scale` bodies are
+  unchanged;
   rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
@@ -1456,7 +1473,16 @@ Working, in the current build:
   rifle/unknown 1.0x, clamped 0.5..1.5 with a non-finite fallback of 1.0;
   casing tumble spin also scales with that same per-weapon `size_scale`
   multiplier (base spin 5.5/3.0/7.5 rad/s per axis, clamped 0.5..1.5 with
-  a non-finite fallback of 1.0), and the ejected casing lifetime also
+  a non-finite fallback of 1.0), and the casing's cumulative tumble angle
+  also eases off linearly over its life via `casing_tumble_angle_scale(t01)`
+  (shedding `CASING_TUMBLE_DECAY = 0.35`, so the multiplier runs from 1.0
+  at spawn down to 0.65 at end of life; non-finite `t01` falls back to
+  1.0; the instantaneous tumble rate starts at 1.0x spin and ends at 0.3x,
+  keeping rotation continuous and monotonic), wired in `update_vfx` via
+  `tumble_age = p.age * casing_tumble_angle_scale(p.age / p.life)` for
+  `ParticleKind::Casing` only (other particle kinds keep the exact
+  constant-rate `p.age` tumble), so brass spins fastest off the muzzle and
+  settles into a slower roll, and the ejected casing lifetime also
   scales per weapon via `casing_life_scale` (sniper 1.25x, LMG 1.15x,
   shotgun 1.1x, SMG 0.85x, rifle/unknown 1.0x, so the 0.9 s base lifetime
   becomes 1.125 s for the sniper and 0.765 s for the SMG), carried in the
