@@ -742,7 +742,22 @@ Working, in the current build:
   the pose amplitude scaling, offsets and roll cant unchanged), an airborne vertical
   inertia lag (while airborne the weapon trails up to 10 mm opposite
   vertical velocity - jumping lags it down, falling lags it up - eased at
-  9/s and exactly zero when grounded or dead), and dry firing on
+  9/s and exactly zero when grounded or dead; the easing rate now scales per
+  weapon via `viewmodel_air_lag_response_scale(weapon_id)` (sniper 0.85,
+  shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0; bounded
+  [0.8, 1.3]) through `viewmodel_air_lag_step_for(current, target, dt,
+  weapon_id)`, which scales only positive finite `dt` and delegates to
+  unchanged `viewmodel_air_lag_step` (all guards, the
+  `-VIEWMODEL_AIR_LAG_MAX_M..=VIEWMODEL_AIR_LAG_MAX_M` clamp and the 1e-6
+  target-zero snap preserved; easing rate
+  `VIEWMODEL_AIR_LAG_RESPONSE_PER_S * scale` = 9.0/s * scale, so heavy
+  weapons trail into and out of airborne lag a little slower while the SMG
+  snaps quicker, and rifle/unknown/empty ids reproduce
+  `viewmodel_air_lag_step` exactly), wired into `update_viewmodel` as
+  `viewmodel_air_lag_step_for(viewmodel.air_lag, air_target, dt,
+  &local.weapon.id)`, with lag amplitude/target (`VIEWMODEL_AIR_LAG_MAX_M`,
+  `VIEWMODEL_AIR_LAG_REF_SPEED_MPS`, `viewmodel_air_lag_target`) and
+  `viewmodel_lag_scale` unchanged), and dry firing on
   an empty magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
   ~143 ms) without kicking the camera; the click nudge scales per equipped
