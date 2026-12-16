@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#889)
+## Client feature/graphics pass (2026-12-15, PRs #394-#891)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5233,6 +5233,28 @@
   `screenshot_toast_exit_px_floats_during_fade_and_guards` and
   `screenshot_toast_exit_px_composes_with_slide_settle` added (existing tests
   unchanged; 827 tests at merge).
+- **Hit-pop tumble spin decay (#891)**: `vfx.rs` adds documented public
+  constant `HIT_POP_TUMBLE_DECAY: f32 = 0.35` right after `CHIP_TUMBLE_DECAY`
+  (0.4), plus documented pure guarded
+  `pub fn hit_pop_tumble_angle_scale(t01: f32) -> f32` right after
+  `chip_tumble_angle_scale`: non-finite `t01` returns 1.0 exactly; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - HIT_POP_TUMBLE_DECAY * t`,
+  easing linearly from 1.0 at spawn down to 0.65 at end of life. The
+  instantaneous tumble rate starts at 1.0x spin and ends at
+  `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY` = 0.3x (still positive so the rotation
+  never reverses); always finite, bounded `0.65..=1.0`, deterministic. Wired
+  in `update_vfx`'s hit-pop rotation block: `let angle_t = t *
+  hit_pop_tumble_angle_scale(t);` (t is the normalized life `hp.age / life`)
+  and `tf.rotation = Quat::from_euler(EulerRot::YXZ, angle_t * yaw * spin,
+  angle_t * pitch * spin, 0.0)`, replacing `t * yaw * spin` / `t * pitch *
+  spin`, so a fresh hit pop spins fastest as it punches out and its tumble
+  eases off as it shrinks away. Pop scale (`hit_pop_scale`, `pop_scale`),
+  spin rates (`hit_pop_spin_rates`), `sanitize_impact_scale`, life
+  computation, visibility and every other particle kind stay untouched.
+  Module `//!` hit-pop paragraph and helper docs updated; tests
+  `hit_pop_tumble_angle_scale_eases_and_guards` and
+  `hit_pop_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added
+  (existing tests unchanged; 829 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

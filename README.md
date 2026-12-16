@@ -1692,7 +1692,23 @@ Working, in the current build:
   `VfxEvent::HitPop.spin_scale` field from `hit_pop_for` and sanitized to
   0.5..1.5 (non-finite fallback 1.0), with legacy `hit_pop` staying neutral
   at 1.0 while the kill/hit base spin rates, pop scale curve and pooling
-  stay unchanged, and the particle counts now also scale per weapon via
+  stay unchanged, and the pop diamond's cumulative tumble angle also eases
+  linearly over its life via pure guarded `hit_pop_tumble_angle_scale(t01)`
+  with `HIT_POP_TUMBLE_DECAY = 0.35` (non-finite `t01` returns 1.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - HIT_POP_TUMBLE_DECAY * t`,
+  so the multiplier runs 1.0 at spawn down to 0.65 at end of life and the
+  instantaneous spin rate 1.0x -> 0.3x, still positive so the tumble never
+  reverses; bounded [0.65, 1.0], finite and deterministic), wired in
+  `update_vfx`'s hit-pop rotation block as
+  `let angle_t = t * hit_pop_tumble_angle_scale(t);` (t = normalized life
+  `hp.age / life`) multiplied into both yaw and pitch spin angles
+  (`Quat::from_euler(EulerRot::YXZ, angle_t * yaw * spin, angle_t * pitch *
+  spin, 0.0)` in place of `t * yaw * spin` / `t * pitch * spin`), so a fresh
+  hit pop spins fastest as it punches out and its tumble eases off as it
+  shrinks away, while the pop scale (`hit_pop_scale`, `pop_scale`), spin
+  rates (`hit_pop_spin_rates`), per-weapon spin/life scales, spark counts and
+  visibility stay unchanged, and the particle counts now also scale per
+  weapon via
   `hit_pop_spark_count_for` (12 kill / 5 hit base sparks) and
   `impact_chip_count_for` (12 player / 8 world base chips): both multiply
   the base by `sanitize_impact_scale` of the per-weapon size scale
