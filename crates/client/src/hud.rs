@@ -3,7 +3,14 @@
 //! [`health_fill_color`], and the bottom-left health readout text mirrors
 //! the fill's damage-flash / dead / low-HP pulse colour — plain white when
 //! healthy — see [`health_line_color`]; the shield fill also pulses
-//! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`]),
+//! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`],
+//! and a fresh shield hit's flash colour breathes while it decays, pulsing
+//! each sRGB channel between [`SHIELD_FLASH_COLOR`] (trough) and
+//! [`SHIELD_FLASH_PULSE_COLOR`] (icy crest) at
+//! [`SHIELD_FLASH_PULSE_RAD_PER_S`] (10 rad/s, ~0.63 s) via the pure guarded
+//! [`shield_flash_tint_at`] helper; [`shield_fill_color_at`] uses that pulse
+//! when the normalized flash exceeds `SHIELD_FLASH_TINT_MIN` and otherwise
+//! delegates to the unchanged [`shield_fill_color`]),
 //! ammo counter +
 //! reload bar, dynamic spread crosshair (ticks tint red-orange while the
 //! aim ray intersects a live enemy, and that enemy-target tint gently
@@ -723,6 +730,14 @@ const SHIELD_HIT_DROP: f32 = 0.5;
 const SHIELD_FLASH_TINT_MIN: f32 = 0.05;
 const SHIELD_COLOR: Color = Color::srgb(0.35, 0.75, 1.0);
 const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
+/// Brighter icy crest colour of the fresh shield-hit flash pulse: while
+/// `shield_flash > SHIELD_FLASH_TINT_MIN` the shield fill breathes per sRGB
+/// channel between [`SHIELD_FLASH_COLOR`] (trough) and this colour (crest)
+/// via [`shield_flash_tint_at`] and [`shield_fill_color_at`].
+pub const SHIELD_FLASH_PULSE_COLOR: Color = Color::srgb(0.78, 0.94, 1.0);
+/// Angular rate (radians per second) of the fresh shield-hit flash pulse:
+/// ~0.63 s per cycle at 10 rad/s (`TAU / 10.0`).
+pub const SHIELD_FLASH_PULSE_RAD_PER_S: f32 = 10.0;
 const SHIELD_GHOST_COLOR: Color = Color::srgb(0.82, 0.95, 1.0);
 /// Low-shield warning threshold as a fraction of max shield: when shield is
 /// above 0 and at or below a quarter, the shield fill pulses to echo the
@@ -4167,6 +4182,49 @@ pub fn shield_fill_color(shield_frac: f32, shield_flash: f32, t: f32) -> Color {
     )
 }
 
+/// Breathing sRGB colour of a fresh shield-hit flash at time `t` seconds:
+/// non-finite `t` returns [`SHIELD_FLASH_COLOR`] exactly (base fallback, s =
+/// 0); otherwise `s = 0.5 + 0.5 * sin(t * SHIELD_FLASH_PULSE_RAD_PER_S)` (0
+/// at the trough, 1 at the crest) and each sRGB channel is lerped
+/// `base + (crest - base) * s` from [`SHIELD_FLASH_COLOR`] (trough) toward
+/// [`SHIELD_FLASH_PULSE_COLOR`] (icy crest). Always opaque, finite, each
+/// channel bounded between base and crest, periodic with `TAU /
+/// SHIELD_FLASH_PULSE_RAD_PER_S` (~0.63 s), deterministic. Pure.
+pub fn shield_flash_tint_at(t: f32) -> Color {
+    let lo = SHIELD_FLASH_COLOR.to_srgba();
+    let hi = SHIELD_FLASH_PULSE_COLOR.to_srgba();
+    let s = if t.is_finite() {
+        0.5 + 0.5 * (t * SHIELD_FLASH_PULSE_RAD_PER_S).sin()
+    } else {
+        0.0
+    };
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+        1.0,
+    )
+}
+
+/// Shield fill colour with a breathing fresh-hit flash: normalizes
+/// `shield_flash` exactly like [`shield_fill_color`] (non-finite -> 0.0,
+/// clamp 0..=1); while it exceeds `SHIELD_FLASH_TINT_MIN` returns
+/// [`shield_flash_tint_at`]`(t)` (the pulsing flash colour), otherwise
+/// delegates to the unchanged [`shield_fill_color`]`(shield_frac, flash,
+/// t)` so the low-shield breathing pulse and normal colour are preserved
+/// exactly. Always opaque, finite, deterministic. Pure.
+pub fn shield_fill_color_at(shield_frac: f32, shield_flash: f32, t: f32) -> Color {
+    let flash = if shield_flash.is_finite() {
+        shield_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if flash > SHIELD_FLASH_TINT_MIN {
+        return shield_flash_tint_at(t);
+    }
+    shield_fill_color(shield_frac, flash, t)
+}
+
 /// Health fill colour for the HUD bar:
 /// - a fresh damage flash (`hp_flash > HEALTH_FLASH_TINT_MIN`, non-finite
 ///   treated as 0.0) wins with [`HEALTH_FLASH_COLOR`];
@@ -5748,10 +5806,10 @@ fn update_hud(
     // Health fill shows a flat fresh-hit red during a damage flash and
     // otherwise pulses deep red to bright warning red-orange when low.
     let hp_color = health_fill_color(hp_frac, hud.flash, t);
-    // Shield fill pulses bright cyan-white while a shield hit is fresh;
+    // Shield fill breathes icy blue to icy-white while a shield hit is fresh;
     // otherwise it pulses deep-blue to bright-cyan when shield is low and
     // settles back to the spawn colour SHIELD_COLOR.
-    let shield_color = shield_fill_color(sh_frac, hud.shield_flash, t);
+    let shield_color = shield_fill_color_at(sh_frac, hud.shield_flash, t);
     let reload_color = ammo_bar_color_for(
         local.reloading,
         local.weapon.reload_s,
@@ -16252,6 +16310,150 @@ mod tests {
                 1e-6
             ));
         }
+    }
+
+    #[test]
+    fn shield_flash_tint_at_pulses_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rate = SHIELD_FLASH_PULSE_RAD_PER_S;
+        assert!((rate - 10.0).abs() <= 1e-6, "rate={rate}");
+        assert!(rate > 0.0);
+        let base = SHIELD_FLASH_COLOR.to_srgba();
+        let crest = SHIELD_FLASH_PULSE_COLOR.to_srgba();
+        assert!((base.red - 0.55).abs() <= 1e-6);
+        assert!((base.green - 0.85).abs() <= 1e-6);
+        assert!((base.blue - 1.0).abs() <= 1e-6);
+        assert!((crest.red - 0.78).abs() <= 1e-6);
+        assert!((crest.green - 0.94).abs() <= 1e-6);
+        assert!((crest.blue - 1.0).abs() <= 1e-6);
+        assert!(crest.red > base.red);
+        assert!(crest.green > base.green);
+        // Non-finite t falls back to the base flash colour.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let c = shield_flash_tint_at(bad_t).to_srgba();
+            assert!((c.red - base.red).abs() <= 1e-6, "bad_t={bad_t}");
+            assert!((c.green - base.green).abs() <= 1e-6, "bad_t={bad_t}");
+            assert!((c.blue - base.blue).abs() <= 1e-6, "bad_t={bad_t}");
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "bad_t={bad_t}");
+        }
+        // Trough returns base; crest returns the icy pulse colour.
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let trough = shield_flash_tint_at(trough_t).to_srgba();
+        assert!((trough.red - base.red).abs() <= 1e-5);
+        assert!((trough.green - base.green).abs() <= 1e-5);
+        assert!((trough.blue - base.blue).abs() <= 1e-5);
+        let crest_t = FRAC_PI_2 / rate;
+        let peak = shield_flash_tint_at(crest_t).to_srgba();
+        assert!((peak.red - crest.red).abs() <= 1e-5);
+        assert!((peak.green - crest.green).abs() <= 1e-5);
+        assert!((peak.blue - crest.blue).abs() <= 1e-5);
+        // At t = 0 the pulse starts at the channel midpoint.
+        let zero = shield_flash_tint_at(0.0).to_srgba();
+        assert!((zero.red - (base.red + (crest.red - base.red) * 0.5)).abs() <= 1e-5);
+        assert!((zero.green - (base.green + (crest.green - base.green) * 0.5)).abs() <= 1e-5);
+        assert!((zero.blue - (base.blue + (crest.blue - base.blue) * 0.5)).abs() <= 1e-5);
+        // Sweep one full period: finite, bounded, opaque, deterministic.
+        for i in 0..120 {
+            let t = (TAU / rate) * i as f32 / 119.0;
+            let c = shield_flash_tint_at(t).to_srgba();
+            for (ch, lo, hi) in [
+                (c.red, base.red.min(crest.red), base.red.max(crest.red)),
+                (
+                    c.green,
+                    base.green.min(crest.green),
+                    base.green.max(crest.green),
+                ),
+                (c.blue, base.blue.min(crest.blue), base.blue.max(crest.blue)),
+            ] {
+                assert!(ch.is_finite(), "t={t}");
+                assert!(ch >= lo - 1e-5 && ch <= hi + 1e-5, "t={t} ch={ch}");
+            }
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "t={t}");
+            assert_eq!(c, shield_flash_tint_at(t).to_srgba(), "t={t}");
+        }
+        // Deterministic bits.
+        assert_eq!(
+            shield_flash_tint_at(0.42).to_srgba(),
+            shield_flash_tint_at(0.42).to_srgba()
+        );
+        // Periodic with TAU / rate.
+        assert!(srgba_close(
+            shield_flash_tint_at(0.31 + TAU / rate),
+            shield_flash_tint_at(0.31),
+            1e-4
+        ));
+    }
+
+    #[test]
+    fn shield_fill_color_at_pulses_flash_only_and_composes() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let rate = SHIELD_FLASH_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        assert!(TAU / rate > 0.0);
+        // Active flash follows the pulsing flash tint, not a flat colour.
+        assert_eq!(
+            shield_fill_color_at(0.5, 0.2, crest_t).to_srgba(),
+            shield_flash_tint_at(crest_t).to_srgba()
+        );
+        assert_eq!(
+            shield_fill_color_at(0.5, 0.2, trough_t).to_srgba(),
+            shield_flash_tint_at(trough_t).to_srgba()
+        );
+        assert!(srgba_close(
+            shield_fill_color_at(0.5, 0.2, crest_t),
+            shield_flash_tint_at(crest_t),
+            1e-6
+        ));
+        assert!(srgba_close(
+            shield_fill_color_at(0.5, 0.2, trough_t),
+            shield_flash_tint_at(trough_t),
+            1e-6
+        ));
+        // Low shield with an active flash shows the flash pulse colour, not
+        // the low-shield pulse.
+        let low_flash = shield_fill_color_at(0.1, 0.2, crest_t);
+        assert!(srgba_close(low_flash, shield_flash_tint_at(crest_t), 1e-6));
+        assert!(!srgba_close(
+            low_flash,
+            shield_fill_color(0.1, 0.0, crest_t),
+            1e-6
+        ));
+        // At or below threshold / non-finite flash delegates unchanged.
+        for flash in [0.0f32, 0.02, 0.05, f32::NAN] {
+            for (frac, t) in [(0.5f32, 1.0f32), (0.1, 2.0), (0.0, 0.5), (1.0, 0.0)] {
+                let a = shield_fill_color_at(frac, flash, t);
+                let b = shield_fill_color(frac, flash, t);
+                assert!(srgba_close(a, b, 1e-6), "flash={flash} frac={frac} t={t}");
+                assert_eq!(
+                    a.to_srgba(),
+                    shield_fill_color_at(frac, flash, t).to_srgba(),
+                    "flash={flash} frac={frac} t={t}"
+                );
+                assert_eq!(a.to_srgba().red.to_bits(), b.to_srgba().red.to_bits());
+            }
+        }
+        // Threshold boundary: 0.05 delegates, 0.06 pulses.
+        assert!(srgba_close(
+            shield_fill_color_at(1.0, 0.05, crest_t),
+            shield_fill_color(1.0, 0.05, crest_t),
+            1e-6
+        ));
+        assert!(!srgba_close(
+            shield_fill_color_at(1.0, 0.05, crest_t),
+            shield_flash_tint_at(crest_t),
+            1e-6
+        ));
+        assert!(srgba_close(
+            shield_fill_color_at(1.0, 0.06, crest_t),
+            shield_flash_tint_at(crest_t),
+            1e-6
+        ));
+        // Deterministic bits.
+        assert_eq!(
+            shield_fill_color_at(0.1, 0.3, 0.77).to_srgba(),
+            shield_fill_color_at(0.1, 0.3, 0.77).to_srgba()
+        );
     }
 
     #[test]
