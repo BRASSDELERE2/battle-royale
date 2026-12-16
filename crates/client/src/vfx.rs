@@ -203,8 +203,19 @@
 //! at mid-life -> 0.3x with zero rate slope at spawn and expiry, still
 //! positive so the tumble never reverses), so fresh pops spin fastest as they
 //! punch out and settle smoothly as they shrink; the legacy linear
-//! [`hit_pop_tumble_angle_scale`] stays for compatibility and tests. Pop scale,
-//! spin rates and per-weapon spin/life scales are unchanged.
+//! [`hit_pop_tumble_angle_scale`] stays for compatibility and tests. The pop
+//! diamond's scale also eases over its life via the pure guarded
+//! [`hit_pop_scale_eased`]`(killed, t)` helper, which warps normalized age
+//! through the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)` before the
+//! expand-and-shrink envelope: the pop grows in gently with zero slope at
+//! placement (instead of jumping from `0.3 * base` with nonzero velocity),
+//! peaks near mid-life (`base * 0.6375` at `t = 0.5`), and settles more
+//! quickly into the `0.05` floor near expiry (`base * 0.06998` at `t = 0.99`,
+//! already flooring by `t = 0.96`), while preserving the endpoints
+//! (`base * 0.3` at `t = 0`, `base * 0.07` at `t = 1`), midpoint and kill
+//! boost (`base` 1.0 killed vs 0.55 non-killed); the legacy linear
+//! [`hit_pop_scale`] stays for compatibility and tests. Spin rates and
+//! per-weapon spin/life scales are unchanged.
 //!
 //! Spark spawn pop: fresh [`ParticleKind::Spark`] particles also play a brief
 //! one-shot spawn scale pop via the pure guarded [`spark_spawn_pop_eased`]
@@ -815,7 +826,7 @@ pub enum VfxEvent {
     /// Pooled hit-confirm pop at `pos` plus its spark burst. `size_scale` is
     /// the per-weapon pop size/speed/count multiplier (see
     /// [`hit_pop_weapon_scale`]): it multiplies the diamond's
-    /// [`hit_pop_scale`] curve, the spark burst speed, the spark size and,
+    /// [`hit_pop_scale_eased`] curve, the spark burst speed, the spark size and,
     /// via [`hit_pop_spark_count_for`], the spark count before `vfx_density`
     /// scaling. It is sanitized at emit (non-finite falls back to 1.0, finite
     /// values clamp to `[0.5, 1.5]`).
@@ -1604,10 +1615,12 @@ pub fn hit_pop_spin_rates_for(killed: bool, weapon_id: &str) -> (f32, f32) {
     (yaw * scale, pitch * scale)
 }
 
-/// Scale of a hit pop at normalized age `t` in `0..=1` (clamped; non-finite
-/// `t` is treated as `0.0`). The curve expands quickly then shrinks out:
-/// `base * (0.3 + 1.1 * t) * max(1.0 - t * t, 0.05)`, where `base` comes
-/// from [`hit_pop_base_scale`].
+/// Legacy linear scale of a hit pop at normalized age `t` in `0..=1`
+/// (clamped; non-finite `t` is treated as `0.0`). The curve expands quickly
+/// then shrinks out: `base * (0.3 + 1.1 * t) * max(1.0 - t * t, 0.05)`, where
+/// `base` comes from [`hit_pop_base_scale`]. Kept for compatibility and
+/// tests; the runtime uses [`hit_pop_scale_eased`].
+#[allow(dead_code)] // legacy linear hit-pop scale curve kept for compatibility and tests; runtime uses hit_pop_scale_eased
 pub fn hit_pop_scale(killed: bool, t: f32) -> f32 {
     let t = if t.is_finite() {
         t.clamp(0.0, 1.0)
@@ -1615,6 +1628,29 @@ pub fn hit_pop_scale(killed: bool, t: f32) -> f32 {
         0.0
     };
     hit_pop_base_scale(killed) * (0.3 + 1.1 * t) * (1.0 - t * t).max(0.05)
+}
+
+/// Eased scale of a hit pop at normalized age `t` in `0..=1` (clamped;
+/// non-finite `t` is treated as `0.0`). The normalized age is first warped
+/// through the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`, then fed to
+/// the same expand-and-shrink envelope as [`hit_pop_scale`]:
+/// `base * (0.3 + 1.1 * s) * max(1.0 - s * s, 0.05)`, where `base` comes
+/// from [`hit_pop_base_scale`]. Because `s(t)` has zero slope at both ends,
+/// the diamond grows in gently from `base * 0.3` with no velocity jump at
+/// placement, peaks near mid-life (`base * 0.6375` at `t = 0.5`), and settles
+/// sooner into the `0.05` floor near expiry (`base * 0.07` at `t = 1.0`, the
+/// floor already holding by `t = 0.96`). Endpoints, midpoint and kill boost
+/// match the legacy curve; interior samples at `t = 0.25` (`base * 0.460355`)
+/// and `t = 0.75` (`base * 0.353806`) sit below the legacy curve. Always
+/// finite and positive.
+pub fn hit_pop_scale_eased(killed: bool, t: f32) -> f32 {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let s = t * t * (3.0 - 2.0 * t);
+    hit_pop_base_scale(killed) * (0.3 + 1.1 * s) * (1.0 - s * s).max(0.05)
 }
 
 /// Base spark count for a hit pop before density scaling. Killing blows
@@ -2950,7 +2986,10 @@ fn update_vfx(
         }
     }
 
-    // --- hit pops: expand fast, shrink out ---
+    // --- hit pops: expand gently, shrink out via the cubic smoothstep time
+    // warp in hit_pop_scale_eased (zero slope at placement, peak centered near
+    // mid-life, settles into the 0.05 floor near expiry; same endpoints,
+    // midpoint and kill boost as the legacy linear curve) ---
     for hp in pool.hit_pops.iter_mut() {
         if !hp.active {
             continue;
@@ -2966,7 +3005,7 @@ fn update_vfx(
         }
         let t = hp.age / life;
         let pop_scale = sanitize_impact_scale(hp.size_scale);
-        let s = hit_pop_scale(hp.killed, t) * pop_scale;
+        let s = hit_pop_scale_eased(hp.killed, t) * pop_scale;
         if let Ok((mut tf, _)) = transforms.get_mut(hp.entity) {
             tf.translation = hp.pos;
             let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
@@ -3325,8 +3364,8 @@ fn place_decal(
 /// [`hit_pop_life`] at use. `spin_scale` is the per-weapon tumble-spin
 /// multiplier and is sanitized the same way (see [`sanitize_impact_scale`])
 /// before it scales both axes of [`hit_pop_spin_rates`] at use. The
-/// [`hit_pop_scale`] curve is unchanged; the stored size scale multiplies the
-/// diamond's final size.
+/// [`hit_pop_scale_eased`] curve is used by the runtime; the stored size
+/// scale multiplies the diamond's final size.
 fn fire_hit_pop(
     pool: &mut VfxPool,
     pos: Vec3,
@@ -7481,6 +7520,129 @@ mod tests {
         // Normal hit at mid-life matches the old inline formula exactly.
         let old_mid = 0.55 * (0.3 + 1.1 * 0.5) * (1.0 - 0.25);
         assert!((hit_pop_scale(false, 0.5) - old_mid).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hit_pop_scale_eased_settles_smoothly() {
+        let hit_base = hit_pop_base_scale(false);
+        let kill_base = hit_pop_base_scale(true);
+        assert!((hit_base - 0.55).abs() < 1e-6);
+        assert!((kill_base - 1.0).abs() < 1e-6);
+
+        for killed in [false, true] {
+            let base = if killed { kill_base } else { hit_base };
+            // Non-finite t maps to t = 0.0 (legacy parity).
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let s = hit_pop_scale_eased(killed, bad);
+                assert!((s - hit_pop_scale_eased(killed, 0.0)).abs() < 1e-6);
+                assert!((s - base * 0.3).abs() < 1e-6);
+            }
+            assert!(
+                (hit_pop_scale_eased(killed, -1.0) - hit_pop_scale_eased(killed, 0.0)).abs() < 1e-6
+            );
+            assert!(
+                (hit_pop_scale_eased(killed, 2.0) - hit_pop_scale_eased(killed, 1.0)).abs() < 1e-6
+            );
+            assert!((hit_pop_scale_eased(killed, 0.0) - base * 0.3).abs() < 1e-6);
+            assert!((hit_pop_scale_eased(killed, 1.0) - base * 0.07).abs() < 1e-6);
+            assert!((hit_pop_scale_eased(killed, 0.5) - base * 0.6375).abs() < 1e-5);
+            // Smoothstep warp pulls t = 0.25 -> s = 0.15625 and
+            // t = 0.75 -> s = 0.84375 below the legacy curve.
+            assert!((hit_pop_scale_eased(killed, 0.25) - base * 0.460355).abs() < 1e-4);
+            assert!((hit_pop_scale_eased(killed, 0.75) - base * 0.353806).abs() < 1e-4);
+
+            // Zero slope at placement: stays near the 0.3*base spawn size.
+            let near_start = hit_pop_scale_eased(killed, 0.01);
+            assert!(near_start >= base * 0.3);
+            assert!(near_start <= base * 0.3 + 1e-3 * base);
+
+            // Settled onto the 0.05 floor near expiry.
+            let near_end = hit_pop_scale_eased(killed, 0.99);
+            assert!(near_end >= base * 0.069);
+            assert!(near_end <= base * 0.07 + 1e-6);
+
+            // 100-sample sweep: finite, positive and bounded (the minimum is
+            // at the 0.05 floor boundary s = sqrt(0.95): ~base * 0.068607,
+            // just under base * 0.069; the floor holds from there to t = 1).
+            for i in 0..100 {
+                let t = i as f32 / 99.0;
+                let s = hit_pop_scale_eased(killed, t);
+                assert!(s.is_finite() && s > 0.0, "eased scale at t={t}: {s}");
+                assert!(
+                    s >= base * 0.068 && s <= base * 0.64 + 1e-6,
+                    "eased scale out of bounds at t={t}: {s}"
+                );
+            }
+
+            // Deterministic pure function.
+            assert_eq!(
+                hit_pop_scale_eased(killed, 0.37).to_bits(),
+                hit_pop_scale_eased(killed, 0.37).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn hit_pop_scale_eased_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let hit_base = hit_pop_base_scale(false);
+        let kill_base = hit_pop_base_scale(true);
+        assert!((hit_base - 0.55).abs() < 1e-6);
+        assert!((kill_base - 1.0).abs() < 1e-6);
+
+        for killed in [false, true] {
+            let base = if killed { kill_base } else { hit_base };
+            // Endpoints, midpoint, clamp edges and non-finite inputs match legacy.
+            for t in [0.0_f32, 0.5, 1.0, -1.0, 2.0, f32::NAN, f32::INFINITY] {
+                let eased = hit_pop_scale_eased(killed, t);
+                let legacy = hit_pop_scale(killed, t);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "eased {eased} should match legacy {legacy} at t={t}"
+                );
+            }
+
+            // Interior smoothstep samples dip below legacy.
+            let q1 = hit_pop_scale_eased(killed, 0.25);
+            let legacy_q1 = hit_pop_scale(killed, 0.25);
+            assert!(q1 <= legacy_q1 - 1e-3);
+            assert!((q1 - base * 0.460355).abs() < 1e-4);
+
+            let q3 = hit_pop_scale_eased(killed, 0.75);
+            let legacy_q3 = hit_pop_scale(killed, 0.75);
+            assert!(q3 <= legacy_q3 - 1e-3);
+            assert!((q3 - base * 0.353806).abs() < 1e-4);
+
+            // Floor settled earlier near expiry.
+            let late = hit_pop_scale_eased(killed, 0.96);
+            let legacy_late = hit_pop_scale(killed, 0.96);
+            assert!(late <= legacy_late - 1e-3 * base);
+        }
+
+        // Kill-boost ratio preserved across the curve.
+        for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+            let ratio = hit_pop_scale_eased(true, t) / hit_pop_scale_eased(false, t);
+            assert!(
+                (ratio - kill_base / hit_base).abs() < 1e-5,
+                "kill boost ratio at t={t}: {ratio}"
+            );
+        }
+
+        // Bounds sweep across the full lifetime (floor-boundary minimum is
+        // ~base * 0.068607, so the lower bound is base * 0.068).
+        for i in 0..100 {
+            let t = i as f32 / 99.0;
+            let s = hit_pop_scale_eased(false, t);
+            assert!(
+                s >= hit_base * 0.068 - 1e-6 && s <= kill_base * 0.64 + 1e-6,
+                "eased scale out of bounds at t={t}: {s}"
+            );
+        }
+
+        // Deterministic pure function.
+        assert_eq!(
+            hit_pop_scale_eased(true, 0.37).to_bits(),
+            hit_pop_scale_eased(true, 0.37).to_bits()
+        );
     }
 
     #[test]
