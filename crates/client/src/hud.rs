@@ -383,9 +383,10 @@
 //!   crest). The legacy linear [`countdown_font_size`] / [`countdown_color`]
 //!   curves stay unchanged for compatibility and tests.
 //! - Death screen: the pooled centre `YOU DIED` text (`DeathText`, death red
-//!   [`DEATH_TEXT_RGB`]) is hidden while alive and fades its alpha linearly
-//!   from 0 to 1 over the first [`DEATH_FADE_S`] (0.45 s) after local death
-//!   ([`death_fade_alpha`] / [`death_color`]), then stays fully opaque;
+//!   [`DEATH_TEXT_RGB`]) is hidden while alive and eases its alpha from 0 to
+//!   1 via a cubic smoothstep over the first [`DEATH_FADE_S`] (0.45 s) after
+//!   local death ([`death_fade_alpha_eased`] / [`death_color_eased`]), then
+//!   stays fully opaque;
 //!   the death text also pops its font size at death from the 28 px base
 //!   ([`DEATH_BASE_FONT_PX`]) up to 35 px ([`DEATH_POP_SCALE_AMP`] = 0.25),
 //!   settling back to 28 px over [`DEATH_POP_S`] (0.45 s) via the pure
@@ -400,20 +401,25 @@
 //!   downward because screen Y grows downward); non-finite elapsed returns
 //!   0 px, bounded `0.0..=DEATH_SLIDE_PX`, resting at 0 afterwards. The
 //!   legacy linear [`death_font_size`] / [`death_slide_px`] helpers stay
-//!   unchanged for compatibility and tests. Fade alpha/colour helpers are
-//!   unchanged;
+//!   unchanged for compatibility and tests. The legacy linear fade
+//!   alpha/colour helpers [`death_fade_alpha`] / [`death_color`] /
+//!   [`death_text_color_at`] stay unchanged for compatibility and tests,
+//!   while runtime uses the eased smoothstep [`death_fade_alpha_eased`] /
+//!   [`death_color_eased`] / [`death_text_color_at_eased`] helpers;
 //!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
 //!   After (and during) the fade-in the label's colour is refreshed every
-//!   frame via the pure guarded [`death_text_color_at`]`(elapsed, t)` helper:
+//!   frame via the pure guarded [`death_text_color_at_eased`]`(elapsed, t)`
+//!   helper (same breathing phase, tint and alpha factor as the legacy
+//!   [`death_text_color_at`], applied to the eased base colour):
 //!   `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 trough, 1
 //!   crest; 3.2 rad/s, ~1.96 s cycle), each sRGB channel of
-//!   `death_color(elapsed)` is pulled toward [`DEATH_TEXT_TINT_CREST_RGB`]
+//!   `death_color_eased(elapsed)` is pulled toward [`DEATH_TEXT_TINT_CREST_RGB`]
 //!   (hot orange-red `[1.0, 0.52, 0.42]`) by `DEATH_TEXT_BREATH_PULL * s`
-//!   (0.35 at crest), and the fade-envelope alpha is multiplied by
+//!   (0.35 at crest), and the eased fade-envelope alpha is multiplied by
 //!   `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s`
 //!   (84%..100% of the fade alpha); non-finite `elapsed` or `t` returns the
-//!   unchanged `death_color(elapsed)` exactly; bounded between base and crest
-//!   per channel, alpha in 0..=fade alpha, periodic and deterministic. In sync
+//!   unchanged `death_color_eased(elapsed)` exactly; bounded between base and
+//!   crest per channel, alpha in 0..=fade alpha, periodic and deterministic. In sync
 //!   with that pulse the label's `UiTransform.scale` also breathes via the
 //!   pure guarded [`death_text_breath_scale`]`(t)` helper:
 //!   `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`
@@ -3084,13 +3090,15 @@ pub fn weapon_slots_font_size_for_eased(pop_timer: f32, weapon_id: &str) -> f32 
 }
 
 /// Centre death screen fade-in duration (seconds) after local death: the
-/// pooled death text (`DeathText`) ramps its alpha linearly from 0 to 1 over
-/// this window, then stays fully opaque ([`death_fade_alpha`] /
-/// [`death_color`]).
+/// pooled death text (`DeathText`) eases its alpha from 0 to 1 via a cubic
+/// smoothstep over this window ([`death_fade_alpha_eased`] /
+/// [`death_color_eased`]), then stays fully opaque; the legacy linear
+/// [`death_fade_alpha`] / [`death_color`] helpers stay unchanged for
+/// compatibility and tests.
 pub const DEATH_FADE_S: f32 = 0.45;
 /// Centre death screen red (`YOU DIED` + cause / placement line), matching
-/// the original spawn colour; [`death_color`] applies the fade-in alpha to
-/// this fixed hue.
+/// the original spawn colour; [`death_color_eased`] (runtime) and the legacy
+/// [`death_color`] apply the fade-in alpha to this fixed hue.
 pub const DEATH_TEXT_RGB: [f32; 3] = [1.0, 0.25, 0.2];
 /// Resting font size (px) of the centre death screen text once its arm-time
 /// pop has decayed; also the spawn size in `spawn_hud`. Both the runtime eased
@@ -3118,16 +3126,18 @@ pub const DEATH_POP_S: f32 = 0.45;
 pub const DEATH_SLIDE_PX: f32 = 10.0;
 /// Crest sRGB tint of the pooled death-screen `YOU DIED` label at the top of
 /// its breathing pulse: a brighter hot orange-red, interpolated from
-/// [`DEATH_TEXT_RGB`] (trough) by [`DEATH_TEXT_BREATH_PULL`] through
-/// [`death_text_color_at`].
+/// [`DEATH_TEXT_RGB`] (trough) by [`DEATH_TEXT_BREATH_PULL`] through the
+/// runtime [`death_text_color_at_eased`] (and the legacy
+/// [`death_text_color_at`]).
 pub const DEATH_TEXT_TINT_CREST_RGB: [f32; 3] = [1.0, 0.52, 0.42];
-/// Fractional pull of each sRGB channel of [`death_color`] toward
-/// [`DEATH_TEXT_TINT_CREST_RGB`] at the breathing crest (35%); 0 at the
-/// trough, synchronized with [`death_text_color_at`]'s alpha breath.
+/// Fractional pull of each sRGB channel of [`death_color_eased`] (and the
+/// legacy [`death_color`]) toward [`DEATH_TEXT_TINT_CREST_RGB`] at the
+/// breathing crest (35%); 0 at the trough, synchronized with the
+/// [`death_text_color_at_eased`] / [`death_text_color_at`] alpha breath.
 pub const DEATH_TEXT_BREATH_PULL: f32 = 0.35;
 /// Minimum alpha factor of the death-screen label's breathing envelope:
 /// the label's alpha oscillates between this fraction (0.84) and 100% of
-/// the [`death_fade_alpha`] fade envelope in sync with its tint breath.
+/// the [`death_fade_alpha_eased`] fade envelope in sync with its tint breath.
 pub const DEATH_TEXT_BREATH_MIN_ALPHA: f32 = 0.84;
 /// Angular rate (radians per second) of the death-screen label's breathing
 /// pulse: one full cycle is about 1.96 s at 3.2 rad/s.
@@ -3144,7 +3154,10 @@ pub const DEATH_TEXT_BREATH_SCALE_AMP: f32 = 0.02;
 /// death: non-finite or non-positive elapsed returns 0.0 (fully
 /// transparent); otherwise `(elapsed / DEATH_FADE_S).clamp(0.0, 1.0)` -
 /// linear ramp to fully opaque after [`DEATH_FADE_S`] (0.45 s). Bounded
-/// `0.0..=1.0`, finite and deterministic. Pure.
+/// `0.0..=1.0`, finite and deterministic. Pure. Legacy linear curve kept
+/// for compatibility and tests; runtime `update_hud` uses
+/// [`death_fade_alpha_eased`].
+#[allow(dead_code)] // legacy linear death fade curve kept for compatibility and tests; runtime uses death_fade_alpha_eased
 pub fn death_fade_alpha(elapsed: f32) -> f32 {
     if !elapsed.is_finite() || elapsed <= 0.0 {
         return 0.0;
@@ -3152,15 +3165,52 @@ pub fn death_fade_alpha(elapsed: f32) -> f32 {
     (elapsed / DEATH_FADE_S).clamp(0.0, 1.0)
 }
 
+/// Eased fade-in alpha for the centre death screen `elapsed` seconds after
+/// local death, used by the runtime `update_hud` / `spawn_hud`: non-finite
+/// or non-positive elapsed returns 0.0 (fully transparent); otherwise
+/// `f = (elapsed / DEATH_FADE_S).clamp(0.0, 1.0)` and the cubic smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)` gives the alpha. Eases in gently from
+/// death and settles softly to fully opaque after [`DEATH_FADE_S`]
+/// (0.45 s), with zero velocity at both ends. Matches the legacy linear
+/// [`death_fade_alpha`] at the endpoints and midpoint (0.5 at 0.225 s),
+/// stays below it early (0.15625 vs 0.25 at quarter window) and above it
+/// late (0.84375 vs 0.75 at three-quarter window). Bounded `0.0..=1.0`,
+/// non-decreasing in `elapsed`, finite, deterministic. Pure.
+pub fn death_fade_alpha_eased(elapsed: f32) -> f32 {
+    if !elapsed.is_finite() || elapsed <= 0.0 {
+        return 0.0;
+    }
+    let f = (elapsed / DEATH_FADE_S).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Colour of the centre death screen at `elapsed` seconds after local
 /// death: [`DEATH_TEXT_RGB`] at [`death_fade_alpha`]`(elapsed)` opacity.
-/// Always finite and deterministic; alpha in `0.0..=1.0`. Pure.
+/// Always finite and deterministic; alpha in `0.0..=1.0`. Pure. Legacy
+/// linear curve kept for compatibility and tests; runtime `spawn_hud` uses
+/// [`death_color_eased`].
+#[allow(dead_code)] // legacy linear death colour curve kept for compatibility and tests; runtime uses death_color_eased
 pub fn death_color(elapsed: f32) -> Color {
     Color::srgba(
         DEATH_TEXT_RGB[0],
         DEATH_TEXT_RGB[1],
         DEATH_TEXT_RGB[2],
         death_fade_alpha(elapsed),
+    )
+}
+
+/// Eased colour of the centre death screen at `elapsed` seconds after local
+/// death, used by the runtime `spawn_hud`: [`DEATH_TEXT_RGB`] at
+/// [`death_fade_alpha_eased`]`(elapsed)` opacity. Same fixed hue as the
+/// legacy [`death_color`]; only the alpha envelope follows the eased
+/// smoothstep curve. Always finite and deterministic; alpha in
+/// `0.0..=1.0`. Pure.
+pub fn death_color_eased(elapsed: f32) -> Color {
+    Color::srgba(
+        DEATH_TEXT_RGB[0],
+        DEATH_TEXT_RGB[1],
+        DEATH_TEXT_RGB[2],
+        death_fade_alpha_eased(elapsed),
     )
 }
 
@@ -3177,12 +3227,49 @@ pub fn death_color(elapsed: f32) -> Color {
 /// each breath crest and returns to its base red through the trough. Always
 /// finite, every channel bounded between base and crest, alpha in
 /// `0.0..=death_fade_alpha(elapsed)`, periodic with `TAU /
-/// DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure.
+/// DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure. Legacy linear curve
+/// kept for compatibility and tests; runtime `update_hud` uses
+/// [`death_text_color_at_eased`].
+#[allow(dead_code)] // legacy linear death text colour curve kept for compatibility and tests; runtime uses death_text_color_at_eased
 pub fn death_text_color_at(elapsed: f32, t: f32) -> Color {
     if !elapsed.is_finite() || !t.is_finite() {
         return death_color(elapsed);
     }
     let base = death_color(elapsed).to_srgba();
+    let s = 0.5 + 0.5 * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin();
+    let k = DEATH_TEXT_BREATH_PULL * s;
+    let breath = DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s;
+    Color::srgba(
+        base.red + (DEATH_TEXT_TINT_CREST_RGB[0] - base.red) * k,
+        base.green + (DEATH_TEXT_TINT_CREST_RGB[1] - base.green) * k,
+        base.blue + (DEATH_TEXT_TINT_CREST_RGB[2] - base.blue) * k,
+        base.alpha * breath,
+    )
+}
+
+/// Eased breathing colour of the death-screen `YOU DIED` label at dead-time
+/// `elapsed` seconds and wall-clock time `t` seconds, used by runtime
+/// `update_hud`: non-finite `elapsed` or `t` returns the unchanged
+/// [`death_color_eased`]`(elapsed)` exactly (no pulse). Otherwise
+/// `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 at the breath
+/// trough, 1 at the crest), `k = DEATH_TEXT_BREATH_PULL * s`, each sRGB
+/// channel of `death_color_eased(elapsed)` is lerped
+/// `base + (crest - base) * k` toward [`DEATH_TEXT_TINT_CREST_RGB`], and the
+/// alpha is the eased [`death_fade_alpha_eased`] envelope multiplied by the
+/// breathing factor `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 -
+/// DEATH_TEXT_BREATH_MIN_ALPHA) * s` (84%..=100% of the eased fade alpha).
+/// Uses the same breathing phase, tint and alpha factor as the legacy
+/// [`death_text_color_at`] applied to the eased base colour: at full fade
+/// (`elapsed >= DEATH_FADE_S`) it equals the legacy helper exactly, and its
+/// RGB channels match it at every `(elapsed, t)` while only the envelope
+/// alpha differs. Always finite, every channel bounded between base and
+/// crest, alpha in `[base_alpha * DEATH_TEXT_BREATH_MIN_ALPHA, base_alpha]`,
+/// periodic with `TAU / DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn death_text_color_at_eased(elapsed: f32, t: f32) -> Color {
+    if !elapsed.is_finite() || !t.is_finite() {
+        return death_color_eased(elapsed);
+    }
+    let base = death_color_eased(elapsed).to_srgba();
     let s = 0.5 + 0.5 * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin();
     let k = DEATH_TEXT_BREATH_PULL * s;
     let breath = DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s;
@@ -6406,7 +6493,7 @@ fn spawn_hud(mut commands: Commands) {
         "death",
         abs(Val::Percent(40.0), Val::Percent(40.0), Val::Auto, Val::Auto),
         DEATH_BASE_FONT_PX,
-        death_color(DEATH_FADE_S),
+        death_color_eased(DEATH_FADE_S),
     );
     commands
         .entity(e)
@@ -7627,11 +7714,13 @@ fn update_hud(
             {
                 **text = s.clone();
             }
-            // Fade in from transparent over the first DEATH_FADE_S seconds
-            // after death, with a gentle synchronized tint/alpha breathing
-            // pulse layered on the fade envelope for the whole death screen.
+            // Ease in from transparent over the first DEATH_FADE_S seconds
+            // after death with a cubic smoothstep (zero velocity at death and
+            // at full opacity), with a gentle synchronized tint/alpha
+            // breathing pulse layered on the eased fade envelope for the
+            // whole death screen.
             if let Some(mut c) = color {
-                c.0 = death_text_color_at(hud.death_fade_timer, t);
+                c.0 = death_text_color_at_eased(hud.death_fade_timer, t);
             }
             // Start-punch size pop: peaks at death and settles back to the base
             // size over the death fade-in window on the eased quadratic runtime
@@ -15676,6 +15765,289 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn death_eased_fade_settles_smoothly() {
+        use std::f32::consts::TAU;
+
+        let fade_s = DEATH_FADE_S;
+        let rgb = DEATH_TEXT_RGB;
+        let pmin = DEATH_TEXT_BREATH_MIN_ALPHA;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let crest = DEATH_TEXT_TINT_CREST_RGB;
+        assert!((fade_s - 0.45).abs() < 1e-6, "fade_s={fade_s}");
+        assert!((pmin - 0.84).abs() < 1e-6, "pmin={pmin}");
+        assert!((rate - 3.2).abs() < 1e-6, "rate={rate}");
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(death_fade_alpha_eased(bad), 0.0, "bad elapsed={bad}");
+        }
+        for hold in [fade_s, 0.6, 1.2] {
+            let a = death_fade_alpha_eased(hold);
+            assert!((a - 1.0).abs() < 1e-6, "hold={hold} a={a}");
+        }
+        let mid = death_fade_alpha_eased(fade_s * 0.5);
+        assert!((mid - 0.5).abs() < 1e-5, "mid={mid}");
+        let late = death_fade_alpha_eased(fade_s * 0.75);
+        assert!((late - 0.84375).abs() < 1e-5, "late={late}");
+        let early = death_fade_alpha_eased(fade_s * 0.25);
+        assert!((early - 0.15625).abs() < 1e-5, "early={early}");
+
+        // 100-sample sweep: finite, bounded, non-decreasing, deterministic.
+        let mut prev = -1.0f32;
+        for i in 0..100 {
+            let elapsed = fade_s * i as f32 / 99.0;
+            let v = death_fade_alpha_eased(elapsed);
+            assert!(v.is_finite(), "i={i} v={v}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "i={i} elapsed={elapsed} v={v}"
+            );
+            assert!(v >= prev - 1e-5, "i={i} v={v} prev={prev}");
+            assert_eq!(
+                v.to_bits(),
+                death_fade_alpha_eased(elapsed).to_bits(),
+                "i={i} not deterministic"
+            );
+            prev = v;
+        }
+
+        // Colour: fixed RGB, alpha tracks the eased curve.
+        for elapsed in [
+            0.0f32,
+            fade_s * 0.25,
+            fade_s * 0.5,
+            fade_s * 0.75,
+            fade_s,
+            fade_s * 1.5,
+            -0.1,
+            f32::NAN,
+        ] {
+            let c = death_color_eased(elapsed).to_srgba();
+            for (got, want, name) in [
+                (c.red, rgb[0], "red"),
+                (c.green, rgb[1], "green"),
+                (c.blue, rgb[2], "blue"),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "elapsed={elapsed} {name} got={got} want={want}"
+                );
+            }
+            let want_a = death_fade_alpha_eased(elapsed);
+            assert!(
+                (c.alpha - want_a).abs() < 1e-6,
+                "elapsed={elapsed} alpha={} want={want_a}",
+                c.alpha
+            );
+        }
+
+        // Text colour: non-finite guards return the eased base colour.
+        for (elapsed, t) in [
+            (f32::NAN, 0.3f32),
+            (0.2, f32::NAN),
+            (f32::INFINITY, 0.0),
+            (0.3, f32::NEG_INFINITY),
+        ] {
+            let got = death_text_color_at_eased(elapsed, t).to_srgba();
+            let want = death_color_eased(elapsed).to_srgba();
+            for (g, w, name) in [
+                (got.red, want.red, "red"),
+                (got.green, want.green, "green"),
+                (got.blue, want.blue, "blue"),
+                (got.alpha, want.alpha, "alpha"),
+            ] {
+                assert!(
+                    (g - w).abs() < 1e-6,
+                    "elapsed={elapsed} t={t} {name} got={g} want={w}"
+                );
+            }
+        }
+
+        // Breathing alpha formula, bounds and tint channels.
+        for elapsed in [fade_s * 0.25, fade_s * 0.5, fade_s * 0.75, fade_s] {
+            let base = death_color_eased(elapsed).to_srgba();
+            for t in [0.0f32, 0.31, 1.7] {
+                let got = death_text_color_at_eased(elapsed, t).to_srgba();
+                let s = 0.5 + 0.5 * (t * rate).sin();
+                let want_a = base.alpha * (pmin + (1.0 - pmin) * s);
+                assert!(
+                    (got.alpha - want_a).abs() < 1e-5,
+                    "elapsed={elapsed} t={t} alpha={} want={want_a}",
+                    got.alpha
+                );
+                assert!(
+                    (base.alpha * pmin - 1e-5..=base.alpha + 1e-5).contains(&got.alpha),
+                    "elapsed={elapsed} t={t} alpha={} base={} pmin={pmin}",
+                    got.alpha,
+                    base.alpha
+                );
+                for (i, (c, base_c)) in [
+                    (got.red, base.red),
+                    (got.green, base.green),
+                    (got.blue, base.blue),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let lo = base_c.min(crest[i]) - 1e-5;
+                    let hi = base_c.max(crest[i]) + 1e-5;
+                    assert!(
+                        (lo..=hi).contains(&c),
+                        "elapsed={elapsed} t={t} ch={i} c={c} lo={lo} hi={hi}"
+                    );
+                }
+            }
+        }
+
+        // Periodic over one full breath cycle.
+        let period = TAU / rate;
+        let a = death_text_color_at_eased(fade_s, 0.31).to_srgba();
+        let b = death_text_color_at_eased(fade_s, 0.31 + period).to_srgba();
+        for (got, want) in [
+            (a.red, b.red),
+            (a.green, b.green),
+            (a.blue, b.blue),
+            (a.alpha, b.alpha),
+        ] {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "period mismatch got={got} want={want}"
+            );
+        }
+
+        // Deterministic repeated calls.
+        let tc1 = death_text_color_at_eased(0.3, 0.31).to_srgba();
+        let tc2 = death_text_color_at_eased(0.3, 0.31).to_srgba();
+        assert_eq!(tc1.red.to_bits(), tc2.red.to_bits());
+        assert_eq!(tc1.green.to_bits(), tc2.green.to_bits());
+        assert_eq!(tc1.blue.to_bits(), tc2.blue.to_bits());
+        assert_eq!(tc1.alpha.to_bits(), tc2.alpha.to_bits());
+        let bc1 = death_color_eased(0.3).to_srgba();
+        let bc2 = death_color_eased(0.3).to_srgba();
+        assert_eq!(bc1.red.to_bits(), bc2.red.to_bits());
+        assert_eq!(bc1.green.to_bits(), bc2.green.to_bits());
+        assert_eq!(bc1.blue.to_bits(), bc2.blue.to_bits());
+        assert_eq!(bc1.alpha.to_bits(), bc2.alpha.to_bits());
+    }
+
+    #[test]
+    fn death_eased_fade_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade_s = DEATH_FADE_S;
+
+        // Alpha endpoints and midpoint parity.
+        for elapsed in [0.0f32, -0.1, fade_s, fade_s * 2.0] {
+            let eased = death_fade_alpha_eased(elapsed);
+            let legacy = death_fade_alpha(elapsed);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "elapsed={elapsed} eased={eased} legacy={legacy}"
+            );
+        }
+        let eased_mid = death_fade_alpha_eased(fade_s * 0.5);
+        let legacy_mid = death_fade_alpha(fade_s * 0.5);
+        assert!(
+            (eased_mid - legacy_mid).abs() < 1e-5,
+            "mid eased={eased_mid} legacy={legacy_mid}"
+        );
+
+        // Interior smoothstep: dimmer early, brighter late.
+        let eased_late = death_fade_alpha_eased(fade_s * 0.75);
+        let legacy_late = death_fade_alpha(fade_s * 0.75);
+        assert!(
+            eased_late >= legacy_late + 1e-3 && eased_late <= 1.0 + 1e-5,
+            "late eased={eased_late} legacy={legacy_late}"
+        );
+        let eased_early = death_fade_alpha_eased(fade_s * 0.25);
+        let legacy_early = death_fade_alpha(fade_s * 0.25);
+        assert!(
+            eased_early <= legacy_early - 1e-3 && eased_early >= -1e-5,
+            "early eased={eased_early} legacy={legacy_early}"
+        );
+
+        // Colour endpoints: same RGB, same alpha.
+        for elapsed in [0.0f32, fade_s, fade_s * 2.0] {
+            let eased = death_color_eased(elapsed).to_srgba();
+            let legacy = death_color(elapsed).to_srgba();
+            for (g, w, name) in [
+                (eased.red, legacy.red, "red"),
+                (eased.green, legacy.green, "green"),
+                (eased.blue, legacy.blue, "blue"),
+                (eased.alpha, legacy.alpha, "alpha"),
+            ] {
+                assert!(
+                    (g - w).abs() < 1e-6,
+                    "elapsed={elapsed} {name} eased={g} legacy={w}"
+                );
+            }
+        }
+        let eased_mid = death_color_eased(fade_s * 0.5).to_srgba().alpha;
+        let legacy_mid = death_color(fade_s * 0.5).to_srgba().alpha;
+        assert!(
+            (eased_mid - legacy_mid).abs() < 1e-5,
+            "mid alpha eased={eased_mid} legacy={legacy_mid}"
+        );
+        let eased_late = death_color_eased(fade_s * 0.75).to_srgba().alpha;
+        let legacy_late = death_color(fade_s * 0.75).to_srgba().alpha;
+        assert!(
+            eased_late >= legacy_late + 1e-3,
+            "late alpha eased={eased_late} legacy={legacy_late}"
+        );
+        let eased_early = death_color_eased(fade_s * 0.25).to_srgba().alpha;
+        let legacy_early = death_color(fade_s * 0.25).to_srgba().alpha;
+        assert!(
+            eased_early <= legacy_early - 1e-3,
+            "early alpha eased={eased_early} legacy={legacy_early}"
+        );
+
+        // Text colour at full fade equals legacy exactly.
+        for t in [0.0f32, 0.19, 0.31, 1.7] {
+            let eased = death_text_color_at_eased(fade_s, t).to_srgba();
+            let legacy = death_text_color_at(fade_s, t).to_srgba();
+            for (g, w, name) in [
+                (eased.red, legacy.red, "red"),
+                (eased.green, legacy.green, "green"),
+                (eased.blue, legacy.blue, "blue"),
+                (eased.alpha, legacy.alpha, "alpha"),
+            ] {
+                assert!((g - w).abs() < 1e-5, "t={t} {name} eased={g} legacy={w}");
+            }
+        }
+
+        // Text alpha follows the eased envelope inside the fade window.
+        let eased_late = death_text_color_at_eased(fade_s * 0.75, 0.31)
+            .to_srgba()
+            .alpha;
+        let legacy_late = death_text_color_at(fade_s * 0.75, 0.31).to_srgba().alpha;
+        assert!(
+            eased_late >= legacy_late + 1e-3,
+            "late text alpha eased={eased_late} legacy={legacy_late}"
+        );
+        let eased_early = death_text_color_at_eased(fade_s * 0.25, 0.31)
+            .to_srgba()
+            .alpha;
+        let legacy_early = death_text_color_at(fade_s * 0.25, 0.31).to_srgba().alpha;
+        assert!(
+            eased_early <= legacy_early - 1e-3,
+            "early text alpha eased={eased_early} legacy={legacy_early}"
+        );
+
+        // Interior RGB matches legacy; repeated calls are bit-identical.
+        let eased = death_text_color_at_eased(fade_s * 0.3, 0.31).to_srgba();
+        let legacy = death_text_color_at(fade_s * 0.3, 0.31).to_srgba();
+        for (g, w, name) in [
+            (eased.red, legacy.red, "red"),
+            (eased.green, legacy.green, "green"),
+            (eased.blue, legacy.blue, "blue"),
+        ] {
+            assert!((g - w).abs() < 1e-5, "interior {name} eased={g} legacy={w}");
+        }
+        let again = death_text_color_at_eased(fade_s * 0.3, 0.31).to_srgba();
+        assert_eq!(eased.red.to_bits(), again.red.to_bits());
+        assert_eq!(eased.green.to_bits(), again.green.to_bits());
+        assert_eq!(eased.blue.to_bits(), again.blue.to_bits());
+        assert_eq!(eased.alpha.to_bits(), again.alpha.to_bits());
     }
 
     #[test]
