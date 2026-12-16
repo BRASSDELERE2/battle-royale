@@ -40,9 +40,13 @@
 //! [`grapple_rope_color_at`].
 //!
 //! Viewmodel walk bob: the first-person weapon's horizontal and vertical bob
-//! offsets come from [`viewmodel_bob_offsets`], whose amplitude is scaled per
-//! weapon by [`viewmodel_bob_scale`] (sniper steadiest, SMG liveliest, rifle
-//! baseline); the shared camera bob stays independent of weapon.
+//! offsets come from [`viewmodel_bob_offsets_eased`], whose amplitude is
+//! scaled per weapon by [`viewmodel_bob_scale`] (sniper steadiest, SMG
+//! liveliest, rifle baseline). The speed response is cubic-smoothstep eased
+//! via [`viewmodel_bob_weight_eased`] over the 7.0 m/s reference speed so the
+//! bob has zero slope at rest and at full sprint speed, while the legacy
+//! linear [`viewmodel_bob_offsets`] stays unchanged for compatibility and
+//! tests; the shared camera bob stays independent of weapon.
 //!
 //! Viewmodel idle sway: the standing-still breathing drift comes from
 //! [`viewmodel_idle_sway`], i.e. [`idle_sway`]'s Lissajous offset scaled per
@@ -4322,6 +4326,23 @@ pub fn viewmodel_bob_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Eased viewmodel walk-bob amplitude weight in `0.0..=1.0` for horizontal
+/// `speed` (m/s) over the 7.0 m/s reference speed: normalize
+/// `s = (speed.max(0.0) / 7.0).clamp(0.0, 1.0)` and apply the cubic
+/// smoothstep `s * s * (3.0 - 2.0 * s)`. The weight fades in with zero slope
+/// at rest and flattens with zero slope at full sprint speed while keeping
+/// the linear curve's midpoint (`3.5 m/s -> 0.5`, quarter 0.15625 vs 0.25,
+/// three-quarter 0.84375 vs 0.75). Non-finite `speed` yields `0.0`; `speed <= 0`
+/// yields `0.0` and `speed >= 7.0` yields `1.0`. Always finite and bounded
+/// `0.0..=1.0`, non-decreasing in `speed`; pure and deterministic.
+pub fn viewmodel_bob_weight_eased(speed: f32) -> f32 {
+    if !speed.is_finite() {
+        return 0.0;
+    }
+    let s = (speed.max(0.0) / 7.0).clamp(0.0, 1.0);
+    s * s * (3.0 - 2.0 * s)
+}
+
 /// Horizontal and vertical viewmodel walk-bob offsets `(bob_x, bob_y)` in
 /// metres for `bob_phase`, horizontal `speed` (m/s) and `weapon_id`:
 /// `amt = (speed / 7.0).clamp(0.0, 1.0)` (non-finite speed -> 0.0),
@@ -4329,7 +4350,10 @@ pub fn viewmodel_bob_scale(weapon_id: &str) -> f32 {
 /// `bob_x = sin(bob_phase) * 0.008 * amt * scale`,
 /// `bob_y = sin(bob_phase * 2.0) * 0.012 * amt * scale`.
 /// Non-finite `bob_phase` yields `(0.0, 0.0)`. Always finite and bounded
-/// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`). Pure.
+/// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`). Legacy linear speed
+/// curve kept unchanged for compatibility and tests; runtime uses
+/// [`viewmodel_bob_offsets_eased`]. Pure.
+#[allow(dead_code)] // legacy linear viewmodel bob curve kept for compatibility and tests; runtime uses viewmodel_bob_offsets_eased
 pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f32, f32) {
     if !bob_phase.is_finite() {
         return (0.0, 0.0);
@@ -4340,6 +4364,30 @@ pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f3
         0.0
     };
     let amt = (speed / 7.0).clamp(0.0, 1.0);
+    let scale = viewmodel_bob_scale(weapon_id);
+    (
+        bob_phase.sin() * 0.008 * amt * scale,
+        (bob_phase * 2.0).sin() * 0.012 * amt * scale,
+    )
+}
+
+/// Horizontal and vertical viewmodel walk-bob offsets `(bob_x, bob_y)` in
+/// metres using the cubic smoothstep speed response: same guards and phase as
+/// [`viewmodel_bob_offsets`] (non-finite `bob_phase` yields `(0.0, 0.0)`),
+/// `amt = viewmodel_bob_weight_eased(speed)`, `scale = viewmodel_bob_scale(weapon_id)`,
+/// `bob_x = sin(bob_phase) * 0.008 * amt * scale`,
+/// `bob_y = sin(bob_phase * 2.0) * 0.012 * amt * scale`. Matches the legacy
+/// linear curve at rest, at half speed and at/above 7.0 m/s; eases gentler
+/// below half speed (quarter speed weight 0.15625 vs 0.25) and settles in
+/// sooner above half (three-quarter weight 0.84375 vs 0.75), with zero slope
+/// in speed at rest and at full sprint speed. Always finite and bounded
+/// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`); pure and
+/// deterministic.
+pub fn viewmodel_bob_offsets_eased(bob_phase: f32, speed: f32, weapon_id: &str) -> (f32, f32) {
+    if !bob_phase.is_finite() {
+        return (0.0, 0.0);
+    }
+    let amt = viewmodel_bob_weight_eased(speed);
     let scale = viewmodel_bob_scale(weapon_id);
     (
         bob_phase.sin() * 0.008 * amt * scale,
@@ -6385,8 +6433,11 @@ fn update_viewmodel(
     let speed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
     let bob_amt = (speed / 7.0).clamp(0.0, 1.0);
     // Walk-bob amplitude scales per weapon (heavy guns steadier, SMG
-    // livelier) while the shared camera bob stays unchanged.
-    let (bob_x, bob_y) = viewmodel_bob_offsets(local.bob_phase, speed, &local.weapon.id);
+    // livelier) and eases with horizontal speed through the cubic smoothstep
+    // `viewmodel_bob_weight_eased`, so it has zero slope at rest and at full
+    // sprint speed while matching the legacy curve at the endpoints and
+    // midpoint; the shared camera bob stays unchanged.
+    let (bob_x, bob_y) = viewmodel_bob_offsets_eased(local.bob_phase, speed, &local.weapon.id);
     // Idle breathing sway: a tiny slow Lissajous drift while standing
     // still, fading linearly to exactly zero as movement reaches sprint
     // speed (where the walk bob above dominates). Amplitude scales per
@@ -14438,6 +14489,227 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn viewmodel_bob_weight_eased_settles_smoothly() {
+        // Non-finite speeds guard to exactly zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let v = viewmodel_bob_weight_eased(bad);
+            assert_eq!(v, 0.0, "{bad}");
+        }
+        // Rest and negative speeds guard to exactly zero.
+        for speed in [0.0f32, -5.0] {
+            let v = viewmodel_bob_weight_eased(speed);
+            assert_eq!(v, 0.0, "{speed}");
+        }
+        // Full sprint speed and anything above clamp to exactly one.
+        for speed in [7.0f32, 100.0] {
+            let v = viewmodel_bob_weight_eased(speed);
+            assert!((v - 1.0).abs() < 1e-6, "{speed}: {v}");
+        }
+        // Cubic smoothstep samples: quarter 0.15625, midpoint 0.5,
+        // three-quarter 0.84375.
+        let quarter = viewmodel_bob_weight_eased(1.75);
+        assert!((quarter - 0.15625).abs() < 1e-5, "quarter {quarter}");
+        let midpoint = viewmodel_bob_weight_eased(3.5);
+        assert!((midpoint - 0.5).abs() < 1e-5, "midpoint {midpoint}");
+        let three = viewmodel_bob_weight_eased(5.25);
+        assert!((three - 0.84375).abs() < 1e-5, "three {three}");
+        // Near rest the eased curve is far below the linear 1/100 weight and
+        // near full sprint it is already essentially settled.
+        let near_rest = viewmodel_bob_weight_eased(0.07);
+        assert!((0.0..=1e-3).contains(&near_rest), "near rest {near_rest}");
+        let near_full = viewmodel_bob_weight_eased(6.93);
+        assert!(
+            (0.999..=1.0 + 1e-5).contains(&near_full),
+            "near full {near_full}"
+        );
+        // Sweep the whole 0..=7 m/s range: finite, bounded, non-decreasing.
+        let full = 7.0f32;
+        let mut prev = -1.0f32;
+        for i in 0..100 {
+            let speed = full * i as f32 / 99.0;
+            let v = viewmodel_bob_weight_eased(speed);
+            assert!(v.is_finite(), "speed {speed}: {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "speed {speed}: {v}");
+            assert!(v >= prev - 1e-5, "speed {speed}: {v} < {prev}");
+            prev = v;
+        }
+        // Deterministic: repeated calls are bit-identical.
+        assert_eq!(
+            viewmodel_bob_weight_eased(1.234).to_bits(),
+            viewmodel_bob_weight_eased(1.234).to_bits()
+        );
+    }
+
+    #[test]
+    fn viewmodel_bob_offsets_eased_matches_legacy_and_smoothsteps_interior() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+        let full = 7.0f32;
+        let quarter = full * 0.25;
+        let half = full * 0.5;
+        let three = full * 0.75;
+        let phase_x = FRAC_PI_2;
+        let phase_diag = FRAC_PI_4;
+
+        // Endpoint and guard parity with the legacy linear curve: rest, full
+        // speed for every weapon, above full speed, and degenerate inputs.
+        let parity_cases = [
+            (phase_x, 0.0f32, "rifle"),
+            (phase_x, full * 2.0, "smg"),
+            (phase_x, -5.0, "smg"),
+            (phase_x, f32::NAN, "smg"),
+            (phase_x, f32::INFINITY, "smg"),
+            (f32::NAN, full, "smg"),
+            (f32::INFINITY, full, "smg"),
+            (f32::NEG_INFINITY, full, "smg"),
+            (phase_diag, full, "sniper"),
+            (phase_diag, full, "smg"),
+        ];
+        for (phase, speed, id) in parity_cases {
+            let eased = viewmodel_bob_offsets_eased(phase, speed, id);
+            let legacy = viewmodel_bob_offsets(phase, speed, id);
+            assert!(
+                (eased.0 - legacy.0).abs() < 1e-6 && (eased.1 - legacy.1).abs() < 1e-6,
+                "{id} phase {phase} speed {speed}: {eased:?} vs {legacy:?}"
+            );
+        }
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", ""] {
+            let eased = viewmodel_bob_offsets_eased(phase_x, full, id);
+            let legacy = viewmodel_bob_offsets(phase_x, full, id);
+            assert!(
+                (eased.0 - legacy.0).abs() < 1e-6 && (eased.1 - legacy.1).abs() < 1e-6,
+                "{id}: {eased:?} vs {legacy:?}"
+            );
+        }
+        // Exact zero guards for non-finite phase, non-finite speed and
+        // non-positive speed.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_bob_offsets_eased(bad, full, "smg"),
+                (0.0, 0.0),
+                "phase {bad}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                viewmodel_bob_offsets_eased(phase_diag, bad, "smg"),
+                (0.0, 0.0),
+                "speed {bad}"
+            );
+        }
+        for speed in [0.0f32, -5.0] {
+            assert_eq!(
+                viewmodel_bob_offsets_eased(phase_diag, speed, "smg"),
+                (0.0, 0.0),
+                "speed {speed}"
+            );
+        }
+        // Midpoint parity: half speed matches the legacy linear curve within
+        // rounding while the interior is eased.
+        for (phase, id) in [(phase_x, "rifle"), (phase_diag, "smg")] {
+            let eased = viewmodel_bob_offsets_eased(phase, half, id);
+            let legacy = viewmodel_bob_offsets(phase, half, id);
+            assert!(
+                (eased.0 - legacy.0).abs() < 1e-6 && (eased.1 - legacy.1).abs() < 1e-6,
+                "{id}: {eased:?} vs {legacy:?}"
+            );
+        }
+        // Quarter speed: eased bob is gentler than the linear curve (0.00125
+        // vs 0.002 horizontally at PI/2; 0.001875 vs 0.003 vertically at PI/4).
+        let eased_q = viewmodel_bob_offsets_eased(phase_x, quarter, "rifle");
+        let legacy_q = viewmodel_bob_offsets(phase_x, quarter, "rifle");
+        assert!(
+            eased_q.0 <= legacy_q.0 - 1e-4,
+            "quarter x {} vs {}",
+            eased_q.0,
+            legacy_q.0
+        );
+        assert!(
+            (eased_q.0 - 0.00125).abs() < 1e-5,
+            "quarter x {}",
+            eased_q.0
+        );
+        assert!(eased_q.1.abs() < 1e-6, "quarter y {}", eased_q.1);
+        let eased_dq = viewmodel_bob_offsets_eased(phase_diag, quarter, "rifle");
+        let legacy_dq = viewmodel_bob_offsets(phase_diag, quarter, "rifle");
+        assert!(
+            eased_dq.1 <= legacy_dq.1 - 1e-4,
+            "diag quarter y {} vs {}",
+            eased_dq.1,
+            legacy_dq.1
+        );
+        assert!(
+            (eased_dq.1 - 0.001875).abs() < 1e-5,
+            "diag quarter y {}",
+            eased_dq.1
+        );
+        // Three-quarter speed: eased bob settles in sooner than linear
+        // (0.00675 vs 0.006 horizontally; 0.010125 vs 0.009 vertically).
+        let eased_t = viewmodel_bob_offsets_eased(phase_x, three, "rifle");
+        let legacy_t = viewmodel_bob_offsets(phase_x, three, "rifle");
+        assert!(
+            eased_t.0 >= legacy_t.0 + 1e-4,
+            "three-quarter x {} vs {}",
+            eased_t.0,
+            legacy_t.0
+        );
+        assert!(
+            (eased_t.0 - 0.00675).abs() < 1e-5,
+            "three-quarter x {}",
+            eased_t.0
+        );
+        let eased_dt = viewmodel_bob_offsets_eased(phase_diag, three, "rifle");
+        let legacy_dt = viewmodel_bob_offsets(phase_diag, three, "rifle");
+        assert!(
+            eased_dt.1 >= legacy_dt.1 + 1e-4,
+            "diag three-quarter y {} vs {}",
+            eased_dt.1,
+            legacy_dt.1
+        );
+        assert!(
+            (eased_dt.1 - 0.010125).abs() < 1e-5,
+            "diag three-quarter y {}",
+            eased_dt.1
+        );
+        // Per-weapon quarter-speed horizontal bob preserves the bob scale
+        // multipliers: sniper 0.75, lmg 0.85, shotgun 0.9, smg 1.15,
+        // rifle/empty 1.0.
+        for (id, expected) in [
+            ("sniper", 0.0009375f32),
+            ("lmg", 0.0010625),
+            ("shotgun", 0.001125),
+            ("smg", 0.0014375),
+            ("rifle", 0.00125),
+            ("", 0.00125),
+        ] {
+            let (x, _) = viewmodel_bob_offsets_eased(phase_x, quarter, id);
+            assert!((x - expected).abs() < 1e-6, "{id} x {x} vs {expected}");
+        }
+        // Bounds sweep across weapons, phases and speeds: always finite and
+        // within the 1.5x amplitude bounds.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", ""] {
+            for phase in [0.0f32, FRAC_PI_4, FRAC_PI_2, 3.0 * FRAC_PI_4, PI] {
+                for speed in [0.0f32, quarter, half, three, full, full * 2.0] {
+                    let (x, y) = viewmodel_bob_offsets_eased(phase, speed, id);
+                    assert!(
+                        x.is_finite() && y.is_finite(),
+                        "{id} phase {phase} speed {speed}: {x}, {y}"
+                    );
+                    assert!(
+                        x.abs() <= 0.012 + 1e-5 && y.abs() <= 0.018 + 1e-5,
+                        "{id} phase {phase} speed {speed}: {x}, {y}"
+                    );
+                }
+            }
+        }
+        // Deterministic: repeated calls are bit-identical.
+        let first = viewmodel_bob_offsets_eased(0.73, 2.5, "smg");
+        let second = viewmodel_bob_offsets_eased(0.73, 2.5, "smg");
+        assert_eq!(first.0.to_bits(), second.0.to_bits());
+        assert_eq!(first.1.to_bits(), second.1.to_bits());
     }
 
     #[test]
