@@ -549,8 +549,12 @@
 //!   When a visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for a per-weapon flash window
 //!   ([`reload_flash_duration_scale`] / [`reload_flash_duration_for`]) and
-//!   its alpha fades linearly to zero ([`reload_completed_edge`],
-//!   [`reload_flash_alpha_for`], [`reload_flash_color_for`]). The base
+//!   its alpha fades smoothly to zero on the cubic smoothstep runtime curve
+//!   ([`reload_completed_edge`], [`reload_flash_alpha_for_eased`],
+//!   [`reload_flash_color_for_eased`]), staying brighter early in the decay
+//!   and easing gently to zero near expiry; the legacy linear helpers
+//!   ([`reload_flash_alpha_for`], [`reload_flash_color_for`]) remain
+//!   unchanged for compatibility and tests. The base
 //!   [`RELOAD_COMPLETE_FLASH_S`] window (0.18 s) applies to rifle and
 //!   unknown/empty weapon ids; sniper 0.225 s, shotgun 0.207 s, lmg
 //!   0.198 s, smg 0.153 s. The big bottom-right ammo counter ([`AmmoText`])
@@ -1119,13 +1123,17 @@ pub const AMMO_BAR_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
 /// Base lifetime (seconds) of the full-bar completion flash shown when a
 /// visible reload finishes: the fill snaps to 100% in
-/// [`RELOAD_BAR_DONE_COLOR`] and fades linearly to zero alpha over this
+/// [`RELOAD_BAR_DONE_COLOR`] and fades to zero alpha over this
 /// window, scaled per weapon via [`reload_flash_duration_scale`] /
 /// [`reload_flash_duration_for`] (rifle and unknown/empty ids stay at
 /// exactly this 0.18 s; sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s,
-/// smg 0.153 s). The base fade helpers are [`reload_flash_alpha`] /
-/// [`reload_flash_color`], the per-weapon ones [`reload_flash_alpha_for`] /
-/// [`reload_flash_color_for`]. Also the base window for the eased
+/// smg 0.153 s). The runtime fade uses the cubic smoothstep-eased helpers
+/// [`reload_flash_alpha_eased`] / [`reload_flash_color_eased`] and their
+/// per-weapon counterparts [`reload_flash_alpha_for_eased`] /
+/// [`reload_flash_color_for_eased`]; the legacy linear helpers
+/// [`reload_flash_alpha`] / [`reload_flash_color`] and
+/// [`reload_flash_alpha_for`] / [`reload_flash_color_for`] remain unchanged
+/// for compatibility and tests. Also the base window for the eased
 /// reload-complete ammo-counter punch ([`ammo_font_size_eased`] /
 /// [`ammo_font_size_for_eased`]) and its legacy linear counterparts.
 pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18;
@@ -4081,6 +4089,7 @@ pub fn reload_completed_edge(
 /// `timer` seconds: non-finite or `<= 0.0` yields `0.0`, otherwise
 /// `(timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` (full at the start,
 /// linear fade to zero at expiry). Pure.
+#[allow(dead_code)] // legacy linear reload-flash curve kept for compatibility and tests; runtime uses reload_flash_alpha_eased
 pub fn reload_flash_alpha(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
@@ -4088,13 +4097,43 @@ pub fn reload_flash_alpha(timer: f32) -> f32 {
     (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)
 }
 
+/// Opacity in `0.0..=1.0` of the reload-complete bar flash for the remaining
+/// `timer` seconds on the eased runtime curve: the guarded legacy normalized
+/// timer `f = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` (non-finite
+/// or non-positive timers yield `0.0`) mapped through the cubic smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`. Full at the start of the flash (and over
+/// longer timers), eases gently to zero alpha at expiry with zero slope at
+/// both endpoints, matches [`reload_flash_alpha`] at the endpoints and
+/// midpoint, stays brighter early in the decay (`timer = 0.135` -> `0.84375`
+/// vs legacy `0.75`), and is dimmer near expiry (`timer = 0.045` -> `0.15625`
+/// vs legacy `0.25`). Bounded `0.0..=1.0`, non-decreasing in `timer`, finite,
+/// deterministic and pure.
+pub fn reload_flash_alpha_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let f = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Fill colour for the reload-complete flash at remaining `timer` seconds:
 /// [`RELOAD_BAR_DONE_COLOR`]'s RGB with alpha scaled by
 /// [`reload_flash_alpha`] (so the full pale-gold bar fades out). Always
 /// finite; alpha is 0.0 when the flash is expired/non-finite. Pure.
+#[allow(dead_code)] // legacy linear reload-flash curve kept for compatibility and tests; runtime uses reload_flash_color_eased
 pub fn reload_flash_color(timer: f32) -> Color {
     let done = RELOAD_BAR_DONE_COLOR.to_srgba();
     let a = done.alpha * reload_flash_alpha(timer);
+    Color::srgba(done.red, done.green, done.blue, a)
+}
+
+/// Fill colour for the reload-complete flash at remaining `timer` seconds on
+/// the eased runtime curve: [`RELOAD_BAR_DONE_COLOR`]'s RGB with alpha scaled
+/// by [`reload_flash_alpha_eased`] (cubic smoothstep fade). Always finite;
+/// alpha is 0.0 when the flash is expired/non-finite. Pure.
+pub fn reload_flash_color_eased(timer: f32) -> Color {
+    let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+    let a = done.alpha * reload_flash_alpha_eased(timer);
     Color::srgba(done.red, done.green, done.blue, a)
 }
 
@@ -4129,6 +4168,7 @@ pub fn reload_flash_duration_for(weapon_id: &str) -> f32 {
 /// 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
 /// timers yield `0.0` and finite timers yield `(timer /
 /// reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`. Pure.
+#[allow(dead_code)] // legacy linear reload-flash curve kept for compatibility and tests; runtime uses reload_flash_alpha_for_eased
 pub fn reload_flash_alpha_for(timer: f32, weapon_id: &str) -> f32 {
     if reload_flash_duration_scale(weapon_id) == 1.0 {
         return reload_flash_alpha(timer);
@@ -4139,6 +4179,28 @@ pub fn reload_flash_alpha_for(timer: f32, weapon_id: &str) -> f32 {
     (timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)
 }
 
+/// Opacity in `0.0..=1.0` of the reload-complete bar flash at remaining
+/// `timer` seconds for `weapon_id` on the eased runtime curve: delegates
+/// exactly to [`reload_flash_alpha_eased`] when
+/// `reload_flash_duration_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise non-finite or non-positive timers yield `0.0` and finite timers
+/// map `f = (timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`
+/// through the cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`. Per-weapon
+/// scaling changes only the timer denominator, so each window keeps the same
+/// smoothstep shape (half-window -> `0.5`, three-quarter window -> `0.84375`,
+/// quarter window -> `0.15625`). Bounded `0.0..=1.0`, non-decreasing in
+/// `timer`, finite, deterministic and pure.
+pub fn reload_flash_alpha_for_eased(timer: f32, weapon_id: &str) -> f32 {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return reload_flash_alpha_eased(timer);
+    }
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let f = (timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
+}
+
 /// Fill colour for the reload-complete flash at remaining `timer` seconds
 /// for `weapon_id`: delegates exactly to [`reload_flash_color`] when
 /// `reload_flash_duration_scale(weapon_id) == 1.0`; otherwise
@@ -4146,12 +4208,29 @@ pub fn reload_flash_alpha_for(timer: f32, weapon_id: &str) -> f32 {
 /// [`reload_flash_alpha_for`]`(timer, weapon_id)` (so the full pale-gold
 /// bar fades out over the per-weapon window). Always finite; alpha is 0.0
 /// when the flash is expired/non-finite. Pure.
+#[allow(dead_code)] // legacy linear reload-flash curve kept for compatibility and tests; runtime uses reload_flash_color_for_eased
 pub fn reload_flash_color_for(timer: f32, weapon_id: &str) -> Color {
     if reload_flash_duration_scale(weapon_id) == 1.0 {
         return reload_flash_color(timer);
     }
     let done = RELOAD_BAR_DONE_COLOR.to_srgba();
     let a = done.alpha * reload_flash_alpha_for(timer, weapon_id);
+    Color::srgba(done.red, done.green, done.blue, a)
+}
+
+/// Fill colour for the reload-complete flash at remaining `timer` seconds
+/// for `weapon_id` on the eased runtime curve: delegates exactly to
+/// [`reload_flash_color_eased`] when `reload_flash_duration_scale(weapon_id)
+/// == 1.0`; otherwise [`RELOAD_BAR_DONE_COLOR`]'s RGB with alpha scaled by
+/// [`reload_flash_alpha_for_eased`]`(timer, weapon_id)` (cubic smoothstep
+/// fade over the per-weapon window). Always finite; alpha is 0.0 when the
+/// flash is expired/non-finite. Pure.
+pub fn reload_flash_color_for_eased(timer: f32, weapon_id: &str) -> Color {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return reload_flash_color_eased(timer);
+    }
+    let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+    let a = done.alpha * reload_flash_alpha_for_eased(timer, weapon_id);
     Color::srgba(done.red, done.green, done.blue, a)
 }
 
@@ -7699,8 +7778,11 @@ type ReloadBarFillQuery<'w, 's> = Query<
 /// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for a
 /// per-weapon window ([`reload_flash_duration_for`], base
 /// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids), alpha fading
-/// linearly to zero via [`reload_flash_alpha_for`] /
-/// [`reload_flash_color_for`]; the flash is armed only from the previous
+/// to zero on the cubic smoothstep runtime curve via
+/// [`reload_flash_alpha_for_eased`] / [`reload_flash_color_for_eased`] (the
+/// legacy linear [`reload_flash_alpha_for`] / [`reload_flash_color_for`]
+/// remain unchanged for compatibility and tests); the flash is armed only
+/// from the previous
 /// frame's bar visibility (`HudState.reload_was_visible`), so opening a menu,
 /// the F10 HUD toggle, death or leaving the live match hides the bar and
 /// clears the flash. Hides and resets the fill to 0% / start colour
@@ -7743,7 +7825,7 @@ fn update_reload_bar(
         h.reload_was_visible = visible;
         flash_timer = h.reload_flash_timer;
     }
-    let flash = reload_flash_alpha_for(flash_timer, weapon_id);
+    let flash = reload_flash_alpha_for_eased(flash_timer, weapon_id);
     let show = visible || flash > 0.0;
     let progress = if visible {
         reload_progress(reloading, reload_s)
@@ -7767,11 +7849,12 @@ fn update_reload_bar(
         };
         node.width = Val::Percent(pct);
         // Visible reload frames heat the fill up toward bright pale gold and
-        // gently breathe its brightness; flash-only frames show the faded done
-        // colour at 100%; fully hidden frames reset progress to 0.0 (warm
+        // gently breathe its brightness; flash-only frames show the done
+        // colour at 100% with its alpha eased out via the cubic smoothstep
+        // runtime curve; fully hidden frames reset progress to 0.0 (warm
         // start amber).
         bg.0 = if !visible && flash > 0.0 {
-            reload_flash_color_for(flash_timer, weapon_id)
+            reload_flash_color_for_eased(flash_timer, weapon_id)
         } else {
             reload_bar_live_color(progress, time.elapsed_secs())
         };
@@ -23415,6 +23498,190 @@ mod tests {
         );
         assert_eq!(reload_flash_alpha_for(0.0, "smg"), 0.0);
         assert_eq!(reload_flash_alpha_for(0.0, "sniper"), 0.0);
+    }
+
+    #[test]
+    fn reload_flash_eased_alpha_settles_smoothly() {
+        let window = RELOAD_COMPLETE_FLASH_S;
+        assert!((window - 0.18).abs() < 1e-6);
+        // Guards: non-finite and non-positive timers yield exactly 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(reload_flash_alpha_eased(bad), 0.0, "bad={bad}");
+        }
+        // Hold: full through and beyond the flash window.
+        for hold in [window, window * 2.0, 1.0] {
+            assert!(
+                (reload_flash_alpha_eased(hold) - 1.0).abs() < 1e-6,
+                "hold={hold}"
+            );
+        }
+        // Cubic smoothstep interior points.
+        assert!((reload_flash_alpha_eased(window * 0.5) - 0.5).abs() < 1e-5);
+        assert!((reload_flash_alpha_eased(window * 0.75) - 0.84375).abs() < 1e-5);
+        assert!((reload_flash_alpha_eased(window * 0.25) - 0.15625).abs() < 1e-5);
+        // Sweep: finite, bounded, non-decreasing in timer, deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=99u32 {
+            let timer = window * i as f32 / 99.0;
+            let a = reload_flash_alpha_eased(timer);
+            assert!(a.is_finite(), "timer={timer}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&a), "timer={timer} a={a}");
+            assert!(a >= prev - 1e-5, "timer={timer} a={a} prev={prev}");
+            assert_eq!(
+                a.to_bits(),
+                reload_flash_alpha_eased(timer).to_bits(),
+                "timer={timer}"
+            );
+            prev = a;
+        }
+        // Per-weapon windows keep the same smoothstep over their duration.
+        for id in ["rifle", "", "unknown", "sniper", "shotgun", "lmg", "smg"] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+                assert_eq!(
+                    reload_flash_alpha_for_eased(bad, id),
+                    0.0,
+                    "id={id} bad={bad}"
+                );
+            }
+            let dur = reload_flash_duration_for(id);
+            assert!(
+                (reload_flash_alpha_for_eased(dur, id) - 1.0).abs() < 1e-5,
+                "id={id} dur={dur}"
+            );
+            assert!(
+                (reload_flash_alpha_for_eased(dur * 0.5, id) - 0.5).abs() < 1e-5,
+                "id={id} dur={dur}"
+            );
+            assert!(
+                (reload_flash_alpha_for_eased(dur * 0.75, id) - 0.84375).abs() < 1e-4,
+                "id={id} dur={dur}"
+            );
+            assert!(
+                (reload_flash_alpha_for_eased(dur * 0.25, id) - 0.15625).abs() < 1e-4,
+                "id={id} dur={dur}"
+            );
+            let mut prev = 0.0f32;
+            for i in 0..=99u32 {
+                let timer = dur * i as f32 / 99.0;
+                let a = reload_flash_alpha_for_eased(timer, id);
+                assert!(a.is_finite(), "id={id} timer={timer}");
+                assert!(
+                    (-1e-5..=1.0 + 1e-5).contains(&a),
+                    "id={id} timer={timer} a={a}"
+                );
+                assert!(a >= prev - 1e-5, "id={id} timer={timer} a={a} prev={prev}");
+                assert_eq!(
+                    a.to_bits(),
+                    reload_flash_alpha_for_eased(timer, id).to_bits(),
+                    "id={id} timer={timer}"
+                );
+                prev = a;
+            }
+        }
+        // Rifle / empty / unknown ids delegate to the base eased helper.
+        for id in ["rifle", "", "unknown"] {
+            for timer in [0.0f32, window * 0.25, window * 0.5, window, window * 2.0] {
+                assert!(
+                    (reload_flash_alpha_for_eased(timer, id) - reload_flash_alpha_eased(timer))
+                        .abs()
+                        < 1e-6,
+                    "id={id} timer={timer}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reload_flash_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let window = RELOAD_COMPLETE_FLASH_S;
+        for timer in [0.0f32, -0.1, window, window * 2.0] {
+            assert!(
+                (reload_flash_alpha_eased(timer) - reload_flash_alpha(timer)).abs() < 1e-6,
+                "timer={timer}"
+            );
+        }
+        assert!(
+            (reload_flash_alpha_eased(window * 0.5) - reload_flash_alpha(window * 0.5)).abs()
+                < 1e-5
+        );
+        let eased_high = reload_flash_alpha_eased(window * 0.75);
+        let legacy_high = reload_flash_alpha(window * 0.75);
+        assert!(eased_high >= legacy_high + 1e-3);
+        assert!(eased_high <= 1.0 + 1e-5);
+        let eased_low = reload_flash_alpha_eased(window * 0.25);
+        let legacy_low = reload_flash_alpha(window * 0.25);
+        assert!(eased_low <= legacy_low - 1e-3);
+        assert!(eased_low >= -1e-5);
+        for id in ["rifle", "sniper", "shotgun", "lmg", "smg"] {
+            let dur = reload_flash_duration_for(id);
+            for timer in [0.0f32, dur, dur * 2.0] {
+                assert!(
+                    (reload_flash_alpha_for_eased(timer, id) - reload_flash_alpha_for(timer, id))
+                        .abs()
+                        < 1e-5,
+                    "id={id} timer={timer}"
+                );
+            }
+            assert!(
+                (reload_flash_alpha_for_eased(dur * 0.5, id)
+                    - reload_flash_alpha_for(dur * 0.5, id))
+                .abs()
+                    < 1e-5,
+                "id={id}"
+            );
+            assert!(
+                reload_flash_alpha_for_eased(dur * 0.75, id)
+                    >= reload_flash_alpha_for(dur * 0.75, id) + 1e-3,
+                "id={id}"
+            );
+            assert!(
+                reload_flash_alpha_for_eased(dur * 0.25, id)
+                    <= reload_flash_alpha_for(dur * 0.25, id) - 1e-3,
+                "id={id}"
+            );
+        }
+        // Colours keep the done RGB and scale alpha by the eased alpha.
+        let done = RELOAD_BAR_DONE_COLOR.to_srgba();
+        for id in ["rifle", "smg", "sniper"] {
+            let timer = reload_flash_duration_for(id) * 0.75;
+            let got = reload_flash_color_for_eased(timer, id).to_srgba();
+            let legacy = reload_flash_color_for(timer, id).to_srgba();
+            assert!((got.red - done.red).abs() < 1e-5, "id={id}");
+            assert!((got.green - done.green).abs() < 1e-5, "id={id}");
+            assert!((got.blue - done.blue).abs() < 1e-5, "id={id}");
+            assert!(got.alpha >= legacy.alpha + 1e-3, "id={id}");
+            assert!(got.alpha <= done.alpha + 1e-5, "id={id}");
+            let zero = reload_flash_color_for_eased(0.0, id).to_srgba();
+            assert_eq!(zero.alpha, 0.0, "id={id}");
+        }
+        let dim = reload_flash_color_eased(window * 0.25).to_srgba();
+        let dim_legacy = reload_flash_color(window * 0.25).to_srgba();
+        assert!(dim.alpha <= dim_legacy.alpha - 1e-3);
+        // Deterministic repeated results.
+        assert_eq!(
+            reload_flash_alpha_for_eased(window * 0.3, "smg").to_bits(),
+            reload_flash_alpha_for_eased(window * 0.3, "smg").to_bits()
+        );
+        assert_eq!(
+            reload_flash_alpha_eased(window * 0.3).to_bits(),
+            reload_flash_alpha_eased(window * 0.3).to_bits()
+        );
+        let ca = reload_flash_color_for_eased(window * 0.3, "smg").to_srgba();
+        let cb = reload_flash_color_for_eased(window * 0.3, "smg").to_srgba();
+        assert_eq!(
+            (
+                ca.red.to_bits(),
+                ca.green.to_bits(),
+                ca.blue.to_bits(),
+                ca.alpha.to_bits()
+            ),
+            (
+                cb.red.to_bits(),
+                cb.green.to_bits(),
+                cb.blue.to_bits(),
+                cb.alpha.to_bits()
+            )
+        );
     }
 
     #[test]
