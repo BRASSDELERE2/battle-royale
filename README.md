@@ -598,35 +598,44 @@ Working, in the current build:
   screen Y grows downward, so subtracting the exit float lifts the text
   upward as it fades) only when changed. During the final
   `RENDER_TOAST_FADE_S` (0.4 s) fade-out tail the toast also drifts upward
-  by up to `RENDER_TOAST_EXIT_PX = 6.0` px via pure guarded
-  `render_toast_exit_px(timer)`: non-finite timers return 0, otherwise
-  `remaining = timer.clamp(0.0, 0.4)` and it returns
-  `6.0 * (1.0 - remaining / 0.4)`, so it holds its resting height while
-  timer >= 0.4 and drifts linearly from 0 to 6 px as the timer runs down to
-  0 (negative timers clamp at 6 px); always finite, bounded 0..=6 px and
-  non-increasing as the timer grows, deterministic. Wired in
-  `update_render_toast` as `let exit = render_toast_exit_px(toast.timer);`
-  and `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`; the arm settle
-  slide window and the fade-tail exit do not overlap. During that same
-  final `RENDER_TOAST_FADE_S` (0.4 s) fade tail the toast font size also
-  recedes linearly by up to `RENDER_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%:
-  18 px -> 15.84 px at expiry) via the pure guarded
-  `render_toast_exit_shrink_scale(timer)` helper: non-finite `timer`
-  returns 1.0 (no shrink), otherwise
-  `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)` and it returns
-  `1.0 - 0.12 * (1.0 - remaining / RENDER_TOAST_FADE_S)`, so it is 1.0
-  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
-  0, clamps at 0.88 for negative timers, and is always finite, bounded
+  by up to `RENDER_TOAST_EXIT_PX = 6.0` px via the pure guarded cubic
+  smoothstep `render_toast_exit_px_eased(timer)`: non-finite timers return
+  0, otherwise `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)`, fade
+  progress `f = (1.0 - remaining / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`
+  and `s = f * f * (3.0 - 2.0 * f)`, returning `6.0 * s`. It holds its
+  resting height while timer >= 0.4 (0 px) and reaches 6 px at timer <= 0
+  (negative timers clamp there), matching the legacy linear
+  `render_toast_exit_px` at both endpoints and the midpoint (timer 0.2,
+  `f = s = 0.5`, 3.0 px), while trailing it early (timer 0.3, `f = 0.25`,
+  `s = 0.15625`, 0.9375 px) and leading it late (timer 0.1, `f = 0.75`,
+  `s = 0.84375`, 5.0625 px) with zero velocity at the tail start and near
+  expiry; always finite, bounded 0.0..=6.0, non-increasing as the timer
+  grows, deterministic. Wired in `update_render_toast` as
+  `let exit = render_toast_exit_px_eased(toast.timer);` and
+  `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`; the arm settle slide
+  window and the fade-tail exit do not overlap. During that same final
+  `RENDER_TOAST_FADE_S` (0.4 s) fade tail the toast font size also recedes
+  by up to `RENDER_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px -> 15.84 px at
+  expiry) via the pure guarded cubic smoothstep
+  `render_toast_exit_shrink_scale_eased(timer)` helper: non-finite `timer`
+  returns 1.0 (no shrink), otherwise `remaining = timer.clamp(0.0,
+  RENDER_TOAST_FADE_S)`, `f = (1.0 - remaining / RENDER_TOAST_FADE_S)
+  .clamp(0.0, 1.0)`, `s = f * f * (3.0 - 2.0 * f)` and it returns
+  `1.0 - 0.12 * s`, so it is 1.0 while `timer >= 0.4`, 0.88 at timer <= 0
+  (negative timers clamp there), equals the legacy linear helper at the
+  endpoints and midpoint (timer 0.2 -> 0.94), trails it at timer 0.3
+  (0.98125) and leads at timer 0.1 (0.89875), and is always finite, bounded
   0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
   `update_render_toast` multiplies it with the eased
   `render_toast_font_size_eased(toast.timer)` arm-time pop via
   `FontSize::Px(render_toast_font_size_eased(toast.timer) *
-  render_toast_exit_shrink_scale(toast.timer))` and drives the slide with
-  `let slide = render_toast_slide_px_eased(toast.timer);`, so the live font
-  size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
-  the 0.4 s fade tail starts). Exit shrink, exit float, alpha/fade/pulse and
-  tint logic are unchanged. The legacy linear helpers
-  `render_toast_font_size` and `render_toast_slide_px` keep their
+  render_toast_exit_shrink_scale_eased(toast.timer))` and drives the slide
+  with `let slide = render_toast_slide_px_eased(toast.timer);`, so the live
+  font size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well
+  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint and
+  hidden-branch logic are unchanged. The legacy linear helpers
+  `render_toast_font_size`, `render_toast_slide_px`,
+  `render_toast_exit_px` and `render_toast_exit_shrink_scale` keep their
   bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
   compatibility/test curves. Its line text, tint/colour and pulse
   alpha, fade envelope, exit float, hide gate, stacking
