@@ -11,13 +11,15 @@
 //! tumbles faster and the SMG's gentler, and the casing lifetime scaled per
 //! weapon via [`casing_life_scale`] carried in [`VfxEvent::Casing`] so heavy
 //! guns' brass lingers a little longer and the SMG's clears faster; the
-//! casing's cumulative tumble angle also eases off linearly over its life via
-//! [`casing_tumble_angle_scale`]`(t01)` (shedding [`CASING_TUMBLE_DECAY`] =
-//! 0.35 of its angular sweep by the end of life, so brass spins fastest off
-//! the muzzle and settles into a slower roll before recycling), while other
-//! particle kinds keep their constant-rate tumble (muzzle smoke, chips and
-//! dust puffs ease separately below); ejection and the one casing per shot are
-//! unchanged),
+//! casing's cumulative tumble angle also eases off over its life via the
+//! cubic cumulative helper [`casing_tumble_angle_scale_eased`]`(t01)`
+//! (shedding [`CASING_TUMBLE_DECAY`] = 0.35 of its angular sweep by the end of
+//! life along the `t^2 * (2 - t)` ease, so brass holds its spin early, sheds
+//! more late and settles into a slower roll with zero rate slope at spawn and
+//! expiry; the legacy linear [`casing_tumble_angle_scale`] stays for
+//! compatibility and tests), while other particle kinds keep their
+//! constant-rate tumble (muzzle smoke, chips and dust puffs ease separately
+//! below); ejection and the one casing per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust, with its initial size scaled per weapon via
@@ -29,13 +31,15 @@
 //! spin also scales with the same sanitised size scale via
 //! [`muzzle_smoke_spin_scaled`] so heavy guns roll a little more while the
 //! SMG's tighter wisp rolls less and rifle/unknown ids stay unchanged; the
-//! wisp's cumulative tumble angle also eases off linearly over its life via
-//! [`muzzle_smoke_tumble_angle_scale`]`(t01)`, shedding
+//! wisp's cumulative tumble angle also eases off over its life via the cubic
+//! cumulative helper [`muzzle_smoke_tumble_angle_scale_eased`]`(t01)`, shedding
 //! [`MUZZLE_SMOKE_TUMBLE_DECAY`] = 0.45 of its angular sweep by the end of
-//! life (multiplier 1.0 -> 0.55, so fresh smoke rolls livelier out of the
-//! muzzle and settles into a gentler drift as it rises), while casings keep
-//! their own easing, chips and dust puffs ease separately, and sparks keep
-//! constant-rate tumble), and
+//! life (multiplier 1.0 -> 0.55, smoothstep spin rate from 1.0x through 0.55x
+//! at mid-life to 0.1x at expiry with zero rate slope at both ends, so fresh
+//! smoke rolls livelier out of the muzzle and settles into a gentler drift as
+//! it rises; the legacy linear [`muzzle_smoke_tumble_angle_scale`] stays for
+//! compatibility and tests), while casings keep their own easing, chips and
+//! dust puffs ease separately, and sparks keep constant-rate tumble), and
 //! pooled scorch
 //! decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
@@ -133,22 +137,27 @@
 //! [`IMPACT_DUST_BASE_SPEED`] = 0.8 m/s, sniper 0.96, SMG 0.72,
 //! rifle/unknown exactly 0.8), while the dust count (3, density-scaled) and
 //! the chip behavior stay as before. Impact and death voxel chips also ease
-//! their cumulative tumble angle linearly over life via
-//! [`chip_tumble_angle_scale`]`(t01)`, shedding [`CHIP_TUMBLE_DECAY`] = 0.4 of
-//! their angular sweep by the end of life (multiplier 1.0 -> 0.6,
-//! instantaneous rate 1.0x -> 0.2x spin, still positive so the tumble never
-//! reverses), so flying debris spins fastest right at impact and settles into
-//! a calmer tumble as it falls, while casings and muzzle smoke keep their own
-//! easing and sparks keep constant-rate tumble.
+//! their cumulative tumble angle over life via the cubic cumulative helper
+//! [`chip_tumble_angle_scale_eased`]`(t01)`, shedding [`CHIP_TUMBLE_DECAY`] =
+//! 0.4 of their angular sweep by the end of life (multiplier 1.0 -> 0.6,
+//! smoothstep instantaneous rate 1.0x -> 0.6x at mid-life -> 0.2x spin at
+//! expiry with zero rate slope at spawn and expiry, still positive so the
+//! tumble never reverses; the legacy linear [`chip_tumble_angle_scale`] stays
+//! for compatibility and tests), so flying debris spins fastest right at impact
+//! and settles into a calmer tumble as it falls, while casings and muzzle
+//! smoke keep their own easing and sparks keep constant-rate tumble.
 //!
 //! Dust puff particles (impact dust, landing dust, sprint/slide/footstep dust)
-//! also ease their cumulative tumble angle linearly over life via
-//! [`dust_tumble_angle_scale`]`(t01)`, shedding [`DUST_TUMBLE_DECAY`] = 0.45 of
-//! their angular sweep by the end of life (multiplier 1.0 -> 0.55,
-//! instantaneous rate 1.0x -> 0.1x spin, still positive so the tumble never
-//! reverses), so fresh dust puffs spin livelier when kicked up and settle into
-//! a calmer roll as they swell and fade; casings, muzzle smoke and chips keep
-//! their own easing helpers and sparks stay constant-rate.
+//! also ease their cumulative tumble angle over life via the cubic cumulative
+//! helper [`dust_tumble_angle_scale_eased`]`(t01)`, shedding
+//! [`DUST_TUMBLE_DECAY`] = 0.45 of their angular sweep by the end of life
+//! (multiplier 1.0 -> 0.55, smoothstep instantaneous rate 1.0x -> 0.55x at
+//! mid-life -> 0.1x spin at expiry with zero rate slope at spawn and expiry,
+//! still positive so the tumble never reverses; the legacy linear
+//! [`dust_tumble_angle_scale`] stays for compatibility and tests), so fresh
+//! dust puffs spin livelier when kicked up and settle into a calmer roll as
+//! they swell and fade; casings, muzzle smoke and chips keep their own easing
+//! helpers and sparks stay constant-rate.
 //!
 //! Footstep dust: local and remote stride puffs use [`footstep_dust_count`]
 //! (4 cubes sprinting vs 2 walking) and [`footstep_dust_scale`] (sprint puffs
@@ -181,13 +190,15 @@
 //! historical counts. Heavy weapons' pop diamonds also tumble slower and
 //! weightier while the SMG's spins faster (base rates and kill-vs-hit boost
 //! stay unchanged); the legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
-//! The pop diamond's cumulative tumble angle also eases linearly over its
-//! life via [`hit_pop_tumble_angle_scale`]`(t01)`, shedding
-//! [`HIT_POP_TUMBLE_DECAY`] = 0.35 of its angular sweep by the end of life
-//! (multiplier 1.0 -> 0.65, instantaneous rate 1.0x -> 0.3x, still positive
-//! so the tumble never reverses), so fresh pops spin fastest as they punch out
-//! and settle as they shrink; pop scale, spin rates and per-weapon spin/life
-//! scales are unchanged.
+//! The pop diamond's cumulative tumble angle also eases over its life via the
+//! cubic cumulative helper [`hit_pop_tumble_angle_scale_eased`]`(t01)`,
+//! shedding [`HIT_POP_TUMBLE_DECAY`] = 0.35 of its angular sweep by the end of
+//! life (multiplier 1.0 -> 0.65, smoothstep instantaneous rate 1.0x -> 0.65x
+//! at mid-life -> 0.3x with zero rate slope at spawn and expiry, still
+//! positive so the tumble never reverses), so fresh pops spin fastest as they
+//! punch out and settle smoothly as they shrink; the legacy linear
+//! [`hit_pop_tumble_angle_scale`] stays for compatibility and tests. Pop scale,
+//! spin rates and per-weapon spin/life scales are unchanged.
 //!
 //! Spark spawn pop: fresh [`ParticleKind::Spark`] particles also play a brief
 //! one-shot spawn scale pop via the pure guarded [`spark_spawn_pop_eased`]
@@ -529,8 +540,9 @@ pub fn decal_spawn_spin(age: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble that
-    /// eases off over life via [`chip_tumble_angle_scale`] so debris spins
-    /// fastest at impact and settles as it falls). Fresh chips also play a
+    /// eases off over life via the cubic cumulative
+    /// [`chip_tumble_angle_scale_eased`] so debris spins fastest at impact,
+    /// holds its spin early and settles smoothly as it falls). Fresh chips also play a
     /// brief one-shot spawn scale pop via [`chip_spawn_pop_eased`]`(age)`: they
     /// appear `1.0 + CHIP_SPAWN_POP_AMP` (1.28x) their shrink-curve size right
     /// at spawn and settle quadratically (ease-out with zero slope at the
@@ -539,8 +551,9 @@ pub enum ParticleKind {
     /// `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
     ImpactChip,
     /// Pale expanding cubes (gravity-less, drag, grow-then-shrink, tumble
-    /// eased over life via [`dust_tumble_angle_scale`] so fresh puffs spin
-    /// livelier when kicked up and settle as they swell and fade). Fresh dust
+    /// eased over life via the cubic cumulative [`dust_tumble_angle_scale_eased`]
+    /// so fresh puffs hold their spin early, spin livelier when kicked up and
+    /// settle smoothly as they swell and fade). Fresh dust
     /// puffs also play a brief one-shot spawn scale pop via
     /// [`dust_spawn_pop_eased`] `(age)`: they appear `1.0 + DUST_SPAWN_POP_AMP`
     /// (1.25x) their normal size right at spawn and settle quadratically
@@ -555,7 +568,8 @@ pub enum ParticleKind {
     /// shrink curve.
     Spark,
     /// Red/dark chips for death puffs (bigger, mixed with dust, tumble eased
-    /// over life via [`chip_tumble_angle_scale`] like impact chips). Fresh
+    /// over life via the cubic cumulative [`chip_tumble_angle_scale_eased`] like
+    /// impact chips). Fresh
     /// death chips also play the same brief one-shot spawn scale pop via
     /// [`chip_spawn_pop_eased`]`(age)`: they appear `1.0 + CHIP_SPAWN_POP_AMP`
     /// (1.28x) their shrink-curve size right at spawn and settle quadratically
@@ -565,9 +579,10 @@ pub enum ParticleKind {
     /// in `update_vfx`.
     DeathChip,
     /// Small brass shell casing ejected from the local gun on each shot
-    /// (gravity, light drag, tumbling that eases off over its life via
-    /// [`casing_tumble_angle_scale`] so brass spins fastest off the muzzle
-    /// and slows into a weightier roll). Fresh casings also play a brief
+    /// (gravity, light drag, tumbling that eases off over its life via the
+    /// cubic cumulative [`casing_tumble_angle_scale_eased`] so brass spins
+    /// fastest off the muzzle, holds its spin early and eases smoothly into a
+    /// weightier roll). Fresh casings also play a brief
     /// one-shot spawn scale pop via [`casing_spawn_pop_eased`]`(age)`: they
     /// appear `1.0 + CASING_SPAWN_POP_AMP` (1.22x) their shrink-curve size
     /// right at ejection and settle quadratically (ease-out with zero slope at
@@ -580,8 +595,9 @@ pub enum ParticleKind {
     Casing,
     /// Warm pale gun-smoke cube that rises and grows: negative gravity
     /// (upward drift), light drag, short growing-then-shrinking life, and a
-    /// tumble that eases off over life via [`muzzle_smoke_tumble_angle_scale`]
-    /// so fresh smoke rolls livelier out of the barrel and calms as it rises.
+    /// tumble that eases off over life via the cubic cumulative
+    /// [`muzzle_smoke_tumble_angle_scale_eased`] so fresh smoke rolls livelier
+    /// out of the barrel, holds its spin early and calms smoothly as it rises.
     /// Fresh wisps also play a brief one-shot spawn scale pop via
     /// [`muzzle_smoke_spawn_pop_eased`]`(age)`: they appear
     /// `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size at
@@ -1702,46 +1718,61 @@ const MUZZLE_SMOKE_SPIN: f32 = 2.5;
 const CASING_SPIN: Vec3 = Vec3::new(5.5, 3.0, 7.5);
 
 /// Fraction of its total tumble angle an ejected casing sheds by the end of
-/// its life: the cumulative tumble multiplier eases linearly from 1.0 at
-/// spawn to `1.0 - CASING_TUMBLE_DECAY` (0.65) at the end of life via
-/// [`casing_tumble_angle_scale`], so brass spins fastest right off the muzzle
-/// and settles into a slower roll before recycling.
+/// its life: the cumulative tumble multiplier eases along the cubic
+/// `t^2 * (2 - t)` curve from 1.0 at spawn to `1.0 - CASING_TUMBLE_DECAY`
+/// (0.65) at the end of life via [`casing_tumble_angle_scale_eased`], so brass
+/// holds its spin early with zero rate slope at spawn and expiry and settles
+/// into a slower roll before recycling (smoothstep instantaneous rate 1.0x
+/// through 0.65x at mid-life to 0.3x; the legacy linear
+/// [`casing_tumble_angle_scale`] stays for compatibility and tests).
 pub const CASING_TUMBLE_DECAY: f32 = 0.35;
 
 /// Fraction of its total tumble angle a muzzle-smoke wisp sheds by the end of
-/// its life: the cumulative tumble multiplier eases linearly from 1.0 at
-/// spawn to `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY` (0.55) at the end of life via
-/// [`muzzle_smoke_tumble_angle_scale`], so fresh gun smoke rolls livelier out
-/// of the muzzle and calms into a gentler drift as it rises (instantaneous
-/// rate starts at 1.0x spin and ends at `1.0 - 2.0 * MUZZLE_SMOKE_TUMBLE_DECAY`
-/// = 0.1x, still positive so the tumble never reverses).
+/// its life: the cumulative tumble multiplier eases along the cubic
+/// `t^2 * (2 - t)` curve from 1.0 at spawn to `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY`
+/// (0.55) at the end of life via [`muzzle_smoke_tumble_angle_scale_eased`], so
+/// fresh gun smoke rolls livelier out of the muzzle and calms into a gentler
+/// drift as it rises. The smoothstep instantaneous rate starts at 1.0x spin
+/// with zero rate slope, passes through `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY` =
+/// 0.55x at mid-life and ends at `1.0 - 2.0 * MUZZLE_SMOKE_TUMBLE_DECAY` = 0.1x
+/// with zero rate slope (still positive so the tumble never reverses; legacy
+/// linear [`muzzle_smoke_tumble_angle_scale`] stays for compatibility/tests).
 pub const MUZZLE_SMOKE_TUMBLE_DECAY: f32 = 0.45;
 
 /// Fraction of its total tumble angle an impact or death voxel chip sheds by
-/// the end of its life: the cumulative tumble multiplier eases linearly from
-/// 1.0 at spawn to `1.0 - CHIP_TUMBLE_DECAY` (0.6) at the end of life via
-/// [`chip_tumble_angle_scale`], so flying debris spins fastest at impact and
-/// settles into a calmer tumble as it falls (instantaneous rate starts at
-/// 1.0x spin and ends at `1.0 - 2.0 * CHIP_TUMBLE_DECAY` = 0.2x, still
-/// positive so the tumble never reverses).
+/// the end of its life: the cumulative tumble multiplier eases along the cubic
+/// `t^2 * (2 - t)` curve from 1.0 at spawn to `1.0 - CHIP_TUMBLE_DECAY` (0.6)
+/// at the end of life via [`chip_tumble_angle_scale_eased`], so flying debris
+/// holds its spin early and settles into a calmer tumble as it falls. The
+/// smoothstep instantaneous rate starts at 1.0x spin with zero rate slope,
+/// passes through `1.0 - CHIP_TUMBLE_DECAY` = 0.6x at mid-life and ends at
+/// `1.0 - 2.0 * CHIP_TUMBLE_DECAY` = 0.2x with zero rate slope (still positive
+/// so the tumble never reverses; legacy linear [`chip_tumble_angle_scale`]
+/// stays for compatibility/tests).
 pub const CHIP_TUMBLE_DECAY: f32 = 0.4;
 
 /// Fraction of its total tumble angle a hit-confirm pop diamond sheds by the
-/// end of its life: the cumulative tumble multiplier eases linearly from 1.0
-/// at spawn to `1.0 - HIT_POP_TUMBLE_DECAY` (0.65) at the end of life via
-/// [`hit_pop_tumble_angle_scale`], so a fresh hit pop spins fastest as it
-/// punches out and its tumble eases off as it shrinks away (instantaneous
-/// rate starts at 1.0x spin and ends at `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY`
-/// = 0.3x, still positive so the rotation never reverses).
+/// end of its life: the cumulative tumble multiplier eases along the cubic
+/// `t^2 * (2 - t)` curve from 1.0 at spawn to `1.0 - HIT_POP_TUMBLE_DECAY`
+/// (0.65) at the end of life via [`hit_pop_tumble_angle_scale_eased`], so a
+/// fresh hit pop spins fastest as it punches out and its tumble eases smoothly
+/// off as it shrinks away. The smoothstep instantaneous rate starts at 1.0x
+/// spin with zero rate slope, passes through `1.0 - HIT_POP_TUMBLE_DECAY` =
+/// 0.65x at mid-life and ends at `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY` = 0.3x
+/// with zero rate slope (still positive so the rotation never reverses; legacy
+/// linear [`hit_pop_tumble_angle_scale`] stays for compatibility/tests).
 pub const HIT_POP_TUMBLE_DECAY: f32 = 0.35;
 
 /// Fraction of its total tumble angle a dust puff sheds by the end of its
-/// life: the cumulative tumble multiplier eases linearly from 1.0 at spawn
-/// to `1.0 - DUST_TUMBLE_DECAY` (0.55) at the end of life via
-/// [`dust_tumble_angle_scale`], so fresh dust puffs spin livelier when kicked
-/// up and settle into a calmer roll as they swell and fade (instantaneous
-/// rate starts at 1.0x spin and ends at `1.0 - 2.0 * DUST_TUMBLE_DECAY` =
-/// 0.1x, still positive so the rotation never reverses).
+/// life: the cumulative tumble multiplier eases along the cubic `t^2 * (2 - t)`
+/// curve from 1.0 at spawn to `1.0 - DUST_TUMBLE_DECAY` (0.55) at the end of
+/// life via [`dust_tumble_angle_scale_eased`], so fresh dust puffs hold their
+/// spin early and settle into a calmer roll as they swell and fade. The
+/// smoothstep instantaneous rate starts at 1.0x spin with zero rate slope,
+/// passes through `1.0 - DUST_TUMBLE_DECAY` = 0.55x at mid-life and ends at
+/// `1.0 - 2.0 * DUST_TUMBLE_DECAY` = 0.1x with zero rate slope (still positive
+/// so the rotation never reverses; legacy linear [`dust_tumble_angle_scale`]
+/// stays for compatibility/tests).
 pub const DUST_TUMBLE_DECAY: f32 = 0.45;
 
 /// Length (seconds of particle age) of the fresh-spark spawn scale pop:
@@ -1910,17 +1941,19 @@ pub fn casing_spin_scaled(size_scale: f32) -> Vec3 {
     CASING_SPIN * sanitize_impact_scale(size_scale)
 }
 
-/// Cumulative tumble-angle multiplier for an ejected casing at normalized
-/// life `t01` (0.0 at spawn, 1.0 at end of life): non-finite input returns
-/// 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// Legacy linear cumulative tumble-angle multiplier for an ejected casing at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), kept unchanged
+/// for compatibility and tests: runtime tumble uses
+/// [`casing_tumble_angle_scale_eased`]. Non-finite input returns 1.0 (no
+/// easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
 /// `1.0 - CASING_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn down
 /// to `1.0 - CASING_TUMBLE_DECAY` (0.65) at the end of life. Multiplying a
 /// casing's `spin * age` rotation angles by this factor keeps the rotation
 /// continuous and monotonic (instantaneous rate starts at 1.0x spin and ends
 /// at `1.0 - 2.0 * CASING_TUMBLE_DECAY` = 0.3x at the end), so brass spins
-/// fastest off the muzzle and slows into a weightier roll; other particle
-/// kinds keep their constant-rate tumble unchanged. Always finite and in
-/// `[1.0 - CASING_TUMBLE_DECAY, 1.0]` = [0.65, 1.0]; deterministic. Pure.
+/// fastest off the muzzle and slows into a weightier roll. Always finite and
+/// in `[1.0 - CASING_TUMBLE_DECAY, 1.0]` = [0.65, 1.0]; deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle tumble curve kept for compatibility and tests; runtime uses casing_tumble_angle_scale_eased
 pub fn casing_tumble_angle_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
@@ -1929,19 +1962,46 @@ pub fn casing_tumble_angle_scale(t01: f32) -> f32 {
     1.0 - CASING_TUMBLE_DECAY * t
 }
 
-/// Cumulative tumble-angle multiplier for a muzzle-smoke wisp at normalized
-/// life `t01` (0.0 at spawn, 1.0 at end of life): non-finite input returns
-/// 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// Eased cubic cumulative tumble-angle multiplier for an ejected casing at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), used by the
+/// runtime casing tumble. Non-finite input returns 1.0 (no easing); otherwise
+/// `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - CASING_TUMBLE_DECAY * t * t * (2.0 - t)` (ease-in `t^2 * (2 - t)`).
+/// Differentiating the cumulative angle `t * (1.0 - D * t^2 * (2 - t))` gives
+/// the instantaneous angular rate factor
+/// `1.0 - 2.0 * D * (3 t^2 - 2 t^3) = 1.0 - 2.0 * D * smoothstep(t)`: the rate
+/// starts at 1.0x with zero rate slope at spawn, passes through `1.0 - D`
+/// (= 0.65x) at the midpoint (same as the legacy rate at `t = 0.5`) and ends
+/// at the same residual `1.0 - 2.0 * D` (= 0.3x) with zero rate slope at
+/// expiry, so the tumble eases out instead of linearly winding down. The
+/// cumulative endpoints match legacy [`casing_tumble_angle_scale`] (`1.0` at
+/// `t = 0`, `1.0 - D` at `t = 1`) so the end orientation is unchanged, the
+/// cumulative angle stays monotonic (rate >= `1.0 - 2.0 * D` > 0) and the
+/// eased multiplier stays at or above the legacy linear curve inside the
+/// window (holds spin speed early, sheds more late). Always finite and in
+/// `[1.0 - CASING_TUMBLE_DECAY, 1.0]` = [0.65, 1.0]; deterministic. Pure.
+pub fn casing_tumble_angle_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - CASING_TUMBLE_DECAY * t * t * (2.0 - t)
+}
+
+/// Legacy linear cumulative tumble-angle multiplier for a muzzle-smoke wisp at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), kept unchanged
+/// for compatibility and tests: runtime tumble uses
+/// [`muzzle_smoke_tumble_angle_scale_eased`]. Non-finite input returns 1.0 (no
+/// easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
 /// `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn
 /// down to `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY` (0.55) at the end of life.
 /// Multiplying a wisp's `spin * age` rotation angles by this factor keeps
 /// the rotation continuous and monotonic (instantaneous rate starts at 1.0x
 /// spin and ends at `1.0 - 2.0 * MUZZLE_SMOKE_TUMBLE_DECAY` = 0.1x at the
-/// end), so fresh smoke spins fastest off the muzzle and calms as it rises;
-/// casings keep their own [`casing_tumble_angle_scale`] easing and other
-/// particle kinds keep their constant-rate tumble unchanged. Always finite
-/// and in `[1.0 - MUZZLE_SMOKE_TUMBLE_DECAY, 1.0]` = [0.55, 1.0];
+/// end), so fresh smoke spins fastest off the muzzle and calms as it rises.
+/// Always finite and in `[1.0 - MUZZLE_SMOKE_TUMBLE_DECAY, 1.0]` = [0.55, 1.0];
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle tumble curve kept for compatibility and tests; runtime uses muzzle_smoke_tumble_angle_scale_eased
 pub fn muzzle_smoke_tumble_angle_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
@@ -1950,18 +2010,47 @@ pub fn muzzle_smoke_tumble_angle_scale(t01: f32) -> f32 {
     1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t
 }
 
-/// Cumulative tumble-angle multiplier for an impact or death voxel chip at
-/// normalized life `t01` (0.0 at spawn, 1.0 at end of life): non-finite
-/// input returns 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and
-/// returns `1.0 - CHIP_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn
+/// Eased cubic cumulative tumble-angle multiplier for a muzzle-smoke wisp at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), used by the
+/// runtime muzzle-smoke tumble. Non-finite input returns 1.0 (no easing);
+/// otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t * t * (2.0 - t)` (ease-in
+/// `t^2 * (2 - t)`). Differentiating the cumulative angle
+/// `t * (1.0 - D * t^2 * (2 - t))` gives the instantaneous angular rate factor
+/// `1.0 - 2.0 * D * (3 t^2 - 2 t^3) = 1.0 - 2.0 * D * smoothstep(t)`: the rate
+/// starts at 1.0x with zero rate slope at spawn, passes through `1.0 - D`
+/// (= 0.55x) at the midpoint (same as the legacy rate at `t = 0.5`) and ends
+/// at the same residual `1.0 - 2.0 * D` (= 0.1x) with zero rate slope at
+/// expiry, so the tumble eases out instead of linearly winding down. The
+/// cumulative endpoints match legacy [`muzzle_smoke_tumble_angle_scale`]
+/// (`1.0` at `t = 0`, `1.0 - D` at `t = 1`) so the end orientation is
+/// unchanged, the cumulative angle stays monotonic (rate >= `1.0 - 2.0 * D` >
+/// 0) and the eased multiplier stays at or above the legacy linear curve
+/// inside the window (holds spin speed early, sheds more late). Always finite
+/// and in `[1.0 - MUZZLE_SMOKE_TUMBLE_DECAY, 1.0]` = [0.55, 1.0];
+/// deterministic. Pure.
+pub fn muzzle_smoke_tumble_angle_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t * t * (2.0 - t)
+}
+
+/// Legacy linear cumulative tumble-angle multiplier for an impact or death
+/// voxel chip at normalized life `t01` (0.0 at spawn, 1.0 at end of life),
+/// kept unchanged for compatibility and tests: runtime tumble uses
+/// [`chip_tumble_angle_scale_eased`]. Non-finite input returns 1.0 (no
+/// easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - CHIP_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn
 /// down to `1.0 - CHIP_TUMBLE_DECAY` (0.6) at the end of life. Multiplying a
 /// chip's `spin * age` rotation angles by this factor keeps the rotation
 /// continuous and monotonic (instantaneous rate starts at 1.0x spin and ends
 /// at `1.0 - 2.0 * CHIP_TUMBLE_DECAY` = 0.2x at the end), so debris spins
-/// fastest at impact and settles into a calmer tumble as it falls; casings
-/// and muzzle-smoke wisps keep their own easing helpers and dust/sparks keep
-/// their constant-rate tumble unchanged. Always finite and in
-/// `[1.0 - CHIP_TUMBLE_DECAY, 1.0]` = [0.6, 1.0]; deterministic. Pure.
+/// fastest at impact and settles into a calmer tumble as it falls. Always
+/// finite and in `[1.0 - CHIP_TUMBLE_DECAY, 1.0]` = [0.6, 1.0];
+/// deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle tumble curve kept for compatibility and tests; runtime uses chip_tumble_angle_scale_eased
 pub fn chip_tumble_angle_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
@@ -1970,18 +2059,46 @@ pub fn chip_tumble_angle_scale(t01: f32) -> f32 {
     1.0 - CHIP_TUMBLE_DECAY * t
 }
 
-/// Cumulative tumble-angle multiplier for a hit-confirm pop diamond at
-/// normalized life `t01` (0.0 at spawn, 1.0 at end of life): non-finite
-/// input returns 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and
-/// returns `1.0 - HIT_POP_TUMBLE_DECAY * t`, easing linearly from 1.0 at
+/// Eased cubic cumulative tumble-angle multiplier for an impact or death
+/// voxel chip at normalized life `t01` (0.0 at spawn, 1.0 at end of life),
+/// used by the runtime chip tumble. Non-finite input returns 1.0 (no easing);
+/// otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - CHIP_TUMBLE_DECAY * t * t * (2.0 - t)` (ease-in `t^2 * (2 - t)`).
+/// Differentiating the cumulative angle `t * (1.0 - D * t^2 * (2 - t))` gives
+/// the instantaneous angular rate factor
+/// `1.0 - 2.0 * D * (3 t^2 - 2 t^3) = 1.0 - 2.0 * D * smoothstep(t)`: the rate
+/// starts at 1.0x with zero rate slope at spawn, passes through `1.0 - D`
+/// (= 0.6x) at the midpoint (same as the legacy rate at `t = 0.5`) and ends
+/// at the same residual `1.0 - 2.0 * D` (= 0.2x) with zero rate slope at
+/// expiry, so the tumble eases out instead of linearly winding down. The
+/// cumulative endpoints match legacy [`chip_tumble_angle_scale`] (`1.0` at
+/// `t = 0`, `1.0 - D` at `t = 1`) so the end orientation is unchanged, the
+/// cumulative angle stays monotonic (rate >= `1.0 - 2.0 * D` > 0) and the
+/// eased multiplier stays at or above the legacy linear curve inside the
+/// window (holds spin speed early, sheds more late). Always finite and in
+/// `[1.0 - CHIP_TUMBLE_DECAY, 1.0]` = [0.6, 1.0]; deterministic. Pure.
+pub fn chip_tumble_angle_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - CHIP_TUMBLE_DECAY * t * t * (2.0 - t)
+}
+
+/// Legacy linear cumulative tumble-angle multiplier for a hit-confirm pop
+/// diamond at normalized life `t01` (0.0 at spawn, 1.0 at end of life), kept
+/// unchanged for compatibility and tests: runtime tumble uses
+/// [`hit_pop_tumble_angle_scale_eased`]. Non-finite input returns 1.0 (no
+/// easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - HIT_POP_TUMBLE_DECAY * t`, easing linearly from 1.0 at
 /// spawn down to `1.0 - HIT_POP_TUMBLE_DECAY` (0.65) at the end of life.
 /// Multiplying a hit pop's `t * yaw/pitch * spin` rotation angles by this
 /// factor keeps the rotation continuous and monotonic (instantaneous rate
 /// starts at 1.0x spin and ends at `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY` = 0.3x
 /// at the end), so the pop spins fastest at hit confirm and settles as it
-/// shrinks; casings, muzzle smoke and voxel chips keep their own easing
-/// helpers. Always finite and in `[1.0 - HIT_POP_TUMBLE_DECAY, 1.0]` =
+/// shrinks. Always finite and in `[1.0 - HIT_POP_TUMBLE_DECAY, 1.0]` =
 /// [0.65, 1.0]; deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle tumble curve kept for compatibility and tests; runtime uses hit_pop_tumble_angle_scale_eased
 pub fn hit_pop_tumble_angle_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
@@ -1990,24 +2107,77 @@ pub fn hit_pop_tumble_angle_scale(t01: f32) -> f32 {
     1.0 - HIT_POP_TUMBLE_DECAY * t
 }
 
-/// Cumulative tumble-angle multiplier for a dust puff at normalized life
-/// `t01` (0.0 at spawn, 1.0 at end of life): non-finite input returns 1.0
+/// Eased cubic cumulative tumble-angle multiplier for a hit-confirm pop
+/// diamond at normalized life `t01` (0.0 at spawn, 1.0 at end of life), used
+/// by the runtime hit-pop tumble. Non-finite input returns 1.0 (no easing);
+/// otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - HIT_POP_TUMBLE_DECAY * t * t * (2.0 - t)` (ease-in
+/// `t^2 * (2 - t)`). Differentiating the cumulative angle
+/// `t * (1.0 - D * t^2 * (2 - t))` gives the instantaneous angular rate factor
+/// `1.0 - 2.0 * D * (3 t^2 - 2 t^3) = 1.0 - 2.0 * D * smoothstep(t)`: the rate
+/// starts at 1.0x with zero rate slope at spawn, passes through `1.0 - D`
+/// (= 0.65x) at the midpoint (same as the legacy rate at `t = 0.5`) and ends
+/// at the same residual `1.0 - 2.0 * D` (= 0.3x) with zero rate slope at
+/// expiry, so the tumble eases out instead of linearly winding down. The
+/// cumulative endpoints match legacy [`hit_pop_tumble_angle_scale`] (`1.0` at
+/// `t = 0`, `1.0 - D` at `t = 1`) so the end orientation is unchanged, the
+/// cumulative angle stays monotonic (rate >= `1.0 - 2.0 * D` > 0) and the
+/// eased multiplier stays at or above the legacy linear curve inside the
+/// window (holds spin speed early, sheds more late). Always finite and in
+/// `[1.0 - HIT_POP_TUMBLE_DECAY, 1.0]` = [0.65, 1.0]; deterministic. Pure.
+pub fn hit_pop_tumble_angle_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - HIT_POP_TUMBLE_DECAY * t * t * (2.0 - t)
+}
+
+/// Legacy linear cumulative tumble-angle multiplier for a dust puff at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), kept unchanged
+/// for compatibility and tests: runtime tumble uses
+/// [`dust_tumble_angle_scale_eased`]. Non-finite input returns 1.0
 /// (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
 /// `1.0 - DUST_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn down to
 /// `1.0 - DUST_TUMBLE_DECAY` (0.55) at the end of life. Multiplying a dust
 /// puff's `spin * age` rotation angles by this factor keeps the rotation
 /// continuous and monotonic (instantaneous rate starts at 1.0x spin and ends
 /// at `1.0 - 2.0 * DUST_TUMBLE_DECAY` = 0.1x at the end), so dust settles
-/// into a calmer roll as it swells and fades; casings, muzzle smoke and
-/// chips keep their own easing helpers and sparks keep constant-rate tumble
-/// unchanged. Always finite and in `[1.0 - DUST_TUMBLE_DECAY, 1.0]` =
-/// [0.55, 1.0]; deterministic. Pure.
+/// into a calmer roll as it swells and fades. Always finite and in
+/// `[1.0 - DUST_TUMBLE_DECAY, 1.0]` = [0.55, 1.0]; deterministic. Pure.
+#[allow(dead_code)] // legacy linear particle tumble curve kept for compatibility and tests; runtime uses dust_tumble_angle_scale_eased
 pub fn dust_tumble_angle_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
     }
     let t = t01.clamp(0.0, 1.0);
     1.0 - DUST_TUMBLE_DECAY * t
+}
+
+/// Eased cubic cumulative tumble-angle multiplier for a dust puff at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life), used by the
+/// runtime dust tumble. Non-finite input returns 1.0 (no easing); otherwise
+/// `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - DUST_TUMBLE_DECAY * t * t * (2.0 - t)` (ease-in `t^2 * (2 - t)`).
+/// Differentiating the cumulative angle `t * (1.0 - D * t^2 * (2 - t))` gives
+/// the instantaneous angular rate factor
+/// `1.0 - 2.0 * D * (3 t^2 - 2 t^3) = 1.0 - 2.0 * D * smoothstep(t)`: the rate
+/// starts at 1.0x with zero rate slope at spawn, passes through `1.0 - D`
+/// (= 0.55x) at the midpoint (same as the legacy rate at `t = 0.5`) and ends
+/// at the same residual `1.0 - 2.0 * D` (= 0.1x) with zero rate slope at
+/// expiry, so the tumble eases out instead of linearly winding down. The
+/// cumulative endpoints match legacy [`dust_tumble_angle_scale`] (`1.0` at
+/// `t = 0`, `1.0 - D` at `t = 1`) so the end orientation is unchanged, the
+/// cumulative angle stays monotonic (rate >= `1.0 - 2.0 * D` > 0) and the
+/// eased multiplier stays at or above the legacy linear curve inside the
+/// window (holds spin speed early, sheds more late). Always finite and in
+/// `[1.0 - DUST_TUMBLE_DECAY, 1.0]` = [0.55, 1.0]; deterministic. Pure.
+pub fn dust_tumble_angle_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - DUST_TUMBLE_DECAY * t * t * (2.0 - t)
 }
 
 /// One-shot spawn scale-pop factor for a spark particle at `age` seconds
@@ -2707,22 +2877,24 @@ fn update_vfx(
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
             // Ejected casings, muzzle-smoke wisps, impact/death voxel chips and
-            // dust puffs ease off their tumble spin over life so brass slows
-            // into a weightier roll, fresh smoke calms as it rises, flying
-            // debris settles as it falls and dust puffs settle as they swell
-            // and fade; fresh sparks', casings', chips', dust puffs' and
-            // muzzle-smoke wisps' eased quadratic spawn pops ride on their
-            // shrink (or swell-then-shrink) curves, while sparks keep
-            // constant-rate tumble.
+            // dust puffs ease off their tumble spin over life along the eased
+            // cubic cumulative curves (`t^2 * (2 - t)` hold-early, shed-late)
+            // with smoothstep instantaneous spin rates and zero rate slope at
+            // spawn and expiry, so brass slows smoothly into a weightier roll,
+            // fresh smoke calms as it rises, flying debris settles as it falls
+            // and dust puffs settle as they swell and fade; fresh sparks',
+            // casings', chips', dust puffs' and muzzle-smoke wisps' eased
+            // quadratic spawn pops ride on their shrink (or swell-then-shrink)
+            // curves, while sparks keep constant-rate tumble.
             let tumble_age = match p.kind {
-                ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
+                ParticleKind::Casing => p.age * casing_tumble_angle_scale_eased(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
-                    p.age * muzzle_smoke_tumble_angle_scale(p.age / p.life)
+                    p.age * muzzle_smoke_tumble_angle_scale_eased(p.age / p.life)
                 }
                 ParticleKind::ImpactChip | ParticleKind::DeathChip => {
-                    p.age * chip_tumble_angle_scale(p.age / p.life)
+                    p.age * chip_tumble_angle_scale_eased(p.age / p.life)
                 }
-                ParticleKind::Dust => p.age * dust_tumble_angle_scale(p.age / p.life),
+                ParticleKind::Dust => p.age * dust_tumble_angle_scale_eased(p.age / p.life),
                 _ => p.age,
             };
             tf.rotation = Quat::from_euler(
@@ -2759,7 +2931,7 @@ fn update_vfx(
             tf.translation = hp.pos;
             let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
             let spin = sanitize_impact_scale(hp.spin_scale);
-            let angle_t = t * hit_pop_tumble_angle_scale(t);
+            let angle_t = t * hit_pop_tumble_angle_scale_eased(t);
             tf.rotation = Quat::from_euler(
                 bevy::math::EulerRot::YXZ,
                 angle_t * yaw * spin,
@@ -4971,6 +5143,201 @@ mod tests {
         }
         // Deterministic.
         assert_eq!(eased_end, eased_end_via_helper);
+    }
+
+    #[test]
+    fn particle_tumble_angle_scales_eased_settle_smoothly() {
+        type TumbleCurve = fn(f32) -> f32;
+        let cases: [(TumbleCurve, f32, &str); 5] = [
+            (
+                casing_tumble_angle_scale_eased,
+                CASING_TUMBLE_DECAY,
+                "casing",
+            ),
+            (
+                muzzle_smoke_tumble_angle_scale_eased,
+                MUZZLE_SMOKE_TUMBLE_DECAY,
+                "muzzle smoke",
+            ),
+            (chip_tumble_angle_scale_eased, CHIP_TUMBLE_DECAY, "chip"),
+            (
+                hit_pop_tumble_angle_scale_eased,
+                HIT_POP_TUMBLE_DECAY,
+                "hit pop",
+            ),
+            (dust_tumble_angle_scale_eased, DUST_TUMBLE_DECAY, "dust"),
+        ];
+        for (eased, d, label) in cases {
+            // Non-finite inputs disable easing and leave the scale at 1.0.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(eased(bad), 1.0, "{label}: bad input {bad}");
+            }
+            // Clamped spawn side: 1.0 (no easing).
+            for t01 in [-0.5_f32, 0.0] {
+                assert!(
+                    (eased(t01) - 1.0).abs() < 1e-6,
+                    "{label}: spawn clamp at t01={t01} returned {}",
+                    eased(t01)
+                );
+            }
+            // Clamped expiry side: 1 - D.
+            for t01 in [1.0_f32, 2.0] {
+                let expected = 1.0 - d;
+                assert!(
+                    (eased(t01) - expected).abs() < 1e-6,
+                    "{label}: expiry clamp at t01={t01} returned {}, expected {expected}",
+                    eased(t01)
+                );
+            }
+            // Cubic ease values at the interior sample points: g(t) = t^2 (2 - t).
+            for (t01, g) in [(0.25_f32, 0.109375_f32), (0.5, 0.375), (0.75, 0.703125)] {
+                let expected = 1.0 - d * g;
+                assert!(
+                    (eased(t01) - expected).abs() < 1e-6,
+                    "{label}: eased({t01}) was {}, expected {expected}",
+                    eased(t01)
+                );
+            }
+            // 100-sample sweep: finite, bounded, non-increasing, deterministic,
+            // and the cumulative rotation t01 * scale(t01) never moves backward
+            // and advances from start to end (positive instantaneous rate).
+            let mut prev_scale: Option<f32> = None;
+            let mut prev_rotation = -1.0_f32;
+            let mut first_rotation = 0.0_f32;
+            for i in 0..=99 {
+                let t01 = i as f32 / 99.0;
+                let scale = eased(t01);
+                assert!(scale.is_finite(), "{label}: non-finite scale at t01={t01}");
+                assert!(
+                    scale >= 1.0 - d - 1e-5 && scale <= 1.0 + 1e-5,
+                    "{label}: scale {scale} out of bounds at t01={t01}"
+                );
+                if let Some(prev) = prev_scale {
+                    assert!(
+                        scale <= prev + 1e-5,
+                        "{label}: scale increased at t01={t01}: {scale} then {prev}"
+                    );
+                }
+                assert_eq!(
+                    scale.to_bits(),
+                    eased(t01).to_bits(),
+                    "{label}: non-deterministic scale at t01={t01}"
+                );
+                let rotation = t01 * scale;
+                if i == 0 {
+                    first_rotation = rotation;
+                }
+                assert!(
+                    rotation >= prev_rotation,
+                    "{label}: cumulative rotation decreased at t01={t01}: {rotation} then {prev_rotation}"
+                );
+                prev_rotation = rotation;
+                prev_scale = Some(scale);
+            }
+            assert!(
+                prev_rotation > first_rotation,
+                "{label}: cumulative rotation should advance from {first_rotation} to {prev_rotation}"
+            );
+        }
+    }
+
+    #[test]
+    fn particle_tumble_angle_scales_eased_match_legacy_at_ends_and_ease_spin_rate() {
+        type TumbleCurve = fn(f32) -> f32;
+        let cases: [(TumbleCurve, TumbleCurve, f32, &str); 5] = [
+            (
+                casing_tumble_angle_scale_eased,
+                casing_tumble_angle_scale,
+                CASING_TUMBLE_DECAY,
+                "casing",
+            ),
+            (
+                muzzle_smoke_tumble_angle_scale_eased,
+                muzzle_smoke_tumble_angle_scale,
+                MUZZLE_SMOKE_TUMBLE_DECAY,
+                "muzzle smoke",
+            ),
+            (
+                chip_tumble_angle_scale_eased,
+                chip_tumble_angle_scale,
+                CHIP_TUMBLE_DECAY,
+                "chip",
+            ),
+            (
+                hit_pop_tumble_angle_scale_eased,
+                hit_pop_tumble_angle_scale,
+                HIT_POP_TUMBLE_DECAY,
+                "hit pop",
+            ),
+            (
+                dust_tumble_angle_scale_eased,
+                dust_tumble_angle_scale,
+                DUST_TUMBLE_DECAY,
+                "dust",
+            ),
+        ];
+        for (eased, legacy, d, label) in cases {
+            // Endpoints and guards match the legacy curve exactly so spawn
+            // orientation and end orientation are unchanged.
+            for t01 in [0.0_f32, -0.5, 1.0, 2.0] {
+                assert!(
+                    (eased(t01) - legacy(t01)).abs() < 1e-6,
+                    "{label}: endpoint mismatch at t01={t01}: eased {} vs legacy {}",
+                    eased(t01),
+                    legacy(t01)
+                );
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(
+                    (eased(bad) - legacy(bad)).abs() < 1e-6,
+                    "{label}: non-finite mismatch for {bad}: eased {} vs legacy {}",
+                    eased(bad),
+                    legacy(bad)
+                );
+            }
+            // Interior: eased holds spin speed early, staying above legacy and
+            // never exceeding 1.0.
+            for t01 in [0.25_f32, 0.5, 0.75] {
+                let e = eased(t01);
+                let l = legacy(t01);
+                assert!(
+                    e >= l + 1e-3,
+                    "{label}: eased {e} should stay above legacy {l} at t01={t01}"
+                );
+                assert!(
+                    e <= 1.0 + 1e-5,
+                    "{label}: eased {e} should not exceed 1.0 at t01={t01}"
+                );
+            }
+            // Deterministic repeated evaluation.
+            assert_eq!(
+                eased(0.3).to_bits(),
+                eased(0.3).to_bits(),
+                "{label}: non-deterministic at 0.3"
+            );
+            // Instantaneous rate of the cumulative sweep s(t) = t * scale(t):
+            // starts at 1.0, passes through 1 - d at mid-life, and ends at the
+            // legacy residual 1 - 2d with zero slope (smoothstep rate).
+            let eps = 1e-3_f32;
+            let sweep = |t: f32| t * eased(t);
+            let start_rate = (sweep(eps) - sweep(0.0)) / eps;
+            let mid_rate = (sweep(0.5 + eps) - sweep(0.5 - eps)) / (2.0 * eps);
+            let end_rate = (sweep(1.0) - sweep(1.0 - eps)) / eps;
+            assert!(
+                (start_rate - 1.0).abs() < 1e-3,
+                "{label}: start rate {start_rate} should be ~1.0"
+            );
+            assert!(
+                (mid_rate - (1.0 - d)).abs() < 1e-3,
+                "{label}: mid rate {mid_rate} should be ~{}",
+                1.0 - d
+            );
+            assert!(
+                (end_rate - (1.0 - 2.0 * d)).abs() < 1e-3,
+                "{label}: end rate {end_rate} should be ~{}",
+                1.0 - 2.0 * d
+            );
+        }
     }
 
     #[test]
