@@ -2703,9 +2703,33 @@ Working, in the current build:
   fov_kick_scale(weapon_id) * s` (heavy weapons widen the sprint kick a touch
   more while the SMG widens less), wired in `update_camera` as
   `speed_fov_for(base_fov, fov_speed, world.cfg.walk_speed,
-  world.cfg.sprint_speed, &local.weapon.id)`, with `SPRINT_FOV_KICK_RAD`
-  (6 deg base), `speed_fov`, `fov_speed_with_grapple`, `user_base_fov` and
-  the viewmodel camera FOV unchanged), a subtle roll lean
+  world.cfg.sprint_speed, &local.weapon.id)`; the world-camera FOV target
+  now also layers a subtle recoil FOV punch on top of the speed-FOV target
+  via pure `fov_recoil_kick(recoil)` with constant
+  `FOV_RECOIL_KICK_RAD = 0.006` rad (~0.34 deg at recoil display weight
+  1.0; sniper/shotgun peaks add ~0.46 deg): non-finite `recoil` -> `0.0`
+  exactly, else `viewmodel_recoil_weight_eased(recoil) * 0.006` (cubic
+  smoothstep `r * r * (3.0 - 2.0 * r)` below 1.0 with zero slope at rest
+  and at 1.0, linear excess above 1.0 preserving heavy-weapon peak
+  amplitudes, clamped at 1.5), so recoil `0.0`/`-0.5` -> `0.0` exactly,
+  `0.25` -> `0.0009375`, `0.5` -> `0.003`, `0.75` -> `0.0050625`, `1.0`
+  -> `0.006`, `1.25` -> `0.0075`, `1.35` -> `0.0081`, `1.5`/`2.5` ->
+  `0.009`, `[NAN, INFINITY, NEG_INFINITY]` -> `0.0` exactly, near rest
+  `0.01` -> ~`1.788e-6` and near full `0.99` -> ~`0.005998`, bounded
+  `0.0..=0.009`, non-decreasing, finite/deterministic/pure, wired in
+  `update_camera` as `let target = speed_fov_for(base_fov, fov_speed,
+  world.cfg.walk_speed, world.cfg.sprint_speed, &local.weapon.id) +
+  fov_recoil_kick(local.recoil);` feeding the unchanged
+  `fov_step_for(p.fov, target, dt, &local.weapon.id)` for world cameras
+  (the viewmodel camera keeps its fixed `VIEWMODEL_FOV_RAD` 55 deg, and
+  the recoil pulse is zero at rest so the resting/base FOV is unchanged);
+  tests `fov_recoil_kick_settles_smoothly` and
+  `fov_recoil_kick_adds_to_speed_fov_without_touching_rest` added
+  (existing FOV tests pass unchanged; 1042 tests at merge: 1040 baseline +
+  2), with `SPRINT_FOV_KICK_RAD`
+  (6 deg base), `speed_fov`, `fov_speed_with_grapple`, `user_base_fov`,
+  legacy `viewmodel_recoil_weight_eased` / `viewmodel_kick_decay` and the
+  viewmodel camera FOV unchanged), a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
   rotation when not sliding; the slide camera-tilt easing rate now scales
   per weapon via `slide_tilt_response_scale(weapon_id)` (sniper 0.85,
