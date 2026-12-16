@@ -1831,9 +1831,14 @@ Working, in the current build:
   while the wall is shown and the zone radius shrinks (a decrease beyond
   `ZONE_WALL_CLOSE_EPS_M = 1e-4` m between shown frames),
   `update_zone_wall` tops up a 0.6 s (`ZONE_WALL_CLOSE_FLASH_S`)
-  countdown and `wall_close_flash(timer)` drives a brightness boost
-  decaying linearly from `ZONE_WALL_CLOSE_FLASH_AMP = 0.45` to 0
-  (non-positive/non-finite timer -> 0.0), and `wall_tint_rgb_flash` /
+  countdown and `wall_close_flash_eased(timer)` drives a brightness boost
+  of `ZONE_WALL_CLOSE_FLASH_AMP = 0.45` eased through the smoothstep
+  `t = (timer / S).clamp(0, 1)`, `t * t * (3 - 2 * t)` (`0.0` for
+  non-positive/non-finite timer; full peak at `timer >= S`, zero slope at
+  both ends so the flash holds near its peak briefly then eases smoothly
+  to 0: t=0.25 -> 0.15625*AMP below linear, t=0.5 -> 0.5*AMP, t=0.75 ->
+  0.84375*AMP above linear; bounded 0..=AMP, non-decreasing with timer,
+  finite, deterministic), and `wall_tint_rgb_flash` /
   `wall_base_color_flash` multiply the linear RGB tint by `1.0 + flash`
   on top of the neutral/danger blend (HDR brightening composing with
   both the electric-blue inside and the warm danger tint, flash clamped
@@ -1847,18 +1852,25 @@ Working, in the current build:
   now fires a separate one-shot boundary-breach flash:
   `wall_breach_edge(prev_outside, outside)` detects the inside-to-outside
   edge (`Some(false)` -> `true`, so the first shown frame or the frame
-  after the wall was hidden never fires), `wall_breach_flash(timer)` decays
-  linearly over `ZONE_WALL_BREACH_FLASH_S = 0.45` s from
-  `ZONE_WALL_BREACH_FLASH_AMP = 0.35` (kept below the closing-flash peak)
-  to 0.0 (non-finite/non-positive timers -> 0.0), and
+  after the wall was hidden never fires), `wall_breach_flash_eased(timer)`
+  maps the `ZONE_WALL_BREACH_FLASH_S = 0.45` s countdown through the same
+  smoothstep `t * t * (3 - 2 * t)` from `ZONE_WALL_BREACH_FLASH_AMP = 0.35`
+  (kept below the closing-flash peak) to 0.0 (same guards: 0.0 for
+  non-positive/non-finite timer, full peak at `timer >= S`, bounded
+  0..=AMP, non-decreasing with timer, finite, deterministic), and
   `wall_flash_combined(close_flash, breach_flash)` takes the larger of the
   closing and breach flashes (each clamped to
   0.0..=ZONE_WALL_CLOSE_FLASH_AMP = 0.45, non-finite -> 0.0), wired in
-  `update_zone_wall` with `last_outside` / `breach_timer` locals (armed on
+  `update_zone_wall` as
+  `let flash = wall_flash_combined(wall_close_flash_eased(*close_timer), wall_breach_flash_eased(*breach_timer));`
+  with unchanged `last_outside` / `breach_timer` locals (armed on
   the edge, decayed by dt, both reset while hidden) before
   `wall_base_color_flash`, so both flashes compose without exceeding the
-  existing brightness clamp; closing-flash logic, danger blend, pulse and
-  existing helpers are unchanged, and while the player is outside the zone
+  existing brightness clamp; timer top-up/decay, danger blend, alpha,
+  height breath, pulse, visibility and colour helpers are unchanged,
+  the legacy linear `wall_close_flash` / `wall_breach_flash` curves stay
+  unchanged for compatibility and tests (`#[allow(dead_code)]`), and
+  while the player is outside the zone
   the danger tint rgb now also breathes at the outside pulse rate via
   `wall_tint_breath_scale(t, blend)` = `1.0 +
   ZONE_WALL_DANGER_TINT_BREATH_AMP * blend.clamp(0, 1) * sin(t *

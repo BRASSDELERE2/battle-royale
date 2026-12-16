@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#958)
+## Client feature/graphics pass (2026-12-15, PRs #394-#960)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6140,6 +6140,31 @@
   `health_fill_color_at_pulses_flash_only_and_composes` and
   `health_line_color_at_matches_health_fill_flash_pulse` added (existing
   tests unchanged; 904 tests at merge).
+- **Zone wall flash smoothstep ease (#960)**: `zone_fx.rs` adds documented
+  public pure guarded `wall_close_flash_eased(timer: f32) -> f32` and
+  `wall_breach_flash_eased(timer: f32) -> f32` right after the legacy
+  linear `wall_close_flash` / `wall_breach_flash` helpers: `0.0` for
+  non-finite or non-positive `timer`; otherwise
+  `t = (timer / S).clamp(0.0, 1.0)` mapped through the smoothstep
+  `t * t * (3.0 - 2.0 * t)` and scaled by AMP (`S = ZONE_WALL_CLOSE_FLASH_S`
+  0.6, `AMP = ZONE_WALL_CLOSE_FLASH_AMP` 0.45 for closing;
+  `S = ZONE_WALL_BREACH_FLASH_S` 0.45, `AMP = ZONE_WALL_BREACH_FLASH_AMP`
+  0.35 for breach). Full peak at `timer >= S`, zero slope at both ends so
+  the flash holds near its peak briefly then eases smoothly to 0
+  (t=0.25 -> 0.15625*AMP below linear, t=0.5 -> 0.5*AMP, t=0.75 ->
+  0.84375*AMP above linear); bounded `0.0..=AMP`, non-decreasing with
+  `timer`, finite, deterministic. Wired in `update_zone_wall` as
+  `let flash = wall_flash_combined(wall_close_flash_eased(*close_timer),
+  wall_breach_flash_eased(*breach_timer));` using the unchanged
+  `wall_flash_combined`; timer top-up/decay, danger blend, alpha, height
+  breath, visibility and colour/flash breath helpers are unchanged. The
+  legacy linear `wall_close_flash` / `wall_breach_flash` bodies are
+  unchanged and now carry `#[allow(dead_code)]` as compatibility/test
+  endpoints. Module docs (closing/breach flash paragraphs), system doc
+  comment, constant and helper docs updated; tests
+  `wall_close_flash_eased_holds_peak_and_eases_to_zero` and
+  `wall_breach_flash_eased_holds_peak_and_eases_to_zero` added (existing
+  tests unchanged; 906 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
