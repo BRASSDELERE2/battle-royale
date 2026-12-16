@@ -901,10 +901,21 @@ Working, in the current build:
   dt, &local.weapon.id)`, with the initial punch weight `cam_punch_scale`,
   the pitch/roll amplitudes and the shared two-camera rotation unchanged)
   and a landing dip on hard
-  landings; the shared camera landing dip stays unchanged
-  (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m, ramping between
-  `LAND_DIP_MIN_VY = -4.0` and `LAND_DIP_FULL_VY = -12.0` m/s, decaying at
-  `LAND_DIP_DECAY_PER_S = 6.5`) while the viewmodel adds a per-weapon extra
+  landings; the shared camera landing dip's helpers, trigger and amplitudes
+  stay unchanged (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m, ramping
+  between `LAND_DIP_MIN_VY = -4.0` and `LAND_DIP_FULL_VY = -12.0` m/s) while
+  its recovery rate now scales per weapon via `land_dip_recovery_scale(
+  weapon_id)` (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
+  rifle/unknown/empty 1.0; bounded [0.8, 1.3]) through
+  `land_dip_decay_for(dip, dt, weapon_id)`, which scales only positive finite
+  `dt` and delegates to unchanged `land_dip_decay` (all guards preserved:
+  non-finite dip resets to 0.0, non-finite or non-positive `dt` holds the
+  clamped dip, finite dip clamps to 0.0..=1.0; linear decay at
+  `LAND_DIP_DECAY_PER_S * scale` = 6.5/s * scale, so heavy weapons settle out
+  of the dip a touch slower while the SMG recovers quicker, and
+  rifle/unknown/empty ids reproduce `land_dip_decay` exactly), wired into
+  `update_viewmodel` as `land_dip_decay_for(local.land_dip, dt,
+  &local.weapon.id)`, while the viewmodel adds a per-weapon extra
   vertical dip relative to the camera via `viewmodel_landing_offset(dip,
   weapon_id)` = `landing_dip_offset(dip) * (viewmodel_landing_scale(weapon_id)
   - 1.0)` with `viewmodel_landing_scale` sniper 1.25, lmg 1.15, shotgun 1.1,
@@ -1285,7 +1296,20 @@ Working, in the current build:
   (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
   spin) marks the attached anchor (lifted toward the eye by 0.03 m); it
   only shows during live matches with an alive local player and is hidden
-  otherwise, and the existing warm-gold aim marker is unchanged. While
+  otherwise, and the existing warm-gold aim marker is unchanged. In sync
+  with the 1.35x attach scale pop, the attached-anchor marker's cyan
+  additive base and emissive glow colours also flash by 1.35x via
+  `grapple_anchor_attach_glow(age)` (fractional amplitude
+  `GRAPPLE_ANCHOR_ATTACH_GLOW_AMP = 0.35`): 1.35 at age of 0.0 s or less,
+  decaying linearly to 1.0 over `GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s), and
+  resting at 1.0 for non-finite age or age at or past that window (always
+  bounded 1.0..=1.35, finite and deterministic); `update_grapple_anchor`
+  computes `glow_boost = grapple_anchor_attach_glow(*attach_age)` and
+  multiplies every channel of both `mat.base_color` and `mat.emissive`
+  (from `grapple_anchor_glow(t)`) by it, so a fresh attach briefly flashes
+  the cool cyan glow brighter then settles into the normal pulsing glow,
+  while the scale pop, transform/spin/visibility/attach-age logic, hidden
+  branch, aim marker and existing helpers stay unchanged. While
   attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
   (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s.
