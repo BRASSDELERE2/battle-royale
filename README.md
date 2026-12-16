@@ -1437,26 +1437,42 @@ Working, in the current build:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:
   sniper 1.4x, shotgun 1.25x, LMG 1.1x, rifle 1.0x default, SMG 0.75x,
-  still decaying linearly over the per-weapon flash window: base
+  now decaying on the eased quadratic curve `muzzle_light_intensity_eased(
+  weapon_id, timer)` (right after legacy `muzzle_light_intensity`):
+  non-finite or non-positive timers return 0.0; otherwise `t = (timer /
+  muzzle_flash_life_s(weapon_id)).clamp(0.0, 1.0)` and it returns
+  `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t * t`
+  (quadratic ease: full guarded peak at the shot for timer >= window,
+  falls faster right after the shot than the legacy linear ramp, eases to
+  0 with zero slope as the timer reaches 0, bounded 0.0..=peak,
+  non-decreasing in timer, finite, deterministic and pure), over the
+  per-weapon flash window: base
   `MUZZLE_FLASH_LIFE_S = 0.08` s scaled by `muzzle_flash_life_scale`
   (sniper 1.25, LMG 1.15, shotgun 1.1, SMG 0.85, rifle/unknown 1.0) via
   `muzzle_flash_life_s` (sniper 0.10 s, LMG 0.092 s, shotgun 0.088 s,
   rifle 0.08 s, SMG 0.068 s); the fire site arms
   `local.muzzle_timer = muzzle_flash_life_s(&local.weapon.id)` and both the
-  muzzle PointLight (`muzzle_light_intensity`) and the viewmodel flash quad
-  (`update_muzzle` / `muzzle_flash_size`) normalize by that window, so the
-  full-window peak intensity and quad base size per weapon are unchanged
-  (sniper 5600, shotgun 5000, LMG 4400, rifle 4000, SMG 3000) and the flash
-  simply decays over its own window, with the live muzzle PointLight
+  muzzle PointLight (`muzzle_light_intensity_eased`) and the viewmodel flash
+  quad (`update_muzzle` / `muzzle_flash_size`) normalize by that window, so
+  the full-window peak intensity and quad base size per weapon are unchanged
+  (sniper 5600, shotgun 5000, LMG 4400, rifle 4000, SMG 3000; at half timer
+  the `t^2` factor is 0.25 -> sniper 1400, shotgun 1250, LMG 1100, rifle
+  1000, SMG 750; quarter window factor 0.0625, three-quarter 0.5625, small
+  tail at 5% life factor 0.0025), matching the legacy linear
+  `muzzle_light_intensity` only at the endpoints (timer <= 0 -> 0, timer >=
+  window -> peak) and staying strictly between 0 and the legacy linear value
+  inside; the legacy helper keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]` for compatibility/tests, and the flash eases to zero
+  over its own window, with the live muzzle PointLight
   intensity also modulated by a deterministic flicker: pure
   `muzzle_light_flicker(t)` returns `0.82 + 0.18 * (0.5 + 0.5 * sin(t *
   110.0))` (amplitude constants `MUZZLE_LIGHT_FLICKER_MIN = 0.82` and
   `MUZZLE_LIGHT_FLICKER_RAD_PER_S = 110.0` rad/s, about 1.4 cycles across
   the rifle's 0.08 s flash; non-finite time returns 1.0; bounded
   0.82..=1.0; period TAU/110, finite and deterministic), multiplied into
-  `muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)` in
+  `muzzle_light_intensity_eased(&local.weapon.id, local.muzzle_timer)` in
   `update_viewmodel` so the flash sparkles between 82% and 100% of its
-  existing linear decay and never exceeds the per-weapon peak, while the
+  eased quadratic decay and never exceeds the per-weapon peak, while the
   static `muzzle_light_flicker` and `muzzle_light_flicker_warm_color`
   helpers stay unchanged. The live flicker intensity and warm tint now share
   a per-weapon flicker tempo via pure `muzzle_light_flicker_rate_scale(
@@ -1471,7 +1487,7 @@ Working, in the current build:
   toward `MUZZLE_LIGHT_FLICKER_WARM_RGB = [1.0, 0.93, 0.78]` driven by the
   per-weapon flicker factor, alpha 1.0; rifle/unknown/empty ids delegate to
   `muzzle_light_flicker_warm_color` exactly), wired in `update_viewmodel`
-  as `pl.intensity = muzzle_light_intensity(&local.weapon.id,
+  as `pl.intensity = muzzle_light_intensity_eased(&local.weapon.id,
   local.muzzle_timer) * muzzle_light_flicker_for(&local.weapon.id,
   time.elapsed_secs())` and `let want =
   muzzle_light_flicker_warm_color_for(&local.weapon.id,
