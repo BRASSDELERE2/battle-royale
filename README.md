@@ -1376,8 +1376,17 @@ Working, in the current build:
   cycle), zero for non-finite time and bounded to 0.22 m X, 0.055 m Y and
   0.077 m Z, layered into `mote_position` after drift and per-mote sway and
   before wrapping so the whole dust cloud surges gently together, with
-  per-mote sway/twinkle/tint and the mesh build unchanged, and each mote
-  carrying a fixed
+  per-mote sway/twinkle/tint and the mesh build unchanged, and each mote's
+  linear drift term is now scaled uniformly along `MOTE_DRIFT_MPS` by a
+  deterministic per-index factor from `mote_drift_scale(index)` in
+  `[MOTE_DRIFT_SCALE_MIN, MOTE_DRIFT_SCALE_MAX]` (0.75..=1.25, hashed from
+  the index via SplitMix64 `hash_unit` with salt `0x44_52_49_46`), so
+  neighbouring motes slide past one another gradually instead of holding
+  formation; the live `update_motes` path calls
+  `mote_position_at(index, camera, t)` (per-mote scale) while base
+  `mote_position` keeps the constant 1.0 drift for compatibility and tests,
+  and per-mote sway, shared gust, wrap, fade, twinkle/size/tint and
+  non-finite guards stay unchanged, while each mote still carries a fixed
   deterministic colour temperature interpolated from pale cool blue-white
   `[0.82, 0.93, 1.0]` to warm sunlit gold `[1.0, 0.95, 0.78]` via the
   per-index hash `mote_color`, still combined with fade + twinkle and
