@@ -131,6 +131,13 @@
 //! historical counts. Heavy weapons' pop diamonds also tumble slower and
 //! weightier while the SMG's spins faster (base rates and kill-vs-hit boost
 //! stay unchanged); the legacy [`VfxQueue::hit_pop`] sends neutral 1.0 scales.
+//! The pop diamond's cumulative tumble angle also eases linearly over its
+//! life via [`hit_pop_tumble_angle_scale`]`(t01)`, shedding
+//! [`HIT_POP_TUMBLE_DECAY`] = 0.35 of its angular sweep by the end of life
+//! (multiplier 1.0 -> 0.65, instantaneous rate 1.0x -> 0.3x, still positive
+//! so the tumble never reverses), so fresh pops spin fastest as they punch out
+//! and settle as they shrink; pop scale, spin rates and per-weapon spin/life
+//! scales are unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -1380,6 +1387,15 @@ pub const MUZZLE_SMOKE_TUMBLE_DECAY: f32 = 0.45;
 /// positive so the tumble never reverses).
 pub const CHIP_TUMBLE_DECAY: f32 = 0.4;
 
+/// Fraction of its total tumble angle a hit-confirm pop diamond sheds by the
+/// end of its life: the cumulative tumble multiplier eases linearly from 1.0
+/// at spawn to `1.0 - HIT_POP_TUMBLE_DECAY` (0.65) at the end of life via
+/// [`hit_pop_tumble_angle_scale`], so a fresh hit pop spins fastest as it
+/// punches out and its tumble eases off as it shrinks away (instantaneous
+/// rate starts at 1.0x spin and ends at `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY`
+/// = 0.3x, still positive so the rotation never reverses).
+pub const HIT_POP_TUMBLE_DECAY: f32 = 0.35;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1540,6 +1556,26 @@ pub fn chip_tumble_angle_scale(t01: f32) -> f32 {
     }
     let t = t01.clamp(0.0, 1.0);
     1.0 - CHIP_TUMBLE_DECAY * t
+}
+
+/// Cumulative tumble-angle multiplier for a hit-confirm pop diamond at
+/// normalized life `t01` (0.0 at spawn, 1.0 at end of life): non-finite
+/// input returns 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and
+/// returns `1.0 - HIT_POP_TUMBLE_DECAY * t`, easing linearly from 1.0 at
+/// spawn down to `1.0 - HIT_POP_TUMBLE_DECAY` (0.65) at the end of life.
+/// Multiplying a hit pop's `t * yaw/pitch * spin` rotation angles by this
+/// factor keeps the rotation continuous and monotonic (instantaneous rate
+/// starts at 1.0x spin and ends at `1.0 - 2.0 * HIT_POP_TUMBLE_DECAY` = 0.3x
+/// at the end), so the pop spins fastest at hit confirm and settles as it
+/// shrinks; casings, muzzle smoke and voxel chips keep their own easing
+/// helpers. Always finite and in `[1.0 - HIT_POP_TUMBLE_DECAY, 1.0]` =
+/// [0.65, 1.0]; deterministic. Pure.
+pub fn hit_pop_tumble_angle_scale(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - HIT_POP_TUMBLE_DECAY * t
 }
 
 fn setup_vfx_pool(
@@ -2016,10 +2052,11 @@ fn update_vfx(
             tf.translation = hp.pos;
             let (yaw, pitch) = hit_pop_spin_rates(hp.killed);
             let spin = sanitize_impact_scale(hp.spin_scale);
+            let angle_t = t * hit_pop_tumble_angle_scale(t);
             tf.rotation = Quat::from_euler(
                 bevy::math::EulerRot::YXZ,
-                t * yaw * spin,
-                t * pitch * spin,
+                angle_t * yaw * spin,
+                angle_t * pitch * spin,
                 0.0,
             );
             tf.scale = Vec3::splat(s.max(0.01));
@@ -3835,6 +3872,142 @@ mod tests {
                 "cumulative angle did not increase at t01={t01}: {sweep} <= {prev_sweep}"
             );
             prev_sweep = sweep;
+        }
+        // Deterministic.
+        assert_eq!(eased_end, eased_end_via_helper);
+    }
+
+    #[test]
+    fn hit_pop_tumble_angle_scale_eases_and_guards() {
+        let decay = HIT_POP_TUMBLE_DECAY;
+        assert!((decay - 0.35).abs() < 1e-6, "decay was {decay}");
+        let floor = 1.0 - decay;
+        assert!((floor - 0.65).abs() < 1e-6, "floor was {floor}");
+        // Non-finite inputs fall back to no easing.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hit_pop_tumble_angle_scale(bad), 1.0, "bad input {bad}");
+        }
+        assert!((hit_pop_tumble_angle_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((hit_pop_tumble_angle_scale(0.5) - (1.0 - decay * 0.5)).abs() < 1e-6);
+        assert!((hit_pop_tumble_angle_scale(0.5) - 0.825).abs() < 1e-6);
+        assert!((hit_pop_tumble_angle_scale(1.0) - floor).abs() < 1e-6);
+        assert!((hit_pop_tumble_angle_scale(1.0) - 0.65).abs() < 1e-6);
+        // Out-of-range finite inputs clamp to [0, 1].
+        assert!((hit_pop_tumble_angle_scale(-0.5) - 1.0).abs() < 1e-6);
+        assert!((hit_pop_tumble_angle_scale(2.0) - floor).abs() < 1e-6);
+        // Deterministic.
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert_eq!(hit_pop_tumble_angle_scale(t), hit_pop_tumble_angle_scale(t));
+        }
+        // Sweep: finite, bounded, non-increasing, and cumulative tumble
+        // angle strictly increasing (continuous monotonic rotation).
+        let samples = 100;
+        let mut prev_scale = f32::INFINITY;
+        let mut prev_angle = -1.0_f32;
+        for i in 0..=samples {
+            let t01 = i as f32 / samples as f32;
+            let scale = hit_pop_tumble_angle_scale(t01);
+            assert!(scale.is_finite(), "non-finite scale at t01={t01}");
+            assert!(
+                scale >= floor - 1e-6 && scale <= 1.0 + 1e-6,
+                "scale {scale} out of bounds at t01={t01}"
+            );
+            assert!(
+                scale <= prev_scale,
+                "scale increased at t01={t01}: {scale} > {prev_scale}"
+            );
+            prev_scale = scale;
+            let angle = t01 * scale;
+            assert!(
+                angle > prev_angle,
+                "cumulative angle did not increase at t01={t01}: {angle} <= {prev_angle}"
+            );
+            prev_angle = angle;
+        }
+    }
+
+    #[test]
+    fn hit_pop_tumble_angle_scale_keeps_spawn_and_monotonic_rotation() {
+        let decay = HIT_POP_TUMBLE_DECAY;
+        let floor = 1.0 - decay;
+        // Spawn scale is exactly 1.0 so a fresh hit pop's rotation equals the
+        // old constant-rate formula.
+        assert_eq!(hit_pop_tumble_angle_scale(0.0), 1.0);
+        assert!((hit_pop_tumble_angle_scale(1.0) - (1.0 - decay)).abs() < 1e-6);
+        // Instantaneous angular rate at end of life stays positive so the
+        // rotation never reverses: 1.0 - 2.0 * decay = 0.3.
+        let end_rate = 1.0 - 2.0 * decay;
+        assert!(end_rate > 0.0, "end rate {end_rate} should be positive");
+        assert!((end_rate - 0.3).abs() < 1e-6, "end rate was {end_rate}");
+        // Small non-wrapping probe spin: uneased yaw angle 0.6 rad and pitch
+        // 1.0 rad, well below half a turn, so the geodesic angle from
+        // identity is monotonic.
+        let (yaw, pitch) = hit_pop_spin_rates(false);
+        let spin = sanitize_impact_scale(0.5);
+        let uneased = Quat::from_euler(bevy::math::EulerRot::YXZ, yaw * spin, pitch * spin, 0.0);
+        let eased_end = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            floor * yaw * spin,
+            floor * pitch * spin,
+            0.0,
+        );
+        for q in [uneased, eased_end] {
+            assert!(
+                q.is_finite(),
+                "hit pop rotation quaternion should be finite: {q:?}"
+            );
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "rotations should be unit length, got {}",
+                q.length_squared()
+            );
+        }
+        let scale_at_end = hit_pop_tumble_angle_scale(1.0);
+        let eased_end_via_helper = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            scale_at_end * yaw * spin,
+            scale_at_end * pitch * spin,
+            0.0,
+        );
+        assert!(
+            (eased_end.dot(eased_end_via_helper) - 1.0).abs() < 1e-6,
+            "eased end quaternion should match helper scale"
+        );
+        let angle_from_identity = |q: Quat| 2.0 * q.w.abs().clamp(-1.0, 1.0).acos();
+        let uneased_angle = angle_from_identity(uneased);
+        let eased_end_angle = angle_from_identity(eased_end);
+        assert!(
+            uneased_angle.is_finite() && eased_end_angle.is_finite(),
+            "angles should be finite: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        assert!(
+            eased_end_angle < uneased_angle,
+            "eased end angle {eased_end_angle} should be smaller than uneased {uneased_angle}"
+        );
+        assert!(
+            uneased_angle - eased_end_angle > 1e-3,
+            "hit pop should visibly settle: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        // Cumulative angle sweep strictly increasing over 100 samples on both
+        // spin axes.
+        let mut prev_yaw_sweep = -1.0_f32;
+        let mut prev_pitch_sweep = -1.0_f32;
+        for i in 0..=100 {
+            let t01 = i as f32 / 100.0;
+            let eased_t = t01 * hit_pop_tumble_angle_scale(t01);
+            let yaw_sweep = eased_t * yaw * spin;
+            let pitch_sweep = eased_t * pitch * spin;
+            assert!(
+                yaw_sweep > prev_yaw_sweep,
+                "cumulative yaw angle did not increase at t01={t01}: {yaw_sweep} <= {prev_yaw_sweep}"
+            );
+            assert!(
+                pitch_sweep > prev_pitch_sweep,
+                "cumulative pitch angle did not increase at t01={t01}: {pitch_sweep} <= {prev_pitch_sweep}"
+            );
+            prev_yaw_sweep = yaw_sweep;
+            prev_pitch_sweep = pitch_sweep;
         }
         // Deterministic.
         assert_eq!(eased_end, eased_end_via_helper);
