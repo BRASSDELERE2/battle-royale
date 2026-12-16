@@ -373,21 +373,37 @@ Working, in the current build:
   `update_screenshot_toast` as `screenshot_toast_color_at(alpha, t)`,
   and its font size now pops at arm time from the 18 px base
   (`SCREENSHOT_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
-  `SCREENSHOT_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to
-  18 px over `SCREENSHOT_TOAST_POP_S = 0.24` s via
-  `screenshot_toast_font_size(timer)` (timers at or above the 1.4 s
-  lifetime clamp to the peak; non-positive or non-finite timers return
-  18 px; the pop itself settles at the 18 px base by timer 1.16), written
-  to the pooled text node's `TextFont` only when changed. In sync with that
-  font-size pop the
-  toast also slides up into place on arm via pure guarded
-  `screenshot_toast_slide_px(timer)` with `SCREENSHOT_TOAST_SLIDE_PX = 8.0`:
-  at arm (`SCREENSHOT_TOAST_S = 1.4`) it starts 8 px below its resting
-  position and slides linearly to 0 over `SCREENSHOT_TOAST_POP_S`
-  (0.24 s; settled by timer 1.16); non-finite, settled or negative timers
-  return 0, timers above the lifetime clamp at the full 8 px, always
-  finite, bounded 0..=8 px and non-decreasing as the timer grows toward
-  arm time. `spawn_screenshot_toast` adds `UiTransform::IDENTITY` to the
+  `SCREENSHOT_TOAST_POP_SCALE_AMP = 0.22`) and settles quadratically back
+  to 18 px over `SCREENSHOT_TOAST_POP_S = 0.24` s via the public pure
+  helper `screenshot_toast_font_size_eased(timer)`: non-finite or
+  non-positive timers return 18 px; otherwise `elapsed =
+  (SCREENSHOT_TOAST_S - timer).max(0.0)`, `t = (1.0 - elapsed /
+  SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0)`, `s = t * t` and it returns
+  `18 * (1 + 0.22 * s)`. Arm-time peak 21.96 px (at timer
+  `SCREENSHOT_TOAST_S = 1.4`), half-pop 18.99 px, quarter-elapsed
+  20.2275 px, three-quarter-elapsed 18.2475 px, settled/tail 18 px;
+  over-armed timers (above the 1.4 s lifetime) clamp to the arm peak (the
+  pop itself settles at the 18 px base by timer 1.16). Always finite,
+  bounded 18..=21.96 px, non-decreasing as `timer` grows toward arm and
+  deterministic; it equals the legacy linear `screenshot_toast_font_size`
+  at both endpoints, sits strictly inside it (lower font) between, settles
+  faster initially and has zero slope at the pop end. Written to the pooled
+  text node's `TextFont` only when changed. In sync with that font-size pop
+  the toast also slides up into place on arm via the public pure helper
+  `screenshot_toast_slide_px_eased(timer)` with
+  `SCREENSHOT_TOAST_SLIDE_PX = 8.0`: non-finite timers return 0; otherwise
+  `elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0)`,
+  `t = (elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0)`, `rest = 1 - t`
+  and it returns `8 * rest * rest`. At arm (`SCREENSHOT_TOAST_S = 1.4`) it
+  starts 8 px below its resting position and settles quadratically to 0
+  over `SCREENSHOT_TOAST_POP_S` (0.24 s; settled by timer 1.16): arm 8 px,
+  half-pop 2.0 px, quarter-elapsed 4.5 px, three-quarter-elapsed 0.5 px,
+  settled/tail 0 px; negative or settled timers return 0, over-armed timers
+  clamp at the full 8 px, always finite, bounded 0..=8 px, non-decreasing
+  as the timer grows toward arm time and deterministic; it equals the
+  legacy linear `screenshot_toast_slide_px` at the endpoints, sits strictly
+  inside it (smaller slide) between, settles faster initially and has zero
+  slope at the pop end. `spawn_screenshot_toast` adds `UiTransform::IDENTITY` to the
   pooled toast, and `update_screenshot_toast` writes the offset to the
   node's `UiTransform.translation` y as `+slide` (positive Y = downward,
   since screen Y grows downward) only when changed. The `Screenshot saved:
@@ -416,14 +432,18 @@ Working, in the current build:
   while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to 0,
   clamps at 0.88 for negative timers, and is always finite, bounded
   0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
-  `update_screenshot_toast` multiplies it with the unchanged
-  `screenshot_toast_font_size(timer)` arm-time pop via
-  `FontSize::Px(screenshot_toast_font_size(toast.timer) *
-  screenshot_toast_exit_shrink_scale(toast.timer))`, so the live font size
-  spans 15.84 px..21.96 px (the pop settles at timer 1.16, well before the
-  0.4 s fade tail starts). The slide, pulse, tint, alpha pulse, colour
-  composition, exit float, hide gate, stacking position and pooling are
-  unchanged.
+  `update_screenshot_toast` multiplies it with the eased
+  `screenshot_toast_font_size_eased(toast.timer)` arm-time pop via
+  `FontSize::Px(screenshot_toast_font_size_eased(toast.timer) *
+  screenshot_toast_exit_shrink_scale(toast.timer))` and drives the slide
+  with `let slide = screenshot_toast_slide_px_eased(toast.timer);`, so the
+  live font size spans 15.84 px..21.96 px (the pop settles at timer 1.16,
+  well before the 0.4 s fade tail starts). Exit shrink, exit float, pulse,
+  tint, alpha pulse and colour composition are unchanged. The legacy linear
+  helpers `screenshot_toast_font_size` and `screenshot_toast_slide_px` keep
+  their bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. The hide gate, stacking position and pooling
+  are unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
@@ -447,22 +467,38 @@ Working, in the current build:
   white; period TAU/6.0), wired in `update_audio_toast` as
   `audio_toast_tint_at(&toast.text, t)` in place of
   `audio_toast_tint_rgb(&toast.text)` with `audio_toast_alpha`,
-  `audio_toast_pulse_alpha`, `audio_toast_font_size` and
-  `audio_toast_tint_rgb` unchanged, and its font size now pops at
-  arm time from the 18 px base (`AUDIO_TOAST_BASE_FONT_PX`) up to 21.96 px
-  (scale factor 1.22, `AUDIO_TOAST_POP_SCALE_AMP = 0.22`) and decays
-  linearly back to 18 px over `AUDIO_TOAST_POP_S = 0.24` s via
-  `audio_toast_font_size(timer)` (timers at or above the 1.2 s lifetime
-  clamp to the peak; non-positive or non-finite timers return 18 px),
-  written to the pooled text node's `TextFont` only when changed. In sync
-  with that font-size pop the toast also slides up into place on arm via
-  pure guarded `audio_toast_slide_px(timer)` with
-  `AUDIO_TOAST_SLIDE_PX = 8.0`: at arm (`AUDIO_TOAST_S = 1.2`) it starts
-  8 px below its resting position and slides linearly to 0 over
-  `AUDIO_TOAST_POP_S = 0.24` s (settled by timer 0.96); non-finite, settled
-  or negative timers return 0, timers above the lifetime clamp at the full
-  8 px, always finite, bounded 0..=8 px and non-decreasing as the timer
-  grows toward arm time. `spawn_audio_toast` adds `UiTransform::IDENTITY`
+  `audio_toast_pulse_alpha` and `audio_toast_tint_rgb` unchanged, and its
+  font size now pops at arm time from the 18 px base
+  (`AUDIO_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
+  `AUDIO_TOAST_POP_SCALE_AMP = 0.22`) and settles quadratically back to
+  18 px over `AUDIO_TOAST_POP_S = 0.24` s via the public pure helper
+  `audio_toast_font_size_eased(timer)`: non-finite or non-positive timers
+  return 18 px; otherwise `elapsed = (AUDIO_TOAST_S - timer).max(0.0)`,
+  `t = (1.0 - elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, `s = t * t`
+  and it returns `18 * (1 + 0.22 * s)`. Arm-time peak 21.96 px (at timer
+  `AUDIO_TOAST_S = 1.2`), half-pop 18.99 px, quarter-elapsed 20.2275 px,
+  three-quarter-elapsed 18.2475 px, settled/tail 18 px; over-armed timers
+  (above the 1.2 s lifetime) clamp to the arm peak. Always finite, bounded
+  18..=21.96 px, non-decreasing as `timer` grows toward arm and
+  deterministic; it equals the legacy linear `audio_toast_font_size` at
+  both endpoints, sits strictly inside it (lower font) between, settles
+  faster initially and has zero slope at the pop end. Written to the pooled
+  text node's `TextFont` only when changed. In sync with that font-size pop
+  the toast also slides up into place on arm via the public pure helper
+  `audio_toast_slide_px_eased(timer)` with `AUDIO_TOAST_SLIDE_PX = 8.0`:
+  non-finite timers return 0; otherwise
+  `elapsed = (AUDIO_TOAST_S - timer).max(0.0)`,
+  `t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, `rest = 1 - t` and
+  it returns `8 * rest * rest`. At arm (`AUDIO_TOAST_S = 1.2`) it starts
+  8 px below its resting position and settles quadratically to 0 over
+  `AUDIO_TOAST_POP_S = 0.24` s (settled by timer 0.96): arm 8 px, half-pop
+  2.0 px, quarter-elapsed 4.5 px, three-quarter-elapsed 0.5 px,
+  settled/tail 0 px; negative or settled timers return 0, over-armed timers
+  clamp at the full 8 px, always finite, bounded 0..=8 px, non-decreasing
+  as the timer grows toward arm time and deterministic; it equals the
+  legacy linear `audio_toast_slide_px` at the endpoints, sits strictly
+  inside it (smaller slide) between, settles faster initially and has zero
+  slope at the pop end. `spawn_audio_toast` adds `UiTransform::IDENTITY`
   to the pooled toast, and `update_audio_toast` writes the offset to the
   node's `UiTransform.translation` y as `+slide` (positive Y = downward,
   since screen Y grows downward) only when changed. During the final
@@ -487,14 +523,19 @@ Working, in the current build:
   while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
   0, clamps at 0.88 for negative timers, and is always finite, bounded
   0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
-  `update_audio_toast` multiplies it with the unchanged
-  `audio_toast_font_size(timer)` arm-time pop via
-  `FontSize::Px(audio_toast_font_size(toast.timer) *
-  audio_toast_exit_shrink_scale(toast.timer))`, so the live font size spans
-  15.84 px..21.96 px (the pop settles at timer 0.96, well before the 0.4 s
-  fade tail starts). The toast's line text, alpha pulse, fade envelope,
-  tint helpers and colour composition, arm-time font-size pop, slide, exit
-  float, hide gate, stacking position (104 px) and pooling are unchanged.
+  `update_audio_toast` multiplies it with the eased
+  `audio_toast_font_size_eased(toast.timer)` arm-time pop via
+  `FontSize::Px(audio_toast_font_size_eased(toast.timer) *
+  audio_toast_exit_shrink_scale(toast.timer))` and drives the slide with
+  `let slide = audio_toast_slide_px_eased(toast.timer);`, so the live font
+  size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
+  the 0.4 s fade tail starts). Exit shrink, exit float, alpha/fade/pulse and
+  tint logic are unchanged. The legacy linear helpers
+  `audio_toast_font_size` and `audio_toast_slide_px` keep their
+  bodies/signatures unchanged (no dead-code attribute needed) as
+  compatibility/test curves. The toast's line text, tint helpers and colour
+  composition, hide gate, stacking position (104 px) and pooling are
+  unchanged.
   Pressing F2 quality, F3 AA,
   F4 CAS, F5 wireframe or F6 fog shows the same kind of brief pooled
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
