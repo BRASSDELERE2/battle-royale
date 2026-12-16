@@ -94,7 +94,12 @@
 //! rifle 1.0; same values as the recoil/camera punch recovery series, so heavy
 //! weapons settle a little slower while the SMG snaps back quicker), with the
 //! non-finite/non-positive `dt` and non-finite `kick` guards preserved;
-//! rifle/unknown ids keep the original 7.0/s decay exactly.
+//! rifle/unknown ids keep the original 7.0/s decay exactly. The raw stored
+//! [`LocalPlayer::dry_fire_kick`] weight still decays linearly per frame; the
+//! runtime maps only the display weight through the cubic smoothstep
+//! [`dry_fire_weight_eased`] before [`viewmodel_dry_fire_offset`] in
+//! `update_viewmodel`, so the empty click eases in softly at rest and settles
+//! with zero slope at full weight while endpoints and midpoint are preserved.
 //!
 //! Viewmodel inertia/lag: the three motion-trailing offsets, look sway
 //! ([`viewmodel_sway_offsets`]), strafe lag and airborne lag
@@ -171,7 +176,12 @@
 //! [`viewmodel_kick_decay`] at [`RECOIL_DECAY_PER_S`] (5/s) scaled per
 //! weapon by [`viewmodel_kick_recovery_scale`] (sniper 0.85, shotgun 0.9,
 //! lmg 0.95, smg 1.25, rifle/unknown 1.0), so heavy weapons' kicks settle a
-//! little slower while the SMG snaps back quicker.
+//! little slower while the SMG snaps back quicker. The raw stored weight still
+//! decays linearly per frame; the runtime maps only the display weight through
+//! [`viewmodel_recoil_weight_eased`] in `update_viewmodel`, cubic-smoothing the
+//! sub-unit portion between `0.0` and `1.0` (zero slope at rest and at `1.0`,
+//! midpoint preserved) while leaving the linear excess above `1.0` untouched so
+//! the heavy-weapon peak amplitudes (sniper 1.35, shotgun 1.25) are unchanged.
 //!
 //! Camera recoil punch recovery: each local shot sets
 //! [`LocalPlayer::cam_punch`] from [`cam_punch_scale`] and `update_viewmodel`
@@ -569,7 +579,11 @@ pub struct LocalPlayer {
     /// weapon by [`viewmodel_kick_recovery_scale`] via
     /// [`viewmodel_kick_decay`] (heavy weapons settle a little slower, the
     /// SMG snaps back quicker), which pushes the gun back and up in
-    /// proportion to this weight.
+    /// proportion to this weight. The raw stored weight keeps its linear
+    /// decay; the runtime maps only the display weight through
+    /// [`viewmodel_recoil_weight_eased`] before applying the back/up offsets
+    /// in `update_viewmodel`, so the sub-unit kick eases with zero slope at
+    /// rest and at `1.0` while the excess above `1.0` stays linear.
     pub recoil: f32,
     /// Camera recoil punch weight (`0.0..=1.0`): set on each local shot
     /// (scaled by [`cam_punch_scale`]) and decayed linearly to zero in ~133 ms
@@ -632,9 +646,13 @@ pub struct LocalPlayer {
     /// and decayed to zero in ~143 ms at [`DRY_FIRE_KICK_DECAY_PER_S`],
     /// scaled per weapon by [`dry_fire_recovery_scale`] via
     /// [`dry_fire_kick_decay_for`] in `update_viewmodel` (heavy weapons settle
-    /// a little slower, the SMG snaps back quicker). Nudges only the viewmodel
-    /// down/back by [`dry_fire_kick_offset`], giving the empty click physical
-    /// feedback without moving the camera, FOV, or hitmarker.
+    /// a little slower, the SMG snaps back quicker). The raw stored weight
+    /// keeps its linear decay; the runtime maps only the display weight
+    /// through [`dry_fire_weight_eased`] before
+    /// [`viewmodel_dry_fire_offset`] in `update_viewmodel`, cubic-smoothing
+    /// the down/back nudge so the empty click eases softly at rest and at full
+    /// weight while endpoints and midpoint are preserved. The nudge moves only
+    /// the viewmodel and never the camera, FOV, or hitmarker.
     pub dry_fire_kick: f32,
     /// Smoothed strafe camera bank roll (radians, within
     /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`): eased toward
@@ -4214,7 +4232,9 @@ pub fn viewmodel_kick_scale(weapon_id: &str) -> f32 {
 /// Linear decay rate (kick weight per second) of [`LocalPlayer::recoil`]
 /// at recovery scale 1.0: a rifle kick (1.0) settles to zero in ~200 ms.
 /// Scaled per weapon by [`viewmodel_kick_recovery_scale`] through
-/// [`viewmodel_kick_decay`].
+/// [`viewmodel_kick_decay`]. The stored raw weight keeps this linear decay
+/// per frame; the runtime maps only the display weight through
+/// [`viewmodel_recoil_weight_eased`] in `update_viewmodel`.
 pub const RECOIL_DECAY_PER_S: f32 = 5.0;
 
 /// Per-weapon recoil recovery rate multiplier: sniper 0.85, shotgun 0.9,
@@ -4236,7 +4256,9 @@ pub fn viewmodel_kick_recovery_scale(weapon_id: &str) -> f32 {
 /// 0.0); non-finite or non-positive `dt` returns the clamped weight
 /// unchanged; otherwise linear decay at `RECOIL_DECAY_PER_S *
 /// viewmodel_kick_recovery_scale(weapon_id)` per second, floored at 0.0.
-/// Never overshoots below zero; finite and deterministic. Pure.
+/// Never overshoots below zero; finite and deterministic. Pure. Legacy linear
+/// raw-weight decay kept unchanged for compatibility and tests; the runtime
+/// maps the display weight through [`viewmodel_recoil_weight_eased`].
 pub fn viewmodel_kick_decay(recoil: f32, dt: f32, weapon_id: &str) -> f32 {
     if !recoil.is_finite() {
         return 0.0;
@@ -4247,6 +4269,26 @@ pub fn viewmodel_kick_decay(recoil: f32, dt: f32, weapon_id: &str) -> f32 {
     }
     let rate = RECOIL_DECAY_PER_S * viewmodel_kick_recovery_scale(weapon_id);
     (r - dt * rate).max(0.0)
+}
+
+/// Display-time cubic smoothstep easing for the viewmodel recoil kick weight:
+/// non-finite `recoil` -> `0.0`; otherwise `r = recoil.clamp(0.0, 1.5)`, and
+/// for the sub-unit portion `r <= 1.0` returns `r * r * (3.0 - 2.0 * r)` with
+/// zero slope at rest and at `1.0` (`0.0` -> `0.0`, `0.25` -> `0.15625`,
+/// `0.5` -> `0.5`, `0.75` -> `0.84375`, `1.0` -> `1.0`). Above `1.0` it
+/// returns `r` unchanged so the linear excess preserves the heavy-weapon peak
+/// amplitudes (sniper 1.35, shotgun 1.25, clamp at 1.5). The raw
+/// [`LocalPlayer::recoil`] weight still decays linearly per frame via
+/// [`viewmodel_kick_decay`]; the runtime maps only the display weight through
+/// this helper in `update_viewmodel` before the back/up offsets. Bounded
+/// `0.0..=1.5`, non-decreasing over the whole range, finite and
+/// deterministic. Pure.
+pub fn viewmodel_recoil_weight_eased(recoil: f32) -> f32 {
+    if !recoil.is_finite() {
+        return 0.0;
+    }
+    let r = recoil.clamp(0.0, 1.5);
+    if r <= 1.0 { r * r * (3.0 - 2.0 * r) } else { r }
 }
 
 /// Per-weapon viewmodel walk-bob amplitude multiplier: sniper 0.75
@@ -4311,6 +4353,9 @@ fn cam_punch_scale(weapon_id: &str) -> f32 {
 /// Linear decay rate (kick weight per second) of
 /// [`LocalPlayer::dry_fire_kick`]: a full `1.0` kick settles back to `0.0`
 /// in ~143 ms, quick enough to feel like a click rather than a recoil kick.
+/// The stored raw weight keeps this linear decay per frame; the runtime maps
+/// only the display weight through [`dry_fire_weight_eased`] in
+/// `update_viewmodel`.
 pub const DRY_FIRE_KICK_DECAY_PER_S: f32 = 7.0;
 /// Downward viewmodel nudge (metres) at full dry-fire kick weight `1.0`.
 /// Small on purpose: a subtle physical "click" of the gun, not a recoil.
@@ -4359,7 +4404,9 @@ pub fn dry_fire_recovery_scale(weapon_id: &str) -> f32 {
 /// -> 0.0; clamped `0.0..=1.0`; non-finite or non-positive `dt` ->
 /// clamped kick unchanged) and decay runs at `DRY_FIRE_KICK_DECAY_PER_S *
 /// dry_fire_recovery_scale(weapon_id)` per second, floored at 0.0. Finite
-/// and deterministic. Pure.
+/// and deterministic. Pure. Legacy linear raw-weight decay kept unchanged for
+/// compatibility and tests; the runtime maps the display weight through
+/// [`dry_fire_weight_eased`].
 pub fn dry_fire_kick_decay_for(kick: f32, dt: f32, weapon_id: &str) -> f32 {
     let scaled_dt = if dt.is_finite() && dt > 0.0 {
         dt * dry_fire_recovery_scale(weapon_id)
@@ -4369,11 +4416,32 @@ pub fn dry_fire_kick_decay_for(kick: f32, dt: f32, weapon_id: &str) -> f32 {
     dry_fire_kick_decay(kick, scaled_dt)
 }
 
+/// Display-time cubic smoothstep easing for the dry-fire viewmodel kick
+/// weight: non-finite `kick` -> `0.0`; otherwise `k = kick.clamp(0.0, 1.0)`
+/// and `k * k * (3.0 - 2.0 * k)`. Guards, endpoints and midpoint are
+/// preserved (`0.0` -> `0.0`, `0.5` -> `0.5`, `1.0` -> `1.0`), with zero
+/// slope at rest and full weight so the empty click settles softly; a quarter
+/// weight eases to `0.15625` and three quarters to `0.84375`. The raw
+/// [`LocalPlayer::dry_fire_kick`] weight still decays linearly per frame via
+/// [`dry_fire_kick_decay`] / [`dry_fire_kick_decay_for`]; the runtime maps
+/// only the display weight through this helper before
+/// [`viewmodel_dry_fire_offset`] in `update_viewmodel`. Bounded `0.0..=1.0`,
+/// non-decreasing, finite and deterministic. Pure.
+pub fn dry_fire_weight_eased(kick: f32) -> f32 {
+    if !kick.is_finite() {
+        return 0.0;
+    }
+    let k = kick.clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
+
 /// Viewmodel-only offset `(down_m, back_m)` in metres for a dry-fire kick
 /// weight: clamp `kick` to `0.0..=1.0` (non-finite -> `0.0`) and scale
 /// [`DRY_FIRE_DIP_M`] and [`DRY_FIRE_BACK_M`]. Returns exactly
 /// `(0.0, 0.0)` at rest so the weapon pose is unchanged when not
-/// dry-firing; always finite and non-negative.
+/// dry-firing; always finite and non-negative. The runtime feeds the eased
+/// display weight from [`dry_fire_weight_eased`] rather than the raw stored
+/// [`LocalPlayer::dry_fire_kick`].
 pub fn dry_fire_kick_offset(kick: f32) -> (f32, f32) {
     if !kick.is_finite() {
         return (0.0, 0.0);
@@ -6252,9 +6320,14 @@ fn update_viewmodel(
     // Dry-fire dip: viewmodel-only down/back nudge (no camera or rotation
     // change). Amplitude scales per weapon via `viewmodel_dry_fire_offset`
     // so heavy guns (sniper/lmg/shotgun) click down/back deeper while the
-    // SMG stays shallower (rifle baseline). Both terms are exactly 0.0 at
-    // rest, leaving `base` bit-identical when the player is not dry-firing.
-    let (dry_down, dry_back) = viewmodel_dry_fire_offset(local.dry_fire_kick, &local.weapon.id);
+    // SMG stays shallower (rifle baseline). The raw `local.dry_fire_kick`
+    // weight decays linearly per frame; only the display weight is mapped
+    // through the cubic smoothstep `dry_fire_weight_eased` (smoothstep(0) is
+    // exactly 0.0), so the empty click eases softly at rest and full weight.
+    // Both terms are exactly 0.0 at rest, leaving `base` bit-identical when
+    // the player is not dry-firing.
+    let (dry_down, dry_back) =
+        viewmodel_dry_fire_offset(dry_fire_weight_eased(local.dry_fire_kick), &local.weapon.id);
     // Landing dip: heavy guns dip a little deeper than the shared camera
     // while the SMG stays lighter. The raw `local.land_dip` weight decays
     // linearly per frame; only the display weight is mapped through the cubic
@@ -6268,9 +6341,16 @@ fn update_viewmodel(
     // shallower; easing rate/constants unchanged), and is exactly 0.0 at
     // rest so the resting pose/rotation stays bit-identical.
     let sp = viewmodel_sprint_pose(viewmodel.sprint_pose, &local.weapon.id);
+    // Viewmodel recoil kick: the raw `local.recoil` weight decays linearly per
+    // frame via `viewmodel_kick_decay`; only the display weight is mapped
+    // through the cubic smoothstep `viewmodel_recoil_weight_eased` so the
+    // sub-unit kick eases with zero slope at rest and at 1.0 (midpoint
+    // preserved) while the linear excess above 1.0 keeps the heavy-weapon peak
+    // amplitudes (sniper 1.35, shotgun 1.25) unchanged.
+    let recoil_w = viewmodel_recoil_weight_eased(local.recoil);
     let base = cam_tf.translation + right * (0.28 + bob_x) - up * (0.24 - bob_y) + fwd * 0.55
-        - fwd * local.recoil * 0.06
-        + up * local.recoil * 0.02
+        - fwd * recoil_w * 0.06
+        + up * recoil_w * 0.02
         - up * dry_down
         - fwd * dry_back
         // Dip: drop toward the hip and pull back toward the shoulder.
@@ -13706,6 +13786,159 @@ mod tests {
             }
             assert_eq!(recoil, 0.0, "{id} never settled");
         }
+    }
+
+    #[test]
+    fn viewmodel_weight_eased_settles_smoothly() {
+        // Dry-fire display weight: non-finite inputs reset to zero exactly.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(dry_fire_weight_eased(bad), 0.0, "kick {bad}");
+        }
+        // Non-positive kick is exactly zero; at or above full kick is exactly one.
+        for &kick in &[-0.5_f32, 0.0] {
+            assert_eq!(dry_fire_weight_eased(kick), 0.0, "kick {kick}");
+        }
+        for &kick in &[1.0_f32, 1.5] {
+            assert_eq!(dry_fire_weight_eased(kick), 1.0, "kick {kick}");
+        }
+        // Cubic smoothstep landmarks: quarter 0.15625, midpoint 0.5, three quarters 0.84375.
+        assert!((dry_fire_weight_eased(0.25) - 0.15625).abs() < 1e-6);
+        assert!((dry_fire_weight_eased(0.5) - 0.5).abs() < 1e-6);
+        assert!((dry_fire_weight_eased(0.75) - 0.84375).abs() < 1e-6);
+        // Sweep the whole 0..=1 range: finite, bounded, non-decreasing, deterministic.
+        let mut prev = -1.0_f32;
+        for i in 0..100 {
+            let kick = i as f32 / 99.0;
+            let v = dry_fire_weight_eased(kick);
+            assert!(v.is_finite(), "kick {kick}: {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "kick {kick}: {v}");
+            assert!(v >= prev - 1e-5, "kick {kick}: rose from {prev} to {v}");
+            assert_eq!(
+                v.to_bits(),
+                dry_fire_weight_eased(kick).to_bits(),
+                "kick {kick} not deterministic"
+            );
+            prev = v;
+        }
+
+        // Recoil display weight: non-finite inputs reset to zero exactly.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(viewmodel_recoil_weight_eased(bad), 0.0, "recoil {bad}");
+        }
+        for &recoil in &[-0.5_f32, 0.0] {
+            assert_eq!(
+                viewmodel_recoil_weight_eased(recoil),
+                0.0,
+                "recoil {recoil}"
+            );
+        }
+        // Sub-unit landmarks follow smoothstep; at and above 1.0 the excess stays linear.
+        assert!((viewmodel_recoil_weight_eased(0.25) - 0.15625).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(0.5) - 0.5).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(0.75) - 0.84375).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(1.0) - 1.0).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(1.25) - 1.25).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(1.35) - 1.35).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(1.5) - 1.5).abs() < 1e-6);
+        assert!((viewmodel_recoil_weight_eased(2.0) - 1.5).abs() < 1e-6);
+        // Sweep the whole 0..=1.5 range: finite, bounded, non-decreasing, deterministic.
+        let mut prev = -1.0_f32;
+        for i in 0..100 {
+            let recoil = 1.5 * i as f32 / 99.0;
+            let v = viewmodel_recoil_weight_eased(recoil);
+            assert!(v.is_finite(), "recoil {recoil}: {v}");
+            assert!((-1e-5..=1.5 + 1e-5).contains(&v), "recoil {recoil}: {v}");
+            assert!(v >= prev - 1e-5, "recoil {recoil}: rose from {prev} to {v}");
+            assert_eq!(
+                v.to_bits(),
+                viewmodel_recoil_weight_eased(recoil).to_bits(),
+                "recoil {recoil} not deterministic"
+            );
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn viewmodel_weight_eased_matches_legacy_and_composes_offsets() {
+        // Dry fire: endpoints and midpoint match the legacy clamped linear
+        // weight; non-finite inputs match the legacy zero guard.
+        for &kick in &[0.0_f32, -0.5, 1.0, 1.5] {
+            let legacy = kick.clamp(0.0, 1.0);
+            assert!(
+                (dry_fire_weight_eased(kick) - legacy).abs() < 1e-6,
+                "kick {kick}"
+            );
+        }
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                (dry_fire_weight_eased(bad) - 0.0).abs() < 1e-6,
+                "kick {bad}"
+            );
+        }
+        assert!((dry_fire_weight_eased(0.5) - 0.5).abs() < 1e-6);
+        // Quarter weight eases in below linear; three quarters eases out above it.
+        assert!(dry_fire_weight_eased(0.25) <= 0.25 - 1e-3);
+        assert!(dry_fire_weight_eased(0.75) >= 0.75 + 1e-3);
+        // Composition with the per-weapon offset helper: eased quarter rifle
+        // and eased three-quarter sniper land at the expected down/back offsets.
+        let (down, back) = viewmodel_dry_fire_offset(dry_fire_weight_eased(0.25), "rifle");
+        assert!(
+            (down - 0.15625 * DRY_FIRE_DIP_M).abs() < 1e-6 && down > 0.0,
+            "rifle quarter down {down}"
+        );
+        assert!(
+            (back - 0.15625 * DRY_FIRE_BACK_M).abs() < 1e-6 && back > 0.0,
+            "rifle quarter back {back}"
+        );
+        let (sniper_down, sniper_back) =
+            viewmodel_dry_fire_offset(dry_fire_weight_eased(0.75), "sniper");
+        assert!(
+            (sniper_down - 0.84375 * DRY_FIRE_DIP_M * 1.25).abs() < 1e-6,
+            "sniper three-quarter down {sniper_down}"
+        );
+        assert!(
+            (sniper_back - 0.84375 * DRY_FIRE_BACK_M * 1.25).abs() < 1e-6,
+            "sniper three-quarter back {sniper_back}"
+        );
+
+        // Recoil: endpoints and heavy-weapon linear peaks match the legacy
+        // clamped weight; non-finite inputs match the legacy zero guard.
+        for &recoil in &[0.0_f32, -0.5, 1.0, 1.25, 1.35, 1.5, 2.0] {
+            let legacy = recoil.clamp(0.0, 1.5);
+            assert!(
+                (viewmodel_recoil_weight_eased(recoil) - legacy).abs() < 1e-6,
+                "recoil {recoil}"
+            );
+        }
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                (viewmodel_recoil_weight_eased(bad) - 0.0).abs() < 1e-6,
+                "recoil {bad}"
+            );
+        }
+        // The linear peaks above 1.0 keep their amplitudes exactly.
+        for &recoil in &[1.25_f32, 1.35, 1.5] {
+            let eased = viewmodel_recoil_weight_eased(recoil);
+            assert!((eased - recoil).abs() < 1e-6, "recoil {recoil} -> {eased}");
+        }
+        assert!((viewmodel_recoil_weight_eased(0.5) - 0.5).abs() < 1e-6);
+        // Quarter weight eases in below linear; three quarters eases out above it.
+        assert!(viewmodel_recoil_weight_eased(0.25) <= 0.25 - 1e-3);
+        assert!(viewmodel_recoil_weight_eased(0.75) >= 0.75 + 1e-3);
+
+        // Bit-identical determinism on repeated calls.
+        assert_eq!(
+            dry_fire_weight_eased(0.3).to_bits(),
+            dry_fire_weight_eased(0.3).to_bits()
+        );
+        assert_eq!(
+            viewmodel_recoil_weight_eased(0.3).to_bits(),
+            viewmodel_recoil_weight_eased(0.3).to_bits()
+        );
+        assert_eq!(
+            viewmodel_recoil_weight_eased(1.35).to_bits(),
+            viewmodel_recoil_weight_eased(1.35).to_bits()
+        );
     }
 
     #[test]
