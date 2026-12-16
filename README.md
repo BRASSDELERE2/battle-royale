@@ -3831,8 +3831,8 @@ Working, in the current build:
   1.0625; bounded 1.0..=1.25, non-increasing as age grows, finite
   deterministic, zero slope at the window end, equal at the endpoints and
   bounded between 1.0 and the linear curve inside), multiplied with the
-  unchanged dust swell-then-shrink curve (grow 2.0: `p.size * (1.0 + (grow
-  - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s
+  eased dust swell-then-shrink curve `particle_swell_size_eased(p.size, t,
+  grow)` (grow 2.0; see the eased swell ramp below) in `update_vfx`'s
   particle loop for `ParticleKind::Dust` only via the `spawn_pop` match arm
   `ParticleKind::Dust => dust_spawn_pop_eased(p.age),`, then
   `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, so a fresh puff
@@ -3849,8 +3849,8 @@ Working, in the current build:
   always finite, bounded 1.0..=1.20, non-increasing as `age` grows,
   deterministic, zero slope at the window end, equal at the endpoints and
   bounded between 1.0 and the linear curve inside), multiplied with the
-  unchanged smoke swell-then-shrink curve (grow 2.2: `p.size * (1.0 + (grow
-  - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s
+  eased smoke swell-then-shrink curve `particle_swell_size_eased(p.size, t,
+  grow)` (grow 2.2; see the eased swell ramp below) in `update_vfx`'s
   particle loop for `ParticleKind::MuzzleSmoke` only via the exhaustive
   six-variant `spawn_pop` match above (Spark, Casing, ImpactChip |
   DeathChip, Dust, MuzzleSmoke; the previously unreachable `_ => 1.0`
@@ -3859,6 +3859,54 @@ Working, in the current build:
   starts 1.20x its spawn size then swells and shrinks as before while hit
   pops, decals, physics, tumble easing, emission and all other particle
   kinds are unchanged.
+  Grow-then-shrink particles now swell along a cubic-smoothstep eased ramp
+  (PR #1084): two documented pure guarded helpers sit just before
+  `ParticleKind` in `vfx.rs`. `particle_swell_progress_eased(t01) -> f32`
+  returns 0.0 for non-finite `t01`; otherwise `t = t01.clamp(0.0, 1.0)`,
+  `p = (t * 2.0).clamp(0.0, 1.0)` (the legacy linear swell completes at
+  mid-life) and returns the cubic smoothstep `p * p * (3.0 - 2.0 * p)`:
+  `0.0` exactly for `t <= 0.0` (including `0.0` and `-0.5`), `0.15625` at
+  `t = 0.125` (vs legacy linear 0.25), `0.5` at `t = 0.25` (parity),
+  `0.84375` at `t = 0.375` (vs legacy 0.75) and `1.0` exactly for
+  `t >= 0.5` (`0.5`, `0.75`, `1.0`, `2.0`), so the swell completes at
+  mid-life and holds full grow through the shrink half; the zero slope at
+  `p = 0` and `p = 1` gives soft ease-in near spawn (`t = 0.005` ->
+  ~0.000298) and a smooth join near mid-life (`t = 0.495` ->
+  ~0.999702); always finite in `0.0..=1.0`, non-decreasing in `t`,
+  deterministic, pure. `particle_swell_size_eased(base_size, t01, grow) ->
+  f32` replaces the old inline linear swell curve in `update_vfx`: it
+  sanitizes `t` = non-finite `0.0` else `t01.clamp(0.0, 1.0)`, `base` =
+  non-finite `0.0` else `base_size.max(0.0)`, `g` = non-finite `1.0` else
+  `grow.max(1.0)`, sets `fade = (1.0 - t).max(0.0)` and returns `base *
+  (1.0 + (g - 1.0) * particle_swell_progress_eased(t)) *
+  fade.sqrt().max(0.05)`. For `base_size = 0.06`, `grow = 2.0`: `0.06` at
+  `t = 0.0`, ~0.064894 at `t = 0.125` (`0.06 * 1.15625 * sqrt(0.875)`, vs
+  legacy linear 0.070156), ~0.077942 at `t = 0.25` (`0.06 * 1.5 *
+  sqrt(0.75)`, parity), ~0.087457 at `t = 0.375` (`0.06 * 1.84375 *
+  sqrt(0.625)`, vs legacy 0.083010), ~0.084853 at `t = 0.5` (`0.06 * 2.0 *
+  sqrt(0.5)`, parity) and `0.006` at `t = 1.0` (`0.06 * 2.0 * 0.05`, floor
+  parity); grow 2.2 at `t = 0.25` -> `0.06 * 1.6 * sqrt(0.75)` ~0.083138
+  (muzzle smoke). Guards: non-finite base (`NAN`, `INF`, `NEG_INF`) -> 0.0,
+  negative base -> 0.0 (clamped), non-finite `t01` -> `t = 0.0` -> base,
+  non-finite grow or grow below 1.0 (e.g. 0.5) -> neutral `g = 1.0` (`base
+  * sqrt(1 - t).max(0.05)`), negative `t01` -> `t = 0.0` -> base; always
+  finite, bounded `0.0..=base * g` for finite inputs, continuous,
+  deterministic, pure. Wired in `update_vfx`'s particle loop, where the
+  `if grow > 1.0` branch now computes `s = particle_swell_size_eased(p.size,
+  t, grow)` for `ParticleKind::Dust` (grow 2.0, base 0.06) and
+  `ParticleKind::MuzzleSmoke` (grow 2.2, base 0.035), while the non-grow
+  shrink branch `p.size * fade.powf(0.4).max(0.05)`, spawn-pop layering,
+  the `(s * spawn_pop).max(0.004)` scale floor, tumble easing,
+  gravity/drag, pooling and emission stay unchanged; the legacy linear ramp
+  is just the old inline `(t * 2.0).min(1.0)` formula (no named legacy
+  helper). Module docs, `ParticleKind::Dust` / `ParticleKind::MuzzleSmoke`
+  docs, helper docs and the particle loop comment updated to describe the
+  eased ramp (same endpoints, midpoint and mid-life completion; dust puffs
+  and muzzle smoke swell in softly and hand off smoothly into the shrink
+  half). Tests `particle_swell_progress_eased_settles_smoothly` and
+  `particle_swell_size_eased_matches_legacy_ramp_at_ends_and_midpoint`
+  added (existing vfx tests pass unchanged; 1038 tests at merge: 1036
+  baseline + 2).
   While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
