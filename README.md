@@ -899,9 +899,21 @@ Working, in the current build:
   bounded 0..=8 px, non-decreasing with age, deterministic), written as
   `-(slide + exit)` on pooled `FeedRow` nodes' `UiTransform.translation` x
   (negative X is left) so rows slide in from 12 px left, rest mid-life,
-  then slide out an extra 8 px left while they fade, while the text, intro
-  fade-in `feed_fade_in_alpha`, fade-out alpha, colour rules, font-size
-  pop, 6 s TTL, row stacking, visibility and pooling stay
+  then slide out an extra 8 px left while they fade; during that same
+  final `FEED_FADE_S` (1.0 s) fade-out tail (ages 5.0..6.0 s of
+  `FEED_TTL_S` = 6.0) fading rows also recede their font size linearly by
+  up to `FEED_EXIT_SHRINK_FRAC = 0.08` (8%: 14 px -> 12.88 px at age 6.0)
+  via the pure guarded `feed_exit_shrink_scale(age)` helper
+  (`fade_start = FEED_TTL_S - FEED_FADE_S` = 5.0,
+  `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, returning
+  `1.0 - 0.08 * f`; 1.0 through the first 5.0 s, linear to 0.92 at age
+  6.0 and clamping at 0.92 for older ages; non-finite age -> 1.0;
+  bounded 0.92..=1.0, non-increasing with age, deterministic),
+  multiplied with the unchanged `feed_font_size(age)` arrival pop in
+  `update_hud` so the live row font size spans 12.88..16.8 px and the
+  0.2 s pop settles long before the 5.0 s fade tail starts, while the
+  text, intro fade-in `feed_fade_in_alpha`, fade-out alpha, colour
+  rules, 6 s TTL, row stacking, visibility and pooling stay
   unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
@@ -2219,8 +2231,9 @@ Working, in the current build:
   ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
   _ => 1.0 };` then `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`,
   so sparks keep their pop, casings keep theirs and fresh chips get the chip
-  pop below, while muzzle smoke, dust puffs, hit pops and all other kinds
-  multiply by exactly 1.0 and stay unchanged, and tumble easing, physics,
+  pop below, while muzzle smoke, hit pops and all other kinds
+  multiply by exactly 1.0 and stay unchanged (fresh dust puffs get the dust
+  spawn pop below), and tumble easing, physics,
   hide-when-expired, emitters, decals, muzzle flashes and pooling are
   untouched. Fresh brass casings also play a brief one-shot spawn scale pop
   via the pure guarded `casing_spawn_pop(age)` helper
@@ -2240,9 +2253,26 @@ Working, in the current build:
   grows, finite and deterministic), multiplied with the unchanged chip
   shrink curve `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`'s particle
   loop for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only (sparks
-  keep `spark_spawn_pop`, casings keep `casing_spawn_pop`, and dust, muzzle
-  smoke and hit pops multiply by 1.0), so tumble easing, physics, emission
-  and all other particle kinds are unchanged.
+  keep `spark_spawn_pop`, casings keep `casing_spawn_pop`, and muzzle smoke
+  and hit pops multiply by 1.0, while dust puffs get the dust spawn pop
+  below), so tumble easing, physics, emission
+  and all other particle kinds are unchanged. Fresh dust puff particles
+  also play a brief one-shot spawn scale pop via the pure guarded
+  `dust_spawn_pop(age)` helper (`DUST_SPAWN_POP_S = 0.06` s,
+  `DUST_SPAWN_POP_AMP = 0.25`): 1.25x their normal size at spawn
+  (`age <= 0.0`), decaying linearly back to 1.0x by 0.06 s (non-finite age
+  or `age >= 0.06` returns 1.0; bounded 1.0..=1.25, non-increasing as age
+  grows, finite deterministic), multiplied with the unchanged dust
+  swell-then-shrink curve (grow 2.0: `p.size * (1.0 + (grow - 1.0) * (t *
+  2.0).min(1.0)) * fade.sqrt().max(0.05)`) in `update_vfx`'s particle loop
+  for `ParticleKind::Dust` only via the `spawn_pop` match arm
+  `ParticleKind::Dust => dust_spawn_pop(p.age),` alongside the unchanged
+  Spark, Casing and ImpactChip|DeathChip arms and `_ => 1.0`, then
+  `tf.scale = Vec3::splat((s * spawn_pop).max(0.004));`, so a fresh puff
+  starts 1.25x its spawn size then swells and shrinks as before while
+  sparks, casings and chips keep their own pops, muzzle smoke and hit pops
+  multiply by 1.0, and decals, physics, tumble easing, emission and all
+  other particle kinds are unchanged.
   While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
