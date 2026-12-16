@@ -519,23 +519,39 @@ Working, in the current build:
   text stays white; period TAU/6.0), wired in `update_render_toast` as
   `render_toast_tint_at(&toast.text, t)` in place of
   `render_toast_tint_rgb(&toast.text)` with `render_toast_alpha`,
-  `render_toast_pulse_alpha`, `render_toast_font_size` and
+  `render_toast_pulse_alpha` and
   `render_toast_tint_rgb` unchanged, and
   its font size now pops at arm time from the 18 px base
   (`RENDER_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
-  `RENDER_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to 18 px
-  over `RENDER_TOAST_POP_S = 0.24` s via `render_toast_font_size(timer)`
-  (timers at or above the 1.2 s lifetime clamp to the peak; non-positive or
-  non-finite timers return 18 px; the 0.2 s tail rests at the base size),
-  written to the pooled text node's `TextFont` only when changed. In sync
-  with that font-size pop the toast also slides up into place on arm via
-  pure guarded `render_toast_slide_px(timer)` with
-  `RENDER_TOAST_SLIDE_PX = 8.0`: at arm (`RENDER_TOAST_S = 1.2`) it starts
-  8 px below its resting position and slides linearly to 0 over
-  `RENDER_TOAST_POP_S` (0.24 s; settled by timer 0.96); non-finite,
-  settled or negative timers return 0, timers above the lifetime clamp at
-  the full 8 px, always finite, bounded 0..=8 px and non-decreasing as the
-  timer grows toward arm time. `spawn_render_toast` adds
+  `RENDER_TOAST_POP_SCALE_AMP = 0.22`) and settles quadratically back to
+  18 px over `RENDER_TOAST_POP_S = 0.24` s via the public pure helper
+  `render_toast_font_size_eased(timer)`: non-finite or non-positive timers
+  return 18 px; otherwise `elapsed = (RENDER_TOAST_S - timer).max(0.0)`,
+  `t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, `s = t * t`
+  and it returns `18 * (1 + 0.22 * s)`. Arm-time peak 21.96 px (at timer
+  `RENDER_TOAST_S = 1.2`), half-pop 18.99 px, quarter-elapsed 20.2275 px,
+  three-quarter-elapsed 18.2475 px, settled/tail 18 px; over-armed timers
+  (above the 1.2 s lifetime) clamp to the arm peak. Always finite, bounded
+  18..=21.96 px, non-decreasing as `timer` grows toward arm and
+  deterministic; it equals the legacy linear `render_toast_font_size` at
+  both endpoints, sits strictly inside it (lower font) between, settles
+  faster initially and has zero slope at the pop end. Written to the pooled
+  text node's `TextFont` only when changed. In sync with that font-size pop
+  the toast also slides up into place on arm via the public pure helper
+  `render_toast_slide_px_eased(timer)` with `RENDER_TOAST_SLIDE_PX = 8.0`:
+  non-finite timers return 0; otherwise
+  `elapsed = (RENDER_TOAST_S - timer).max(0.0)`,
+  `t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, `rest = 1 - t` and
+  it returns `8 * rest * rest`. At arm (`RENDER_TOAST_S = 1.2`) it starts
+  8 px below its resting position and settles quadratically to 0 over
+  `RENDER_TOAST_POP_S` (0.24 s; settled by timer 0.96): arm 8 px, half-pop
+  2.0 px, quarter-elapsed 4.5 px, three-quarter-elapsed 0.5 px,
+  settled/tail 0 px; negative or settled timers return 0, over-armed timers
+  clamp at the full 8 px, always finite, bounded 0..=8 px, non-decreasing
+  as the timer grows toward arm time and deterministic; it equals the
+  legacy linear `render_toast_slide_px` at the endpoints, sits strictly
+  inside it (smaller slide) between, settles faster initially and has zero
+  slope at the pop end. `spawn_render_toast` adds
   `UiTransform::IDENTITY` to the pooled toast, and `update_render_toast`
   writes the translation y as `slide - exit` (positive Y = downward, since
   screen Y grows downward, so subtracting the exit float lifts the text
@@ -561,13 +577,18 @@ Working, in the current build:
   while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
   0, clamps at 0.88 for negative timers, and is always finite, bounded
   0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
-  `update_render_toast` multiplies it with the unchanged
-  `render_toast_font_size(timer)` arm-time pop via
-  `FontSize::Px(render_toast_font_size(toast.timer) *
-  render_toast_exit_shrink_scale(toast.timer))`, so the live font size
-  spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
-  the 0.4 s fade tail starts). Its line text, tint/colour and pulse
-  alpha, fade envelope, slide and exit float, hide gate, stacking
+  `update_render_toast` multiplies it with the eased
+  `render_toast_font_size_eased(toast.timer)` arm-time pop via
+  `FontSize::Px(render_toast_font_size_eased(toast.timer) *
+  render_toast_exit_shrink_scale(toast.timer))` and drives the slide with
+  `let slide = render_toast_slide_px_eased(toast.timer);`, so the live font
+  size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
+  the 0.4 s fade tail starts). Exit shrink, exit float, alpha/fade/pulse and
+  tint logic are unchanged. The legacy linear helpers
+  `render_toast_font_size` and `render_toast_slide_px` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. Its line text, tint/colour and pulse
+  alpha, fade envelope, exit float, hide gate, stacking
   position and pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
