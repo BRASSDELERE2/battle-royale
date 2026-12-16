@@ -682,9 +682,20 @@ Working, in the current build:
   6 s TTL; each arriving row now also pops its font size from the 14 px
   base up to ~17 px (`14 * 1.2 = 16.8 px`) at arrival and decays linearly
   back to 14 px over 0.2 s of entry age (`FEED_POP_S`; negative age clamps
-  to the peak, non-finite age rests at the base, bounded 14..16.8 px),
-  while the text, intro fade-in (`FEED_FADE_IN_S`), colour rules, 6 s TTL,
-  row stacking, visibility and pooling stay unchanged; the own-kill
+  to the peak, non-finite age rests at the base, bounded 14..16.8 px), and
+  slides in horizontally from `FEED_SLIDE_PX = 12.0` px left of its resting
+  spot to 0 over its first `FEED_FADE_IN_S` (0.15 s) via the pure guarded
+  `feed_slide_px(age)` helper (non-finite or settled ages at or past the
+  window return 0, negative ages clamp at the full 12 px, otherwise
+  `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)` and
+  `FEED_SLIDE_PX * (1.0 - t)`; bounded 0..=12 px, non-increasing as age
+  grows, deterministic), written to pooled `FeedRow` nodes'
+  `UiTransform.translation` x as `-slide` (negative X is left because
+  screen X grows rightward) only when changed and in sync with the
+  fade-in alpha (`UiTransform::IDENTITY` added to the pooled row spawn and
+  the `p4` query), while the text, intro fade-in `feed_fade_in_alpha`,
+  colour rules, 6 s TTL, row stacking, visibility and pooling stay
+  unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown
