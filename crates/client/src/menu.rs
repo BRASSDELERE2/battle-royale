@@ -105,7 +105,16 @@
 //! / `footer_hint_color(t)` helpers (non-finite time falls back to the base
 //! tint; `t = 0` sits at the midpoint 0.735, 0.745, 0.79), written to the
 //! hint `TextColor` per frame in `pulse_footer_hint` only when it changed;
-//! the full-screen dark warm overlay behind the menu content
+//! in sync with that tint breath the hint also gently bobs upward via the
+//! pure guarded `footer_hint_bob_px(t)` helper
+//! (`FOOTER_HINT_BOB_PX * (0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S))`,
+//! `FOOTER_HINT_BOB_PX = 1.5`, 0..=1.5 px: 0 at the tint trough cresting to
+//! 1.5 px at the tint crest, non-finite time -> 0.0 exactly, periodic with
+//! `TAU / 1.75` ~3.6 s, finite and deterministic), written to the hint
+//! `UiTransform.translation = Val2::new(Val::Px(0.0), Val::Px(-bob))`
+//! (negative Y = upward on screen) in `pulse_footer_hint` only when changed;
+//! translation x, scale and rotation stay at rest and the tint breath is
+//! unchanged; the full-screen dark warm overlay behind the menu content
 //! (`MenuBackdropOverlay`) also breathes its alpha around
 //! `MENU_BACKDROP_ALPHA_BASE` (0.40) by plus/minus `MENU_BACKDROP_BREATH_AMP`
 //! (0.05) at `MENU_BACKDROP_BREATH_RAD_PER_S` (0.9 rad/s, ~6.98 s per cycle,
@@ -1486,6 +1495,11 @@ pub const FOOTER_HINT_TINT_CREST_RGB: [f32; 3] = [0.82, 0.84, 0.90];
 /// breath (~3.6 s per full cycle at 1.75 rad/s, distinct from the wordmark's
 /// 1.4 rad/s so the two texts do not breathe in lockstep).
 pub const FOOTER_HINT_BREATH_RAD_PER_S: f32 = 1.75;
+/// Peak upward bob distance (HUD px) of the main-menu footer controls hint:
+/// in sync with its tint breath via [`footer_hint_bob_px`], the hint sits at
+/// rest (0 px) at the tint trough and lifts up to this many pixels at the
+/// tint crest, so it floats gently as it brightens.
+pub const FOOTER_HINT_BOB_PX: f32 = 1.5;
 /// Base sRGB channels of the full-screen dark warm menu backdrop overlay
 /// behind the menu content (`MenuBackdropOverlay`): near-black with a
 /// faint warm brown cast. Alpha is layered by [`menu_backdrop_color`].
@@ -2247,6 +2261,24 @@ pub fn footer_hint_color(t: f32) -> Color {
     Color::srgb(c[0], c[1], c[2])
 }
 
+/// Upward bob offset (HUD px, positive = upward; applied as `-bob` on
+/// `UiTransform.translation` y because negative Y is upward on screen) of
+/// the main-menu footer controls hint at time `t` seconds: non-finite `t`
+/// returns 0.0 (rest); otherwise `s = 0.5 + 0.5 * sin(t *
+/// FOOTER_HINT_BREATH_RAD_PER_S)` (same phase as the tint breath, 0 at the
+/// trough, 1 at the crest) and returns `FOOTER_HINT_BOB_PX * s`, rising from
+/// 0 px at the tint trough to `FOOTER_HINT_BOB_PX` (1.5 px) at the tint
+/// crest. Always finite, bounded `0.0..=FOOTER_HINT_BOB_PX`, non-negative,
+/// periodic with `TAU / FOOTER_HINT_BREATH_RAD_PER_S` (~3.6 s),
+/// deterministic. Pure.
+pub fn footer_hint_bob_px(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let s = 0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin();
+    FOOTER_HINT_BOB_PX * s
+}
+
 /// Alpha of the full-screen menu backdrop overlay at time `t` seconds: non-finite `t`
 /// returns `MENU_BACKDROP_ALPHA_BASE` (0.40) exactly; otherwise
 /// `MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()`,
@@ -2326,16 +2358,27 @@ fn pulse_wordmark(
     }
 }
 
-/// Gently breathe the main-menu footer controls hint colour between the
-/// muted grey trough and brighter cool grey crest via [`footer_hint_color`]
-/// at the current elapsed time. Writes the `TextColor` only when it changed;
-/// layout and transforms stay untouched.
-fn pulse_footer_hint(time: Res<Time>, mut q: Query<&mut TextColor, With<FooterHintText>>) {
+/// Gently breathe the main-menu footer controls hint: its colour between
+/// the muted grey trough and brighter cool grey crest via
+/// [`footer_hint_color`] and its gentle bob between 0 px at the trough and
+/// `FOOTER_HINT_BOB_PX` upward at the crest via [`footer_hint_bob_px`], both
+/// at the current elapsed time in sync. Writes `TextColor` and
+/// `UiTransform.translation` (as `-bob` on y, negative = upward on screen)
+/// only when they changed; scale, rotation and layout stay untouched.
+fn pulse_footer_hint(
+    time: Res<Time>,
+    mut q: Query<(&mut TextColor, &mut UiTransform), With<FooterHintText>>,
+) {
     let t = time.elapsed_secs();
     let want = footer_hint_color(t);
-    for mut color in &mut q {
+    let bob = footer_hint_bob_px(t);
+    let target = Val2::new(Val::Px(0.0), Val::Px(-bob));
+    for (mut color, mut tr) in q.iter_mut() {
         if color.0 != want {
             color.0 = want;
+        }
+        if tr.translation != target {
+            tr.translation = target;
         }
     }
 }
@@ -2463,7 +2506,9 @@ fn spawn_menu(
         Color::srgb(0.65, 0.65, 0.68),
         1.0,
     );
-    commands.entity(hint).insert(FooterHintText);
+    commands
+        .entity(hint)
+        .insert((FooterHintText, UiTransform::IDENTITY));
 
     // --- Main panel -------------------------------------------------------
     // Classic layout: huge wordmark top-centre, splash angled beside
@@ -5488,6 +5533,141 @@ mod tests {
                 footer_hint_color(t).to_srgba(),
                 footer_hint_color(t).to_srgba(),
                 "color not deterministic at t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn footer_hint_bob_px_rises_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let bob_amp = FOOTER_HINT_BOB_PX;
+        let rate = FOOTER_HINT_BREATH_RAD_PER_S;
+        assert!((bob_amp - 1.5).abs() < 1e-6, "bob amp {bob_amp}");
+        assert!((rate - 1.75).abs() < 1e-6, "rate {rate}");
+        assert!(bob_amp > 0.0 && bob_amp < 5.0, "bob amp {bob_amp}");
+        assert!(rate > 0.0, "rate {rate}");
+
+        // Non-finite time falls back to exact rest (0.0 px).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                footer_hint_bob_px(bad).to_bits(),
+                0.0_f32.to_bits(),
+                "non-finite t={bad}"
+            );
+        }
+
+        // t = 0 sits at the midpoint (0.75 px).
+        let mid = footer_hint_bob_px(0.0);
+        assert!(
+            (mid - bob_amp * 0.5).abs() < 1e-5,
+            "t=0 midpoint: {mid} vs {}",
+            bob_amp * 0.5
+        );
+
+        // Crest and trough times of the sine breath.
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crest_bob = footer_hint_bob_px(crest_t);
+        let trough_bob = footer_hint_bob_px(trough_t);
+        assert!(
+            (crest_bob - bob_amp).abs() < 1e-5,
+            "crest bob: {crest_bob} vs {bob_amp}"
+        );
+        assert!((trough_bob - 0.0).abs() < 1e-5, "trough bob: {trough_bob}");
+
+        // Sweep over one full period: finite, bounded, deterministic.
+        let period = TAU / rate;
+        for i in 0..120 {
+            let t = period * i as f32 / 119.0;
+            let got = footer_hint_bob_px(t);
+            let again = footer_hint_bob_px(t);
+            assert!(got.is_finite(), "non-finite at t={t}: {got}");
+            assert!(
+                (-1e-6..=bob_amp + 1e-5).contains(&got),
+                "out of bounds at t={t}: {got}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic at t={t}");
+        }
+
+        // Synchronised with the tint breath: crest tint at peak bob, base
+        // tint at rest.
+        let crest = FOOTER_HINT_TINT_CREST_RGB;
+        let base = FOOTER_HINT_TINT_BASE_RGB;
+        let crest_tint = footer_hint_tint(crest_t);
+        let trough_tint = footer_hint_tint(trough_t);
+        for ch in 0..3 {
+            assert!(
+                (crest_tint[ch] - crest[ch]).abs() < 1e-5,
+                "crest tint ch {ch}: {} vs {}",
+                crest_tint[ch],
+                crest[ch]
+            );
+            assert!(
+                (trough_tint[ch] - base[ch]).abs() < 1e-5,
+                "trough tint ch {ch}: {} vs {}",
+                trough_tint[ch],
+                base[ch]
+            );
+        }
+        assert!(
+            (crest_bob - bob_amp).abs() < 1e-5,
+            "crest bob sync: {crest_bob}"
+        );
+        assert!(
+            (trough_bob - 0.0).abs() < 1e-5,
+            "trough bob sync: {trough_bob}"
+        );
+    }
+
+    #[test]
+    fn footer_hint_bob_px_is_periodic_and_bounded() {
+        use std::f32::consts::TAU;
+
+        let rate = FOOTER_HINT_BREATH_RAD_PER_S;
+        let bob_amp = FOOTER_HINT_BOB_PX;
+        let period = TAU / rate;
+
+        // Periodic with TAU / rate, deterministic bit-for-bit.
+        for t in [0.0_f32, 0.31, 1.2, 2.7] {
+            let a = footer_hint_bob_px(t);
+            let b = footer_hint_bob_px(t + period);
+            assert!((a - b).abs() < 1e-4, "not periodic at t={t}: {a} vs {b}");
+            assert_eq!(
+                a.to_bits(),
+                footer_hint_bob_px(t).to_bits(),
+                "not deterministic at t={t}"
+            );
+        }
+
+        // Sweep across two periods: finite, bounded, deterministic, and
+        // actually reaching near both extremes.
+        let mut max = f32::NEG_INFINITY;
+        let mut min = f32::INFINITY;
+        for i in 0..100 {
+            let t = (2.0 * TAU / rate) * i as f32 / 99.0;
+            let got = footer_hint_bob_px(t);
+            let again = footer_hint_bob_px(t);
+            assert!(got.is_finite(), "non-finite at t={t}: {got}");
+            assert!(got >= -1e-6, "below rest at t={t}: {got}");
+            assert!(got <= bob_amp + 1e-5, "above amp at t={t}: {got}");
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic at t={t}");
+            max = max.max(got);
+            min = min.min(got);
+        }
+        assert!(
+            max >= bob_amp - 1e-3,
+            "max {max} never reached crest {bob_amp}"
+        );
+        assert!(min <= 1e-3, "min {min} never reached trough");
+
+        // Midpoint at t = 0 and one full period later.
+        for t in [0.0_f32, TAU / rate] {
+            let got = footer_hint_bob_px(t);
+            assert!(
+                (got - bob_amp * 0.5).abs() < 1e-5,
+                "midpoint t={t}: {got} vs {}",
+                bob_amp * 0.5
             );
         }
     }
