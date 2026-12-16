@@ -46,13 +46,17 @@
 //! [`VfxEvent::ImpactDecal`] so heavy guns leave bigger scorch marks and the
 //! SMG smaller ones (legacy [`VfxQueue::impact_decal`] sends a neutral 1.0
 //! scale). Scorch decals hold full
-//! size for [`DECAL_HOLD_S`] (10 s), then shrink linearly to zero over
-//! [`DECAL_FADE_S`] (2 s) and hide, so quiet battlefields clean themselves up
-//! via pooled transforms alone (no per-decal materials). The hold and fade
-//! windows scale together with the per-weapon lifetime multiplier
-//! [`decal_life_scale`] carried in [`VfxEvent::ImpactDecal`]
-//! (see [`decal_fade_scale_scaled`]), so heavy guns' scorch marks linger a
-//! little longer and the SMG's clear faster. Every freshly placed decal also
+//! size for [`DECAL_HOLD_S`] (10 s), then melt away over [`DECAL_FADE_S`]
+//! (2 s) on an ease-in curve `1.0 - t * t` and hide, so quiet battlefields
+//! clean themselves up via pooled transforms alone (no per-decal materials).
+//! During the fade tail the remaining scale is computed by the pure guarded
+//! [`decal_fade_scale_scaled_eased`] helper: marks linger near full size right
+//! after the hold, then vanish faster toward the end (always at or above the
+//! legacy linear curve, which [`decal_fade_scale_scaled`] keeps unchanged for
+//! compatibility and tests). The hold and fade windows scale together with
+//! the per-weapon lifetime multiplier [`decal_life_scale`] carried in
+//! [`VfxEvent::ImpactDecal`] (see [`decal_fade_scale_scaled_eased`]), so heavy
+//! guns' scorch marks linger a little longer and the SMG's clear faster. Every freshly placed decal also
 //! plays a brief one-shot spawn pop ([`decal_spawn_pop`]): it appears at
 //! `1.25x` its jittered full size at placement and decays linearly back to
 //! `1.0` over [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to `1.0`),
@@ -241,9 +245,9 @@ pub const DECAL_SIZE_M: f32 = 0.14;
 /// Lift (m) along the surface normal to keep the decal off the voxel face
 /// and avoid z-fighting.
 pub const DECAL_SURFACE_OFFSET_M: f32 = 0.012;
-/// Full-size hold time (s) of a pooled scorch decal before it starts to shrink.
+/// Full-size hold time (s) of a pooled scorch decal before it starts to melt.
 pub const DECAL_HOLD_S: f32 = 10.0;
-/// Linear shrink-out duration (s) of a pooled scorch decal after the hold.
+/// Eased fade-out duration (s) of a pooled scorch decal after the hold.
 pub const DECAL_FADE_S: f32 = 2.0;
 /// Total pooled scorch decal lifetime (s): hold plus fade.
 pub const DECAL_LIFETIME_S: f32 = DECAL_HOLD_S + DECAL_FADE_S;
@@ -335,7 +339,7 @@ pub fn decal_next_slot(next: usize) -> usize {
 /// `DECAL_LIFETIME_S`. Non-finite age returns 0.0 (hide); negative age
 /// returns 1.0. Scale is the fade proxy because the decal material is
 /// shared across the pool.
-#[allow(dead_code)] // kept for back-compat and tests; runtime uses `decal_fade_scale_scaled`
+#[allow(dead_code)] // kept for back-compat and tests; runtime uses `decal_fade_scale_scaled_eased`
 pub fn decal_fade_scale(age: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
@@ -358,6 +362,7 @@ pub fn decal_fade_scale(age: f32) -> f32 {
 /// `age <= hold` returns 1.0; `age >= hold + fade` returns 0.0; otherwise
 /// `1.0 - (age - hold) / fade`. Always finite in `0.0..=1.0`, deterministic.
 /// Pure.
+#[allow(dead_code)] // legacy linear curve kept for compatibility and tests; runtime uses decal_fade_scale_scaled_eased
 pub fn decal_fade_scale_scaled(age: f32, life_scale: f32) -> f32 {
     if !age.is_finite() {
         return 0.0;
@@ -374,11 +379,41 @@ pub fn decal_fade_scale_scaled(age: f32, life_scale: f32) -> f32 {
     1.0 - (age - hold) / fade
 }
 
+/// Eased fade scale of a pooled scorch decal at `age` seconds since placement
+/// for lifetime scale `life_scale` (sanitized through
+/// [`sanitize_impact_scale`]: non-finite -> 1.0, finite clamp `[0.5, 1.5]`).
+/// Uses the same hold window `DECAL_HOLD_S * scale` and fade window
+/// `DECAL_FADE_S * scale` as [`decal_fade_scale_scaled`], but during the fade
+/// tail the remaining scale follows an ease-in melt `1.0 - t * t` with `t =
+/// ((age - hold) / fade).clamp(0.0, 1.0)`: scorch marks linger near full size
+/// right after the hold and then melt away quicker toward the end, staying at
+/// or above the legacy linear curve throughout the fade. Non-finite `age`
+/// returns 0.0; `age <= hold` returns 1.0; `age >= hold + fade` returns 0.0.
+/// Always finite in `0.0..=1.0`, non-increasing with age, deterministic.
+/// Pure. Runtime decal scale uses this; [`decal_fade_scale_scaled`] is kept
+/// unchanged for compatibility and tests.
+pub fn decal_fade_scale_scaled_eased(age: f32, life_scale: f32) -> f32 {
+    if !age.is_finite() {
+        return 0.0;
+    }
+    let b = sanitize_impact_scale(life_scale);
+    let hold = DECAL_HOLD_S * b;
+    let fade = DECAL_FADE_S * b;
+    if age <= hold {
+        return 1.0;
+    }
+    if age >= hold + fade {
+        return 0.0;
+    }
+    let t = ((age - hold) / fade).clamp(0.0, 1.0);
+    1.0 - t * t
+}
+
 /// One-shot spawn pop factor for a scorch decal at `age` seconds since
 /// placement: `1.0` for non-finite `age` or once `age >= DECAL_SPAWN_POP_S`;
 /// `1.0 + DECAL_SPAWN_POP_AMP` (1.25) at `age <= 0.0`; otherwise
 /// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
-/// to rest. Multiplied with [`decal_fade_scale_scaled`] when driving the
+/// to rest. Multiplied with [`decal_fade_scale_scaled_eased`] when driving the
 /// pooled decal transform scale. Bounded `1.0..=1.25`, finite and
 /// deterministic. Pure.
 pub fn decal_spawn_pop(age: f32) -> f32 {
@@ -558,10 +593,10 @@ pub struct VfxPool {
 
 /// Per-slot state for a pooled scorch decal: its pre-spawned entity, the
 /// jittered full-size edge length, age since last placement and whether the
-/// slot is currently showing. Scale is faded from `base_scale` via
-/// [`decal_fade_scale_scaled`] and popped in on placement via
+/// slot is currently showing. Scale is faded from `base_scale` via the eased
+/// [`decal_fade_scale_scaled_eased`] curve and popped in on placement via
 /// [`decal_spawn_pop`] because all decals share one material: the transform
-/// scale is `base_scale * decal_fade_scale_scaled(age, life_scale) *
+/// scale is `base_scale * decal_fade_scale_scaled_eased(age, life_scale) *
 /// decal_spawn_pop(age)`. In sync with that pop, each freshly placed decal
 /// also twists in-plane about its surface normal: the transform rotation is
 /// `base_rot * Quat::from_rotation_y(decal_spawn_spin(age))`, where
@@ -708,9 +743,9 @@ pub enum VfxEvent {
     /// 1.0, finite values clamp to `[0.5, 1.5]`). 1.0 is the legacy neutral
     /// decal; [`VfxQueue::impact_decal`] always sends 1.0. `life_scale` is the
     /// per-weapon scorch lifetime multiplier (see [`decal_life_scale`]): it
-    /// scales both the hold and fade windows together and is sanitized at
-    /// placement (non-finite falls back to 1.0, finite values clamp to
-    /// `[0.5, 1.5]`). 1.0 is the legacy neutral lifetime;
+    /// stretches both the full-size hold and the eased fade-out windows
+    /// together and is sanitized at placement (non-finite falls back to 1.0,
+    /// finite values clamp to `[0.5, 1.5]`). 1.0 is the legacy neutral lifetime;
     /// [`VfxQueue::impact_decal`] always sends 1.0.
     ImpactDecal {
         pos: Vec3,
@@ -2432,14 +2467,14 @@ fn update_vfx(
     }
 
     // --- scorch decals: brief spawn pop plus an eased in-plane spawn twist
-    // about the surface normal, hold full size, then shrink linearly and
-    // hide ---
+    // about the surface normal, hold full size, then melt away on an eased
+    // curve and hide ---
     for d in pool.decals.iter_mut() {
         if !d.active {
             continue;
         }
         d.age += dt;
-        let s = decal_fade_scale_scaled(d.age, d.life_scale);
+        let s = decal_fade_scale_scaled_eased(d.age, d.life_scale);
         if s <= 0.0 {
             d.active = false;
             if let Ok(mut v) = visibility.get_mut(d.entity) {
@@ -2703,8 +2738,8 @@ fn emit_event(
 /// pooled slot's transform scale, and multiplies the jittered base size.
 /// `life_scale` is the per-weapon lifetime multiplier, sanitized the same way
 /// (see [`decal_life_scale`] / [`sanitize_impact_scale`]) and stored on the
-/// slot so [`decal_fade_scale_scaled`] stretches both the hold and fade
-/// windows together. Fade still shrinks from the stored `base_scale`. The
+/// slot so [`decal_fade_scale_scaled_eased`] stretches both the hold and fade
+/// windows together. Fade still melts from the stored `base_scale`. The
 /// initial rotation starts at the full in-plane spawn twist
 /// (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`) and the
 /// resting `rotation` is stored as the slot's `base_rot` so the decal loop
@@ -5612,6 +5647,167 @@ mod tests {
             assert!(s <= prev + 1e-6, "increased at {age}: {prev} -> {s}");
             assert_eq!(s, decal_fade_scale_scaled(age, sniper), "nondeterministic");
             prev = s;
+        }
+    }
+
+    #[test]
+    fn decal_fade_scale_scaled_eased_holds_then_melts_and_guards() {
+        let hold = DECAL_HOLD_S;
+        let fade = DECAL_FADE_S;
+        let lifetime = DECAL_LIFETIME_S;
+        assert!((hold - 10.0).abs() < 1e-6, "hold {hold}");
+        assert!((fade - 2.0).abs() < 1e-6, "fade {fade}");
+        // Non-finite ages always hide, regardless of lifetime scale.
+        for life_scale in [1.0f32, 1.5] {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    decal_fade_scale_scaled_eased(bad, life_scale),
+                    0.0,
+                    "non-finite age {bad} at scale {life_scale}"
+                );
+            }
+        }
+        // Negative age, placement instant, and hold window stay at full size.
+        assert_eq!(decal_fade_scale_scaled_eased(-1.0, 1.0), 1.0);
+        for age in [0.0f32, 5.0, hold] {
+            assert_eq!(
+                decal_fade_scale_scaled_eased(age, 1.0),
+                1.0,
+                "hold at age {age}"
+            );
+        }
+        // Ease-in melt tail: 1.0 - t * t.
+        let quarter = decal_fade_scale_scaled_eased(hold + fade * 0.25, 1.0);
+        assert!((quarter - 0.9375).abs() < 1e-5, "quarter {quarter}");
+        assert!((quarter - (1.0 - 0.0625)).abs() < 1e-5);
+        let half = decal_fade_scale_scaled_eased(hold + fade * 0.5, 1.0);
+        assert!((half - 0.75).abs() < 1e-5, "half {half}");
+        let three_quarter = decal_fade_scale_scaled_eased(hold + fade * 0.75, 1.0);
+        assert!((three_quarter - 0.4375).abs() < 1e-5, "3/4 {three_quarter}");
+        assert!((three_quarter - (1.0 - 0.5625)).abs() < 1e-5);
+        assert_eq!(decal_fade_scale_scaled_eased(hold + fade, 1.0), 0.0);
+        assert_eq!(decal_fade_scale_scaled_eased(hold + fade + 2.0, 1.0), 0.0);
+        // Scaled windows with life_scale = 1.5: hold 15 s, fade 3 s.
+        let b = 1.5f32;
+        let h = hold * b;
+        let f = fade * b;
+        assert!(
+            (decal_fade_scale_scaled_eased(h, b) - 1.0).abs() < 1e-6,
+            "scaled hold"
+        );
+        let scaled_half = decal_fade_scale_scaled_eased(h + f * 0.5, b);
+        assert!(
+            (scaled_half - 0.75).abs() < 1e-5,
+            "scaled half {scaled_half}"
+        );
+        assert!((decal_fade_scale_scaled_eased(h + f, b) - 0.0).abs() < 1e-6);
+        // Tiny life_scale = 0.1 clamps to 0.5: hold 5 s, fade 1 s.
+        let small_b = 0.5f32;
+        let small_h = hold * small_b;
+        let small_f = fade * small_b;
+        assert!((decal_fade_scale_scaled_eased(small_h, 0.1) - 1.0).abs() < 1e-5);
+        let small_half = decal_fade_scale_scaled_eased(small_h + small_f * 0.5, 0.1);
+        assert!((small_half - 0.75).abs() < 1e-5, "small half {small_half}");
+        assert!((decal_fade_scale_scaled_eased(small_h + small_f, 0.1) - 0.0).abs() < 1e-5);
+        // Non-finite life_scale behaves like 1.0.
+        for bad_scale in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mid = decal_fade_scale_scaled_eased(hold + fade * 0.5, bad_scale);
+            assert!(
+                (mid - 0.75).abs() < 1e-5,
+                "bad scale {bad_scale}: mid {mid}"
+            );
+        }
+        // Ascending sweep over the full lifetime: finite, bounded, monotone,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = lifetime * i as f32 / 99.0;
+            let s = decal_fade_scale_scaled_eased(age, 1.0);
+            assert!(s.is_finite(), "not finite at {age}: {s}");
+            assert!(
+                (-1e-6..=1.0 + 1e-5).contains(&s),
+                "out of range at {age}: {s}"
+            );
+            assert!(prev >= s - 1e-6, "increased at {age}: {prev} -> {s}");
+            assert_eq!(
+                s.to_bits(),
+                decal_fade_scale_scaled_eased(age, 1.0).to_bits(),
+                "nondeterministic at {age}"
+            );
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn decal_fade_scale_scaled_eased_stays_above_linear_and_melts_faster() {
+        let hold = DECAL_HOLD_S;
+        let fade = DECAL_FADE_S;
+        // 100-sample sweep across the fade tail: eased stays at or above the
+        // legacy linear curve and matches 1.0 - t * t.
+        for i in 0..100 {
+            let t = i as f32 / 99.0;
+            let age = hold + fade * t;
+            let eased = decal_fade_scale_scaled_eased(age, 1.0);
+            let linear = decal_fade_scale_scaled(age, 1.0);
+            assert!(
+                eased >= linear - 1e-6,
+                "t {t}: eased {eased} below linear {linear}"
+            );
+            assert!(
+                (eased - (1.0 - t * t)).abs() < 1e-5,
+                "t {t}: eased {eased} vs curve {}",
+                1.0 - t * t
+            );
+        }
+        // Endpoints match the legacy linear curve.
+        let ease_start = decal_fade_scale_scaled_eased(hold, 1.0);
+        let linear_start = decal_fade_scale_scaled(hold, 1.0);
+        assert!((ease_start - 1.0).abs() < 1e-6);
+        assert!((linear_start - 1.0).abs() < 1e-6);
+        let ease_end = decal_fade_scale_scaled_eased(hold + fade, 1.0);
+        let linear_end = decal_fade_scale_scaled(hold + fade, 1.0);
+        assert!((ease_end - 0.0).abs() < 1e-6);
+        assert!((linear_end - 0.0).abs() < 1e-6);
+        // Interior points: eased lingers clearly above linear.
+        for t in [0.25f32, 0.5, 0.75] {
+            let age = hold + fade * t;
+            let eased = decal_fade_scale_scaled_eased(age, 1.0);
+            let linear = decal_fade_scale_scaled(age, 1.0);
+            assert!(
+                eased - linear >= 1e-3,
+                "t {t}: eased {eased} vs linear {linear}"
+            );
+        }
+        // Ease-in sharpness: the second-half drop (0.75) exceeds the
+        // first-half drop (0.25) by at least 0.4.
+        let at_start = decal_fade_scale_scaled_eased(hold, 1.0);
+        let at_mid = decal_fade_scale_scaled_eased(hold + fade * 0.5, 1.0);
+        let at_end = decal_fade_scale_scaled_eased(hold + fade, 1.0);
+        let first_drop = at_start - at_mid;
+        let second_drop = at_mid - at_end;
+        assert!(
+            second_drop - first_drop >= 0.4,
+            "first {first_drop}, second {second_drop}"
+        );
+        // Scaled windows stay above linear and hit 0.75 at the fade midpoint.
+        for life_scale in [0.5f32, 1.0, 1.5] {
+            let mid_age = (hold + fade * 0.5) * life_scale;
+            let eased = decal_fade_scale_scaled_eased(mid_age, life_scale);
+            let linear = decal_fade_scale_scaled(mid_age, life_scale);
+            assert!(
+                eased >= linear - 1e-6,
+                "scale {life_scale}: eased {eased} below linear {linear}"
+            );
+            assert!(
+                (eased - 0.75).abs() < 1e-5,
+                "scale {life_scale}: mid {eased}"
+            );
+        }
+        // Deterministic bits at sampled ages.
+        for age in [0.0f32, 5.0, hold, hold + fade * 0.5, hold + fade] {
+            let a = decal_fade_scale_scaled_eased(age, 1.0).to_bits();
+            let b = decal_fade_scale_scaled_eased(age, 1.0).to_bits();
+            assert_eq!(a, b, "nondeterministic at {age}");
         }
     }
 
