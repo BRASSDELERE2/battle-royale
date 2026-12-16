@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#993)
+## Client feature/graphics pass (2026-12-15, PRs #394-#995)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6721,6 +6721,29 @@
   updated; tests `viewmodel_lag_target_eased_smoothstep_signs_and_guards`
   and `viewmodel_lag_target_eased_matches_legacy_at_ends_and_softens_midrange`
   added (existing game tests unchanged; 942 tests at merge).
+- **Kill-feed row arrival pop ease (#995)**: `hud.rs` adds documented
+  public pure helper `pub fn feed_font_size_eased(age: f32) -> f32` right
+  after the legacy `feed_font_size`: non-finite `age` returns
+  `FEED_BASE_FONT_PX` (14 px); otherwise
+  `t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0)` (`FEED_POP_S = 0.2`),
+  `s = t * t`, returning `14 * (1.0 + FEED_POP_SCALE_AMP * s)` with
+  `FEED_POP_SCALE_AMP = 0.2`. Peak 16.8 px at arrival (age <= 0, negative
+  ages clamp to the peak) unchanged, half arrival age 0.1 s -> 14.7 px,
+  quarter age 0.05 s -> 15.575 px, three-quarter age 0.15 s -> 14.175 px,
+  settled at age >= 0.2 -> 14 px; equals the legacy linear curve at the
+  endpoints, settles faster right as the row arrives, sits strictly
+  inside legacy between, has zero slope at the end of the pop window,
+  bounded `14.0..=16.8`, non-increasing with age, finite, deterministic
+  and pure. Wired in `update_hud` as
+  `let next = FontSize::Px(feed_font_size_eased(*age) *
+  feed_exit_shrink_scale(*age));` with exit shrink, slide-in, fade/alpha,
+  colour and stacking unchanged. Legacy linear `feed_font_size` keeps its
+  body/signature unchanged and is marked `#[allow(dead_code)]`. Module
+  docs kill-feed bullet, constant docs (`FEED_BASE_FONT_PX`,
+  `FEED_POP_SCALE_AMP`, `FEED_POP_S`), helper docs and `update_hud`
+  comments updated; tests `feed_eased_font_size_settles_quadratically` and
+  `feed_eased_matches_legacy_at_ends_and_settles_faster` added (existing
+  hud tests unchanged; 944 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -985,9 +985,24 @@ Working, in the current build:
   fading in linearly over their first 0.15 s from transparent to full
   alpha, then fading out over their last second before popping at the
   6 s TTL; each arriving row now also pops its font size from the 14 px
-  base up to ~17 px (`14 * 1.2 = 16.8 px`) at arrival and decays linearly
-  back to 14 px over 0.2 s of entry age (`FEED_POP_S`; negative age clamps
-  to the peak, non-finite age rests at the base, bounded 14..16.8 px), and
+  base up to ~17 px (`14 * 1.2 = 16.8 px`) at arrival and settles back
+  to 14 px over 0.2 s of entry age (`FEED_POP_S`) along the quadratic
+  ease of the pure guarded `feed_font_size_eased(age)` helper: non-finite
+  `age` returns `FEED_BASE_FONT_PX` (14 px), otherwise
+  `t = (1.0 - age / FEED_POP_S).clamp(0.0, 1.0)`, `s = t * t`, returning
+  `14 * (1.0 + FEED_POP_SCALE_AMP * s)` with
+  `FEED_POP_SCALE_AMP = 0.2`. Peak 16.8 px at arrival (age <= 0, negative
+  ages clamp to the peak) unchanged, half arrival age 0.1 s -> 14.7 px,
+  quarter age 0.05 s -> 15.575 px, three-quarter age 0.15 s -> 14.175 px,
+  settled at age >= 0.2 -> 14 px; equal to the legacy linear
+  `feed_font_size(age)` at the endpoints, faster initial settle right as
+  the row arrives, strictly inside legacy between, zero slope at the pop
+  window end, bounded 14..=16.8 px, non-increasing with age, finite and
+  deterministic; `update_hud` composes it with the unchanged
+  `feed_exit_shrink_scale` as
+  `FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale(*age))`
+  and the legacy linear `feed_font_size` keeps its body/signature
+  unchanged with `#[allow(dead_code)]`; rows
   slides in horizontally from `FEED_SLIDE_PX = 12.0` px left of its resting
   spot to 0 over its first `FEED_FADE_IN_S` (0.15 s) via the pure guarded
   `feed_slide_px(age)` helper (non-finite or settled ages at or past the
@@ -1018,7 +1033,7 @@ Working, in the current build:
   `1.0 - 0.08 * f`; 1.0 through the first 5.0 s, linear to 0.92 at age
   6.0 and clamping at 0.92 for older ages; non-finite age -> 1.0;
   bounded 0.92..=1.0, non-increasing with age, deterministic),
-  multiplied with the unchanged `feed_font_size(age)` arrival pop in
+  multiplied with the eased `feed_font_size_eased(age)` arrival pop in
   `update_hud` so the live row font size spans 12.88..16.8 px and the
   0.2 s pop settles long before the 5.0 s fade tail starts, while the
   text, intro fade-in `feed_fade_in_alpha`, fade-out alpha, colour
