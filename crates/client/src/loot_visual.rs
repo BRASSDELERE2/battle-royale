@@ -31,9 +31,9 @@
 //! tinted by the same per-weapon barrel colour (brighter than the crate
 //! emissive) so dropped weapons read from across the map like a
 //! battle-royale loot beacon. Beams are spawned in the same fixed slot order
-//! as crates, never bob (steady beacon while the crate bobs beneath), stay
-//! out of the fog (`fog_enabled: false`) so distant beacons are not washed
-//! out, and never cast or receive shadows. Each weapon class scales its
+//! as crates, stay centred on their steady beacon height while the crate bobs
+//! beneath, stay out of the fog (`fog_enabled: false`) so distant beacons are
+//! not washed out, and never cast or receive shadows. Each weapon class scales its
 //! beam's base height and cross-section ([`loot_beam_weapon_scale`],
 //! [`loot_beam_center_y_for`]): sniper beacons are the tallest and widest,
 //! LMG next, shotgun slightly wider than the rifle baseline, and SMG the
@@ -50,7 +50,16 @@
 //! stays bounded 0.94x..=1.06x. The shimmer is uniform across X/Y/Z and layers
 //! on top of the per-weapon base beacon scale and the highlighted-slot
 //! highlight breathing, while beam position/height centring, crate transforms
-//! and highlight pulse helpers stay unchanged.
+//! and highlight pulse helpers stay unchanged. On top of its steady centre and
+//! any highlighted lift, every visible beacon also drifts gently up and down
+//! around that placement via the pure guarded helper [`loot_beam_float`]`(t,
+//! phase)` and its per-weapon form [`loot_beam_float_for`]`(t, phase,
+//! weapon_id)`, which scales the float by the weapon's beacon height
+//! multiplier [`loot_beam_weapon_scale`]`(weapon_id).y` so tall heavy beacons
+//! drift a little more and the SMG less while slots bob out of phase; the
+//! float is layered on in `update_loot_visuals`, non-finite time/phase yields
+//! 0.0, its amplitude is bounded, and the shimmer/highlight behaviour is
+//! unchanged.
 //!
 //! Pickup highlight: the nearest floor-loot crate within
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
@@ -69,8 +78,8 @@
 //! ([`loot_highlight_lift`], 0..2 * [`LOOT_HIGHLIGHT_LIFT_M`], peaking at the
 //! top of the scale pulse), drawing the pickup target toward the player;
 //! non-highlighted slots have exactly 0.0 lift, so their crate and beam
-//! transforms are untouched, and the beam stays steady relative to the
-//! crate's own bob while sharing only the highlight lift. The highlighted
+//! get no highlight lift, and the beam keeps its steady centre plus its
+//! gentle beacon float while sharing only the highlight lift. The highlighted
 //! slot is picked per frame with an allocation-free iterator. The highlight
 //! breath itself is per-weapon ([`loot_highlight_rate_scale`],
 //! [`loot_highlight_amp_scale`]): heavy weapons (sniper, LMG) breathe slower
@@ -128,6 +137,15 @@ pub const LOOT_BEAM_SHIMMER_RATE_RAD_PER_S: f32 = 2.6;
 pub const LOOT_BEAM_SHIMMER_RATE_SCALE_MIN: f32 = 0.8;
 #[allow(dead_code)] // documented bounds asserted by tests, mirroring the helper docs
 pub const LOOT_BEAM_SHIMMER_RATE_SCALE_MAX: f32 = 1.3;
+/// Peak vertical displacement (metres) of the gentle steady beacon float:
+/// each visible marker beam drifts up and down around its steady centre by
+/// up to this many metres (scaled up for taller per-weapon beacons via
+/// [`loot_beam_float_for`]), so beacons feel like living markers.
+pub const LOOT_BEAM_FLOAT_AMP_M: f32 = 0.04;
+/// Angular rate (radians per second) of the beacon float: a slow ~7 s
+/// cycle at 0.9 rad/s, phase-shifted per slot so neighbouring beacons do
+/// not rise and fall in lockstep.
+pub const LOOT_BEAM_FLOAT_RATE_RAD_PER_S: f32 = 0.9;
 /// Uniform scale applied to the nearest in-range loot crate so the crate the
 /// `[E]` prompt would pick up stands out from the rest of the loot field.
 pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
@@ -339,10 +357,11 @@ pub fn loot_spin_weapon_scale(weapon_id: &str) -> f32 {
 /// half the beam height scaled by `loot_beam_weapon_scale(weapon_id).y`, so
 /// taller beacons stay anchored at the same bottom edge just above the crate.
 ///
-/// The beam does not bob (steady beacon) while the crate bobs beneath it.
-/// The update system adds the highlighted slot's shared hover lift
-/// ([`loot_highlight_lift`]) on top of this centre so the highlighted beam
-/// rises in sync with its crate; non-highlighted slots add exactly 0.0.
+/// This returns the steady centre only: the update system adds a gentle
+/// vertical float on top ([`loot_beam_float_for`]) in addition to the
+/// highlighted slot's shared hover lift ([`loot_highlight_lift`]), so the
+/// highlighted beam rises in sync with its crate while every beacon drifts
+/// softly around its placement; non-highlighted slots add exactly 0.0 lift.
 /// A non-finite `anchor_y` is treated as 0, returning the offset-only part.
 pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
     let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
@@ -353,12 +372,43 @@ pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
 /// Y centre of the marker beam box placed above a loot anchor at `anchor_y`,
 /// using the rifle baseline beacon height (legacy fixed-height semantics).
 ///
-/// The beam does not bob (steady beacon) while the crate bobs beneath it.
-/// A non-finite `anchor_y` is treated as 0, returning the offset-only part
-/// `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M + LOOT_BEAM_HEIGHT_M * 0.5`.
+/// This returns the steady centre only: the update system adds a gentle
+/// vertical float on top ([`loot_beam_float_for`]) in addition to the
+/// highlighted lift. A non-finite `anchor_y` is treated as 0, returning the
+/// offset-only part `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M +
+/// LOOT_BEAM_HEIGHT_M * 0.5`.
 #[allow(dead_code)] // legacy fixed-height (rifle baseline) API kept for compatibility and tests
 pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
     loot_beam_center_y_for(anchor_y, "rifle")
+}
+
+/// Gentle vertical float (metres) of a marker beam at time `t` (seconds)
+/// and per-slot `phase`: non-finite `t` or `phase` returns 0.0 (beam at its
+/// steady centre); otherwise `(t * LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase).sin()`
+/// times `LOOT_BEAM_FLOAT_AMP_M`, a slow breathing drift bounded
+/// `[-LOOT_BEAM_FLOAT_AMP_M, LOOT_BEAM_FLOAT_AMP_M]` (±0.04 m), periodic with
+/// period `TAU / LOOT_BEAM_FLOAT_RATE_RAD_PER_S` (~7 s), finite and
+/// deterministic. This is the weapon-agnostic base float; the beam visuals
+/// use [`loot_beam_float_for`], which scales this by the weapon's beacon
+/// height multiplier.
+pub fn loot_beam_float(t: f32, phase: f32) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 0.0;
+    }
+    (t * LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase).sin() * LOOT_BEAM_FLOAT_AMP_M
+}
+
+/// Weapon-scaled gentle vertical float for a marker beam at time `t` and
+/// slot `phase`: [`loot_beam_float`]`(t, phase) *
+/// loot_beam_weapon_scale(weapon_id).y` (the weapon's beacon height
+/// multiplier, e.g. sniper 1.35, lmg 1.2, shotgun 1.1, smg 0.85, rifle and
+/// unknown/empty ids 1.0), so taller heavy beacons drift a little more and
+/// the SMG less. Non-finite `t` or `phase` returns 0.0; rifle and
+/// unknown/empty ids reproduce [`loot_beam_float`] exactly. Bounded by
+/// `LOOT_BEAM_FLOAT_AMP_M * 1.35` (±0.054 m), finite and deterministic.
+/// Pure.
+pub fn loot_beam_float_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
+    loot_beam_float(t, phase) * loot_beam_weapon_scale(weapon_id).y
 }
 
 /// Pick the slot index with the smallest finite distance `<= range` from
@@ -743,9 +793,14 @@ fn update_loot_visuals(
                 * Quat::from_rotation_z(tilt_z);
             tf.scale = Vec3::splat(loot_highlight_scale_for(&item.weapon_id, highlighted, t));
             *vis = Visibility::Inherited;
+            // Each beacon sits at its steady centre plus the highlight lift
+            // (shared with the crate) and a gentle per-weapon vertical float
+            // layered on top so neighbouring beacons drift out of phase.
             btf.translation = Vec3::new(
                 anchor.x,
-                loot_beam_center_y_for(anchor.y, &item.weapon_id) + lift,
+                loot_beam_center_y_for(anchor.y, &item.weapon_id)
+                    + lift
+                    + loot_beam_float_for(t, phase, &item.weapon_id),
                 anchor.z,
             );
             btf.rotation = Quat::IDENTITY;
@@ -2143,6 +2198,128 @@ mod tests {
         assert!(
             (smg - sniper).abs() > 1e-4,
             "smg {smg} and sniper {sniper} shimmer in step at t=0.6"
+        );
+    }
+
+    #[test]
+    fn loot_beam_float_is_bounded_periodic_and_safe() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let amp = LOOT_BEAM_FLOAT_AMP_M;
+        let rate = LOOT_BEAM_FLOAT_RATE_RAD_PER_S;
+        assert!((amp - 0.04).abs() < 1e-6, "amp {amp} != 0.04");
+        assert!((rate - 0.9).abs() < 1e-6, "rate {rate} != 0.9");
+        assert!(amp > 0.0 && amp <= 0.1, "amp {amp} out of range");
+        assert!(rate > 0.0, "rate {rate} must be positive");
+
+        // Non-finite time or phase rests exactly at the steady centre.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(loot_beam_float(bad, 0.0), 0.0);
+            assert_eq!(loot_beam_float(1.0, bad), 0.0);
+            assert_eq!(loot_beam_float(bad, bad), 0.0);
+        }
+
+        // Zero time and phase sits on the sine zero crossing.
+        assert!(loot_beam_float(0.0, 0.0).abs() < 1e-6);
+
+        // Crest and trough reach the full amplitude.
+        let crest = loot_beam_float(FRAC_PI_2 / rate, 0.0);
+        assert!((crest - amp).abs() < 1e-5, "crest {crest} != {amp}");
+        let trough = loot_beam_float(3.0 * FRAC_PI_2 / rate, 0.0);
+        assert!((trough + amp).abs() < 1e-5, "trough {trough} != -{amp}");
+
+        // One full period returns to the same offset.
+        let a = loot_beam_float(0.31, 0.7);
+        let b = loot_beam_float(0.31 + TAU / rate, 0.7);
+        assert!((a - b).abs() < 1e-4, "not periodic: {a} vs {b}");
+
+        // Finite, bounded, deterministic sweep across phases.
+        for phase in [0.0_f32, 1.7] {
+            for step in 0..=200 {
+                let t = step as f32 * 2.0 / 200.0;
+                let f = loot_beam_float(t, phase);
+                assert!(f.is_finite(), "t={t} phase={phase}: {f} not finite");
+                assert!(
+                    f >= -amp - 1e-5 && f <= amp + 1e-5,
+                    "t={t} phase={phase}: {f} out of [-{amp}, {amp}]"
+                );
+                assert_eq!(f, loot_beam_float(t, phase), "not deterministic");
+            }
+        }
+
+        // Distinct phases are out of step at the same time.
+        let d = (loot_beam_float(0.5, 0.0) - loot_beam_float(0.5, 1.0)).abs();
+        assert!(d > 1e-4, "distinct phases differ by only {d}");
+    }
+
+    #[test]
+    fn loot_beam_float_for_scales_with_beacon_height_and_guards() {
+        use std::f32::consts::FRAC_PI_2;
+        let amp = LOOT_BEAM_FLOAT_AMP_M;
+        let rate = LOOT_BEAM_FLOAT_RATE_RAD_PER_S;
+        let ids = [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ];
+        let times = [0.0_f32, 0.4, 1.1, 2.7, 6.0];
+        let phase = 0.9_f32;
+        let bound = amp * 1.4 + 1e-5;
+
+        for id in ids {
+            let height = loot_beam_weapon_scale(id).y;
+            for t in times {
+                let base = loot_beam_float(t, phase);
+                let got = loot_beam_float_for(t, phase, id);
+                let expected = base * height;
+                assert!(
+                    (got - expected).abs() < 1e-6,
+                    "{id} t={t}: {got} != {expected}"
+                );
+                assert!(got.is_finite(), "{id} t={t}: {got} not finite");
+                assert!(
+                    got.abs() <= bound,
+                    "{id} t={t}: {got} exceeds bound {bound}"
+                );
+                assert_eq!(
+                    got,
+                    loot_beam_float_for(t, phase, id),
+                    "{id} not deterministic"
+                );
+                if id == "rifle" || id.is_empty() {
+                    assert_eq!(
+                        got, base,
+                        "{id} must reproduce loot_beam_float exactly at t={t}"
+                    );
+                }
+            }
+            // Non-finite time or phase returns exactly 0.0 for every id.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_beam_float_for(bad, phase, id), 0.0, "{id} bad t={bad}");
+                assert_eq!(
+                    loot_beam_float_for(1.0, bad, id),
+                    0.0,
+                    "{id} bad phase={bad}"
+                );
+            }
+        }
+
+        // At the sine crest each weapon scales the amplitude by its beacon height.
+        let crest_t = FRAC_PI_2 / rate;
+        let sniper = loot_beam_float_for(crest_t, 0.0, "sniper");
+        assert!(
+            (sniper - amp * 1.35).abs() < 1e-5,
+            "sniper crest {sniper} != {}",
+            amp * 1.35
+        );
+        let smg = loot_beam_float_for(crest_t, 0.0, "smg");
+        assert!(
+            (smg - amp * 0.85).abs() < 1e-5,
+            "smg crest {smg} != {}",
+            amp * 0.85
         );
     }
 
