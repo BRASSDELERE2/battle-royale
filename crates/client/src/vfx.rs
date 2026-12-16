@@ -187,9 +187,18 @@
 //! [`CHIP_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0), multiplying the
 //! unchanged `p.size * fade.powf(0.4).max(0.05)` shrink curve in `update_vfx`
 //! for `ParticleKind::ImpactChip | ParticleKind::DeathChip` only; sparks and
-//! casings keep [`spark_spawn_pop`] / [`casing_spawn_pop`], and dust, muzzle
+//! casings keep [`spark_spawn_pop`] / [`casing_spawn_pop`], and muzzle
 //! smoke, hit pops, decals, tumble easing, gravity/drag, pooling and emission
-//! stay unchanged.
+//! stay unchanged (dust puffs play their own pop below).
+//!
+//! Dust spawn pop: fresh [`ParticleKind::Dust`] puffs also play a brief
+//! one-shot spawn scale pop via the pure guarded [`dust_spawn_pop`]`(age)`
+//! helper: right at spawn they appear `1.0 + DUST_SPAWN_POP_AMP` (1.25x) their
+//! normal curve size and decay linearly back to 1.0x over
+//! [`DUST_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying the
+//! unchanged swell-then-shrink curve in `update_vfx` for `ParticleKind::Dust`
+//! only; spark/casing/chip pops, muzzle smoke, hit pops, tumble easing,
+//! gravity/drag, pooling and emission stay unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -411,7 +420,14 @@ pub enum ParticleKind {
     ImpactChip,
     /// Pale expanding cubes (gravity-less, drag, grow-then-shrink, tumble
     /// eased over life via [`dust_tumble_angle_scale`] so fresh puffs spin
-    /// livelier when kicked up and settle as they swell and fade).
+    /// livelier when kicked up and settle as they swell and fade). Fresh dust
+    /// puffs also play a brief one-shot spawn scale pop via [`dust_spawn_pop`]
+    /// `(age)`: they appear `1.0 + DUST_SPAWN_POP_AMP` (1.25x) their normal
+    /// size right at spawn and decay linearly back to 1.0x over
+    /// [`DUST_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying
+    /// the unchanged swell-then-shrink curve in `update_vfx` for
+    /// `ParticleKind::Dust` only; spark/casing/chip pops, muzzle smoke, hit
+    /// pops, tumble easing, gravity/drag, pooling and emission stay unchanged.
     Dust,
     /// Small bright fast sparks (grapple attach); fresh sparks play a brief
     /// one-shot spawn scale pop via [`spark_spawn_pop`] layered on their shrink
@@ -1554,6 +1570,16 @@ pub const CHIP_SPAWN_POP_S: f32 = 0.05;
 /// to 1.0 over [`CHIP_SPAWN_POP_S`].
 pub const CHIP_SPAWN_POP_AMP: f32 = 0.28;
 
+/// Length (seconds of particle age) of the fresh dust-puff spawn scale pop:
+/// kicked-up dust appears `1.0 + DUST_SPAWN_POP_AMP` its normal size and
+/// decays linearly back to 1.0x over this window via [`dust_spawn_pop`], in
+/// sync with the dust's fade shrink.
+pub const DUST_SPAWN_POP_S: f32 = 0.06;
+/// Fractional start-size pop applied to fresh dust puff particles right at
+/// spawn: peak factor `1.0 + DUST_SPAWN_POP_AMP` (1.25x), decaying linearly
+/// to 1.0 over [`DUST_SPAWN_POP_S`].
+pub const DUST_SPAWN_POP_AMP: f32 = 0.25;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1823,6 +1849,30 @@ pub fn chip_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / CHIP_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + CHIP_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// One-shot spawn scale-pop factor for a dust puff particle at `age` seconds
+/// since emission: `1.0` for non-finite `age` or once `age >=
+/// DUST_SPAWN_POP_S`; `1.0 + DUST_SPAWN_POP_AMP` (1.25) at `age <= 0.0`;
+/// otherwise `1.0 + DUST_SPAWN_POP_AMP * (1.0 - (age /
+/// DUST_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to rest over
+/// 0.06 s in sync with the dust's fade shrink. Multiplied with the unchanged
+/// dust swell-then-shrink curve when driving pooled dust transforms, so
+/// fresh puffs burst slightly larger as they are kicked up and settle into
+/// their normal swell; sparks, casings and chips keep [`spark_spawn_pop`] /
+/// [`casing_spawn_pop`] / [`chip_spawn_pop`] and every other particle kind
+/// multiplies by exactly 1.0. Always finite, bounded
+/// `1.0..=1.0 + DUST_SPAWN_POP_AMP` (1.0..=1.25), non-increasing as `age`
+/// grows, deterministic. Pure.
+pub fn dust_spawn_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= DUST_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + DUST_SPAWN_POP_AMP;
+    }
+    let t = (age / DUST_SPAWN_POP_S).clamp(0.0, 1.0);
+    1.0 + DUST_SPAWN_POP_AMP * (1.0 - t)
 }
 
 fn setup_vfx_pool(
@@ -2250,13 +2300,15 @@ fn update_vfx(
         } else {
             p.size * fade.powf(0.4).max(0.05)
         };
-        // Fresh sparks, ejected casings and flying voxel chips each layer a
-        // brief one-shot spawn scale pop on top of their unchanged fade shrink
-        // curve; other particle kinds stay at 1.0x.
+        // Fresh sparks, ejected casings, flying voxel chips and kicked-up dust
+        // puffs each layer a brief one-shot spawn scale pop on top of their
+        // unchanged shrink (or swell-then-shrink) curve; other particle kinds
+        // stay at 1.0x.
         let spawn_pop = match p.kind {
             ParticleKind::Spark => spark_spawn_pop(p.age),
             ParticleKind::Casing => casing_spawn_pop(p.age),
             ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
+            ParticleKind::Dust => dust_spawn_pop(p.age),
             _ => 1.0,
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
@@ -2265,8 +2317,9 @@ fn update_vfx(
             // dust puffs ease off their tumble spin over life so brass slows
             // into a weightier roll, fresh smoke calms as it rises, flying
             // debris settles as it falls and dust puffs settle as they swell
-            // and fade; fresh sparks', casings' and chips' spawn pops ride on
-            // their shrink curves, while sparks keep constant-rate tumble.
+            // and fade; fresh sparks', casings', chips' and dust puffs' spawn
+            // pops ride on their shrink (or swell-then-shrink) curves, while
+            // sparks keep constant-rate tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
@@ -4696,6 +4749,115 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dust_spawn_pop_pops_and_settles() {
+        let s = DUST_SPAWN_POP_S;
+        assert!((s - 0.06).abs() < 1e-6, "window was {s}");
+        let amp = DUST_SPAWN_POP_AMP;
+        assert!((amp - 0.25).abs() < 1e-6, "amp was {amp}");
+        assert!(amp > 0.0 && amp <= 0.5, "amp {amp} out of sane range");
+        assert!(s > 0.0, "window {s} must be positive");
+        // Non-finite ages fall back to rest (1.0x).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(dust_spawn_pop(bad), 1.0, "bad input {bad}");
+        }
+        // Peak at and before spawn, then linear decay over the window.
+        assert!((dust_spawn_pop(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((dust_spawn_pop(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        assert!((dust_spawn_pop(0.0) - 1.25).abs() < 1e-6);
+        assert!((dust_spawn_pop(s) - 1.0).abs() < 1e-6);
+        assert!((dust_spawn_pop(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((dust_spawn_pop(s * 0.25) - (1.0 + amp * 0.75)).abs() < 1e-5);
+        assert!((dust_spawn_pop(s * 0.5) - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((dust_spawn_pop(s * 0.75) - (1.0 + amp * 0.25)).abs() < 1e-5);
+        // Just before the window closes the pop is nearly settled (continuous).
+        assert!((dust_spawn_pop(s - 1e-4) - 1.0).abs() < 0.003);
+        // Sweep: finite, bounded, non-increasing, deterministic.
+        let samples = 100;
+        let mut prev = f32::INFINITY;
+        for i in 0..=samples {
+            let age = s * i as f32 / samples as f32;
+            let a = dust_spawn_pop(age);
+            assert!(a.is_finite(), "non-finite pop at age={age}");
+            assert!(
+                a >= 1.0 - 1e-6 && a <= 1.0 + amp + 1e-5,
+                "pop {a} out of bounds at age={age}"
+            );
+            assert!(prev >= a - 1e-6, "pop increased at age={age}: {a} > {prev}");
+            prev = a;
+            assert_eq!(a.to_bits(), dust_spawn_pop(age).to_bits());
+        }
+    }
+
+    #[test]
+    fn dust_spawn_pop_composes_with_swell_shrink() {
+        let s = DUST_SPAWN_POP_S;
+        let amp = DUST_SPAWN_POP_AMP;
+        let size = 0.06_f32;
+        let grow = 2.0_f32;
+        let life = 0.7_f32;
+        let baseline = |t: f32| {
+            let fade = (1.0 - t).clamp(0.0, 1.0);
+            size * (1.0 + (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)
+        };
+        for age in [0.0_f32, 0.015, 0.03, 0.045, 0.06, 0.1] {
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let pop = dust_spawn_pop(age);
+            let scaled = base * pop;
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "scaled size {scaled} invalid at age={age}"
+            );
+            if age == 0.0 {
+                assert!((scaled - base * (1.0 + amp)).abs() < 1e-6);
+                assert!(scaled > base);
+            }
+            if age >= s {
+                assert_eq!(pop, 1.0);
+                assert!((scaled - base).abs() < 1e-6);
+            }
+        }
+        // The fresh-dust peak boost is visibly bigger than the unpopped size.
+        assert!(baseline(0.0) * amp > 0.01);
+        // Sweep across the whole pop window and past it.
+        let samples = 79;
+        for i in 0..=samples {
+            let age = s * 3.0 * i as f32 / samples as f32;
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let scaled = base * dust_spawn_pop(age);
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "swept size {scaled} invalid at age={age}"
+            );
+            assert!(scaled >= base - 1e-6, "scale shrank at age={age}");
+            assert!(
+                scaled <= base * (1.0 + amp) + 1e-5,
+                "scale overshot at age={age}: {scaled}"
+            );
+            assert_eq!(
+                scaled.to_bits(),
+                (base * dust_spawn_pop(age)).to_bits(),
+                "scale not deterministic at age={age}"
+            );
+        }
+        // Mid-life the pop has settled, so the swell-then-shrink curve is
+        // untouched bit-for-bit and peaks above the spawn size.
+        let mid_age = 0.3_f32;
+        let mid_t = (mid_age / life).clamp(0.0, 1.0);
+        assert_eq!(dust_spawn_pop(mid_age), 1.0);
+        let mid_base = baseline(mid_t);
+        assert_eq!(
+            mid_base.to_bits(),
+            (mid_base * dust_spawn_pop(mid_age)).to_bits()
+        );
+        assert!(
+            mid_base > baseline(0.0),
+            "dust should swell past spawn size"
+        );
     }
 
     #[test]
