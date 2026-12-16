@@ -17,7 +17,16 @@
 //!
 //! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
 //! between a warm base orange and a brighter gold glow via
-//! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`].
+//! [`grapple_rope_color`], driven by [`GRAPPLE_ROPE_PULSE_RAD_PER_S`]. The rope
+//! colour also carries a quick secondary energy flicker via the pure guarded
+//! [`grapple_rope_flicker`] helper (`1.0 + GRAPPLE_ROPE_FLICKER_AMP *
+//! sin(t * GRAPPLE_ROPE_FLICKER_RAD_PER_S)`, [`GRAPPLE_ROPE_FLICKER_AMP`] =
+//! 0.07, [`GRAPPLE_ROPE_FLICKER_RAD_PER_S`] = 23.0, bounded 0.93x..=1.07x,
+//! non-finite time -> 1.0) layered onto the RGB channels by
+//! [`grapple_rope_color_at`], which multiplies the unchanged
+//! [`grapple_rope_color`]`(t)` sRGB channels by the flicker while keeping alpha
+//! (non-finite time returns the base colour); `draw_grapple` now calls
+//! [`grapple_rope_color_at`].
 //!
 //! Viewmodel walk bob: the first-person weapon's horizontal and vertical bob
 //! offsets come from [`viewmodel_bob_offsets`], whose amplitude is scaled per
@@ -5837,6 +5846,16 @@ pub const GRAPPLE_ROPE_GLOW_COLOR: Color = Color::srgb(1.0, 0.86, 0.48);
 /// Angular rate (radians per second) of the attached grapple rope colour
 /// pulse, a full base-to-glow-to-base cycle every `TAU / 6` seconds.
 pub const GRAPPLE_ROPE_PULSE_RAD_PER_S: f32 = 6.0;
+/// Fractional amplitude of the secondary energy flicker layered onto the
+/// attached grapple rope's colour: the rope's RGB is multiplied per channel
+/// by `grapple_rope_flicker(t)` swinging between `1.0 - AMP` (0.93x) and
+/// `1.0 + AMP` (1.07x), giving the taut energy line a lively hum on top of
+/// the slow base-to-glow pulse.
+pub const GRAPPLE_ROPE_FLICKER_AMP: f32 = 0.07;
+/// Angular rate (radians per second) of the secondary grapple rope energy
+/// flicker: a quick ~3.7-cycle-per-second hum at 23 rad/s, much faster than
+/// the 6.0 rad/s pulse.
+pub const GRAPPLE_ROPE_FLICKER_RAD_PER_S: f32 = 23.0;
 
 /// Pulsing colour for the attached grapple rope line: `s = 0.5 + 0.5 *
 /// sin(t * GRAPPLE_ROPE_PULSE_RAD_PER_S)` interpolates per sRGB channel
@@ -5854,6 +5873,36 @@ pub fn grapple_rope_color(t: f32) -> Color {
         lo.green + (hi.green - lo.green) * s,
         lo.blue + (hi.blue - lo.blue) * s,
     )
+}
+
+/// Secondary energy flicker multiplier for the attached grapple rope at time
+/// `t` seconds: non-finite `t` returns 1.0 (no flicker); otherwise `1.0 +
+/// GRAPPLE_ROPE_FLICKER_AMP * sin(t * GRAPPLE_ROPE_FLICKER_RAD_PER_S)`.
+/// Bounded `[1.0 - GRAPPLE_ROPE_FLICKER_AMP, 1.0 + GRAPPLE_ROPE_FLICKER_AMP]`
+/// (0.93..=1.07), positive, periodic with period
+/// `TAU / GRAPPLE_ROPE_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn grapple_rope_flicker(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + GRAPPLE_ROPE_FLICKER_AMP * (t * GRAPPLE_ROPE_FLICKER_RAD_PER_S).sin()
+}
+
+/// Final colour for the attached grapple rope line at time `t` seconds: each
+/// sRGB RGB channel of the unchanged [`grapple_rope_color`]`(t)` multiplied
+/// by [`grapple_rope_flicker`]`(t)`, with the colour's alpha preserved, so
+/// the warm base-to-glow pulse also carries a quick energy hum. Non-finite
+/// `t` returns [`GRAPPLE_ROPE_BASE_COLOR`] exactly (same fallback as the
+/// base helper); otherwise always finite and deterministic (sRGB channels
+/// may reach slightly above 1.0 at the flicker crest, like other HDR-tinted
+/// helpers in this crate). Pure.
+pub fn grapple_rope_color_at(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_ROPE_BASE_COLOR;
+    }
+    let base = grapple_rope_color(t).to_srgba();
+    let f = grapple_rope_flicker(t);
+    Color::srgba(base.red * f, base.green * f, base.blue * f, base.alpha)
 }
 
 fn draw_grapple(
@@ -5881,7 +5930,7 @@ fn draw_grapple(
     gizmos.line(
         weapon_tip(cam_tf),
         local.state.grapple.anchor,
-        grapple_rope_color(time.elapsed_secs()),
+        grapple_rope_color_at(time.elapsed_secs()),
     );
 }
 
@@ -14355,6 +14404,92 @@ mod tests {
             assert!(c.red >= min_r - 1e-5 && c.red <= max_r + 1e-5);
             assert!(c.green >= min_g - 1e-5 && c.green <= max_g + 1e-5);
             assert!(c.blue >= min_b - 1e-5 && c.blue <= max_b + 1e-5);
+        }
+    }
+
+    #[test]
+    fn grapple_rope_flicker_bounded_guards_and_periodic() {
+        use std::f32::consts::TAU;
+        let amp = GRAPPLE_ROPE_FLICKER_AMP;
+        let rate = GRAPPLE_ROPE_FLICKER_RAD_PER_S;
+        assert!((amp - 0.07).abs() <= 1e-6);
+        assert!((rate - 23.0).abs() <= 1e-6);
+        assert!(amp > 0.0 && amp < 0.25);
+        assert!(rate > GRAPPLE_ROPE_PULSE_RAD_PER_S);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_rope_flicker(bad), 1.0, "{bad}");
+        }
+        assert!((grapple_rope_flicker(0.0) - 1.0).abs() <= 1e-6);
+
+        let crest = TAU / (4.0 * rate);
+        let trough = 3.0 * TAU / (4.0 * rate);
+        assert!((grapple_rope_flicker(crest) - (1.0 + amp)).abs() <= 1e-5);
+        assert!((grapple_rope_flicker(trough) - (1.0 - amp)).abs() <= 1e-5);
+
+        let t = 0.31;
+        let period = TAU / rate;
+        assert!((grapple_rope_flicker(t + period) - grapple_rope_flicker(t)).abs() <= 1e-4);
+
+        for i in 0..200 {
+            let t = i as f32 * period / 199.0;
+            let f = grapple_rope_flicker(t);
+            assert_eq!(f, grapple_rope_flicker(t), "sample {i} not deterministic");
+            assert!(f.is_finite(), "sample {i} non-finite");
+            assert!(f > 0.0, "sample {i} non-positive");
+            assert!(
+                f >= 1.0 - amp - 1e-6 && f <= 1.0 + amp + 1e-6,
+                "sample {i} out of bounds: {f}"
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_rope_color_at_scales_pulse_and_guards() {
+        use std::f32::consts::TAU;
+        let crest = TAU / (4.0 * GRAPPLE_ROPE_FLICKER_RAD_PER_S);
+        let trough = 3.0 * crest;
+        for t in [0.0f32, 0.13, 0.31, 0.5, 1.0, crest, trough] {
+            let live = grapple_rope_color_at(t).to_srgba();
+            let base = grapple_rope_color(t).to_srgba();
+            let f = grapple_rope_flicker(t);
+            assert!((live.red - base.red * f).abs() < 1e-5, "red at {t}");
+            assert!((live.green - base.green * f).abs() < 1e-5, "green at {t}");
+            assert!((live.blue - base.blue * f).abs() < 1e-5, "blue at {t}");
+            assert!((live.alpha - base.alpha).abs() <= 1e-6, "alpha at {t}");
+            assert!((live.alpha - 1.0).abs() <= 1e-6, "opaque at {t}");
+            assert!(
+                live.red.is_finite() && live.green.is_finite() && live.blue.is_finite(),
+                "finite at {t}"
+            );
+        }
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_rope_color_at(bad), GRAPPLE_ROPE_BASE_COLOR, "{bad}");
+        }
+
+        let live0 = grapple_rope_color_at(0.0).to_srgba();
+        let base0 = grapple_rope_color(0.0).to_srgba();
+        assert!((live0.red - base0.red).abs() <= 1e-6);
+        assert!((live0.green - base0.green).abs() <= 1e-6);
+        assert!((live0.blue - base0.blue).abs() <= 1e-6);
+
+        let live_crest = grapple_rope_color_at(crest).to_srgba();
+        let base_crest = grapple_rope_color(crest).to_srgba();
+        let hi = 1.0 + GRAPPLE_ROPE_FLICKER_AMP;
+        assert!((live_crest.red - base_crest.red * hi).abs() <= 1e-5);
+        assert!((live_crest.green - base_crest.green * hi).abs() <= 1e-5);
+        assert!((live_crest.blue - base_crest.blue * hi).abs() <= 1e-5);
+
+        let live_trough = grapple_rope_color_at(trough).to_srgba();
+        let base_trough = grapple_rope_color(trough).to_srgba();
+        let lo = 1.0 - GRAPPLE_ROPE_FLICKER_AMP;
+        assert!((live_trough.red - base_trough.red * lo).abs() <= 1e-5);
+        assert!((live_trough.green - base_trough.green * lo).abs() <= 1e-5);
+        assert!((live_trough.blue - base_trough.blue * lo).abs() <= 1e-5);
+
+        for t in [0.0f32, 0.13, 0.31, 0.5, 1.0, crest, trough] {
+            assert_eq!(grapple_rope_color_at(t), grapple_rope_color_at(t));
         }
     }
 
