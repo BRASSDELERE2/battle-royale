@@ -9,7 +9,11 @@
 //!   `AUDIO ON` or `AUDIO DEBUG ON`/`AUDIO DEBUG OFF` — tinted per state by
 //!   [`audio_toast_tint_rgb`] (warm coral muted, green on, cyan debug on,
 //!   cool grey debug off), whose fade-out envelope carries a gentle
-//!   breathing alpha pulse, [`audio_toast_pulse_alpha`], and whose font size
+//!   breathing alpha pulse, [`audio_toast_pulse_alpha`], whose tint gently
+//!   brightens toward white in sync with that pulse via
+//!   [`audio_toast_tint_at`] (pull [`AUDIO_TOAST_TINT_CREST_PULL`]` = 0.35`:
+//!   base tint unchanged at the trough, 35% lighter toward white at the
+//!   crest; non-finite time returns the base tint), and whose font size
 //!   pops at arm time from the 18 px base up to 21.96 px (factor 1.22,
 //!   decaying linearly back to the base over [`AUDIO_TOAST_POP_S`],
 //!   [`audio_toast_font_size`])), and [`AudioStats`]
@@ -1758,6 +1762,11 @@ pub const AUDIO_TOAST_DEBUG_OFF_RGB: [f32; 3] = [0.82, 0.86, 0.92];
 /// or unrecognised.
 pub const AUDIO_TOAST_DEFAULT_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 
+/// Fractional pull of each audio-toast channel toward white at the crest of
+/// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
+/// sync with [`audio_toast_pulse_alpha`] via [`audio_toast_tint_at`].
+pub const AUDIO_TOAST_TINT_CREST_PULL: f32 = 0.35;
+
 /// Text shown in the audio toast after F7 toggles master mute.
 pub fn mute_toast_line(muted: bool) -> String {
     if muted {
@@ -1839,6 +1848,29 @@ pub fn audio_toast_tint_rgb(text: &str) -> [f32; 3] {
     }
 }
 
+/// Text tint RGB for the audio toggle toast line `text` at time `t` seconds:
+/// the base message tint [`audio_toast_tint_rgb`]`(text)` gently brightens
+/// toward white `[1.0, 1.0, 1.0]` in sync with [`audio_toast_pulse_alpha`]
+/// via `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)`: each channel
+/// is `base + (1.0 - base) * AUDIO_TOAST_TINT_CREST_PULL * s`, so at the
+/// pulse trough the base tint is unchanged and at the crest it is 35%
+/// lighter. Non-finite `t` returns the base tint exactly. Always finite,
+/// every channel in `0.0..=1.0`, periodic with
+/// `TAU / AUDIO_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn audio_toast_tint_at(text: &str, t: f32) -> [f32; 3] {
+    let base = audio_toast_tint_rgb(text);
+    if !t.is_finite() {
+        return base;
+    }
+    let s = 0.5 + 0.5 * (t * AUDIO_TOAST_PULSE_RAD_PER_S).sin();
+    let k = AUDIO_TOAST_TINT_CREST_PULL * s;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
 /// State of the bottom-centre audio toggle confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -1883,7 +1915,8 @@ fn spawn_audio_toast(mut commands: Commands) {
 }
 
 /// Update: count down the toast timer, show the pooled text node with the
-/// armed line while visible, tint it per state via [`audio_toast_tint_rgb`],
+/// armed line while visible, tint it per state with a gentle brush toward
+/// white synced to the pulse via [`audio_toast_tint_at`],
 /// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with a
 /// gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
 /// elapsed time, and pop its font size at arm time ([`audio_toast_font_size`],
@@ -1911,7 +1944,7 @@ fn update_audio_toast(
         }
         return;
     }
-    let tint = audio_toast_tint_rgb(&toast.text);
+    let tint = audio_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(audio_toast_font_size(toast.timer));
     for (mut text, mut vis, mut color, mut font) in &mut nodes {
         if **text != toast.text {
@@ -3134,6 +3167,160 @@ mod tests {
                 "fade alpha {fade_alpha} at t {t} exceeds 0.25 envelope"
             );
         }
+    }
+
+    #[test]
+    fn audio_toast_tint_at_breathes_toward_white_and_guards() {
+        let pull = AUDIO_TOAST_TINT_CREST_PULL;
+        assert!((pull - 0.35).abs() < 1e-6, "pull {pull}");
+        assert!(pull.is_finite() && pull > 0.0 && pull < 1.0, "pull {pull}");
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() < 1e-6, "rate {rate}");
+        let period = std::f32::consts::TAU / rate;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let half_t = std::f32::consts::PI / rate;
+
+        for text in [
+            "AUDIO MUTED",
+            "AUDIO ON",
+            "AUDIO DEBUG ON",
+            "AUDIO DEBUG OFF",
+            "",
+            "junk",
+        ] {
+            let base = audio_toast_tint_rgb(text);
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    audio_toast_tint_at(text, bad_t),
+                    base,
+                    "non-finite t {bad_t} for {text:?}"
+                );
+            }
+            let at_zero = audio_toast_tint_at(text, 0.0);
+            let at_crest = audio_toast_tint_at(text, crest_t);
+            let at_trough = audio_toast_tint_at(text, trough_t);
+            let at_half = audio_toast_tint_at(text, half_t);
+            for c in 0..3 {
+                let mid_expected = base[c] + (1.0 - base[c]) * 0.35 * 0.5;
+                assert!(
+                    (at_zero[c] - mid_expected).abs() < 1e-5,
+                    "t=0 channel {c} for {text:?}: {} vs {mid_expected}",
+                    at_zero[c]
+                );
+                let crest_expected = base[c] + (1.0 - base[c]) * 0.35;
+                assert!(
+                    (at_crest[c] - crest_expected).abs() < 1e-5,
+                    "crest channel {c} for {text:?}: {} vs {crest_expected}",
+                    at_crest[c]
+                );
+                assert!(
+                    (at_trough[c] - base[c]).abs() < 1e-5,
+                    "trough channel {c} for {text:?}: {} vs {}",
+                    at_trough[c],
+                    base[c]
+                );
+                assert!(
+                    (at_half[c] - mid_expected).abs() < 1e-5,
+                    "half-period channel {c} for {text:?}: {} vs {mid_expected}",
+                    at_half[c]
+                );
+            }
+            // Periodic with TAU / rate.
+            for t in [0.05f32, 0.2] {
+                let a = audio_toast_tint_at(text, t);
+                let b = audio_toast_tint_at(text, t + period);
+                for c in 0..3 {
+                    assert!(
+                        (b[c] - a[c]).abs() < 1e-4,
+                        "periodicity channel {c} at t {t} for {text:?}: {} vs {}",
+                        b[c],
+                        a[c]
+                    );
+                }
+            }
+            // Sweep one full period: finite, bounded, deterministic.
+            for i in 0..=100 {
+                let t = period * i as f32 / 100.0;
+                let rgb = audio_toast_tint_at(text, t);
+                for (c, &channel) in rgb.iter().enumerate() {
+                    assert!(channel.is_finite(), "non-finite channel {c} at t {t}");
+                    assert!(
+                        channel >= base[c] - 1e-5 && channel <= 1.0 + 1e-5,
+                        "channel {c} out of range {channel} at t {t} for {text:?}"
+                    );
+                }
+                assert_eq!(
+                    rgb.map(f32::to_bits),
+                    audio_toast_tint_at(text, t).map(f32::to_bits),
+                    "non-deterministic at t {t} for {text:?}"
+                );
+                // The white fallback text stays pure white at every t.
+                if text.is_empty() {
+                    for (c, &channel) in rgb.iter().enumerate() {
+                        assert!(
+                            (channel - 1.0).abs() < 1e-6,
+                            "white fallback channel {c} drifted to {channel} at t {t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn audio_toast_tint_at_keeps_kinds_distinct() {
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let muted = audio_toast_tint_at("AUDIO MUTED", crest_t);
+        let on = audio_toast_tint_at("AUDIO ON", crest_t);
+        let debug_on = audio_toast_tint_at("AUDIO DEBUG ON", crest_t);
+        let debug_off = audio_toast_tint_at("AUDIO DEBUG OFF", crest_t);
+        assert!(
+            (muted[0] - on[0]).abs() > 0.1,
+            "muted vs on red: {} vs {}",
+            muted[0],
+            on[0]
+        );
+        assert!(
+            (muted[1] - on[1]).abs() > 0.1,
+            "muted vs on green: {} vs {}",
+            muted[1],
+            on[1]
+        );
+        assert!(
+            (debug_on[0] - debug_off[0]).abs() > 0.1,
+            "debug on vs off red: {} vs {}",
+            debug_on[0],
+            debug_off[0]
+        );
+        for (name, rgb) in [
+            ("muted", muted),
+            ("on", on),
+            ("debug_on", debug_on),
+            ("debug_off", debug_off),
+        ] {
+            for c in rgb {
+                assert!(c.is_finite(), "{name}: non-finite component {c}");
+                assert!((0.0..=1.0).contains(&c), "{name}: out-of-range {c}");
+            }
+        }
+        assert_eq!(
+            muted.map(f32::to_bits),
+            audio_toast_tint_at("AUDIO MUTED", crest_t).map(f32::to_bits)
+        );
+        assert_eq!(
+            on.map(f32::to_bits),
+            audio_toast_tint_at("AUDIO ON", crest_t).map(f32::to_bits)
+        );
+        assert_eq!(
+            debug_on.map(f32::to_bits),
+            audio_toast_tint_at("AUDIO DEBUG ON", crest_t).map(f32::to_bits)
+        );
+        assert_eq!(
+            debug_off.map(f32::to_bits),
+            audio_toast_tint_at("AUDIO DEBUG OFF", crest_t).map(f32::to_bits)
+        );
     }
 
     fn audio_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
