@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1057)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1059)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7966,6 +7966,43 @@
   `camera_motion_weight_eased_settles_smoothly` and
   `camera_motion_eased_matches_legacy_and_smoothsteps_interior` added
   (existing legacy tests unchanged; 1010 tests at merge: 1008 baseline + 2).
+- **Cubic smoothstep eased viewmodel walk-bob amplitude (#1059)**:
+  `game.rs` adds documented public pure helpers
+  `viewmodel_bob_weight_eased(speed)` right before the legacy
+  `viewmodel_bob_offsets`: non-finite `speed` -> 0.0; else
+  `s = (speed.max(0.0) / 7.0).clamp(0.0, 1.0)` and cubic smoothstep
+  `s * s * (3.0 - 2.0 * s)` (non-finite or `speed <= 0` -> 0.0, `speed >=
+  7.0 m/s` -> 1.0; `1.75 m/s` -> `0.15625`, `3.5` -> `0.5`, `5.25` ->
+  `0.84375`, `0.07` -> ~0.000298 (<= 1e-3), `6.93` -> ~0.999702 (>= 0.999);
+  bounded 0.0..=1.0, non-decreasing, zero slope in speed at rest and at/above
+  7.0 m/s, finite/deterministic/pure), and
+  `viewmodel_bob_offsets_eased(bob_phase, speed, weapon_id)` right after the
+  legacy mirror: non-finite `bob_phase` -> `(0.0, 0.0)`, `amt =
+  viewmodel_bob_weight_eased(speed)`, `scale = viewmodel_bob_scale(weapon_id)`
+  (unchanged: sniper 0.75, lmg 0.85, shotgun 0.9, smg 1.15,
+  rifle/unknown/empty 1.0), returning `(sin(bob_phase) * 0.008 * amt * scale,
+  sin(bob_phase * 2.0) * 0.012 * amt * scale)`. Guards: non-finite phase or
+  speed, or `speed <= 0` -> exactly `(0.0, 0.0)`; bounded `|bob_x| <= 0.012`,
+  `|bob_y| <= 0.018`; finite/deterministic/pure. Exact samples: at phase
+  `FRAC_PI_2`, rifle `bob_x` is `0.00125` at 1.75 m/s (vs legacy `0.002`),
+  `0.004` at 3.5 (equal to legacy), `0.00675` at 5.25 (vs legacy `0.006`),
+  `0.008` at/above 7.0 (equal to legacy); at `FRAC_PI_4`, rifle `bob_y` is
+  `0.001875` vs legacy `0.003` at 1.75, `0.006` at 3.5 (equal), `0.010125`
+  vs legacy `0.009` at 5.25, `0.012` at full speed; quarter-speed `bob_x`
+  per weapon at `FRAC_PI_2` is sniper `0.0009375`, lmg `0.0010625`, shotgun
+  `0.001125`, smg `0.0014375`, rifle/empty/unknown `0.00125`. Runtime
+  `update_viewmodel` calls
+  `viewmodel_bob_offsets_eased(local.bob_phase, speed, &local.weapon.id)`
+  feeding the unchanged `cam_tf.translation + right * (0.28 + bob_x) - up *
+  (0.24 - bob_y) + fwd * 0.55` composition. Legacy linear
+  `viewmodel_bob_offsets` keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]` for compatibility/tests; module header docs and the
+  `update_viewmodel` comments updated. Tests
+  `viewmodel_bob_weight_eased_settles_smoothly` and
+  `viewmodel_bob_offsets_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing legacy tests `viewmodel_bob_scale_per_weapon_and_catalog` and
+  `viewmodel_bob_offsets_scale_with_weapon_and_guard` pass unchanged; 1012
+  tests at merge: 1010 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

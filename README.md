@@ -2435,9 +2435,34 @@ Working, in the current build:
   lmg 0.8, smg 0.55) and the legacy linear helpers (`viewmodel_kick_decay`,
   `dry_fire_kick_decay`, `dry_fire_kick_offset`, `viewmodel_dry_fire_offset`)
   stay unchanged and the viewmodel recoil pose offsets stay unchanged, the
-  viewmodel walk-bob amplitude scales per weapon (sniper 0.75x steadiest, LMG 0.85x,
-  shotgun 0.9x, SMG 1.15x
-  liveliest, rifle/unknown 1.0x) while the camera bob stays unchanged, the
+  viewmodel walk-bob offsets now come from the cubic-smoothstep-eased
+  `viewmodel_bob_offsets_eased(bob_phase, speed, weapon_id)` with amplitude
+  weight `viewmodel_bob_weight_eased(speed)`: non-finite `speed` -> 0.0,
+  else `s = (speed.max(0.0) / 7.0).clamp(0.0, 1.0)` and smoothstep
+  `s * s * (3.0 - 2.0 * s)` (non-finite or `speed <= 0` -> 0.0, `speed >=
+  7.0 m/s` -> 1.0; `1.75 m/s` -> `0.15625`, `3.5` -> `0.5`, `5.25` ->
+  `0.84375`, `0.07` -> ~0.000298, `6.93` -> ~0.999702; bounded 0.0..=1.0,
+  non-decreasing, zero slope in speed at rest and at/above 7.0 m/s,
+  finite/deterministic/pure). `viewmodel_bob_offsets_eased` keeps the legacy
+  guards (non-finite phase or speed, or `speed <= 0` -> exactly
+  `(0.0, 0.0)`), uses `amt = viewmodel_bob_weight_eased(speed)`,
+  `scale = viewmodel_bob_scale(weapon_id)` (sniper 0.75 steadiest, LMG 0.85,
+  shotgun 0.9, SMG 1.15 liveliest, rifle/unknown/empty 1.0) and returns
+  `(sin(bob_phase) * 0.008 * amt * scale, sin(bob_phase * 2.0) * 0.012 *
+  amt * scale)`, bounded `|bob_x| <= 0.012` and `|bob_y| <= 0.018`,
+  finite/deterministic/pure; at `FRAC_PI_2` rifle `bob_x` is `0.00125` at
+  1.75 m/s (vs legacy `0.002`), `0.004` at 3.5 (equal to legacy), `0.00675`
+  at 5.25 (vs legacy `0.006`), `0.008` at/above 7.0 (equal to legacy), and
+  at `FRAC_PI_4` rifle `bob_y` is `0.001875` vs legacy `0.003` at 1.75,
+  `0.006` at 3.5 (equal), `0.010125` vs legacy `0.009` at 5.25, `0.012` at
+  full speed; quarter-speed `bob_x` per weapon at `FRAC_PI_2` is sniper
+  `0.0009375`, LMG `0.0010625`, shotgun `0.001125`, SMG `0.0014375`,
+  rifle/unknown/empty `0.00125`. `update_viewmodel` calls
+  `viewmodel_bob_offsets_eased(local.bob_phase, speed, &local.weapon.id)`
+  feeding the unchanged `right * (0.28 + bob_x) - up * (0.24 - bob_y)`
+  pose composition, while the legacy linear `viewmodel_bob_offsets` keeps
+  its body/signature unchanged and is marked `#[allow(dead_code)]`; the
+  shared camera bob stays unchanged across weapons, the
   idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
   steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x liveliest, rifle/unknown
   1.0x) and is still exactly zero at t = 0 and at full movement so sprint
