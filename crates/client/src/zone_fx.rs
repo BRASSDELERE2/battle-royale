@@ -85,21 +85,31 @@
 //!
 //! Closing flash: when the zone radius shrinks while the wall is shown,
 //! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
-//! [`wall_close_flash`] returns a linearly decaying `0.0..=`
-//! [`ZONE_WALL_CLOSE_FLASH_AMP`] (0.45) brightness boost, and
-//! [`wall_tint_rgb_flash`] / [`wall_base_color_flash`] multiply the linear
-//! RGB tint by `1.0 + flash` (composing with the neutral/danger blend) while
-//! alpha stays the shimmer pulse. The flash stays at peak while the radius
-//! keeps shrinking and decays after it stops; hidden walls reset the
-//! tracking; all guards fall back to no flash.
+//! the runtime flash brightness is driven through the smoothstep-eased
+//! [`wall_close_flash_eased`], which returns a `0.0..=`
+//! [`ZONE_WALL_CLOSE_FLASH_AMP`] (0.45) brightness boost with the same peak
+//! and window but maps the remaining timer through `t * t * (3.0 - 2.0 * t)`
+//! so the flash holds near its peak briefly and eases smoothly to zero with
+//! zero slope at both ends. [`wall_tint_rgb_flash`] /
+//! [`wall_base_color_flash`] multiply the linear RGB tint by `1.0 + flash`
+//! (composing with the neutral/danger blend) while alpha stays the shimmer
+//! pulse. The flash stays at peak while the radius keeps shrinking and
+//! decays after it stops; hidden walls reset the tracking; all guards fall
+//! back to no flash. The legacy linear [`wall_close_flash`] stays unchanged
+//! for compatibility and tests.
 //!
 //! Breach flash: when the local player crosses from inside the zone to
 //! outside it while the wall is shown, `update_zone_wall` tops up a
-//! `ZONE_WALL_BREACH_FLASH_S` (0.45 s) countdown; [`wall_breach_flash`]
-//! returns a linearly decaying `0.0..=` [`ZONE_WALL_BREACH_FLASH_AMP`]
-//! (0.35, below the closing-flash peak) brightness boost so the wall flares
-//! briefly to warn the player they just stepped into the damage zone.
-//! [`wall_breach_edge`] fires only on an inside-to-outside transition
+//! `ZONE_WALL_BREACH_FLASH_S` (0.45 s) countdown; the runtime brightness is
+//! driven through the smoothstep-eased [`wall_breach_flash_eased`], which
+//! has the same peak (`0.0..=` [`ZONE_WALL_BREACH_FLASH_AMP`], 0.35, below
+//! the closing-flash peak) and window as the legacy linear curve but maps
+//! the remaining timer through `t * t * (3.0 - 2.0 * t)` so the flash holds
+//! near peak briefly and eases smoothly to zero with zero slope at both
+//! ends, flaring briefly to warn the player they just stepped into the
+//! damage zone. The legacy linear [`wall_breach_flash`] stays unchanged for
+//! compatibility and tests. [`wall_breach_edge`] fires only on an
+//! inside-to-outside transition
 //! (never on the first shown frame or on every outside frame), and the two
 //! flash timers stay independent: [`wall_flash_combined`] feeds the larger
 //! of the closing and breach flashes to [`wall_tint_rgb_flash`] /
@@ -383,6 +393,7 @@ pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32 {
 /// [`ZONE_WALL_CLOSE_FLASH_AMP`] (0.45) at `timer >=
 /// ZONE_WALL_CLOSE_FLASH_S`, decaying linearly to 0 at `timer == 0`.
 /// Bounded `0.0..=AMP`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear curve kept for compatibility and tests; runtime uses wall_close_flash_eased
 pub fn wall_close_flash(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
@@ -397,12 +408,48 @@ pub fn wall_close_flash(timer: f32) -> f32 {
 /// 1.0)` - full peak [`ZONE_WALL_BREACH_FLASH_AMP`] (0.35) at `timer >=
 /// ZONE_WALL_BREACH_FLASH_S`, decaying linearly to 0 at `timer == 0`.
 /// Bounded `0.0..=AMP`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear curve kept for compatibility and tests; runtime uses wall_breach_flash_eased
 pub fn wall_breach_flash(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
     }
     let t = (timer / ZONE_WALL_BREACH_FLASH_S).clamp(0.0, 1.0);
     ZONE_WALL_BREACH_FLASH_AMP * t
+}
+
+/// Eased brightness boost of the zone-wall closing flash for remaining
+/// `timer` seconds: `0.0` for non-positive or non-finite `timer`; otherwise
+/// `t = (timer / ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0)` mapped through the
+/// smoothstep `t * t * (3.0 - 2.0 * t)` and scaled by
+/// `ZONE_WALL_CLOSE_FLASH_AMP` (0.45): full peak at `timer >=
+/// ZONE_WALL_CLOSE_FLASH_S`, easing to 0 with zero slope at both ends so the
+/// closing flash holds near its peak briefly and then fades smoothly (below
+/// the linear curve in the lower half, equal at the midpoint, above it in
+/// the upper half). Bounded `0.0..=AMP`, non-decreasing with `timer`, finite
+/// and deterministic. Pure.
+pub fn wall_close_flash_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0);
+    ZONE_WALL_CLOSE_FLASH_AMP * t * t * (3.0 - 2.0 * t)
+}
+
+/// Eased brightness boost of the zone-wall boundary-breach flash for
+/// remaining `timer` seconds: `0.0` for non-positive or non-finite `timer`;
+/// otherwise `t = (timer / ZONE_WALL_BREACH_FLASH_S).clamp(0.0, 1.0)` mapped
+/// through the smoothstep `t * t * (3.0 - 2.0 * t)` and scaled by
+/// `ZONE_WALL_BREACH_FLASH_AMP` (0.35): full peak at `timer >=
+/// ZONE_WALL_BREACH_FLASH_S`, easing to 0 with zero slope at both ends so
+/// the breach flash holds near its peak briefly and then fades smoothly.
+/// Bounded `0.0..=AMP`, non-decreasing with `timer`, finite and
+/// deterministic. Pure.
+pub fn wall_breach_flash_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / ZONE_WALL_BREACH_FLASH_S).clamp(0.0, 1.0);
+    ZONE_WALL_BREACH_FLASH_AMP * t * t * (3.0 - 2.0 * t)
 }
 
 /// True only on an inside-to-outside transition while the wall is shown:
@@ -653,19 +700,21 @@ pub fn spawn_zone_wall(
 /// While the wall is shown and the zone radius decreases between shown
 /// frames (by more than [`ZONE_WALL_CLOSE_EPS_M`]), a per-system countdown
 /// `Local<f32>` is topped up to [`ZONE_WALL_CLOSE_FLASH_S`] and decays
-/// linearly each frame; [`wall_close_flash`] turns it into a brightness
-/// boost applied with [`wall_base_color_flash`], so the linear RGB tint is
-/// multiplied by `1.0 + flash` on top of the neutral/danger blend while
-/// alpha stays the shimmer pulse. The flash stays at peak while the radius
-/// keeps shrinking and fades out over 0.6 s after it stops; hidden walls
-/// reset the radius tracking and timer. Separately, an independent breach
-/// flash tracks the local player's previous outside state in a
+/// each frame; [`wall_close_flash_eased`] maps the remaining timer through
+/// the smoothstep `t * t * (3.0 - 2.0 * t)` into a brightness boost applied
+/// with [`wall_base_color_flash`], so the linear RGB tint is multiplied by
+/// `1.0 + flash` on top of the neutral/danger blend while alpha stays the
+/// shimmer pulse. The eased flash holds near peak briefly while the radius
+/// keeps shrinking and eases smoothly out over 0.6 s after it stops; hidden
+/// walls reset the radius tracking and timer. Separately, an independent
+/// breach flash tracks the local player's previous outside state in a
 /// `Local<Option<bool>>` (`None` while hidden / on the first shown frame so
 /// no stale edge fires) and tops up a `Local<f32>` timer to
 /// [`ZONE_WALL_BREACH_FLASH_S`] only when [`wall_breach_edge`] reports a
 /// genuine inside-to-outside transition while the wall is shown; it decays
-/// linearly each frame and [`wall_breach_flash`] turns it into a shorter,
-/// dimmer warning boost. [`wall_flash_combined`] takes the larger of the two
+/// each frame and [`wall_breach_flash_eased`] turns it into a shorter,
+/// dimmer smoothstep-eased warning boost with zero slope at both ends.
+/// [`wall_flash_combined`] takes the larger of the two
 /// flashes (still clamped to [`ZONE_WALL_CLOSE_FLASH_AMP`]) while the two
 /// timers stay independent. Geometry, winding and visibility rules are
 /// unchanged.
@@ -739,9 +788,11 @@ pub fn update_zone_wall(
         *last_outside = None;
         *breach_timer = 0.0;
     }
+    // Runtime flash decay uses the smoothstep-eased curves so both flashes
+    // hold near peak briefly and ease smoothly to zero.
     let flash = wall_flash_combined(
-        wall_close_flash(*close_timer),
-        wall_breach_flash(*breach_timer),
+        wall_close_flash_eased(*close_timer),
+        wall_breach_flash_eased(*breach_timer),
     );
     let alpha = if scale.is_some() {
         wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)
@@ -1737,6 +1788,135 @@ mod tests {
         assert!(
             (prev - amp).abs() < 1e-6,
             "breach flash never reached peak: {prev}"
+        );
+    }
+
+    #[test]
+    fn wall_close_flash_eased_holds_peak_and_eases_to_zero() {
+        let s = ZONE_WALL_CLOSE_FLASH_S;
+        let amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        assert!(s.is_finite() && s > 0.0);
+        assert!((s - 0.6).abs() < 1e-6);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!((amp - 0.45).abs() < 1e-6);
+        // Non-finite and non-positive timers produce no flash.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_close_flash_eased(bad), 0.0);
+        }
+        for bad in [0.0f32, -0.3] {
+            assert_eq!(wall_close_flash_eased(bad), 0.0);
+        }
+        // Full peak at or above the window.
+        assert!((wall_close_flash_eased(s) - amp).abs() < 1e-6);
+        assert!((wall_close_flash_eased(s * 2.0) - amp).abs() < 1e-6);
+        // Smoothstep midpoint equals the linear 0.5 fraction.
+        assert!((wall_close_flash_eased(s * 0.5) - amp * 0.5).abs() < 1e-5);
+        // Quarter point: smoothstep is below linear, above at three quarters.
+        let low = wall_close_flash_eased(s * 0.25);
+        assert!((low - amp * 0.15625).abs() < 1e-5);
+        assert!(
+            (amp * 0.25 - low) >= 0.03,
+            "eased quarter {low} not below linear by 0.03"
+        );
+        let high = wall_close_flash_eased(s * 0.75);
+        assert!((high - amp * 0.84375).abs() < 1e-5);
+        assert!(
+            (high - amp * 0.75) >= 0.03,
+            "eased three-quarter {high} not above linear by 0.03"
+        );
+        // 100-sample ascending sweep over 0.0..=s: finite, bounded,
+        // non-decreasing in the timer and deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = s * (i as f32 / 100.0);
+            let v = wall_close_flash_eased(timer);
+            assert!(
+                v.is_finite(),
+                "non-finite eased close flash at timer={timer}"
+            );
+            assert!(
+                (-1e-6..=amp + 1e-5).contains(&v),
+                "eased close flash {v} out of range at timer={timer}"
+            );
+            assert!(
+                prev <= v + 1e-6,
+                "eased close flash fell as timer grew at timer={timer}: {prev} -> {v}"
+            );
+            assert_eq!(v.to_bits(), wall_close_flash_eased(timer).to_bits());
+            prev = v;
+        }
+        // Smoothstep endpoints: full peak at s, exactly zero at 0.0.
+        assert!((wall_close_flash_eased(s) - amp).abs() < 1e-6);
+        assert_eq!(wall_close_flash_eased(0.0), 0.0);
+    }
+
+    #[test]
+    fn wall_breach_flash_eased_holds_peak_and_eases_to_zero() {
+        let s = ZONE_WALL_BREACH_FLASH_S;
+        let amp = ZONE_WALL_BREACH_FLASH_AMP;
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        assert!(s.is_finite() && s > 0.0);
+        assert!((s - 0.45).abs() < 1e-6);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!((amp - 0.35).abs() < 1e-6);
+        // Non-finite and non-positive timers produce no flash.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_breach_flash_eased(bad), 0.0);
+        }
+        for bad in [0.0f32, -0.2] {
+            assert_eq!(wall_breach_flash_eased(bad), 0.0);
+        }
+        // Full peak at or above the window.
+        assert!((wall_breach_flash_eased(s) - amp).abs() < 1e-6);
+        assert!((wall_breach_flash_eased(s * 2.0) - amp).abs() < 1e-6);
+        // Smoothstep midpoint, quarter (below linear) and three-quarter
+        // (above linear) fractions.
+        assert!((wall_breach_flash_eased(s * 0.5) - amp * 0.5).abs() < 1e-5);
+        let low = wall_breach_flash_eased(s * 0.25);
+        assert!((low - amp * 0.15625).abs() < 1e-5);
+        assert!((amp * 0.25 - low) >= 0.03);
+        let high = wall_breach_flash_eased(s * 0.75);
+        assert!((high - amp * 0.84375).abs() < 1e-5);
+        assert!((high - amp * 0.75) >= 0.03);
+        // 100-sample ascending sweep over 0.0..=s: finite, bounded,
+        // non-decreasing in the timer and deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = s * (i as f32 / 100.0);
+            let v = wall_breach_flash_eased(timer);
+            assert!(
+                v.is_finite(),
+                "non-finite eased breach flash at timer={timer}"
+            );
+            assert!(
+                (-1e-6..=amp + 1e-5).contains(&v),
+                "eased breach flash {v} out of range at timer={timer}"
+            );
+            assert!(
+                prev <= v + 1e-6,
+                "eased breach flash fell as timer grew at timer={timer}: {prev} -> {v}"
+            );
+            assert_eq!(v.to_bits(), wall_breach_flash_eased(timer).to_bits());
+            prev = v;
+        }
+        // Combining with the unchanged cap: full close peak wins over the
+        // breach peak; a zero close flash passes the eased breach midpoint
+        // through.
+        assert!(
+            (wall_flash_combined(
+                wall_close_flash_eased(ZONE_WALL_CLOSE_FLASH_S),
+                wall_breach_flash_eased(s)
+            ) - close_amp)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (wall_flash_combined(
+                wall_close_flash_eased(0.0),
+                wall_breach_flash_eased(s * 0.5)
+            ) - amp * 0.5)
+                .abs()
+                < 1e-5
         );
     }
 
