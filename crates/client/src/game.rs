@@ -7,13 +7,15 @@
 //! queued tracer so remote shots use the shooter's weapon width too) and
 //! [`tracer_life_scale`] (lifetime multiplier stored alongside it so heavy
 //! guns linger slightly longer while smg streaks snap out quicker). Each live
-//! tracer's thickness is also modulated by [`tracer_spark_scale`] at its
-//! normalized life `t01`: a brief 1.35x spawn head pop fading out linearly
-//! over the first 18% of life ([`TRACER_HEAD_POP_AMP`] = 0.35,
+//! tracer's thickness is also modulated by [`tracer_spark_scale_eased`] at its
+//! normalized life `t01`: a brief 1.35x spawn head pop settling on an eased
+//! quadratic curve over the first 18% of life ([`TRACER_HEAD_POP_AMP`] = 0.35,
 //! [`TRACER_HEAD_POP_FRAC`] = 0.18) plus a subtle +/-10% two-cycle spark
 //! shimmer ([`TRACER_SPARK_AMP`] = 0.10, [`TRACER_SPARK_CYCLES`] = 2.0),
-//! bounded 0.90..=1.45x, with non-finite `t01` falling back to 1.0. The factor
-//! is multiplied on top of the existing taper curve and per-weapon width/life.
+//! bounded 0.90..=1.45x, with non-finite `t01` falling back to 1.0. The
+//! legacy linear [`tracer_spark_scale`] helper is kept unchanged for
+//! compatibility and its tests. The factor is multiplied on top of the
+//! existing taper curve and per-weapon width/life.
 //! The shared tracer material's tint is also refreshed every frame in
 //! `update_viewmodel` via the pure guarded [`tracer_shimmered_tint`] helper,
 //! which scales each `base` and `emissive` rgb channel of the unchanged
@@ -370,11 +372,16 @@ const TRACER_LIFE_S: f32 = 0.12;
 /// before the taper curve and any per-weapon [`tracer_width_scale`] factor.
 pub const TRACER_BASE_WIDTH_M: f32 = 0.05;
 /// Fractional extra thickness of the tracer spawn head pop at `t01 == 0.0`:
-/// the modulation peaks at `1.0 + TRACER_HEAD_POP_AMP` (1.35x) and fades
-/// out over the first [`TRACER_HEAD_POP_FRAC`] of the tracer's life.
+/// the modulation peaks at `1.0 + TRACER_HEAD_POP_AMP` (1.35x) and settles
+/// out over the first [`TRACER_HEAD_POP_FRAC`] of the tracer's life. The
+/// runtime [`tracer_spark_scale_eased`] helper decays this residual
+/// quadratically, while the legacy linear [`tracer_spark_scale`] stays
+/// unchanged for compatibility and tests.
 pub const TRACER_HEAD_POP_AMP: f32 = 0.35;
-/// Fraction of a tracer's life over which the spawn head pop fades linearly
-/// to zero (0.18 = first 18% of the streak).
+/// Fraction of a tracer's life over which the spawn head pop settles to zero
+/// (0.18 = first 18% of the streak). Runtime [`tracer_spark_scale_eased`]
+/// eases the residual quadratically across this window; legacy
+/// [`tracer_spark_scale`] fades linearly.
 pub const TRACER_HEAD_POP_FRAC: f32 = 0.18;
 /// Fractional amplitude of the subtle spark shimmer layered on the tracer
 /// thickness after the head pop: +/-0.10 around 1.0.
@@ -1257,13 +1264,44 @@ pub fn tracer_life_s(weapon_id: &str) -> f32 {
 /// `TRACER_HEAD_POP_FRAC` (18% of life), then only the +/-0.10 shimmer,
 /// ending exactly at 1.0 at `t = 1.0`. Bounded between `1.0 -
 /// TRACER_SPARK_AMP` and `1.0 + TRACER_HEAD_POP_AMP + TRACER_SPARK_AMP`
-/// (0.90..=1.45), finite and deterministic. Pure.
+/// (0.90..=1.45), finite and deterministic. Pure. Legacy linear head-pop
+/// curve kept unchanged for compatibility and tests; runtime tracer drawing
+/// uses [`tracer_spark_scale_eased`].
+#[allow(dead_code)] // legacy linear tracer head-pop curve kept for compatibility and tests; runtime uses tracer_spark_scale_eased
 pub fn tracer_spark_scale(t01: f32) -> f32 {
     if !t01.is_finite() {
         return 1.0;
     }
     let t = t01.clamp(0.0, 1.0);
     let head = TRACER_HEAD_POP_AMP * (1.0 - (t / TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0));
+    let shimmer = TRACER_SPARK_AMP * (t * TRACER_SPARK_CYCLES * std::f32::consts::TAU).sin();
+    1.0 + head + shimmer
+}
+
+/// Eased runtime per-tracer thickness modulation factor at normalized life
+/// `t01` in `0.0..=1.0`: the same brief spawn head pop and subtle two-cycle
+/// spark shimmer as [`tracer_spark_scale`], but the head pop settles on a
+/// quadratic ease instead of a linear fade. Non-finite `t01` returns `1.0`.
+/// Otherwise `t = t01.clamp(0.0, 1.0)`, `rest = 1.0 - (t /
+/// TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0)`, `head = TRACER_HEAD_POP_AMP *
+/// rest * rest` and `shimmer = TRACER_SPARK_AMP * sin(t *
+/// TRACER_SPARK_CYCLES * TAU)`, returning `1.0 + head + shimmer`: identical
+/// 1.35x at spawn (`t = 0.0`, shimmer 0), the head residual decaying
+/// quadratically (a faster initial drop right after spawn and zero slope as
+/// the window closes at `TRACER_HEAD_POP_FRAC` = 18% of life), then only the
+/// +/-0.10 shimmer, ending exactly at 1.0 at `t = 1.0`. Matches the legacy
+/// linear helper at `t = 0.0`, at and beyond `TRACER_HEAD_POP_FRAC`, and for
+/// clamped out-of-range input, and is strictly below it inside the head
+/// window. Bounded between `1.0 - TRACER_SPARK_AMP` and `1.0 +
+/// TRACER_HEAD_POP_AMP + TRACER_SPARK_AMP` (0.90..=1.45), finite and
+/// deterministic. Pure.
+pub fn tracer_spark_scale_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    let rest = 1.0 - (t / TRACER_HEAD_POP_FRAC).clamp(0.0, 1.0);
+    let head = TRACER_HEAD_POP_AMP * rest * rest;
     let shimmer = TRACER_SPARK_AMP * (t * TRACER_SPARK_CYCLES * std::f32::consts::TAU).sin();
     1.0 + head + shimmer
 }
@@ -6139,8 +6177,10 @@ fn update_tracers(
         // weapon's width scale down to ~0.12x, and the tail end recedes
         // toward the target (shared additive material, so scale is the fade
         // proxy). Reads faster than the old 0.03/0.06s streak. On top of the
-        // taper, tracer_spark_scale adds the spawn head pop and subtle spark
-        // shimmer so streaks read energetic without exceeding 1.45x.
+        // taper, tracer_spark_scale_eased adds the spawn head pop (eased
+        // quadratically to zero so it settles softly at the window edge) and
+        // subtle spark shimmer so streaks read energetic without exceeding
+        // 1.45x.
         let t01 = (tr.age / life).clamp(0.0, 1.0);
         let from = tr.from.lerp(tr.to, t01 * 0.45);
         let dir = tr.to - from;
@@ -6155,7 +6195,7 @@ fn update_tracers(
         let thick = TRACER_BASE_WIDTH_M
             * tr.width_scale
             * (1.0 - t01).powf(1.5).max(0.12)
-            * tracer_spark_scale(t01);
+            * tracer_spark_scale_eased(t01);
         tf.scale = Vec3::new(thick, thick, len);
         if let Ok(mut t) = transforms.get_mut(e) {
             *t = tf;
@@ -13337,6 +13377,124 @@ mod tests {
             );
             assert_eq!(s.to_bits(), tracer_spark_scale(t).to_bits(), "t={t}");
         }
+    }
+
+    #[test]
+    fn tracer_spark_scale_eased_settles_head_pop_quadratically() {
+        let amp = TRACER_HEAD_POP_AMP;
+        let frac = TRACER_HEAD_POP_FRAC;
+        let spark = TRACER_SPARK_AMP;
+        let cycles = TRACER_SPARK_CYCLES;
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        assert!((frac - 0.18).abs() < 1e-6, "frac {frac}");
+        assert!((spark - 0.10).abs() < 1e-6, "spark {spark}");
+        assert!((cycles - 2.0).abs() < 1e-6, "cycles {cycles}");
+        // Non-finite input falls back to the identity factor.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(tracer_spark_scale_eased(bad), 1.0);
+        }
+        // Spawn keeps the historical 1.35x peak (shimmer is zero at t=0).
+        let at_spawn = tracer_spark_scale_eased(0.0);
+        assert!((at_spawn - (1.0 + amp)).abs() < 1e-5, "spawn {at_spawn}");
+        // Inside the head window the residual decays as rest^2, so eased is
+        // strictly below the legacy linear curve.
+        for (scale, expect_rest2) in [(0.25_f32, 0.5625_f32), (0.5, 0.25), (0.75, 0.0625)] {
+            let t = frac * scale;
+            let got = tracer_spark_scale_eased(t);
+            let expect =
+                1.0 + amp * expect_rest2 + spark * (t * cycles * std::f32::consts::TAU).sin();
+            assert!(
+                (got - expect).abs() < 1e-5,
+                "t={t} eased {got} expect {expect}"
+            );
+        }
+        // Outside the head window (window end, mid-life, expiry) the eased
+        // curve matches the legacy linear helper exactly.
+        for t in [frac, 0.5_f32, 1.0] {
+            let eased = tracer_spark_scale_eased(t);
+            let legacy = tracer_spark_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased {eased} legacy {legacy}"
+            );
+        }
+        // Out-of-range input clamps to the endpoints like legacy.
+        let legacy_spawn = tracer_spark_scale(0.0);
+        let legacy_end = tracer_spark_scale(1.0);
+        assert!(
+            (tracer_spark_scale_eased(-0.2) - legacy_spawn).abs() < 1e-6,
+            "neg clamp"
+        );
+        assert!(
+            (tracer_spark_scale_eased(1.5) - legacy_end).abs() < 1e-6,
+            "over clamp"
+        );
+        // Sweep: finite, bounded, never above legacy, deterministic.
+        for i in 0..=100 {
+            let t = i as f32 / 99.0;
+            let eased = tracer_spark_scale_eased(t);
+            let legacy = tracer_spark_scale(t);
+            assert!(eased.is_finite(), "t={t} non-finite {eased}");
+            assert!(
+                eased >= 1.0 - spark - 1e-4 && eased <= 1.0 + amp + spark + 1e-4,
+                "t={t} out of bounds {eased}"
+            );
+            assert!(
+                eased <= legacy + 1e-6,
+                "t={t} eased {eased} above legacy {legacy}"
+            );
+            assert_eq!(
+                eased.to_bits(),
+                tracer_spark_scale_eased(t).to_bits(),
+                "t={t}"
+            );
+        }
+        // Sampled interior points drop at least 1e-3 below legacy.
+        for scale in [0.25_f32, 0.5, 0.75] {
+            let t = frac * scale;
+            let eased = tracer_spark_scale_eased(t);
+            let legacy = tracer_spark_scale(t);
+            assert!(
+                eased <= legacy - 1e-3,
+                "t={t} eased {eased} legacy {legacy}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracer_spark_scale_eased_matches_legacy_outside_head_window_and_settles_faster() {
+        let amp = TRACER_HEAD_POP_AMP;
+        let frac = TRACER_HEAD_POP_FRAC;
+        // Endpoints and outside-window samples match the legacy helper.
+        for t in [0.0_f32, -0.2, frac, 0.3, 1.0, 1.5] {
+            let eased = tracer_spark_scale_eased(t);
+            let legacy = tracer_spark_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased {eased} legacy {legacy}"
+            );
+        }
+        // Interior points settle strictly faster while staying in bounds.
+        for frac_0 in [0.25_f32, 0.5, 0.75] {
+            let t = frac * frac_0;
+            let eased = tracer_spark_scale_eased(t);
+            let legacy = tracer_spark_scale(t);
+            assert!(
+                eased <= legacy - 1e-3,
+                "t={t} eased {eased} legacy {legacy}"
+            );
+            assert!(
+                eased >= 1.0 - TRACER_SPARK_AMP - 1e-4,
+                "t={t} eased {eased} below bounds"
+            );
+            assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        }
+        // Deterministic at repeated evaluation.
+        let t = frac * 0.3;
+        assert_eq!(
+            tracer_spark_scale_eased(t).to_bits(),
+            tracer_spark_scale_eased(t).to_bits()
+        );
     }
 
     #[test]
