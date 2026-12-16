@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1076)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1078)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8350,6 +8350,55 @@
   `hit_pop_scale_curve_bounds_and_kill_boost` and
   `hit_pop_scaled_curve_stays_finite_and_bounded_for_bad_scales` pass
   unchanged; 1030 tests at merge: 1028 baseline + 2).
+- **Cubic smoothstep eased grapple spin-boost curves (#1078)**:
+  `grapple_aim.rs` adds documented public pure
+  `grapple_aim_appear_spin_boost_eased(age) -> f32` and
+  `grapple_anchor_attach_spin_boost_eased(age) -> f32` right after the
+  legacy quadratic `grapple_aim_appear_spin_boost` and
+  `grapple_anchor_attach_spin_boost`. Both: non-finite `age` -> exactly 0.0
+  (safe fallback); else `u = (age / S).clamp(0.0, 1.0)` with `S` =
+  `GRAPPLE_AIM_APPEAR_POP_S` (0.16) or `GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22),
+  `s = u * u * (3.0 - 2.0 * u)` (cubic smoothstep) and returns `AMP * s`,
+  with `AMP` = `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD` /
+  `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD` (1.2 rad). These are cumulative extra
+  spin angles; the derivative `6.0 * AMP * u * (1.0 - u) / S` is zero at
+  both the start and the window end, so the twirl blends smoothly into the
+  steady Y spin instead of kicking in abruptly; the 0.5 midpoint gives half
+  the total extra angle, and the eased curve settles slower than the legacy
+  quadratic inside the window with equal endpoints. Values: age <= 0 (`0.0`,
+  `-0.05`) -> 0.0 exactly; aim age 0.04 (u = 0.25) -> `1.2 * 0.15625 =
+  0.1875` vs legacy `1.2 * 0.4375 = 0.525`, age 0.08 (u = 0.5) -> `1.2 *
+  0.5 = 0.6` vs legacy `0.9`, age 0.12 (u = 0.75) -> `1.2 * 0.84375 =
+  1.0125` vs legacy `1.125`, age >= 0.16 (`0.16`, `0.32`) -> 1.2 within
+  1e-5; near start age 0.0016 (u = 0.01) within 0.0 and `1e-3 * 1.2 =
+  0.0012`, near end age 0.1584 (u = 0.99) within `0.999 * 1.2 = 1.1988`
+  and `1.2 + 1e-6`; anchor age 0.055 (u = 0.25) -> 0.1875 vs legacy 0.525,
+  age 0.11 (u = 0.5) -> 0.6 vs legacy 0.9, age 0.165 (u = 0.75) -> 1.0125
+  vs legacy 1.125, age >= 0.22 (`0.22`, `0.44`) -> 1.2 within 1e-5; near
+  start age 0.0022 (u = 0.01) within 0.0 and 0.0012, near end age 0.2178
+  (u = 0.99) within 1.1988 and `1.2 + 1e-6`; non-finite `[NAN, INF, NEG_INF]`
+  -> 0.0 exactly; both bounded `0.0..=1.2`, non-decreasing with age, finite,
+  deterministic/pure. Runtime wiring: `update_grapple_aim` computes `let
+  spin_boost = grapple_aim_appear_spin_boost_eased(*appear_age);` alongside
+  pop and glow and sets `tf.rotation = Quat::from_rotation_y(t *
+  GRAPPLE_AIM_SPIN_RATE + spin_boost)`; `update_grapple_anchor` computes
+  `let spin_boost = grapple_anchor_attach_spin_boost_eased(*attach_age);`
+  alongside pop and wobble and sets `tf.rotation =
+  Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost) *
+  Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`;
+  everything else in both marker updates stays unchanged. The legacy
+  quadratic `grapple_aim_appear_spin_boost` and
+  `grapple_anchor_attach_spin_boost` keep their bodies/signatures unchanged
+  and are marked `#[allow(dead_code)]` for compatibility and tests (runtime
+  uses the eased curves); module header, constant docs, helper docs and the
+  marker-update doc comments updated. Tests
+  `grapple_spin_boost_eased_settles_smoothly` and
+  `grapple_spin_boost_eased_matches_legacy_and_smoothsteps_interior` added
+  (existing `grapple_aim_appear_spin_boost_twirls_and_guards`,
+  `grapple_aim_appear_spin_boost_keeps_rest_and_settles`,
+  `grapple_anchor_attach_spin_boost_twirls_and_guards`,
+  `grapple_anchor_attach_spin_boost_keeps_rest_and_settles` and sibling
+  eased tests pass unchanged; 1032 tests at merge: 1030 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
