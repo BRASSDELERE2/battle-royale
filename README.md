@@ -339,6 +339,20 @@ Working, in the current build:
   since screen Y grows downward) only when changed. The `Screenshot saved:
   shot_NNNN.png` line text, breathing tint, breathing pulse alpha, fade
   envelope, hide gate, stacking position (72 px) and pooling are unchanged.
+  During the final `SCREENSHOT_TOAST_FADE_S` (0.4 s) fade-out tail the toast
+  also drifts upward by up to `SCREENSHOT_TOAST_EXIT_PX = 6.0` px via pure
+  guarded `screenshot_toast_exit_px(timer)`: non-finite timers return 0,
+  otherwise `remaining = timer.clamp(0.0, 0.4)` and it returns
+  `6.0 * (1.0 - remaining / 0.4)`, so it is 0 while the timer is at or above
+  0.4 (not yet fading), drifts linearly from 0 to 6 px as the timer runs down
+  to 0 and clamps at 6 px for negative timers (bounded 0..=6, non-increasing
+  as the timer grows, deterministic). `update_screenshot_toast` computes
+  `let exit = screenshot_toast_exit_px(toast.timer);` and writes
+  `Val2::new(Val::Px(0.0), Val::Px(slide - exit))` to
+  `UiTransform.translation` (positive Y = downward on screen, so subtracting
+  `exit` lifts the text upward as it fades; the arm settle slide window and
+  the fade-tail exit do not overlap). The slide, pulse, tint and font pop are
+  unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
