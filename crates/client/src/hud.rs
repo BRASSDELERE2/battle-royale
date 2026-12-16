@@ -508,10 +508,14 @@
 //!   [`RELOAD_COMPLETE_FLASH_S`] window (0.18 s) applies to rifle and
 //!   unknown/empty weapon ids; sniper 0.225 s, shotgun 0.207 s, lmg
 //!   0.198 s, smg 0.153 s. The big bottom-right ammo counter ([`AmmoText`])
-//!   pops its font size in sync with that flash: [`ammo_font_size_for`]
-//!   drives it from 49.56 px ([`AMMO_BASE_FONT_PX`] * (1 +
-//!   [`AMMO_RELOAD_POP_SCALE_AMP`])) at the completion frame linearly back
-//!   down to the 42 px resting size over the same per-weapon flash window.
+//!   pops its font size in sync with that flash: the runtime helper
+//!   [`ammo_font_size_for_eased`] (base [`ammo_font_size_eased`]) drives it
+//!   from 49.56 px ([`AMMO_BASE_FONT_PX`] * (1 +
+//!   [`AMMO_RELOAD_POP_SCALE_AMP`])) at the completion frame back down to the
+//!   42 px resting size over the same per-weapon flash window on a quadratic
+//!   ease (`s = t * t`, faster initial settle and zero slope as the timer
+//!   drains to 0). The legacy linear helpers [`ammo_font_size_for`] /
+//!   [`ammo_font_size`] remain unchanged for compatibility and tests.
 //!   The bottom-right ammo
 //!   panel's reload fill bar ([`ammo_bar_progress`] / [`ammo_bar_color`])
 //!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
@@ -993,19 +997,26 @@ pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
 /// exactly this 0.18 s; sniper 0.225 s, shotgun 0.207 s, lmg 0.198 s,
 /// smg 0.153 s). The base fade helpers are [`reload_flash_alpha`] /
 /// [`reload_flash_color`], the per-weapon ones [`reload_flash_alpha_for`] /
-/// [`reload_flash_color_for`].
+/// [`reload_flash_color_for`]. Also the base window for the eased
+/// reload-complete ammo-counter punch ([`ammo_font_size_eased`] /
+/// [`ammo_font_size_for_eased`]) and its legacy linear counterparts.
 pub const RELOAD_COMPLETE_FLASH_S: f32 = 0.18;
 /// Resting font size (px) of the big bottom-right ammo counter
 /// (`AmmoText`), and the base from which the reload-complete punch scales.
-/// Used by [`ammo_font_size`] / [`ammo_font_size_for`] and the `spawn_hud`
-/// ammo label.
+/// Used by the eased runtime helpers [`ammo_font_size_eased`] /
+/// [`ammo_font_size_for_eased`], the legacy linear helpers [`ammo_font_size`] /
+/// [`ammo_font_size_for`] (kept unchanged for compatibility and tests), and
+/// the `spawn_hud` ammo label.
 pub const AMMO_BASE_FONT_PX: f32 = 42.0;
 /// Fractional size boost applied to the big ammo counter at its reload-complete
 /// peak: `AMMO_BASE_FONT_PX * (1 + AMMO_RELOAD_POP_SCALE_AMP)` = 49.56 px at
-/// the completion frame, decaying linearly back to [`AMMO_BASE_FONT_PX`] over
-/// the per-weapon flash window ([`reload_flash_duration_for`], base
-/// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids) via
-/// [`ammo_font_size`] / [`ammo_font_size_for`].
+/// the completion frame, settling back to [`AMMO_BASE_FONT_PX`] over the
+/// per-weapon flash window ([`reload_flash_duration_for`], base
+/// [`RELOAD_COMPLETE_FLASH_S`] for rifle/unknown/empty ids) - on a quadratic
+/// ease (`s = t * t`) via the runtime helpers [`ammo_font_size_eased`] /
+/// [`ammo_font_size_for_eased`], or linearly via the legacy compatibility
+/// helpers [`ammo_font_size`] / [`ammo_font_size_for`]. Same peak and
+/// resting size on both curves.
 pub const AMMO_RELOAD_POP_SCALE_AMP: f32 = 0.18;
 
 // Remote-player nameplates. Fixed pool of HUD labels (no runtime spawn /
@@ -3613,13 +3624,15 @@ pub fn reload_flash_color_for(timer: f32, weapon_id: &str) -> Color {
 }
 
 /// Font size (px) for the big bottom-right ammo counter at remaining
-/// reload-complete flash timer seconds: non-finite or non-positive timers
-/// return [`AMMO_BASE_FONT_PX`] (42 px); otherwise
-/// `t = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` and the size is
-/// `AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)` - peak
+/// reload-complete flash timer seconds (legacy linear curve, kept unchanged
+/// for compatibility and tests; runtime uses [`ammo_font_size_eased`]):
+/// non-finite or non-positive timers return [`AMMO_BASE_FONT_PX`] (42 px);
+/// otherwise `t = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` and the
+/// size is `AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)` - peak
 /// 49.56 px right when the reload finishes, decaying linearly to 42 px
 /// over [`RELOAD_COMPLETE_FLASH_S`]. Bounded `42.0..=49.56`, finite and
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear ammo pop curve kept for compatibility and tests; runtime uses ammo_font_size_eased
 pub fn ammo_font_size(reload_flash_timer: f32) -> f32 {
     if !reload_flash_timer.is_finite() || reload_flash_timer <= 0.0 {
         return AMMO_BASE_FONT_PX;
@@ -3629,15 +3642,38 @@ pub fn ammo_font_size(reload_flash_timer: f32) -> f32 {
 }
 
 /// Font size (px) for the big bottom-right ammo counter at remaining
-/// reload-complete flash timer seconds for `weapon_id`: delegates exactly
-/// to [`ammo_font_size`] when `reload_flash_duration_scale(weapon_id) ==
-/// 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
-/// timers return [`AMMO_BASE_FONT_PX`] (42 px) and finite timers use
+/// reload-complete flash timer seconds on the eased runtime curve: same
+/// guards and window as [`ammo_font_size`], `t = (timer /
+/// RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)`, and the quadratic ease
+/// `s = t * t` so the size is `AMMO_BASE_FONT_PX * (1.0 +
+/// AMMO_RELOAD_POP_SCALE_AMP * s)`. Peak 49.56 px at the completion frame
+/// (and over-long timers clamp at the peak), settling to 42 px right when
+/// the reload finishes with a faster initial drop and zero slope as the timer
+/// drains to 0. Equals the legacy curve at both endpoints and is strictly
+/// inside it between them. Bounded `42.0..=49.56`, non-decreasing in
+/// `reload_flash_timer`, finite and deterministic. Pure.
+pub fn ammo_font_size_eased(reload_flash_timer: f32) -> f32 {
+    if !reload_flash_timer.is_finite() || reload_flash_timer <= 0.0 {
+        return AMMO_BASE_FONT_PX;
+    }
+    let t = (reload_flash_timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0);
+    let s = t * t;
+    AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * s)
+}
+
+/// Font size (px) for the big bottom-right ammo counter at remaining
+/// reload-complete flash timer seconds for `weapon_id` (legacy linear curve,
+/// kept unchanged for compatibility and tests; runtime uses
+/// [`ammo_font_size_for_eased`]): delegates exactly to [`ammo_font_size`]
+/// when `reload_flash_duration_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise non-finite or non-positive timers return [`AMMO_BASE_FONT_PX`]
+/// (42 px) and finite timers use
 /// `t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`
 /// with size `AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)` -
-/// peak 49.56 px right when the reload finishes, decaying to 42 px over the
-/// per-weapon flash window. Bounded `42.0..=49.56`, finite and
+/// peak 49.56 px right when the reload finishes, decaying linearly to 42 px
+/// over the per-weapon flash window. Bounded `42.0..=49.56`, finite and
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear ammo pop curve kept for compatibility and tests; runtime uses ammo_font_size_for_eased
 pub fn ammo_font_size_for(reload_flash_timer: f32, weapon_id: &str) -> f32 {
     if reload_flash_duration_scale(weapon_id) == 1.0 {
         return ammo_font_size(reload_flash_timer);
@@ -3647,6 +3683,32 @@ pub fn ammo_font_size_for(reload_flash_timer: f32, weapon_id: &str) -> f32 {
     }
     let t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0);
     AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * t)
+}
+
+/// Font size (px) for the big bottom-right ammo counter at remaining
+/// reload-complete flash timer seconds for `weapon_id` on the eased runtime
+/// curve: delegates exactly to [`ammo_font_size_eased`] when
+/// `reload_flash_duration_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise non-finite or non-positive timers return [`AMMO_BASE_FONT_PX`]
+/// (42 px) and finite timers use
+/// `t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)`
+/// with the quadratic ease `s = t * t` and size `AMMO_BASE_FONT_PX * (1.0 +
+/// AMMO_RELOAD_POP_SCALE_AMP * s)`. Peak 49.56 px on the completion frame
+/// (over-long timers clamp at the peak), settling to 42 px over the
+/// per-weapon flash window with zero slope as the timer drains to 0; equals
+/// the legacy per-weapon curve at both endpoints and is strictly inside it
+/// between them. Bounded `42.0..=49.56`, non-decreasing in
+/// `reload_flash_timer`, finite and deterministic. Pure.
+pub fn ammo_font_size_for_eased(reload_flash_timer: f32, weapon_id: &str) -> f32 {
+    if reload_flash_duration_scale(weapon_id) == 1.0 {
+        return ammo_font_size_eased(reload_flash_timer);
+    }
+    if !reload_flash_timer.is_finite() || reload_flash_timer <= 0.0 {
+        return AMMO_BASE_FONT_PX;
+    }
+    let t = (reload_flash_timer / reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0);
+    let s = t * t;
+    AMMO_BASE_FONT_PX * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * s)
 }
 
 /// Whether the pooled reload progress bar should be shown: live match,
@@ -6620,11 +6682,15 @@ fn update_hud(
                 );
             }
             // Reload-complete punch: the big ammo digits pop with the
-            // reload-bar completion flash and decay back to the base size
-            // over the shared per-weapon flash window.
+            // reload-bar completion flash and settle back to the base size
+            // on a quadratic ease (`s = t * t`, faster initial settle and
+            // zero slope as the timer drains to 0) over the shared
+            // per-weapon flash window.
             if let Some(mut f) = font {
-                let next =
-                    FontSize::Px(ammo_font_size_for(hud.reload_flash_timer, &local.weapon.id));
+                let next = FontSize::Px(ammo_font_size_for_eased(
+                    hud.reload_flash_timer,
+                    &local.weapon.id,
+                ));
                 if f.font_size != next {
                     f.font_size = next;
                 }
@@ -21180,5 +21246,136 @@ mod tests {
         assert!((ammo_font_size_for(0.153, "smg") - 49.56).abs() < 1e-4);
         assert!(ammo_font_size_for(0.153, "sniper") > 47.0);
         assert!(ammo_font_size_for(0.15, "smg") > ammo_font_size_for(0.15, "sniper"));
+    }
+
+    #[test]
+    fn ammo_eased_font_size_settles_quadratically() {
+        let base = AMMO_BASE_FONT_PX;
+        let amp = AMMO_RELOAD_POP_SCALE_AMP;
+        let flash = RELOAD_COMPLETE_FLASH_S;
+        assert!((base - 42.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.18).abs() < 1e-6, "amp={amp}");
+        assert!((flash - 0.18).abs() < 1e-6, "flash={flash}");
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+        let peak = base * (1.0 + amp);
+        // Bad timers return the resting size exactly for both eased helpers.
+        for id in ids {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+                assert_eq!(ammo_font_size_for_eased(bad, id), base, "id={id} bad={bad}");
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+            assert_eq!(ammo_font_size_eased(bad), base, "bad={bad}");
+        }
+        // Base eased helper: quadratic ease at half/quarter/three-quarter
+        // window -> 43.89 / 42.4725 / 46.2525 px, peak 49.56 px, clamps.
+        assert!((ammo_font_size_eased(flash * 0.5) - 43.89).abs() < 1e-3);
+        assert!((ammo_font_size_eased(flash * 0.25) - 42.4725).abs() < 1e-3);
+        assert!((ammo_font_size_eased(flash * 0.75) - 46.2525).abs() < 1e-3);
+        assert!((ammo_font_size_eased(flash) - 49.56).abs() < 1e-3);
+        assert!((ammo_font_size_eased(flash * 2.0) - 49.56).abs() < 1e-3);
+        // Per-weapon helper shares peak/resting size and quadratic samples
+        // across the scaled flash window.
+        for id in ids {
+            let dur = reload_flash_duration_for(id);
+            assert!(
+                (ammo_font_size_for_eased(dur, id) - peak).abs() < 1e-3,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for_eased(dur * 2.0, id) - peak).abs() < 1e-3,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for_eased(dur * 0.5, id) - base * (1.0 + amp * 0.25)).abs() < 1e-3,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for_eased(dur * 0.25, id) - 42.4725).abs() < 1e-3,
+                "id={id}"
+            );
+            assert!(
+                (ammo_font_size_for_eased(dur * 0.75, id) - 46.2525).abs() < 1e-3,
+                "id={id}"
+            );
+        }
+        // Duration-scale-1.0 ids delegate exactly to the base eased helper.
+        for id in ["rifle", "unknown", "", "railgun"] {
+            for t in [0.0f32, 0.03, 0.09, flash, flash * 2.0] {
+                assert!(
+                    (ammo_font_size_for_eased(t, id) - ammo_font_size_eased(t)).abs() < 1e-6,
+                    "id={id} t={t}"
+                );
+            }
+        }
+        // Ascending 100-sample sweep per id: finite, non-decreasing, bounded,
+        // never above the legacy linear curve, deterministic.
+        for id in ids {
+            let dur = reload_flash_duration_for(id);
+            let mut prev = f32::MIN;
+            for i in 0..100u32 {
+                let timer = dur * i as f32 / 99.0;
+                let v = ammo_font_size_for_eased(timer, id);
+                assert!(v.is_finite(), "id={id} timer={timer}");
+                assert!(v >= prev - 1e-4, "id={id} timer={timer} v={v} prev={prev}");
+                assert!(
+                    v >= base - 1e-4 && v <= peak + 1e-3,
+                    "id={id} timer={timer} v={v}"
+                );
+                assert!(
+                    v <= ammo_font_size_for(timer, id) + 1e-4,
+                    "id={id} timer={timer} v={v}"
+                );
+                assert_eq!(v.to_bits(), ammo_font_size_for_eased(timer, id).to_bits());
+                prev = v;
+            }
+        }
+    }
+
+    #[test]
+    fn ammo_eased_matches_legacy_at_ends_and_settles_faster() {
+        let base = AMMO_BASE_FONT_PX;
+        let flash = RELOAD_COMPLETE_FLASH_S;
+        // Base helpers agree at both ends of the flash window.
+        for t in [0.0f32, -0.05, flash, flash * 2.0] {
+            assert!(
+                (ammo_font_size_eased(t) - ammo_font_size(t)).abs() < 1e-4,
+                "t={t}"
+            );
+        }
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", ""];
+        for id in ids {
+            let dur = reload_flash_duration_for(id);
+            // Per-weapon helpers agree at both ends of the scaled window.
+            for t in [0.0f32, -0.05, dur, dur * 2.0] {
+                assert!(
+                    (ammo_font_size_for_eased(t, id) - ammo_font_size_for(t, id)).abs() < 1e-4,
+                    "id={id} t={t}"
+                );
+            }
+            // Between the ends the eased curve sits strictly inside the legacy
+            // linear curve (faster initial settle, zero slope at expiry).
+            for t in [dur * 0.25, dur * 0.5, dur * 0.75] {
+                let eased = ammo_font_size_for_eased(t, id);
+                let legacy = ammo_font_size_for(t, id);
+                assert!(
+                    eased <= legacy - 1e-3,
+                    "id={id} t={t} eased={eased} legacy={legacy}"
+                );
+                assert!(eased >= base - 1e-4, "id={id} t={t} eased={eased}");
+            }
+            // Deterministic at repeated calls.
+            let t = dur * 0.3;
+            assert_eq!(
+                ammo_font_size_for_eased(t, id).to_bits(),
+                ammo_font_size_for_eased(t, id).to_bits(),
+                "id={id}"
+            );
+        }
+        let t = flash * 0.3;
+        assert_eq!(
+            ammo_font_size_eased(t).to_bits(),
+            ammo_font_size_eased(t).to_bits()
+        );
     }
 }
