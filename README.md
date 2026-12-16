@@ -1132,7 +1132,17 @@ Working, in the current build:
   tracer_spark_scale(t01)`, while the taper base, tail recede,
   visibility/materials and the existing `tracer_tint`,
   `tracer_width_scale`, `tracer_life_scale`, `tracer_life_s` and
-  `TRACER_BASE_WIDTH_M` stay unchanged,
+  `TRACER_BASE_WIDTH_M` stay unchanged, and the shared additive tracer
+  material's tint is also refreshed every frame in `update_viewmodel` via
+  the pure guarded `tracer_shimmered_tint(weapon_id, t)` helper, which
+  scales each `base` and `emissive` rgb channel of the unchanged
+  `tracer_tint(weapon_id)` by `tracer_shimmer(t)` (`1.0 +
+  TRACER_SHIMMER_AMP * sin(t * TRACER_SHIMMER_RAD_PER_S)`,
+  `TRACER_SHIMMER_AMP = 0.12`, `TRACER_SHIMMER_RAD_PER_S = 29.0`, bounded
+  0.88x..=1.12x, non-finite time -> 1.0, ~0.22 s cycle), so flying streaks
+  glimmer like hot energy (sRGB values may reach slightly above 1.0 at the
+  crest) while static `tracer_tint`/`tint_tracer`/`apply_weapon_finish`
+  behavior and the existing taper/width/life/spark helpers stay unchanged,
   muzzle flash quad size scaled per weapon:
   sniper 1.45x, shotgun 1.3x, LMG 1.15x, rifle 1.0x default, SMG 0.75x,
   and muzzle PointLight peak intensity scaled per weapon from a 4000 base:

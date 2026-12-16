@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#895)
+## Client feature/graphics pass (2026-12-15, PRs #394-#897)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5298,6 +5298,29 @@
   `dust_tumble_angle_scale_eases_and_guards` and
   `dust_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added
   (existing tests unchanged; 833 tests at merge).
+- **Live tracer tint shimmer (#897)**: `game.rs` adds documented public
+  constants `TRACER_SHIMMER_AMP: f32 = 0.12` and
+  `TRACER_SHIMMER_RAD_PER_S: f32 = 29.0` right after
+  `TRACER_SPARK_CYCLES`, plus documented pure guarded
+  `pub fn tracer_shimmer(t: f32) -> f32` right after `tracer_tint`:
+  non-finite `t` returns 1.0 exactly; otherwise
+  `1.0 + TRACER_SHIMMER_AMP * (t * TRACER_SHIMMER_RAD_PER_S).sin()`,
+  bounded 0.88x..=1.12x, positive, periodic with `TAU / 29.0` (~0.22 s
+  cycle), finite and deterministic. Documented pure
+  `pub fn tracer_shimmered_tint(weapon_id: &str, t: f32) -> TracerTint`
+  right after it: non-finite `t` returns the unchanged
+  `tracer_tint(weapon_id)` exactly; otherwise both `base` and `emissive`
+  rgb triples are scaled componentwise by `tracer_shimmer(t)` so the shared
+  additive tracer material glimmers as streaks fly. Wired in
+  `update_viewmodel` immediately after the `applied_finish` weapon-change
+  block: per frame `if let Some(h) = viewmodel.tracer_mat.clone() {
+  tint_tracer(&mut materials, &h, &tracer_shimmered_tint(&local.weapon.id,
+  time.elapsed_secs())); }`. Static `tracer_tint` / `tint_tracer` /
+  `apply_weapon_finish` and all other systems are unchanged. Module tracer
+  docs and constant/helper docs updated; tests
+  `tracer_shimmer_bounded_guards_and_periodic` and
+  `tracer_shimmered_tint_scales_tint_and_guards` added (existing tests
+  unchanged; 835 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
