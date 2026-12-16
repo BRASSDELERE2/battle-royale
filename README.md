@@ -734,64 +734,65 @@ Working, in the current build:
   unchanged), hitmarker (the centre
   `X` keeps its white body-hit / red-orange kill colours and pops its
   font size from the 34 px `HITMARKER_BASE_FONT_PX` base at hit confirm,
-  decaying linearly back to 34 px over the 0.1 s `CROSS_HIT_POP_S`
-  hitmarker timer with a non-finite or non-positive timer showing the
-  base size, while the `X`'s colour, visibility and the crosshair tick
-  pop are unchanged. The `X` and hit-subline font pops now have
-  per-weapon amplitude via `hitmarker_font_size_for(hitmarker_timer,
-  weapon_id)` and `hit_sub_font_size_for(hitmarker_timer, weapon_id)`,
-  both reusing `crosshair_hit_pop_weapon_scale` (sniper 1.25, shotgun
-  1.15, lmg 1.1, smg 0.85, rifle/unknown/empty 1.0): non-positive or
-  non-finite timers return the 34 px / 16 px bases for every weapon,
-  otherwise `t = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)`
-  and size = `base * (1.0 + AMP * scale * t)` with
-  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35`. The sniper
-  peaks at 48.875 px (X) / 23.0 px (subline), the SMG at 44.115 px /
-  20.76 px, and rifle/unknown/empty ids reproduce the original 45.9 px /
-  21.6 px peaks exactly (the `w == 1.0` path delegates to the original
-  `hitmarker_font_size` / `hit_sub_font_size` helpers, which are
-  unchanged); bounded 34.0..=48.875 px and 16.0..=23.0 px. Both wrappers
-  are wired into `update_hud`'s row branches using `local.weapon.id`.
-  Kill confirms now get a further boosted pop amplitude via
-  `hitmarker_font_size_event(hitmarker_timer, weapon_id, killed)` and
-  `hit_sub_font_size_event(hitmarker_timer, weapon_id, killed)` with
-  `HIT_KILL_POP_BOOST = 1.25` applied on top of
-  `crosshair_hit_pop_weapon_scale`: body hits (`killed == false`) still
-  delegate exactly to `hitmarker_font_size_for` / `hit_sub_font_size_for`,
-  while kill confirms use size = `base * (1.0 + AMP * scale * 1.25 * t)`
-  with the same timer guards (non-positive or non-finite timers still
-  return 34 px / 16 px); kill-confirm peaks are 48.875 px / 23.0 px
-  (rifle, X / subline), 52.59375 px / 24.75 px (sniper), 46.64375 px /
-  21.95 px (SMG), bounded 34.0..=53.3375 px (X) and 16.0..=25.1 px
-  (subline). Both event wrappers are wired into `update_hud`'s hitmarker
-  and hit-sub row branches with `local.weapon.id` and
-  `local.last_hit_killed`; hitmarker colours, the crosshair tick pop,
-  subline text building and the existing `hitmarker_font_size_for` /
-  `hit_sub_font_size_for` / base helpers stay unchanged. The centre
-  hitmarker `X` now also flashes its colour at hit confirm via pure guarded
-  `hitmarker_flash_color(hitmarker_timer, killed)`: non-finite or
+  settling back to 34 px on an eased quadratic curve over the 0.1 s
+  `CROSS_HIT_POP_S` hitmarker timer with a non-finite or non-positive
+  timer showing the base size, while the `X`'s colour flash (below),
+  visibility and the crosshair tick pop are unchanged. The `X` and
+  hit-subline font pops have per-weapon amplitude via
+  `crosshair_hit_pop_weapon_scale` (sniper 1.25, shotgun 1.15, lmg 1.1,
+  smg 0.85, rifle/unknown/empty 1.0) and a kill-confirm boost
+  `HIT_KILL_POP_BOOST = 1.25`, and are computed by pure guarded
+  `hitmarker_font_size_event_eased(hitmarker_timer, weapon_id, killed)`
+  and `hit_sub_font_size_event_eased(hitmarker_timer, weapon_id, killed)`:
+  non-positive or non-finite timers return the 34 px / 16 px
+  `HIT_SUB_BASE_FONT_PX` bases for every weapon and outcome, otherwise
+  `u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)`, `s = u * u`
+  and size = `base * (1.0 + AMP * scale * boost * u * u)` with
+  `HITMARKER_POP_SCALE_AMP = HIT_SUB_POP_SCALE_AMP = 0.35` and
+  `boost = HIT_KILL_POP_BOOST` (1.25) when `killed` else 1.0. Peaks at hit
+  confirm (u = 1) are unchanged: rifle/unknown/empty body 45.9 px (X) /
+  21.6 px (subline), rifle kill 48.875 px / 23.0 px, sniper body 48.875 px
+  / 23.0 px and kill 52.59375 px / 24.75 px, SMG body 44.115 px / 20.76 px
+  and kill 46.64375 px / 21.95 px; bounded 34.0..=53.3375 px (X) and
+  16.0..=25.1 px (subline). At half timer (u = 0.5, factor 0.25) the rifle
+  body X is 36.975 px, the rifle kill X 37.71875 px and the rifle body
+  subline 17.4 px. The `u^2` shape declines faster than the legacy linear
+  helpers just after hit confirm, has zero slope as the timer reaches 0 so
+  the pop settles gently into rest, equals the legacy curves at endpoints
+  u = 0 and u = 1, and stays strictly between rest and the legacy linear
+  value inside the window. Both eased helpers are wired into `update_hud`'s
+  hitmarker and hit-sub row branches with `local.weapon.id` and
+  `local.last_hit_killed`, while the legacy linear helpers
+  `hitmarker_font_size`, `hitmarker_font_size_for`, `hitmarker_font_size_event`,
+  `hit_sub_font_size`, `hit_sub_font_size_for`, `hit_sub_font_size_event`
+  and `hitmarker_flash_color` keep their signatures and bodies unchanged
+  and are marked `#[allow(dead_code)]` as compatibility/test curves. The
+  centre hitmarker `X` flashes its colour in lockstep via pure guarded
+  `hitmarker_flash_color_eased(hitmarker_timer, killed)`: non-finite or
   non-positive timers return the resting base colour (`HITMARKER_BASE_RGB =
   [1.0, 1.0, 1.0]` white for a body hit, `HITMARKER_KILL_BASE_RGB = [1.0,
-  0.25, 0.18]` kill red for a kill confirm); otherwise
-  `t = (hitmarker_timer / 0.1).clamp(0.0, 1.0)` over the same
-  `CROSS_HIT_POP_S = 0.1` s window as the font pop and each channel lerps
-  linearly from base (t = 0, rest) to crest (t = 1, hit-confirm peak,
-  clamping at the crest for longer timers): `HITMARKER_CREST_RGB = [1.0,
-  0.90, 0.50]` warm gold for body hits, `HITMARKER_KILL_CREST_RGB = [1.0,
-  0.70, 0.32]` hot orange for kill confirms; always opaque, finite, each
-  channel bounded between base and crest, deterministic. It is wired in
-  `update_hud`'s hitmarker branch as
-  `hitmarker_flash_color(local.hitmarker_timer, local.last_hit_killed)` in
-  place of the static kill-red/white colour write; the font pop, subline
-  and everything else stay unchanged.
+  0.25, 0.18]` kill red for a kill confirm); otherwise with the same
+  `u = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0)` over the
+  `CROSS_HIT_POP_S = 0.1` s window as the font pop and `s = u * u`, each
+  sRGB channel lerps from base (u = 0, rest) to crest (u = 1, hit-confirm
+  peak, clamping at the crest for longer timers) by `u^2`:
+  `HITMARKER_CREST_RGB = [1.0, 0.90, 0.50]` warm gold for body hits and
+  `HITMARKER_KILL_CREST_RGB = [1.0, 0.70, 0.32]` hot orange for kill
+  confirms (at half timer the body flash is `(1.0, 0.975, 0.875)`); always
+  opaque (alpha 1.0), finite, each channel bounded between base and crest,
+  deterministic, sharing the same `u^2` envelope as the font pop so the
+  two settle in lockstep. It is wired in `update_hud`'s hitmarker branch as
+  `hitmarker_flash_color_eased(local.hitmarker_timer, local.last_hit_killed)`
+  in place of the static kill-red/white colour write; hitmarker colours
+  outside the flash, subline text building and the crosshair tick pop stay
+  unchanged.
   The small hit-confirm subline is tinted by outcome: own-kill gold
   `[1.0, 0.84, 0.35]` for `ELIMINATED` and pale warm gold
   `[1.0, 0.85, 0.5]` for body-hit damage numbers, and its font size also
   pops from the 16 px `HIT_SUB_BASE_FONT_PX` base with the same 0.1 s
-  window, shape and per-weapon amplitude as the `X` pop (non-positive or
-  non-finite timer shows the base size; sniper peak 23.0 px, SMG
-  20.76 px, rifle/unknown/empty the original 21.6 px), while its colour,
-  visibility and text stay unchanged), dynamic
+  window, eased `u^2` shape, per-weapon amplitude and kill boost as the `X`
+  pop (non-positive or non-finite timer shows the base size; peaks and
+  bounds as above), while its colour, visibility and text stay unchanged), dynamic
   4-tick spread crosshair (opens with speed, recoil, muzzle heat,
   airborne and reload, and pops outward with a bright flash on confirmed
   hits, with the hit-confirm tick pop amplitude now scaled per weapon via
