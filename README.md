@@ -4009,6 +4009,41 @@ Working, in the current build:
   the flicker, alpha preserved, non-finite time returns
   `GRAPPLE_ROPE_BASE_COLOR` exactly; channels may reach slightly above
   1.0 at the crest), wired in `draw_grapple`'s `gizmos.line` call.
+  The runtime sun and ambient sky-fill light tints now
+  also breathe slowly via pure guarded helpers `sun_color_at(t)` and
+  `ambient_color_at(t)`: both return their static base tint (`sun_color()`
+  = (1.0, 0.95, 0.87), `ambient_color()` = (0.60, 0.72, 0.95)) exactly on
+  non-finite `t`, and otherwise per-channel sRGB lerp between their cool
+  trough and warm crest by `s = 0.5 + 0.5 * sin(t * rate)` (so `t = 0` is
+  the exact midpoint equal to the static base).
+  Sun constants: `SUN_LIGHT_BREATH_RAD_PER_S = 0.37` rad/s (period
+  `TAU / 0.37` ~16.98 s), `SUN_LIGHT_COOL_RGB = [1.0, 0.96, 0.90]` at the
+  trough (`t = 3 * PI / (2 * 0.37)`), `SUN_LIGHT_WARM_RGB = [1.0, 0.94,
+  0.84]` at the crest (`t = PI / (2 * 0.37)`); red stays 1.0, green stays
+  >= blue, and each channel is bounded between cool and warm.
+  Ambient constants: `AMBIENT_LIGHT_BREATH_RAD_PER_S = 0.27` rad/s (period
+  `TAU / 0.27` ~23.27 s, incommensurate with the sun rate so dawn/dusk
+  warmth drifts against the sky fill), `AMBIENT_LIGHT_COOL_RGB = [0.58,
+  0.70, 0.96]` at the trough (`t = 3 * PI / (2 * 0.27)`),
+  `AMBIENT_LIGHT_WARM_RGB = [0.62, 0.74, 0.94]` at the crest (`t = PI /
+  (2 * 0.27)`), also bounded per channel and periodic at `TAU / 0.27`.
+  Both helpers are finite, deterministic and pure; the drifts are subtle:
+  sun deviations from base stay within <= 0.01 green and <= 0.03 blue
+  (red fixed 1.0), ambient deviations <= 0.02 red, <= 0.02 green and <=
+  0.01 blue, all channels stay positive in 0..=1. The new `breathe_daylight`
+  Update system runs every frame after `apply_preset_side_effects`
+  (`breathe_daylight.after(apply_preset_side_effects)`), reads
+  `time.elapsed_secs()`, sets `DirectionalLight.color` to `sun_color_at(t)`
+  for each light and `GlobalAmbientLight.color` to `ambient_color_at(t)`
+  when present; it touches only those colours (never illuminance, shadow
+  settings, ambient brightness, or transforms) and has zero preset
+  dependence (identical on Low/Medium/High so F2 cycling does not pop).
+  `apply_preset_side_effects`, the static `sun_color()` / `ambient_color()`
+  tints (still used by sky dome setup and tests) and all lighting/CAS/
+  tonemap settings stay unchanged; tests
+  `daylight_breath_colors_bounded_periodic_and_guarded` and
+  `daylight_breath_matches_base_at_t0_and_stays_subtle` added (1034 tests
+  at merge: 1032 baseline + 2).
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,

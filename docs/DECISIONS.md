@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1078)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1080)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8399,6 +8399,38 @@
   `grapple_anchor_attach_spin_boost_twirls_and_guards`,
   `grapple_anchor_attach_spin_boost_keeps_rest_and_settles` and sibling
   eased tests pass unchanged; 1032 tests at merge: 1030 baseline + 2).
+- **Breathing daylight sun/ambient tints (#1080)**: `render.rs` adds
+  documented public pure helpers `sun_color_at(t) -> Color` and
+  `ambient_color_at(t) -> Color` plus constants: `SUN_LIGHT_BREATH_RAD_PER_S
+  = 0.37` rad/s (period `TAU / 0.37` ~16.98 s), `SUN_LIGHT_COOL_RGB =
+  [1.0, 0.96, 0.90]`, `SUN_LIGHT_WARM_RGB = [1.0, 0.94, 0.84]`;
+  `AMBIENT_LIGHT_BREATH_RAD_PER_S = 0.27` rad/s (period `TAU / 0.27` ~23.27
+  s, incommensurate with the sun rate so warmth drifts against the sky
+  fill), `AMBIENT_LIGHT_COOL_RGB = [0.58, 0.70, 0.96]`,
+  `AMBIENT_LIGHT_WARM_RGB = [0.62, 0.74, 0.94]`. Both helpers: non-finite
+  `t` returns the static base tint (`sun_color()` / `ambient_color()`)
+  exactly; else `s = 0.5 + 0.5 * sin(t * rate)` and per-channel sRGB lerp
+  `cool + (warm - cool) * s`. At `t = 0` the midpoint equals the static
+  tint exactly (sun (1.0, 0.95, 0.87), ambient (0.60, 0.72, 0.95)); crest
+  at `t = PI / (2 * rate)` gives the warm RGB, trough at `t = 3 * PI / (2 *
+  rate)` gives the cool RGB; bounded per channel between cool and warm
+  (sun red fixed 1.0, green >= blue), periodic at `TAU / rate`, finite,
+  deterministic/pure. Subtle amplitudes: sun deviations <= 0.01 green and
+  <= 0.03 blue, ambient deviations <= 0.02 red, <= 0.02 green and <= 0.01
+  blue; all channels positive in 0..=1. Runtime: new
+  `breathe_daylight` Update system reads `time.elapsed_secs()`, sets
+  `light.color = sun_color_at(t)` on every `DirectionalLight` and
+  `a.color = ambient_color_at(t)` when `GlobalAmbientLight` exists, wired in
+  `install` as `breathe_daylight.after(apply_preset_side_effects)`; it
+  writes only colours (never illuminance, shadow settings, brightness, or
+  transforms), with zero preset dependence (same on Low/Medium/High so F2
+  cycling does not pop). Static `sun_color()` / `ambient_color()` bodies
+  and signatures stay unchanged (still used by sky setup and tests), and
+  `apply_preset_side_effects` stays unchanged; module docs and tint docs
+  updated. Tests `daylight_breath_colors_bounded_periodic_and_guarded` and
+  `daylight_breath_matches_base_at_t0_and_stays_subtle` added (existing
+  lighting/CAS/tonemap tests pass unchanged; 1034 tests at merge: 1032
+  baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
