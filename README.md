@@ -1386,12 +1386,20 @@ Working, in the current build:
   contacts return the neutral 1.0; the scale rides the `DustPuff.size_scale`
   field through `dust_puff_scaled` for both local and remote landings,
   sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while walk
-  strides, slide dust, grapple/death dust and the loot-vanish puff stay on
+  strides, grapple/death dust and the loot-vanish puff stay on
   neutral `dust_puff` at 1.0 and landing dust behaviour (its own
   `landing_dust_scale`) is unchanged), a pooled slide dust trail kicked up
   behind the player while sliding on the ground (a 2-particle puff every
   ~0.08 s, spawned 0.25 m behind along horizontal velocity, still
-  density-scaled),
+  density-scaled; each puff's cube size now also scales per equipped weapon
+  via pure `slide_dust_scale(weapon_id)`: sniper 1.25, lmg 1.15, shotgun 1.1,
+  smg 0.85, rifle/unknown/empty 1.0, matching `viewmodel_reload_scale` and
+  always finite in [0.5, 1.5], wired in `fixed_tick` via `dust_puff_scaled`
+  with `SLIDE_DUST_COUNT` and `slide_dust_scale(&local.weapon.id)` so heavy
+  weapons kick up slightly bigger dust cubes behind the slide while the
+  SMG's are smaller, with the cadence (`slide_dust_step`,
+  `SLIDE_DUST_INTERVAL_S = 0.08`), count (`SLIDE_DUST_COUNT = 2`) and behind
+  offset (`SLIDE_DUST_BEHIND_M = 0.25`) unchanged),
   muzzle
   smoke wisps as their own warm translucent particle kind (one per shot,
   rising and growing over a 0.7 s base lifetime, with the initial size also
