@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#795)
+## Client feature/graphics pass (2026-12-15, PRs #394-#798)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3968,6 +3968,55 @@
   `sway_step_for_scales_response_and_guards` added (60 Hz frames to reach
   99% of the 0.01 m target: smg 17, rifle 21, sniper 25, asserted exact;
   existing tests unchanged; 723 tests at merge).
+- **Per-weapon landing-dip recovery rate (#797)**: `game.rs` adds pure
+  `pub fn land_dip_recovery_scale(weapon_id: &str) -> f32` right after
+  `land_dip_decay`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle and
+  unknown/empty ids 1.0 (always finite and positive, bounded [0.8, 1.3]), so
+  heavy weapons take a touch longer to settle out of the landing camera dip
+  while the SMG recovers quicker (mirrors `hit_flinch_recovery_scale`,
+  `viewmodel_kick_recovery_scale` and `cam_punch_recovery_scale`). Pure
+  `pub fn land_dip_decay_for(dip: f32, dt: f32, weapon_id: &str) -> f32`
+  scales positive finite `dt` by `land_dip_recovery_scale(weapon_id)` and
+  delegates to unchanged `land_dip_decay`, preserving every guard
+  (non-finite dip resets to 0.0, non-finite or non-positive `dt` holds the
+  clamped dip, finite dip clamps to 0.0..=1.0) while decaying linearly at
+  `LAND_DIP_DECAY_PER_S * scale` per second (base 6.5/s; a full rifle dip
+  settles from 1.0 to zero in ~154 ms); rifle/unknown/empty ids reproduce
+  `land_dip_decay` exactly. `update_viewmodel` now calls
+  `local.land_dip = land_dip_decay_for(local.land_dip, dt,
+  &local.weapon.id)` in place of `land_dip_decay(...)`. Camera eye dip
+  (`landing_dip_offset(local.land_dip)` in `update_camera`), viewmodel
+  landing offset (`viewmodel_landing_offset`), `landing_dip_scale`,
+  `landing_dip_offset`, `viewmodel_landing_scale`, `LAND_DIP_DECAY_PER_S`,
+  `LAND_DIP_MAX_M` and the landing trigger stay unchanged.
+  `LAND_DIP_DECAY_PER_S` doc, `LocalPlayer::land_dip` field doc and the
+  module-header landing-dip paragraph updated; tests
+  `land_dip_recovery_scale_per_weapon_and_catalog` and
+  `land_dip_decay_for_scales_recovery_and_guards` added (60 Hz frames to
+  reach exact zero from 1.0: smg 8, rifle 10, sniper 11, asserted exact plus
+  ordering; existing tests unchanged; 725 tests at merge).
+- **Attached-anchor attach glow flash (#798)**: `grapple_aim.rs` adds
+  `pub const GRAPPLE_ANCHOR_ATTACH_GLOW_AMP: f32 = 0.35` right after
+  `GRAPPLE_ANCHOR_ATTACH_POP_AMP`, plus pure
+  `pub fn grapple_anchor_attach_glow(age: f32) -> f32` right after
+  `grapple_anchor_attach_pop`: non-finite `age` or
+  `age >= GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s) returns 1.0; `age <= 0.0`
+  returns `1.0 + AMP` (1.35); otherwise
+  `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
+  to 1.0 in sync with the existing 1.35x attach scale pop
+  (`grapple_anchor_attach_pop`), bounded 1.0..=1.35, finite and
+  deterministic. `update_grapple_anchor` computes `glow_boost =
+  grapple_anchor_attach_glow(*attach_age)` and multiplies every channel of
+  `mat.base_color` and `mat.emissive` (from `grapple_anchor_glow(t)`) by it,
+  so a fresh attach briefly flashes the cool cyan glow 1.35x brighter then
+  settles into the normal pulsing glow. Transform/spin/visibility/
+  attach-age logic, the hidden branch, the aim marker `update_grapple_aim`
+  and existing helpers (`grapple_anchor_attach_pop`, `grapple_anchor_glow`,
+  `grapple_anchor_marker_scale`) stay unchanged. Module attached-anchor
+  paragraph, constant/helper docs and `update_grapple_anchor` doc comment
+  updated; tests `grapple_anchor_attach_glow_flashes_and_guards` and
+  `grapple_anchor_attach_glow_scales_glow_colors` added (existing tests
+  unchanged; 727 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
