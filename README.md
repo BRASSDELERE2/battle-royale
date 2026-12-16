@@ -791,7 +791,20 @@ Working, in the current build:
   with roll amplitude `SLIDE_ROLL_RAD`, `slide_camera_roll` and offsets
   unchanged), a slight strafe bank (up to 0.02 rad /
   ~1.15 deg, eased in `update_camera` and shared by the world and
-  viewmodel cameras), taking health damage briefly flinches both cameras
+  viewmodel cameras; the strafe-bank easing rate now scales per weapon via
+  `strafe_lean_response_scale(weapon_id)` (sniper 0.85, shotgun 0.9, lmg
+  0.95, smg 1.25, rifle/unknown/empty 1.0; bounded [0.8, 1.3]) through
+  `strafe_lean_step_for(current, target, dt, weapon_id)`, which scales only
+  positive finite `dt` and delegates to unchanged `strafe_lean_step` (all
+  guards and the `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD` clamp preserved;
+  easing rate `STRAFE_LEAN_RESPONSE_PER_S * scale` = 9.0/s * scale, so heavy
+  weapons bank into and out of strafing a little slower while the SMG banks
+  quicker, and rifle/unknown/empty ids reproduce `strafe_lean_step`
+  exactly), wired into `update_camera` as
+  `strafe_lean_step_for(local.strafe_lean, lean_target, dt,
+  &local.weapon.id)`, with the roll amplitude `STRAFE_ROLL_RAD`,
+  `strafe_lean_target` and roll application unchanged), taking health
+  damage briefly flinches both cameras
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
   rad / ~0.46 deg) that decays linearly at 6/s (~167 ms; shield-only
   damage does not flinch), and the flinch kick weight now scales with the
