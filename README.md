@@ -1255,9 +1255,23 @@ Working, in the current build:
   (`NAMEPLATE_LOW_PULSE_RAD_PER_S`, non-finite time at the midpoint) via
   `nameplate_color_at(hp_frac, t)`, while green (above 0.5) and amber
   (0.25-0.5) plates stay flat, the low colour sits at the pulse midpoint
-  at t = 0, and the text, 136 px box, distance fade/bucketing, LOS gating,
-  pooling and visibility stay unchanged; labels fade gently toward
-  55% alpha between 40 m and 80 m; when more than 8 remote candidates are
+  at t = 0, and the text, 136 px box, bucketing, LOS gating, pooling and
+  visibility stay unchanged; labels ease from full alpha inside 40 m to the
+  55% floor at/beyond 80 m via the cubic smoothstep
+  `nameplate_far_alpha_eased(dist)` (non-finite or at/inside
+  `NAMEPLATE_FADE_NEAR_M` = 40 m -> 1.0; farther out `t = ((dist - 40) /
+  (80 - 40)).clamp(0.0, 1.0)`, `s = t * t * (3.0 - 2.0 * t)`, returns
+  `1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * s` = `1.0 - 0.45 * s`, i.e. 0.55
+  at/beyond `NAMEPLATE_MAX_DIST_M` = 80 m), matching the legacy linear
+  `nameplate_far_alpha` at endpoints and midpoint (60 m -> 0.775) while
+  holding brighter early (50 m -> 0.9296875 vs legacy 0.8875) and receding
+  sooner late (70 m -> 0.6203125 vs legacy 0.6625), bounded 0.55..=1.0,
+  non-increasing in dist, zero slope at both thresholds, finite,
+  deterministic and pure; `update_nameplates` passes
+  `nameplate_far_alpha_eased(c.dist)` into
+  `nameplate_with_alpha(nameplate_color_at(hp_frac, t), ...)`, and the
+  legacy linear `nameplate_far_alpha` keeps its body/signature unchanged
+  and is marked `#[allow(dead_code)]`; when more than 8 remote candidates are
   visible, the nearest 8 by distance fill the slots with ties going to the
   lower id, so low ids never starve nearer players),
   shown only during a live match while the local player is alive (hidden in
