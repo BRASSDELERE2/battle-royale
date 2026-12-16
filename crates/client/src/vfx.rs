@@ -74,14 +74,20 @@
 //! quick pop before settling to its jittered full size.
 //! In sync with that pop, each freshly placed decal also twists in-plane
 //! about its surface normal: its residual in-plane spin offset is
-//! [`decal_spawn_spin`]`(age)`, which starts at
+//! [`decal_spawn_spin_eased`]`(age)`, which starts at
 //! [`DECAL_SPAWN_SPIN_AMP_RAD`] (0.55 rad, about 31.5 degrees) at placement
-//! and eases out as `AMP * (1 - t)^2` with `t = (age /
+//! and eases out as `AMP * (1 - s)` where `s = smoothstep(t)` is the cubic
+//! smoothstep `t * t * (3 - 2 * t)` of `t = (age /
 //! DECAL_SPAWN_POP_S).clamp(0, 1)`, reaching 0 by 0.08 s and staying 0
-//! afterwards (non-finite age maps to 0.0). It is post-multiplied around the
+//! afterwards (non-finite age maps to 0.0). The residual has zero slope at
+//! both placement and window end, so it holds the twist near full briefly,
+//! sheds the least twist in the first half, and settles gently to rest. It
+//! is post-multiplied around the
 //! decal's local +Y (the surface normal) as `base_rot *
-//! Quat::from_rotation_y(decal_spawn_spin(age))` so the scorch quad stays
-//! flush on the surface while bursting into its final spin angle.
+//! Quat::from_rotation_y(decal_spawn_spin_eased(age))` so the scorch quad
+//! stays flush on the surface while bursting into its final spin angle. The
+//! legacy quadratic [`decal_spawn_spin`] stays unchanged for compatibility
+//! and tests.
 //! Emission sites
 //! live in `game.rs` (fire / impact / HitConfirm / Death / GrappleConfirm,
 //! local landing, remote footstep and landing edges, remote-death edge,
@@ -319,11 +325,14 @@ pub const DECAL_SPAWN_POP_AMP: f32 = 0.25;
 /// Extra in-plane spawn-twist angle (radians) of a freshly placed scorch
 /// decal at the moment of placement: the scorch quad starts rotated this
 /// many radians about its surface normal and eases back to its resting
-/// random spin over [`DECAL_SPAWN_POP_S`] via [`decal_spawn_spin`] in sync
-/// with the eased scale spawn pop ([`decal_spawn_pop_eased`]), so fresh
-/// impacts snap into place. 0.55 rad is about 31.5 degrees; bounded residual
-/// offset
-/// `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`.
+/// random spin over [`DECAL_SPAWN_POP_S`] via [`decal_spawn_spin_eased`]
+/// in sync with the eased scale spawn pop ([`decal_spawn_pop_eased`]), so
+/// fresh impacts snap into place. The residual follows a cubic smoothstep
+/// with zero angular slope at both placement and window end, holding the
+/// twist near full briefly, shedding the least twist in the first half,
+/// and settling gently to rest. 0.55 rad is about 31.5 degrees; bounded
+/// residual offset `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`. The legacy quadratic
+/// [`decal_spawn_spin`] stays unchanged for compatibility and tests.
 pub const DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55;
 
 /// World placement for a scorch decal stuck to a surface hit at `point`
@@ -525,6 +534,7 @@ pub fn decal_spawn_pop_eased(age: f32) -> f32 {
 /// rotation stays continuous and monotonic. Always finite, bounded
 /// `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`, non-increasing as `age` grows,
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy quadratic spawn-twist residual kept for compatibility and tests; runtime uses decal_spawn_spin_eased
 pub fn decal_spawn_spin(age: f32) -> f32 {
     if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
         return 0.0;
@@ -535,6 +545,31 @@ pub fn decal_spawn_spin(age: f32) -> f32 {
     let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
     let rest = 1.0 - t;
     DECAL_SPAWN_SPIN_AMP_RAD * rest * rest
+}
+
+/// Eased residual in-plane spawn-twist offset (radians) for a scorch decal
+/// at `age` seconds since placement: 0.0 for non-finite `age` or once
+/// `age >= DECAL_SPAWN_POP_S`; `DECAL_SPAWN_SPIN_AMP_RAD` (0.55 rad) at
+/// `age <= 0.0`; otherwise `t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0)`,
+/// `s = t * t * (3.0 - 2.0 * t)` (cubic smoothstep), and returns
+/// `DECAL_SPAWN_SPIN_AMP_RAD * (1.0 - s)`. The instantaneous angular speed
+/// magnitude `AMP * 6.0 * t * (1.0 - t) / DECAL_SPAWN_POP_S` is zero at both
+/// placement and window end, so the twist holds near full briefly, sheds the
+/// least twist in the first half of the window, and settles softly to rest
+/// in sync with [`decal_spawn_pop_eased`]. Inside the window it stays at or
+/// above the legacy quadratic [`decal_spawn_spin`] residual. Always finite,
+/// bounded `0.0..=DECAL_SPAWN_SPIN_AMP_RAD`, non-increasing as `age` grows,
+/// deterministic. Pure.
+pub fn decal_spawn_spin_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= DECAL_SPAWN_POP_S {
+        return 0.0;
+    }
+    if age <= 0.0 {
+        return DECAL_SPAWN_SPIN_AMP_RAD;
+    }
+    let t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    DECAL_SPAWN_SPIN_AMP_RAD * (1.0 - s)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -695,12 +730,17 @@ pub struct VfxPool {
 /// decal_fade_scale_scaled_eased(age, life_scale) *
 /// decal_spawn_pop_eased(age)`. In sync with that pop, each freshly placed decal
 /// also twists in-plane about its surface normal: the transform rotation is
-/// `base_rot * Quat::from_rotation_y(decal_spawn_spin(age))`, where
-/// [`decal_spawn_spin`] starts at [`DECAL_SPAWN_SPIN_AMP_RAD`] (0.55 rad,
-/// about 31.5 degrees) and eases out as `AMP * (1 - t)^2` to 0 by
-/// [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to 0.0), post-multiplied
+/// `base_rot * Quat::from_rotation_y(decal_spawn_spin_eased(age))`, where
+/// [`decal_spawn_spin_eased`] starts at [`DECAL_SPAWN_SPIN_AMP_RAD`]
+/// (0.55 rad, about 31.5 degrees) and eases out as `AMP * (1 - s)` with
+/// cubic smoothstep `s = t * t * (3 - 2 * t)` to 0 by
+/// [`DECAL_SPAWN_POP_S`] (0.08 s; non-finite age maps to 0.0). Zero angular
+/// slope at both placement and window end holds the twist near full briefly,
+/// sheds the least twist in the first half, and settles gently to rest,
+/// post-multiplied
 /// around local +Y (the surface normal) so the quad stays flush while bursting
-/// into its resting spin angle.
+/// into its resting spin angle. The legacy quadratic [`decal_spawn_spin`]
+/// stays unchanged for compatibility and tests.
 #[derive(Clone, Copy)]
 pub struct Decal {
     pub entity: Entity,
@@ -2963,7 +3003,7 @@ fn update_vfx(
         }
         if let Ok((mut tf, _)) = transforms.get_mut(d.entity) {
             tf.scale = Vec3::splat(d.base_scale * s * decal_spawn_pop_eased(d.age));
-            tf.rotation = d.base_rot * Quat::from_rotation_y(decal_spawn_spin(d.age));
+            tf.rotation = d.base_rot * Quat::from_rotation_y(decal_spawn_spin_eased(d.age));
         }
     }
 
@@ -3226,9 +3266,11 @@ fn emit_event(
 /// [`decal_spawn_pop_eased`]`(age)` (peak `1.25x` at placement settling to
 /// `1.0x` over [`DECAL_SPAWN_POP_S`]). The initial rotation starts at the
 /// full in-plane spawn twist
-/// (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`) and the
+/// (`rotation * Quat::from_rotation_y(decal_spawn_spin_eased(0.0))`) and the
 /// resting `rotation` is stored as the slot's `base_rot` so the decal loop
-/// can ease the twist back to rest via [`decal_spawn_spin`]. No
+/// can ease the twist back to rest via [`decal_spawn_spin_eased`] (cubic
+/// smoothstep residual with zero slope at both placement and window end).
+/// No
 /// spawn/despawn: only mutates the pooled entity's Transform and Visibility.
 #[allow(clippy::too_many_arguments)]
 fn place_decal(
@@ -3258,7 +3300,7 @@ fn place_decal(
     let size = decal_size(jitter01) * scale;
     if let Ok((mut tf, _)) = transforms.get_mut(entity) {
         tf.translation = translation;
-        tf.rotation = rotation * Quat::from_rotation_y(decal_spawn_spin(0.0));
+        tf.rotation = rotation * Quat::from_rotation_y(decal_spawn_spin_eased(0.0));
         tf.scale = Vec3::splat(size);
     }
     if let Ok(mut v) = visibility.get_mut(entity) {
@@ -7048,6 +7090,142 @@ mod tests {
         assert!(
             first_half - second_half >= 0.2,
             "ease-out drop first {first_half} second {second_half}"
+        );
+    }
+
+    #[test]
+    fn decal_spawn_spin_eased_settles_smoothly() {
+        let amp = DECAL_SPAWN_SPIN_AMP_RAD;
+        let s = DECAL_SPAWN_POP_S;
+        assert!((amp - 0.55).abs() < 1e-6, "spin amp {amp}");
+        assert!((s - 0.08).abs() < 1e-6, "spin window {s}");
+        // Non-finite ages settle exactly at zero twist.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(decal_spawn_spin_eased(bad), 0.0, "non-finite age {bad}");
+        }
+        // End of the window and beyond settle exactly at rest.
+        assert_eq!(decal_spawn_spin_eased(s), 0.0);
+        assert_eq!(decal_spawn_spin_eased(s * 1.5), 0.0);
+        // Placement instant and negative age both start at full twist.
+        assert!((decal_spawn_spin_eased(0.0) - amp).abs() < 1e-6);
+        assert!((decal_spawn_spin_eased(-0.05) - amp).abs() < 1e-6);
+        // Quarter points follow amp * (1 - smoothstep(t)).
+        assert!(
+            (decal_spawn_spin_eased(s * 0.25) - amp * 0.84375).abs() < 1e-5,
+            "quarter {}",
+            decal_spawn_spin_eased(s * 0.25)
+        );
+        assert!(
+            (decal_spawn_spin_eased(s * 0.5) - amp * 0.5).abs() < 1e-5,
+            "half {}",
+            decal_spawn_spin_eased(s * 0.5)
+        );
+        assert!(
+            (decal_spawn_spin_eased(s * 0.75) - amp * 0.15625).abs() < 1e-5,
+            "three-quarter {}",
+            decal_spawn_spin_eased(s * 0.75)
+        );
+        // Near the start the twist is held near full; near the end it has
+        // already settled almost completely.
+        let start = decal_spawn_spin_eased(s * 0.01);
+        assert!(
+            start >= amp * 0.999 && start <= amp + 1e-6,
+            "near start {start}"
+        );
+        let end = decal_spawn_spin_eased(s * 0.99);
+        assert!(end >= 0.0 && end <= amp * 1e-3, "near end {end}");
+        // Sweep 100 ascending samples: finite, bounded, non-increasing,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let a = decal_spawn_spin_eased(age);
+            assert!(a.is_finite(), "not finite at {age}: {a}");
+            assert!(
+                (-1e-5..=amp + 1e-5).contains(&a),
+                "out of range at {age}: {a}"
+            );
+            assert!(a <= prev + 1e-5, "increased at {age}: {prev} -> {a}");
+            prev = a;
+        }
+        let probe = s * 0.37;
+        assert_eq!(
+            decal_spawn_spin_eased(probe).to_bits(),
+            decal_spawn_spin_eased(probe).to_bits(),
+            "not deterministic at {probe}"
+        );
+    }
+
+    #[test]
+    fn decal_spawn_spin_eased_matches_legacy_and_smoothsteps_interior() {
+        let amp = DECAL_SPAWN_SPIN_AMP_RAD;
+        let s = DECAL_SPAWN_POP_S;
+        // Endpoint and guard parity with the legacy quadratic residual.
+        for age in [
+            -0.05f32,
+            0.0,
+            s,
+            s * 1.5,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(
+                (decal_spawn_spin_eased(age) - decal_spawn_spin(age)).abs() < 1e-6,
+                "guard parity at {age}: {} vs {}",
+                decal_spawn_spin_eased(age),
+                decal_spawn_spin(age)
+            );
+        }
+        // Interior: smoothstep residual stays clearly above the legacy
+        // quadratic and matches the closed-form values.
+        let expected = [(0.25f32, 0.84375f32), (0.5, 0.5), (0.75, 0.15625)];
+        for (t, factor) in expected {
+            let age = s * t;
+            let eased = decal_spawn_spin_eased(age);
+            let legacy = decal_spawn_spin(age);
+            assert!(
+                eased >= legacy + 0.01,
+                "t {t}: eased {eased} not above legacy {legacy}"
+            );
+            assert!(
+                (eased - amp * factor).abs() < 1e-5,
+                "t {t}: eased {eased} vs {}",
+                amp * factor
+            );
+        }
+        // Sweep the whole window: eased dominates legacy, both finite,
+        // bounded and non-increasing.
+        let mut prev_eased = f32::INFINITY;
+        for i in 0..=100 {
+            let age = s * (i as f32 / 100.0);
+            let eased = decal_spawn_spin_eased(age);
+            let legacy = decal_spawn_spin(age);
+            assert!(eased.is_finite(), "eased not finite at {age}: {eased}");
+            assert!(legacy.is_finite(), "legacy not finite at {age}: {legacy}");
+            assert!(
+                (0.0..=amp + 1e-5).contains(&eased),
+                "eased out of range at {age}: {eased}"
+            );
+            assert!(
+                (0.0..=amp + 1e-5).contains(&legacy),
+                "legacy out of range at {age}: {legacy}"
+            );
+            assert!(
+                eased >= legacy - 1e-6,
+                "eased {eased} below legacy {legacy} at {age}"
+            );
+            assert!(
+                eased <= prev_eased + 1e-5,
+                "eased increased at {age}: {prev_eased} -> {eased}"
+            );
+            prev_eased = eased;
+        }
+        let probe = s * 0.37;
+        assert_eq!(
+            decal_spawn_spin_eased(probe).to_bits(),
+            decal_spawn_spin_eased(probe).to_bits(),
+            "not deterministic at {probe}"
         );
     }
 
