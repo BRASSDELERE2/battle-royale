@@ -53,14 +53,18 @@
 //! [`screenshot_toast_slide_px`] helper is kept for compatibility and tests.
 //! During the final fade tail the toast also drifts upward by up to
 //! [`SCREENSHOT_TOAST_EXIT_PX`] (6 px) as it fades out via the pure guarded
-//! [`screenshot_toast_exit_px`] helper (0 while `timer >=
-//! SCREENSHOT_TOAST_FADE_S`, linear to 6 px at `timer <= 0`, composed with the
-//! arm slide as `slide - exit` so positive Y stays downward). During the final
-//! [`SCREENSHOT_TOAST_FADE_S`] seconds the toast's font size also recedes
-//! linearly by up to [`SCREENSHOT_TOAST_EXIT_SHRINK_FRAC`] (12%, 18 px ->
-//! 15.84 px) via the pure guarded [`screenshot_toast_exit_shrink_scale`]
+//! eased helper [`screenshot_toast_exit_px_eased`] (0 while `timer >=
+//! SCREENSHOT_TOAST_FADE_S`, cubic-smoothstep eased to 6 px at `timer <= 0`,
+//! composed with the arm slide as `slide - exit` so positive Y stays
+//! downward; the legacy linear [`screenshot_toast_exit_px`] helper is kept for
+//! compatibility and tests). During the final [`SCREENSHOT_TOAST_FADE_S`]
+//! seconds the toast's font size also recedes by up to
+//! [`SCREENSHOT_TOAST_EXIT_SHRINK_FRAC`] (12%, 18 px -> 15.84 px) via the
+//! pure guarded [`screenshot_toast_exit_shrink_scale_eased`] smoothstep
 //! multiplier composed with the [`screenshot_toast_font_size_eased`] pop, in
-//! sync with the upward exit float and fade.
+//! sync with the upward exit float and fade (the legacy linear
+//! [`screenshot_toast_exit_shrink_scale`] helper is kept for compatibility and
+//! tests).
 //!
 //! Wiring (see `main.rs`): `crate::screenshot_key::install(&mut app);`
 
@@ -116,14 +120,18 @@ pub const SCREENSHOT_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// Upward exit-float distance (HUD px) of the screenshot toast during its
 /// final fade-out tail: as the toast fades over [`SCREENSHOT_TOAST_FADE_S`]
-/// it also drifts up by this many pixels from rest via
-/// [`screenshot_toast_exit_px`], so it lifts away as it vanishes.
+/// it also drifts up by this many pixels from rest via the cubic-smoothstep
+/// eased [`screenshot_toast_exit_px_eased`] runtime helper (the legacy linear
+/// [`screenshot_toast_exit_px`] helper is kept unchanged for compatibility
+/// and tests), so it lifts away as it vanishes.
 pub const SCREENSHOT_TOAST_EXIT_PX: f32 = 6.0;
 
 /// Fractional font-size recede of the screenshot toast during its final
 /// fade-out tail: as the toast fades over [`SCREENSHOT_TOAST_FADE_S`] its
-/// font size also shrinks linearly by up to this fraction (12%, 18 px ->
-/// 15.84 px) via [`screenshot_toast_exit_shrink_scale`], so it recedes
+/// font size also shrinks by up to this fraction (12%, 18 px -> 15.84 px)
+/// via the cubic-smoothstep eased [`screenshot_toast_exit_shrink_scale_eased`]
+/// runtime helper (the legacy linear [`screenshot_toast_exit_shrink_scale`]
+/// helper is kept unchanged for compatibility and tests), so it recedes
 /// softly as it lifts away.
 pub const SCREENSHOT_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
 
@@ -295,13 +303,42 @@ pub fn screenshot_toast_slide_px_eased(timer: f32) -> f32 {
 /// `SCREENSHOT_TOAST_EXIT_PX` (6 px) as the timer runs from the start of the
 /// fade tail down to 0 (clamping at 6 px for negative timers). Always
 /// finite, bounded `0.0..=SCREENSHOT_TOAST_EXIT_PX`, non-increasing as
-/// `timer` grows, deterministic. Pure.
+/// `timer` grows, deterministic. Pure. Legacy linear curve kept unchanged for
+/// compatibility and tests; runtime uses
+/// [`screenshot_toast_exit_px_eased`].
+#[allow(dead_code)] // legacy linear screenshot-toast exit curve kept for compatibility and tests; runtime uses screenshot_toast_exit_px_eased
 pub fn screenshot_toast_exit_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
     }
     let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
     SCREENSHOT_TOAST_EXIT_PX * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)
+}
+
+/// Eased upward exit-float offset (HUD px, positive = upward drift, applied by
+/// subtracting from `UiTransform.translation` y because negative Y is upward
+/// on screen) of the screenshot toast during its fade-out tail at remaining
+/// `timer` seconds: non-finite `timer` returns 0.0 (no drift); otherwise
+/// `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)`,
+/// `f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`, returning
+/// `SCREENSHOT_TOAST_EXIT_PX * s`. Holds the resting height while `timer >=
+/// SCREENSHOT_TOAST_FADE_S` (0.0 px), eases in and out of the tail with zero
+/// velocity at its start and near expiry, and reaches
+/// `SCREENSHOT_TOAST_EXIT_PX` (6 px) at `timer <= 0`. Matches the legacy
+/// linear [`screenshot_toast_exit_px`] at the hold, expiry and midpoint
+/// (`timer = SCREENSHOT_TOAST_FADE_S * 0.5` -> 3 px), trails linear in the
+/// first half of the tail and leads it in the second. Always finite, bounded
+/// `0.0..=SCREENSHOT_TOAST_EXIT_PX`, non-increasing as `timer` grows,
+/// deterministic. Pure.
+pub fn screenshot_toast_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
+    let f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    SCREENSHOT_TOAST_EXIT_PX * s
 }
 
 /// Font-size recede multiplier of the screenshot toast during its fade-out
@@ -315,13 +352,43 @@ pub fn screenshot_toast_exit_px(timer: f32) -> f32 {
 /// Multiplied with the unchanged [`screenshot_toast_font_size_eased`]`(timer)`
 /// pop when driving the pooled node's `FontSize`. Always finite, bounded
 /// `[1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
-/// non-decreasing as `timer` grows, deterministic. Pure.
+/// non-decreasing as `timer` grows, deterministic. Pure. Legacy linear curve
+/// kept unchanged for compatibility and tests; runtime uses
+/// [`screenshot_toast_exit_shrink_scale_eased`].
+#[allow(dead_code)] // legacy linear screenshot-toast exit curve kept for compatibility and tests; runtime uses screenshot_toast_exit_shrink_scale_eased
 pub fn screenshot_toast_exit_shrink_scale(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 1.0;
     }
     let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
     1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)
+}
+
+/// Eased font-size recede multiplier of the screenshot toast during its
+/// fade-out tail at remaining `timer` seconds: non-finite `timer` returns 1.0
+/// (no shrink); otherwise `remaining = timer.clamp(0.0,
+/// SCREENSHOT_TOAST_FADE_S)`, `f = (1.0 - remaining /
+/// SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0)`, and the cubic smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`, returning `1.0 -
+/// SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * s`. Holds full size while `timer >=
+/// SCREENSHOT_TOAST_FADE_S` (1.0), eases in and out of the recede with zero
+/// velocity at the tail start and near expiry, and reaches `1.0 -
+/// SCREENSHOT_TOAST_EXIT_SHRINK_FRAC` (0.88) at `timer <= 0`. Matches the
+/// legacy linear [`screenshot_toast_exit_shrink_scale`] at the hold, expiry
+/// and midpoint (`timer = SCREENSHOT_TOAST_FADE_S * 0.5` -> 0.94), trails
+/// linear in the first half of the tail and leads it in the second.
+/// Multiplied with the unchanged [`screenshot_toast_font_size_eased`]`(timer)`
+/// pop when driving the pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn screenshot_toast_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S);
+    let f = (1.0 - remaining / SCREENSHOT_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * s
 }
 
 /// Colour of the screenshot confirmation toast at opacity `alpha`: the
@@ -489,10 +556,13 @@ fn screenshot_hotkey(
 /// vertical settle slide ([`screenshot_toast_slide_px_eased`]) through
 /// `UiTransform.translation` y over the same pop window, starting 8 px below
 /// rest at arm and easing quadratically up to 0, then floats it gently upward
-/// during the final fade tail ([`screenshot_toast_exit_px`]) by up to 6 px as
-/// it fades out, with a synced fade-tail font recede
-/// ([`screenshot_toast_exit_shrink_scale`]) by up to 12%. Hidden whenever the
-/// fade envelope is zero.
+/// during the final fade tail via the cubic-smoothstep eased
+/// [`screenshot_toast_exit_px_eased`] by up to 6 px as it fades out, with a
+/// synced fade-tail font recede via the smoothstep
+/// [`screenshot_toast_exit_shrink_scale_eased`] by up to 12% (the legacy
+/// linear [`screenshot_toast_exit_px`] and
+/// [`screenshot_toast_exit_shrink_scale`] helpers stay unchanged for
+/// compatibility and tests). Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
     time: Res<Time>,
     mut toast: ResMut<ScreenshotToast>,
@@ -524,10 +594,10 @@ fn update_screenshot_toast(
     }
     let next_size = FontSize::Px(
         screenshot_toast_font_size_eased(toast.timer)
-            * screenshot_toast_exit_shrink_scale(toast.timer),
+            * screenshot_toast_exit_shrink_scale_eased(toast.timer),
     );
     let slide = screenshot_toast_slide_px_eased(toast.timer);
-    let exit = screenshot_toast_exit_px(toast.timer);
+    let exit = screenshot_toast_exit_px_eased(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
@@ -1537,6 +1607,160 @@ mod tests {
                 fade_prev = s;
             }
         }
+    }
+
+    #[test]
+    fn screenshot_toast_eased_exit_float_and_shrink_settle_smoothly() {
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let exit = SCREENSHOT_TOAST_EXIT_PX;
+        let frac = SCREENSHOT_TOAST_EXIT_SHRINK_FRAC;
+
+        // Pinned fade window, exit distance, and recede fraction.
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((exit - 6.0).abs() < 1e-4, "exit={exit}");
+        assert!((frac - 0.12).abs() < 1e-6, "frac={frac}");
+
+        // Non-finite timers return exactly zero drift and no shrink.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let e = screenshot_toast_exit_px_eased(timer);
+            let s = screenshot_toast_exit_shrink_scale_eased(timer);
+            assert_eq!(e, 0.0, "timer={timer} e={e}");
+            assert_eq!(s, 1.0, "timer={timer} s={s}");
+        }
+
+        // Hold timers at or above the fade window: resting height, full size.
+        for timer in [fade, 1.0_f32, 1.4] {
+            let e = screenshot_toast_exit_px_eased(timer);
+            let s = screenshot_toast_exit_shrink_scale_eased(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} e={e}");
+            assert!((s - 1.0).abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Expiry and negative timers clamp to the full endpoints.
+        for timer in [0.0_f32, -0.2] {
+            let e = screenshot_toast_exit_px_eased(timer);
+            let s = screenshot_toast_exit_shrink_scale_eased(timer);
+            assert!((e - exit).abs() < 1e-6, "timer={timer} e={e}");
+            assert!((s - (1.0 - frac)).abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Quarter progress (f = 0.25, s = 0.15625): eased exit trails linear.
+        let quarter = fade * 0.75;
+        let q_exit = screenshot_toast_exit_px_eased(quarter);
+        let q_shrink = screenshot_toast_exit_shrink_scale_eased(quarter);
+        assert!((q_exit - 0.9375).abs() < 1e-4, "q_exit={q_exit}");
+        assert!((q_shrink - 0.98125).abs() < 1e-5, "q_shrink={q_shrink}");
+
+        // Halfway (f = 0.5, s = 0.5): midpoint preserved.
+        let halfway = fade * 0.5;
+        let h_exit = screenshot_toast_exit_px_eased(halfway);
+        let h_shrink = screenshot_toast_exit_shrink_scale_eased(halfway);
+        assert!((h_exit - 3.0).abs() < 1e-4, "h_exit={h_exit}");
+        assert!((h_shrink - 0.94).abs() < 1e-5, "h_shrink={h_shrink}");
+
+        // Three-quarter progress (f = 0.75, s = 0.84375): eased exit leads.
+        let three_quarter = fade * 0.25;
+        let tq_exit = screenshot_toast_exit_px_eased(three_quarter);
+        let tq_shrink = screenshot_toast_exit_shrink_scale_eased(three_quarter);
+        assert!((tq_exit - 5.0625).abs() < 1e-4, "tq_exit={tq_exit}");
+        assert!((tq_shrink - 0.89875).abs() < 1e-5, "tq_shrink={tq_shrink}");
+
+        // 100-sample ascending sweep: finite, bounded, monotone, deterministic.
+        let mut prev_exit = f32::INFINITY;
+        let mut prev_shrink = f32::NEG_INFINITY;
+        for i in 0..100 {
+            let timer = fade * i as f32 / 99.0;
+            let e = screenshot_toast_exit_px_eased(timer);
+            let s = screenshot_toast_exit_shrink_scale_eased(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!((-1e-5..=exit + 1e-5).contains(&e), "i={i} e={e}");
+            assert!(e <= prev_exit + 1e-5, "i={i} prev={prev_exit} e={e}");
+            prev_exit = e;
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(s >= prev_shrink - 1e-5, "i={i} prev={prev_shrink} s={s}");
+            prev_shrink = s;
+            assert_eq!(e.to_bits(), screenshot_toast_exit_px_eased(timer).to_bits());
+            assert_eq!(
+                s.to_bits(),
+                screenshot_toast_exit_shrink_scale_eased(timer).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = SCREENSHOT_TOAST_FADE_S;
+        let exit = SCREENSHOT_TOAST_EXIT_PX;
+        let frac = SCREENSHOT_TOAST_EXIT_SHRINK_FRAC;
+
+        // Endpoints match the legacy linear helpers.
+        for timer in [0.0_f32, -0.2, fade, 1.0] {
+            let eased_exit = screenshot_toast_exit_px_eased(timer);
+            let legacy_exit = screenshot_toast_exit_px(timer);
+            let eased_shrink = screenshot_toast_exit_shrink_scale_eased(timer);
+            let legacy_shrink = screenshot_toast_exit_shrink_scale(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+
+        // Midpoint is preserved exactly by the symmetric smoothstep.
+        let half = fade * 0.5;
+        let mid_eased = screenshot_toast_exit_px_eased(half);
+        let mid_legacy = screenshot_toast_exit_px(half);
+        let mid_shrink_eased = screenshot_toast_exit_shrink_scale_eased(half);
+        let mid_shrink_legacy = screenshot_toast_exit_shrink_scale(half);
+        assert!((mid_eased - mid_legacy).abs() < 1e-5);
+        assert!((mid_shrink_eased - mid_shrink_legacy).abs() < 1e-5);
+        assert!((mid_eased - exit * 0.5).abs() < 1e-5);
+        assert!((mid_shrink_eased - (1.0 - frac * 0.5)).abs() < 1e-5);
+
+        // First half (f = 0.25): the ease-in trails the linear ramp.
+        let trail = fade * 0.75;
+        let trail_eased_exit = screenshot_toast_exit_px_eased(trail);
+        let trail_legacy_exit = screenshot_toast_exit_px(trail);
+        let trail_eased_shrink = screenshot_toast_exit_shrink_scale_eased(trail);
+        let trail_legacy_shrink = screenshot_toast_exit_shrink_scale(trail);
+        assert!(
+            trail_eased_exit <= trail_legacy_exit - 1e-3,
+            "eased={trail_eased_exit} legacy={trail_legacy_exit}"
+        );
+        assert!(
+            trail_eased_shrink >= trail_legacy_shrink + 1e-4,
+            "eased={trail_eased_shrink} legacy={trail_legacy_shrink}"
+        );
+
+        // Second half (f = 0.75): the ease-out leads the linear ramp.
+        let lead = fade * 0.25;
+        let lead_eased_exit = screenshot_toast_exit_px_eased(lead);
+        let lead_legacy_exit = screenshot_toast_exit_px(lead);
+        let lead_eased_shrink = screenshot_toast_exit_shrink_scale_eased(lead);
+        let lead_legacy_shrink = screenshot_toast_exit_shrink_scale(lead);
+        assert!(
+            lead_eased_exit >= lead_legacy_exit + 1e-3,
+            "eased={lead_eased_exit} legacy={lead_legacy_exit}"
+        );
+        assert!(
+            lead_eased_shrink <= lead_legacy_shrink - 1e-4,
+            "eased={lead_eased_shrink} legacy={lead_legacy_shrink}"
+        );
+
+        // Deterministic repeated evaluation at an interior point.
+        let probe = fade * 0.3;
+        assert_eq!(
+            screenshot_toast_exit_px_eased(probe).to_bits(),
+            screenshot_toast_exit_px_eased(probe).to_bits()
+        );
+        assert_eq!(
+            screenshot_toast_exit_shrink_scale_eased(probe).to_bits(),
+            screenshot_toast_exit_shrink_scale_eased(probe).to_bits()
+        );
     }
 
     #[test]
