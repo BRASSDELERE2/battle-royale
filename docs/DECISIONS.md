@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#879)
+## Client feature/graphics pass (2026-12-15, PRs #394-#880)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5119,6 +5119,33 @@
   `menu_button_label_pulse_color_warms_and_guards` and
   `menu_button_label_color_at_pulses_only_hovered_selected` added (817
   tests at merge).
+- **Crosshair target-lock breathing pulse (#880)**: `hud.rs` adds
+  documented public constants right after `CROSS_TARGET_COLOR`:
+  `CROSS_TARGET_PULSE_COLOR: Color = Color::srgba(1.0, 0.55, 0.38, 1.0)`
+  (crest, brighter warm orange-red) and
+  `CROSS_TARGET_PULSE_RAD_PER_S: f32 = 3.0` (~2.09 s per cycle). Documented
+  pure `pub fn crosshair_target_pulse_color(t: f32) -> Color` right after
+  `crosshair_color`: non-finite `t` returns `CROSS_TARGET_COLOR` exactly
+  (`[1.0, 0.28, 0.22, 0.95]`); otherwise `s = 0.5 + 0.5 * sin(t *
+  CROSS_TARGET_PULSE_RAD_PER_S)` and each sRGBA channel (including alpha)
+  interpolates linearly from `CROSS_TARGET_COLOR` (s = 0 trough) to
+  `CROSS_TARGET_PULSE_COLOR` (s = 1 crest), so `t = 0` sits at the midpoint
+  `(1.0, 0.415, 0.30, 0.975)`; always finite, each channel bounded
+  base..crest, periodic with `TAU / 3.0`, deterministic. Documented pure
+  `pub fn crosshair_color_at(reloading, hit, killed, on_enemy, t) -> Color`
+  right after it returns `crosshair_target_pulse_color(t)` only when
+  `!reloading && !hit && on_enemy`, and every other combination delegates
+  exactly to the unchanged `crosshair_color(reloading, hit, killed,
+  on_enemy)` (reload dim, hit white, kill red-orange, normal colour
+  precedence unchanged). Wired in `update_hud`: `let cross_color =
+  crosshair_color_at(local.reloading > 0.0, show_hit,
+  local.last_hit_killed, on_enemy, t);` replaces the direct
+  `crosshair_color(...)` call; tick loop, gap logic, `on_enemy` raycast and
+  every other HUD branch untouched. Module crosshair docs and nearby
+  comment updated; existing tests unchanged; tests
+  `crosshair_target_pulse_color_breathes_and_guards` and
+  `crosshair_color_at_pulses_only_target_state` added (819 tests at merge
+  combined with #879).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

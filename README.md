@@ -689,7 +689,24 @@ Working, in the current build:
   — within 0.55 m of their centre 0.9 m above their interpolated feet,
   inside weapon range and not blocked by closer world geometry — with
   colour priority reload dim, then hit/kill flash, then enemy-target red,
-  then the normal colour; a pooled amber reload progress bar 46 px wide and
+  then the normal colour; while aiming at a live enemy (not reloading, no
+  hit flash) that red-orange target tint now gently breathes between
+  `CROSS_TARGET_COLOR` (`[1.0, 0.28, 0.22, 0.95]`, trough) and
+  `CROSS_TARGET_PULSE_COLOR` (`[1.0, 0.55, 0.38, 1.0]`, brighter warm
+  crest) at `CROSS_TARGET_PULSE_RAD_PER_S = 3.0` rad/s (~2.09 s cycle) via
+  pure guarded `crosshair_target_pulse_color(t)`: non-finite time returns
+  `CROSS_TARGET_COLOR` exactly, otherwise `s = 0.5 + 0.5 * sin(t * 3.0)`
+  and each sRGBA channel (including alpha) lerps linearly from trough to
+  crest, so `t = 0` sits at the midpoint `(1.0, 0.415, 0.30, 0.975)` and
+  each channel stays bounded base..crest (always finite, periodic with
+  `TAU / 3.0`, deterministic); `crosshair_color_at(reloading, hit, killed,
+  on_enemy, t)` pulses only for `!reloading && !hit && on_enemy` and
+  delegates exactly to the unchanged `crosshair_color` for reloading, hit,
+  kill and normal states, wired in `update_hud` as
+  `crosshair_color_at(local.reloading > 0.0, show_hit,
+  local.last_hit_killed, on_enemy, t)` with the tick loop, gap logic,
+  `on_enemy` raycast and every other HUD branch untouched; a pooled amber
+  reload progress bar 46 px wide and
   4 px tall on a dark translucent backdrop appears 24 px below the
   crosshair while reloading, filling left-to-right by `1 - reloading /
   reload_s` and hidden when not reloading, dead, behind a menu, or with the
