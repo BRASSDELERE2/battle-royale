@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#984)
+## Client feature/graphics pass (2026-12-15, PRs #394-#986)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6569,6 +6569,36 @@
   `screenshot_toast_eased_pop_and_slide_settle_quadratically` and
   `screenshot_toast_eased_matches_legacy_at_ends_and_settles_faster` added
   (existing screenshot tests unchanged; 932 tests at merge).
+- **Quadratic ease-out death screen font pop and settle slide (#986)**:
+  `hud.rs` adds two documented public pure helpers right after their
+  legacy linear counterparts: `pub fn death_font_size_eased(elapsed: f32)
+  -> f32` and `pub fn death_slide_px_eased(elapsed: f32) -> f32`. Guards:
+  non-finite `elapsed` returns `DEATH_BASE_FONT_PX` (28 px) for the font
+  and 0.0 for the slide; otherwise `t = (1.0 - elapsed.max(0.0) /
+  DEATH_POP_S).clamp(0.0, 1.0)` (`DEATH_POP_S = 0.45` s), `s = t * t`;
+  font size is `DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * s)`
+  (`DEATH_POP_SCALE_AMP = 0.25`, i.e. `28 * (1 + 0.25 * s)`) and slide is
+  `DEATH_SLIDE_PX * s` (`DEATH_SLIDE_PX = 10.0`, i.e. `10 * s`). Values:
+  death peak 35 px / 10 px at `elapsed <= 0` unchanged, half-pop 29.75 px
+  / 2.5 px, quarter-elapsed 31.9375 px / 5.625 px, three-quarter-elapsed
+  28.4375 px / 0.625 px, settled (`elapsed >= 0.45`) 28 px / 0 px. The
+  quadratic ease settles faster right after death, has zero slope at the
+  end of the pop window, equals the legacy linear helpers at the
+  endpoints, sits strictly inside them (lower font / smaller slide)
+  between, is bounded `28..=35` px and `0..=10` px, non-increasing with
+  elapsed, finite, deterministic and pure. Runtime wiring in `update_hud`:
+  `FontSize::Px(death_font_size_eased(hud.death_fade_timer))` and
+  `let slide = death_slide_px_eased(hud.death_fade_timer);`; the alpha
+  fade (`death_fade_alpha` / `death_color`), breathing tint/alpha/scale,
+  text and every other HUD system stay unchanged. Legacy linear
+  `death_font_size` / `death_slide_px` keep their bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves. Module docs, constant docs (`DEATH_BASE_FONT_PX`,
+  `DEATH_POP_SCALE_AMP`, `DEATH_POP_S`, `DEATH_SLIDE_PX`) and inline
+  wiring comments updated; tests
+  `death_eased_pop_and_slide_settle_quadratically` and
+  `death_eased_matches_legacy_at_ends_and_settles_faster` added (existing
+  death tests unchanged; 934 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

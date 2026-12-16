@@ -1026,31 +1026,45 @@ Working, in the current build:
   non-positive elapsed is fully transparent), holds fully opaque afterwards
   and resets when alive again, keeping the `YOU DIED` text content, death
   red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged. The death text
-  also pops its font size at death: `death_font_size(elapsed)` returns the
-  28 px base (`DEATH_BASE_FONT_PX`) for non-finite elapsed and otherwise
-  `28.0 * (1.0 + DEATH_POP_SCALE_AMP * t)` with `t = (1.0 -
-  elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)`,
-  `DEATH_POP_SCALE_AMP = 0.25` and `DEATH_POP_S = 0.45` s (peak 35 px at
-  death, decaying linearly to 28 px over the same 0.45 s fade-in window;
-  bounds 28..=35 px). It is wired in `update_hud`'s death branch with
-  `FontSize::Px(death_font_size(hud.death_fade_timer))` alongside the
+  also pops its font size at death on the eased quadratic runtime curve
+  `death_font_size_eased(elapsed)`: non-finite elapsed returns the 28 px
+  base (`DEATH_BASE_FONT_PX`); otherwise `t = (1.0 - elapsed.max(0.0) /
+  DEATH_POP_S).clamp(0.0, 1.0)` (`DEATH_POP_S = 0.45` s), `s = t * t`, and
+  it returns `DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * s)` with
+  `DEATH_POP_SCALE_AMP = 0.25` (`28 * (1 + 0.25 * s)`): peak 35 px at death
+  (`elapsed <= 0`) is unchanged, half-pop 29.75 px, quarter-elapsed
+  31.9375 px, three-quarter-elapsed 28.4375 px, settled (elapsed >= 0.45)
+  28 px. It settles faster right after death than the legacy linear curve
+  with zero slope at the end of the pop window, equals `death_font_size` at
+  the endpoints, sits strictly inside it (lower font) between, bounded
+  28..=35 px, non-increasing with elapsed, finite, deterministic and pure.
+  It is wired in `update_hud`'s death branch with
+  `FontSize::Px(death_font_size_eased(hud.death_fade_timer))` alongside the
   unchanged fade colour, and the spawn size uses `DEATH_BASE_FONT_PX`;
   the fade helper and colours are unchanged. The death text also slides up
-  into place as it fades in via `death_slide_px(elapsed)` with
-  `DEATH_SLIDE_PX = 10.0` (right after `DEATH_POP_S`): non-finite elapsed
-  returns 0.0 px (settled); otherwise `t = (1.0 -
-  elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)` and it returns
-  `DEATH_SLIDE_PX * t`, so at death (`elapsed <= 0`) it starts 10 px below
-  its resting position and rises linearly to 0 over `DEATH_POP_S` (0.45 s,
-  synced with the font-size pop), resting at 0 afterwards; bounded
-  0..=10 px, non-increasing with elapsed, finite and deterministic. It is
-  written to the pooled node's `UiTransform.translation` y as `+slide`
+  into place as it fades in via the eased quadratic runtime curve
+  `death_slide_px_eased(elapsed)` with `DEATH_SLIDE_PX = 10.0` (right after
+  `DEATH_POP_S`): non-finite elapsed returns 0.0 px (settled); otherwise
+  `t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)`, `s = t * t`
+  and it returns `DEATH_SLIDE_PX * s` (`10 * s`), so at death (`elapsed <=
+  0`) it starts 10 px below its resting position (unchanged), half-pop 2.5
+  px, quarter-elapsed 5.625 px, three-quarter-elapsed 0.625 px, settled
+  (elapsed >= 0.45) 0 px. It settles faster right after death with zero
+  slope at the end of the pop window, equals `death_slide_px` at the
+  endpoints, sits strictly inside it (smaller slide) between, bounded
+  0..=10 px, non-increasing with elapsed, finite, deterministic and pure.
+  It is written to the pooled node's `UiTransform.translation` y as
+  `+slide` from `let slide = death_slide_px_eased(hud.death_fade_timer);`
   (positive Y = downward, since screen Y grows downward) only when changed,
   wired via `UiTransform::IDENTITY` on the death text spawn (now a single
   tuple insert with `DeathText` and `Visibility::Hidden`; `text_node` is
   untouched) and an optional `UiTransform` field on the shared `HudTextRow`
   query so only the death row moves; non-death rows have no `UiTransform`
   and are unchanged, as are the existing fade-in, colour and font-size pop.
+  The legacy linear `death_font_size` / `death_slide_px` helpers keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves; module docs, constant docs and inline wiring
+  comments were updated.
   The death text's colour and alpha also gently breathe after (and during)
   the fade-in via the pure guarded `death_text_color_at(elapsed, t)` helper:
   non-finite `elapsed` or `t` returns the unchanged `death_color(elapsed)`
@@ -1070,9 +1084,10 @@ Working, in the current build:
   deterministic. It is wired in `update_hud`'s death text loop as `c.0 =
   death_text_color_at(hud.death_fade_timer, t)` in place of
   `death_color(hud.death_fade_timer)`, while the static `death_color` /
-  `death_fade_alpha` / `death_font_size` / `death_slide_px` helpers,
-  font-size pop, slide-up, visibility and alive reset (`death_fade_timer =
-  0.0`) stay unchanged. In sync with that tint/alpha pulse the label's
+  `death_fade_alpha` helpers, the eased font-size pop and slide-up, the
+  legacy linear `death_font_size` / `death_slide_px` compatibility
+  curves, visibility and alive reset (`death_fade_timer = 0.0`) stay
+  unchanged. In sync with that tint/alpha pulse the label's
   `UiTransform.scale` also breathes via the pure guarded
   `death_text_breath_scale(t)` helper (`DEATH_TEXT_BREATH_SCALE_AMP = 0.02`,
   documented right after `DEATH_TEXT_BREATH_RAD_PER_S`): non-finite `t`
@@ -1087,8 +1102,9 @@ Working, in the current build:
   settle slide translation) as `let scale =
   Vec2::splat(death_text_breath_scale(t)); if tr.scale != scale { tr.scale =
   scale; }`, so `UiTransform.scale` is written only when changed; the
-  translation settle slide, colour pulse (`death_text_color_at`), font pop
-  (`death_font_size`), text, visibility and alive reset stay unchanged.
+  translation settle slide (`death_slide_px_eased`), colour pulse
+  (`death_text_color_at`), eased font pop (`death_font_size_eased`), text,
+  visibility and alive reset stay unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red
