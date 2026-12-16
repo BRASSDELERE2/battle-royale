@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#856)
+## Client feature/graphics pass (2026-12-15, PRs #394-#858)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4803,6 +4803,28 @@
   updated; tests `render_toast_slide_px_settles_and_guards` and
   `render_toast_slide_px_syncs_with_pop_window` added, existing tests
   unchanged (791 tests at merge).
+- **Kill-feed row slide-in (#858)**: `hud.rs` adds documented public
+  constant `FEED_SLIDE_PX: f32 = 12.0` right after `FEED_FADE_IN_S` (0.15)
+  and documented pure `pub fn feed_slide_px(age: f32) -> f32` right after
+  `feed_fade_in_alpha`: non-finite `age` returns 0.0; `age >=
+  FEED_FADE_IN_S` returns 0.0; `age <= 0.0` returns `FEED_SLIDE_PX`;
+  otherwise `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)` and it returns
+  `FEED_SLIDE_PX * (1.0 - t)`. A fresh row starts 12 px left of its
+  resting spot and slides linearly right to 0 over `FEED_FADE_IN_S`
+  (0.15 s) in sync with the fade-in alpha (`feed_fade_in_alpha`); always
+  finite, bounded `0.0..=12.0` px, non-increasing as age grows,
+  deterministic. `spawn_hud`'s feed loop insert tuple now adds
+  `UiTransform::IDENTITY` alongside `FeedRow(i)`, `Visibility::Hidden`
+  and `Name`; the `update_hud` pooled kill-feed query `p4` was extended
+  with `&mut UiTransform`, its loop pattern binds `tr`, computes
+  `let slide = feed_slide_px(*age);` and writes
+  `Val2::new(Val::Px(-slide), Val::Px(0.0))` to `tr.translation` only when
+  changed (negative X = left on screen because screen X grows rightward);
+  hidden `else` branch and all other HUD branches/systems untouched.
+  Module Kill feed bullet and the comment above the kill-feed loop
+  updated; tests `feed_slide_px_slides_in_and_guards` and
+  `feed_slide_px_syncs_with_fade_in_window` added, existing tests
+  unchanged (793 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
