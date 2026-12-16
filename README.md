@@ -1373,11 +1373,23 @@ Working, in the current build:
   gentle breathing pulse (multiplier 0.78..1.0 at 8.0 rad/s, non-finite
   time using the midpoint factor and zero when hidden/expired so the fade
   tail is respected), and its font size now also pops at match start from
-  the 84 px base up to 105 px (`84 * 1.25`) via `fight_banner_font_size`,
-  decaying linearly back to 84 px over 0.3 s of banner age
-  (`FIGHT_BANNER_POP_S`; elapsed = duration - timer, with timer > duration
-  clamping to the peak and non-finite or non-positive inputs resting at
-  84 px), and its tint now also breathes in sync with that alpha pulse via
+  the 84 px base up to the unchanged 105 px peak (`84 * 1.25`) via the
+  pure guarded `fight_banner_font_size_eased(timer, duration)` helper,
+  settling back to 84 px along a quadratic ease over 0.3 s of banner age
+  (`FIGHT_BANNER_POP_S`, `FIGHT_BANNER_POP_SCALE_AMP = 0.25`;
+  `FIGHT_BANNER_BASE_FONT_PX = 84`): non-finite `timer` or `duration`, or
+  timer <= 0 or duration <= 0, rest at 84 px; otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)` and
+  `s = t * t` return `84 * (1.0 + 0.25 * s)` (arm-time peak 105 px with
+  over-armed timers clamped at the peak; 89.25 px at 0.15 s elapsed,
+  95.8125 px at 0.075 s, 85.3125 px at 0.225 s, 84 px settled at
+  elapsed >= 0.3 s or timer <= 0). Equal to the legacy linear
+  `fight_banner_font_size` at the endpoints, it settles faster right after
+  arming, stays strictly inside the legacy curve between the endpoints,
+  and has zero slope at the end of the pop window; bounded 84.0..=105.0,
+  non-decreasing as timer grows toward duration, finite and deterministic,
+  and its tint now also breathes in sync with that alpha pulse via
   `fight_banner_tint_at(t)`: non-finite `t` returns the base
   `FIGHT_BANNER_RGB = [1.0, 0.85, 0.3]` (trough), otherwise
   `s = 0.5 + 0.5 * sin(t * 8.0)` interpolates each channel from base to
@@ -1418,12 +1430,15 @@ Working, in the current build:
   timer runs from fade start down to 0, clamping at 0.90 for negative
   timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
   non-decreasing as timer grows, finite deterministic), multiplied with the
-  unchanged `fight_banner_font_size` pop in `update_hud`
-  (`FontSize::Px(fight_banner_font_size(hud.fight_banner_timer,
+  eased `fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)`
+  pop in `update_hud`
+  (`FontSize::Px(fight_banner_font_size_eased(hud.fight_banner_timer,
   FIGHT_BANNER_S) * fight_banner_exit_shrink_scale(hud.fight_banner_timer))`),
   so the live size spans 75.6 px (expiry) .. 105 px (peak) and the 0.3 s pop
   settles at timer 0.6 before the 0.35 s fade tail starts; alpha pulse, tint
-  breath, text, slide, exit float and visibility are unchanged, while the
+  breath, text, slide, exit float and visibility are unchanged, the legacy
+  linear `fight_banner_font_size` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]`, while the
   0.3 s slide-in rise window (ends at timer 0.6) never overlaps
   the 0.35 s fade tail, and an "EQUIPPED {weapon}"
   toast confirms weapon
