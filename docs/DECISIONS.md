@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#932)
+## Client feature/graphics pass (2026-12-15, PRs #394-#935)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5798,6 +5798,47 @@
   `equip_toast_exit_shrink_scale_recedes_in_fade_and_guards` and
   `equip_toast_exit_shrink_scale_composes_with_weapon_pop` added (existing
   tests unchanged; 875 tests at merge).
+- **Zone banner fade-tail font recede (#934)**: `hud.rs` adds documented
+  public constant `ZONE_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10` right after
+  `ZONE_BANNER_EXIT_PX` (6.0) and documented pure
+  `pub fn zone_banner_exit_shrink_scale(timer: f32) -> f32` right after
+  `zone_banner_exit_px`: non-finite `timer` returns 1.0 (no shrink);
+  otherwise `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)` (`0.6`) and
+  it returns `1.0 - 0.10 * (1.0 - remaining / 0.6)`. The banner holds full
+  size while `timer >= 0.6`, recedes linearly to 0.90 as the timer runs from
+  the fade start (0.6 s) down to 0, and clamps at 0.90 for negative timers;
+  bounded `[0.90, 1.0]`, positive, non-decreasing as `timer` grows, finite
+  and deterministic. Wired in `update_hud`'s zone banner block as
+  `FontSize::Px(zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S)
+  * zone_banner_exit_shrink_scale(hud.zone_banner_timer))`, composed with
+  the unchanged arm-time font pop (`ZONE_BANNER_BASE_FONT_PX` 26.0,
+  `ZONE_BANNER_POP_SCALE_AMP` 0.22 peak 31.72 px, `ZONE_BANNER_POP_S` 0.3;
+  `ZONE_BANNER_S` 2.5, pop settles at timer 2.2 before the 0.6 s fade tail
+  starts), so the live font size spans 23.4 px (26 * 0.90 at expiry) ..
+  31.72 px (peak); alpha pulse, tint breath, text, slide, exit float and
+  visibility unchanged. Module docs and zone banner block comment updated;
+  tests `zone_banner_exit_shrink_scale_recedes_in_fade_and_guards` and
+  `zone_banner_exit_shrink_scale_composes_with_font_pop` added (existing
+  tests unchanged; 877 tests at merge).
+- **Menu footer hint synchronized bob (#935)**: `menu.rs` adds documented
+  public constant `FOOTER_HINT_BOB_PX: f32 = 1.5` right after
+  `FOOTER_HINT_BREATH_RAD_PER_S` (1.75) and documented pure
+  `pub fn footer_hint_bob_px(t: f32) -> f32` right after
+  `footer_hint_color`: non-finite `t` returns 0.0 exactly; otherwise
+  `s = 0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)` (same phase as
+  the tint breath: 0 at trough, 1 at crest) and it returns
+  `FOOTER_HINT_BOB_PX * s`, rising from 0 px at the tint trough to 1.5 px
+  at the tint crest; bounded 0.0..=1.5 px, non-negative, periodic with
+  `TAU / 1.75` (~3.59 s), finite and deterministic. In `spawn_menu` the
+  footer hint entity now inserts `(FooterHintText, UiTransform::IDENTITY)`;
+  `pulse_footer_hint` queries `(&mut TextColor, &mut UiTransform),
+  With<FooterHintText>` and writes `TextColor` plus
+  `UiTransform.translation = Val2::new(Val::Px(0.0), Val::Px(-bob))`
+  (negative Y = upward on screen) only when changed (translation
+  x/scale/rotation and tint breath untouched); install registration,
+  color helpers and existing tests unchanged. Module docs updated; tests
+  `footer_hint_bob_px_rises_bounded_and_guards` and
+  `footer_hint_bob_px_is_periodic_and_bounded` added (879 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

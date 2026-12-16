@@ -216,6 +216,20 @@ Working, in the current build:
   when changed, registered right after `pulse_wordmark` in the chained
   Update tuple; the spawn colour literal `Color::srgb(0.65, 0.65, 0.68)`,
   version label, wordmark/splash helpers and footer layout stay unchanged.
+  The footer controls hint now also bobs gently upward in sync with its tint
+  breath via the pure guarded `footer_hint_bob_px(t)` helper
+  (`FOOTER_HINT_BOB_PX = 1.5`): non-finite `t` returns 0.0 exactly;
+  otherwise `s = 0.5 + 0.5 * sin(t * 1.75)` (same phase as the tint breath:
+  0 at the trough, 1 at the crest) and it returns `FOOTER_HINT_BOB_PX * s`
+  (`1.5 * (0.5 + 0.5 * sin(t * 1.75))`), so the hint sits at 0 px at the
+  tint trough and rises to 1.5 px at the tint crest (bounded 0.0..=1.5 px,
+  non-negative, periodic with `TAU / 1.75` ~3.59 s, finite deterministic).
+  In `spawn_menu` the footer hint entity now inserts `(FooterHintText,
+  UiTransform::IDENTITY)` and `pulse_footer_hint` queries `(&mut TextColor,
+  &mut UiTransform), With<FooterHintText>`, writing
+  `UiTransform.translation = Val2::new(Val::Px(0.0), Val::Px(-bob))`
+  (negative Y = upward on screen) alongside the `TextColor` write only when
+  changed; translation x/scale/rotation and the tint breath stay unchanged.
   The full-screen dark warm backdrop overlay behind the menu content now
   also gently breathes its alpha around `MENU_BACKDROP_ALPHA_BASE = 0.40`
   by `+/-MENU_BACKDROP_BREATH_AMP` (0.05) at
@@ -1036,9 +1050,23 @@ Working, in the current build:
   timer grows, finite and deterministic), composed on the same
   `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
   screen) so fading warnings lift away rather than just dissolving in
-  place, while the 0.3 s slide-in pop window (ends at timer 2.2) never
-  overlaps the 0.6 s fade tail and its alpha pulse, tint breath, font pop,
-  text and visibility stay unchanged, and its tint now
+  place, and during that same final `ZONE_BANNER_FADE_S` (0.6 s) fade tail
+  the banner's font size also recedes linearly by up to
+  `ZONE_BANNER_EXIT_SHRINK_FRAC = 0.10` (10%: 26 px down to 23.4 px at
+  expiry) via the pure guarded `zone_banner_exit_shrink_scale(timer)`
+  helper (`remaining = timer.clamp(0.0, 0.6)`, returning `1.0 - 0.10 *
+  (1.0 - remaining / 0.6)`; 1.0 while timer >= 0.6, receding linearly to
+  0.90 as timer runs from fade start down to 0, clamping at 0.90 for
+  negative timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
+  non-decreasing as timer grows, finite deterministic), multiplied with the
+  unchanged `zone_banner_font_size` pop in `update_hud`
+  (`FontSize::Px(zone_banner_font_size(hud.zone_banner_timer,
+  ZONE_BANNER_S) * zone_banner_exit_shrink_scale(hud.zone_banner_timer))`),
+  so the live size spans 23.4 px (expiry) .. 31.72 px (peak) and the 0.3 s
+  pop settles at timer 2.2 before the 0.6 s fade tail starts; alpha pulse,
+  tint breath, text, slide, exit float and visibility are unchanged; the
+  0.3 s slide-in pop window (ends at timer 2.2) still never overlaps the
+  0.6 s fade tail, and its tint now
   also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
   non-finite `t` returns the base `ZONE_BANNER_RGB = [1.0, 0.55, 0.22]`
   (trough), otherwise `s = 0.5 + 0.5 * sin(t * 6.0)` interpolates each
