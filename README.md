@@ -460,10 +460,37 @@ Working, in the current build:
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
   1.2 s, fading out over its final 0.4 s, positioned above the F12
-  screenshot toast (bottom 104 px vs 72 px). While visible, this audio
-  toast's fade envelope is modulated by a gentle breathing alpha pulse
-  (multiplier 0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero
-  when hidden or expired so the fade tail and hide gate are respected), and
+  screenshot toast (bottom 104 px vs 72 px). Its fade alpha is eased by the
+  public pure helper `audio_toast_alpha_eased(timer)`: non-finite or
+  non-positive timers return 0.0; otherwise fade progress
+  `f = (timer / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)`
+  (`AUDIO_TOAST_FADE_S = 0.4`) is shaped by the cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `s`. It holds 1.0 for
+  timer >= 0.4 and reaches 0.0 at timer <= 0 (negative timers clamp),
+  matches the legacy linear `audio_toast_alpha` at the endpoints and the
+  midpoint (timer 0.2, `f = s = 0.5` -> 0.5), stays brighter early in the
+  fade (timer 0.3, `f = 0.75`, `s = 0.84375` vs legacy 0.75) and dimmer
+  near expiry (timer 0.1, `f = 0.25`, `s = 0.15625` vs legacy 0.25) with
+  zero velocity at the start of the fade tail and at expiry; always finite,
+  bounded 0.0..=1.0, non-decreasing as `timer` grows, deterministic and
+  pure. While visible, that eased fade envelope is modulated by a gentle
+  breathing alpha pulse via the public pure helper
+  `audio_toast_pulse_alpha_eased(timer, t)`: `base =
+  audio_toast_alpha_eased(timer)`, returning 0.0 when `base <= 0.0` (so the
+  fade tail and hide gate are respected); non-finite `t` uses 0.0,
+  otherwise `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)`
+  (`AUDIO_TOAST_PULSE_RAD_PER_S = 6.0`) and it returns
+  `base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)`
+  (`AUDIO_TOAST_PULSE_MIN = 0.78`), so the pulse crest equals `base` and the
+  trough is `base * 0.78` (at timer 0.2, eased base 0.5: crest 0.5, trough
+  0.39, non-finite `t` midpoint factor 0.89 -> 0.445), always within
+  `base * 0.78..=base`, zero when `base` is zero, periodic with
+  `TAU / 6.0`, finite, deterministic and pure. `update_audio_toast` reads
+  `let alpha = audio_toast_pulse_alpha_eased(toast.timer, t);` with the
+  fade/exit/slide/pop/tint and hidden branch unchanged. The legacy linear
+  `audio_toast_alpha` and `audio_toast_pulse_alpha` keep their
+  bodies/signatures unchanged as compatibility/test curves (no dead-code
+  attribute needed), and
   its text is now tinted per state via `audio_toast_tint_rgb` (exact-line,
   case-sensitive match: warm coral `[1.0, 0.62, 0.5]` for `AUDIO MUTED`,
   green `[0.62, 1.0, 0.72]` for `AUDIO ON`, cyan `[0.55, 0.9, 1.0]` for
@@ -479,8 +506,8 @@ Working, in the current build:
   every channel bounded between base and 1.0; white default text stays
   white; period TAU/6.0), wired in `update_audio_toast` as
   `audio_toast_tint_at(&toast.text, t)` in place of
-  `audio_toast_tint_rgb(&toast.text)` with `audio_toast_alpha`,
-  `audio_toast_pulse_alpha` and `audio_toast_tint_rgb` unchanged, and its
+  `audio_toast_tint_rgb(&toast.text)` with `audio_toast_tint_rgb`
+  unchanged, and its
   font size now pops at arm time from the 18 px base
   (`AUDIO_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
   `AUDIO_TOAST_POP_SCALE_AMP = 0.22`) and settles quadratically back to
@@ -551,8 +578,9 @@ Working, in the current build:
   audio_toast_exit_shrink_scale_eased(toast.timer))` and drives the slide
   with `let slide = audio_toast_slide_px_eased(toast.timer);`, so the live
   font size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well
-  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint
-  and hidden-branch logic are unchanged. The legacy linear helpers
+  before the 0.4 s fade tail starts). Pop, slide, tint and hidden-branch
+  logic are unchanged (the fade alpha and breathing pulse use the eased
+  helpers above). The legacy linear helpers
   `audio_toast_font_size`, `audio_toast_slide_px`,
   `audio_toast_exit_px` and `audio_toast_exit_shrink_scale` keep their
   bodies/signatures unchanged (no dead-code attribute needed) as
@@ -1444,47 +1472,67 @@ Working, in the current build:
   `update_hud`'s fight banner block (`fight_banner_color_at(
   hud.fight_banner_timer, FIGHT_BANNER_S, t)`) in place of the old inline
   gold colour, while its alpha pulse, fade envelope, text and visibility
-  stay unchanged, and its position also rises into place at arm via
-  `fight_banner_slide_px(timer, duration)` with `FIGHT_BANNER_SLIDE_PX =
-  14.0`: at arm (`timer = duration`, base `FIGHT_BANNER_S` = 0.9 s) the
-  banner starts 14 px below rest and slides linearly up to 0 over
-  `FIGHT_BANNER_POP_S` (0.3 s, settled by timer 0.6; f32 rounding near 0.6
-  may leave a tiny epsilon), written to the pooled node's
-  `UiTransform.translation` y as `+slide` (positive Y = downward because
-  screen Y grows downward) only when changed; non-finite timer/duration or
-  non-positive duration -> 0, timers past duration clamp at 14 px,
-  settled/negative -> 0, bounded 0..=14 px, non-decreasing as timer grows
-  toward duration, in sync with the font-size pop; during the final
-  `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the banner also drifts upward by
-  up to `FIGHT_BANNER_EXIT_PX = 6.0` px via the pure guarded
-  `fight_banner_exit_px(timer)` helper (`remaining = timer.clamp(0.0,
-  0.35)`, returning `6.0 * (1.0 - remaining / 0.35)`; 0 while timer >= 0.35,
-  ramping linearly from 0 to 6 px as timer runs from the start of the fade
-  tail 0.35 s down to 0, clamping at 6 px for negative timers; non-finite
-  timer -> 0.0; bounded 0.0..=6.0, non-increasing as timer grows, finite
-  and deterministic), composed on the same `UiTransform.translation` y as
-  `slide - exit` (negative Y = upward drift on screen during the fade tail)
-  so the fading banner lifts away rather than just dissolving in place,
-  and during that same final `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the
-  banner's font size also recedes linearly by up to
+  stay unchanged, and its position also rises into place at arm via the
+  public pure `fight_banner_slide_px_eased(timer, duration)` helper with
+  `FIGHT_BANNER_SLIDE_PX = 14.0`: same guards as `fight_banner_slide_px`
+  (non-finite timer/duration or non-positive duration -> 0.0); otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)`
+  (`FIGHT_BANNER_POP_S = 0.3`), `rest = 1.0 - t`, returning
+  `FIGHT_BANNER_SLIDE_PX * rest * rest` (quadratic ease-out). At arm
+  (`timer = duration`, base `FIGHT_BANNER_S` = 0.9 s) the banner starts
+  14 px below rest and settles quadratically to 0 over `FIGHT_BANNER_POP_S`
+  (settled by timer 0.6): timer >= duration (arm/over-armed) -> 14 px,
+  elapsed 25% / 50% / 75% of the pop window -> 7.875 / 3.5 / 0.875 px
+  (legacy 10.5 / 7.0 / 3.5 px), elapsed >= pop or settled/negative -> 0 px;
+  equal to the legacy linear `fight_banner_slide_px` at the endpoints,
+  faster initial settle with zero slope at the pop end, strictly inside the
+  legacy curve between, bounded 0..=14 px, non-increasing as elapsed grows
+  (non-decreasing as timer grows toward duration), finite, deterministic and
+  pure, written to the pooled node's `UiTransform.translation` y as `+slide`
+  (positive Y = downward because screen Y grows downward) only when changed.
+  During the final `FIGHT_BANNER_FADE_S` (0.35 s) fade tail the banner also
+  drifts upward by up to `FIGHT_BANNER_EXIT_PX = 6.0` px via the public pure
+  `fight_banner_exit_px_eased(timer)` helper: non-finite timer -> 0.0;
+  otherwise `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)`,
+  `f = (1.0 - remaining / FIGHT_BANNER_FADE_S).clamp(0.0, 1.0)`, cubic
+  smoothstep `s = f * f * (3.0 - 2.0 * f)`, returning `6.0 * s`. It holds
+  0 px while timer >= 0.35 and reaches 6 px at timer <= 0 (negative timers
+  clamp there) with zero velocity at the tail start and expiry, matching
+  legacy `fight_banner_exit_px` at the endpoints and midpoint (timer 0.175,
+  `f = s = 0.5` -> 3.0 px), trailing it at timer 0.2625 (`f = 0.25`,
+  `s = 0.15625` -> 0.9375 px) and leading it at timer 0.0875 (`f = 0.75`,
+  `s = 0.84375` -> 5.0625 px); bounded 0.0..=6.0, non-increasing as timer
+  grows, finite, deterministic and pure. It is composed on the same
+  `UiTransform.translation` y as `slide - exit` (negative Y = upward drift
+  on screen during the fade tail) so the fading banner lifts away rather
+  than just dissolving in place. During that same final `FIGHT_BANNER_FADE_S`
+  (0.35 s) fade tail the banner's font size also recedes by up to
   `FIGHT_BANNER_EXIT_SHRINK_FRAC = 0.10` (10%: 84 px -> 75.6 px at expiry)
-  via the pure guarded `fight_banner_exit_shrink_scale(timer)` helper
-  (`remaining = timer.clamp(0.0, 0.35)`, returning `1.0 - 0.10 * (1.0 -
-  remaining / 0.35)`; 1.0 while timer >= 0.35, receding linearly to 0.90 as
-  timer runs from fade start down to 0, clamping at 0.90 for negative
-  timers; non-finite timer -> 1.0; bounded 0.90..=1.0, positive,
-  non-decreasing as timer grows, finite deterministic), multiplied with the
-  eased `fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)`
-  pop in `update_hud`
-  (`FontSize::Px(fight_banner_font_size_eased(hud.fight_banner_timer,
-  FIGHT_BANNER_S) * fight_banner_exit_shrink_scale(hud.fight_banner_timer))`),
-  so the live size spans 75.6 px (expiry) .. 105 px (peak) and the 0.3 s pop
-  settles at timer 0.6 before the 0.35 s fade tail starts; alpha pulse, tint
-  breath, text, slide, exit float and visibility are unchanged, the legacy
-  linear `fight_banner_font_size` keeps its body/signature unchanged and is
-  marked `#[allow(dead_code)]`, while the
-  0.3 s slide-in rise window (ends at timer 0.6) never overlaps
-  the 0.35 s fade tail, and an "EQUIPPED {weapon}"
+  via the public pure `fight_banner_exit_shrink_scale_eased(timer)` helper:
+  non-finite timer -> 1.0 (no shrink); otherwise same `remaining`/`f`/
+  smoothstep `s` as the exit float, returning `1.0 - 0.10 * s`. It holds
+  1.0 while timer >= 0.35 and reaches 0.90 at timer <= 0, matching legacy
+  `fight_banner_exit_shrink_scale` at the endpoints and midpoint (timer
+  0.175 -> 0.95), staying larger at timer 0.2625 (0.984375) and shrinking
+  further at timer 0.0875 (0.915625), with zero velocity at the tail start
+  and expiry; bounded 0.90..=1.0, positive, non-decreasing as timer grows,
+  finite, deterministic and pure. `update_hud` multiplies it with the eased
+  `fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)`
+  pop via `FontSize::Px(fight_banner_font_size_eased(hud.fight_banner_timer,
+  FIGHT_BANNER_S) * fight_banner_exit_shrink_scale_eased(hud.fight_banner_timer))`
+  and drives the slide and exit with
+  `let slide = fight_banner_slide_px_eased(hud.fight_banner_timer, FIGHT_BANNER_S);`
+  and `let exit = fight_banner_exit_px_eased(hud.fight_banner_timer);`, so
+  the live size spans 75.6 px (expiry) .. 105 px (peak) and the 0.3 s pop
+  settles at timer 0.6 before the 0.35 s fade tail starts (the 0.3 s
+  slide-in rise window ends at timer 0.6 and never overlaps the 0.35 s fade
+  tail). Colour/pulse alpha (`fight_banner_color_at`, `fight_banner_pulse_alpha`),
+  tint breath, text and visibility are unchanged. The legacy linear
+  `fight_banner_font_size`, `fight_banner_slide_px`, `fight_banner_exit_px`
+  and `fight_banner_exit_shrink_scale` keep their bodies/signatures
+  unchanged; `fight_banner_font_size` and the three legacy slide/exit
+  helpers are marked `#[allow(dead_code)]`, and an "EQUIPPED {weapon}"
   toast confirms weapon
   switches, now appending the weapon's magazine size, total damage per
   shot, fire mode, reload time and headshot multiplier, e.g.

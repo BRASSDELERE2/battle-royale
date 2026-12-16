@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1015)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1018)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7086,6 +7086,80 @@
   comment updated; tests `render_toast_eased_alpha_settles_smoothly` and
   `render_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing render tests unchanged; 964 tests at merge).
+- **Eased audio toast fade alpha and pulse (#1017)**: `audio.rs` adds two
+  documented public pure helpers right after their legacy counterparts:
+  `pub fn audio_toast_alpha_eased(timer: f32) -> f32` and
+  `pub fn audio_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32`.
+  Alpha guards return 0.0 for non-finite or non-positive `timer`;
+  otherwise fade progress `f = (timer / AUDIO_TOAST_FADE_S).clamp(0.0,
+  1.0)` (`AUDIO_TOAST_FADE_S = 0.4`), cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `s`. Hold and endpoints
+  unchanged: `timer >= 0.4` -> 1.0, `timer <= 0` (negative timers clamp)
+  -> 0.0, midpoint timer 0.2 (`f = s = 0.5`) -> 0.5 equal to legacy
+  `audio_toast_alpha`, while staying brighter early in the fade (timer
+  0.3, `f = 0.75`, `s = 0.84375` vs legacy 0.75) and fading gently near
+  expiry (timer 0.1, `f = 0.25`, `s = 0.15625` vs legacy 0.25) with zero
+  velocity at the start of the fade tail and at expiry; bounded
+  `0.0..=1.0`, non-decreasing as `timer` grows, finite, deterministic and
+  pure. Pulse takes `base = audio_toast_alpha_eased(timer)`, returns 0.0
+  when `base <= 0.0`; non-finite `t` uses 0.0, otherwise
+  `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)`
+  (`AUDIO_TOAST_PULSE_RAD_PER_S = 6.0`) and returns
+  `base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)`
+  (`AUDIO_TOAST_PULSE_MIN = 0.78`): crest `base`, trough `base * 0.78`
+  (timer 0.2 eased base 0.5: crest 0.5, trough 0.39, non-finite `t`
+  midpoint factor 0.89 -> 0.445), always within `base * 0.78..=base`, zero
+  when `base` is zero, periodic with `TAU / 6.0`, finite, deterministic and
+  pure. Runtime wiring in `update_audio_toast`:
+  `let alpha = audio_toast_pulse_alpha_eased(toast.timer, t);` replacing
+  `audio_toast_pulse_alpha(toast.timer, t)`, with fade/exit/slide/pop/tint,
+  hide gate and hidden branch unchanged. The legacy linear
+  `audio_toast_alpha` and `audio_toast_pulse_alpha` keep their
+  bodies/signatures unchanged (no dead-code attribute needed). Module docs,
+  constant docs (`AUDIO_TOAST_FADE_S`), helper docs and the
+  `update_audio_toast` doc comment updated; tests
+  `audio_toast_eased_alpha_settles_smoothly` and
+  `audio_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing audio tests unchanged; 966 tests at merge).
+- **Eased fight banner settle slide and exit float/shrink (#1018)**: `hud.rs`
+  adds three documented public pure helpers right after their legacy
+  counterparts: `fight_banner_slide_px_eased(timer, duration)`,
+  `fight_banner_exit_px_eased(timer)` and
+  `fight_banner_exit_shrink_scale_eased(timer)`. Slide: guards
+  `!timer.is_finite() || !duration.is_finite() || duration <= 0.0` -> 0.0;
+  otherwise `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)` (`0.3`),
+  `rest = 1.0 - t`, returning `FIGHT_BANNER_SLIDE_PX * rest * rest` (`14.0`,
+  quadratic ease-out). Equal to legacy at arm/over-armed (`timer >= duration`
+  -> 14 px) and once `elapsed >= 0.3` (0 px), faster initial settle with
+  zero slope at the end of the pop window and strictly inside legacy
+  between: elapsed 25 / 50 / 75% of the window -> 7.875 / 3.5 / 0.875 px
+  (legacy 10.5 / 7.0 / 3.5 px); bounded `0.0..=14.0`, non-increasing as
+  elapsed grows, deterministic. Exit float/shrink: non-finite timer ->
+  0.0 / 1.0; otherwise `remaining = timer.clamp(0.0, FIGHT_BANNER_FADE_S)`
+  (`0.35`), `f = (1.0 - remaining / 0.35).clamp(0.0, 1.0)`, cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `FIGHT_BANNER_EXIT_PX * s`
+  (`6.0`) and `1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC * s` (`0.10`). Hold
+  timer >= 0.35 -> 0 px / 1.0; expiry timer <= 0 -> 6 px / 0.90; midpoint
+  timer 0.175 -> 3.0 px / 0.95 equal legacy; timer 0.2625 -> 0.9375 px /
+  0.984375 (trails legacy); timer 0.0875 -> 5.0625 px / 0.915625 (leads
+  legacy); zero velocity at tail start and expiry; bounded `0.0..=6.0` /
+  `0.90..=1.0`, exit non-increasing and shrink non-decreasing as timer
+  grows, deterministic. Runtime wiring in `update_hud`: font size
+  `fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S) *
+  fight_banner_exit_shrink_scale_eased(hud.fight_banner_timer)`, slide
+  `fight_banner_slide_px_eased(hud.fight_banner_timer, FIGHT_BANNER_S)`,
+  exit `fight_banner_exit_px_eased(hud.fight_banner_timer)`, composed
+  unchanged as `slide - exit` (positive Y downward); colour/pulse alpha
+  (`fight_banner_color_at`), font pop, text and visibility unchanged.
+  Legacy linear `fight_banner_slide_px`, `fight_banner_exit_px` and
+  `fight_banner_exit_shrink_scale` keep bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]`. Module docs, constant docs
+  (`FIGHT_BANNER_FADE_S`, `FIGHT_BANNER_SLIDE_PX`, `FIGHT_BANNER_EXIT_PX`,
+  `FIGHT_BANNER_EXIT_SHRINK_FRAC`), helper docs and inline comments updated;
+  tests `fight_banner_eased_slide_and_exit_settle_smoothly` and
+  `fight_banner_eased_slide_and_exit_match_legacy_and_settle_faster` added
+  (existing hud tests unchanged; 968 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
