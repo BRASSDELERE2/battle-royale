@@ -96,6 +96,19 @@
 //! 9.7) is kept as-is and built on with 1.10 post-saturation grading
 //! (same pass, no extra cost). `BR_PRESET=low|medium|high` forces the
 //! preset for screenshot/bench captures, `BR_AA=` still overrides AA.
+//!
+//! Breathing daylight (graphics polish): the runtime sun and ambient sky-fill
+//! tints drift slowly through pure guarded helpers [`sun_color_at`] and
+//! [`ambient_color_at`] (rates [`SUN_LIGHT_BREATH_RAD_PER_S`] ~17 s and
+//! [`AMBIENT_LIGHT_BREATH_RAD_PER_S`] ~23 s, incommensurate so warmth drifts
+//! against the sky fill). Amplitudes are subtle and the midpoint of each
+//! cool/warm pair equals the legacy static tint ([`sun_color`] /
+//! [`ambient_color`]); non-finite time falls back to the base tint. The
+//! `breathe_daylight` Update system writes only the colours every frame
+//! (after `apply_preset_side_effects`), never illuminance, shadows,
+//! brightness, or transforms. Zero preset dependence (identical on
+//! Low/Medium/High so F2 does not pop) and negligible frame cost; the sky
+//! dome keeps its startup-baked static base tint.
 
 use std::sync::Arc;
 
@@ -1047,15 +1060,70 @@ pub const SUN_POSITION: Vec3 = Vec3::new(21.7, 25.7, 21.7);
 /// Direct daylight (`bevy_light::light_consts::lux::AMBIENT_DAYLIGHT`).
 pub const SUN_ILLUMINANCE_LUX: f32 = 10_000.0;
 /// Warm-white sun tint (slightly warm so shaded/ambient side stays cool).
+/// Static base tint used by sky setup/tests; runtime lights use
+/// [`sun_color_at`] via the `breathe_daylight` system.
 pub fn sun_color() -> Color {
     Color::srgb(1.0, 0.95, 0.87)
+}
+/// Angular rate of the slow sun-tint breath (~17 s period).
+pub const SUN_LIGHT_BREATH_RAD_PER_S: f32 = 0.37;
+/// Cool trough of the sun-tint breath (sRGB).
+pub const SUN_LIGHT_COOL_RGB: [f32; 3] = [1.0, 0.96, 0.90];
+/// Warm crest of the sun-tint breath (sRGB). Midpoint of cool and warm
+/// equals the static [`sun_color`] tint exactly.
+pub const SUN_LIGHT_WARM_RGB: [f32; 3] = [1.0, 0.94, 0.84];
+/// Pure breathing sun tint at elapsed time `t` seconds: per-channel sRGB lerp
+/// between [`SUN_LIGHT_COOL_RGB`] and [`SUN_LIGHT_WARM_RGB`] driven by
+/// `0.5 + 0.5 * sin(t * SUN_LIGHT_BREATH_RAD_PER_S)`. At `t = 0` this is the
+/// [`sun_color`] midpoint; non-finite `t` returns `sun_color()` exactly.
+/// Periodic with period `TAU / SUN_LIGHT_BREATH_RAD_PER_S`, bounded per
+/// channel between cool and warm, finite and deterministic.
+pub fn sun_color_at(t: f32) -> Color {
+    if !t.is_finite() {
+        return sun_color();
+    }
+    let s = 0.5 + 0.5 * (t * SUN_LIGHT_BREATH_RAD_PER_S).sin();
+    Color::srgb(
+        SUN_LIGHT_COOL_RGB[0] + (SUN_LIGHT_WARM_RGB[0] - SUN_LIGHT_COOL_RGB[0]) * s,
+        SUN_LIGHT_COOL_RGB[1] + (SUN_LIGHT_WARM_RGB[1] - SUN_LIGHT_COOL_RGB[1]) * s,
+        SUN_LIGHT_COOL_RGB[2] + (SUN_LIGHT_WARM_RGB[2] - SUN_LIGHT_COOL_RGB[2]) * s,
+    )
 }
 /// Cool sky-fill ambient: lifts shadowed faces so baked vertex AO still
 /// reads instead of crushing to black next to a 10k-lux sun. Same on every
 /// preset (ambient light is free; there is no budget reason to starve Low).
 pub const AMBIENT_BRIGHTNESS: f32 = 850.0;
+/// Static base ambient sky-fill tint used by sky setup/tests; runtime
+/// ambient light uses [`ambient_color_at`] via the `breathe_daylight` system.
 pub fn ambient_color() -> Color {
     Color::srgb(0.60, 0.72, 0.95)
+}
+/// Angular rate of the slow ambient sky-fill breath (~23 s period,
+/// incommensurate with the sun rate so dawn/dusk warmth drifts against the
+/// sky fill).
+pub const AMBIENT_LIGHT_BREATH_RAD_PER_S: f32 = 0.27;
+/// Cool trough of the ambient sky-fill breath (sRGB).
+pub const AMBIENT_LIGHT_COOL_RGB: [f32; 3] = [0.58, 0.70, 0.96];
+/// Warm crest of the ambient sky-fill breath (sRGB). Midpoint of cool and
+/// warm equals the static [`ambient_color`] tint exactly.
+pub const AMBIENT_LIGHT_WARM_RGB: [f32; 3] = [0.62, 0.74, 0.94];
+/// Pure breathing ambient sky-fill tint at elapsed time `t` seconds:
+/// per-channel sRGB lerp between [`AMBIENT_LIGHT_COOL_RGB`] and
+/// [`AMBIENT_LIGHT_WARM_RGB`] driven by
+/// `0.5 + 0.5 * sin(t * AMBIENT_LIGHT_BREATH_RAD_PER_S)`. At `t = 0` this is
+/// the [`ambient_color`] midpoint; non-finite `t` returns `ambient_color()`
+/// exactly. Periodic with period `TAU / AMBIENT_LIGHT_BREATH_RAD_PER_S`,
+/// bounded per channel between cool and warm, finite and deterministic.
+pub fn ambient_color_at(t: f32) -> Color {
+    if !t.is_finite() {
+        return ambient_color();
+    }
+    let s = 0.5 + 0.5 * (t * AMBIENT_LIGHT_BREATH_RAD_PER_S).sin();
+    Color::srgb(
+        AMBIENT_LIGHT_COOL_RGB[0] + (AMBIENT_LIGHT_WARM_RGB[0] - AMBIENT_LIGHT_COOL_RGB[0]) * s,
+        AMBIENT_LIGHT_COOL_RGB[1] + (AMBIENT_LIGHT_WARM_RGB[1] - AMBIENT_LIGHT_COOL_RGB[1]) * s,
+        AMBIENT_LIGHT_COOL_RGB[2] + (AMBIENT_LIGHT_WARM_RGB[2] - AMBIENT_LIGHT_COOL_RGB[2]) * s,
+    )
 }
 /// Explicit exposure for every preset: EV100 9.7 = Bevy's calibrated
 /// `Exposure::BLENDER` default. Kept identical across presets (exposure
@@ -1995,6 +2063,9 @@ pub fn install(app: &mut App) {
         ),
     );
     app.add_systems(Update, update_render_toast.after(handle_keys));
+    // Subtle breathing daylight tints run after the preset side effects so
+    // the per-frame tint overrides the static base colour set on preset change.
+    app.add_systems(Update, breathe_daylight.after(apply_preset_side_effects));
 
     info!(
         "render: WorldGrid ready {}x{}x{} voxels ({} m), AA_TEST={}, keys F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog",
@@ -2434,6 +2505,26 @@ fn apply_preset_side_effects(
 
     settings.applied_preset = Some(settings.preset);
     settings.applied_render_scale = settings.render_scale;
+}
+
+/// Slow breathing daylight tints: writes only the sun and ambient sky-fill
+/// colours from [`sun_color_at`] / [`ambient_color_at`] at elapsed time every
+/// frame (after `apply_preset_side_effects`). Illuminance, shadows,
+/// ambient brightness, and light transforms are untouched; zero preset
+/// dependence so F2 does not pop.
+fn breathe_daylight(
+    time: Res<Time>,
+    mut lights: Query<&mut DirectionalLight>,
+    mut ambient: Option<ResMut<GlobalAmbientLight>>,
+) {
+    let t = time.elapsed_secs();
+    let sun = sun_color_at(t);
+    for mut light in &mut lights {
+        light.color = sun;
+    }
+    if let Some(a) = ambient.as_deref_mut() {
+        a.color = ambient_color_at(t);
+    }
 }
 
 /// Enforce preset/AA state on every Camera3d each frame (cheap; usually
@@ -3035,6 +3126,328 @@ mod tests {
         assert_eq!(EXPOSURE_EV100, 9.7);
         assert_eq!(EXPOSURE_EV100, Exposure::EV100_BLENDER);
         assert!(POST_SATURATION > 1.0 && POST_SATURATION <= 1.15);
+    }
+
+    #[test]
+    fn daylight_breath_colors_bounded_periodic_and_guarded() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        let sun_rate = SUN_LIGHT_BREATH_RAD_PER_S;
+        let amb_rate = AMBIENT_LIGHT_BREATH_RAD_PER_S;
+        assert!((sun_rate - 0.37).abs() < 1e-6, "sun_rate={sun_rate}");
+        assert!((amb_rate - 0.27).abs() < 1e-6, "amb_rate={amb_rate}");
+        let sun_cool = SUN_LIGHT_COOL_RGB;
+        let sun_warm = SUN_LIGHT_WARM_RGB;
+        let amb_cool = AMBIENT_LIGHT_COOL_RGB;
+        let amb_warm = AMBIENT_LIGHT_WARM_RGB;
+        assert_eq!(sun_cool, [1.0, 0.96, 0.90]);
+        assert_eq!(sun_warm, [1.0, 0.94, 0.84]);
+        assert_eq!(amb_cool, [0.58, 0.70, 0.96]);
+        assert_eq!(amb_warm, [0.62, 0.74, 0.94]);
+
+        // Midpoint of each cool/warm pair equals the legacy static tint.
+        let sun_base = ch(sun_color());
+        let amb_base = ch(ambient_color());
+        for i in 0..3 {
+            let sun_mid = (sun_cool[i] + sun_warm[i]) * 0.5;
+            assert!(
+                (sun_mid - sun_base[i]).abs() < 1e-6,
+                "sun midpoint channel {i}: {sun_mid} vs {}",
+                sun_base[i]
+            );
+            let amb_mid = (amb_cool[i] + amb_warm[i]) * 0.5;
+            assert!(
+                (amb_mid - amb_base[i]).abs() < 1e-6,
+                "ambient midpoint channel {i}: {amb_mid} vs {}",
+                amb_base[i]
+            );
+        }
+
+        // Sun guards: non-finite falls back to the static tint exactly.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = ch(sun_color_at(bad_t));
+            for i in 0..3 {
+                assert!(
+                    (got[i] - sun_base[i]).abs() < 1e-6,
+                    "sun bad_t={bad_t} channel {i}: {} vs {}",
+                    got[i],
+                    sun_base[i]
+                );
+            }
+        }
+        // t = 0 -> midpoint, crest -> warm, trough -> cool.
+        let sun_zero = ch(sun_color_at(0.0));
+        let sun_crest = ch(sun_color_at(FRAC_PI_2 / sun_rate));
+        let sun_trough = ch(sun_color_at(3.0 * FRAC_PI_2 / sun_rate));
+        for i in 0..3 {
+            assert!(
+                (sun_zero[i] - sun_base[i]).abs() < 1e-6,
+                "sun t=0 channel {i}: {} vs {}",
+                sun_zero[i],
+                sun_base[i]
+            );
+            assert!(
+                (sun_crest[i] - sun_warm[i]).abs() < 1e-6,
+                "sun crest channel {i}: {} vs {}",
+                sun_crest[i],
+                sun_warm[i]
+            );
+            assert!(
+                (sun_trough[i] - sun_cool[i]).abs() < 1e-6,
+                "sun trough channel {i}: {} vs {}",
+                sun_trough[i],
+                sun_cool[i]
+            );
+        }
+        // Periodic in t with TAU / sun_rate.
+        let sun_t = 1.3f32;
+        let sun_a = ch(sun_color_at(sun_t));
+        let sun_b = ch(sun_color_at(sun_t + TAU / sun_rate));
+        for i in 0..3 {
+            assert!(
+                (sun_a[i] - sun_b[i]).abs() < 1e-5,
+                "sun period channel {i}: {} vs {}",
+                sun_a[i],
+                sun_b[i]
+            );
+        }
+        // 100-sample sweep: finite, bounded between cool and warm, red 1.0,
+        // green at least blue, deterministic.
+        let sun_lo: [f32; 3] = [
+            sun_cool[0].min(sun_warm[0]),
+            sun_cool[1].min(sun_warm[1]),
+            sun_cool[2].min(sun_warm[2]),
+        ];
+        let sun_hi: [f32; 3] = [
+            sun_cool[0].max(sun_warm[0]),
+            sun_cool[1].max(sun_warm[1]),
+            sun_cool[2].max(sun_warm[2]),
+        ];
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let c = ch(sun_color_at(t));
+            for k in 0..3 {
+                assert!(c[k].is_finite(), "sun non-finite at t={t} channel {k}");
+                assert!(
+                    (sun_lo[k] - 1e-5..=sun_hi[k] + 1e-5).contains(&c[k]),
+                    "sun out of bounds at t={t} channel {k}: {}",
+                    c[k]
+                );
+            }
+            assert!((c[0] - 1.0).abs() < 1e-6, "sun red at t={t}: {}", c[0]);
+            assert!(
+                c[1] >= c[2] - 1e-6,
+                "sun green/blue at t={t}: {} vs {}",
+                c[1],
+                c[2]
+            );
+            let again = ch(sun_color_at(t));
+            assert_eq!(c, again, "sun nondeterministic at t={t}");
+        }
+        let sun_d1 = ch(sun_color_at(0.73));
+        let sun_d2 = ch(sun_color_at(0.73));
+        assert_eq!(sun_d1, sun_d2);
+
+        // Ambient guards: non-finite falls back to the static tint exactly.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = ch(ambient_color_at(bad_t));
+            for i in 0..3 {
+                assert!(
+                    (got[i] - amb_base[i]).abs() < 1e-6,
+                    "ambient bad_t={bad_t} channel {i}: {} vs {}",
+                    got[i],
+                    amb_base[i]
+                );
+            }
+        }
+        let amb_zero = ch(ambient_color_at(0.0));
+        let amb_crest = ch(ambient_color_at(FRAC_PI_2 / amb_rate));
+        let amb_trough = ch(ambient_color_at(3.0 * FRAC_PI_2 / amb_rate));
+        for i in 0..3 {
+            assert!(
+                (amb_zero[i] - amb_base[i]).abs() < 1e-6,
+                "ambient t=0 channel {i}: {} vs {}",
+                amb_zero[i],
+                amb_base[i]
+            );
+            assert!(
+                (amb_crest[i] - amb_warm[i]).abs() < 1e-6,
+                "ambient crest channel {i}: {} vs {}",
+                amb_crest[i],
+                amb_warm[i]
+            );
+            assert!(
+                (amb_trough[i] - amb_cool[i]).abs() < 1e-6,
+                "ambient trough channel {i}: {} vs {}",
+                amb_trough[i],
+                amb_cool[i]
+            );
+        }
+        // Periodic in t with TAU / amb_rate.
+        let amb_a = ch(ambient_color_at(sun_t));
+        let amb_b = ch(ambient_color_at(sun_t + TAU / amb_rate));
+        for i in 0..3 {
+            assert!(
+                (amb_a[i] - amb_b[i]).abs() < 1e-5,
+                "ambient period channel {i}: {} vs {}",
+                amb_a[i],
+                amb_b[i]
+            );
+        }
+        // 100-sample sweep: finite, bounded between cool and warm, deterministic.
+        let amb_lo: [f32; 3] = [
+            amb_cool[0].min(amb_warm[0]),
+            amb_cool[1].min(amb_warm[1]),
+            amb_cool[2].min(amb_warm[2]),
+        ];
+        let amb_hi: [f32; 3] = [
+            amb_cool[0].max(amb_warm[0]),
+            amb_cool[1].max(amb_warm[1]),
+            amb_cool[2].max(amb_warm[2]),
+        ];
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let c = ch(ambient_color_at(t));
+            for k in 0..3 {
+                assert!(c[k].is_finite(), "ambient non-finite at t={t} channel {k}");
+                assert!(
+                    (amb_lo[k] - 1e-5..=amb_hi[k] + 1e-5).contains(&c[k]),
+                    "ambient out of bounds at t={t} channel {k}: {}",
+                    c[k]
+                );
+            }
+            let again = ch(ambient_color_at(t));
+            assert_eq!(c, again, "ambient nondeterministic at t={t}");
+        }
+        let amb_d1 = ch(ambient_color_at(0.73));
+        let amb_d2 = ch(ambient_color_at(0.73));
+        assert_eq!(amb_d1, amb_d2);
+
+        // Rates are incommensurate so warmth drifts against the sky fill.
+        assert!((sun_rate - amb_rate).abs() > 0.05);
+    }
+
+    #[test]
+    fn daylight_breath_matches_base_at_t0_and_stays_subtle() {
+        use std::f32::consts::TAU;
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        let sun_rate = SUN_LIGHT_BREATH_RAD_PER_S;
+        let amb_rate = AMBIENT_LIGHT_BREATH_RAD_PER_S;
+        let sun_cool = SUN_LIGHT_COOL_RGB;
+        let sun_warm = SUN_LIGHT_WARM_RGB;
+        let amb_cool = AMBIENT_LIGHT_COOL_RGB;
+        let amb_warm = AMBIENT_LIGHT_WARM_RGB;
+        let sun_base = ch(sun_color());
+        let amb_base = ch(ambient_color());
+
+        // Exact lerp formula at sample times (including negative and t = 0).
+        for t in [-2.0f32, -0.4, 0.0, 0.5, 1.7, 4.2, 9.0] {
+            let s_sun = 0.5 + 0.5 * (t * sun_rate).sin();
+            let got_sun = ch(sun_color_at(t));
+            let s_amb = 0.5 + 0.5 * (t * amb_rate).sin();
+            let got_amb = ch(ambient_color_at(t));
+            for i in 0..3 {
+                let exp_sun = sun_cool[i] + (sun_warm[i] - sun_cool[i]) * s_sun;
+                assert!(
+                    (got_sun[i] - exp_sun).abs() < 1e-6,
+                    "sun lerp at t={t} channel {i}: {} vs {}",
+                    got_sun[i],
+                    exp_sun
+                );
+                let exp_amb = amb_cool[i] + (amb_warm[i] - amb_cool[i]) * s_amb;
+                assert!(
+                    (got_amb[i] - exp_amb).abs() < 1e-6,
+                    "ambient lerp at t={t} channel {i}: {} vs {}",
+                    got_amb[i],
+                    exp_amb
+                );
+            }
+        }
+
+        // Subtle amplitude bounds and 0..=1 range across a 200-sample sweep.
+        for i in 0..200 {
+            let t = i as f32 * 0.15;
+            let sun = ch(sun_color_at(t));
+            let amb = ch(ambient_color_at(t));
+            assert!((sun[0] - sun_base[0]).abs() <= 1e-6, "sun red at t={t}");
+            assert!(
+                (sun[1] - sun_base[1]).abs() <= 0.01 + 1e-6,
+                "sun green at t={t}: {} vs {}",
+                sun[1],
+                sun_base[1]
+            );
+            assert!(
+                (sun[2] - sun_base[2]).abs() <= 0.03 + 1e-6,
+                "sun blue at t={t}: {} vs {}",
+                sun[2],
+                sun_base[2]
+            );
+            assert!(
+                (amb[0] - amb_base[0]).abs() <= 0.02 + 1e-6,
+                "ambient red at t={t}: {} vs {}",
+                amb[0],
+                amb_base[0]
+            );
+            assert!(
+                (amb[1] - amb_base[1]).abs() <= 0.02 + 1e-6,
+                "ambient green at t={t}: {} vs {}",
+                amb[1],
+                amb_base[1]
+            );
+            assert!(
+                (amb[2] - amb_base[2]).abs() <= 0.01 + 1e-6,
+                "ambient blue at t={t}: {} vs {}",
+                amb[2],
+                amb_base[2]
+            );
+            for k in 0..3 {
+                assert!(
+                    (0.0..=1.0 + 1e-5).contains(&sun[k]),
+                    "sun range at t={t} channel {k}: {}",
+                    sun[k]
+                );
+                assert!(
+                    (0.0..=1.0 + 1e-5).contains(&amb[k]),
+                    "ambient range at t={t} channel {k}: {}",
+                    amb[k]
+                );
+                assert!(sun[k] > 0.0 && amb[k] > 0.0, "non-positive at t={t}");
+            }
+        }
+
+        // Determinism at sample 2.1.
+        let sun_21 = ch(sun_color_at(2.1));
+        let amb_21 = ch(ambient_color_at(2.1));
+        assert_eq!(sun_21, ch(sun_color_at(2.1)));
+        assert_eq!(amb_21, ch(ambient_color_at(2.1)));
+
+        // Periodic wrap at sample 2.1.
+        let sun_wrap = ch(sun_color_at(2.1 + TAU / sun_rate));
+        let amb_wrap = ch(ambient_color_at(2.1 + TAU / amb_rate));
+        for k in 0..3 {
+            assert!(
+                (sun_wrap[k] - sun_21[k]).abs() < 1e-5,
+                "sun wrap channel {k}: {} vs {}",
+                sun_wrap[k],
+                sun_21[k]
+            );
+            assert!(
+                (amb_wrap[k] - amb_21[k]).abs() < 1e-5,
+                "ambient wrap channel {k}: {} vs {}",
+                amb_wrap[k],
+                amb_21[k]
+            );
+        }
     }
 
     #[test]
