@@ -36,14 +36,18 @@
 //! brighter warm-white peak via [`grapple_aim_glow`] (both driven by the same
 //! sine phase), so the marker shimmers more readably against grappleable
 //! surfaces. On the first frame it appears for a new aim anchor it also plays
-//! a brief one-shot scale pop ([`grapple_aim_appear_pop`]): 1.30x decaying
-//! linearly to rest over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s), multiplied
-//! into the pulse scale, restarted when the aim moves to a different anchor or
-//! after the marker was hidden and reappears. In sync with that scale pop, the
-//! marker's additive base and emissive colours also flash by 1.35x via
-//! [`grapple_aim_appear_glow`] (fractional amplitude
-//! [`GRAPPLE_AIM_APPEAR_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over the
-//! same [`GRAPPLE_AIM_APPEAR_POP_S`] window. On first appearing for a new aim
+//! a brief one-shot scale pop ([`grapple_aim_appear_pop_eased`]): 1.30x
+//! settling quadratically (`1.0 + AMP * (1 - t)^2`) back to rest over
+//! [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s), multiplied into the pulse scale,
+//! restarted when the aim moves to a different anchor or after the marker was
+//! hidden and reappears. In sync with that scale pop, the marker's additive
+//! base and emissive colours also flash by up to 1.35x via
+//! [`grapple_aim_appear_glow_eased`] (fractional amplitude
+//! [`GRAPPLE_AIM_APPEAR_GLOW_AMP`] = 0.35), settling on the same quadratic
+//! `rest * rest` curve to 1.0 over the same [`GRAPPLE_AIM_APPEAR_POP_S`]
+//! window. The legacy linear helpers [`grapple_aim_appear_pop`] and
+//! [`grapple_aim_appear_glow`] stay unchanged for compatibility and tests,
+//! while the runtime uses the eased ones. On first appearing for a new aim
 //! anchor it also twirls in with a brief ease-out spin-in boost: the steady Y
 //! spin receives an extra cumulative angle from the pure guarded
 //! [`grapple_aim_appear_spin_boost`] helper rising with `u * (2 - u)` (u =
@@ -76,13 +80,17 @@
 //! ([`grapple_anchor_marker_scale`], larger at rest via
 //! [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y. When it
 //! first appears for a new anchor it pops in larger (1.35x via
-//! [`grapple_anchor_attach_pop`]) and decays linearly back to rest over
+//! [`grapple_anchor_attach_pop_eased`]) and settles quadratically
+//! (`1.0 + AMP * (1 - t)^2`) back to rest over
 //! [`GRAPPLE_ANCHOR_ATTACH_POP_S`], multiplied into the pulse scale, so a
 //! fresh attach reads clearly even mid-pulse. In sync with that scale pop,
-//! the cyan additive base and emissive colours also flash by 1.35x via
-//! [`grapple_anchor_attach_glow`] (fractional amplitude
-//! [`GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`] = 0.35), decaying linearly to 1.0 over
-//! the same [`GRAPPLE_ANCHOR_ATTACH_POP_S`] window. The fresh attach also
+//! the cyan additive base and emissive colours also flash by up to 1.35x via
+//! [`grapple_anchor_attach_glow_eased`] (fractional amplitude
+//! [`GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`] = 0.35), settling on the same quadratic
+//! `rest * rest` curve to 1.0 over the same [`GRAPPLE_ANCHOR_ATTACH_POP_S`]
+//! window. The legacy linear helpers [`grapple_anchor_attach_pop`] and
+//! [`grapple_anchor_attach_glow`] stay unchanged for compatibility and tests,
+//! while the runtime uses the eased ones. The fresh attach also
 //! plays a brief damped wobble tilt via the pure guarded
 //! [`grapple_anchor_attach_wobble`] helper returning `(tilt_x, tilt_z)` radians
 //! with X amplitude [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] (0.35 rad) and Z
@@ -265,6 +273,7 @@ pub fn grapple_aim_marker_scale(t: f32) -> f32 {
 /// `1.0 + GRAPPLE_AIM_APPEAR_POP_AMP` (1.30) at `age <= 0.0`; otherwise
 /// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
 /// to rest. Bounded `1.0..=1.30`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear pop curve kept for compatibility and tests; runtime uses grapple_aim_appear_pop_eased
 pub fn grapple_aim_appear_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
         return 1.0;
@@ -276,6 +285,30 @@ pub fn grapple_aim_appear_pop(age: f32) -> f32 {
     1.0 + GRAPPLE_AIM_APPEAR_POP_AMP * (1.0 - t)
 }
 
+/// Eased appearance scale factor for the grapple aim marker at `age` seconds
+/// since the marker first appeared for the current aim anchor, used by the
+/// runtime: `1.0` for non-finite `age` or once `age >=
+/// GRAPPLE_AIM_APPEAR_POP_S` (0.16 s); `1.0 + GRAPPLE_AIM_APPEAR_POP_AMP`
+/// (1.30) at `age <= 0.0`; otherwise `t = (age / S).clamp(0.0, 1.0)`,
+/// `rest = 1.0 - t`, returning `1.0 + AMP * rest * rest` — a quadratic
+/// ease-out settle from 1.30x back to 1.0 with zero slope at the window end.
+/// Settles faster than the legacy linear [`grapple_aim_appear_pop`] inside
+/// the window with equal endpoints (samples: t=0.25 -> 1.16875, t=0.5 ->
+/// 1.075, t=0.75 -> 1.01875). Bounded `1.0..=1.30`, finite, non-increasing
+/// with `age`, deterministic; pop and glow settle in lockstep via the shared
+/// `rest * rest` shape. Pure.
+pub fn grapple_aim_appear_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_AIM_APPEAR_POP_AMP;
+    }
+    let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + GRAPPLE_AIM_APPEAR_POP_AMP * rest * rest
+}
+
 /// Appearance glow multiplier for the grapple aim marker at `age` seconds
 /// since the marker first appeared for the current aim anchor: `1.0` for
 /// non-finite `age` or once `age >= GRAPPLE_AIM_APPEAR_POP_S`;
@@ -283,6 +316,7 @@ pub fn grapple_aim_appear_pop(age: f32) -> f32 {
 /// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly back
 /// to rest in sync with [`grapple_aim_appear_pop`]. Bounded `1.0..=1.35`,
 /// finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear glow curve kept for compatibility and tests; runtime uses grapple_aim_appear_glow_eased
 pub fn grapple_aim_appear_glow(age: f32) -> f32 {
     if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
         return 1.0;
@@ -292,6 +326,31 @@ pub fn grapple_aim_appear_glow(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP * (1.0 - t)
+}
+
+/// Eased appearance glow multiplier for the grapple aim marker at `age`
+/// seconds since the marker first appeared for the current aim anchor, used
+/// by the runtime: `1.0` for non-finite `age` or once `age >=
+/// GRAPPLE_AIM_APPEAR_POP_S` (0.16 s); `1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP`
+/// (1.35) at `age <= 0.0`; otherwise `t = (age / S).clamp(0.0, 1.0)`,
+/// `rest = 1.0 - t`, returning `1.0 + AMP * rest * rest` — a quadratic
+/// ease-out settle from 1.35x back to 1.0 with zero slope at the window end.
+/// Settles faster than the legacy linear [`grapple_aim_appear_glow`] inside
+/// the window with equal endpoints (samples: t=0.25 -> 1.196875, t=0.5 ->
+/// 1.0875, t=0.75 -> 1.021875) and stays in lockstep with
+/// [`grapple_aim_appear_pop_eased`] via the shared `rest * rest` shape.
+/// Bounded `1.0..=1.35`, finite, non-increasing with `age`, deterministic.
+/// Pure.
+pub fn grapple_aim_appear_glow_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_AIM_APPEAR_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP;
+    }
+    let t = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP * rest * rest
 }
 
 /// Cumulative extra spin angle (radians) accrued by the grapple aim marker
@@ -369,6 +428,7 @@ pub fn grapple_anchor_marker_scale(t: f32) -> f32 {
 /// GRAPPLE_ANCHOR_ATTACH_POP_AMP` (1.35) at `age <= 0.0`; otherwise
 /// `1.0 + AMP * (1.0 - (age / S).clamp(0.0, 1.0))`, decaying linearly
 /// back to rest. Bounded `1.0..=1.35`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear pop curve kept for compatibility and tests; runtime uses grapple_anchor_attach_pop_eased
 pub fn grapple_anchor_attach_pop(age: f32) -> f32 {
     if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
         return 1.0;
@@ -380,6 +440,30 @@ pub fn grapple_anchor_attach_pop(age: f32) -> f32 {
     1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP * (1.0 - t)
 }
 
+/// Eased fresh-attach scale factor for the attached-anchor marker at `age`
+/// seconds since the current anchor appeared, used by the runtime: `1.0` for
+/// non-finite `age` or once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s);
+/// `1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP` (1.35) at `age <= 0.0`; otherwise
+/// `t = (age / S).clamp(0.0, 1.0)`, `rest = 1.0 - t`, returning
+/// `1.0 + AMP * rest * rest` — a quadratic ease-out settle from 1.35x back
+/// to 1.0 with zero slope at the window end. Settles faster than the legacy
+/// linear [`grapple_anchor_attach_pop`] inside the window with equal
+/// endpoints (samples: t=0.25 -> 1.196875, t=0.5 -> 1.0875, t=0.75 ->
+/// 1.021875). Bounded `1.0..=1.35`, finite, non-increasing with `age`,
+/// deterministic; pop and glow settle in lockstep via the shared
+/// `rest * rest` shape. Pure.
+pub fn grapple_anchor_attach_pop_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + GRAPPLE_ANCHOR_ATTACH_POP_AMP * rest * rest
+}
+
 /// Attach glow multiplier for the attached-anchor marker at `age` seconds
 /// since the current anchor appeared: `1.0` for non-finite `age` or once
 /// `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`; `1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP`
@@ -387,6 +471,7 @@ pub fn grapple_anchor_attach_pop(age: f32) -> f32 {
 /// S).clamp(0.0, 1.0))`, decaying linearly back to rest in sync with
 /// [`grapple_anchor_attach_pop`]. Bounded `1.0..=1.35`, finite and
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy linear glow curve kept for compatibility and tests; runtime uses grapple_anchor_attach_glow_eased
 pub fn grapple_anchor_attach_glow(age: f32) -> f32 {
     if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
         return 1.0;
@@ -396,6 +481,30 @@ pub fn grapple_anchor_attach_glow(age: f32) -> f32 {
     }
     let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
     1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP * (1.0 - t)
+}
+
+/// Eased attach glow multiplier for the attached-anchor marker at `age`
+/// seconds since the current anchor appeared, used by the runtime: `1.0` for
+/// non-finite `age` or once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S` (0.22 s);
+/// `1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP` (1.35) at `age <= 0.0`; otherwise
+/// `t = (age / S).clamp(0.0, 1.0)`, `rest = 1.0 - t`, returning
+/// `1.0 + AMP * rest * rest` — a quadratic ease-out settle from 1.35x back
+/// to 1.0 with zero slope at the window end. Settles faster than the legacy
+/// linear [`grapple_anchor_attach_glow`] inside the window with equal
+/// endpoints (samples: t=0.25 -> 1.196875, t=0.5 -> 1.0875, t=0.75 ->
+/// 1.021875) and stays in lockstep with [`grapple_anchor_attach_pop_eased`]
+/// via the shared `rest * rest` shape. Bounded `1.0..=1.35`, finite,
+/// non-increasing with `age`, deterministic. Pure.
+pub fn grapple_anchor_attach_glow_eased(age: f32) -> f32 {
+    if !age.is_finite() || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP * rest * rest
 }
 
 /// Damped attach-wobble tilt `(tilt_x, tilt_z)` in radians for the
@@ -557,11 +666,12 @@ pub fn spawn_grapple_aim_marker(
 /// about Y and pulses its material glow ([`grapple_aim_glow`]) from warm gold
 /// toward a brighter warm-white peak. On the first frame the marker appears
 /// for a new aim anchor it also plays a one-shot appearance scale pop: the
-/// scale is multiplied by [`grapple_aim_appear_pop`], starting at 1.30x and
-/// decaying linearly back to 1.0 over [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s),
-/// and in sync the base and emissive colours are scaled by
-/// [`grapple_aim_appear_glow`], flashing 1.35x brighter at appearance and
-/// settling linearly back to 1.0 over the same window, with a synced spin-in
+/// scale is multiplied by [`grapple_aim_appear_pop_eased`], starting at 1.30x
+/// and settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
+/// [`GRAPPLE_AIM_APPEAR_POP_S`] (0.16 s), and in sync the base and emissive
+/// colours are scaled by [`grapple_aim_appear_glow_eased`], flashing 1.35x
+/// brighter at appearance and settling on the same quadratic curve back to
+/// 1.0 over the same window, with a synced spin-in
 /// boost from [`grapple_aim_appear_spin_boost`] added to the steady Y spin
 /// angle so the marker twirls in and keeps that phase offset; moving the aim
 /// to a different anchor or reappearing after being hidden restarts the pop,
@@ -603,8 +713,8 @@ pub fn update_grapple_aim(
                 *appear_age = (*appear_age + dt).min(GRAPPLE_AIM_APPEAR_POP_S);
             }
         }
-        let pop = grapple_aim_appear_pop(*appear_age);
-        let glow_boost = grapple_aim_appear_glow(*appear_age);
+        let pop = grapple_aim_appear_pop_eased(*appear_age);
+        let glow_boost = grapple_aim_appear_glow_eased(*appear_age);
         let spin_boost = grapple_aim_appear_spin_boost(*appear_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_aim_glow(t);
@@ -682,11 +792,13 @@ pub fn spawn_grapple_anchor_marker(
 /// slowly in reverse about Y, and pulses its scale ([`grapple_anchor_marker_scale`])
 /// and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
 /// frame for a new anchor) it also plays a one-shot scale pop: the scale is
-/// multiplied by [`grapple_anchor_attach_pop`], starting at 1.35x and decaying
-/// linearly back to 1.0 over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); in sync
-/// with that scale pop the additive base and emissive glow colours flash by
-/// 1.35x via [`grapple_anchor_attach_glow`] and decay linearly back to 1.0
-/// over the same window. In sync it also rocks the marker with a brief damped
+/// multiplied by [`grapple_anchor_attach_pop_eased`], starting at 1.35x and
+/// settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`] (0.22 s); in sync with that scale pop the
+/// additive base and emissive glow colours flash by 1.35x via
+/// [`grapple_anchor_attach_glow_eased`] and settle on the same quadratic
+/// curve back to 1.0 over the same window. In sync it also rocks the marker
+/// with a brief damped
 /// attach wobble tilt ([`grapple_anchor_attach_wobble`]) layered as extra X/Z
 /// rotation on top of the reverse Y spin, decaying linearly to zero over the
 /// same window so the resting rotation equals the plain Y spin. In sync it
@@ -728,12 +840,12 @@ pub fn update_grapple_anchor(
                 *attach_age = (*attach_age + dt).min(GRAPPLE_ANCHOR_ATTACH_POP_S);
             }
         }
-        let pop = grapple_anchor_attach_pop(*attach_age);
+        let pop = grapple_anchor_attach_pop_eased(*attach_age);
         let (wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age);
         let spin_boost = grapple_anchor_attach_spin_boost(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
-        let glow_boost = grapple_anchor_attach_glow(*attach_age);
+        let glow_boost = grapple_anchor_attach_glow_eased(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost)
@@ -1526,6 +1638,170 @@ mod tests {
             assert_eq!(
                 rest * grapple_aim_appear_pop(0.0),
                 rest * grapple_aim_appear_pop(0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_eased_pop_glow_helpers_settle_quadratically() {
+        let aim_s = GRAPPLE_AIM_APPEAR_POP_S;
+        let aim_pop_amp = GRAPPLE_AIM_APPEAR_POP_AMP;
+        let aim_glow_amp = GRAPPLE_AIM_APPEAR_GLOW_AMP;
+        let anchor_s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let anchor_pop_amp = GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+        let anchor_glow_amp = GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+        assert!((aim_s - 0.16).abs() < 1e-6, "aim window {aim_s}");
+        assert!(
+            (aim_pop_amp - 0.30).abs() < 1e-6,
+            "aim pop amp {aim_pop_amp}"
+        );
+        assert!(
+            (aim_glow_amp - 0.35).abs() < 1e-6,
+            "aim glow amp {aim_glow_amp}"
+        );
+        assert!((anchor_s - 0.22).abs() < 1e-6, "anchor window {anchor_s}");
+        assert!(
+            (anchor_pop_amp - 0.35).abs() < 1e-6,
+            "anchor pop amp {anchor_pop_amp}"
+        );
+        assert!(
+            (anchor_glow_amp - 0.35).abs() < 1e-6,
+            "anchor glow amp {anchor_glow_amp}"
+        );
+        assert!(aim_pop_amp > 0.0 && aim_glow_amp > 0.0);
+        assert!(anchor_pop_amp > 0.0 && anchor_glow_amp > 0.0);
+
+        type Curve = (fn(f32) -> f32, f32, f32);
+        let pairs: [Curve; 4] = [
+            (grapple_aim_appear_pop_eased, aim_s, aim_pop_amp),
+            (grapple_aim_appear_glow_eased, aim_s, aim_glow_amp),
+            (grapple_anchor_attach_pop_eased, anchor_s, anchor_pop_amp),
+            (grapple_anchor_attach_glow_eased, anchor_s, anchor_glow_amp),
+        ];
+        for (helper, s, amp) in pairs {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(helper(bad), 1.0, "non-finite age {bad}");
+            }
+            for age in [0.0f32, -0.05] {
+                let v = helper(age);
+                assert!(
+                    (v - (1.0 + amp)).abs() < 1e-6,
+                    "age {age}: {v} vs peak {}",
+                    1.0 + amp
+                );
+            }
+            for age in [s, s * 2.0] {
+                assert_eq!(helper(age), 1.0, "expired age {age}");
+            }
+            let q1 = helper(s * 0.25);
+            assert!((q1 - (1.0 + amp * 0.5625)).abs() < 1e-5, "quarter {q1}");
+            let q2 = helper(s * 0.5);
+            assert!((q2 - (1.0 + amp * 0.25)).abs() < 1e-5, "half {q2}");
+            let q3 = helper(s * 0.75);
+            assert!(
+                (q3 - (1.0 + amp * 0.0625)).abs() < 1e-5,
+                "three-quarter {q3}"
+            );
+            let late = helper(s - 1e-4);
+            assert!((late - 1.0).abs() < 1e-5, "late {late}");
+
+            let mut prev = f32::INFINITY;
+            for i in 0..100 {
+                let age = s * i as f32 / 99.0;
+                let v = helper(age);
+                assert!(v.is_finite(), "non-finite at age {age}");
+                assert!(
+                    v >= 1.0 - 1e-6 && v <= 1.0 + amp + 1e-5,
+                    "value {v} out of bounds at age {age}"
+                );
+                assert!(prev >= v - 1e-6, "increased at age {age}: {v} vs {prev}");
+                assert_eq!(
+                    v.to_bits(),
+                    helper(age).to_bits(),
+                    "nondeterministic at {age}"
+                );
+                prev = v;
+            }
+        }
+    }
+
+    #[test]
+    fn grapple_eased_pop_glow_match_legacy_and_settle_faster_inside() {
+        let aim_s = GRAPPLE_AIM_APPEAR_POP_S;
+        let aim_pop_amp = GRAPPLE_AIM_APPEAR_POP_AMP;
+        let aim_glow_amp = GRAPPLE_AIM_APPEAR_GLOW_AMP;
+        let anchor_s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let anchor_pop_amp = GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+        let anchor_glow_amp = GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+
+        type CurvePair = (fn(f32) -> f32, fn(f32) -> f32, f32, f32);
+        let pairs: [CurvePair; 4] = [
+            (
+                grapple_aim_appear_pop_eased,
+                grapple_aim_appear_pop,
+                aim_s,
+                aim_pop_amp,
+            ),
+            (
+                grapple_aim_appear_glow_eased,
+                grapple_aim_appear_glow,
+                aim_s,
+                aim_glow_amp,
+            ),
+            (
+                grapple_anchor_attach_pop_eased,
+                grapple_anchor_attach_pop,
+                anchor_s,
+                anchor_pop_amp,
+            ),
+            (
+                grapple_anchor_attach_glow_eased,
+                grapple_anchor_attach_glow,
+                anchor_s,
+                anchor_glow_amp,
+            ),
+        ];
+        for (eased, legacy, s, _amp) in pairs {
+            for age in [0.0f32, s] {
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(
+                    (e - l).abs() < 1e-6,
+                    "endpoint mismatch at age {age}: eased {e} vs legacy {l}"
+                );
+            }
+            for frac in [0.25f32, 0.5, 0.75] {
+                let age = s * frac;
+                let e = eased(age);
+                let l = legacy(age);
+                assert!(
+                    e <= l - 1e-4,
+                    "eased {e} not faster than legacy {l} at t={frac}"
+                );
+                assert!(e >= 1.0 - 1e-6, "eased {e} below rest at t={frac}");
+            }
+            assert_eq!(
+                eased(s * 0.3).to_bits(),
+                eased(s * 0.3).to_bits(),
+                "nondeterministic eased value"
+            );
+        }
+
+        // Pop and glow settle in lockstep via the shared `rest * rest` shape.
+        for frac in [0.1f32, 0.5, 0.9] {
+            let a = aim_s * frac;
+            let pop_n = (grapple_aim_appear_pop_eased(a) - 1.0) / aim_pop_amp;
+            let glow_n = (grapple_aim_appear_glow_eased(a) - 1.0) / aim_glow_amp;
+            assert!(
+                (pop_n - glow_n).abs() < 1e-5,
+                "aim lockstep t={frac}: pop {pop_n} vs glow {glow_n}"
+            );
+            let b = anchor_s * frac;
+            let apop_n = (grapple_anchor_attach_pop_eased(b) - 1.0) / anchor_pop_amp;
+            let aglow_n = (grapple_anchor_attach_glow_eased(b) - 1.0) / anchor_glow_amp;
+            assert!(
+                (apop_n - aglow_n).abs() < 1e-5,
+                "anchor lockstep t={frac}: pop {apop_n} vs glow {aglow_n}"
             );
         }
     }
