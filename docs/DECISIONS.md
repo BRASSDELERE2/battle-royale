@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#899)
+## Client feature/graphics pass (2026-12-15, PRs #394-#901)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5348,6 +5348,35 @@
   `grapple_anchor_attach_spin_boost_twirls_and_guards` and
   `grapple_anchor_attach_spin_boost_keeps_rest_and_settles` added
   (existing tests unchanged; 837 tests at merge).
+- **Loot beacon gentle vertical float (#901)**: `loot_visual.rs` adds
+  documented public constants `LOOT_BEAM_FLOAT_AMP_M: f32 = 0.04` and
+  `LOOT_BEAM_FLOAT_RATE_RAD_PER_S: f32 = 0.9` right after
+  `LOOT_BEAM_SHIMMER_RATE_SCALE_MAX` (before `LOOT_HIGHLIGHT_SCALE`), plus
+  documented pure guarded `pub fn loot_beam_float(t: f32, phase: f32) -> f32`
+  right after `loot_beam_center_y`: non-finite `t` or `phase` returns 0.0
+  (beam at its steady centre); otherwise `(t *
+  LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase).sin() * LOOT_BEAM_FLOAT_AMP_M`, a
+  slow breathing drift bounded `[-0.04, 0.04]` m, periodic with period `TAU
+  / 0.9` (~6.98 s), finite and deterministic. Documented pure
+  `pub fn loot_beam_float_for(t: f32, phase: f32, weapon_id: &str) -> f32`
+  right after it: `loot_beam_float(t, phase) *
+  loot_beam_weapon_scale(weapon_id).y` (weapon beacon height multiplier:
+  sniper 1.35, lmg 1.2, shotgun 1.1, smg 0.85, rifle and unknown/empty ids
+  1.0), so taller heavy beacons drift a little more and the SMG less;
+  non-finite `t`/`phase` returns 0.0, rifle/unknown/empty ids reproduce
+  `loot_beam_float` exactly, bounded by `0.04 * 1.35` (+-0.054 m), finite
+  and deterministic. Wired in `update_loot_visuals`: the beam translation y
+  becomes `loot_beam_center_y_for(anchor.y, &item.weapon_id) + lift +
+  loot_beam_float_for(t, phase, &item.weapon_id)` with per-slot `phase = i as
+  f32 * 0.9`, where `lift` is the unchanged highlighted-slot lift; the pure
+  beam-centre helpers still return the steady centre only, leaving crate
+  bob/spin/wobble, highlight lift/scale, beam shimmer scale, material swap,
+  visibility, hidden branch and other systems unchanged. Module docs header,
+  helper docs and the stale "beam does not bob (steady beacon)" notes on
+  `loot_beam_center_y_for`/`loot_beam_center_y` updated; tests
+  `loot_beam_float_is_bounded_periodic_and_safe` and
+  `loot_beam_float_for_scales_with_beacon_height_and_guards` added (existing
+  tests unchanged; 839 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
