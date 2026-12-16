@@ -2818,16 +2818,30 @@ Working, in the current build:
   (`fixed_tick`) and remote (`update_remotes`) strides, so sprinting still
   kicks up double the cubes (4 vs 2) and slightly larger ones, with the 1.2
   scale surviving the 0.5..1.5 emit sanitization unchanged (non-finite
-  fallback 1.0); landing puffs now also scale their cube size with fall
-  speed via `landing_dust_scale`: 0.85 at the -4 m/s landing threshold,
-  0.925 at a typical jump landing (~-5 m/s), rising linearly to 1.45 at
-  -12 m/s and faster where it saturates, while gentler, rising or non-finite
-  contacts return the neutral 1.0; the scale rides the `DustPuff.size_scale`
-  field through `dust_puff_scaled` for both local and remote landings,
-  sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while walk
-  strides, grapple/death dust and the loot-vanish puff stay on
-  neutral `dust_puff` at 1.0 and landing dust behaviour (its own
-  `landing_dust_scale`) is unchanged), a pooled slide dust trail kicked up
+  fallback 1.0); landing puffs scale their cube size with fall speed via
+  the cubic-smoothstep `landing_dust_scale_eased(prev_vy)`: non-finite input
+  or `prev_vy > LANDING_DUST_MIN_VY` (-4.0) returns the neutral 1.0 (matching
+  `landing_dust_count`'s zero-dust gate); otherwise `speed = (-prev_vy).min(
+  LANDING_DUST_FULL_SPEED_MPS)` (12.0), `lo = -LANDING_DUST_MIN_VY` (4.0),
+  `t = ((speed - lo) / (12.0 - lo)).clamp(0.0, 1.0)`, cubic smoothstep
+  `s = t * t * (3.0 - 2.0 * t)`, returning `LANDING_DUST_MIN_SCALE` (0.85) +
+  `(LANDING_DUST_MAX_SCALE` (1.45) - 0.85) * s. Endpoints and midpoint match
+  the legacy linear `landing_dust_scale`: 0.85 at -4 m/s, 1.15 at -8 m/s,
+  1.45 at -12 m/s and faster (including -40 m/s); gentle landings stay
+  near the small size (0.87578125 at -5 m/s vs legacy 0.925; 0.94375 at
+  -6 m/s vs legacy 1.0) while hard falls bloom to the full size late
+  (1.35625 at -10 m/s vs legacy 1.3), with zero slope at both -4 and -12
+  m/s thresholds, bounded 0.85..=1.45 and non-decreasing as the fall gets
+  harder for real landings (finite, deterministic, pure). The scale rides
+  the `DustPuff.size_scale` field through `dust_puff_scaled` for both local
+  (`fixed_tick` landing edge: `landing_dust_scale_eased(local.prev_vy)`) and
+  remote (`update_remotes`: `landing_dust_scale_eased(prev_vy)`) landings,
+  sanitized to 0.5..1.5 with a non-finite fallback of 1.0, while landing
+  counts, emit positions, footstep dust, camera dip and all other logic stay
+  unchanged; walk strides, grapple/death dust and the loot-vanish puff stay
+  on neutral `dust_puff` at 1.0, and the legacy linear `landing_dust_scale`
+  keeps its body/signature unchanged with `#[allow(dead_code)]` as a
+  compatibility/test curve), a pooled slide dust trail kicked up
   behind the player while sliding on the ground (a 2-particle puff every
   ~0.08 s, spawned 0.25 m behind along horizontal velocity, still
   density-scaled; each puff's cube size now also scales per equipped weapon
