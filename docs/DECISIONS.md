@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#849)
+## Client feature/graphics pass (2026-12-15, PRs #394-#852)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4701,6 +4701,56 @@
   `reload_bar_breath_scale_breathes_bounded_and_guards` and
   `reload_bar_live_color_breathes_base_and_guards` added (existing tests
   unchanged; 783 tests at merge).
+- **Screenshot toast settle-up slide (#851)**: `screenshot_key.rs` adds
+  documented public constant `SCREENSHOT_TOAST_SLIDE_PX: f32 = 8.0` right
+  after `SCREENSHOT_TOAST_POP_S` (0.24) and documented pure
+  `pub fn screenshot_toast_slide_px(timer: f32) -> f32` right after
+  `screenshot_toast_font_size`: non-finite timers return 0.0 (settled);
+  otherwise `elapsed = (SCREENSHOT_TOAST_S - timer).max(0.0)` and
+  `t = (elapsed / SCREENSHOT_TOAST_POP_S).clamp(0.0, 1.0)`, returning
+  `SCREENSHOT_TOAST_SLIDE_PX * (1.0 - t)`. At arm (`timer =
+  SCREENSHOT_TOAST_S = 1.4`) the toast starts 8 px below its resting
+  position and slides linearly up to 0 by the end of
+  `SCREENSHOT_TOAST_POP_S` (timer 1.16); timers longer than the lifetime
+  clamp at the full 8 px offset, settled/negative timers return 0.0;
+  always finite, bounded `0.0..=8.0` px, non-decreasing as the timer grows
+  toward arm time, deterministic. `spawn_screenshot_toast` now adds
+  `UiTransform::IDENTITY` to the pooled toast tuple; the
+  `update_screenshot_toast` node query includes `&mut UiTransform`,
+  precomputes `slide = screenshot_toast_slide_px(toast.timer)`, and writes
+  `Val2::new(Val::Px(0.0), Val::Px(slide))` to `UiTransform.translation`
+  only when changed (positive Y = downward because screen Y grows
+  downward; the hidden early-return pattern arity was updated). Timer
+  countdown, alpha check, text, colour, font-size pop, visibility and
+  `install` are untouched. Module confirmation-toast paragraph and
+  `update_screenshot_toast` doc comment updated; tests
+  `screenshot_toast_slide_px_settles_and_guards` and
+  `screenshot_toast_slide_px_syncs_with_pop_window` added (785 tests at
+  merge).
+- **Hitmarker hit-confirm colour flash (#852)**: `hud.rs` adds four
+  documented public constants right after `HIT_SUB_KILL_COLOR`:
+  `HITMARKER_BASE_RGB: [f32; 3] = [1.0, 1.0, 1.0]` (white resting body-hit
+  colour), `HITMARKER_CREST_RGB: [f32; 3] = [1.0, 0.90, 0.50]` (warm gold
+  crest), `HITMARKER_KILL_BASE_RGB: [f32; 3] = [1.0, 0.25, 0.18]` (kill
+  red resting colour) and `HITMARKER_KILL_CREST_RGB: [f32; 3] = [1.0, 0.70,
+  0.32]` (hot bright orange crest), plus documented pure
+  `pub fn hitmarker_flash_color(hitmarker_timer: f32, killed: bool) -> Color`
+  right after `hit_sub_color`: non-finite or non-positive timers return the
+  resting base colour exactly (`Color::srgb` of white for a body hit, kill
+  red for a kill); otherwise `t = (hitmarker_timer /
+  CROSS_HIT_POP_S).clamp(0.0, 1.0)` (0.1 s window, same as
+  `hitmarker_font_size`) and each channel interpolates linearly from base
+  (t = 0, rest) to crest (t = 1, hit-confirm peak), clamping at the crest
+  for over-long timers. Always opaque, finite, each channel bounded
+  between base and crest, deterministic. Wired in `update_hud`'s hitmarker
+  branch, where `c.0 = hitmarker_flash_color(local.hitmarker_timer,
+  local.last_hit_killed);` replaces the static `if local.last_hit_killed`
+  kill-red / white colour write; the font pop, subline and everything else
+  are unchanged. Module Hitmarker bullet, constant docs, helper docs and
+  the update-branch comment updated; tests
+  `hitmarker_flash_color_flashes_and_guards` and
+  `hitmarker_flash_color_matches_font_pop_window` added (787 tests at
+  merge combined with #851).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
