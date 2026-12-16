@@ -929,7 +929,19 @@ Working, in the current build:
   screen Y grows downward) only when changed; non-finite timer/duration or
   non-positive duration returns 0, timers past duration clamp at 10 px,
   settled/negative timers return 0, always bounded 0..=10 px and
-  non-decreasing toward arm, while its tint now
+  non-decreasing toward arm; during the final `ZONE_BANNER_FADE_S` (0.6 s)
+  fade tail the banner also drifts upward by up to `ZONE_BANNER_EXIT_PX =
+  6.0` px via the pure guarded `zone_banner_exit_px(timer)` helper
+  (`remaining = timer.clamp(0.0, 0.6)`, returning `6.0 * (1.0 - remaining /
+  0.6)`; 0 while timer >= 0.6, ramping linearly from 0 to 6 px as timer
+  runs from fade start 0.6 s down to 0, clamping at 6 px for negative
+  timers; non-finite timer -> 0.0; bounded 0.0..=6.0, non-increasing as
+  timer grows, finite and deterministic), composed on the same
+  `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
+  screen) so fading warnings lift away rather than just dissolving in
+  place, while the 0.3 s slide-in pop window (ends at timer 2.2) never
+  overlaps the 0.6 s fade tail and its alpha pulse, tint breath, font pop,
+  text and visibility stay unchanged, and its tint now
   also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
   non-finite `t` returns the base `ZONE_BANNER_RGB = [1.0, 0.55, 0.22]`
   (trough), otherwise `s = 0.5 + 0.5 * sin(t * 6.0)` interpolates each
