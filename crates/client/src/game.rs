@@ -69,14 +69,18 @@
 //! [`viewmodel_lag_scale`] (sniper trails most, then lmg and shotgun, smg
 //! snappiest, rifle baseline). The stored easing state stays unscaled and
 //! every offset is exactly `0.0` at rest, leaving the resting pose
-//! bit-identical. Both the strafe-lag and airborne-lag easing response rates
-//! scale per weapon: strafe lag via [`viewmodel_strafe_lag_response_scale`] /
-//! [`viewmodel_strafe_lag_step_for`] and airborne lag via
-//! [`viewmodel_air_lag_response_scale`] / [`viewmodel_air_lag_step_for`]
-//! (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0),
-//! so heavy weapons trail into and out of the strafe and airborne inertia lag
-//! a little slower while the SMG snaps in and out quicker; the lag amplitudes
-//! ([`VIEWMODEL_STRAFE_LAG_MAX_M`], [`viewmodel_strafe_lag_target`],
+//! bit-identical. The look-sway, strafe-lag and airborne-lag easing response
+//! rates all scale per weapon: look sway via
+//! [`viewmodel_sway_response_scale`] / [`sway_step_for`], strafe lag via
+//! [`viewmodel_strafe_lag_response_scale`] / [`viewmodel_strafe_lag_step_for`]
+//! and airborne lag via [`viewmodel_air_lag_response_scale`] /
+//! [`viewmodel_air_lag_step_for`] (sniper 0.85, shotgun 0.9, lmg 0.95, smg
+//! 1.25, rifle/unknown/empty 1.0), so heavy weapons' look sway follows and
+//! settles a little slower and they trail into and out of the strafe and
+//! airborne inertia lag a little slower while the SMG snaps in and out
+//! quicker; the sway amplitude/gain/clamp and lag amplitudes
+//! ([`SWAY_GAIN_M_PER_RAD`], [`SWAY_MAX_M`], [`viewmodel_sway_offsets`],
+//! [`VIEWMODEL_STRAFE_LAG_MAX_M`], [`viewmodel_strafe_lag_target`],
 //! [`VIEWMODEL_AIR_LAG_MAX_M`], [`viewmodel_air_lag_target`],
 //! [`viewmodel_lag_scale`]) stay unchanged.
 //!
@@ -936,9 +940,17 @@ pub struct Viewmodel {
     pub last_yaw: f32,
     /// Camera pitch (radians) sampled on the previous viewmodel update.
     pub last_pitch: f32,
-    /// Current right-axis look-sway offset (metres, camera frame).
+    /// Current right-axis look-sway offset (metres, camera frame), eased
+    /// toward `sway_target(dyaw, dpitch)` via [`sway_step_for`] (which
+    /// delegates to [`sway_step`] with `dt` scaled by the per-weapon
+    /// [`viewmodel_sway_response_scale`], so heavy weapons follow and settle
+    /// a little slower and the SMG snaps quicker, rifle baseline) in
+    /// `update_viewmodel`.
     pub sway_x: f32,
-    /// Current up-axis look-sway offset (metres, camera frame).
+    /// Current up-axis look-sway offset (metres, camera frame), eased via
+    /// [`sway_step_for`] with the per-weapon
+    /// [`viewmodel_sway_response_scale`] (heavy weapons slower, SMG
+    /// snappier, rifle baseline).
     pub sway_y: f32,
     /// False until the first update records the camera yaw/pitch
     /// baseline, so startup never produces a phantom sway jolt.
@@ -4994,7 +5006,9 @@ const SWAY_GAIN_M_PER_RAD: f32 = 0.25;
 const SWAY_MAX_M: f32 = 0.035;
 /// Settle/track rate (per second) of the sway spring-free exponential:
 /// per frame the offset moves `dt * SWAY_RESPONSE_PER_S` of the way to
-/// its target, reaching the target in ~1/12 s at the latest.
+/// its target, reaching the target in ~1/12 s at the latest. The rate is
+/// scaled per weapon by [`viewmodel_sway_response_scale`] through
+/// [`sway_step_for`] (base 12.0/s for rifle/unknown/empty ids).
 const SWAY_RESPONSE_PER_S: f32 = 12.0;
 
 /// Target look-sway offsets `(right_m, up_m)` in the camera frame (metres)
@@ -5039,6 +5053,40 @@ fn sway_step(current: f32, target: f32, dt: f32) -> f32 {
     } else {
         current + (target - current) * alpha
     }
+}
+
+/// Per-weapon viewmodel look-sway easing response multiplier: sniper 0.85,
+/// shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy
+/// weapons' look sway follows and settles a little slower while the SMG's
+/// snaps quicker, mirroring `viewmodel_air_lag_response_scale`,
+/// `viewmodel_strafe_lag_response_scale` and `strafe_lean_response_scale`.
+/// Always finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn viewmodel_sway_response_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon look-sway easing step for one component: scales positive
+/// finite `dt` by [`viewmodel_sway_response_scale`]`(weapon_id)` and
+/// delegates to [`sway_step`], preserving every guard of `sway_step`
+/// (non-finite current snaps to the finite target or 0.0, non-finite target
+/// or non-finite/non-positive dt holds the current, large dt lands exactly
+/// on the target) while easing at `SWAY_RESPONSE_PER_S *
+/// viewmodel_sway_response_scale(weapon_id)` per second. Rifle and
+/// unknown/empty ids reproduce [`sway_step`] exactly. Finite and
+/// deterministic. Pure.
+pub fn sway_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * viewmodel_sway_response_scale(weapon_id)
+    } else {
+        dt
+    };
+    sway_step(current, target, scaled_dt)
 }
 
 /// Per-weapon viewmodel inertia/lag amplitude multiplier (look sway,
@@ -5264,15 +5312,18 @@ fn update_viewmodel(
 
     // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
     // across the +/-PI seam) into a clamped camera-frame lag target and
-    // ease the current offset toward it. The first frame after startup
-    // only records the baseline so there is no phantom sway jolt.
+    // ease the current offset toward it at the per-weapon easing rate
+    // (heavy guns follow and settle a little slower, SMG snaps quicker,
+    // rifle baseline) while the sway amplitude stays on
+    // `viewmodel_sway_offsets`. The first frame after startup only
+    // records the baseline so there is no phantom sway jolt.
     let (sway_x, sway_y) = if viewmodel.sway_init {
         let dyaw = wrap_yaw(cam.yaw - viewmodel.last_yaw);
         let dpitch = cam.pitch - viewmodel.last_pitch;
         let (tx, ty) = sway_target(dyaw, dpitch);
         (
-            sway_step(viewmodel.sway_x, tx, dt),
-            sway_step(viewmodel.sway_y, ty, dt),
+            sway_step_for(viewmodel.sway_x, tx, dt, &local.weapon.id),
+            sway_step_for(viewmodel.sway_y, ty, dt, &local.weapon.id),
         )
     } else {
         (0.0, 0.0)
@@ -7291,6 +7342,251 @@ mod tests {
         assert!(
             sway_y.abs() < first_y.abs() * 0.1,
             "pitch sway {sway_y} did not decay from {first_y}"
+        );
+    }
+
+    #[test]
+    fn viewmodel_sway_response_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_sway_response_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_sway_response_scale(""), 1.0);
+        assert_eq!(viewmodel_sway_response_scale("railgun"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_sway_response_scale("sniper");
+        let shotgun = viewmodel_sway_response_scale("shotgun");
+        let lmg = viewmodel_sway_response_scale("lmg");
+        let smg = viewmodel_sway_response_scale("smg");
+        let rifle = viewmodel_sway_response_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every scale is finite, positive and inside the documented bounds.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let s = viewmodel_sway_response_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id:?} scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id:?} scale {s}");
+        }
+        // Ordering: SMG snaps quickest, heavy guns ease slowest.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "unknown", ""] {
+            assert_eq!(
+                viewmodel_sway_response_scale(id).to_bits(),
+                viewmodel_sway_response_scale(id).to_bits()
+            );
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = viewmodel_sway_response_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+        }
+        // The catalog's rifle entry keeps the exact 1.0 baseline.
+        for w in weapon_catalog() {
+            if w.id == "rifle" {
+                assert_eq!(viewmodel_sway_response_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn sway_step_for_scales_response_and_guards() {
+        let base = SWAY_RESPONSE_PER_S;
+        let dt = 1.0_f32 / 60.0;
+        // Rifle, empty and unknown ids reproduce sway_step exactly.
+        for id in ["rifle", "", "railgun"] {
+            for (c, t, step) in [
+                (0.0_f32, 0.01_f32, 1.0_f32 / 60.0),
+                (0.01, 0.0, 0.02),
+                (-0.02, 0.03, 0.03),
+                (0.01, 0.0, 0.0),
+            ] {
+                assert_eq!(
+                    sway_step_for(c, t, step, id).to_bits(),
+                    sway_step(c, t, step).to_bits(),
+                    "id {id:?} c {c} t {t} dt {step}"
+                );
+            }
+        }
+        // Single frame from 0.0 toward 0.01 at 60 Hz eases at base * scale.
+        let sniper_one = sway_step_for(0.0, 0.01, dt, "sniper");
+        let rifle_one = sway_step_for(0.0, 0.01, dt, "rifle");
+        let smg_one = sway_step_for(0.0, 0.01, dt, "smg");
+        let want_sniper_one = 0.01 * (base * 0.85) / 60.0;
+        let want_rifle_one = 0.01 * (base / 60.0);
+        let want_smg_one = 0.01 * (base * 1.25) / 60.0;
+        assert!(
+            (sniper_one - want_sniper_one).abs() < 1e-9,
+            "sniper one {sniper_one} vs {want_sniper_one}"
+        );
+        assert!(
+            (rifle_one - want_rifle_one).abs() < 1e-9,
+            "rifle one {rifle_one} vs {want_rifle_one}"
+        );
+        assert!(
+            (smg_one - want_smg_one).abs() < 1e-9,
+            "smg one {smg_one} vs {want_smg_one}"
+        );
+        // From 0.004 toward 0.01 at 30 Hz: heavier guns ease less far.
+        let step_30 = 1.0_f32 / 30.0;
+        let sniper_mid = sway_step_for(0.004, 0.01, step_30, "sniper");
+        let rifle_mid = sway_step_for(0.004, 0.01, step_30, "rifle");
+        let smg_mid = sway_step_for(0.004, 0.01, step_30, "smg");
+        let want_sniper_mid = 0.004 + 0.006 * (base * 0.85) / 30.0;
+        let want_rifle_mid = 0.004 + 0.006 * (base / 30.0);
+        let want_smg_mid = 0.004 + 0.006 * (base * 1.25) / 30.0;
+        assert!(
+            (sniper_mid - want_sniper_mid).abs() < 1e-9,
+            "sniper mid {sniper_mid} vs {want_sniper_mid}"
+        );
+        assert!(
+            (rifle_mid - want_rifle_mid).abs() < 1e-9,
+            "rifle mid {rifle_mid} vs {want_rifle_mid}"
+        );
+        assert!(
+            (smg_mid - want_smg_mid).abs() < 1e-9,
+            "smg mid {smg_mid} vs {want_smg_mid}"
+        );
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // Large dt lands exactly on target for every id.
+        for id in all_ids {
+            assert_eq!(sway_step_for(0.0, 0.01, 10.0, id), 0.01, "id {id:?} rise");
+            assert_eq!(sway_step_for(0.004, 0.0, 10.0, id), 0.0, "id {id:?} decay");
+        }
+        // Non-finite or non-positive dt leaves current unchanged.
+        for id in all_ids {
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    sway_step_for(0.004, 0.01, bad_dt, id),
+                    0.004,
+                    "id {id:?} dt {bad_dt}"
+                );
+            }
+        }
+        // Non-finite current snaps to the finite target, or to 0.0 when the
+        // target is non-finite too.
+        for id in all_ids {
+            assert_eq!(
+                sway_step_for(f32::NAN, 0.01, dt, id),
+                0.01,
+                "id {id:?} nan current"
+            );
+            assert_eq!(
+                sway_step_for(f32::NAN, f32::NAN, dt, id),
+                0.0,
+                "id {id:?} both nan"
+            );
+        }
+        // Non-finite target leaves current unchanged.
+        for id in all_ids {
+            for bad_target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    sway_step_for(0.004, bad_target, dt, id),
+                    0.004,
+                    "id {id:?} target {bad_target}"
+                );
+            }
+        }
+        // 120-frame 60 Hz ease in then out: finite, bounded, monotonic, ends
+        // near the target/zero, deterministic, and SMG reaches 99% quicker
+        // than the rifle which is quicker than the sniper.
+        let target = 0.01_f32;
+        let mut ninety_nine_frames: Vec<(&str, usize)> = Vec::new();
+        for id in all_ids {
+            let mut sway = 0.0_f32;
+            let mut rise = Vec::new();
+            let mut reached_99 = None;
+            for frame in 1..=120 {
+                let before = sway;
+                sway = sway_step_for(sway, target, dt, id);
+                assert_eq!(
+                    sway.to_bits(),
+                    sway_step_for(before, target, dt, id).to_bits(),
+                    "id {id:?} frame {frame} nondeterministic"
+                );
+                assert!(sway.is_finite(), "id {id:?} frame {frame} gave {sway}");
+                assert!(
+                    (0.0..=target).contains(&sway),
+                    "id {id:?} frame {frame} left bounds: {sway}"
+                );
+                assert!(
+                    sway >= before,
+                    "id {id:?} frame {frame} fell: {sway} < {before}"
+                );
+                if sway >= 0.99 * target && reached_99.is_none() {
+                    reached_99 = Some(frame);
+                }
+                rise.push(sway);
+            }
+            assert!(
+                (sway - target).abs() < 1e-4,
+                "id {id:?} did not settle near target: {sway}"
+            );
+            let frames = reached_99.expect("reached 99% of target");
+            ninety_nine_frames.push((id, frames));
+            // Replay produces the identical bit pattern.
+            let mut replay = 0.0_f32;
+            for (frame, expected) in (1..=120).zip(rise.iter()) {
+                replay = sway_step_for(replay, target, dt, id);
+                assert_eq!(
+                    replay.to_bits(),
+                    expected.to_bits(),
+                    "id {id:?} replay frame {frame}"
+                );
+            }
+            // Ease back out toward 0.0.
+            for frame in 1..=120 {
+                let before = sway;
+                sway = sway_step_for(sway, 0.0, dt, id);
+                assert!(
+                    sway.is_finite(),
+                    "id {id:?} decay frame {frame} gave {sway}"
+                );
+                assert!(
+                    (0.0..=target).contains(&sway),
+                    "id {id:?} decay frame {frame} left bounds: {sway}"
+                );
+                assert!(
+                    sway <= before,
+                    "id {id:?} decay frame {frame} rose: {sway} > {before}"
+                );
+                assert_eq!(
+                    sway.to_bits(),
+                    sway_step_for(before, 0.0, dt, id).to_bits(),
+                    "id {id:?} decay frame {frame} nondeterministic"
+                );
+            }
+            assert!(
+                sway.abs() < 1e-4,
+                "id {id:?} did not decay near zero: {sway}"
+            );
+        }
+        let frames_for = |id: &str| -> usize {
+            ninety_nine_frames
+                .iter()
+                .find(|(wid, _)| *wid == id)
+                .map(|(_, f)| *f)
+                .expect("id sampled")
+        };
+        let smg_frames = frames_for("smg");
+        let rifle_frames = frames_for("rifle");
+        let sniper_frames = frames_for("sniper");
+        assert_eq!(smg_frames, 17, "smg frames {smg_frames}");
+        assert_eq!(rifle_frames, 21, "rifle frames {rifle_frames}");
+        assert_eq!(sniper_frames, 25, "sniper frames {sniper_frames}");
+        assert!(
+            smg_frames < rifle_frames,
+            "smg {smg_frames} rifle {rifle_frames}"
+        );
+        assert!(
+            rifle_frames < sniper_frames,
+            "rifle {rifle_frames} sniper {sniper_frames}"
         );
     }
 
