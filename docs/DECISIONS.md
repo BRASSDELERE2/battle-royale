@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#929)
+## Client feature/graphics pass (2026-12-15, PRs #394-#932)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5755,6 +5755,49 @@
   comments updated; tests `chip_spawn_pop_pops_and_settles` and
   `chip_spawn_pop_composes_with_fade_shrink` added (existing tests
   unchanged; 871 tests at merge).
+- **Main-menu wordmark synchronized scale breath (#931)**: `menu.rs` adds
+  documented public constant `WORDMARK_BREATH_SCALE_AMP: f32 = 0.025` right
+  after `WORDMARK_BREATH_RAD_PER_S` (1.4) and documented pure
+  `pub fn wordmark_breath_scale(t: f32) -> f32` right after `wordmark_color`:
+  non-finite `t` returns 1.0 exactly; otherwise `1.0 +
+  WORDMARK_BREATH_SCALE_AMP * sin(t * WORDMARK_BREATH_RAD_PER_S)`, i.e.
+  `1.0 + 0.025 * sin(t * 1.4)`, oscillating 0.975..=1.025 (~4.5 s cycle,
+  `TAU / 1.4`) in sync with the unchanged wordmark tint breath
+  (`wordmark_tint` / `wordmark_color`: crest pure white at 1.025, trough
+  silver-white at 0.975); bounded `[0.975, 1.025]`, positive, periodic,
+  finite and deterministic. In `spawn_menu` the wordmark entity now inserts
+  `(WordmarkText, UiTransform::IDENTITY)`; `pulse_wordmark` queries
+  `(&mut TextColor, &mut UiTransform), With<WordmarkText>` and writes
+  `TextColor` plus `UiTransform.scale =
+  Vec2::splat(wordmark_breath_scale(t))` only when changed (translation,
+  rotation, shadow and layout untouched); `install` registration, color
+  helpers and existing tests unchanged. Module docs updated; tests
+  `wordmark_breath_scale_breathes_bounded_and_guards` and
+  `wordmark_breath_scale_is_periodic_and_centered` added (873 tests at
+  merge).
+- **Equip toast fade-tail font recede (#932)**: `hud.rs` adds documented
+  public constant `EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10` right after
+  `EQUIP_TOAST_EXIT_PX` (6.0) and documented pure
+  `pub fn equip_toast_exit_shrink_scale(timer: f32) -> f32` right after
+  `equip_toast_exit_px`: non-finite `timer` returns 1.0 (no shrink);
+  otherwise `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)` (`0.5`) and
+  it returns `1.0 - 0.10 * (1.0 - remaining / 0.5)`. The toast holds full
+  size while `timer >= 0.5`, recedes linearly to 0.90 as the timer runs from
+  the fade start (0.5 s) down to 0, and clamps at 0.90 for negative timers;
+  bounded `[0.90, 1.0]`, positive, non-decreasing as `timer` grows, finite
+  and deterministic. Wired in `update_hud`'s equip toast block as
+  `FontSize::Px(equip_toast_font_size_for(hud.equip_toast_timer,
+  EQUIP_TOAST_S, &local.weapon.id) * equip_toast_exit_shrink_scale(
+  hud.equip_toast_timer))`, composed with the unchanged per-weapon arm-time
+  font pop (`EQUIP_TOAST_BASE_FONT_PX` 20.0; peaks rifle 24.0, sniper 25.0,
+  shotgun 24.6, lmg 24.4, smg 23.4 px; `EQUIP_TOAST_POP_S` 0.25 settles at
+  timer 1.55 before the 0.5 s fade tail starts), so the live size spans
+  18.0 px (20 * 0.90 at expiry) .. 25.0 px (sniper peak); alpha pulse, tint
+  breath, text, slide, exit float and visibility unchanged. Module docs and
+  the equip toast block comment updated; tests
+  `equip_toast_exit_shrink_scale_recedes_in_fade_and_guards` and
+  `equip_toast_exit_shrink_scale_composes_with_weapon_pop` added (existing
+  tests unchanged; 875 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
