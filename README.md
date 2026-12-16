@@ -786,7 +786,17 @@ Working, in the current build:
   (`26 * 1.22`) when the banner arms and decays linearly back to 26 px
   over 0.3 s of banner age (`ZONE_BANNER_POP_S`; elapsed = duration -
   timer, timer > duration clamps to the peak, non-finite or non-positive
-  inputs rest at the base) via `zone_banner_font_size`, while its tint now
+  inputs rest at the base) via `zone_banner_font_size`; in sync with that
+  pop the banner also slides down into place at arm via
+  `zone_banner_slide_px(timer, duration)` (`ZONE_BANNER_SLIDE_PX = 10.0`):
+  at arm (`timer = duration`, base 2.5 s) it starts 10 px above rest and
+  slides linearly down to 0 over `ZONE_BANNER_POP_S` (0.3 s; settled by
+  timer 2.2, ~f32 rounding at the exact boundary), written to the pooled
+  node's `UiTransform.translation` y as `-slide` (negative Y = upward,
+  screen Y grows downward) only when changed; non-finite timer/duration or
+  non-positive duration returns 0, timers past duration clamp at 10 px,
+  settled/negative timers return 0, always bounded 0..=10 px and
+  non-decreasing toward arm, while its tint now
   also breathes in sync with that alpha pulse via `zone_banner_tint_at(t)`:
   non-finite `t` returns the base `ZONE_BANNER_RGB = [1.0, 0.55, 0.22]`
   (trough), otherwise `s = 0.5 + 0.5 * sin(t * 6.0)` interpolates each
@@ -797,7 +807,7 @@ Working, in the current build:
   wired in `update_hud`'s zone banner block
   (`zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t)`) in place
   of the old inline orange colour, while its alpha pulse, fade envelope,
-  text, position and visibility stay unchanged,
+  text, base position and visibility stay unchanged,
   the big gold centre countdown number now pops its font size on each tick
   change (3 -> 2 -> 1) from the 92 px base up to ~112 px
   (`92 * 1.22 = 112.24 px`), decaying linearly back to 92 px over 0.25 s
@@ -1707,8 +1717,19 @@ Working, in the current build:
   computes `glow_boost = grapple_aim_appear_glow(*appear_age)` next to
   `pop` and multiplies the sRGB channels of both `mat.base_color` and
   `mat.emissive` (from `grapple_aim_glow(t)`) by it, so a fresh aim anchor
-  flashes brighter then settles into the normal pulsing glow, while the
-  scale pop, transform/spin/visibility/appear-age logic, hidden branch,
+  flashes brighter then settles into the normal pulsing glow. On first
+  appearing for a new aim anchor the marker also twirls in with an ease-out
+  spin-in boost: the steady Y spin receives an extra cumulative angle from
+  `grapple_aim_appear_spin_boost(age)` rising with `u * (2 - u)` (u =
+  `(age / 0.16).clamp(0, 1)`) from 0.0 to `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD
+  = 1.2` rad over `GRAPPLE_AIM_APPEAR_POP_S` (0.16 s) - about 15 rad/s
+  extra spin at appearance tapering linearly to 0 so it joins the steady
+  rate smoothly - then keeps that phase offset; non-finite age returns 0.0,
+  bounded 0..=1.2 rad, non-decreasing. `update_grapple_aim` computes
+  `spin_boost = grapple_aim_appear_spin_boost(*appear_age)` alongside pop
+  and glow and sets `tf.rotation = Quat::from_rotation_y(t *
+  GRAPPLE_AIM_SPIN_RATE + spin_boost)`, while the scale pop, appear-age
+  reset/advance, visibility, translation, glow colour writes, hidden branch,
   attached-anchor marker, existing helpers and pooling stay unchanged.
   While the grapple is actually
   attached, a second pooled cyan/ice-blue octahedron marker

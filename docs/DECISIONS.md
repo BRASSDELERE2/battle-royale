@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#861)
+## Client feature/graphics pass (2026-12-15, PRs #394-#864)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4870,6 +4870,58 @@
   tests `muzzle_smoke_tumble_angle_scale_eases_and_guards` and
   `muzzle_smoke_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added,
   existing tests unchanged (797 tests at merge combined with #860).
+- **Zone shrink banner settle-down slide (#863)**: `hud.rs` adds documented
+  public constant `ZONE_BANNER_SLIDE_PX: f32 = 10.0` right after
+  `ZONE_BANNER_POP_S` (0.3) and documented pure
+  `pub fn zone_banner_slide_px(timer: f32, duration: f32) -> f32` right
+  after `zone_banner_font_size`: non-finite `timer` or `duration`, or
+  non-positive `duration`, returns 0.0 (settled); otherwise `elapsed =
+  (duration - timer).max(0.0)` and `t = (elapsed / ZONE_BANNER_POP_S)
+  .clamp(0.0, 1.0)`, returning `ZONE_BANNER_SLIDE_PX * (1.0 - t)`. At arm
+  (`timer = duration`) the banner starts 10 px above its resting position
+  and slides linearly down to 0 by the end of `ZONE_BANNER_POP_S` (timer
+  `duration - 0.3` = 2.2 s for the base 2.5 s duration, with f32 rounding
+  leaving ~1.8e-6 px at that exact boundary; tests allow 1e-5); timers
+  longer than duration clamp at the full 10 px, settled/expired/negative
+  timers return 0.0; bounded `0.0..=10.0` px, non-decreasing as `timer`
+  grows toward `duration`, finite and deterministic. `spawn_hud`'s zone
+  banner insert adds `UiTransform::IDENTITY` alongside `ZoneBannerText`,
+  `Visibility::Hidden` and `Name::new("HudZoneBanner")`; `update_hud`'s
+  `With<ZoneBannerText>` query (`p5`) was extended with `&mut UiTransform`,
+  the loop binds `tr`, the visible branch computes `let slide =
+  zone_banner_slide_px(hud.zone_banner_timer, ZONE_BANNER_S);` and writes
+  `Val2::new(Val::Px(0.0), Val::Px(-slide))` to `tr.translation` only when
+  changed (negative Y = upward because screen Y grows downward, so the
+  banner starts above rest and settles down to 0); hidden branch, text
+  rebuild, colour/font writes and all other HUD code untouched. Module
+  zone-banner bullet and loop comment updated; tests
+  `zone_banner_slide_px_slides_down_and_guards` and
+  `zone_banner_slide_px_syncs_with_pop_window` added, existing tests
+  unchanged (799 tests at merge).
+- **Grapple aim marker appearance spin-in boost (#864)**: `grapple_aim.rs`
+  adds documented public constant `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD: f32 =
+  1.2` right after `GRAPPLE_AIM_APPEAR_GLOW_AMP` and documented pure
+  `pub fn grapple_aim_appear_spin_boost(age: f32) -> f32` right after
+  `grapple_aim_appear_glow`: non-finite `age` returns exactly 0.0 (safe
+  fallback); otherwise `u = (age / GRAPPLE_AIM_APPEAR_POP_S).clamp(0.0,
+  1.0)` (`GRAPPLE_AIM_APPEAR_POP_S = 0.16`) and it returns
+  `GRAPPLE_AIM_APPEAR_SPIN_AMP_RAD * u * (2.0 - u)`, an ease-out curve
+  rising from 0.0 at age 0 (or younger) to 1.2 rad at the end of 0.16 s and
+  clamped at that phase offset for older ages; derivative
+  `2.0 * AMP * (1.0 - u) / S` starts at 15 rad/s extra spin at appearance
+  and tapers linearly to 0 at the window end so the twirl joins the steady
+  Y spin smoothly; bounded `0.0..=1.2` rad, non-decreasing with age, finite
+  and deterministic. Wired in `update_grapple_aim`: `let spin_boost =
+  grapple_aim_appear_spin_boost(*appear_age);` computed alongside `pop`
+  and `glow_boost`, and `tf.rotation = Quat::from_rotation_y(t *
+  GRAPPLE_AIM_SPIN_RATE + spin_boost);` replaces the plain Y spin;
+  appear-age reset/advance, visibility, translation, scale pop, glow
+  colour writes, hidden branch and `update_grapple_anchor` untouched.
+  Module aim "Look" paragraph, `update_grapple_aim` doc comment and
+  constant/helper docs updated; tests
+  `grapple_aim_appear_spin_boost_twirls_and_guards` and
+  `grapple_aim_appear_spin_boost_keeps_rest_and_settles` added, existing
+  tests unchanged (801 tests at merge combined with #863).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
