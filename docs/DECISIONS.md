@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1032)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1035)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7421,6 +7421,62 @@
   `particle_spawn_pops_eased_settle_smoothly` and
   `particle_spawn_pops_eased_match_legacy_and_settle_faster` added
   (existing vfx tests unchanged; 982 tests at merge).
+- **Cubic smoothstep kill-feed fade alpha and row colour (#1034)**: `hud.rs`
+  adds three documented public pure helpers right after their legacy
+  counterparts: `feed_fade_alpha_eased(age, ttl)`,
+  `feed_fade_in_alpha_eased(age)` and `feed_row_color_eased(kind, age)`.
+  `feed_fade_alpha_eased` returns 0.0 when `age` or `ttl` is non-finite or
+  `ttl <= 0`, else `start = (ttl - FEED_FADE_S).max(0.0)` and 1.0 while
+  `age <= start`, otherwise `t = ((age - start) / (ttl - start)).clamp(0.0,
+  1.0)`, cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`, returning `1.0 - s`:
+  zero velocity at tail start and expiry, linear midpoint preserved. With
+  `FEED_TTL_S = 6.0` / `FEED_FADE_S = 1.0` opaque through 5.0 s, 0.5 at 5.5 s
+  (equal legacy), 0.84375 at 5.25 s (legacy 0.75), 0.15625 at 5.75 s (legacy
+  0.25), 0.0 at 6.0 s and older; a short ttl of 0.5 s gives 1.0 at 0.0,
+  0.84375 at 0.125, 0.5 at 0.25, 0.15625 at 0.375, 0.0 at 0.5.
+  `feed_fade_in_alpha_eased` guards identical to legacy (non-finite or
+  non-positive age -> 0.0), else `f = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)`,
+  cubic smoothstep `s = f * f * (3.0 - 2.0 * f)`: 0 at 0, 0.15625 at 0.0375 s
+  (legacy 0.25), 0.5 at 0.075 s (equal legacy), 0.84375 at 0.1125 s (legacy
+  0.75), 1.0 from `FEED_FADE_IN_S = 0.15` s on, zero slope at both ends.
+  Both alphas bounded `0.0..=1.0`, monotone (fade non-increasing, intro
+  non-decreasing), deterministic/pure. `feed_row_color_eased` keeps
+  `feed_color(kind)` RGB hue exactly and sets alpha to
+  `feed_fade_alpha_eased(age, FEED_TTL_S) * feed_fade_in_alpha_eased(age)`
+  (0.0 at age 0, eases over the first 0.15 s, opaque 0.15..=5.0 s, then falls
+  to 0.0 at/after 6.0 s and for non-finite age). `update_hud` writes the
+  pooled rows' colour via `color.0 = feed_row_color_eased(*kind, *age);`;
+  arrival pop/slide and exit slide/shrink/font/transform/visibility logic
+  unchanged. Legacy linear `feed_fade_alpha`, `feed_fade_in_alpha` and
+  `feed_row_color` keep bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves. Module docs kill-feed
+  bullet, `FEED_FADE_S` / `FEED_FADE_IN_S` docs, helper docs and inline
+  comments updated; tests `feed_eased_fade_alpha_and_row_color_settle_smoothly`
+  and
+  `feed_eased_fade_alpha_and_row_color_match_legacy_and_smoothstep_interior`
+  added (existing hud tests unchanged; 984 tests at merge).
+- **Cubic smoothstep ambience/music ducking gain (#1035)**: `audio.rs` adds
+  one documented public pure helper `duck_gain_eased(loud_recent) -> f32`
+  right after the legacy linear `duck_gain`: `loud = if
+  loud_recent.is_finite() { loud_recent.clamp(0.0, 1.0) } else { 0.0 }`,
+  cubic smoothstep `s = loud * loud * (3.0 - 2.0 * loud)`, returning
+  `1.0 - 0.75 * s`. Endpoints and guards are unchanged: non-finite input or
+  values at/below 0 -> 1.0, values at/above 1 -> 0.25; the 0.5 midpoint is
+  preserved (`s = 0.5` -> 0.625 equal to legacy `duck_gain`), moderate noise
+  ducks less (`0.25`, `s = 0.15625` -> 0.8828125 vs legacy 0.8125) while
+  loud events duck deeper (`0.75`, `s = 0.84375` -> 0.3671875 vs legacy
+  0.4375), with zero slope at silence and full loudness. Bounded
+  `0.25..=1.0`, non-increasing as `loud_recent` grows, finite,
+  deterministic/pure. Runtime `SpatialVoiceManager::current_duck` and
+  `SpatialVoiceManager::process` (ambience/music bus) call
+  `duck_gain_eased(self.loud_recent)`; `stats.duck_gain` reports the eased
+  `current_duck()`; `DUCK_TAU_S = 0.8`, `decay_loud` and `loud_recent` decay
+  logic stay unchanged. Legacy linear `duck_gain` keeps its body/signature
+  unchanged and its docs note it is kept for compatibility/tests (no
+  `#[allow(dead_code)]` attribute in the merged code). Module and helper docs
+  updated; tests `duck_gain_eased_settles_smoothly` and
+  `duck_gain_eased_matches_legacy_at_ends_and_smoothsteps_interior` added
+  (existing audio tests unchanged; 986 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
