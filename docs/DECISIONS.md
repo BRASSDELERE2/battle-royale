@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#979)
+## Client feature/graphics pass (2026-12-15, PRs #394-#981)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6464,6 +6464,41 @@
   `countdown_eased_pop_helpers_settle_quadratically` and
   `countdown_eased_matches_legacy_at_ends_and_settles_faster` added
   (existing countdown tests unchanged; 926 tests at merge).
+- **Quadratic ease-out render toast font pop and settle slide (#981)**:
+  `render.rs` adds two documented public pure helpers right after their
+  legacy linear counterparts: `pub fn render_toast_font_size_eased(timer:
+  f32) -> f32` and `pub fn render_toast_slide_px_eased(timer: f32) -> f32`.
+  Font size guards return `RENDER_TOAST_BASE_FONT_PX` (18 px) for
+  non-finite or non-positive timers; otherwise `elapsed =
+  (RENDER_TOAST_S - timer).max(0.0)` (`RENDER_TOAST_S = 1.2`), `t = (1.0 -
+  elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)` (`RENDER_TOAST_POP_S =
+  0.24`), `s = t * t`, returning `RENDER_TOAST_BASE_FONT_PX * (1.0 +
+  RENDER_TOAST_POP_SCALE_AMP * s)` (`RENDER_TOAST_POP_SCALE_AMP = 0.22`):
+  arm peak unchanged 21.96 px at `timer = RENDER_TOAST_S`, half-pop 18.99
+  px, quarter-elapsed 20.2275 px, three-quarter-elapsed 18.2475 px,
+  settled/tail 18 px. Slide guards return 0.0 for non-finite timers;
+  otherwise same `elapsed`, `t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0,
+  1.0)`, `rest = 1.0 - t`, returning `RENDER_TOAST_SLIDE_PX * rest * rest`
+  (`RENDER_TOAST_SLIDE_PX = 8.0`): arm 8 px, half-pop 2.0 px,
+  quarter-elapsed 4.5 px, three-quarter-elapsed 0.5 px, settled/tail 0 px.
+  Over-armed timers (`timer` above `RENDER_TOAST_S`) clamp to the arm
+  peak/slide. The quadratic ease has a faster initial settle after arming,
+  zero slope at the pop end, equals the legacy linear helpers at the
+  endpoints (`timer <= 0` / settled and arm), sits strictly inside them
+  (lower font / smaller slide) between, is bounded `18..=21.96` px and
+  `0..=8` px, non-decreasing as `timer` grows toward arm, finite, bounded,
+  deterministic and pure. Runtime wiring in `update_render_toast`:
+  `render_toast_font_size_eased(toast.timer) *
+  render_toast_exit_shrink_scale(toast.timer)` for `FontSize::Px` and
+  `let slide = render_toast_slide_px_eased(toast.timer);`; exit shrink,
+  exit float, alpha/fade/pulse and tint logic unchanged. Legacy linear
+  `render_toast_font_size` / `render_toast_slide_px` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves. Module, constant, helper and system docs
+  updated; tests
+  `render_toast_eased_pop_and_slide_settle_quadratically` and
+  `render_toast_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing render tests unchanged; 928 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
