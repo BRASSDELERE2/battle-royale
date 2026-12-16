@@ -160,13 +160,23 @@ Working, in the current build:
   flattest at -16.5 deg on the trough, sits at the -14 deg base at `t = 0`
   / scale 1.0, stays bounded -16.5..=-11.5 deg, finite, deterministic with
   period `TAU / SPLASH_PULSE_RAD_PER_S`; non-finite time falls back to the
-  resting -14 deg tilt). `pulse_splash` writes the rotation to the splash
-  `UiTransform.rotation` alongside the scale and tint writes, and the
+  resting -14 deg tilt). The splash also floats vertically via pure guarded
+  `splash_pulse_bob_px(t)`: `SPLASH_BOB_AMP_PX * sin(t *
+  SPLASH_PULSE_RAD_PER_S)` with `SPLASH_BOB_AMP_PX = 2.0` px (same sine
+  phase as the scale/tint/rotation pulse, so the splash floats +2 px up on
+  screen at the pulse crest and -2 px down at the trough, sits at 0 px at
+  zero crossings, stays bounded -2.0..=2.0 px, finite, deterministic with
+  period `TAU / SPLASH_PULSE_RAD_PER_S`; non-finite time falls back to
+  rest 0.0). `pulse_splash` writes the rotation to the splash
+  `UiTransform.rotation` alongside the scale, bob and tint writes, writing
+  the bob to `UiTransform.translation` as `(0, -bob)` (screen Y grows
+  downward, so a positive bob floats the splash up), and the
   splash spawn uses the same `SPLASH_BASE_ROT_DEG` resting constant;
   `pulse_splash` writes the tint to the splash `TextColor` only when it
   changed. Splash text, re-roll logic
   (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
-  breath, font, shadow and all buttons/screens are unchanged; rows:
+  breath, rotation sway, font, shadow and all buttons/screens are unchanged;
+  rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
