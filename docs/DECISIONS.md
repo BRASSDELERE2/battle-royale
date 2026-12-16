@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1041)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1044)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7567,6 +7567,77 @@
   `crosshair_hit_pop_eased_settles_smoothly` and
   `crosshair_hit_pop_eased_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing hud tests unchanged; 992 tests at merge).
+- **Cubic smoothstep camera offset display-weight easing (#1043)**:
+  `game.rs` adds three documented public pure helpers right after their
+  related decay helpers: `cam_punch_weight_eased(punch: f32) -> f32`,
+  `hit_flinch_weight_eased(flinch: f32) -> f32` and
+  `land_dip_weight_eased(dip: f32) -> f32`. Each maps non-finite weights to
+  0.0; otherwise clamps the weight to 0.0..=1.0 (`p` / `f` / `d`) and
+  applies cubic smoothstep `w * w * (3.0 - 2.0 * w)`. Guards, endpoints and
+  midpoint are preserved (non-finite or `<= 0.0` -> 0.0, 0.5 -> 0.5,
+  `>= 1.0` -> 1.0), with quarter weight 0.15625 and three-quarter weight
+  0.84375, bounded 0.0..=1.0, non-decreasing, finite, deterministic, pure,
+  and zero slope at rest and full weight. Raw `local.cam_punch`,
+  `local.hit_flinch` and `local.land_dip` weights still decay linearly per
+  frame through unchanged `cam_punch_decay` (7.5/s base scaled per weapon by
+  `cam_punch_recovery_scale`), `hit_flinch_decay_for` (6.0/s base scaled by
+  `hit_flinch_recovery_scale`) and `land_dip_decay_for` (6.5/s base scaled
+  by `land_dip_recovery_scale`); only the display weights are eased.
+  `update_camera` computes `punch_w = cam_punch_weight_eased(local.cam_punch)`,
+  `flinch_w = hit_flinch_weight_eased(local.hit_flinch)` and
+  `dip_w = land_dip_weight_eased(local.land_dip)`, using `dip_w` for
+  `landing_dip_offset(dip_w)` in the eye offset and `punch_w` / `flinch_w`
+  for `camera_punch_pitch(punch_w)`, `camera_punch_roll(punch_w)`,
+  `hit_flinch_pitch(flinch_w)` and `hit_flinch_roll(flinch_w)` in the
+  camera rotation; `update_viewmodel` uses
+  `viewmodel_landing_offset(land_dip_weight_eased(local.land_dip),
+  &local.weapon.id)`. Composed offsets at quarter/three-quarter weights:
+  punch pitch 0.0021875 rad, punch roll 0.0050625 rad, flinch pitch
+  -0.001875 rad, flinch roll 0.00675 rad, camera dip 0.0109375 m /
+  0.0590625 m, sniper viewmodel extra 0.014765625 m at 0.75 and smg
+  -0.001640625 m at 0.25. Legacy linear mapping helpers
+  (`camera_punch_pitch`, `camera_punch_roll`, `hit_flinch_pitch`,
+  `hit_flinch_roll`, `landing_dip_offset`, `viewmodel_landing_offset`),
+  decay helpers and their constants (`CAM_PUNCH_PITCH_RAD = 0.014`,
+  `CAM_PUNCH_ROLL_RAD = 0.006`, `HIT_FLINCH_PITCH_RAD = 0.012`,
+  `HIT_FLINCH_ROLL_RAD = 0.008`, `LAND_DIP_MAX_M = 0.07`,
+  `viewmodel_landing_scale` sniper 1.25, lmg 1.15, shotgun 1.1, smg 0.85,
+  rifle/unknown/empty 1.0) keep their bodies/signatures unchanged and
+  remain runtime-used with eased weights; bob, slide roll, strafe lean and
+  FOV stay unchanged. Module docs, struct field docs, helper docs and
+  inline comments updated; tests
+  `camera_offset_weights_eased_settle_smoothly` and
+  `camera_offset_weights_eased_match_legacy_and_smoothstep_offsets` added
+  (existing game tests unchanged; 994 tests at merge).
+- **Cubic smoothstep HUD flash display-weight easing (#1044)**: `hud.rs`
+  adds one documented public pure helper `hud_flash_weight_eased(weight:
+  f32) -> f32` near the vignette/flash helpers: non-finite `weight` -> 0.0
+  exactly; otherwise `w = weight.clamp(0.0, 1.0)` and cubic smoothstep
+  `w * w * (3.0 - 2.0 * w)`. Guards, endpoints and midpoint are preserved
+  (non-finite or `<= 0.0` -> 0.0, `0.5` -> 0.5, `>= 1.0` -> 1.0), with
+  quarter weight 0.15625 and three-quarter weight 0.84375, bounded
+  0.0..=1.0, non-decreasing, finite, deterministic, pure, and zero slope at
+  rest and full flash. Raw `HudState.flash` / `HudState.shield_flash` are
+  still armed by `hit_flash` and decay linearly per frame at
+  `SHIELD_FLASH_DECAY_PER_S` (2.5/s); only the display weights are eased.
+  `update_hud` computes `hp_flash = hud_flash_weight_eased(hud.flash)` and
+  `sh_flash = hud_flash_weight_eased(hud.shield_flash)` and passes them to
+  unchanged `vignette_rgba(hp_frac, hp_flash, sh_flash, t)`,
+  `health_fill_color_at(hp_frac, hp_flash, t)`,
+  `shield_fill_color_at(sh_frac, sh_flash, t)` and
+  `health_line_color_at(hp_frac, hp_flash, t)`. The fill/line tint-pulse
+  thresholds (`SHIELD_FLASH_TINT_MIN` = 0.05, `HEALTH_FLASH_TINT_MIN` =
+  0.05) now compare against the eased display weight, so raw flash 0.1
+  eases to ~0.028 below the shield threshold and the fill falls back to
+  its resting colour as the weight settles. Legacy pure helpers
+  (`vignette_alpha`, `vignette_red_tint`, `vignette_rgba`,
+  `shield_fill_color`, `shield_fill_color_at`, `shield_flash_tint_at`,
+  `health_fill_color`, `health_fill_color_at`, `health_flash_tint_at`,
+  `health_line_color_at`) keep their bodies/signatures unchanged. Module
+  docs, flash/field docs and comments updated; tests
+  `hud_flash_weight_eased_settles_smoothly` and
+  `hud_flash_weight_eased_matches_legacy_and_smoothsteps_flash_display`
+  added (existing hud tests unchanged; 996 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -1426,8 +1426,8 @@ Working, in the current build:
   that pulse while the normalized flash exceeds `SHIELD_FLASH_TINT_MIN`
   (0.05), otherwise delegating to the unchanged `shield_fill_color`
   (low-shield pulse and normal colour preserved exactly); `update_hud`
-  calls `shield_fill_color_at` in place of `shield_fill_color`, while
-  health/vignette/flash decay and the legacy helpers stay unchanged. While health is low
+  calls `shield_fill_color_at(sh_frac, sh_flash, t)` in place of
+  `shield_fill_color`, while the legacy helpers stay unchanged. While health is low
   (above 0 and below 30%) the health bar pulses between deep red and
   warning red-orange, a fresh damage flash takes precedence with a
   pulsing warm red, and an empty bar is shown deep red. The bottom-left
@@ -1460,11 +1460,28 @@ Working, in the current build:
   (0.05), otherwise delegating to the unchanged `health_fill_color` /
   `health_line_color` (empty/low-HP pulse, normal green/white and dead
   colours preserved exactly); `update_hud` wires both `_at` helpers
-  (`let hp_color = health_fill_color_at(hp_frac, hud.flash, t);` for the
-  bar fill and `c.0 = health_line_color_at(hp_frac, hud.flash, t);` for
+  (`let hp_color = health_fill_color_at(hp_frac, hp_flash, t);` for the
+  bar fill and `c.0 = health_line_color_at(hp_frac, hp_flash, t);` for
   the readout) so bar fill and readout pulse together, while the legacy
-  helpers, shield pulse helpers, vignette, flash decay and low-HP pulses
-  stay unchanged. Health damage also kicks
+  helpers, shield pulse helpers, vignette helpers, legacy flash decay and
+  low-HP pulses stay unchanged. Raw health/shield hit flash weights still
+  decay linearly per frame at `SHIELD_FLASH_DECAY_PER_S` (2.5/s, armed by
+  `hit_flash`), while display weights ease through the pure guarded cubic
+  smoothstep `hud_flash_weight_eased(weight)`: non-finite `weight` -> `0.0`;
+  otherwise `w = weight.clamp(0.0, 1.0)` and `w * w * (3.0 - 2.0 * w)`.
+  Guards, endpoints and midpoint are preserved (non-finite or `<= 0.0` ->
+  `0.0`, `0.5` -> `0.5`, `>= 1.0` -> `1.0`), quarter weight eases to
+  `0.15625` and three quarters to `0.84375`; bounded `0.0..=1.0`,
+  non-decreasing, finite/deterministic/pure with zero slope at rest and
+  full flash. `update_hud` computes `hp_flash =
+  hud_flash_weight_eased(hud.flash)` and `sh_flash =
+  hud_flash_weight_eased(hud.shield_flash)` and passes them to unchanged
+  `vignette_rgba`, `health_fill_color_at`, `shield_fill_color_at` and
+  `health_line_color_at`, so the fill/line tint-pulse thresholds
+  (`HEALTH_FLASH_TINT_MIN` / `SHIELD_FLASH_TINT_MIN`, both 0.05) now
+  compare against the eased display weight (a raw flash of 0.1 eases to
+  ~0.028, below the 0.05 shield threshold, so the fill falls back to its
+  resting colour as the weight settles). Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
@@ -2307,7 +2324,22 @@ Working, in the current build:
   exactly), wired into `update_camera` as
   `hit_flinch_decay_for(local.hit_flinch, dt, &local.weapon.id)` (60 Hz
   frames from full flinch to exact zero: smg 8, rifle 10, sniper 12),
-  while `hit_flinch_pitch` / `hit_flinch_roll`,
+  and the camera rotation maps only the display weight through the
+  cubic smoothstep `hit_flinch_weight_eased(flinch)`: non-finite `flinch`
+  -> `0.0`; otherwise `f = flinch.clamp(0.0, 1.0)` and
+  `f * f * (3.0 - 2.0 * f)`. Guards, endpoints and midpoint are preserved
+  (non-finite or `<= 0.0` -> `0.0`, `0.5` -> `0.5`, `>= 1.0` -> `1.0`),
+  a quarter weight eases to `0.15625` and three quarters to `0.84375`;
+  bounded `0.0..=1.0`, non-decreasing, finite/deterministic/pure with
+  zero slope at rest and full weight; the raw `local.hit_flinch` weight
+  still decays linearly per frame through `hit_flinch_decay_for` /
+  `hit_flinch_decay` (`HIT_FLINCH_DECAY_PER_S = 6.0` base scaled per
+  weapon). `update_camera` computes
+  `flinch_w = hit_flinch_weight_eased(local.hit_flinch)` and feeds it to
+  the unchanged `hit_flinch_pitch(flinch_w)` / `hit_flinch_roll(flinch_w)`
+  in the shared two-camera rotation (e.g. flinch 0.25 -> pitch `-0.001875`
+  rad, flinch 0.75 -> roll `0.00675` rad), while
+  `hit_flinch_pitch` / `hit_flinch_roll`,
   `HIT_FLINCH_PITCH_RAD = 0.012`, `HIT_FLINCH_ROLL_RAD = 0.008`,
   `HIT_FLINCH_DECAY_PER_S = 6.0` base decay and shield-only no-flinch
   behaviour stay unchanged, a subtle first-person camera walk bob (up to
@@ -2323,8 +2355,22 @@ Working, in the current build:
   are preserved (non-finite punch -> 0.0, clamp 0.0..=1.0, non-finite or
   non-positive `dt` returns the clamped punch unchanged, floored at 0.0),
   wired into `update_viewmodel` as `local.cam_punch = cam_punch_decay(local.cam_punch,
-  dt, &local.weapon.id)`, with the initial punch weight `cam_punch_scale`,
-  the pitch/roll amplitudes and the shared two-camera rotation unchanged)
+  dt, &local.weapon.id)`, and the camera rotation maps only the display
+  weight through the cubic smoothstep `cam_punch_weight_eased(punch)`:
+  non-finite `punch` -> `0.0`; otherwise `p = punch.clamp(0.0, 1.0)` and
+  `p * p * (3.0 - 2.0 * p)`. Guards, endpoints and midpoint are preserved
+  (non-finite or `<= 0.0` -> `0.0`, `0.5` -> `0.5`, `>= 1.0` -> `1.0`),
+  a quarter weight eases to `0.15625` and three quarters to `0.84375`;
+  bounded `0.0..=1.0`, non-decreasing, finite/deterministic/pure with
+  zero slope at rest and full weight; the raw `local.cam_punch` weight
+  still decays linearly per frame through `cam_punch_decay` / `punch_decay`
+  (`CAM_PUNCH_DECAY_PER_S = 7.5` base scaled per weapon). `update_camera`
+  computes `punch_w = cam_punch_weight_eased(local.cam_punch)` and feeds
+  it to the unchanged `camera_punch_pitch(punch_w)` /
+  `camera_punch_roll(punch_w)` in the camera rotation (e.g. punch 0.25 ->
+  pitch `0.0021875` rad, punch 0.75 -> roll `0.0050625` rad), with the
+  initial punch weight `cam_punch_scale`, the pitch/roll amplitudes and
+  the shared two-camera rotation unchanged)
   and a landing dip on hard
   landings; the shared camera landing dip's trigger and amplitudes stay
   unchanged (`landing_dip_offset`, `LAND_DIP_MAX_M = 0.07` m) and its
@@ -2354,7 +2400,23 @@ Working, in the current build:
   of the dip a touch slower while the SMG recovers quicker, and
   rifle/unknown/empty ids reproduce `land_dip_decay` exactly), wired into
   `update_viewmodel` as `land_dip_decay_for(local.land_dip, dt,
-  &local.weapon.id)`, while the viewmodel adds a per-weapon extra
+  &local.weapon.id)`, and the display weight for both the camera eye dip
+  and viewmodel extra dip is eased through the cubic smoothstep
+  `land_dip_weight_eased(dip)`: non-finite `dip` -> `0.0`; otherwise
+  `d = dip.clamp(0.0, 1.0)` and `d * d * (3.0 - 2.0 * d)`. Guards,
+  endpoints and midpoint are preserved (non-finite or `<= 0.0` -> `0.0`,
+  `0.5` -> `0.5`, `>= 1.0` -> `1.0`), a quarter weight eases to `0.15625`
+  and three quarters to `0.84375`; bounded `0.0..=1.0`, non-decreasing,
+  finite/deterministic/pure with zero slope at rest and full weight; the
+  raw `local.land_dip` weight still decays linearly per frame through
+  `land_dip_decay_for` / `land_dip_decay` (`LAND_DIP_DECAY_PER_S = 6.5`
+  base scaled per weapon). `update_camera` computes
+  `dip_w = land_dip_weight_eased(local.land_dip)` and uses
+  `landing_dip_offset(dip_w)` in the shared eye offset (dip 0.25 ->
+  0.0109375 m, dip 0.75 -> 0.0590625 m), and `update_viewmodel` calls
+  `viewmodel_landing_offset(land_dip_weight_eased(local.land_dip),
+  &local.weapon.id)` (sniper at 0.75 -> 0.014765625 m, smg at 0.25 ->
+  -0.001640625 m), while the viewmodel adds a per-weapon extra
   vertical dip relative to the camera via `viewmodel_landing_offset(dip,
   weapon_id)` = `landing_dip_offset(dip) * (viewmodel_landing_scale(weapon_id)
   - 1.0)` with `viewmodel_landing_scale` sniper 1.25, lmg 1.15, shotgun 1.1,
@@ -2363,8 +2425,9 @@ Working, in the current build:
   m), wired in `update_viewmodel` as `- Vec3::Y * land_extra` on the weapon
   base pose; exactly 0.0 at rest, for rifle/unknown ids and for non-finite
   dip, so those poses stay bit-identical, with the camera eye,
-  `landing_dip_offset`, `land_dip_decay` and all other viewmodel offsets
-  unchanged. Shadows actually cast (plan-exact cascades per preset),
+  `landing_dip_offset`, `viewmodel_landing_offset`, `land_dip_decay`,
+  `land_dip_decay_for` and all other viewmodel offsets unchanged.
+  Shadows actually cast (plan-exact cascades per preset),
   per-preset linear fog, gradient sky dome with baked sun glow and an
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
   and in sync breathes a subtle warm tint on its material base colour
