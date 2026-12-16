@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#997)
+## Client feature/graphics pass (2026-12-15, PRs #394-#999)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6778,6 +6778,38 @@
   `render_toast_eased_exit_float_and_shrink_settle_smoothly` and
   `render_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing render tests unchanged; 946 tests at merge).
+- **Zone banner eased arm pop curve (#999)**: `hud.rs` adds a documented
+  public pure helper `pub fn zone_banner_font_size_eased(timer: f32,
+  duration: f32) -> f32` right after the legacy linear
+  `zone_banner_font_size`: identical guards (non-finite `timer` or
+  `duration`, or either `<= 0.0`, returns `ZONE_BANNER_BASE_FONT_PX`,
+  26 px); otherwise `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)`
+  (`ZONE_BANNER_POP_S = 0.3`), quadratic ease `s = t * t`, returning
+  `ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * s)`
+  (`ZONE_BANNER_POP_SCALE_AMP = 0.22`). Shares the 31.72 px arm peak with
+  the legacy linear curve (`timer == duration`, and over-armed timers with
+  `timer > duration` clamp elapsed to 0 so `t = 1`) and the 26 px settled
+  value (`elapsed >= 0.3` or `timer <= 0`); settles faster right after
+  arming (half elapsed 0.15 s: `t = 0.5`, `s = 0.25` -> 27.43 px; quarter
+  elapsed 0.075 s: `t = 0.75`, `s = 0.5625` -> 29.2175 px; three-quarter
+  elapsed 0.225 s: `t = 0.25`, `s = 0.0625` -> 26.3575 px), has zero
+  slope at the end of the pop window, equals legacy at both endpoints and
+  stays strictly inside legacy between them, bounded `26.0..=31.72`,
+  non-decreasing as `timer` grows toward `duration`, finite,
+  deterministic and pure. Runtime wiring in `update_hud`:
+  `FontSize::Px(zone_banner_font_size_eased(hud.zone_banner_timer,
+  ZONE_BANNER_S) * zone_banner_exit_shrink_scale(hud.zone_banner_timer))`
+  with `zone_banner_slide_px`, `zone_banner_exit_px`,
+  `zone_banner_color_at` colour/pulse alpha, text and visibility
+  unchanged. Legacy linear `zone_banner_font_size` keeps its body and
+  signature unchanged and is marked `#[allow(dead_code)]`. Module docs,
+  constant docs (`ZONE_BANNER_BASE_FONT_PX`,
+  `ZONE_BANNER_POP_SCALE_AMP`, `ZONE_BANNER_POP_S`), helper docs and
+  inline comments updated; tests
+  `zone_banner_eased_font_size_settles_quadratically` and
+  `zone_banner_eased_matches_legacy_at_ends_and_settles_faster` added
+  (existing hud tests unchanged; 948 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
