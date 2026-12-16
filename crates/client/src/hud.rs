@@ -419,8 +419,12 @@
 //!   time returns the base tint), composed with the pulse alpha by
 //!   `fight_banner_color_at(timer, duration, t)`, and pops its
 //!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
-//!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying linearly back to
-//!   84 px over [`FIGHT_BANNER_POP_S`] ([`fight_banner_font_size`]). The
+//!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying along a quadratic
+//!   ease back to 84 px over [`FIGHT_BANNER_POP_S`] via
+//!   [`fight_banner_font_size_eased`] (faster initial settle, zero slope at
+//!   the end of the pop window), while the legacy linear
+//!   [`fight_banner_font_size`] helper stays unchanged for compatibility and
+//!   tests. The
 //!   banner also rises into place at arm time via the pure guarded
 //!   [`fight_banner_slide_px`]`(timer, duration)` helper: at arm
 //!   (`timer = duration`) it starts [`FIGHT_BANNER_SLIDE_PX`] (14 px) below
@@ -442,7 +446,7 @@
 //!   recedes linearly by up to [`FIGHT_BANNER_EXIT_SHRINK_FRAC`] (10%, from
 //!   84 px down to 75.6 px at expiry) via the pure guarded
 //!   [`fight_banner_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   unchanged [`fight_banner_font_size`] pop.
+//!   eased [`fight_banner_font_size_eased`] pop.
 //! - Kill feed: own HitConfirm kills + remote snapshot health -> 0
 //!   transitions (protocol carries no killer/victim ids for others) + local
 //!   server-accepted floor-loot pickups (`LocalPlayer.pickup_notice`).
@@ -760,7 +764,11 @@ pub const EQUIP_TOAST_EXIT_PX: f32 = 6.0;
 /// [`equip_toast_exit_shrink_scale`], so it recedes softly as it lifts away.
 pub const EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
-/// centre label after the lobby countdown ends (lobby state 1 -> 2).
+/// centre label after the lobby countdown ends (lobby state 1 -> 2). Its
+/// arm-time font-size pop runs on a quadratic ease via
+/// [`fight_banner_font_size_eased`] over [`FIGHT_BANNER_POP_S`] of this
+/// lifetime, while the legacy linear [`fight_banner_font_size`] helper stays
+/// unchanged for compatibility and tests.
 pub const FIGHT_BANNER_S: f32 = 0.9;
 /// Length of the fight banner's fade-out tail (seconds): full opacity while
 /// the timer is at or above this, then linear fade to 0 at timer 0.
@@ -773,13 +781,23 @@ pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78;
 /// the short 0.9 s banner breathes a little over one cycle at this rate.
 pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0;
 /// Resting font size (px) of the match-start "FIGHT!" banner; the spawn
-/// size and the floor the start-size pop decays back to.
+/// size and the floor the start-size pop decays back to. Shared by the
+/// runtime eased [`fight_banner_font_size_eased`] pop and the legacy linear
+/// [`fight_banner_font_size`] helper (kept unchanged for compatibility and
+/// tests).
 pub const FIGHT_BANNER_BASE_FONT_PX: f32 = 84.0;
 /// Fractional start-size pop applied to [`FIGHT_BANNER_BASE_FONT_PX`] right
-/// at match start: peak = 84 px * 1.25 = 105 px, decaying linearly to 84 px.
+/// at match start: peak = 84 px * 1.25 = 105 px. The runtime eased
+/// [`fight_banner_font_size_eased`] curve decays quadratically to 84 px,
+/// while the legacy linear [`fight_banner_font_size`] helper (kept unchanged
+/// for compatibility and tests) decays linearly over the same window.
 pub const FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25;
 /// Length of the fight banner's start font-size pop (seconds of banner age):
-/// the size decays linearly from its peak to the base over this window.
+/// the size settles from its peak to the base over this window. Runtime
+/// `update_hud` uses the quadratic ease [`fight_banner_font_size_eased`]
+/// (faster initial settle, zero slope at the end), while the legacy linear
+/// [`fight_banner_font_size`] helper (kept unchanged for compatibility and
+/// tests) decays linearly over the same window.
 pub const FIGHT_BANNER_POP_S: f32 = 0.3;
 /// Vertical settle-slide distance (HUD px) of the match-start "FIGHT!"
 /// banner: right when it arms the text sits this far below its resting
@@ -2069,6 +2087,9 @@ pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
 /// peak 105 px right at match start (timer == duration), decaying linearly
 /// to 84 px over [`FIGHT_BANNER_POP_S`] and resting there afterwards.
 /// Bounded `84.0..=105.0`, finite and deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`fight_banner_font_size_eased`].
+#[allow(dead_code)] // legacy linear fight-banner pop curve kept for compatibility and tests; runtime uses fight_banner_font_size_eased
 pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
         return FIGHT_BANNER_BASE_FONT_PX;
@@ -2076,6 +2097,34 @@ pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
     FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * t)
+}
+
+/// Eased runtime font size (px) for the match-start "FIGHT!" banner at
+/// remaining `timer` seconds out of `duration`: identical guards to
+/// [`fight_banner_font_size`] (non-finite or non-positive `timer` or
+/// `duration` returns [`FIGHT_BANNER_BASE_FONT_PX`], 84 px). Otherwise the
+/// banner age is `elapsed = (duration - timer).max(0.0)`,
+/// `t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0)`, and the
+/// quadratic ease `s = t * t` returns
+/// `FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * s)`. Shares
+/// the exact 105 px arm peak with the legacy linear curve
+/// [`fight_banner_font_size`] (`timer >= duration` clamps elapsed to 0 so
+/// `t = 1`) and the 84 px settled value (`elapsed >= FIGHT_BANNER_POP_S`,
+/// i.e. `timer` at or below `duration - FIGHT_BANNER_POP_S`), but settles
+/// faster right after the banner arms, stays strictly inside the legacy curve
+/// between the endpoints, and eases out with zero slope as the pop window
+/// ends (e.g. 89.25 px at elapsed 0.15 s, 95.8125 px at elapsed 0.075 s,
+/// 85.3125 px at elapsed 0.225 s). Bounded `84.0..=105.0`, finite,
+/// non-decreasing as `timer` grows toward `duration` (non-increasing as the
+/// banner ages), deterministic. Pure.
+pub fn fight_banner_font_size_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || timer <= 0.0 || duration <= 0.0 {
+        return FIGHT_BANNER_BASE_FONT_PX;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * s)
 }
 
 /// Vertical settle-slide offset (HUD px, positive = downward / below the
@@ -2128,7 +2177,7 @@ pub fn fight_banner_exit_px(timer: f32) -> f32 {
 /// FIGHT_BANNER_FADE_S` (0.35 s) and recedes linearly to `1.0 -
 /// FIGHT_BANNER_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the start of
 /// the fade tail down to 0 (clamping at 0.90 for negative timers).
-/// Multiplied with the unchanged [`fight_banner_font_size`]`(timer, duration)`
+/// Multiplied with the eased [`fight_banner_font_size_eased`]`(timer, duration)`
 /// pop when driving the pooled node's `FontSize`. Always finite, bounded
 /// `[1.0 - FIGHT_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
 /// non-decreasing as `timer` grows, deterministic. Pure.
@@ -6421,8 +6470,9 @@ fn update_hud(
     // FIGHT_BANNER_PULSE_RAD_PER_S, with the tint itself breathing in sync
     // from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
     // (fight_banner_color_at). Its font size also pops at match start
-    // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age, with a
-    // synced settle rise slide over the same pop window
+    // (105 px down to 84 px) along a quadratic ease over FIGHT_BANNER_POP_S
+    // of banner age (fight_banner_font_size_eased), with a synced settle rise
+    // slide over the same pop window
     // (fight_banner_slide_px). During the fade tail it also drifts upward by
     // up to FIGHT_BANNER_EXIT_PX px: the translation y is slide - exit
     // (negative Y = upward on screen), so the fading banner lifts away
@@ -6436,11 +6486,11 @@ fn update_hud(
             *vis = Visibility::Hidden;
         } else {
             color.0 = fight_banner_color_at(hud.fight_banner_timer, FIGHT_BANNER_S, t);
-            // Start-punch size pop: peaks at match start and decays linearly
-            // back to the base size over the pop window; in the fade tail the
-            // synced exit shrink recedes it softly.
+            // Start-punch size pop: peaks at match start and settles back to
+            // the base size along a quadratic ease over the pop window; in the
+            // fade tail the synced exit shrink recedes it softly.
             let next = FontSize::Px(
-                fight_banner_font_size(hud.fight_banner_timer, FIGHT_BANNER_S)
+                fight_banner_font_size_eased(hud.fight_banner_timer, FIGHT_BANNER_S)
                     * fight_banner_exit_shrink_scale(hud.fight_banner_timer),
             );
             if font.font_size != next {
@@ -16222,6 +16272,151 @@ mod tests {
         assert!(
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
+        );
+    }
+
+    #[test]
+    fn fight_banner_eased_font_size_settles_quadratically() {
+        let base = FIGHT_BANNER_BASE_FONT_PX;
+        let amp = FIGHT_BANNER_POP_SCALE_AMP;
+        let pop = FIGHT_BANNER_POP_S;
+        let dur = FIGHT_BANNER_S;
+
+        assert!((base - 84.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.25).abs() < 1e-6, "amp={amp}");
+        assert!((pop - 0.3).abs() < 1e-6, "pop={pop}");
+        assert!((dur - 0.9).abs() < 1e-6, "dur={dur}");
+
+        // Invalid timers with a valid duration return the base size exactly.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(
+                fight_banner_font_size_eased(timer, dur),
+                base,
+                "timer={timer}"
+            );
+        }
+        // Invalid durations with a valid timer return the base size exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(
+                fight_banner_font_size_eased(dur * 0.5, bad),
+                base,
+                "duration={bad}"
+            );
+        }
+
+        // Arm time and over-armed timers clamp to the same 105 px peak.
+        let peak = base * (1.0 + amp);
+        for timer in [dur, dur + 1.0] {
+            let got = fight_banner_font_size_eased(timer, dur);
+            assert!((got - peak).abs() < 1e-3, "timer={timer} got={got}");
+            assert!((got - 105.0).abs() < 1e-3, "timer={timer} got={got}");
+        }
+
+        // Quadratic ease samples across the pop window.
+        let half = fight_banner_font_size_eased(dur - pop * 0.5, dur);
+        let want_half = base * (1.0 + amp * 0.25);
+        assert!((half - want_half).abs() < 1e-3, "half={half}");
+        assert!((half - 89.25).abs() < 1e-3, "half={half}");
+
+        let quarter = fight_banner_font_size_eased(dur - pop * 0.25, dur);
+        let want_quarter = base * (1.0 + amp * 0.5625);
+        assert!((quarter - want_quarter).abs() < 1e-3, "quarter={quarter}");
+        assert!((quarter - 95.8125).abs() < 1e-3, "quarter={quarter}");
+
+        let three_quarter = fight_banner_font_size_eased(dur - pop * 0.75, dur);
+        let want_three_quarter = base * (1.0 + amp * 0.0625);
+        assert!(
+            (three_quarter - want_three_quarter).abs() < 1e-3,
+            "three_quarter={three_quarter}"
+        );
+        assert!(
+            (three_quarter - 85.3125).abs() < 1e-3,
+            "three_quarter={three_quarter}"
+        );
+
+        // Settled: end of pop window, later, and expired timers return base.
+        for timer in [dur - pop, 0.1, 0.0] {
+            let got = fight_banner_font_size_eased(timer, dur);
+            assert!((got - base).abs() < 1e-4, "timer={timer} got={got}");
+        }
+
+        // Ascending elapsed sweep: finite, monotone, bounded, inside legacy,
+        // deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = pop * 1.5 * i as f32 / 99.0;
+            let timer = dur - elapsed;
+            let v = fight_banner_font_size_eased(timer, dur);
+            assert!(v.is_finite(), "i={i} v={v}");
+            assert!(v <= prev + 1e-4, "i={i} prev={prev} v={v}");
+            assert!((base - 1e-4..=peak + 1e-4).contains(&v), "i={i} v={v}");
+            assert!(
+                v <= fight_banner_font_size(timer, dur) + 1e-4,
+                "i={i} timer={timer} v={v}"
+            );
+            prev = v;
+            assert_eq!(
+                v.to_bits(),
+                fight_banner_font_size_eased(timer, dur).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn fight_banner_eased_matches_legacy_at_ends_and_settles_faster() {
+        let base = FIGHT_BANNER_BASE_FONT_PX;
+        let pop = FIGHT_BANNER_POP_S;
+        let dur = FIGHT_BANNER_S;
+
+        // Endpoints share the legacy linear curve exactly (within tolerance).
+        for timer in [dur, dur - pop, dur - pop * 2.0, 0.0, -0.1, dur + 1.0] {
+            let eased = fight_banner_font_size_eased(timer, dur);
+            let legacy = fight_banner_font_size(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+        }
+
+        // Guarded inputs also agree with legacy on the base size.
+        for (timer, duration) in [
+            (f32::NAN, dur),
+            (f32::INFINITY, dur),
+            (f32::NEG_INFINITY, dur),
+            (0.0, dur),
+            (-0.1, dur),
+            (dur * 0.5, f32::NAN),
+            (dur * 0.5, f32::INFINITY),
+            (dur * 0.5, f32::NEG_INFINITY),
+            (dur * 0.5, 0.0),
+            (dur * 0.5, -0.1),
+        ] {
+            let eased = fight_banner_font_size_eased(timer, duration);
+            let legacy = fight_banner_font_size(timer, duration);
+            assert_eq!(eased, base, "timer={timer} duration={duration}");
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} duration={duration} eased={eased} legacy={legacy}"
+            );
+        }
+
+        // Interior of the pop window settles strictly faster than legacy.
+        for frac in [0.25f32, 0.5, 0.75] {
+            let timer = dur - pop * frac;
+            let eased = fight_banner_font_size_eased(timer, dur);
+            let legacy = fight_banner_font_size(timer, dur);
+            assert!(
+                eased <= legacy - 1e-3,
+                "frac={frac} eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= base - 1e-4, "frac={frac} eased={eased}");
+        }
+
+        let probe = dur - pop * 0.3;
+        assert_eq!(
+            fight_banner_font_size_eased(probe, dur).to_bits(),
+            fight_banner_font_size_eased(probe, dur).to_bits()
         );
     }
 
