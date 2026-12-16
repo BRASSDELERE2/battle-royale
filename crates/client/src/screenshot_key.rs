@@ -32,9 +32,12 @@
 //! [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
 //! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast fades out over
 //! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
-//! spawn/despawn). The toast text is tinted a soft success green
-//! ([`SCREENSHOT_TOAST_RGB`]) via [`screenshot_toast_color`], composed with
-//! the animated pulse alpha. It also pops its font size at arm time
+//! spawn/despawn). The toast text breathes its tint in sync with the same
+//! pulse phase via [`screenshot_toast_tint_at`], shifting from the base soft
+//! success green ([`SCREENSHOT_TOAST_RGB`], trough) toward a paler, brighter
+//! crest ([`SCREENSHOT_TOAST_TINT_CREST_RGB`]); [`screenshot_toast_color_at`]
+//! composes that tint with the pulse alpha, and non-finite time returns the
+//! base tint. It also pops its font size at arm time
 //! ([`screenshot_toast_font_size`]): an 18 px base
 //! ([`SCREENSHOT_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22), decaying
 //! linearly over [`SCREENSHOT_TOAST_POP_S`].
@@ -85,9 +88,16 @@ pub const SCREENSHOT_TOAST_POP_S: f32 = 0.24;
 
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
-/// and never looks like plain white. Composed with the pulse alpha by
-/// [`screenshot_toast_color`].
+/// and never looks like plain white. The trough/base endpoint of the toast's
+/// tint breath ([`screenshot_toast_tint_at`]). Composed with the pulse alpha
+/// by [`screenshot_toast_color`].
 pub const SCREENSHOT_TOAST_RGB: [f32; 3] = [0.72, 1.0, 0.82];
+
+/// sRGB tint of the screenshot confirmation toast at the crest of its
+/// breathing pulse: a paler, brighter sunlit green so the pulse crest also
+/// reads as a soft glow. Interpolated from [`SCREENSHOT_TOAST_RGB`] (trough)
+/// by [`screenshot_toast_tint_at`].
+pub const SCREENSHOT_TOAST_TINT_CREST_RGB: [f32; 3] = [0.88, 1.0, 0.9];
 
 /// Text shown in the screenshot toast for a capture file name, e.g.
 /// `shot_0001.png` -> `Screenshot saved: shot_0001.png`.
@@ -121,6 +131,30 @@ pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
     base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * s)
+}
+
+/// sRGB colour of the screenshot confirmation toast at time `t` seconds: a
+/// sine tint breath in sync with [`screenshot_toast_pulse_alpha`] via
+/// `s = 0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)` (same phase,
+/// so the alpha crest and the brightest tint coincide), interpolating each
+/// channel from [`SCREENSHOT_TOAST_RGB`] (s = 0, trough) to
+/// [`SCREENSHOT_TOAST_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t` returns
+/// the base [`SCREENSHOT_TOAST_RGB`] tint. Always finite, every channel
+/// bounded between base and crest, periodic with
+/// `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn screenshot_toast_tint_at(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SCREENSHOT_TOAST_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin();
+    [
+        SCREENSHOT_TOAST_RGB[0]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[0] - SCREENSHOT_TOAST_RGB[0]) * s,
+        SCREENSHOT_TOAST_RGB[1]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[1] - SCREENSHOT_TOAST_RGB[1]) * s,
+        SCREENSHOT_TOAST_RGB[2]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[2] - SCREENSHOT_TOAST_RGB[2]) * s,
+    ]
 }
 
 /// Font size (px) for the screenshot confirmation toast at remaining
@@ -158,6 +192,18 @@ pub fn screenshot_toast_color(alpha: f32) -> Color {
         SCREENSHOT_TOAST_RGB[2],
         a,
     )
+}
+
+/// Colour of the screenshot confirmation toast at opacity `alpha` and time
+/// `t` seconds: [`screenshot_toast_tint_at`]`(t)` RGB composed with the
+/// guarded alpha of [`screenshot_toast_color`]`(alpha)` (non-finite or
+/// negative alpha -> 0.0, finite alpha clamps to `0.0..=1.0`). Delegates the
+/// alpha guard to [`screenshot_toast_color`] so the result is always finite
+/// and never opaque above 1.0. Pure.
+pub fn screenshot_toast_color_at(alpha: f32, t: f32) -> Color {
+    let base = screenshot_toast_color(alpha).to_srgba();
+    let tint = screenshot_toast_tint_at(t);
+    Color::srgba(tint[0], tint[1], tint[2], base.alpha)
 }
 
 /// State of the bottom-centre screenshot confirmation toast. `timer` is the
@@ -284,11 +330,11 @@ fn screenshot_hotkey(
 }
 
 /// Update: count down the toast timer, show the pooled text node with the
-/// armed line while visible, and drive its soft success-green tint
-/// ([`screenshot_toast_color`]) with the breathing pulse alpha
-/// ([`screenshot_toast_pulse_alpha`]) over the linear fade envelope
-/// ([`screenshot_toast_alpha`]) during the final [`SCREENSHOT_TOAST_FADE_S`]
-/// seconds. Also drives the arm-time font-size pop
+/// armed line while visible, and drive its soft success-green tint and
+/// synced tint breath ([`screenshot_toast_color_at`], [`screenshot_toast_tint_at`])
+/// with the breathing pulse alpha ([`screenshot_toast_pulse_alpha`]) over the
+/// linear fade envelope ([`screenshot_toast_alpha`]) during the final
+/// [`SCREENSHOT_TOAST_FADE_S`] seconds. Also drives the arm-time font-size pop
 /// ([`screenshot_toast_font_size`]): 18 px up to ~22 px, decaying linearly
 /// over [`SCREENSHOT_TOAST_POP_S`]. Hidden whenever the fade envelope is zero.
 fn update_screenshot_toast(
@@ -319,7 +365,7 @@ fn update_screenshot_toast(
         if **text != toast.text {
             **text = toast.text.clone();
         }
-        color.0 = screenshot_toast_color(alpha);
+        color.0 = screenshot_toast_color_at(alpha, t);
         if font.font_size != next_size {
             font.font_size = next_size;
         }
@@ -762,5 +808,147 @@ mod tests {
         let hidden_alpha = screenshot_toast_pulse_alpha(0.0, t);
         assert_eq!(hidden_alpha, 0.0);
         assert_eq!(screenshot_toast_color(hidden_alpha).to_srgba().alpha, 0.0);
+    }
+
+    #[test]
+    fn screenshot_toast_tint_at_breathes_and_guards() {
+        let base = SCREENSHOT_TOAST_RGB;
+        let crest = SCREENSHOT_TOAST_TINT_CREST_RGB;
+        for (got, want) in base.into_iter().zip([0.72_f32, 1.0, 0.82]) {
+            assert!((got - want).abs() < 1e-6, "base channel {got} != {want}");
+        }
+        for (got, want) in crest.into_iter().zip([0.88_f32, 1.0, 0.9]) {
+            assert!((got - want).abs() < 1e-6, "crest channel {got} != {want}");
+        }
+        for c in base.into_iter().chain(crest) {
+            assert!(c.is_finite(), "non-finite channel {c}");
+            assert!((0.0..=1.0).contains(&c), "channel out of range: {c}");
+        }
+        assert!(crest[0] > base[0], "crest red must brighten");
+        assert!(
+            (crest[1] - base[1]).abs() < 1e-6,
+            "crest green should match base"
+        );
+        assert!(crest[2] > base[2], "crest blue must brighten");
+
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() < 1e-6, "rate {rate} != 6.0");
+
+        let at = |t: f32| screenshot_toast_tint_at(t);
+        let mid = [0.8_f32, 1.0, 0.86];
+        for (got, want) in at(0.0).into_iter().zip(mid) {
+            assert!((got - want).abs() < 1e-5, "t=0 channel {got} != {want}");
+        }
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        for (got, want) in at(crest_t).into_iter().zip(crest) {
+            assert!((got - want).abs() < 1e-5, "crest channel {got} != {want}");
+        }
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        for (got, want) in at(trough_t).into_iter().zip(base) {
+            assert!((got - want).abs() < 1e-5, "trough channel {got} != {want}");
+        }
+        let half_period = std::f32::consts::PI / rate;
+        for (got, want) in at(half_period).into_iter().zip(mid) {
+            assert!(
+                (got - want).abs() < 1e-5,
+                "half-period channel {got} != {want}"
+            );
+        }
+
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(at(t), base, "non-finite t {t} should return base tint");
+        }
+
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.05_f32, 0.2, 0.5] {
+            let a = at(t);
+            let b = at(t + period);
+            for c in 0..3 {
+                assert!(
+                    (b[c] - a[c]).abs() < 1e-4,
+                    "not periodic at t {t}, channel {c}: {} vs {}",
+                    a[c],
+                    b[c]
+                );
+            }
+        }
+
+        for i in 0..100 {
+            let t = period * i as f32 / 99.0;
+            let tint = at(t);
+            for c in 0..3 {
+                assert!(tint[c].is_finite(), "non-finite at t {t}, channel {c}");
+                let lo = base[c].min(crest[c]) - 1e-5;
+                let hi = base[c].max(crest[c]) + 1e-5;
+                assert!(
+                    tint[c] >= lo && tint[c] <= hi,
+                    "out of bounds at t {t}, channel {c}: {}",
+                    tint[c]
+                );
+            }
+            assert_eq!(tint, at(t), "non-deterministic at t {t}");
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_color_at_composes_tint_and_alpha_guards() {
+        let base = SCREENSHOT_TOAST_RGB;
+        let crest = SCREENSHOT_TOAST_TINT_CREST_RGB;
+        let crest_t = std::f32::consts::FRAC_PI_2 / 6.0;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / 6.0;
+        let alphas = [0.0_f32, 0.5, 1.0, 2.0, -1.0, f32::NAN, f32::INFINITY];
+        let times = [0.0_f32, crest_t, trough_t, f32::NAN, f32::INFINITY];
+
+        for alpha in alphas {
+            for t in times {
+                let c = screenshot_toast_color_at(alpha, t).to_srgba();
+                let tint = screenshot_toast_tint_at(t);
+                for (got, want) in [c.red, c.green, c.blue].into_iter().zip(tint) {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "alpha {alpha}, t {t}: channel {got} != {want}"
+                    );
+                }
+                if !t.is_finite() {
+                    for (got, want) in [c.red, c.green, c.blue].into_iter().zip(base) {
+                        assert!(
+                            (got - want).abs() < 1e-5,
+                            "non-finite t {t}: channel {got} != {want}"
+                        );
+                    }
+                }
+                let expected_alpha = screenshot_toast_color(alpha).to_srgba().alpha;
+                assert!(
+                    (c.alpha - expected_alpha).abs() < 1e-6,
+                    "alpha {alpha}, t {t}: alpha {} != {expected_alpha}",
+                    c.alpha
+                );
+                if !alpha.is_finite() || alpha < 0.0 {
+                    assert_eq!(c.alpha, 0.0, "alpha guard failed for {alpha}");
+                }
+                if alpha == 2.0 {
+                    assert!(
+                        (c.alpha - 1.0).abs() < 1e-6,
+                        "alpha 2.0 should clamp to 1.0, got {}",
+                        c.alpha
+                    );
+                }
+                for ch in [c.red, c.green, c.blue, c.alpha] {
+                    assert!(ch.is_finite(), "non-finite channel {ch}");
+                    assert!((0.0..=1.0).contains(&ch), "channel out of range: {ch}");
+                }
+                let again = screenshot_toast_color_at(alpha, t).to_srgba();
+                assert_eq!(c, again, "non-deterministic at alpha {alpha}, t {t}");
+            }
+        }
+
+        let crest_color = screenshot_toast_color_at(1.0, crest_t).to_srgba();
+        for (got, want) in [crest_color.red, crest_color.green, crest_color.blue]
+            .into_iter()
+            .zip(crest)
+        {
+            assert!((got - want).abs() < 1e-5, "crest channel {got} != {want}");
+        }
+        assert!((crest_color.alpha - 1.0).abs() < 1e-6);
     }
 }
