@@ -91,7 +91,7 @@
 //!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
-//! settings. The low layer (~14 clusters at 28-38 m) is opaque and
+//! settings. The low layer (~14 clusters at 28-38 m) is solid and
 //! sun-shaded: tops stay brightest, bottoms darkest, and each vertical
 //! face colour comes from [`cloud_face_color`], which lerps between a
 //! cool shaded tint and a warm sunlit tint by `normal . sun_dir`
@@ -134,18 +134,23 @@
 //! ([`HIGH_CLOUD_TINT_NEUTRAL_RGB`], [`HIGH_CLOUD_TINT_WARM_RGB`]).
 //! Because the mesh vertex alpha (0.55-0.72) multiplies the material
 //! base alpha, the wispy layer's effective opacity gently waxes and
-//! wanes while the opaque low layer, dome and sun disc stay untouched;
-//! the vertex colours themselves are not modified.
+//! wanes independently of the low layer, while the dome and sun disc stay
+//! untouched; the vertex colours themselves are not modified.
 //!
-//! Low cloud breathing: the opaque low layer's shared `StandardMaterial`
-//! base colour is gently tinted every frame by [`breathe_low_clouds`] using
-//! [`low_cloud_tint`] — a slower, slightly stronger warm breath at 0.45
-//! rad/s ([`LOW_CLOUD_TINT_RAD_PER_S`], ~13.96 s per cycle) from neutral
-//! white at the trough to a subtle sunlit warm at the crest
-//! ([`LOW_CLOUD_TINT_NEUTRAL_RGB`], [`LOW_CLOUD_TINT_WARM_RGB`]) — so the
-//! previously flat-white opaque clouds read as sun-warmed at sunset while
-//! their material alpha stays at 1.0 (fully opaque). Drift, mesh data, the
-//! high layer, dome and sun disc stay untouched.
+//! Low cloud breathing: the low layer's shared `StandardMaterial` base
+//! colour is gently tinted and breathed every frame by
+//! [`breathe_low_clouds`] using [`low_cloud_tint`] — a slower, slightly
+//! stronger warm breath at 0.45 rad/s ([`LOW_CLOUD_TINT_RAD_PER_S`],
+//! ~13.96 s per cycle) from neutral white at the trough to a subtle
+//! sunlit warm at the crest ([`LOW_CLOUD_TINT_NEUTRAL_RGB`],
+//! [`LOW_CLOUD_TINT_WARM_RGB`]) — and [`low_cloud_alpha`], which breathes
+//! the material alpha in the same slow phase between
+//! [`LOW_CLOUD_BREATH_MIN_ALPHA`] (0.90) at the neutral/cool trough and
+//! 1.0 at the warm crest, so the solid clouds read as sun-warmed at
+//! sunset, thin slightly when neutral and thicken/warm at the crest
+//! without ever vanishing. Non-finite time returns neutral white at alpha
+//! 1.0. Drift, mesh data, the high layer, dome and sun disc stay
+//! untouched.
 //!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
 
@@ -541,7 +546,7 @@ fn spawn_sky_when_fog_ready(
         Name::new("VoxelClouds"),
     ));
     // High wispy layer: same centre, blended vertex alpha so the thin
-    // wide boxes read as translucent haze above the opaque low clouds.
+    // wide boxes read as translucent haze above the solid low clouds.
     let high_cloud_material = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         unlit: true,
@@ -576,7 +581,7 @@ fn spawn_sky_when_fog_ready(
     );
 }
 
-/// Marker for the drifting low (opaque) cloud layer mesh.
+/// Marker for the drifting low (solid) cloud layer mesh.
 #[derive(Component)]
 pub struct CloudLayer;
 
@@ -720,7 +725,7 @@ pub fn high_cloud_tint(t: f32) -> [f32; 3] {
     ]
 }
 
-/// Linear RGB tint multiplier for the opaque low cloud layer at time `t`
+/// Linear RGB tint multiplier for the solid low cloud layer at time `t`
 /// (seconds): `s = 0.5 + 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)`
 /// interpolates each channel from [`LOW_CLOUD_TINT_NEUTRAL_RGB`] (s = 0,
 /// trough) to [`LOW_CLOUD_TINT_WARM_RGB`] (s = 1, crest). Non-finite `t`
@@ -739,6 +744,23 @@ pub fn low_cloud_tint(t: f32) -> [f32; 3] {
         LOW_CLOUD_TINT_NEUTRAL_RGB[2]
             + (LOW_CLOUD_TINT_WARM_RGB[2] - LOW_CLOUD_TINT_NEUTRAL_RGB[2]) * s,
     ]
+}
+
+/// Base-alpha multiplier for the low cloud layer at time `t` (seconds):
+/// non-finite `t` returns 1.0 (resting full opacity); otherwise `s = 0.5 +
+/// 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)` (same phase as
+/// [`low_cloud_tint`], 0 at the trough, 1 at the crest) and returns
+/// `LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - LOW_CLOUD_BREATH_MIN_ALPHA) * s`,
+/// i.e. 0.90 at the cool neutral trough rising to 1.0 at the warm crest.
+/// Always finite and positive, bounded `[LOW_CLOUD_BREATH_MIN_ALPHA, 1.0]`
+/// (0.90..=1.0), periodic with `TAU / LOW_CLOUD_TINT_RAD_PER_S` (~13.96 s),
+/// deterministic. Pure.
+pub fn low_cloud_alpha(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * LOW_CLOUD_TINT_RAD_PER_S).sin();
+    LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - LOW_CLOUD_BREATH_MIN_ALPHA) * s
 }
 
 /// Eastward drift speed of the low cloud layer in m/s.
@@ -791,14 +813,14 @@ pub const HIGH_CLOUD_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 /// High-cloud material RGB tint at the breath crest (s = 1): a subtle
 /// warm sunlit tint (`r > g > b`) that brightens and warms the layer.
 pub const HIGH_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.06, 1.01, 0.94];
-/// Linear RGB tint multiplier for the opaque low cloud layer at the
+/// Linear RGB tint multiplier for the solid low cloud layer at the
 /// trough of its slow warm breath (neutral white, the original flat
 /// spawn colour).
 pub const LOW_CLOUD_TINT_NEUTRAL_RGB: [f32; 3] = [1.0, 1.0, 1.0];
-/// Linear RGB tint multiplier for the opaque low cloud layer at the
+/// Linear RGB tint multiplier for the solid low cloud layer at the
 /// crest of its slow warm breath: a slightly warmer, stronger sunlit
 /// tint than the high layer's ([`HIGH_CLOUD_TINT_WARM_RGB`]) so the
-/// solid low clouds read as sun-warmed at sunset while staying opaque.
+/// solid low clouds read as sun-warmed at sunset.
 pub const LOW_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.05, 0.99, 0.90];
 /// Angular rate (radians per second) of the low cloud layer's warm tint
 /// breath: one full neutral -> warm -> neutral cycle takes
@@ -806,6 +828,12 @@ pub const LOW_CLOUD_TINT_WARM_RGB: [f32; 3] = [1.05, 0.99, 0.90];
 /// than the high layer's 0.6 rad/s breath so the two layers drift out
 /// of phase.
 pub const LOW_CLOUD_TINT_RAD_PER_S: f32 = 0.45;
+/// Trough multiplier on the low cloud layer's material base alpha: the
+/// gentle breath pulses between this 90% at the neutral/cool tint trough and
+/// the 100% peak at the warm tint crest via [`low_cloud_alpha`], in sync
+/// with [`low_cloud_tint`]'s 0.45 rad/s cycle, so the solid low clouds thin
+/// slightly when neutral and thicken as they warm.
+pub const LOW_CLOUD_BREATH_MIN_ALPHA: f32 = 0.90;
 /// Width of the drift wrap band around the arena centre in metres
 /// (the offset wraps into -160..160 m).
 pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
@@ -1238,8 +1266,8 @@ fn pulse_sun_disc(
 /// alpha 1.0, identical to the previous behaviour for invalid time. The
 /// mesh vertex colours already carry alpha 0.55-0.72, so the effective
 /// opacity scales with this multiplier. Only the material base colour
-/// is written, and only when it actually changed; mesh data, the opaque
-/// low layer, dome and sun disc stay untouched.
+/// is written, and only when it actually changed; mesh data, the low
+/// layer's own breath, dome and sun disc stay untouched.
 fn breathe_high_clouds(
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1258,16 +1286,19 @@ fn breathe_high_clouds(
     }
 }
 
-/// Gently breathe the opaque low cloud layer: tint the shared
+/// Gently breathe the low cloud layer: tint and breathe the shared
 /// [`StandardMaterial`] base colour of every [`CloudLayer`] entity by
 /// [`low_cloud_tint`] at the current elapsed time (neutral white at the
-/// trough to a subtle sunlit warm at the crest, 0.45 rad/s), keeping
-/// alpha at 1.0 so the low layer stays fully opaque. Non-finite time
-/// yields the neutral white tint, identical to the previous behaviour
-/// for invalid time. Only the material base colour is written, and only
-/// when it actually changed; mesh data, drift, the high layer, dome and
-/// sun disc stay untouched. Uses `Option<ResMut<Assets<StandardMaterial>>>`
-/// so headless/test Apps without an asset plugin never panic.
+/// trough to a subtle sunlit warm at the crest, 0.45 rad/s) together
+/// with [`low_cloud_alpha`], which pulses the material alpha in the same
+/// phase between 90% at the neutral trough and 100% at the warm crest so
+/// the solid clouds thin slightly when neutral and thicken as they warm.
+/// Non-finite time yields the neutral white tint at alpha 1.0, identical
+/// to the previous behaviour for invalid time. Only the material base
+/// colour is written, and only when it actually changed; mesh data,
+/// drift, the high layer, dome and sun disc stay untouched. Uses
+/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
+/// without an asset plugin never panic.
 fn breathe_low_clouds(
     time: Res<Time>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
@@ -1275,7 +1306,8 @@ fn breathe_low_clouds(
 ) {
     let t = time.elapsed_secs();
     let tint = low_cloud_tint(t);
-    let want = Color::srgba(tint[0], tint[1], tint[2], 1.0);
+    let alpha = low_cloud_alpha(t);
+    let want = Color::srgba(tint[0], tint[1], tint[2], alpha);
     if let Some(mats) = materials.as_deref_mut() {
         for mat_handle in &low {
             if let Some(mut mat) = mats.get_mut(&mat_handle.0)
@@ -2508,6 +2540,119 @@ mod tests {
             }
             assert!(tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6);
         }
+    }
+
+    #[test]
+    fn low_cloud_alpha_breathes_bounded_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let min_a = LOW_CLOUD_BREATH_MIN_ALPHA;
+        let rate = LOW_CLOUD_TINT_RAD_PER_S;
+        let neutral = LOW_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = LOW_CLOUD_TINT_WARM_RGB;
+        assert!(
+            (min_a - 0.90).abs() < 1e-6,
+            "trough alpha should be 0.90, got {min_a}"
+        );
+        assert!(
+            (rate - 0.45).abs() < 1e-6,
+            "breath rate should be 0.45 rad/s, got {rate}"
+        );
+        assert!(min_a > 0.5 && min_a < 1.0);
+        assert!(rate > 0.0);
+        // Non-finite time rests at full opacity.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                low_cloud_alpha(bad),
+                1.0,
+                "non-finite t={bad} should rest at alpha 1.0"
+            );
+        }
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let at_crest = low_cloud_alpha(crest_t);
+        let at_trough = low_cloud_alpha(trough_t);
+        let at_zero = low_cloud_alpha(0.0);
+        assert!(
+            (at_crest - 1.0).abs() < 1e-5,
+            "crest alpha should be 1.0, got {at_crest}"
+        );
+        assert!(
+            (at_trough - min_a).abs() < 1e-5,
+            "trough alpha should be {min_a}, got {at_trough}"
+        );
+        assert!(
+            (at_zero - (min_a + (1.0 - min_a) * 0.5)).abs() < 1e-5,
+            "t=0 alpha should be the midpoint, got {at_zero}"
+        );
+        // Alpha breath shares the tint breath's phase.
+        let crest_tint = low_cloud_tint(crest_t);
+        let trough_tint = low_cloud_tint(trough_t);
+        for c in 0..3 {
+            assert!(
+                (crest_tint[c] - warm[c]).abs() < 1e-5,
+                "crest tint channel {c} should be warm: {}",
+                crest_tint[c]
+            );
+            assert!(
+                (trough_tint[c] - neutral[c]).abs() < 1e-5,
+                "trough tint channel {c} should be neutral: {}",
+                trough_tint[c]
+            );
+        }
+        assert!((low_cloud_alpha(crest_t) - 1.0).abs() < 1e-5);
+        assert!((low_cloud_alpha(trough_t) - min_a).abs() < 1e-5);
+        // Sweep one full period: finite, bounded, positive, deterministic.
+        let lo = min_a - 1e-5;
+        let hi = 1.0 + 1e-5;
+        for i in 0..120 {
+            let t = (TAU / rate) * i as f32 / 119.0;
+            let a = low_cloud_alpha(t);
+            assert!(a.is_finite(), "non-finite alpha at t={t}: {a}");
+            assert!((lo..=hi).contains(&a), "alpha out of bounds at t={t}: {a}");
+            assert!(a > 0.0, "alpha must stay positive at t={t}: {a}");
+            assert_eq!(a.to_bits(), low_cloud_alpha(t).to_bits());
+        }
+    }
+
+    #[test]
+    fn low_cloud_alpha_periodic_and_never_vanishes() {
+        use std::f32::consts::TAU;
+        let rate = LOW_CLOUD_TINT_RAD_PER_S;
+        let min_a = LOW_CLOUD_BREATH_MIN_ALPHA;
+        let period = TAU / rate;
+        for t in [0.0f32, 0.31, 1.2, 2.7] {
+            let a = low_cloud_alpha(t);
+            let b = low_cloud_alpha(t + period);
+            assert!(
+                (a - b).abs() < 1e-4,
+                "alpha not periodic at t={t}: {a} vs {b}"
+            );
+            assert_eq!(a.to_bits(), low_cloud_alpha(t).to_bits());
+            assert_eq!(b.to_bits(), low_cloud_alpha(t + period).to_bits());
+        }
+        // Sweep two full periods: reaches both extremes, never vanishes.
+        let mut max_a = f32::NEG_INFINITY;
+        let mut min_seen = f32::INFINITY;
+        for i in 0..100 {
+            let t = (2.0 * TAU / rate) * i as f32 / 99.0;
+            let a = low_cloud_alpha(t);
+            assert!(a.is_finite(), "non-finite alpha at t={t}: {a}");
+            assert!(a >= min_a - 1e-5, "alpha below trough at t={t}: {a}");
+            assert!(a <= 1.0 + 1e-5, "alpha above peak at t={t}: {a}");
+            assert!(a >= 0.89, "alpha must never drop below 0.89 at t={t}: {a}");
+            assert_eq!(a.to_bits(), low_cloud_alpha(t).to_bits());
+            max_a = max_a.max(a);
+            min_seen = min_seen.min(a);
+        }
+        assert!(
+            max_a >= 1.0 - 1e-3,
+            "sweep should reach near the peak, max was {max_a}"
+        );
+        assert!(
+            min_seen <= min_a + 1e-3,
+            "sweep should reach near the trough, min was {min_seen}"
+        );
+        assert!(min_seen >= 0.89);
     }
 
     #[test]
