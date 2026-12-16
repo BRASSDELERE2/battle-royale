@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#864)
+## Client feature/graphics pass (2026-12-15, PRs #394-#867)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4922,6 +4922,53 @@
   `grapple_aim_appear_spin_boost_twirls_and_guards` and
   `grapple_aim_appear_spin_boost_keeps_rest_and_settles` added, existing
   tests unchanged (801 tests at merge combined with #863).
+- **Fight banner settle-rise slide on arm (#866)**: `hud.rs` adds documented
+  public constant `FIGHT_BANNER_SLIDE_PX: f32 = 14.0` right after
+  `FIGHT_BANNER_POP_S` (0.3, before `FIGHT_BANNER_RGB`) and documented pure
+  `pub fn fight_banner_slide_px(timer: f32, duration: f32) -> f32` right
+  after `fight_banner_font_size`: non-finite `timer` or `duration`, or
+  non-positive `duration`, returns 0.0 (settled); otherwise `elapsed =
+  (duration - timer).max(0.0)` and `t = (elapsed / FIGHT_BANNER_POP_S)
+  .clamp(0.0, 1.0)`, returning `FIGHT_BANNER_SLIDE_PX * (1.0 - t)`. At arm
+  (`timer = duration`) the banner starts 14 px below its resting position
+  and rises linearly to 0 by the end of `FIGHT_BANNER_POP_S` (0.3 s, timer
+  0.6 for the base `FIGHT_BANNER_S` 0.9 s; f32 rounding near 0.6 may leave
+  ~1e-6 px, tests allow 1e-5); timers longer than duration clamp at the
+  full 14 px, settled/expired/negative timers return 0.0; bounded
+  `0.0..=14.0` px, non-decreasing as `timer` grows toward `duration`,
+  finite and deterministic. `spawn_hud`'s fight banner insert adds
+  `UiTransform::IDENTITY` alongside `FightBannerText`, `Visibility::Hidden`
+  and `Name::new("HudFightBanner")`; `update_hud`'s `With<FightBannerText>`
+  query (`p7`) was extended with `&mut UiTransform`, the loop binds `tr`,
+  the visible branch computes `let slide = fight_banner_slide_px(
+  hud.fight_banner_timer, FIGHT_BANNER_S);` and writes
+  `Val2::new(Val::Px(0.0), Val::Px(slide))` to `tr.translation` only when
+  changed (positive Y = downward because screen Y grows downward, so the
+  banner starts below rest and rises up to 0); hidden branch, text/colour/
+  font-size writes, timer arming and all other HUD code untouched. Module
+  fight-banner bullet and loop comment updated; tests
+  `fight_banner_slide_px_rises_and_guards` and
+  `fight_banner_slide_px_syncs_with_pop_window` added, existing tests
+  unchanged (803 tests at merge).
+- **Muzzle-flash quad flicker (#867)**: `vfx.rs` adds documented public
+  constants `MUZZLE_FLASH_FLICKER_AMP: f32 = 0.08` and
+  `MUZZLE_FLASH_FLICKER_RAD_PER_S: f32 = 47.0` right after
+  `MUZZLE_FLASH_GROW_SCALE`, and documented pure
+  `pub fn muzzle_flash_flicker(t: f32) -> f32` right after
+  `muzzle_flash_size`: non-finite `t` returns 1.0 (no flicker); otherwise
+  `1.0 + MUZZLE_FLASH_FLICKER_AMP * sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`
+  (0.92x..=1.08x, positive, periodic with period TAU/47.0 ~ 0.134 s, finite
+  and deterministic). `update_vfx` passes `time.elapsed_secs()` as a new
+  final `now: f32` parameter to private `update_muzzle`, which computes
+  `let flicker = muzzle_flash_flicker(now);` and changes the quad size line
+  to `let s = muzzle_flash_size(t, &local.weapon.id) * flicker * if lit {
+  1.0 } else { 0.0 };` so each shot's flash crackles and shimmers while it
+  burns/grows; quad translation/rotation/spin, visibility, tip anchor,
+  materials, per-weapon life and all other vfx systems untouched. Module
+  muzzle-flash paragraph updated; tests
+  `muzzle_flash_flicker_bounded_guards_and_periodic` and
+  `muzzle_flash_flicker_scales_flash_size_and_guards` added, existing tests
+  unchanged (805 tests at merge combined with #866).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
