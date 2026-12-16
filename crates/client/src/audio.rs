@@ -28,7 +28,12 @@
 //!   it fades out via the pure guarded [`audio_toast_exit_px`] helper
 //!   (0 while `timer >= AUDIO_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
 //!   composed with the arm slide as `slide - exit` so positive Y stays
-//!   downward). Also [`AudioStats`]
+//!   downward). During the same fade tail the toast's font size also
+//!   recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] (12%,
+//!   18 px -> 15.84 px) via the pure guarded
+//!   [`audio_toast_exit_shrink_scale`] multiplier composed with the
+//!   unchanged [`audio_toast_font_size`] pop, so it recedes softly as it
+//!   fades and lifts away. Also [`AudioStats`]
 //!   counters for the debug
 //!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
@@ -1765,6 +1770,12 @@ pub const AUDIO_TOAST_SLIDE_PX: f32 = 8.0;
 /// lifts away as it vanishes.
 pub const AUDIO_TOAST_EXIT_PX: f32 = 6.0;
 
+/// Fractional font-size recede of the audio toast during its final fade-out
+/// tail: as the toast fades over [`AUDIO_TOAST_FADE_S`] its font size also
+/// shrinks linearly by up to this fraction (12%, 18 px -> 15.84 px) via
+/// [`audio_toast_exit_shrink_scale`], so it recedes softly as it lifts away.
+pub const AUDIO_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
+
 /// Text tint RGB for the audio toast while master audio is muted (warm
 /// coral; shown for `AUDIO MUTED`). Applied with the breathing fade alpha
 /// from [`audio_toast_pulse_alpha`].
@@ -1895,6 +1906,26 @@ pub fn audio_toast_exit_px(timer: f32) -> f32 {
     AUDIO_TOAST_EXIT_PX * (1.0 - remaining / AUDIO_TOAST_FADE_S)
 }
 
+/// Font-size recede multiplier of the audio toast during its fade-out tail at
+/// remaining `timer` seconds: non-finite `timer` returns 1.0 (no shrink);
+/// otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and returns
+/// `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+/// AUDIO_TOAST_FADE_S)`, so the toast keeps full size while `timer >=
+/// AUDIO_TOAST_FADE_S` and recedes linearly to `1.0 -
+/// AUDIO_TOAST_EXIT_SHRINK_FRAC` (0.88) as the timer runs from the start of
+/// the fade tail down to 0 (clamping at 0.88 for negative timers).
+/// Multiplied with the unchanged [`audio_toast_font_size`]`(timer)` pop when
+/// driving the pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn audio_toast_exit_shrink_scale(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S);
+    1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / AUDIO_TOAST_FADE_S)
+}
+
 /// Text tint RGB for the audio toggle toast line `text`: `AUDIO MUTED` ->
 /// [`AUDIO_TOAST_MUTED_RGB`], `AUDIO ON` -> [`AUDIO_TOAST_ON_RGB`],
 /// `AUDIO DEBUG ON` -> [`AUDIO_TOAST_DEBUG_ON_RGB`], `AUDIO DEBUG OFF` ->
@@ -1989,7 +2020,9 @@ fn spawn_audio_toast(mut commands: Commands) {
 /// ([`audio_toast_slide_px`]) through `UiTransform.translation` y over the
 /// same pop window, starting 8 px below rest at arm and easing up to 0,
 /// then float it gently upward during the final fade tail
-/// ([`audio_toast_exit_px`]) by up to 6 px as it fades out.
+/// ([`audio_toast_exit_px`]) by up to 6 px as it fades out, while its font
+/// size also recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] via
+/// [`audio_toast_exit_shrink_scale`] in sync with the fade and exit float.
 /// Hidden whenever the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
@@ -2020,7 +2053,9 @@ fn update_audio_toast(
         return;
     }
     let tint = audio_toast_tint_at(&toast.text, t);
-    let next_size = FontSize::Px(audio_toast_font_size(toast.timer));
+    let next_size = FontSize::Px(
+        audio_toast_font_size(toast.timer) * audio_toast_exit_shrink_scale(toast.timer),
+    );
     let slide = audio_toast_slide_px(toast.timer);
     let exit = audio_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
@@ -3368,6 +3403,132 @@ mod tests {
             let first = audio_toast_slide_px(timer) - audio_toast_exit_px(timer);
             let second = audio_toast_slide_px(timer) - audio_toast_exit_px(timer);
             assert_eq!(first.to_bits(), second.to_bits(), "timer={timer}");
+        }
+    }
+
+    #[test]
+    fn audio_toast_exit_shrink_scale_shrinks_in_fade_and_guards() {
+        let frac = AUDIO_TOAST_EXIT_SHRINK_FRAC;
+        let fade = AUDIO_TOAST_FADE_S;
+        let ttl = AUDIO_TOAST_S;
+
+        // Pinned recede fraction, fade window, and lifetime.
+        assert!((frac - 0.12).abs() < 1e-6, "frac={frac}");
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 1.2).abs() < 1e-6, "ttl={ttl}");
+        assert!(frac > 0.0 && frac < 0.5, "frac={frac}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        // Non-finite timers return full size (no shrink).
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let scale = audio_toast_exit_shrink_scale(timer);
+            assert_eq!(scale, 1.0, "timer={timer} scale={scale}");
+        }
+
+        // Rest while alive and at the start of the fade tail.
+        for timer in [ttl, 1.0, fade + 0.2, fade] {
+            let scale = audio_toast_exit_shrink_scale(timer);
+            assert!((scale - 1.0).abs() < 1e-6, "timer={timer} scale={scale}");
+        }
+
+        // Through the fade tail: linear recede to 1 - frac at expiry.
+        let expiry = audio_toast_exit_shrink_scale(0.0);
+        assert!((expiry - (1.0 - frac)).abs() < 1e-5, "expiry={expiry}");
+        let negative = audio_toast_exit_shrink_scale(-0.3);
+        assert!(
+            (negative - (1.0 - frac)).abs() < 1e-5,
+            "negative={negative}"
+        );
+        let three_quarter = audio_toast_exit_shrink_scale(fade * 0.75);
+        assert!(
+            (three_quarter - (1.0 - frac * 0.25)).abs() < 1e-5,
+            "three_quarter={three_quarter}"
+        );
+        let half = audio_toast_exit_shrink_scale(fade * 0.5);
+        assert!((half - (1.0 - frac * 0.5)).abs() < 1e-5, "half={half}");
+        let quarter = audio_toast_exit_shrink_scale(fade * 0.25);
+        assert!(
+            (quarter - (1.0 - frac * 0.75)).abs() < 1e-5,
+            "quarter={quarter}"
+        );
+
+        // Sweep timer 0..=ttl: finite, bounded, non-decreasing, deterministic.
+        let mut prev = 0.0_f32;
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let scale = audio_toast_exit_shrink_scale(timer);
+            assert!(scale.is_finite(), "i={i} scale={scale}");
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&scale),
+                "i={i} scale={scale}"
+            );
+            assert!(prev <= scale + 1e-6, "i={i} prev={prev} scale={scale}");
+            prev = scale;
+            assert_eq!(
+                scale.to_bits(),
+                audio_toast_exit_shrink_scale(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_toast_exit_shrink_scale_composes_with_font_pop() {
+        let base = AUDIO_TOAST_BASE_FONT_PX;
+        let amp = AUDIO_TOAST_POP_SCALE_AMP;
+        let frac = AUDIO_TOAST_EXIT_SHRINK_FRAC;
+        let fade = AUDIO_TOAST_FADE_S;
+        let ttl = AUDIO_TOAST_S;
+        let pop = AUDIO_TOAST_POP_S;
+
+        // The pop settles before the fade tail starts.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        let size = |timer: f32| -> f32 {
+            audio_toast_font_size(timer) * audio_toast_exit_shrink_scale(timer)
+        };
+
+        // At arm: full pop peak with no recede yet.
+        let arm = size(ttl);
+        assert!((arm - base * (1.0 + amp)).abs() < 1e-4, "arm={arm}");
+        // End of the pop window: back to base, still no recede.
+        let pop_end = size(ttl - pop);
+        assert!((pop_end - base).abs() < 1e-4, "pop_end={pop_end}");
+        // Fade start: base size, recede about to begin.
+        let fade_start = size(fade);
+        assert!((fade_start - base).abs() < 1e-4, "fade_start={fade_start}");
+        // Mid-fade: half the recede.
+        let mid = size(fade * 0.5);
+        assert!((mid - base * (1.0 - frac * 0.5)).abs() < 1e-4, "mid={mid}");
+        // Expiry: fully receded (15.84 px).
+        let expiry = size(0.0);
+        assert!(
+            (expiry - base * (1.0 - frac)).abs() < 1e-4,
+            "expiry={expiry}"
+        );
+        assert!((expiry - 15.84).abs() < 1e-4, "expiry={expiry}");
+
+        // Sweep timer 0..=ttl: finite, bounded, deterministic; during the
+        // fade tail the size is non-decreasing as the timer grows.
+        let mut prev_fade = f32::NEG_INFINITY;
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let s = size(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!(
+                (base * (1.0 - frac) - 1e-4..=base * (1.0 + amp) + 1e-4).contains(&s),
+                "i={i} s={s}"
+            );
+            if timer <= fade {
+                assert!(
+                    prev_fade <= s + 1e-6,
+                    "i={i} timer={timer} prev={prev_fade} s={s}"
+                );
+                prev_fade = s;
+            }
+            let first = size(timer);
+            let second = size(timer);
+            assert_eq!(first.to_bits(), second.to_bits(), "i={i}");
         }
     }
 
