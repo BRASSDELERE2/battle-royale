@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#914)
+## Client feature/graphics pass (2026-12-15, PRs #394-#917)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5550,6 +5550,55 @@
   `death_text_color_at_breathes_bounded_and_guards` and
   `death_text_color_at_respects_fade_envelope` added, existing tests
   unchanged (853 tests at merge).
+- **Sun-glare warm crest tint (#916)**: `sky.rs` adds documented public
+  constant `SUN_GLARE_WARM_AMP: f32 = 0.12` right after
+  `SUN_GLARE_FLICKER_RAD_PER_S`, plus documented pure
+  `pub fn sun_glare_warm_tint_at(t: f32) -> [f32; 3]` right after
+  `sun_pulse_tint_at`: starts from `base = sun_pulse_tint_at(t)` (the
+  unchanged slow 0.8 rad/s warm pulse `sun_pulse_tint` with uniform fast
+  `sun_glare_flicker` brightness); non-finite `t` returns that unchanged
+  base exactly (neutral fallback, no warm boost); otherwise `s = 0.5 + 0.5
+  * sin(t * SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker trough, 1 at
+  crest), `k = SUN_GLARE_WARM_AMP * s`, returning `[base[0] + k, base[1] +
+  k * 0.5, base[2] + k * 0.15]` - an additive warm boost with red gaining
+  the full 0.12 at crest, green 0.06 and blue 0.018, so the sun disc flares
+  warmer as its fast glint peaks. Trough equals `base` exactly; always
+  finite positive, each channel bounded between `base` and `base +
+  SUN_GLARE_WARM_AMP * [1.0, 0.5, 0.15]` (roughly up to 1.228 red, 1.157
+  green, 1.115 blue at crest), deterministic. The additive warm shift is
+  periodic at the flicker period `TAU / 4.3` (~1.46 s), but the full tint
+  is not flicker-periodic because it also carries the slower 0.8 rad/s
+  warm pulse. Wired in `pulse_sun_disc`: `let tint =
+  sun_glare_warm_tint_at(t);` replaces `sun_pulse_tint_at(t)`; the scale
+  path `sun_pulse_scale_at(t)` and material write-if-changed are unchanged,
+  and static `sun_pulse_tint`, `sun_pulse_tint_at`, `sun_glare_flicker` and
+  `sun_pulse_scale_at` remain unchanged. Module docs, `pulse_sun_disc` doc
+  comment and constant/helper docs updated; tests
+  `sun_glare_warm_tint_at_warms_crest_and_guards` and
+  `sun_glare_warm_tint_at_periodic_and_deterministic` added (existing tests
+  unchanged; 855 tests at merge).
+- **Loot highlight wobble boost (#917)**: `loot_visual.rs` adds documented
+  public constant `LOOT_HIGHLIGHT_WOBBLE_SCALE: f32 = 1.35` right after
+  `LOOT_HIGHLIGHT_BEAM_SCALE`, plus documented pure
+  `pub fn loot_highlight_wobble_scale(highlighted: bool) -> f32` right after
+  `loot_highlight_beam_scale`: returns `LOOT_HIGHLIGHT_WOBBLE_SCALE`
+  (1.35) when `highlighted` (the nearest in-range loot crate) and exactly
+  `1.0` otherwise; always finite positive, bounded `[1.0, 1.35]`,
+  deterministic. Wired in `update_loot_visuals`: `let wobble_scale =
+  loot_highlight_wobble_scale(highlighted);`, then `let (tilt_x, tilt_z) =
+  loot_wobble_for(t, phase, &item.weapon_id);` with `tilt_x` and `tilt_z`
+  each multiplied by `wobble_scale` before the unchanged rotation
+  composition `Quat::from_rotation_y(loot_spin_y_for(...)) *
+  Quat::from_rotation_x(tilt_x) * Quat::from_rotation_z(tilt_z)`; the
+  per-weapon wobble scale (`loot_wobble_weapon_scale`) composes underneath,
+  so heavy crates stay calmer than the SMG while the highlighted crate
+  rocks 35% livelier than its own baseline. Spin angle, bob/hover, highlight
+  lift, highlight scale pulse, beam pulse/shimmer/float, materials,
+  visibility, the hidden branch and other systems are unchanged. Module docs
+  and inline comment updated; tests
+  `loot_highlight_wobble_scale_boosts_only_highlighted` and
+  `loot_highlight_wobble_scale_composes_with_wobble` added (existing tests
+  unchanged; 857 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
