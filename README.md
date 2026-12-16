@@ -2184,16 +2184,30 @@ Working, in the current build:
   shotgun 1.3x, LMG 1.15x, SMG 0.85x, rifle/unknown 1.0x), clamped to
   0.5..1.5 with a non-finite fallback of 1.0, still one decal per world
   hit and never density-scaled (remote-fire decals keep the neutral 1.0x
-  scale); scorch decals hold full size for 10 s, then shrink out
-  linearly over 2 s (12 s lifetime) and hide, and scorch-mark lifetime
+  scale); scorch decals hold full size for 10 s, then melt out on an
+  eased curve over 2 s (12 s lifetime) and hide, and scorch-mark lifetime
   also scales per weapon via `decal_life_scale` (sniper 1.25x, LMG 1.15x,
   shotgun 1.1x, SMG 0.85x, rifle/unknown 1.0x): both hold and fade windows
   scale, so the 10 s hold + 2 s fade base becomes 12.5 s + 2.5 s = 15 s
   total for the sniper and 8.5 s + 1.7 s = 10.2 s total for the SMG;
   the scale is carried in the new `VfxEvent::ImpactDecal.life_scale`
   field from `impact_decal_for` and sanitized to 0.5..1.5 at placement
-  (non-finite falls back to 1.0), with `decal_fade_scale_scaled` matching
-  the base `decal_fade_scale` exactly at scale 1.0, while legacy
+  (non-finite falls back to 1.0). The fade-out now uses the pure guarded
+  `decal_fade_scale_scaled_eased(age, life_scale)` helper: same sanitized
+  hold/fade windows (`DECAL_HOLD_S * b` = 10 * b s and `DECAL_FADE_S * b`
+  = 2 * b s with `b = sanitize_impact_scale(life_scale)`, non-finite ->
+  1.0, finite clamp 0.5..1.5); non-finite `age` returns 0.0, `age <=
+  hold` returns 1.0, `age >= hold + fade` returns 0.0, and during the
+  fade the remaining scale follows `1.0 - t^2` with `t = ((age - hold) /
+  fade).clamp(0.0, 1.0)`: decals linger near full size right after the
+  hold (`t = 0.5` -> 0.75) then melt away faster toward the end (`t =
+  0.75` -> 0.4375), staying at or above the legacy linear curve
+  throughout the fade with the same endpoints (1.0 at hold, 0.0 at end of
+  fade); bounded 0..=1, non-increasing with age, finite and deterministic.
+  Legacy `decal_fade_scale_scaled` (matching base `decal_fade_scale`
+  exactly at scale 1.0) and `decal_fade_scale` keep their linear bodies
+  unchanged and are now marked `#[allow(dead_code)]` as legacy curves kept
+  for compatibility and tests, while legacy
   `impact_decal` stays neutral 1.0 and decal size scale,
   jitter/spin/placement, the one-decal-per-hit rule and pooling stay
   unchanged; each freshly placed scorch decal also plays a brief one-shot
@@ -2201,11 +2215,14 @@ Working, in the current build:
   0.25`, window `DECAL_SPAWN_POP_S = 0.08` s): 1.25x at placement (`age <=
   0.0`), decaying linearly to 1.0, and 1.0 for non-finite `age` or at/after
   the window, bounded 1.0..=1.25, finite and deterministic. Wired in
-  `update_vfx`'s decal loop as `base_scale *
-  decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age)`, so
-  impacts stamp in with a quick pop before settling to their jittered full
-  size and then holding/fading as before; existing fade/lifetime helpers
-  are unchanged. Each freshly placed scorch decal also twists in-plane as
+  `update_vfx`'s decal loop via `let s =
+  decal_fade_scale_scaled_eased(d.age, d.life_scale);` for both hiding
+  (`s <= 0.0`) and scale `tf.scale = Vec3::splat(d.base_scale * s *
+  decal_spawn_pop(age))`, so impacts stamp in with a quick pop before
+  settling to their jittered full size, holding, then melting along the
+  eased curve; spawn pop, spawn twist rotation, placement and hiding are
+  unchanged, and the legacy linear fade helpers are kept unchanged (with
+  `#[allow(dead_code)]`) for compatibility and tests. Each freshly placed scorch decal also twists in-plane as
   it appears: it starts rotated by an extra `DECAL_SPAWN_SPIN_AMP_RAD =
   0.55` rad (~31.5 degrees) about its local +Y (the surface normal after
   `decal_orientation`, so the quad stays flush on the wall) and the
