@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#873)
+## Client feature/graphics pass (2026-12-15, PRs #394-#875)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5039,6 +5039,34 @@
   `grapple_rope_color_at_scales_pulse_and_guards` added, existing tests
   unchanged (including `grapple_rope_color_pulses_base_to_glow_and_guards`;
   811 tests at merge).
+- **Main-menu footer hint colour breath (#875)**: `menu.rs` adds three
+  documented public constants right after `WORDMARK_BREATH_RAD_PER_S`:
+  `FOOTER_HINT_TINT_BASE_RGB: [f32; 3] = [0.65, 0.65, 0.68]` (trough, muted
+  grey matching the spawn colour), `FOOTER_HINT_TINT_CREST_RGB: [f32; 3] =
+  [0.82, 0.84, 0.90]` (crest, brighter slightly cooler grey) and
+  `FOOTER_HINT_BREATH_RAD_PER_S: f32 = 1.75` (~3.6 s per cycle, distinct
+  from the wordmark's 1.4 rad/s), plus `struct FooterHintText;` marker right
+  after `WordmarkText`. Documented pure `pub fn footer_hint_tint(t: f32) ->
+  [f32; 3]` right after `wordmark_color`: non-finite `t` returns
+  `FOOTER_HINT_TINT_BASE_RGB`; otherwise `s = 0.5 + 0.5 * sin(t *
+  FOOTER_HINT_BREATH_RAD_PER_S)` and each channel interpolates linearly from
+  base (`s = 0` trough) to crest (`s = 1` crest); `t = 0` sits at the
+  midpoint `(0.735, 0.745, 0.79)`; always opaque, finite, bounded per channel
+  base..crest, periodic with `TAU / 1.75`, deterministic. Documented pure
+  `pub fn footer_hint_color(t: f32) -> Color` right after it wraps
+  `footer_hint_tint(t)` in `Color::srgb` (non-finite `t` returns the base
+  trough tint colour). In `spawn_menu` the footer hint `shadowed_label`
+  return is bound as `hint` and tagged with
+  `commands.entity(hint).insert(FooterHintText)` (spawn colour literal
+  `Color::srgb(0.65, 0.65, 0.68)`, version label and footer layout
+  untouched); `pulse_footer_hint(time, q: Query<&mut TextColor,
+  With<FooterHintText>>)` right after `pulse_wordmark` sets `TextColor` to
+  `footer_hint_color(t)` only when changed and is registered right after
+  `pulse_wordmark` in the chained Update system tuple. Existing
+  wordmark/splash helpers and tests unchanged. Module presentation docs
+  updated; tests `footer_hint_tint_breathes_between_base_and_crest` and
+  `footer_hint_tint_distinct_tempo_from_wordmark` added (813 tests at
+  merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

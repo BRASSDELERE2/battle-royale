@@ -188,7 +188,26 @@ Working, in the current build:
   `pulse_wordmark` writes `wordmark_color(t)` to its `TextColor` only when
   it changed, registered right after `pulse_splash` in the chained Update
   tuple; the spawn colour literal `Color::srgb(0.97, 0.97, 0.97)` and all
-  existing splash helpers/constants/system stay unchanged. Splash text,
+  existing splash helpers/constants/system stay unchanged. The footer
+  controls hint text (`footer_hint_text`) now also breathes its `TextColor`
+  from the muted grey trough `FOOTER_HINT_TINT_BASE_RGB = [0.65, 0.65,
+  0.68]` to the brighter, slightly cooler grey crest
+  `FOOTER_HINT_TINT_CREST_RGB = [0.82, 0.84, 0.90]` at
+  `FOOTER_HINT_BREATH_RAD_PER_S = 1.75` rad/s (~3.6 s cycle, distinct from
+  the wordmark's 1.4 rad/s) via pure guarded `footer_hint_tint(t)` /
+  `footer_hint_color(t)` helpers: non-finite time returns
+  `FOOTER_HINT_TINT_BASE_RGB` (base trough); otherwise `s = 0.5 + 0.5 *
+  sin(t * 1.75)` linearly interpolates each channel from base (`s = 0`
+  trough) to crest (`s = 1`), with `t = 0` at the midpoint `(0.735, 0.745,
+  0.79)`, always opaque, finite, each channel bounded base..crest, periodic
+  with `TAU / 1.75`, deterministic; `footer_hint_color(t)` wraps the tint in
+  `Color::srgb`. In `spawn_menu` the footer hint `shadowed_label` return is
+  bound as `hint` and tagged with the `FooterHintText` marker, and
+  `pulse_footer_hint` writes `footer_hint_color(t)` to its `TextColor` only
+  when changed, registered right after `pulse_wordmark` in the chained
+  Update tuple; the spawn colour literal `Color::srgb(0.65, 0.65, 0.68)`,
+  version label, wordmark/splash helpers and footer layout stay unchanged.
+  Splash text,
   re-roll logic
   (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
   breath, rotation sway, font, shadow and all buttons/screens are unchanged;
