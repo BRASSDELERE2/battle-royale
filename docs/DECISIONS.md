@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#911)
+## Client feature/graphics pass (2026-12-15, PRs #394-#914)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5522,6 +5522,34 @@
   constant/helper docs updated; tests `fight_banner_exit_px_lifts_and_guards`
   and `fight_banner_exit_px_composes_with_slide_in` added, existing tests
   unchanged (851 tests at merge).
+- **Death-screen text breathing pulse (#914)**: `hud.rs` adds documented
+  public constants right after `DEATH_SLIDE_PX`: `DEATH_TEXT_TINT_CREST_RGB:
+  [f32; 3] = [1.0, 0.52, 0.42]` (hot orange-red), `DEATH_TEXT_BREATH_PULL:
+  f32 = 0.35`, `DEATH_TEXT_BREATH_MIN_ALPHA: f32 = 0.84` and
+  `DEATH_TEXT_BREATH_RAD_PER_S: f32 = 3.2`, plus documented pure
+  `pub fn death_text_color_at(elapsed: f32, t: f32) -> Color` right after
+  `death_color`: non-finite `elapsed` or `t` returns the unchanged
+  `death_color(elapsed)` exactly (no pulse); otherwise `s = 0.5 + 0.5 *
+  sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 at the breath trough, 1 at the
+  crest; ~1.96 s cycle at 3.2 rad/s), `k = DEATH_TEXT_BREATH_PULL * s`,
+  each sRGB channel of `death_color(elapsed)` is lerped `base + (crest -
+  base) * k` toward `DEATH_TEXT_TINT_CREST_RGB`, and the alpha is the
+  `death_fade_alpha` envelope multiplied by `DEATH_TEXT_BREATH_MIN_ALPHA +
+  (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s` (84%..=100% of the fade alpha),
+  so the label warms from death red toward hot orange-red and brightens at
+  each crest and returns to its base red through the trough; always finite,
+  each channel bounded between base and crest, alpha in
+  `0.0..=death_fade_alpha(elapsed)`, periodic with `TAU / 3.2`,
+  deterministic. Wired in `update_hud`'s death text loop as `c.0 =
+  death_text_color_at(hud.death_fade_timer, t);` replacing
+  `death_color(hud.death_fade_timer)`; the font-size pop
+  (`death_font_size`), slide-up (`death_slide_px`), visibility, alive reset
+  (`death_fade_timer = 0.0`) and static `death_color` / `death_fade_alpha` /
+  `death_font_size` / `death_slide_px` helpers stay unchanged. Module docs
+  death-screen bullet and constant/helper docs updated; tests
+  `death_text_color_at_breathes_bounded_and_guards` and
+  `death_text_color_at_respects_fade_envelope` added, existing tests
+  unchanged (853 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

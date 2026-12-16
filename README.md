@@ -874,6 +874,28 @@ Working, in the current build:
   untouched) and an optional `UiTransform` field on the shared `HudTextRow`
   query so only the death row moves; non-death rows have no `UiTransform`
   and are unchanged, as are the existing fade-in, colour and font-size pop.
+  The death text's colour and alpha also gently breathe after (and during)
+  the fade-in via the pure guarded `death_text_color_at(elapsed, t)` helper:
+  non-finite `elapsed` or `t` returns the unchanged `death_color(elapsed)`
+  exactly (no pulse); otherwise `s = 0.5 + 0.5 * sin(t *
+  DEATH_TEXT_BREATH_RAD_PER_S)` with `DEATH_TEXT_BREATH_RAD_PER_S = 3.2`
+  rad/s (~1.96 s cycle; 0 at the breath trough, 1 at the crest), `k =
+  DEATH_TEXT_BREATH_PULL * s` (`DEATH_TEXT_BREATH_PULL = 0.35`), each sRGB
+  channel of `death_color(elapsed)` is lerped `base + (crest - base) * k`
+  toward `DEATH_TEXT_TINT_CREST_RGB = [1.0, 0.52, 0.42]` (hot orange-red,
+  documented right after `DEATH_SLIDE_PX`), and the alpha is the
+  `death_fade_alpha` envelope multiplied by `DEATH_TEXT_BREATH_MIN_ALPHA +
+  (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s` (`DEATH_TEXT_BREATH_MIN_ALPHA =
+  0.84`, so 84%..100% of the fade alpha), so the label warms and brightens
+  at each crest and returns to its base red through the trough; always
+  finite, each channel bounded between base and crest, alpha in
+  `0.0..=death_fade_alpha(elapsed)`, periodic with `TAU / 3.2`,
+  deterministic. It is wired in `update_hud`'s death text loop as `c.0 =
+  death_text_color_at(hud.death_fade_timer, t)` in place of
+  `death_color(hud.death_fade_timer)`, while the static `death_color` /
+  `death_fade_alpha` / `death_font_size` / `death_slide_px` helpers,
+  font-size pop, slide-up, visibility and alive reset (`death_fade_timer =
+  0.0`) stay unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red
