@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#923)
+## Client feature/graphics pass (2026-12-15, PRs #394-#925)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5686,6 +5686,30 @@
   and `spawn_pop` comment updated; tests `casing_spawn_pop_pops_and_settles`
   and `casing_spawn_pop_composes_with_fade_shrink` added (existing tests
   unchanged; 865 tests at merge).
+- **Screenshot toast fade-tail font recede (#925)**: `screenshot_key.rs` adds
+  documented public constant `SCREENSHOT_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12`
+  right after `SCREENSHOT_TOAST_EXIT_PX` (6.0) and documented pure guarded
+  `pub fn screenshot_toast_exit_shrink_scale(timer: f32) -> f32` right after
+  `screenshot_toast_exit_px`: non-finite `timer` returns 1.0 (no shrink);
+  otherwise `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)` (`0.4`)
+  and it returns `1.0 - SCREENSHOT_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+  SCREENSHOT_TOAST_FADE_S)`, so the toast keeps full size (1.0) while `timer
+  >= 0.4` and recedes linearly to 1.0 - 0.12 = 0.88 as the timer runs from
+  the fade start down to 0, clamping at 0.88 for negative timers; bounded
+  `[0.88, 1.0]`, positive, non-decreasing as `timer` grows, finite and
+  deterministic. Wired in `update_screenshot_toast` as
+  `let next_size = FontSize::Px(screenshot_toast_font_size(toast.timer) *
+  screenshot_toast_exit_shrink_scale(toast.timer));`, composed with the
+  unchanged arm-time font pop (`SCREENSHOT_TOAST_BASE_FONT_PX = 18.0`,
+  `SCREENSHOT_TOAST_POP_SCALE_AMP = 0.22` peak 21.96 px,
+  `SCREENSHOT_TOAST_POP_S = 0.24`; the pop settles at timer 1.16, well before
+  the 0.4 s fade tail starts), so the live font size spans 15.84 px..21.96 px;
+  alpha pulse, tint breath, colour composition, slide, exit float and all
+  other helpers unchanged. Module docs, `update_screenshot_toast` doc comment
+  and const/helper docs updated; tests
+  `screenshot_toast_exit_shrink_scale_shrinks_in_fade_and_guards` and
+  `screenshot_toast_exit_shrink_scale_composes_with_font_pop` added (existing
+  tests unchanged; 867 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -341,8 +341,9 @@ Working, in the current build:
   18 px over `SCREENSHOT_TOAST_POP_S = 0.24` s via
   `screenshot_toast_font_size(timer)` (timers at or above the 1.4 s
   lifetime clamp to the peak; non-positive or non-finite timers return
-  18 px; the fade tail rests at the base size), written to the pooled text
-  node's `TextFont` only when changed. In sync with that font-size pop the
+  18 px; the pop itself settles at the 18 px base by timer 1.16), written
+  to the pooled text node's `TextFont` only when changed. In sync with that
+  font-size pop the
   toast also slides up into place on arm via pure guarded
   `screenshot_toast_slide_px(timer)` with `SCREENSHOT_TOAST_SLIDE_PX = 8.0`:
   at arm (`SCREENSHOT_TOAST_S = 1.4`) it starts 8 px below its resting
@@ -368,7 +369,24 @@ Working, in the current build:
   `Val2::new(Val::Px(0.0), Val::Px(slide - exit))` to
   `UiTransform.translation` (positive Y = downward on screen, so subtracting
   `exit` lifts the text upward as it fades; the arm settle slide window and
-  the fade-tail exit do not overlap). The slide, pulse, tint and font pop are
+  the fade-tail exit do not overlap). During that same final
+  `SCREENSHOT_TOAST_FADE_S = 0.4` s fade tail the toast font size also recedes
+  linearly by up to `SCREENSHOT_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px ->
+  15.84 px at expiry) via the pure guarded
+  `screenshot_toast_exit_shrink_scale(timer)` helper: non-finite `timer`
+  returns 1.0 (no shrink), otherwise
+  `remaining = timer.clamp(0.0, SCREENSHOT_TOAST_FADE_S)` and it returns
+  `1.0 - 0.12 * (1.0 - remaining / SCREENSHOT_TOAST_FADE_S)`, so it is 1.0
+  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to 0,
+  clamps at 0.88 for negative timers, and is always finite, bounded
+  0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
+  `update_screenshot_toast` multiplies it with the unchanged
+  `screenshot_toast_font_size(timer)` arm-time pop via
+  `FontSize::Px(screenshot_toast_font_size(toast.timer) *
+  screenshot_toast_exit_shrink_scale(toast.timer))`, so the live font size
+  spans 15.84 px..21.96 px (the pop settles at timer 1.16, well before the
+  0.4 s fade tail starts). The slide, pulse, tint, alpha pulse, colour
+  composition, exit float, hide gate, stacking position and pooling are
   unchanged.
   Pressing F7 mute or F8 audio debug shows a brief bottom-centre toast
   (`AUDIO MUTED`/`AUDIO ON`, `AUDIO DEBUG ON`/`AUDIO DEBUG OFF`) for
