@@ -115,13 +115,18 @@
 //! [`fog_breath_span`] at [`FOG_BREATH_RAD_PER_S`] (~20 s period, distinct
 //! from the daylight sun/ambient rates), scaling both endpoints together by
 //! a subtle plus/minus [`FOG_BREATH_AMP`] (1.5%) around the base span so the
-//! fog gently clears and pulls in without changing colour. Non-finite time,
-//! start, or end falls back to the sanitised base span. The `breathe_fog`
-//! Update system overlays only the linear fog falloff every frame (after
-//! `apply_quality_to_cameras`), leaving fog colour and all other camera
-//! settings untouched and leaving non-linear falloffs unchanged. Zero preset
-//! dependence (F6 base spans come from `QualitySettings::fog_falloff` and are
-//! never modified by the breath).
+//! fog gently clears and pulls in. Non-finite time, start, or end falls back
+//! to the sanitised base span. Synced to the same tempo, [`fog_color_at`]
+//! breathes a subtle haze tint between [`FOG_TINT_COOL_RGB`] (trough: denser
+//! and cooler/bluer) and [`FOG_TINT_WARM_RGB`] (crest: clearer and slightly
+//! warmer); the midpoint of the two equals the legacy static base fog colour
+//! (0.72, 0.80, 0.90), and non-finite time falls back to that base tint. The
+//! `breathe_fog` Update system overlays both the linear fog span and the
+//! synced subtle fog tint every frame (after `apply_quality_to_cameras`),
+//! writing only the linear falloff span and fog colour while leaving all
+//! other camera/fog settings untouched and leaving non-linear falloffs
+//! unchanged. Zero preset dependence (F6 base spans come from
+//! `QualitySettings::fog_falloff` and are never modified by the breath).
 
 use std::sync::Arc;
 
@@ -503,11 +508,14 @@ pub fn preset_name(p: QualityPreset) -> &'static str {
 /// far plane), 2 = denser (pulled in). Per-preset spans live in
 /// `shared::config::PresetTable` (`fog_start_m`/`fog_end_m`). These base
 /// spans are unchanged by the subtle breathing overlay applied per frame by
-/// `breathe_fog` via [`fog_breath_span`].
+/// `breathe_fog` via [`fog_breath_span`], and the synced tint breath
+/// ([`fog_color_at`]) never alters them either.
 pub const FOG_CYCLE_LEN: usize = 3;
 
-/// Angular rate of the slow breathing linear-fog span in radians per second.
-/// The breath uses `k = 1 + FOG_BREATH_AMP * sin(t * FOG_BREATH_RAD_PER_S)`,
+/// Angular rate of the slow breathing fog in radians per second; the shared
+/// tempo drives both the span scale and the synced haze tint breath. The span
+/// breath uses `k = 1 + FOG_BREATH_AMP * sin(t * FOG_BREATH_RAD_PER_S)` and
+/// the tint breath uses `s = 0.5 + 0.5 * sin(t * FOG_BREATH_RAD_PER_S)`,
 /// giving one full cycle roughly every 20.3 seconds (distinct from the
 /// daylight sun/ambient rates so the atmosphere drifts independently).
 pub const FOG_BREATH_RAD_PER_S: f32 = 0.31;
@@ -516,6 +524,14 @@ pub const FOG_BREATH_RAD_PER_S: f32 = 0.31;
 /// scales by plus/minus 1.5% around its base, subtly clearing (crest) and
 /// pulling in (trough) the distance fog.
 pub const FOG_BREATH_AMP: f32 = 0.015;
+
+/// Cool trough of the synced fog haze-tint breath (sRGB): at the denser end
+/// of the breath the fog reads slightly cooler/bluer.
+pub const FOG_TINT_COOL_RGB: [f32; 3] = [0.70, 0.79, 0.92];
+/// Warm crest of the synced fog haze-tint breath (sRGB): at the clearer end
+/// of the breath the fog reads slightly warmer. Midpoint of cool and warm
+/// equals the legacy static base fog colour (0.72, 0.80, 0.90) exactly.
+pub const FOG_TINT_WARM_RGB: [f32; 3] = [0.74, 0.81, 0.88];
 
 /// Breathing scale factor for the linear fog span at elapsed time `t`.
 /// Non-finite `t` returns exactly `1.0` (no breath, base span); otherwise
@@ -549,6 +565,32 @@ pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
     };
     let k = fog_breath_scale(t);
     (base_start * k, base_end * k)
+}
+
+/// Synced breathing fog haze tint at elapsed time `t` seconds: per-channel
+/// sRGB lerp between [`FOG_TINT_COOL_RGB`] (trough) and
+/// [`FOG_TINT_WARM_RGB`] (crest) driven by the same tempo as the span breath,
+/// `s = 0.5 + 0.5 * sin(t * FOG_BREATH_RAD_PER_S)`, so the crest is both
+/// clearer (span pushed out) and slightly warmer while the trough is denser
+/// and cooler. At `t = 0` this is the midpoint `(cool + warm) * 0.5` per
+/// channel, which equals the legacy static base fog colour (0.72, 0.80,
+/// 0.90); non-finite `t` returns that same static base tint exactly. Periodic
+/// with period `TAU / FOG_BREATH_RAD_PER_S` (~20.3 s), bounded per channel
+/// between cool and warm, finite and deterministic.
+pub fn fog_color_at(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            (FOG_TINT_COOL_RGB[0] + FOG_TINT_WARM_RGB[0]) * 0.5,
+            (FOG_TINT_COOL_RGB[1] + FOG_TINT_WARM_RGB[1]) * 0.5,
+            (FOG_TINT_COOL_RGB[2] + FOG_TINT_WARM_RGB[2]) * 0.5,
+        );
+    }
+    let s = 0.5 + 0.5 * (t * FOG_BREATH_RAD_PER_S).sin();
+    Color::srgb(
+        FOG_TINT_COOL_RGB[0] + (FOG_TINT_WARM_RGB[0] - FOG_TINT_COOL_RGB[0]) * s,
+        FOG_TINT_COOL_RGB[1] + (FOG_TINT_WARM_RGB[1] - FOG_TINT_COOL_RGB[1]) * s,
+        FOG_TINT_COOL_RGB[2] + (FOG_TINT_WARM_RGB[2] - FOG_TINT_COOL_RGB[2]) * s,
+    )
 }
 
 /// Total lifetime of the bottom-centre graphics hotkey confirmation toast,
@@ -2590,17 +2632,21 @@ fn breathe_daylight(
     }
 }
 
-/// Slow breathing linear-fog span: overlays [`fog_breath_span`] on every
-/// camera's linear [`DistanceFog`] falloff at elapsed time every frame (after
-/// `apply_quality_to_cameras`, which resets the base fog). Only the linear
-/// distance span is written; fog colour and all other camera settings are
-/// untouched, and non-linear base falloffs are left unchanged.
+/// Slow breathing fog: overlays both the linear span breath
+/// ([`fog_breath_span`]) and the synced subtle haze-tint breath
+/// ([`fog_color_at`]) on every camera's [`DistanceFog`] at elapsed time every
+/// frame (after `apply_quality_to_cameras`, which resets the base fog). Only
+/// the linear falloff span and the fog colour are written; all other
+/// camera/fog settings are untouched, and non-linear base falloffs are left
+/// unchanged.
 fn breathe_fog(time: Res<Time>, settings: Res<QualitySettings>, mut fogs: Query<&mut DistanceFog>) {
     let t = time.elapsed_secs();
     if let FogFalloff::Linear { start, end } = settings.fog_falloff() {
         let (s, e) = fog_breath_span(start, end, t);
+        let color = fog_color_at(t);
         for mut fog in &mut fogs {
             fog.falloff = FogFalloff::Linear { start: s, end: e };
+            fog.color = color;
         }
     }
 }
@@ -2668,8 +2714,10 @@ fn apply_quality_to_cameras(
         {
             p.far = table.view_distance_m;
         }
-        // Base fog span; the `breathe_fog` system runs after this system each
-        // frame and overlays the slow +/-1.5% breath on the linear falloff.
+        // Base fog span and static base tint; the `breathe_fog` system runs
+        // after this system each frame and overlays the slow +/-1.5% breath on
+        // the linear falloff plus the synced breathing fog tint (whose
+        // midpoint equals the legacy Color::srgb(0.72, 0.80, 0.90) base above).
         match fog_q {
             Some(mut f) => {
                 f.falloff = fog.clone();
@@ -3137,6 +3185,171 @@ mod tests {
         let q = fog_breath_span(50.0, 130.0, 0.73);
         assert_eq!(p.0.to_bits(), q.0.to_bits());
         assert_eq!(p.1.to_bits(), q.1.to_bits());
+    }
+
+    #[test]
+    fn fog_color_breath_bounded_periodic_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        let cool = FOG_TINT_COOL_RGB;
+        let warm = FOG_TINT_WARM_RGB;
+        let rate = FOG_BREATH_RAD_PER_S;
+        let base = [0.72f32, 0.80, 0.90];
+        // Midpoint of cool and warm equals the legacy static base fog tint.
+        for i in 0..3 {
+            let mid = (cool[i] + warm[i]) * 0.5;
+            assert!(
+                (mid - base[i]).abs() < 1e-6,
+                "fog midpoint channel {i}: {mid} vs {}",
+                base[i]
+            );
+        }
+        // Red < green < blue ordering preserved at both ends (cool haze).
+        assert!(cool[0] < cool[1] && cool[1] < cool[2]);
+        assert!(warm[0] < warm[1] && warm[1] < warm[2]);
+        // Non-finite guards fall back to the static base tint.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = ch(fog_color_at(bad_t));
+            for i in 0..3 {
+                assert!(
+                    (got[i] - base[i]).abs() < 1e-6,
+                    "fog bad_t={bad_t} channel {i}: {} vs {}",
+                    got[i],
+                    base[i]
+                );
+            }
+        }
+        // t = 0 -> midpoint, crest -> warm, trough -> cool.
+        let zero = ch(fog_color_at(0.0));
+        let crest = ch(fog_color_at(FRAC_PI_2 / rate));
+        let trough = ch(fog_color_at(3.0 * FRAC_PI_2 / rate));
+        for i in 0..3 {
+            assert!(
+                (zero[i] - base[i]).abs() < 1e-6,
+                "fog t=0 channel {i}: {} vs {}",
+                zero[i],
+                base[i]
+            );
+            assert!(
+                (crest[i] - warm[i]).abs() < 1e-6,
+                "fog crest channel {i}: {} vs {}",
+                crest[i],
+                warm[i]
+            );
+            assert!(
+                (trough[i] - cool[i]).abs() < 1e-6,
+                "fog trough channel {i}: {} vs {}",
+                trough[i],
+                cool[i]
+            );
+        }
+        // Periodic in t with TAU / rate.
+        let a = ch(fog_color_at(1.7));
+        let b = ch(fog_color_at(1.7 + TAU / rate));
+        for i in 0..3 {
+            assert!(
+                (a[i] - b[i]).abs() < 1e-5,
+                "fog period channel {i}: {} vs {}",
+                a[i],
+                b[i]
+            );
+        }
+        // 100-sample sweep: finite, bounded between cool and warm, deterministic.
+        let lo: [f32; 3] = [
+            cool[0].min(warm[0]),
+            cool[1].min(warm[1]),
+            cool[2].min(warm[2]),
+        ];
+        let hi: [f32; 3] = [
+            cool[0].max(warm[0]),
+            cool[1].max(warm[1]),
+            cool[2].max(warm[2]),
+        ];
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let c = ch(fog_color_at(t));
+            for k in 0..3 {
+                assert!(c[k].is_finite(), "fog non-finite at t={t} channel {k}");
+                assert!(
+                    (lo[k] - 1e-5..=hi[k] + 1e-5).contains(&c[k]),
+                    "fog out of bounds at t={t} channel {k}: {}",
+                    c[k]
+                );
+            }
+            assert!(c[0] < c[1] && c[1] < c[2], "fog ordering at t={t}: {c:?}");
+            let again = ch(fog_color_at(t));
+            assert_eq!(c, again, "fog nondeterministic at t={t}");
+        }
+        let d1 = ch(fog_color_at(0.73));
+        let d2 = ch(fog_color_at(0.73));
+        assert_eq!(d1, d2);
+    }
+
+    #[test]
+    fn fog_color_breath_midpoint_and_formula_match() {
+        use std::f32::consts::TAU;
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        let cool = FOG_TINT_COOL_RGB;
+        let warm = FOG_TINT_WARM_RGB;
+        let rate = FOG_BREATH_RAD_PER_S;
+        let base = [0.72f32, 0.80, 0.90];
+        // Exact lerp formula at sample times (including negative and t = 0).
+        for t in [-2.0f32, -0.4, 0.0, 0.5, 1.7, 4.2, 9.0] {
+            let s = 0.5 + 0.5 * (t * rate).sin();
+            let got = ch(fog_color_at(t));
+            for i in 0..3 {
+                let expected = cool[i] + (warm[i] - cool[i]) * s;
+                assert!(
+                    (got[i] - expected).abs() < 1e-6,
+                    "fog formula t={t} channel {i}: {} vs {expected}",
+                    got[i]
+                );
+            }
+            let srgb = fog_color_at(t).to_srgba();
+            assert!(
+                (srgb.alpha - 1.0).abs() < 1e-6,
+                "fog alpha t={t}: {}",
+                srgb.alpha
+            );
+        }
+        let zero = ch(fog_color_at(0.0));
+        for i in 0..3 {
+            assert!(
+                (zero[i] - base[i]).abs() < 1e-6,
+                "fog t=0 base channel {i}: {} vs {}",
+                zero[i],
+                base[i]
+            );
+        }
+        // 200-sample sweep: channels stay in 0..=1 and strictly positive.
+        for i in 0..200 {
+            let t = i as f32 * 0.15;
+            let c = ch(fog_color_at(t));
+            for (k, v) in c.iter().enumerate() {
+                assert!(v.is_finite(), "fog non-finite at t={t} channel {k}");
+                assert!(
+                    (-1e-5..=1.0 + 1e-5).contains(v),
+                    "fog out of unit range at t={t} channel {k}: {v}"
+                );
+                assert!(*v > 0.0, "fog non-positive at t={t} channel {k}: {v}");
+            }
+        }
+        let d1 = ch(fog_color_at(2.1));
+        let d2 = ch(fog_color_at(2.1));
+        assert_eq!(d1, d2);
+        // Period ~20.3 s.
+        let period = TAU / rate;
+        assert!(period > 20.0 && period < 20.5, "period = {period}");
     }
 
     #[test]
