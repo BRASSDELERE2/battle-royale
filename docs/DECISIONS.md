@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#907)
+## Client feature/graphics pass (2026-12-15, PRs #394-#910)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5464,6 +5464,38 @@
   `zone_banner_exit_px_drifts_up_and_guards` and
   `zone_banner_exit_px_composes_with_slide_in` added, existing tests
   unchanged (845 tests at merge).
+- **Scorch decal in-plane spawn twist (#910)**: `vfx.rs` adds documented
+  public constant `DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55` (~31.5 degrees)
+  right after `DECAL_SPAWN_POP_AMP` (0.25) and documented pure
+  `pub fn decal_spawn_spin(age: f32) -> f32` right after `decal_spawn_pop`:
+  non-finite `age` or `age >= DECAL_SPAWN_POP_S` (`DECAL_SPAWN_POP_S` =
+  0.08) returns 0.0; `age <= 0.0` returns `DECAL_SPAWN_SPIN_AMP_RAD`
+  (0.55); otherwise `t = (age / DECAL_SPAWN_POP_S).clamp(0.0, 1.0)` and it
+  returns `DECAL_SPAWN_SPIN_AMP_RAD * (1.0 - t) * (1.0 - t)` - an ease-out
+  quadratic decay from the full twist at placement to 0 by the end of the
+  0.08 s window, in sync with `decal_spawn_pop`. The instantaneous angular
+  speed magnitude `2 * AMP * (1 - t) / S` starts at ~13.75 rad/s and tapers
+  linearly to 0, so the twist settles smoothly without a snap or reversal
+  and the cumulative rotation stays continuous and monotonic; always
+  finite, bounded `0.0..=0.55`, non-increasing as `age` grows,
+  deterministic. `Decal` gains `base_rot: Quat` (the resting
+  `decal_orientation(normal, spin)`), initialised to `Quat::IDENTITY` in
+  the pool setup; `place_decal` stores `base_rot: rotation` and starts the
+  transform at the full twist `tf.rotation = rotation *
+  Quat::from_rotation_y(decal_spawn_spin(0.0))` so a fresh decal is twisted
+  on its first frame. `update_vfx`'s decal loop sets
+  `tf.rotation = d.base_rot * Quat::from_rotation_y(decal_spawn_spin(d.age))`
+  alongside the existing scale pop; post-multiplied about local +Y (the
+  surface normal after `decal_orientation`), so the quad stays flush on the
+  wall while twisting in-plane. Fade/hold/shrink scale math
+  (`decal_fade_scale_scaled`), pop scale (`decal_spawn_pop`),
+  `decal_orientation`/`decal_placement`, the hide-when-expired branch,
+  pool round-robin and other particles/systems stay unchanged. Module
+  header decal paragraph, `Decal` struct doc, pool setup doc, `place_decal`
+  doc and constant/helper docs updated; tests
+  `decal_spawn_spin_twirls_and_guards` and
+  `decal_spawn_spin_twists_in_plane_and_settles` added (existing tests
+  unchanged; 849 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
