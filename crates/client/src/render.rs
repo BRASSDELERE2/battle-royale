@@ -24,9 +24,14 @@
 //! toasts. Each setting kind has its own readable text tint
 //! ([`render_toast_tint_rgb`]: gold quality, cyan AA, green CAS, magenta
 //! wireframe, pale-blue fog; unknown/empty text stays white). The toast fades
-//! linearly over its last [`RENDER_TOAST_FADE_S`] seconds with a gentle
-//! breathing alpha pulse ([`render_toast_pulse_alpha`],
-//! [`RENDER_TOAST_PULSE_MIN`] trough at [`RENDER_TOAST_PULSE_RAD_PER_S`]).
+//! out over its last [`RENDER_TOAST_FADE_S`] seconds along a cubic smoothstep
+//! via the pure guarded runtime helpers [`render_toast_alpha_eased`] and
+//! [`render_toast_pulse_alpha_eased`] (zero velocity at the start and end of
+//! the fade tail, same hold/midpoint/endpoints as the legacy linear
+//! [`render_toast_alpha`] / [`render_toast_pulse_alpha`], which stay
+//! unchanged for compatibility/tests) with a gentle breathing alpha pulse
+//! ([`render_toast_pulse_alpha_eased`], [`RENDER_TOAST_PULSE_MIN`] trough at
+//! [`RENDER_TOAST_PULSE_RAD_PER_S`]).
 //! The tint also gently brightens toward white in sync with the pulse via
 //! [`render_toast_tint_at`] ([`RENDER_TOAST_TINT_CREST_PULL`] = 0.35: base
 //! kind colour unchanged at the trough, 35% lighter toward white at the
@@ -455,8 +460,11 @@ pub const RENDER_TOAST_S: f32 = 1.2;
 
 /// Length of the final fade-out tail of the graphics hotkey toast, in
 /// seconds. The toast is fully opaque while its timer is at or above this
-/// value and fades linearly to zero alpha over the last
-/// [`RENDER_TOAST_FADE_S`] seconds.
+/// value and fades out over the last [`RENDER_TOAST_FADE_S`] seconds along a
+/// cubic smoothstep via [`render_toast_alpha_eased`] /
+/// [`render_toast_pulse_alpha_eased`] (the legacy linear
+/// [`render_toast_alpha`] / [`render_toast_pulse_alpha`] stay unchanged for
+/// compatibility/tests).
 pub const RENDER_TOAST_FADE_S: f32 = 0.4;
 
 /// Trough opacity factor of the render toast breathing pulse: the animated
@@ -579,7 +587,11 @@ pub fn fog_toast_line(fog_density_idx: usize) -> String {
 /// Opacity of the render hotkey toast for the remaining `timer` seconds (as
 /// a value in `[0.0, 1.0]`). Non-finite or non-positive timers yield `0.0`.
 /// While `timer` is at or above [`RENDER_TOAST_FADE_S`] the toast is fully
-/// opaque; below that it fades linearly to zero at `timer == 0.0`.
+/// opaque; below that it fades linearly to zero at `timer == 0.0`. The
+/// runtime drives the live node with the eased smoothstep
+/// [`render_toast_alpha_eased`] instead; this legacy linear helper stays
+/// unchanged for compatibility/tests.
+#[allow(dead_code)] // legacy linear render-toast fade curve kept for compatibility and tests; runtime uses render_toast_alpha_eased
 pub fn render_toast_alpha(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
@@ -593,9 +605,53 @@ pub fn render_toast_alpha(timer: f32) -> f32 {
 /// `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)` (non-finite `t`
 /// uses `0.0` -> midpoint factor). Returns `0.0` when the envelope is zero
 /// (hidden/expired/invalid), so it always respects the fade tail and is
-/// bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// bounded `0.0..=1.0`. Finite and deterministic. Pure. The runtime drives
+/// the live node with the eased smoothstep [`render_toast_pulse_alpha_eased`]
+/// instead; this legacy linear helper stays unchanged for
+/// compatibility/tests.
+#[allow(dead_code)] // legacy linear render-toast fade curve kept for compatibility and tests; runtime uses render_toast_alpha_eased
 pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
     let base = render_toast_alpha(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * RENDER_TOAST_PULSE_RAD_PER_S).sin();
+    base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)
+}
+
+/// Eased (cubic smoothstep) variant of [`render_toast_alpha`] driving the
+/// live render toast node's fade-out tail: non-finite or non-positive
+/// `timer` returns `0.0`; otherwise normalized fade progress
+/// `f = (timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`, smoothstep
+/// `s = f * f * (3.0 - 2.0 * f)`, returning `s`. Matches the legacy
+/// helper's hold and endpoints (fully opaque at `timer >=
+/// RENDER_TOAST_FADE_S`, `0.0` at `timer <= 0.0`, midpoint exactly unchanged
+/// at `f = 0.5`, `s = 0.5`) while easing in and out of the fade tail with
+/// zero velocity at the start of the tail and at expiry: it stays brighter
+/// early in the tail (`f = 0.75`, `s = 0.84375` vs legacy `0.75`) and fades
+/// gently near expiry (`f = 0.25`, `s = 0.15625` vs legacy `0.25`). Always
+/// finite, bounded `0.0..=1.0`, non-decreasing as `timer` grows,
+/// deterministic. Pure.
+pub fn render_toast_alpha_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let f = (timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0);
+    f * f * (3.0 - 2.0 * f)
+}
+
+/// Eased animated alpha for the graphics hotkey confirmation toast: the
+/// smoothstep fade envelope [`render_toast_alpha_eased`]`(timer)`
+/// multiplied by a breathing factor in [`RENDER_TOAST_PULSE_MIN`, 1.0]
+/// driven by `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)`
+/// (non-finite `t` uses `0.0` -> midpoint factor). Returns `0.0` when the
+/// envelope is zero (hidden/expired/invalid), so it always respects the
+/// fade tail and is bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// The runtime drives the live node with this helper; the legacy linear
+/// [`render_toast_pulse_alpha`] stays unchanged for compatibility/tests.
+pub fn render_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
+    let base = render_toast_alpha_eased(timer);
     if base <= 0.0 {
         return 0.0;
     }
@@ -883,8 +939,10 @@ fn spawn_render_toast(mut commands: Commands) {
 /// the armed line while visible, tint it per setting kind
 /// ([`render_toast_tint_rgb`]) with a gentle tint breath synced to the pulse
 /// ([`render_toast_tint_at`]), and fade its alpha out over the final
-/// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
-/// ([`render_toast_pulse_alpha`]) driven by elapsed time. Its font size also
+/// [`RENDER_TOAST_FADE_S`] seconds along a cubic smoothstep with a gentle
+/// breathing alpha pulse ([`render_toast_pulse_alpha_eased`], eased over
+/// [`render_toast_alpha_eased`]) driven by elapsed time (the legacy linear
+/// [`render_toast_pulse_alpha`] stays unchanged for compatibility/tests). Its font size also
 /// pops at arm time via the eased quadratic
 /// [`render_toast_font_size_eased`] (18 px up to ~22 px settling back
 /// quadratically over [`RENDER_TOAST_POP_S`], matching the arm peak/rest of
@@ -925,7 +983,7 @@ fn update_render_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = render_toast_pulse_alpha(toast.timer, t);
+    let alpha = render_toast_pulse_alpha_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -3035,6 +3093,175 @@ mod tests {
         }
         assert!(pulse_min > 0.0 && pulse_min < 1.0);
         assert!(pulse_rate.is_finite() && pulse_rate > 0.0);
+    }
+
+    #[test]
+    fn render_toast_eased_alpha_settles_smoothly() {
+        use std::f32::consts::{PI, TAU};
+
+        let fade = RENDER_TOAST_FADE_S;
+        let pmin = RENDER_TOAST_PULSE_MIN;
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((pmin - 0.78).abs() < 1e-6, "pmin={pmin}");
+        assert!((rate - 6.0).abs() < 1e-6, "rate={rate}");
+
+        // Guards: non-finite and non-positive timers hide the toast exactly.
+        for bad_timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1] {
+            assert_eq!(
+                render_toast_alpha_eased(bad_timer),
+                0.0,
+                "bad timer {bad_timer}"
+            );
+        }
+
+        // Hold: full opacity at and above the fade tail.
+        for timer in [fade, 0.8, 1.2] {
+            let alpha = render_toast_alpha_eased(timer);
+            assert!((alpha - 1.0).abs() < 1e-6, "hold timer {timer}: {alpha}");
+        }
+
+        // Smoothstep interior: midpoint preserved, brighter early, gentler late.
+        let mid = render_toast_alpha_eased(fade * 0.5);
+        assert!((mid - 0.5).abs() < 1e-5, "midpoint {mid}");
+        let early = render_toast_alpha_eased(fade * 0.75);
+        assert!((early - 0.84375).abs() < 1e-5, "early {early}");
+        let late = render_toast_alpha_eased(fade * 0.25);
+        assert!((late - 0.15625).abs() < 1e-5, "late {late}");
+
+        // Sweep: finite, bounded, non-decreasing as the timer rises, deterministic.
+        let mut prev = -1.0_f32;
+        for i in 0..100 {
+            let timer = fade * i as f32 / 99.0;
+            let v = render_toast_alpha_eased(timer);
+            assert!(v.is_finite(), "non-finite at timer {timer}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "out of bounds at timer {timer}: {v}"
+            );
+            assert!(v >= prev - 1e-5, "decreased at timer {timer}: {v} < {prev}");
+            assert_eq!(
+                v.to_bits(),
+                render_toast_alpha_eased(timer).to_bits(),
+                "nondeterministic at timer {timer}"
+            );
+            prev = v;
+        }
+
+        // Pulse: base 0.5 halfway through the fade tail.
+        let timer = fade * 0.5;
+        let base = 0.5_f32;
+        assert!((render_toast_alpha_eased(timer) - base).abs() < 1e-5);
+        let mid_factor = pmin + (1.0 - pmin) * 0.5;
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let alpha = render_toast_pulse_alpha_eased(timer, bad_t);
+            let expected = base * mid_factor;
+            assert!(
+                (alpha - expected).abs() < 1e-5,
+                "bad t {bad_t}: {alpha} vs {expected}"
+            );
+        }
+        let crest_t = PI / (2.0 * rate);
+        let crest = render_toast_pulse_alpha_eased(timer, crest_t);
+        assert!((crest - base).abs() < 1e-5, "crest {crest}");
+        let trough_t = 3.0 * PI / (2.0 * rate);
+        let trough = render_toast_pulse_alpha_eased(timer, trough_t);
+        assert!((trough - base * pmin).abs() < 1e-5, "trough {trough}");
+
+        // Periodic in t with TAU / rate.
+        let period = TAU / rate;
+        let a = render_toast_pulse_alpha_eased(0.2, 0.13);
+        let b = render_toast_pulse_alpha_eased(0.2, 0.13 + period);
+        assert!((a - b).abs() < 1e-4, "period drift: {a} vs {b}");
+
+        // Sweep: finite, within the faded envelope, deterministic.
+        let lower = base * pmin - 1e-5;
+        let upper = base + 1e-5;
+        for i in 0..100 {
+            let t = period * i as f32 / 99.0;
+            let alpha = render_toast_pulse_alpha_eased(timer, t);
+            assert!(alpha.is_finite(), "non-finite at t {t}");
+            assert!(
+                (lower..=upper).contains(&alpha),
+                "out of bounds at t {t}: {alpha}"
+            );
+            assert_eq!(
+                alpha.to_bits(),
+                render_toast_pulse_alpha_eased(timer, t).to_bits(),
+                "nondeterministic at t {t}"
+            );
+        }
+
+        // Zero alpha for guarded timers, for any t.
+        for bad_timer in [0.0, -0.1, f32::NAN] {
+            for t in [0.0, 0.13, 0.31, 1.7, f32::NAN] {
+                assert_eq!(render_toast_pulse_alpha_eased(bad_timer, t), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn render_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = RENDER_TOAST_FADE_S;
+        let pmin = RENDER_TOAST_PULSE_MIN;
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        assert!(fade.is_finite() && fade > 0.0);
+        assert!(pmin > 0.0 && pmin < 1.0);
+        assert!(rate.is_finite() && rate > 0.0);
+
+        // Hold and expiry endpoints match the legacy linear helper.
+        for timer in [0.0_f32, -0.1, fade, 1.2] {
+            let eased = render_toast_alpha_eased(timer);
+            let legacy = render_toast_alpha(timer);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint timer {timer}: eased {eased} vs legacy {legacy}"
+            );
+        }
+
+        // Midpoint is unchanged.
+        let mid = fade * 0.5;
+        assert!(
+            (render_toast_alpha_eased(mid) - render_toast_alpha(mid)).abs() < 1e-5,
+            "midpoint differs"
+        );
+
+        // Eased stays brighter early in the tail, dimmer near expiry.
+        let early = fade * 0.75;
+        assert!(
+            render_toast_alpha_eased(early) >= render_toast_alpha(early) + 1e-3,
+            "eased not brighter early"
+        );
+        let late = fade * 0.25;
+        assert!(
+            render_toast_alpha_eased(late) <= render_toast_alpha(late) - 1e-3,
+            "eased not dimmer late"
+        );
+
+        // Pulse composition uses the eased envelope and stays within it.
+        for timer in [0.1_f32, 0.2, 0.3] {
+            let env = render_toast_alpha_eased(timer);
+            let lower = env * pmin - 1e-5;
+            let upper = env + 1e-5;
+            for t in [0.0_f32, 0.13, 0.31, 1.7] {
+                let s = 0.5 + 0.5 * (t * rate).sin();
+                let expected = env * (pmin + (1.0 - pmin) * s);
+                let alpha = render_toast_pulse_alpha_eased(timer, t);
+                assert!(
+                    (alpha - expected).abs() < 1e-5,
+                    "pulse at timer {timer}, t {t}: {alpha} vs {expected}"
+                );
+                assert!(
+                    (lower..=upper).contains(&alpha),
+                    "pulse out of envelope at timer {timer}, t {t}: {alpha}"
+                );
+            }
+        }
+
+        // Deterministic across repeated calls.
+        let a = render_toast_pulse_alpha_eased(0.3, 0.31);
+        let b = render_toast_pulse_alpha_eased(0.3, 0.31);
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 
     #[test]
