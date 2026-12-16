@@ -379,9 +379,21 @@ Working, in the current build:
   over `RENDER_TOAST_POP_S = 0.24` s via `render_toast_font_size(timer)`
   (timers at or above the 1.2 s lifetime clamp to the peak; non-positive or
   non-finite timers return 18 px; the 0.2 s tail rests at the base size),
-  written to the pooled text node's `TextFont` only when changed, while
-  its line text, fade envelope, hide gate, stacking position and pooling are
-  unchanged.
+  written to the pooled text node's `TextFont` only when changed. In sync
+  with that font-size pop the toast also slides up into place on arm via
+  pure guarded `render_toast_slide_px(timer)` with
+  `RENDER_TOAST_SLIDE_PX = 8.0`: at arm (`RENDER_TOAST_S = 1.2`) it starts
+  8 px below its resting position and slides linearly to 0 over
+  `RENDER_TOAST_POP_S` (0.24 s; settled by timer 0.96); non-finite,
+  settled or negative timers return 0, timers above the lifetime clamp at
+  the full 8 px, always finite, bounded 0..=8 px and non-decreasing as the
+  timer grows toward arm time. `spawn_render_toast` adds
+  `UiTransform::IDENTITY` to the pooled toast, and `update_render_toast`
+  writes the offset to the node's `UiTransform.translation` y as `+slide`
+  (positive Y = downward, since screen Y grows downward) only when
+  changed, while its line text, alpha pulse, fade envelope, tint breath
+  helpers and colour composition, hide gate, stacking position and
+  pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
