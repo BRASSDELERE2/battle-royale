@@ -75,7 +75,13 @@
 //! in sync with the same sine phase via the pure
 //! `splash_pulse_rotation_deg` helper and the `SPLASH_BASE_ROT_DEG` /
 //! `SPLASH_ROT_AMP_DEG` constants (upright at the crest, flatter at the
-//! trough; non-finite time falls back to the resting -14 degree tilt),
+//! trough; non-finite time falls back to the resting -14 degree tilt); in
+//! sync with the same sine phase the splash also floats gently up and down
+//! via the pure `splash_pulse_bob_px` helper and the `SPLASH_BOB_AMP_PX`
+//! constant (2 px up at the pulse crest, 2 px down at the trough, 0 at zero
+//! crossings; non-finite time falls back to rest 0 px), written to the
+//! splash `UiTransform.translation` y as `-bob` since screen Y grows
+//! downward,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, UiClick sound on pointer
@@ -1382,6 +1388,12 @@ pub const SPLASH_BASE_ROT_DEG: f32 = -14.0;
 /// degrees further upright at the crest and 2.5 degrees flatter at the
 /// trough.
 pub const SPLASH_ROT_AMP_DEG: f32 = 2.5;
+/// Vertical float amplitude (HUD px, positive = up on screen) of the
+/// main-menu splash text, synced to the same sine phase as
+/// [`splash_pulse_scale`], [`splash_pulse_tint`] and
+/// [`splash_pulse_rotation_deg`]: the splash floats 2 px up at the pulse
+/// crest and 2 px down at the trough via [`splash_pulse_bob_px`].
+pub const SPLASH_BOB_AMP_PX: f32 = 2.0;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1875,13 +1887,30 @@ pub fn splash_pulse_rotation_deg(t: f32) -> f32 {
     SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (t * SPLASH_PULSE_RAD_PER_S).sin()
 }
 
-/// Pulse the splash scale (classic wobble), rotation sway and tint while the
-/// menu is up, driven by the pure guarded [`splash_pulse_scale`],
-/// [`splash_pulse_rotation_deg`] and [`splash_pulse_tint`] helpers and the
+/// Vertical bob (HUD px, positive = up on screen) of the main-menu splash
+/// text at time `t` seconds: `SPLASH_BOB_AMP_PX * sin(t *
+/// SPLASH_PULSE_RAD_PER_S)`, so the splash floats up in phase with the
+/// scale/tint crest and down at the trough. Non-finite `t` returns `0.0`
+/// (rest). Bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX` (2 px),
+/// periodic with `TAU / SPLASH_PULSE_RAD_PER_S`, finite and deterministic.
+/// Pure.
+pub fn splash_pulse_bob_px(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    SPLASH_BOB_AMP_PX * (t * SPLASH_PULSE_RAD_PER_S).sin()
+}
+
+/// Pulse the splash scale (classic wobble), rotation sway, vertical bob and
+/// tint while the menu is up, driven by the pure guarded
+/// [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
+/// [`splash_pulse_bob_px`] and [`splash_pulse_tint`] helpers and the
 /// `SPLASH_PULSE_*` / `SPLASH_BASE_ROT_DEG` / `SPLASH_ROT_AMP_DEG` /
-/// `SPLASH_TINT_*` constants (same sine phase, so the scale crest is also
-/// the most upright tilt and the brightest tint). Writes the `TextColor`
-/// only when it changed.
+/// `SPLASH_BOB_AMP_PX` / `SPLASH_TINT_*` constants (same sine phase, so the
+/// scale crest is also the most upright tilt, the highest float and the
+/// brightest tint). The bob is written to `UiTransform.translation` y as
+/// `-bob` because screen Y grows downward. Writes the `TextColor` only when
+/// it changed.
 fn pulse_splash(
     time: Res<Time>,
     mut q: Query<(&mut UiTransform, &mut TextColor), With<SplashText>>,
@@ -1889,11 +1918,13 @@ fn pulse_splash(
     let t = time.elapsed_secs();
     let scale = splash_pulse_scale(t);
     let rot_deg = splash_pulse_rotation_deg(t);
+    let bob = splash_pulse_bob_px(t);
     let tint = splash_pulse_tint(t);
     let want = Color::srgb(tint[0], tint[1], tint[2]);
     for (mut tr, mut color) in q.iter_mut() {
         tr.scale = Vec2::splat(scale);
         tr.rotation = Rot2::degrees(rot_deg);
+        tr.translation = Val2::new(Val::Px(0.0), Val::Px(-bob));
         if color.0 != want {
             color.0 = want;
         }
@@ -4362,6 +4393,148 @@ mod tests {
             "rest pose not preserved at t = 0: {} vs {base}",
             splash_pulse_rotation_deg(0.0)
         );
+    }
+
+    #[test]
+    fn splash_pulse_bob_px_follows_phase_and_guards() {
+        let amp = SPLASH_BOB_AMP_PX;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        assert!((amp - 2.0).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 6.0).abs() < 1e-6, "rate {rate}");
+        assert!(amp.is_finite() && amp > 0.0, "amp {amp}");
+        assert!(amp > 0.0 && amp < 10.0, "amp {amp} out of (0.0, 10.0)");
+
+        // Rest at t = 0 (sin 0 = 0).
+        assert!(
+            splash_pulse_bob_px(0.0).abs() < 1e-6,
+            "t=0 bob {}",
+            splash_pulse_bob_px(0.0)
+        );
+
+        // Crest floats up by +amp, trough sinks by -amp, half period rests.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let half_t = std::f32::consts::PI / rate;
+        let crest = splash_pulse_bob_px(crest_t);
+        assert!((crest - amp).abs() < 1e-5, "crest bob {crest}, want {amp}");
+        let trough = splash_pulse_bob_px(trough_t);
+        assert!(
+            (trough - (-amp)).abs() < 1e-5,
+            "trough bob {trough}, want {}",
+            -amp
+        );
+        let half = splash_pulse_bob_px(half_t);
+        assert!(half.abs() < 1e-5, "half-period bob {half}, want 0.0");
+
+        // Non-finite time falls back to the exact rest bob (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(splash_pulse_bob_px(bad), 0.0, "t={bad}");
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        let period = std::f32::consts::TAU / rate;
+        let lo = -amp - 1e-5;
+        let hi = amp + 1e-5;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = splash_pulse_bob_px(t);
+            let again = splash_pulse_bob_px(t);
+            assert!(got.is_finite(), "non-finite at t={t}");
+            assert!(
+                (lo..=hi).contains(&got),
+                "out of bounds at t={t}: {got} not in {lo}..={hi}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits());
+        }
+
+        // Periodic with TAU / rate.
+        for t in [0.05_f32, 0.3, 0.7] {
+            let a = splash_pulse_bob_px(t);
+            let b = splash_pulse_bob_px(t + period);
+            assert!(
+                (a - b).abs() < 1e-4,
+                "period t={t}: {a} vs {b} (period {period})"
+            );
+        }
+    }
+
+    #[test]
+    fn splash_pulse_bob_px_same_phase_as_scale_tint_and_tilt() {
+        let amp = SPLASH_BOB_AMP_PX;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        let rot_base = SPLASH_BASE_ROT_DEG;
+        let rot_amp = SPLASH_ROT_AMP_DEG;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let half_t = std::f32::consts::PI / rate;
+
+        // Crest: highest float, largest scale, most upright tilt.
+        let crest_bob = splash_pulse_bob_px(crest_t);
+        let crest_scale = splash_pulse_scale(crest_t);
+        let crest_rot = splash_pulse_rotation_deg(crest_t);
+        assert!(
+            (crest_bob - amp).abs() < 1e-5,
+            "crest bob {crest_bob}, want {amp}"
+        );
+        assert!(
+            (crest_scale - (1.0 + SPLASH_PULSE_AMP)).abs() < 1e-5,
+            "crest scale {crest_scale}"
+        );
+        assert!(
+            (crest_rot - (rot_base + rot_amp)).abs() < 1e-5,
+            "crest rot {crest_rot}"
+        );
+
+        // Trough: lowest float, smallest scale, flattest tilt.
+        let trough_bob = splash_pulse_bob_px(trough_t);
+        let trough_scale = splash_pulse_scale(trough_t);
+        let trough_rot = splash_pulse_rotation_deg(trough_t);
+        assert!(
+            (trough_bob - (-amp)).abs() < 1e-5,
+            "trough bob {trough_bob}, want {}",
+            -amp
+        );
+        assert!(
+            (trough_scale - (1.0 - SPLASH_PULSE_AMP)).abs() < 1e-5,
+            "trough scale {trough_scale}"
+        );
+        assert!(
+            (trough_rot - (rot_base - rot_amp)).abs() < 1e-5,
+            "trough rot {trough_rot}"
+        );
+
+        // Half period: everything back at rest.
+        let half_bob = splash_pulse_bob_px(half_t);
+        let half_scale = splash_pulse_scale(half_t);
+        let half_rot = splash_pulse_rotation_deg(half_t);
+        assert!(half_bob.abs() < 1e-5, "half bob {half_bob}, want 0.0");
+        assert!(
+            (half_scale - 1.0).abs() < 1e-5,
+            "half scale {half_scale}, want 1.0"
+        );
+        assert!(
+            (half_rot - rot_base).abs() < 1e-5,
+            "half rot {half_rot}, want {rot_base}"
+        );
+
+        // Deterministic: repeated calls agree bit-for-bit.
+        for t in [crest_t, trough_t, half_t, 0.42_f32] {
+            assert_eq!(
+                splash_pulse_bob_px(t).to_bits(),
+                splash_pulse_bob_px(t).to_bits(),
+                "bob not deterministic at t={t}"
+            );
+            assert_eq!(
+                splash_pulse_scale(t).to_bits(),
+                splash_pulse_scale(t).to_bits(),
+                "scale not deterministic at t={t}"
+            );
+            assert_eq!(
+                splash_pulse_rotation_deg(t).to_bits(),
+                splash_pulse_rotation_deg(t).to_bits(),
+                "tilt not deterministic at t={t}"
+            );
+        }
     }
 
     #[test]
