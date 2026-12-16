@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#819)
+## Client feature/graphics pass (2026-12-15, PRs #394-#821)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4298,6 +4298,36 @@
   camera FOV stay unchanged. Tests `fov_kick_scale_per_weapon_and_catalog`
   and `speed_fov_for_scales_kick_and_guards` added (existing tests
   unchanged; 750 tests at merge).
+- **Per-weapon equip toast font pop depth (#821)**: `hud.rs` adds pure
+  `pub fn equip_toast_pop_weapon_scale(weapon_id: &str) -> f32` right after
+  `equip_toast_font_size`: sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85,
+  rifle and unknown/empty ids 1.0 (matching `crosshair_hit_pop_weapon_scale`
+  and `weapon_slots_pop_weapon_scale`; heavy weapons punch the toast text a
+  bit harder while the SMG's pop stays tighter; finite, positive, bounded
+  [0.8, 1.3]). Pure
+  `pub fn equip_toast_font_size_for(timer: f32, duration: f32, weapon_id:
+  &str) -> f32` right after it delegates exactly to unchanged
+  `equip_toast_font_size(timer, duration)` when
+  `equip_toast_pop_weapon_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+  otherwise non-finite or non-positive inputs return
+  `EQUIP_TOAST_BASE_FONT_PX` (20 px) and finite inputs use `elapsed =
+  (duration - timer).max(0.0)`, `t = (1.0 - elapsed / EQUIP_TOAST_POP_S)`
+  `.clamp(0.0, 1.0)` (`EQUIP_TOAST_POP_S` = 0.25) and size =
+  `EQUIP_TOAST_BASE_FONT_PX * (1.0 + EQUIP_TOAST_POP_SCALE_AMP *
+  equip_toast_pop_weapon_scale(weapon_id) * t)` with
+  `EQUIP_TOAST_POP_SCALE_AMP` = 0.2; peaking at arm time at rifle 24.0 px,
+  sniper 25.0 px, shotgun 24.6 px, lmg 24.4 px, smg 23.4 px (bounded
+  20.0..=25.0, finite and deterministic). Wired in `update_hud`'s equip
+  toast row:
+  `equip_toast_font_size_for(hud.equip_toast_timer, EQUIP_TOAST_S,
+  &local.weapon.id)` replaces `equip_toast_font_size(...)`; base helper
+  `equip_toast_font_size`, pulse-rate helpers, tint helpers
+  (`equip_toast_color_at` etc.) and constants (`EQUIP_TOAST_BASE_FONT_PX` =
+  20.0, `EQUIP_TOAST_POP_SCALE_AMP` = 0.2, `EQUIP_TOAST_POP_S` = 0.25) stay
+  unchanged except docs. Module equip-toast bullet, constant/helper docs and
+  row comment updated; tests `equip_toast_pop_weapon_scale_per_weapon_and_bounds`
+  and `equip_toast_font_size_for_scales_pop_and_guards` added (existing tests
+  unchanged; 752 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
