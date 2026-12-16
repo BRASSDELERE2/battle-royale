@@ -112,18 +112,28 @@
 //! via [`cloud_drift_x`]; mesh data, breath/tint phases, wrap span and
 //! the elapsed-0 offset (-160 m) stay unchanged.
 //!
-//! Cloud float: both layers also float gently up and down around their
-//! resting height (y = 2.0) via the pure guarded [`cloud_float_y`]`(t,
-//! amp, rate)` helper, which returns `amp * sin(t * rate)` (non-finite
-//! `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`, periodic
-//! `TAU / |rate|`). The low layer floats +/- [`LOW_CLOUD_FLOAT_AMP_M`]
+//! Cloud float and depth sway: both layers also float gently up and down
+//! around their resting height (y = 2.0) via the pure guarded
+//! [`cloud_float_y`]`(t, amp, rate)` helper, which returns `amp * sin(t *
+//! rate)` (non-finite `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`,
+//! periodic `TAU / |rate|`). The low layer floats +/- [`LOW_CLOUD_FLOAT_AMP_M`]
 //! (0.5 m) at [`LOW_CLOUD_FLOAT_RAD_PER_S`] (0.22 rad/s, ~28.6 s cycle)
 //! and the high layer +/- [`HIGH_CLOUD_FLOAT_AMP_M`] (0.85 m) at
 //! [`HIGH_CLOUD_FLOAT_RAD_PER_S`] (0.18 rad/s, ~34.9 s cycle), written in
 //! [`drift_clouds`] as `translation.y = 2.0 + float` alongside the
 //! existing x drift/gust offsets, so the layers float out of step with
-//! each other and with the drift; spawn transforms, z, breath/tints and
-//! wrap stay untouched.
+//! each other and with the drift. The same [`drift_clouds`] pass also
+//! sways each layer's z gently around its spawn baseline (`centre.z`) via
+//! the pure guarded [`cloud_sway_z`]`(t, amp, rate)` helper, which returns
+//! `amp * cos(t * rate)` (non-finite `t`/`amp`/`rate` -> 0.0, bounded
+//! `[-|amp|, |amp|]`, periodic `TAU / |rate|`). The low layer sways +/-
+//! [`LOW_CLOUD_SWAY_AMP_M`] (0.35 m) at [`LOW_CLOUD_SWAY_RAD_PER_S`]
+//! (0.17 rad/s, ~37.0 s cycle) and the high layer +/- [`HIGH_CLOUD_SWAY_AMP_M`]
+//! (0.55 m) at [`HIGH_CLOUD_SWAY_RAD_PER_S`] (0.21 rad/s, ~29.9 s cycle),
+//! so z sway is out of step with each other, the y float (0.22/0.18 rad/s)
+//! and the drift; because cosine is quarter-cycle out of phase with the
+//! sine of [`cloud_float_y`], the layers trace a soft ellipse in y/z.
+//! Spawn transforms, breath/tints and wrap stay untouched.
 //!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
 //! base colour is pulsed every frame by [`breathe_high_clouds`] using
@@ -799,6 +809,20 @@ pub const HIGH_CLOUD_FLOAT_AMP_M: f32 = 0.85;
 /// Angular rate (radians per second) of the high cloud layer's vertical
 /// float (~34.9 s per cycle at 0.18 rad/s).
 pub const HIGH_CLOUD_FLOAT_RAD_PER_S: f32 = 0.18;
+/// Depth-sway amplitude (metres) of the low cloud layer: the low clouds
+/// also sway gently in z by this many metres around their spawn baseline
+/// (`centre.z`) at [`LOW_CLOUD_SWAY_RAD_PER_S`] via [`cloud_sway_z`].
+pub const LOW_CLOUD_SWAY_AMP_M: f32 = 0.35;
+/// Angular rate (radians per second) of the low cloud layer's depth sway
+/// (~37.0 s per cycle at 0.17 rad/s).
+pub const LOW_CLOUD_SWAY_RAD_PER_S: f32 = 0.17;
+/// Depth-sway amplitude (metres) of the high cloud layer: the high wispy
+/// clouds sway in z by this many metres around their spawn baseline
+/// (`centre.z`) at [`HIGH_CLOUD_SWAY_RAD_PER_S`] via [`cloud_sway_z`].
+pub const HIGH_CLOUD_SWAY_AMP_M: f32 = 0.55;
+/// Angular rate (radians per second) of the high cloud layer's depth sway
+/// (~29.9 s per cycle at 0.21 rad/s).
+pub const HIGH_CLOUD_SWAY_RAD_PER_S: f32 = 0.21;
 /// Trough multiplier on the high wispy cloud layer's material base
 /// alpha: the breath pulses between this 72% and the 100% peak
 /// ([`high_cloud_alpha`]).
@@ -1163,6 +1187,21 @@ pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32 {
     amp * (t * rate).sin()
 }
 
+/// Horizontal depth (z) sway offset (metres) for a cloud layer at time `t`
+/// seconds: non-finite `t`, `amp` or `rate` returns 0.0 (no sway); otherwise
+/// `amp * (t * rate).cos()`, so the layer starts at `+amp` (crest in +z) at
+/// `t = 0`, reaches `-amp` a half cycle later at `PI / |rate|`, and crosses
+/// zero at the quarter-cycle points. Because cosine is quarter-cycle out of
+/// phase with [`cloud_float_y`]'s sine, y float and z sway trace a soft
+/// ellipse. Always finite, bounded `[-|amp|, |amp|]`, periodic with period
+/// `TAU / |rate|` (constant `amp` when `rate` is 0), deterministic. Pure.
+pub fn cloud_sway_z(t: f32, amp: f32, rate: f32) -> f32 {
+    if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
+        return 0.0;
+    }
+    amp * (t * rate).cos()
+}
+
 /// Eastward drift with a gentle wind gust, wrapped over a 320 m span
 /// around the arena centre: the low layer drifts at
 /// [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) with a gust of amplitude
@@ -1181,8 +1220,17 @@ pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32 {
 /// ([`LOW_CLOUD_FLOAT_AMP_M`], [`LOW_CLOUD_FLOAT_RAD_PER_S`]) and the
 /// high layer +/- 0.85 m at 0.18 rad/s ([`HIGH_CLOUD_FLOAT_AMP_M`],
 /// [`HIGH_CLOUD_FLOAT_RAD_PER_S`]), written as `translation.y = 2.0 +
-/// float` alongside the x drift so the layers float out of step. Spawn
-/// transforms, z, breath/tints and wrap stay untouched. The marker
+/// float` alongside the x drift so the layers float out of step. The same
+/// pass also sways each layer gently in z around its spawn baseline
+/// (`centre.z`) via [`cloud_sway_z`], which returns `amp * cos(t * rate)`:
+/// the low layer +/- 0.35 m at 0.17 rad/s ([`LOW_CLOUD_SWAY_AMP_M`],
+/// [`LOW_CLOUD_SWAY_RAD_PER_S`]) and the high layer +/- 0.55 m at 0.21
+/// rad/s ([`HIGH_CLOUD_SWAY_AMP_M`], [`HIGH_CLOUD_SWAY_RAD_PER_S`]),
+/// written as `translation.z = centre_z + sway`. Because cosine is
+/// quarter-cycle out of phase with the sine of [`cloud_float_y`], the
+/// layers trace a soft ellipse in y/z while remaining out of step with
+/// each other, the y float and the x drift. Spawn transforms, breath/tints
+/// and wrap stay untouched. The marker
 /// components are distinct, so the two `&mut Transform` queries are
 /// disjoint.
 fn drift_clouds(
@@ -1195,6 +1243,10 @@ fn drift_clouds(
         .as_deref()
         .map(|g| g.0.dims.x as f32 * shared::VOXEL_SIZE * 0.5)
         .unwrap_or(crate::render::ARENA_CENTER.x);
+    let centre_z = grid
+        .as_deref()
+        .map(|g| g.0.dims.z as f32 * shared::VOXEL_SIZE * 0.5)
+        .unwrap_or(crate::render::ARENA_CENTER.z);
     let elapsed = time.elapsed_secs();
     let low_offset = cloud_drift_x(
         elapsed,
@@ -1212,13 +1264,17 @@ fn drift_clouds(
     );
     let low_float = cloud_float_y(elapsed, LOW_CLOUD_FLOAT_AMP_M, LOW_CLOUD_FLOAT_RAD_PER_S);
     let high_float = cloud_float_y(elapsed, HIGH_CLOUD_FLOAT_AMP_M, HIGH_CLOUD_FLOAT_RAD_PER_S);
+    let low_sway = cloud_sway_z(elapsed, LOW_CLOUD_SWAY_AMP_M, LOW_CLOUD_SWAY_RAD_PER_S);
+    let high_sway = cloud_sway_z(elapsed, HIGH_CLOUD_SWAY_AMP_M, HIGH_CLOUD_SWAY_RAD_PER_S);
     for mut t in &mut low_clouds {
         t.translation.x = centre_x + low_offset;
         t.translation.y = 2.0 + low_float;
+        t.translation.z = centre_z + low_sway;
     }
     for mut t in &mut high_clouds {
         t.translation.x = centre_x + high_offset;
         t.translation.y = 2.0 + high_float;
+        t.translation.z = centre_z + high_sway;
     }
 }
 
@@ -1335,7 +1391,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::TAU;
+    use std::f32::consts::{PI, TAU};
 
     const HORIZON: [f32; 3] = [0.48, 0.61, 0.79]; // approx linear fog (0.72,0.80,0.90) srgb
 
@@ -2920,5 +2976,154 @@ mod tests {
         let high_crest = cloud_float_y(TAU / (4.0 * high_rate), high_amp, high_rate);
         assert!((high_crest - high_amp).abs() < 1e-5);
         assert!(high_crest > low_amp);
+    }
+
+    #[test]
+    fn cloud_sway_z_bounded_periodic_and_guards() {
+        let low_amp = LOW_CLOUD_SWAY_AMP_M;
+        let low_rate = LOW_CLOUD_SWAY_RAD_PER_S;
+        let high_amp = HIGH_CLOUD_SWAY_AMP_M;
+        let high_rate = HIGH_CLOUD_SWAY_RAD_PER_S;
+        assert!((low_amp - 0.35).abs() < 1e-6);
+        assert!((low_rate - 0.17).abs() < 1e-6);
+        assert!((high_amp - 0.55).abs() < 1e-6);
+        assert!((high_rate - 0.21).abs() < 1e-6);
+        for v in [low_amp, low_rate, high_amp, high_rate] {
+            assert!(v.is_finite() && v > 0.0, "non-finite or non-positive {v}");
+        }
+
+        // Non-finite t, amp or rate returns 0.0 exactly.
+        let bad_cases = [
+            (f32::NAN, 0.5, 0.2),
+            (f32::INFINITY, 0.5, 0.2),
+            (f32::NEG_INFINITY, 0.5, 0.2),
+            (1.0, f32::NAN, 0.2),
+            (1.0, f32::INFINITY, 0.2),
+            (1.0, 0.5, f32::NAN),
+            (1.0, 0.5, f32::INFINITY),
+            (1.0, 0.5, f32::NEG_INFINITY),
+        ];
+        for (t, amp, rate) in bad_cases {
+            let got = cloud_sway_z(t, amp, rate);
+            assert_eq!(
+                got, 0.0,
+                "non-finite args ({t}, {amp}, {rate}) returned {got}"
+            );
+        }
+
+        // t = 0 sits at the +amp crest; half cycle later sits at the -amp trough.
+        for (amp, rate) in [(low_amp, low_rate), (high_amp, high_rate)] {
+            let crest = cloud_sway_z(0.0, amp, rate);
+            assert!((crest - amp).abs() < 1e-6, "crest {crest} vs {amp}");
+            let trough = cloud_sway_z(PI / rate, amp, rate);
+            assert!((trough + amp).abs() < 1e-5, "trough {trough} vs {}", -amp);
+            let quarter = cloud_sway_z(PI / (2.0 * rate), amp, rate);
+            assert!(quarter.abs() < 1e-5, "quarter {quarter}");
+        }
+
+        // rate 0 returns constant amp for finite t.
+        assert!((cloud_sway_z(3.0, low_amp, 0.0) - low_amp).abs() < 1e-6);
+        assert!((cloud_sway_z(3.0, high_amp, 0.0) - high_amp).abs() < 1e-6);
+
+        // Periodicity TAU / rate and odd symmetry in amp.
+        for (amp, rate) in [(low_amp, low_rate), (high_amp, high_rate)] {
+            let period = cloud_sway_z(1.3 + TAU / rate, amp, rate);
+            let base = cloud_sway_z(1.3, amp, rate);
+            assert!((period - base).abs() < 1e-4);
+            let t = 1.3;
+            let neg = cloud_sway_z(t, -amp, rate);
+            let pos = cloud_sway_z(t, amp, rate);
+            assert!((neg + pos).abs() < 1e-5);
+        }
+
+        // 100-sample sweep per layer: finite, bounded, deterministic.
+        for (amp, rate) in [(low_amp, low_rate), (high_amp, high_rate)] {
+            let span = TAU / rate;
+            for i in 0..100 {
+                let t = span * i as f32 / 99.0;
+                let a = cloud_sway_z(t, amp, rate);
+                let b = cloud_sway_z(t, amp, rate);
+                assert!(a.is_finite(), "non-finite sway at t={t}");
+                assert!(
+                    (-amp - 1e-5..=amp + 1e-5).contains(&a),
+                    "out of bounds at t={t}: {a} (amp {amp})"
+                );
+                assert_eq!(a.to_bits(), b.to_bits(), "non-deterministic sway at t={t}");
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_sway_z_layers_out_of_step_from_each_other_and_float() {
+        let low_amp = LOW_CLOUD_SWAY_AMP_M;
+        let low_rate = LOW_CLOUD_SWAY_RAD_PER_S;
+        let high_amp = HIGH_CLOUD_SWAY_AMP_M;
+        let high_rate = HIGH_CLOUD_SWAY_RAD_PER_S;
+        let low_float_amp = LOW_CLOUD_FLOAT_AMP_M;
+        let low_float_rate = LOW_CLOUD_FLOAT_RAD_PER_S;
+        let high_float_amp = HIGH_CLOUD_FLOAT_AMP_M;
+        let high_float_rate = HIGH_CLOUD_FLOAT_RAD_PER_S;
+
+        for t in [0.0f32, 1.0, 3.5, 9.0, 17.0] {
+            let low = cloud_sway_z(t, low_amp, low_rate);
+            let high = cloud_sway_z(t, high_amp, high_rate);
+            assert!(low.is_finite(), "non-finite low sway at t={t}");
+            assert!(high.is_finite(), "non-finite high sway at t={t}");
+            assert!(
+                (-low_amp - 1e-5..=low_amp + 1e-5).contains(&low),
+                "low sway out of bounds at t={t}: {low}"
+            );
+            assert!(
+                (-high_amp - 1e-5..=high_amp + 1e-5).contains(&high),
+                "high sway out of bounds at t={t}: {high}"
+            );
+            assert_eq!(low.to_bits(), cloud_sway_z(t, low_amp, low_rate).to_bits());
+            assert_eq!(
+                high.to_bits(),
+                cloud_sway_z(t, high_amp, high_rate).to_bits()
+            );
+        }
+
+        // Quarter-cycle out of phase with the sine float: at t = 0 sway is at
+        // its +amp crest while float is zero; at the sway quarter point sway
+        // crosses zero while float is still far from its own zero, and the
+        // float reaches its own crest a quarter of its cycle in.
+        for (sway_amp, sway_rate, float_amp, float_rate) in [
+            (low_amp, low_rate, low_float_amp, low_float_rate),
+            (high_amp, high_rate, high_float_amp, high_float_rate),
+        ] {
+            let sway0 = cloud_sway_z(0.0, sway_amp, sway_rate);
+            assert!((sway0 - sway_amp).abs() < 1e-6);
+            let float0 = cloud_float_y(0.0, float_amp, float_rate);
+            assert!(float0.abs() < 1e-6);
+
+            let t = PI / (2.0 * sway_rate);
+            let sway_quarter = cloud_sway_z(t, sway_amp, sway_rate);
+            assert!(sway_quarter.abs() < 1e-5);
+            let float_at_sway_quarter = cloud_float_y(t, float_amp, float_rate);
+            assert!(
+                float_at_sway_quarter.abs() > 1e-2
+                    && float_at_sway_quarter.abs() <= float_amp + 1e-5
+            );
+
+            let float_crest = cloud_float_y(TAU / (4.0 * float_rate), float_amp, float_rate);
+            assert!((float_crest - float_amp).abs() < 1e-5);
+            let sway_at_float_crest = cloud_sway_z(TAU / (4.0 * float_rate), sway_amp, sway_rate);
+            assert!((sway_at_float_crest - sway_amp).abs() > 1e-3);
+        }
+
+        // The two layers' sway are out of step at t = 1.0.
+        let low_at_one = cloud_sway_z(1.0, low_amp, low_rate);
+        let high_at_one = cloud_sway_z(1.0, high_amp, high_rate);
+        assert!(
+            (low_at_one - high_at_one).abs() > 1e-3,
+            "layers in step at t=1.0: low {low_at_one}, high {high_at_one}"
+        );
+
+        // Low sway changes sign across a half cycle.
+        let low_positive = cloud_sway_z(0.0, low_amp, low_rate);
+        let low_negative = cloud_sway_z(PI / low_rate, low_amp, low_rate);
+        assert!(low_positive > 0.0);
+        assert!(low_negative < 0.0);
     }
 }
