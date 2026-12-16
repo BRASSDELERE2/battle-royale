@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#950)
+## Client feature/graphics pass (2026-12-15, PRs #394-#952)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6029,6 +6029,33 @@
   `zone_wall_height_breath_breathes_bounded_and_guards` and
   `zone_wall_height_breath_scales_only_height_and_keeps_radius` added
   (existing tests unchanged; 895 tests at merge).
+- **Scorch decal fade-out ease (#952)**: `vfx.rs` adds documented public
+  pure guarded `decal_fade_scale_scaled_eased(age: f32, life_scale: f32)
+  -> f32` right after `decal_fade_scale_scaled`: same hold window
+  `DECAL_HOLD_S * b` (10 * b s) and fade window `DECAL_FADE_S * b`
+  (2 * b s) with `b = sanitize_impact_scale(life_scale)` (non-finite ->
+  1.0, finite clamp 0.5..1.5); non-finite `age` returns 0.0, `age <= hold`
+  returns 1.0, `age >= hold + fade` returns 0.0; otherwise `t = ((age -
+  hold) / fade).clamp(0.0, 1.0)` and it returns `1.0 - t * t` - an
+  ease-in melt so scorch marks linger near full size right after the hold
+  (`t = 0.5` -> 0.75, `t = 0.75` -> 0.4375) then melt away faster toward
+  the end, staying at or above the legacy linear curve throughout the
+  fade with the same endpoints (1.0 at hold, 0.0 at end of fade); always
+  finite, bounded `0.0..=1.0`, non-increasing with age, deterministic.
+  Legacy `decal_fade_scale_scaled` and `decal_fade_scale` keep their
+  bodies unchanged (now annotated `#[allow(dead_code)]` as legacy curves
+  kept for compatibility/tests; runtime uses the eased helper). Wired in
+  `update_vfx`'s decal loop as `let s =
+  decal_fade_scale_scaled_eased(d.age, d.life_scale);`, hiding when `s <=
+  0.0` and driving `tf.scale = Vec3::splat(d.base_scale * s *
+  decal_spawn_pop(d.age));`, while spawn pop, spawn twist rotation,
+  placement and hiding are unchanged. Module docs (decal paragraph),
+  `VfxEvent::ImpactDecal` / `Decal` / `place_decal` / constant and helper
+  docs and the loop comment updated to describe the hold then eased melt
+  via the eased helper while noting legacy linear helpers stay unchanged;
+  tests `decal_fade_scale_scaled_eased_holds_then_melts_and_guards` and
+  `decal_fade_scale_scaled_eased_stays_above_linear_and_melts_faster`
+  added (existing tests unchanged; 897 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
