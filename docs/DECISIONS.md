@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#945)
+## Client feature/graphics pass (2026-12-15, PRs #394-#947)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5966,6 +5966,28 @@
   and inline comments updated; tests `muzzle_smoke_spawn_pop_pops_and_settles`
   and `muzzle_smoke_spawn_pop_composes_with_swell_shrink` added (existing
   tests unchanged; 889 tests at merge).
+- **Menu button hover nudge (#947)**: `menu.rs` adds documented public
+  `MENU_BTN_HOVER_NUDGE_PX: f32 = 4.0` right after
+  `MENU_BTN_PULSE_RAD_PER_S`, plus documented pure
+  `pub fn menu_button_nudge_px(active: bool, selected: bool, hovered: bool,
+  pressed: bool) -> f32` right after `menu_button_animated_scale`: returns
+  `MENU_BTN_HOVER_NUDGE_PX` (4 px right of the resting spot) only for
+  `active && (selected || hovered) && !pressed` (the same active set as the
+  scale/fill/label pulse), and exactly 0.0 for pressed, resting and
+  inactive combinations; always finite, bounded `0.0..=4.0`, deterministic.
+  Wired in `style_menu_buttons` right after the scale write as `let nudge =
+  menu_button_nudge_px(active, selected, hovered.0, pressed); let
+  nudge_target = Val2::new(Val::Px(nudge), Val::Px(0.0)); if xf.translation
+  != nudge_target { xf.translation = nudge_target; }`, so active
+  hovered/selected unpressed buttons sit 4 px right of their resting spot
+  while pressed, resting and inactive buttons stay at 0 and the translation
+  is only written when changed; fill colour pulse (`menu_button_color_at`),
+  scale pulse (`menu_button_animated_scale`), hover sound edge, label
+  styling and other menu systems unchanged. Module docs and
+  `style_menu_buttons` docs updated; tests
+  `menu_button_nudge_px_nudges_only_active_hover_or_selected` and
+  `menu_button_nudge_px_matches_animated_scale_active_set` added (existing
+  tests unchanged; 891 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
