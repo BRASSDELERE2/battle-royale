@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#770)
+## Client feature/graphics pass (2026-12-15, PRs #394-#772)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3626,6 +3626,41 @@
   `slide_tilt_response_scale_per_weapon_and_catalog` and
   `slide_tilt_step_for_scales_response_and_guards` added (60 Hz frames to
   reach 0.9 ease-in: smg 12, rifle 15, sniper 17; 694 tests at merge).
+- **Per-weapon low-ammo pulse rate (#772)**: `hud.rs` adds pure
+  `pub fn low_ammo_pulse_rate_scale(weapon_id: &str) -> f32` right after
+  `ammo_bar_color`: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle and
+  unknown/empty ids 1.0 (always finite and positive, bounded [0.8, 1.3]),
+  so the SMG's low-ammo warning pulses faster and heavy single-shot guns
+  calmer. Pure `pub fn low_ammo_pulse_rate_for(weapon_id: &str) -> f32` =
+  `AMMO_PULSE_RAD_PER_S * low_ammo_pulse_rate_scale(weapon_id)`: rifle and
+  unknown/empty ids exactly 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3,
+  smg 9.1 rad/s (bounded [5.6, 9.1]). Pure `ammo_bar_low_color_for(t,
+  weapon_id)` and `ammo_bar_color_for(reloading, reload_s, low_ammo,
+  alive, progress, t, weapon_id)` (with
+  `#[allow(clippy::too_many_arguments)]`) sit right after
+  `ammo_bar_color`, and `ammo_color_for(reloading, low_ammo, alive, t,
+  weapon_id)`, `ammo_sub_color_for(...)` and
+  `weapon_slots_color_for(reloading, low_ammo, alive, t, weapon_id)` sit
+  right after their base helpers. Each `_for` helper delegates exactly to
+  the unchanged base helper (`ammo_bar_low_color`, `ammo_bar_color`,
+  `ammo_color`, `ammo_sub_color`, `weapon_slots_color`) when
+  `low_ammo_pulse_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty ids),
+  keeping the base helpers reachable at runtime; otherwise it keeps the
+  same branches (amber reload wins, resting colours/white/idle unchanged)
+  and replaces the pulse with `s = 0.5 + 0.5 * sin(t *
+  low_ammo_pulse_rate_for(weapon_id))` (non-finite `t` treated as 0.0 ->
+  midpoint) across the same palettes (`AMMO_LOW_COLOR` ->
+  `AMMO_LOW_PULSE_COLOR` for counter/subline/slots; `AMMO_BAR_LOW_COLOR`
+  -> `AMMO_BAR_LOW_PULSE_COLOR` for the ammo-panel bar). `update_hud`'s
+  four readout sites (ammo-bar fill, big ammo counter, ammo subline,
+  weapon slot strip) now call the `_for` helpers with `&local.weapon.id`,
+  so all readouts stay in phase at the equipped weapon's pulse rate.
+  Existing base helpers and constants (`AMMO_PULSE_RAD_PER_S = 7.0` etc.)
+  stay unchanged. `AMMO_PULSE_RAD_PER_S` doc, module docs for the ammo
+  counter/subline, weapon slots and ammo-panel bar, and nearby comments
+  updated; tests `low_ammo_pulse_rate_scale_and_rate_per_weapon`,
+  `ammo_colors_for_delegate_at_baseline_and_guards` and
+  `ammo_colors_for_pulse_at_per_weapon_rate` added (697 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
