@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#995)
+## Client feature/graphics pass (2026-12-15, PRs #394-#997)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6744,6 +6744,40 @@
   comments updated; tests `feed_eased_font_size_settles_quadratically` and
   `feed_eased_matches_legacy_at_ends_and_settles_faster` added (existing
   hud tests unchanged; 944 tests at merge).
+- **Render toast smoothstep exit float and shrink (#997)**: `render.rs`
+  adds two documented public pure helpers right after their legacy linear
+  counterparts: `pub fn render_toast_exit_px_eased(timer: f32) -> f32` and
+  `pub fn render_toast_exit_shrink_scale_eased(timer: f32) -> f32`.
+  Guards: non-finite `timer` returns 0.0 (exit float) or 1.0 (shrink
+  multiplier). Otherwise `remaining = timer.clamp(0.0,
+  RENDER_TOAST_FADE_S)` (`RENDER_TOAST_FADE_S = 0.4`), fade-tail progress
+  `f = (1.0 - remaining / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`, cubic
+  smoothstep `s = f * f * (3.0 - 2.0 * f)`; exit float is
+  `RENDER_TOAST_EXIT_PX * s` (`RENDER_TOAST_EXIT_PX = 6.0`) and shrink
+  multiplier is `1.0 - RENDER_TOAST_EXIT_SHRINK_FRAC * s`
+  (`RENDER_TOAST_EXIT_SHRINK_FRAC = 0.12`). Hold and endpoints unchanged:
+  `timer >= 0.4` -> 0 px / 1.0, `timer <= 0` (negative timers clamp) ->
+  6 px / 0.88. Equal to the legacy linear curves at the midpoint (timer
+  0.2, `f = s = 0.5` -> 3.0 px / 0.94), trailing linear in the first half
+  (timer 0.3, `f = 0.25`, `s = 0.15625` -> 0.9375 px / 0.98125) and
+  leading it in the last quarter (timer 0.1, `f = 0.75`, `s = 0.84375` ->
+  5.0625 px / 0.89875), easing in and out with zero velocity at the start
+  of the tail and near expiry. Bounded `0.0..=6.0` / `0.88..=1.0`, exit
+  non-increasing and shrink non-decreasing as `timer` grows, finite,
+  deterministic and pure. Runtime wiring in `update_render_toast`:
+  `FontSize::Px(render_toast_font_size_eased(toast.timer) *
+  render_toast_exit_shrink_scale_eased(toast.timer))` and
+  `let exit = render_toast_exit_px_eased(toast.timer);` with
+  `render_toast_slide_px_eased`, `slide - exit` composition and
+  alpha/fade/pulse/tint/hidden-branch logic unchanged. Legacy linear
+  `render_toast_exit_px` and `render_toast_exit_shrink_scale` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`. Module
+  docs, constant docs (`RENDER_TOAST_EXIT_PX`,
+  `RENDER_TOAST_EXIT_SHRINK_FRAC`), helper docs and `update_render_toast`
+  doc comment updated; tests
+  `render_toast_eased_exit_float_and_shrink_settle_smoothly` and
+  `render_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing render tests unchanged; 946 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
