@@ -275,7 +275,14 @@
 //!   the death text also pops its font size at death from the 28 px base
 //!   ([`DEATH_BASE_FONT_PX`]) up to 35 px ([`DEATH_POP_SCALE_AMP`] = 0.25),
 //!   decaying linearly back to 28 px over [`DEATH_POP_S`] (0.45 s) via
-//!   [`death_font_size`]`(elapsed)`; fade alpha/colour helpers are unchanged;
+//!   [`death_font_size`]`(elapsed)`; the text also slides up into place as it
+//!   fades in via the pure guarded [`death_slide_px`]`(elapsed)` helper: at
+//!   death (`elapsed <= 0`) it starts [`DEATH_SLIDE_PX`] (10 px) below its
+//!   resting position and slides linearly up to 0 over [`DEATH_POP_S`]
+//!   (0.45 s), written to the pooled node's `UiTransform.translation` y as
+//!   `+slide` (positive Y = downward because screen Y grows downward);
+//!   non-finite elapsed returns 0 px, bounded `0.0..=DEATH_SLIDE_PX`, resting
+//!   at 0 afterwards; fade alpha/colour helpers are unchanged;
 //!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
 //! - Fight banner: when the lobby countdown ends (lobby state 1 -> 2 via
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
@@ -2094,6 +2101,11 @@ pub const DEATH_POP_SCALE_AMP: f32 = 0.25;
 /// decays linearly from the peak back to [`DEATH_BASE_FONT_PX`] over this
 /// window and rests there for the rest of the death screen.
 pub const DEATH_POP_S: f32 = 0.45;
+/// Vertical settle-slide distance (HUD px) of the centre death screen text:
+/// right at death the text sits this far below its resting position and
+/// slides linearly up to rest over [`DEATH_POP_S`] via [`death_slide_px`],
+/// in sync with the arm-time font-size pop as it fades in.
+pub const DEATH_SLIDE_PX: f32 = 10.0;
 
 /// Fade-in alpha for the centre death screen `elapsed` seconds after local
 /// death: non-finite or non-positive elapsed returns 0.0 (fully
@@ -2133,6 +2145,24 @@ pub fn death_font_size(elapsed: f32) -> f32 {
     }
     let t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0);
     DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * t)
+}
+
+/// Vertical settle-slide offset (HUD px, positive = downward / below the
+/// resting spot, written directly to `UiTransform.translation` y because
+/// screen Y grows downward) of the centre death screen text at `elapsed`
+/// seconds after local death: non-finite `elapsed` returns 0.0 (settled);
+/// otherwise `t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)`
+/// and returns `DEATH_SLIDE_PX * t`, so at death (`elapsed <= 0`) the text
+/// starts `DEATH_SLIDE_PX` (10 px) below rest and rises linearly to 0 over
+/// [`DEATH_POP_S`] (0.45 s), resting at 0 afterwards. Always finite,
+/// bounded `0.0..=DEATH_SLIDE_PX`, non-increasing with `elapsed`,
+/// deterministic. Pure.
+pub fn death_slide_px(elapsed: f32) -> f32 {
+    if !elapsed.is_finite() {
+        return 0.0;
+    }
+    let t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0);
+    DEATH_SLIDE_PX * t
 }
 
 /// Crosshair tick gap: distance in HUD px from the screen centre to each
@@ -4144,6 +4174,7 @@ struct HudTextRow<'w> {
     status: Option<&'w StatusText>,
     countdown: Option<&'w CountdownText>,
     vis: Option<&'w mut Visibility>,
+    tr: Option<&'w mut UiTransform>,
 }
 
 /// The four crosshair ticks: one query rewrite of node offsets + tint.
@@ -4643,8 +4674,9 @@ fn spawn_hud(mut commands: Commands) {
         DEATH_BASE_FONT_PX,
         death_color(DEATH_FADE_S),
     );
-    commands.entity(e).insert(DeathText);
-    commands.entity(e).insert(Visibility::Hidden);
+    commands
+        .entity(e)
+        .insert((DeathText, Visibility::Hidden, UiTransform::IDENTITY));
     // Bottom-centre help list (H toggles).
     let e = text_node(
         &mut commands,
@@ -5548,6 +5580,7 @@ fn update_hud(
             status: status_m,
             countdown: countdown_m,
             vis,
+            tr,
         } = row;
         let mut show = !hide_hud;
         if health.is_some() {
@@ -5779,6 +5812,16 @@ fn update_hud(
                 let next = FontSize::Px(death_font_size(hud.death_fade_timer));
                 if f.font_size != next {
                     f.font_size = next;
+                }
+            }
+            // Synced settle slide: positive Y translation moves the text down
+            // below its resting spot on screen (screen Y grows downward),
+            // sliding linearly up to rest over the same pop window.
+            if let Some(mut tr) = tr {
+                let slide = death_slide_px(hud.death_fade_timer);
+                let target = Val2::new(Val::Px(0.0), Val::Px(slide));
+                if tr.translation != target {
+                    tr.translation = target;
                 }
             }
             show = show && death_line.is_some();
@@ -11632,6 +11675,130 @@ mod tests {
             "start={start} half={half} end={end}"
         );
         for t in [0.0, fade_s * 0.25, fade_s * 0.5, fade_s, fade_s * 2.0] {
+            assert_eq!(death_font_size(t).to_bits(), death_font_size(t).to_bits());
+        }
+    }
+
+    #[test]
+    fn death_slide_px_settles_and_guards() {
+        let slide = DEATH_SLIDE_PX;
+        let pop = DEATH_POP_S;
+        assert!((slide - 10.0).abs() < 1e-6, "slide={slide}");
+        assert!((pop - 0.45).abs() < 1e-6, "pop={pop}");
+
+        // At death (elapsed <= 0) the text starts fully below its rest spot.
+        assert!(
+            (death_slide_px(0.0) - slide).abs() < 1e-5,
+            "at death got={}",
+            death_slide_px(0.0)
+        );
+        assert!(
+            (death_slide_px(-0.2) - slide).abs() < 1e-5,
+            "clamped at death got={}",
+            death_slide_px(-0.2)
+        );
+        // Halfway through the pop window it sits halfway back up.
+        assert!(
+            (death_slide_px(pop * 0.5) - slide * 0.5).abs() < 1e-5,
+            "half got={}",
+            death_slide_px(pop * 0.5)
+        );
+        assert!(
+            death_slide_px(pop).abs() < 1e-5,
+            "at pop end got={}",
+            death_slide_px(pop)
+        );
+        for t in [0.6f32, 1.0, 5.0] {
+            assert!(
+                death_slide_px(t).abs() < 1e-6,
+                "t={t} got={}",
+                death_slide_px(t)
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(death_slide_px(bad), 0.0, "bad={bad}");
+        }
+
+        // 100-sample ascending sweep over 0.0..=pop: finite, bounded,
+        // non-increasing with elapsed, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = pop * i as f32 / 100.0;
+            let s = death_slide_px(elapsed);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!(
+                (0.0..=slide + 1e-5).contains(&s),
+                "i={i} elapsed={elapsed} s={s} slide={slide}"
+            );
+            assert!(
+                s <= prev + 1e-6,
+                "i={i} elapsed={elapsed} prev={prev} s={s}"
+            );
+            prev = s;
+            assert_eq!(
+                s.to_bits(),
+                death_slide_px(elapsed).to_bits(),
+                "i={i} not deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn death_slide_px_syncs_with_font_pop() {
+        let slide = DEATH_SLIDE_PX;
+        let pop = DEATH_POP_S;
+        let base = DEATH_BASE_FONT_PX;
+        let amp = DEATH_POP_SCALE_AMP;
+        for f in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let elapsed = pop * f;
+            let want_slide = slide * (1.0 - f);
+            let got_slide = death_slide_px(elapsed);
+            assert!(
+                (got_slide - want_slide).abs() < 1e-5,
+                "f={f} slide got={got_slide} want={want_slide}"
+            );
+            let want_font = base * (1.0 + amp * (1.0 - f));
+            let got_font = death_font_size(elapsed);
+            assert!(
+                (got_font - want_font).abs() < 1e-4,
+                "f={f} font got={got_font} want={want_font}"
+            );
+        }
+        // Start of the pop: 35 px and full 10 px below rest.
+        assert!(
+            (death_font_size(0.0) - 35.0).abs() < 1e-4,
+            "start font got={}",
+            death_font_size(0.0)
+        );
+        assert!(
+            (death_slide_px(0.0) - 10.0).abs() < 1e-5,
+            "start slide got={}",
+            death_slide_px(0.0)
+        );
+        // Midpoint: 31.5 px and 5 px below rest.
+        assert!(
+            (death_font_size(pop * 0.5) - 31.5).abs() < 1e-4,
+            "mid font got={}",
+            death_font_size(pop * 0.5)
+        );
+        assert!(
+            (death_slide_px(pop * 0.5) - 5.0).abs() < 1e-5,
+            "mid slide got={}",
+            death_slide_px(pop * 0.5)
+        );
+        // End: pop and slide settle together at the end of DEATH_POP_S.
+        assert!(
+            (death_font_size(pop) - 28.0).abs() < 1e-5,
+            "end font got={}",
+            death_font_size(pop)
+        );
+        assert!(
+            death_slide_px(pop).abs() < 1e-5,
+            "end slide got={}",
+            death_slide_px(pop)
+        );
+        for t in [0.0, pop * 0.25, pop * 0.5, pop, pop * 2.0] {
+            assert_eq!(death_slide_px(t).to_bits(), death_slide_px(t).to_bits());
             assert_eq!(death_font_size(t).to_bits(), death_font_size(t).to_bits());
         }
     }
