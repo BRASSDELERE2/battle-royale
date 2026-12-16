@@ -80,9 +80,15 @@
 //! ([`crate::game::tracer_tint`]); see [`muzzle_flash_colors`]. The cross
 //! flash quads also scale their base size per weapon via
 //! [`muzzle_flash_scale`] / [`muzzle_flash_size`], so sniper/shotgun/LMG
-//! flashes read larger and SMG smaller. Both the light and the quads normalize
-//! their decay over the per-weapon window [`crate::game::muzzle_flash_life_s`],
-//! so heavy guns flash a little longer while the SMG's flash is snappier.
+//! flashes read larger and SMG smaller. The quad size is also multiplied by
+//! a fast flicker [`muzzle_flash_flicker`]`(t)` (`1.0 +
+//! MUZZLE_FLASH_FLICKER_AMP * sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`,
+//! `MUZZLE_FLASH_FLICKER_AMP = 0.08`, `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0`,
+//! bounded 0.92x..=1.08x, non-finite time maps to 1.0) in `update_muzzle`, so
+//! each shot's flash crackles and shimmers while it grows. Both the light and
+//! the quads normalize their decay over the per-weapon window
+//! [`crate::game::muzzle_flash_life_s`], so heavy guns flash a little longer
+//! while the SMG's flash is snappier.
 //!
 //! Impact bursts: the pooled chip/dust burst left at a bullet hit carries a
 //! per-weapon `size_scale` (see [`impact_burst_scale`]) through
@@ -821,6 +827,16 @@ pub const MUZZLE_FLASH_BASE_SCALE: f32 = 0.13;
 /// `BASE + GROW = 0.22` before the per-weapon multiplier.
 pub const MUZZLE_FLASH_GROW_SCALE: f32 = 0.09;
 
+/// Fractional amplitude of the muzzle-flash flicker: the flash quads' size
+/// is multiplied by `muzzle_flash_flicker(t)` swinging between `1.0 - AMP`
+/// (0.92x) and `1.0 + AMP` (1.08x), so each shot's flash crackles and
+/// shimmers while it burns instead of growing at a perfectly smooth rate.
+pub const MUZZLE_FLASH_FLICKER_AMP: f32 = 0.08;
+
+/// Angular rate (radians per second) of the muzzle-flash flicker: a fast
+/// ~7.5-cycle-per-second shimmer at 47 rad/s.
+pub const MUZZLE_FLASH_FLICKER_RAD_PER_S: f32 = 47.0;
+
 /// Per-weapon muzzle-flash size multiplier, keyed by weapon id: sniper 1.45,
 /// shotgun 1.3, lmg 1.15, smg 0.75, rifle 1.0 (also fallback for unknown or
 /// empty ids). Always finite and in [0.5, 1.5].
@@ -958,6 +974,19 @@ pub fn muzzle_flash_size(t01: f32, weapon_id: &str) -> f32 {
     }
     let t = t01.clamp(0.0, 1.0);
     (MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t) * muzzle_flash_scale(weapon_id)
+}
+
+/// Muzzle-flash flicker multiplier at time `t` seconds: non-finite `t`
+/// returns 1.0 (no flicker); otherwise `1.0 + MUZZLE_FLASH_FLICKER_AMP *
+/// sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`. Bounded
+/// `[1.0 - MUZZLE_FLASH_FLICKER_AMP, 1.0 + MUZZLE_FLASH_FLICKER_AMP]`
+/// (0.92..=1.08), positive, periodic with period
+/// `TAU / MUZZLE_FLASH_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn muzzle_flash_flicker(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + MUZZLE_FLASH_FLICKER_AMP * (t * MUZZLE_FLASH_FLICKER_RAD_PER_S).sin()
 }
 
 impl VfxState {
@@ -1985,6 +2014,7 @@ fn update_vfx(
         &mut transforms,
         &mut visibility,
         &state,
+        time.elapsed_secs(),
     );
 }
 
@@ -1995,6 +2025,7 @@ fn update_muzzle(
     transforms: &mut Query<(&mut Transform, Option<&WorldCamera>)>,
     visibility: &mut Query<&mut Visibility>,
     state: &VfxState,
+    now: f32,
 ) {
     let lit = local.muzzle_timer > 0.0 && local.state.alive;
     let Some(tf) = cam_tf else {
@@ -2019,7 +2050,8 @@ fn update_muzzle(
     // Deterministic per-flash jitter from the frame counter at fire time:
     // spin the cross by an angle that varies with recent frames.
     let spin = (state.frame.wrapping_mul(37) % 360) as f32 * 0.01;
-    let s = muzzle_flash_size(t, &local.weapon.id) * if lit { 1.0 } else { 0.0 };
+    let flicker = muzzle_flash_flicker(now);
+    let s = muzzle_flash_size(t, &local.weapon.id) * flicker * if lit { 1.0 } else { 0.0 };
     for (i, e) in pool.muzzle.iter().enumerate() {
         if let Ok(mut v) = visibility.get_mut(*e) {
             *v = if lit {
@@ -2508,6 +2540,7 @@ fn emit_burst(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     #[test]
     fn landing_dust_count_scales_from_fall_speed() {
@@ -4620,6 +4653,117 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn muzzle_flash_flicker_bounded_guards_and_periodic() {
+        let amp = MUZZLE_FLASH_FLICKER_AMP;
+        let rate = MUZZLE_FLASH_FLICKER_RAD_PER_S;
+        assert!((amp - 0.08).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 47.0).abs() < 1e-6, "rate {rate}");
+        assert!(amp > 0.0 && amp < 0.25, "amp {amp} out of range");
+        assert!(rate > 0.0, "rate {rate} must be positive");
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                muzzle_flash_flicker(t),
+                1.0,
+                "non-finite t={t} must fall back to 1.0"
+            );
+        }
+        assert!(
+            (muzzle_flash_flicker(0.0) - 1.0).abs() < 1e-6,
+            "t=0 must be neutral: {}",
+            muzzle_flash_flicker(0.0)
+        );
+        let period = TAU / rate;
+        let crest = period * 0.25;
+        let trough = period * 0.75;
+        assert!(
+            (muzzle_flash_flicker(crest) - (1.0 + amp)).abs() < 1e-5,
+            "crest {} vs {}",
+            muzzle_flash_flicker(crest),
+            1.0 + amp
+        );
+        assert!(
+            (muzzle_flash_flicker(trough) - (1.0 - amp)).abs() < 1e-5,
+            "trough {} vs {}",
+            muzzle_flash_flicker(trough),
+            1.0 - amp
+        );
+        let a = muzzle_flash_flicker(0.31);
+        let b = muzzle_flash_flicker(0.31 + period);
+        assert!((a - b).abs() < 1e-4, "periodic: {a} vs {b}");
+        for i in 0..200 {
+            let t = period * (i as f32 / 199.0);
+            let f = muzzle_flash_flicker(t);
+            assert!(f.is_finite(), "t={t}: non-finite {f}");
+            assert!(f > 0.0, "t={t}: non-positive {f}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&f),
+                "t={t}: {f} outside 0.92..=1.08"
+            );
+            assert_eq!(f, muzzle_flash_flicker(t), "t={t}: non-deterministic");
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_flicker_scales_flash_size_and_guards() {
+        let amp = MUZZLE_FLASH_FLICKER_AMP;
+        let crest = TAU / (4.0 * MUZZLE_FLASH_FLICKER_RAD_PER_S);
+        let trough = 3.0 * crest;
+        for id in ["rifle", "shotgun", "sniper", "smg", "lmg", "", "railgun"] {
+            for t01 in [0.0_f32, 0.5, 1.0] {
+                let base = muzzle_flash_size(t01, id);
+                for now in [0.0_f32, 0.31, crest, trough] {
+                    let composed = base * muzzle_flash_flicker(now);
+                    assert!(
+                        composed.is_finite() && composed > 0.0,
+                        "{id} t01={t01} now={now}: bad composed {composed}"
+                    );
+                    if now == 0.0 {
+                        assert!(
+                            (composed - base).abs() < 1e-6,
+                            "{id} t01={t01}: neutral flicker {composed} vs {base}"
+                        );
+                    } else if now == crest {
+                        assert!(
+                            (composed - base * (1.0 + amp)).abs() < 1e-6,
+                            "{id} t01={t01}: crest {composed} vs {}",
+                            base * (1.0 + amp)
+                        );
+                    } else if now == trough {
+                        assert!(
+                            (composed - base * (1.0 - amp)).abs() < 1e-6,
+                            "{id} t01={t01}: trough {composed} vs {}",
+                            base * (1.0 - amp)
+                        );
+                    }
+                }
+                for now in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let composed = base * muzzle_flash_flicker(now);
+                    assert!(
+                        (composed - muzzle_flash_size(t01, id)).abs() < 1e-6,
+                        "{id} t01={t01} now={now}: fallback {composed} vs {base}"
+                    );
+                }
+            }
+        }
+        let sniper_base = muzzle_flash_size(1.0, "sniper");
+        let sniper_crest = sniper_base * muzzle_flash_flicker(crest);
+        assert!(
+            (sniper_crest - sniper_base * 1.08).abs() < 1e-5,
+            "sniper crest {sniper_crest} vs {}",
+            sniper_base * 1.08
+        );
+        assert!(
+            sniper_crest > sniper_base,
+            "sniper crest {sniper_crest} must exceed base {sniper_base}"
+        );
+        assert_eq!(
+            sniper_crest,
+            sniper_base * muzzle_flash_flicker(crest),
+            "deterministic"
+        );
     }
 
     #[test]
