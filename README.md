@@ -503,35 +503,45 @@ Working, in the current build:
   node's `UiTransform.translation` y as `+slide` (positive Y = downward,
   since screen Y grows downward) only when changed. During the final
   `AUDIO_TOAST_FADE_S = 0.4` s fade-out tail the toast also drifts upward
-  by up to `AUDIO_TOAST_EXIT_PX = 6.0` px via pure guarded
-  `audio_toast_exit_px(timer)`: non-finite timers return 0, otherwise
-  `remaining = timer.clamp(0.0, 0.4)` and it returns
-  `6.0 * (1.0 - remaining / 0.4)`, so it is 0 while timer >= 0.4 (not yet
-  fading), drifts linearly up to 6 px as the timer runs down to 0, clamps at
-  6 px for negative timers, and is always finite, bounded 0..=6 px,
-  non-increasing as the timer grows and deterministic. `update_audio_toast`
-  composes the two as `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`
-  (positive Y = downward, so subtracting `exit` lifts the text upward as it
-  fades; the arm settle slide window and the fade-tail exit do not
-  overlap). During that same final `AUDIO_TOAST_FADE_S = 0.4` s fade tail
-  the toast font size also recedes linearly by up to
-  `AUDIO_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%: 18 px -> 15.84 px at expiry)
-  via the pure guarded `audio_toast_exit_shrink_scale(timer)` helper:
-  non-finite `timer` returns 1.0 (no shrink), otherwise
-  `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and it returns
-  `1.0 - 0.12 * (1.0 - remaining / AUDIO_TOAST_FADE_S)`, so it is 1.0
-  while `timer >= 0.4`, recedes linearly to 0.88 as the timer runs down to
-  0, clamps at 0.88 for negative timers, and is always finite, bounded
+  by up to `AUDIO_TOAST_EXIT_PX = 6.0` px via the pure guarded cubic
+  smoothstep `audio_toast_exit_px_eased(timer)`: non-finite timers return
+  0, otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)`, fade
+  progress `f = (1.0 - remaining / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)`
+  and `s = f * f * (3.0 - 2.0 * f)`, returning `6.0 * s`. It holds its
+  resting height while timer >= 0.4 (0 px) and reaches 6 px at timer <= 0
+  (negative timers clamp there), matching the legacy linear
+  `audio_toast_exit_px` at both endpoints and the midpoint (timer 0.2,
+  `f = s = 0.5`, 3.0 px), while trailing it early (timer 0.3, `f = 0.25`,
+  `s = 0.15625`, 0.9375 px) and leading it late (timer 0.1, `f = 0.75`,
+  `s = 0.84375`, 5.0625 px) with zero velocity at the tail start and near
+  expiry; always finite, bounded 0.0..=6.0, non-increasing as the timer
+  grows, deterministic. `update_audio_toast` composes the two as
+  `Val2::new(Val::Px(0.0), Val::Px(slide - exit))` with
+  `let exit = audio_toast_exit_px_eased(toast.timer);` (positive Y =
+  downward, so subtracting `exit` lifts the text upward as it fades; the
+  arm settle slide window and the fade-tail exit do not overlap). During
+  that same final `AUDIO_TOAST_FADE_S = 0.4` s fade tail the toast font
+  size also recedes by up to `AUDIO_TOAST_EXIT_SHRINK_FRAC = 0.12` (12%:
+  18 px -> 15.84 px at expiry) via the pure guarded cubic smoothstep
+  `audio_toast_exit_shrink_scale_eased(timer)` helper: non-finite `timer`
+  returns 1.0 (no shrink), otherwise `remaining = timer.clamp(0.0,
+  AUDIO_TOAST_FADE_S)`, `f = (1.0 - remaining / AUDIO_TOAST_FADE_S)
+  .clamp(0.0, 1.0)`, `s = f * f * (3.0 - 2.0 * f)` and it returns
+  `1.0 - 0.12 * s`, so it is 1.0 while `timer >= 0.4`, 0.88 at timer <= 0
+  (negative timers clamp there), equals the legacy linear helper at the
+  endpoints and midpoint (timer 0.2 -> 0.94), trails it at timer 0.3
+  (0.98125) and leads at timer 0.1 (0.89875), and is always finite, bounded
   0.88..=1.0, positive, non-decreasing as `timer` grows and deterministic.
   `update_audio_toast` multiplies it with the eased
   `audio_toast_font_size_eased(toast.timer)` arm-time pop via
   `FontSize::Px(audio_toast_font_size_eased(toast.timer) *
-  audio_toast_exit_shrink_scale(toast.timer))` and drives the slide with
-  `let slide = audio_toast_slide_px_eased(toast.timer);`, so the live font
-  size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well before
-  the 0.4 s fade tail starts). Exit shrink, exit float, alpha/fade/pulse and
-  tint logic are unchanged. The legacy linear helpers
-  `audio_toast_font_size` and `audio_toast_slide_px` keep their
+  audio_toast_exit_shrink_scale_eased(toast.timer))` and drives the slide
+  with `let slide = audio_toast_slide_px_eased(toast.timer);`, so the live
+  font size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well
+  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint
+  and hidden-branch logic are unchanged. The legacy linear helpers
+  `audio_toast_font_size`, `audio_toast_slide_px`,
+  `audio_toast_exit_px` and `audio_toast_exit_shrink_scale` keep their
   bodies/signatures unchanged (no dead-code attribute needed) as
   compatibility/test curves. The toast's line text, tint helpers and colour
   composition, hide gate, stacking position (104 px) and pooling are
