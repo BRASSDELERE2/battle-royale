@@ -1881,8 +1881,20 @@ Working, in the current build:
   bounded [0.6, 1.0], finite and deterministic), wired in `update_vfx`'s
   `tumble_age` match for `ParticleKind::ImpactChip | ParticleKind::DeathChip`
   only, so debris spins fastest at impact and settles as it falls while
-  casings and muzzle-smoke wisps keep their own easing helpers and dust and
-  sparks keep constant-rate tumble. While the grapple is ready,
+  casings and muzzle-smoke wisps keep their own easing helpers and sparks
+  keep constant-rate tumble, and dust puff particles' cumulative tumble angle
+  also eases linearly over life via pure guarded `dust_tumble_angle_scale(t01)`
+  with `DUST_TUMBLE_DECAY = 0.45` (non-finite `t01` returns 1.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and it returns `1.0 - DUST_TUMBLE_DECAY * t`,
+  so the multiplier runs 1.0 at spawn down to 0.55 at end of life and the
+  instantaneous rate 1.0x -> 0.1x, still positive so the tumble never
+  reverses; bounded [0.55, 1.0], finite and deterministic), wired in
+  `update_vfx`'s `tumble_age` match as
+  `ParticleKind::Dust => p.age * dust_tumble_angle_scale(p.age / p.life)`
+  before `_ => p.age` while casings, muzzle smoke and chips keep their own
+  easing arms and sparks stay constant-rate, so fresh dust puffs spin
+  livelier when kicked up and settle into a calmer roll as they swell and
+  fade. While the grapple is ready,
   a small pulsing gold marker sits
   on the exact surface point the grapple would attach to, using the
   server's `validate_grapple` rule; it only shows during a live match
