@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1053)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1055)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7881,6 +7881,50 @@
   updated; tests `low_health_depth_eased_settles_smoothly` and
   `vignette_eased_low_hp_depth_matches_legacy_and_smoothsteps` added (2
   tests; merged after #1052, main carries 1006 total).
+- **Cubic smoothstep eased ghost-bar damage-trail drain (#1055)**:
+  `hud.rs` adds documented public pure helpers beside `GhostBar`:
+  `ghost_drain_remaining_eased(progress: f32) -> f32` and
+  `ghost_drain_value_eased(from: f32, target: f32, progress: f32) -> f32`.
+  `ghost_drain_remaining_eased`: non-finite progress -> 0.0 (safe
+  fully-drained fallback); otherwise `p = progress.clamp(0.0, 1.0)`,
+  `r = 1.0 - p`, returning cubic smoothstep `r * r * (3.0 - 2.0 * r)`
+  (equivalent to `1.0 - p * p * (3.0 - 2.0 * p)`). Values: `<= 0.0` ->
+  1.0, `0.25` -> 0.84375, `0.5` -> 0.5 (midpoint preserved), `0.75` ->
+  0.15625, `>= 1.0` -> 0.0; bounded 0.0..=1.0, non-increasing, zero slope
+  at drain start and when settling, finite, deterministic and pure.
+  `ghost_drain_value_eased` sanitises `target` (non-finite -> 0.0 early,
+  else clamp 0..=1) then `from` (non-finite -> `target`, else clamp
+  0..=1), returns `target` when `from <= target` (heal/catch-up),
+  otherwise `target + (from - target) *
+  ghost_drain_remaining_eased(progress)`; values for `from = 1.0`,
+  `target = 0.5`: `0.0` -> 1.0, `0.25` -> 0.921875, `0.5` -> 0.75,
+  `0.75` -> 0.578125, `1.0` -> 0.5; to zero: 0.84375 / 0.5 / 0.15625;
+  equal/raised targets -> target; NaN target -> 0.0; NaN from -> target;
+  negative progress clamps to `from`, >= 1 or non-finite progress gives
+  `target`; bounded `target..=from`, non-increasing, finite,
+  deterministic and pure. `GhostBar` gains `drain_from` (default 1.0) and
+  `drain_progress` (default 0.0) beside `value`/`last_target`/`delay_left`;
+  `step(target, dt)` sanitises target (finite -> clamp 0..=1, non-finite
+  -> `last_target`) and dt (finite and > 0 else 0), on a damage drop
+  re-arms `delay_left = GHOST_DELAY_S` (0.6 s) and re-anchors `drain_from
+  = value` / `drain_progress = 0.0` so mid-drain drops hold continuously
+  with no jump, snaps `value = target` (and resets anchor/progress/delay)
+  when `target >= value` (heal/regen), else decrements the hold and once
+  expired advances raw linear `drain_progress` at `GHOST_DRAIN_PER_S /
+  span` per second over the gap `span = drain_from - target` and sets
+  `value = ghost_drain_value_eased(drain_from, target, drain_progress)`
+  (clamped 0..=1; zero-span fallback settles on target); partial heals
+  keep the anchor and recompute toward the new target, and total drain
+  duration still matches the legacy `GHOST_DRAIN_PER_S` (0.35 value/s)
+  rate (midpoint parity, higher early, faster settle in the tail).
+  Runtime call sites and `.value` bar width reads are unchanged
+  (`update_hud` steps `hud.ghost` / `hud.shield_ghost` and reads their
+  `.value`); module docs, constant docs, `HudState` field docs, `GhostBar`
+  docs and the inline comment updated; legacy `ghost_holds_then_drains`
+  and `shield_ghost_bar_mirrors_health_ghost` pass unchanged, tests
+  `ghost_drain_eased_settles_smoothly` and
+  `ghost_bar_eased_drain_holds_and_smoothsteps` added (existing hud tests
+  unchanged; 1008 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

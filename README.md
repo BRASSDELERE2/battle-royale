@@ -1564,6 +1564,45 @@ Working, in the current build:
   docs and the inline comment updated; tests
   `low_health_depth_eased_settles_smoothly` and
   `vignette_eased_low_hp_depth_matches_legacy_and_smoothsteps` added).
+  Health/shield damage-trail ghost bars now drain with a cubic-smoothstep
+  display ease instead of a linear ramp: `GhostBar` still holds for
+  `GHOST_DELAY_S` (0.6 s) after a drop and snaps up immediately on
+  heal/regen, but raw linear drain progress (`drain_progress`,
+  0.0..=1.0) advances at `GHOST_DRAIN_PER_S / span` per second over the
+  current gap `span = drain_from - target` (so total drain duration still
+  matches the legacy `GHOST_DRAIN_PER_S = 0.35` value/s rate) while the
+  displayed `.value` is derived through the pure guarded public helpers
+  `ghost_drain_remaining_eased(progress)` / `ghost_drain_value_eased(from,
+  target, progress)`. `ghost_drain_remaining_eased`: non-finite progress ->
+  0.0 (safe fully-drained fallback); otherwise `p = progress.clamp(0.0,
+  1.0)`, `r = 1.0 - p`, returning `r * r * (3.0 - 2.0 * r)` (equivalent
+  to `1.0 - p * p * (3.0 - 2.0 * p)`). Values: `<= 0.0` -> 1.0, `0.25` ->
+  0.84375, `0.5` -> 0.5, `0.75` -> 0.15625, `>= 1.0` -> 0.0; bounded
+  0.0..=1.0, non-increasing in progress, zero slope at drain start and
+  finish, finite, deterministic and pure. `ghost_drain_value_eased`
+  sanitises `target` (non-finite -> 0.0, else clamped 0.0..=1.0) and
+  `from` (non-finite -> `target`, else clamped 0.0..=1.0), returns
+  `target` when `from <= target`, otherwise `target + (from - target) *
+  ghost_drain_remaining_eased(progress)`; so negative progress clamps to
+  `from`, progress >= 1 or non-finite gives `target`, values stay bounded
+  `target..=from` and monotone non-increasing (for `from = 1.0`, `target =
+  0.5`: `0.25` -> 0.921875, `0.5` -> 0.75, `0.75` -> 0.578125; to zero:
+  `0.84375` / `0.5` / `0.15625`). `GhostBar` carries `value` (eased
+  displayed trail), `last_target`, `delay_left`, `drain_from` and
+  `drain_progress`; `step(target, dt)` sanitises target (finite -> clamp
+  0..=1, non-finite -> `last_target`) and dt (finite and > 0, else 0),
+  re-arms the 0.6 s hold on a drop (re-anchoring `drain_from` to the
+  current displayed `value` mid-drain so there is no jump), snaps
+  `value = target` on heal/regen catch-up, and otherwise drains the eased
+  value from `drain_from` toward target once the hold expires, with
+  partial heals keeping the segment anchor/progress. Runtime wiring is
+  unchanged (`update_hud` still calls `hud.ghost.step(hp_frac, dt)` and
+  `hud.shield_ghost.step(sh_frac, dt)`, and the ghost bar widths still
+  read `hud.ghost.value` / `hud.shield_ghost.value`), existing tests
+  `ghost_holds_then_drains` and `shield_ghost_bar_mirrors_health_ghost`
+  pass unchanged, and new tests `ghost_drain_eased_settles_smoothly` and
+  `ghost_bar_eased_drain_holds_and_smoothsteps` pin guards/values/bounds
+  and the hold, eased quarters, re-anchor continuity and NaN safety.
   Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H) lists the Tab scoreboard
