@@ -2455,7 +2455,10 @@ fn fixed_tick(
         local.land_dip = landing_dip_scale(local.prev_vy);
     }
     // Slide dust trail: pooled puffs behind the player while sliding on the
-    // ground, every SLIDE_DUST_INTERVAL_S seconds.
+    // ground, every SLIDE_DUST_INTERVAL_S seconds. Each puff's cube size
+    // scales per equipped weapon via slide_dust_scale(weapon_id) through
+    // dust_puff_scaled so heavy weapons kick up slightly bigger dust while
+    // the SMG's are smaller.
     let sliding =
         predicted.move_state == MoveState::Sliding && predicted.grounded && predicted.alive;
     let (next_slide_dust, emit_slide_dust) = slide_dust_step(local.slide_dust_timer, dt, sliding);
@@ -2467,7 +2470,11 @@ fn fixed_tick(
         } else {
             Vec3::ZERO
         };
-        vfx_q.dust_puff(predicted.pos - behind + Vec3::Y * 0.05, SLIDE_DUST_COUNT);
+        vfx_q.dust_puff_scaled(
+            predicted.pos - behind + Vec3::Y * 0.05,
+            SLIDE_DUST_COUNT,
+            slide_dust_scale(&local.weapon.id),
+        );
     }
     local.prev_grounded = predicted.grounded;
     local.prev_vy = predicted.vel.y;
@@ -4209,11 +4216,28 @@ pub fn slide_camera_roll(tilt: f32) -> f32 {
 /// sliding on the ground: a puff every 0.08 s (~12.5 puffs/s).
 pub const SLIDE_DUST_INTERVAL_S: f32 = 0.08;
 /// Base dust particles per slide trail puff (scaled by vfx density like the
-/// landing and footstep dust counts).
+/// landing and footstep dust counts). The count is per-weapon independent;
+/// each puff's cube size is scaled per equipped weapon at emit via
+/// [`slide_dust_scale`] and `dust_puff_scaled`.
 pub const SLIDE_DUST_COUNT: u32 = 2;
 /// How far behind the player (metres) along horizontal velocity each slide
 /// trail puff spawns, so the trail reads as kicked up behind the player.
 pub const SLIDE_DUST_BEHIND_M: f32 = 0.25;
+
+/// Per-weapon size multiplier for each slide dust trail puff: sniper 1.25,
+/// lmg 1.15, shotgun 1.1, smg 0.85, rifle and unknown/empty ids 1.0 (same
+/// mapping as [`viewmodel_reload_scale`]). Heavy weapons kick up slightly
+/// bigger dust cubes behind the slide while the SMG's are smaller. Always
+/// finite and in [0.5, 1.5]. Pure.
+pub fn slide_dust_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "lmg" => 1.15,
+        "shotgun" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
 
 /// Advance the slide-dust cadence by `dt`: returns `(new_timer, emit)`.
 ///
@@ -14138,6 +14162,81 @@ mod tests {
             restart_emits, 1,
             "restart did not emit once within 6 frames"
         );
+    }
+
+    #[test]
+    fn slide_dust_scale_per_weapon_and_catalog() {
+        let eps = 1e-6;
+        let sniper = slide_dust_scale("sniper");
+        let lmg = slide_dust_scale("lmg");
+        let shotgun = slide_dust_scale("shotgun");
+        let smg = slide_dust_scale("smg");
+        let rifle = slide_dust_scale("rifle");
+        let empty = slide_dust_scale("");
+        let railgun = slide_dust_scale("railgun");
+        assert!((sniper - 1.25).abs() < eps, "sniper {sniper}");
+        assert!((lmg - 1.15).abs() < eps, "lmg {lmg}");
+        assert!((shotgun - 1.1).abs() < eps, "shotgun {shotgun}");
+        assert!((smg - 0.85).abs() < eps, "smg {smg}");
+        assert!((rifle - 1.0).abs() < eps, "rifle {rifle}");
+        assert!((empty - 1.0).abs() < eps, "empty {empty}");
+        assert!((railgun - 1.0).abs() < eps, "railgun {railgun}");
+        for (id, s) in [
+            ("sniper", sniper),
+            ("lmg", lmg),
+            ("shotgun", shotgun),
+            ("smg", smg),
+            ("rifle", rifle),
+            ("", empty),
+            ("railgun", railgun),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "{id} scale {s}");
+            assert!((0.5..=1.5).contains(&s), "{id} scale {s}");
+        }
+        // Ordering: heavy guns kick up bigger puffs, the SMG smaller.
+        assert!(sniper > lmg, "sniper {sniper} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > rifle, "shotgun {shotgun} rifle {rifle}");
+        assert!(rifle > smg, "rifle {rifle} smg {smg}");
+        // Deterministic: repeated calls return identical values.
+        for id in ["sniper", "lmg", "shotgun", "rifle", "smg", "", "unknown"] {
+            assert_eq!(slide_dust_scale(id), slide_dust_scale(id));
+        }
+        // Mirrors the reload animation mapping for every sample id.
+        for id in ["sniper", "lmg", "shotgun", "rifle", "smg", "", "unknown"] {
+            let dust = slide_dust_scale(id);
+            let reload = viewmodel_reload_scale(id);
+            assert!(
+                (dust - reload).abs() < eps,
+                "{id} dust {dust} reload {reload}"
+            );
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale and
+        // the rifle stays the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = slide_dust_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.5..=1.5).contains(&s), "{} scale {s}", w.id);
+            if w.id == "rifle" {
+                assert!((s - 1.0).abs() < eps, "rifle scale {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn slide_dust_scale_guards_unknown_and_case() {
+        assert_eq!(slide_dust_scale("Sniper"), 1.0);
+        assert_eq!(slide_dust_scale("SMG"), 1.0);
+        assert_eq!(slide_dust_scale("unknown"), 1.0);
+        assert_eq!(slide_dust_scale(""), 1.0);
+        assert_eq!(slide_dust_scale("railgun"), 1.0);
+        let count = SLIDE_DUST_COUNT;
+        let behind = SLIDE_DUST_BEHIND_M;
+        assert_eq!(count, 2);
+        assert!((behind - 0.25).abs() < 1e-6, "behind {behind}");
+        for id in ["Sniper", "SMG", "unknown", "", "railgun"] {
+            assert_eq!(slide_dust_scale(id), slide_dust_scale(id));
+        }
     }
 
     #[test]
