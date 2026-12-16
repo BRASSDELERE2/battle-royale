@@ -1518,8 +1518,28 @@ Working, in the current build:
   `sun_pulse_tint(t)` times flicker; non-finite time ->
   `SUN_TINT_NEUTRAL_RGB`; at t=0 flicker is 1.0 so it matches the base
   midpoint `[1.03, 1.0, 0.93]`), wired in `pulse_sun_disc` while the
-  original `sun_pulse_scale` / `sun_pulse_tint` helpers stay unchanged
-  (dome + disc = 2 draw calls), sun-shaded voxel
+  original `sun_pulse_scale` / `sun_pulse_tint` helpers stay unchanged,
+  and the sun disc's tint now also gets a warm chromatic shift at each fast
+  glare-flicker crest via the pure guarded `sun_glare_warm_tint_at(t)`
+  helper: starting from the unchanged `sun_pulse_tint_at(t)` (slow warm
+  pulse plus uniform flicker brightness) it adds `k = SUN_GLARE_WARM_AMP * s`
+  (`SUN_GLARE_WARM_AMP = 0.12`) with `s = 0.5 + 0.5 * sin(t *
+  SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker trough, 1 at crest), split
+  `[1.0, 0.5, 0.15]` across red/green/blue so red gains +0.12, green +0.06
+  and blue +0.018 at crest with no boost at trough (trough equals the base
+  `sun_pulse_tint_at(t)` exactly); non-finite time returns exact
+  `sun_pulse_tint_at(t)` (neutral fallback, no warm boost), each channel
+  stays bounded between base and base + `SUN_GLARE_WARM_AMP * [1.0, 0.5,
+  0.15]` (roughly up to 1.228 red, 1.157 green, 1.115 blue at crest),
+  always finite positive and deterministic; the additive warm shift is
+  periodic at the flicker period `TAU / 4.3` (~1.46 s) while the full tint
+  also carries the slower 0.8 rad/s warm pulse so the full tint is not
+  flicker-periodic; wired in `pulse_sun_disc` as `let tint =
+  sun_glare_warm_tint_at(t);` replacing `sun_pulse_tint_at(t)` while the
+  scale path `sun_pulse_scale_at`, the material write-if-changed and the
+  static `sun_pulse_tint` / `sun_pulse_tint_at` / `sun_glare_flicker` /
+  `sun_pulse_scale_at` helpers stay unchanged (dome + disc = 2 draw calls),
+  sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s
   and in sync its material tint also warms via `high_cloud_tint`, from
@@ -1721,7 +1741,22 @@ Working, in the current build:
   reproduce `loot_wobble` exactly, per-weapon bounds are
   `LOOT_WOBBLE_AMP_RAD * scale` on X and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale`
   on Z, while `loot_wobble` itself, bob, spin, beam, highlight breath and
-  pooling stay unchanged), and drifting warm dust motes
+  pooling stay unchanged), and the nearest in-range (highlighted) crate's
+  hover wobble tilt amplitude is also boosted by
+  `LOOT_HIGHLIGHT_WOBBLE_SCALE = 1.35` via
+  `loot_highlight_wobble_scale(highlighted)` (1.35x when highlighted,
+  exactly 1.0x for all other slots; always finite, positive, bounded
+  `[1.0, 1.35]` and deterministic), wired in `update_loot_visuals` as
+  `let wobble_scale = loot_highlight_wobble_scale(highlighted);`
+  multiplying both `tilt_x` and `tilt_z` from `loot_wobble_for(t, phase,
+  &item.weapon_id)` before the unchanged rotation composition
+  `Quat::from_rotation_y(...) * Quat::from_rotation_x(tilt_x) *
+  Quat::from_rotation_z(tilt_z)`, with the per-weapon wobble scale
+  composing underneath so heavy crates stay calmer than the SMG while the
+  crate the `[E]` prompt would pick up rocks 35% livelier than its own
+  baseline, and spin angle, bob/hover, highlight lift, highlight scale
+  pulse, beam pulse/shimmer/float, materials, visibility and the hidden
+  branch stay unchanged, and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
   with a fixed per-index phase, each mote's cube edge also twinkling in
