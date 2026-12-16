@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#937)
+## Client feature/graphics pass (2026-12-15, PRs #394-#939)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5861,6 +5861,40 @@
   `fight_banner_exit_shrink_scale_recedes_in_fade_and_guards` and
   `fight_banner_exit_shrink_scale_composes_with_font_pop` added (existing
   tests unchanged; 881 tests at merge).
+- **Per-weapon muzzle light flicker tempo (#939)**: `game.rs` adds
+  documented public pure `muzzle_light_flicker_rate_scale(weapon_id: &str)
+  -> f32` right after `muzzle_light_flicker_warm_color`: sniper 0.8,
+  shotgun 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0 (the
+  codebase's per-weapon tempo series), always finite positive bounded
+  `[0.75, 1.35]`. Documented public pure
+  `muzzle_light_flicker_for(weapon_id: &str, t: f32) -> f32` right after
+  it: non-finite `t` returns 1.0; otherwise the same formula as
+  `muzzle_light_flicker(t)` evaluated at `t * 110 * scale`
+  (`MUZZLE_LIGHT_FLICKER_MIN` 0.82 + 0.18 * (0.5 + 0.5 * sin(t * 110 *
+  scale)), rates sniper 88, shotgun 93.5, lmg 99, smg 143 rad/s); bounded
+  `[0.82, 1.0]`, positive, periodic with per-weapon period `TAU / (110 *
+  scale)`, finite and deterministic; rifle/unknown/empty ids delegate to
+  `muzzle_light_flicker(t)` and reproduce it exactly. Documented public pure
+  `muzzle_light_flicker_warm_color_for(weapon_id: &str, t: f32) -> Color`
+  right after that: non-finite `t` returns exact `muzzle_light_color(
+  weapon_id)`; otherwise the same warm effect as
+  `muzzle_light_flicker_warm_color` (each sRGB channel pulled toward
+  `MUZZLE_LIGHT_FLICKER_WARM_RGB = [1.0, 0.93, 0.78]` by
+  `MUZZLE_LIGHT_FLICKER_WARM_PULL` 0.22 * normalized flicker factor 0..1,
+  alpha 1.0) except the factor comes from `muzzle_light_flicker_for` so warm
+  tint shimmer stays in sync with that weapon's intensity flicker tempo;
+  rifle/unknown/empty ids delegate to `muzzle_light_flicker_warm_color`
+  exactly, channels bounded between base and warm target. Wired in
+  `update_viewmodel`'s live muzzle-light block as `pl.intensity =
+  muzzle_light_intensity(&local.weapon.id, local.muzzle_timer) *
+  muzzle_light_flicker_for(&local.weapon.id, time.elapsed_secs());` and
+  `let want = muzzle_light_flicker_warm_color_for(&local.weapon.id,
+  time.elapsed_secs()); if pl.color != want { pl.color = want; }`; the
+  static `muzzle_light_flicker` and `muzzle_light_flicker_warm_color`
+  helpers stay unchanged. Module header muzzle-light paragraph updated;
+  tests `muzzle_light_flicker_rate_scale_per_weapon_and_bounds` and
+  `muzzle_light_flicker_for_scales_tempo_and_warm_color_guards` added
+  (existing tests unchanged; 883 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
