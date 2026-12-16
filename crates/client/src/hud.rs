@@ -176,7 +176,11 @@
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
 //!   seconds while gently breathing its alpha between 78% and 100% of that
-//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]). Its font size
+//!   fade envelope at 6 rad/s ([`zone_banner_pulse_alpha`]). Its tint also
+//!   breathes in sync with the same alpha pulse phase from the base colour
+//!   to a brighter crest colour via `zone_banner_tint_at(t)` (non-finite
+//!   time returns the base tint), composed with the pulse alpha by
+//!   `zone_banner_color_at(timer, duration, t)`. Its font size
 //!   also pops at shrink start, from the 26 px base
 //!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
 //!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying linearly back
@@ -221,7 +225,11 @@
 //!   [`match_started`]) a large gold `FIGHT!` label appears at the old
 //!   countdown spot for [`FIGHT_BANNER_S`] seconds, fading out over its
 //!   last [`FIGHT_BANNER_FADE_S`] seconds while gently breathing its alpha
-//!   over that fade envelope ([`fight_banner_pulse_alpha`]), and pops its
+//!   over that fade envelope ([`fight_banner_pulse_alpha`]); its tint also
+//!   breathes in sync with the same alpha pulse phase from the base colour
+//!   to a brighter crest colour via `fight_banner_tint_at(t)` (non-finite
+//!   time returns the base tint), composed with the pulse alpha by
+//!   `fight_banner_color_at(timer, duration, t)`, and pops its
 //!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
 //!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying linearly back to
 //!   84 px over [`FIGHT_BANNER_POP_S`] ([`fight_banner_font_size`]).
@@ -383,6 +391,14 @@ pub const ZONE_BANNER_POP_SCALE_AMP: f32 = 0.22;
 /// Length of the zone-banner start font-size pop (seconds of banner age):
 /// the size decays linearly from its peak to the base over this window.
 pub const ZONE_BANNER_POP_S: f32 = 0.3;
+/// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
+/// identical to the previous inline colour. Interpolated toward
+/// [`ZONE_BANNER_TINT_CREST_RGB`] by [`zone_banner_tint_at`].
+pub const ZONE_BANNER_RGB: [f32; 3] = [1.0, 0.55, 0.22];
+/// Crest sRGB tint of the zone shrink warning banner at the top of its
+/// breathing pulse: a brighter pale-orange glow, interpolated from
+/// [`ZONE_BANNER_RGB`] (trough) by [`zone_banner_tint_at`].
+pub const ZONE_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.76, 0.5];
 /// Weapon equip toast: total lifetime (seconds) of the bottom-centre
 /// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
 pub const EQUIP_TOAST_S: f32 = 1.8;
@@ -429,6 +445,14 @@ pub const FIGHT_BANNER_POP_SCALE_AMP: f32 = 0.25;
 /// Length of the fight banner's start font-size pop (seconds of banner age):
 /// the size decays linearly from its peak to the base over this window.
 pub const FIGHT_BANNER_POP_S: f32 = 0.3;
+/// Base (trough) sRGB tint of the match-start "FIGHT!" banner: warm gold,
+/// identical to the previous inline colour. Interpolated toward
+/// [`FIGHT_BANNER_TINT_CREST_RGB`] by [`fight_banner_tint_at`].
+pub const FIGHT_BANNER_RGB: [f32; 3] = [1.0, 0.85, 0.3];
+/// Crest sRGB tint of the match-start "FIGHT!" banner at the top of its
+/// breathing pulse: a paler, brighter gold, interpolated from
+/// [`FIGHT_BANNER_RGB`] (trough) by [`fight_banner_tint_at`].
+pub const FIGHT_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.96, 0.62];
 /// Shield hit feedback: flash decays at the same 2.5/s rate as the health
 /// `flash`, a drop of more than 0.5 shield points triggers it, the fill
 /// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
@@ -1052,6 +1076,40 @@ pub fn zone_banner_font_size(timer: f32, duration: f32) -> f32 {
     ZONE_BANNER_BASE_FONT_PX * (1.0 + ZONE_BANNER_POP_SCALE_AMP * t)
 }
 
+/// sRGB tint of the zone shrink warning banner at time `t` seconds: a sine
+/// tint breath in sync with [`zone_banner_pulse_alpha`] via
+/// `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)` (same phase, so the
+/// alpha crest and brightest tint coincide), interpolating each channel from
+/// [`ZONE_BANNER_RGB`] (s = 0, trough) to [`ZONE_BANNER_TINT_CREST_RGB`]
+/// (s = 1, crest). Non-finite `t` returns the base [`ZONE_BANNER_RGB`] tint.
+/// Always finite, every channel bounded between base and crest, periodic
+/// with `TAU / ZONE_BANNER_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn zone_banner_tint_at(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return ZONE_BANNER_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * ZONE_BANNER_PULSE_RAD_PER_S).sin();
+    [
+        ZONE_BANNER_RGB[0] + (ZONE_BANNER_TINT_CREST_RGB[0] - ZONE_BANNER_RGB[0]) * s,
+        ZONE_BANNER_RGB[1] + (ZONE_BANNER_TINT_CREST_RGB[1] - ZONE_BANNER_RGB[1]) * s,
+        ZONE_BANNER_RGB[2] + (ZONE_BANNER_TINT_CREST_RGB[2] - ZONE_BANNER_RGB[2]) * s,
+    ]
+}
+
+/// Colour of the zone shrink warning banner at remaining `timer` seconds
+/// out of `duration` and time `t`: [`zone_banner_tint_at`]`(t)` RGB composed
+/// with the alpha of [`zone_banner_pulse_alpha`]`(timer, duration, t)` (0.0
+/// when hidden/expired/invalid). Always finite. Pure.
+pub fn zone_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = zone_banner_tint_at(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        zone_banner_pulse_alpha(timer, duration, t),
+    )
+}
+
 /// Whether the equipped weapon changed since the previous observed frame.
 ///
 /// `prev == None` marks the first observed frame (startup / first HUD tick)
@@ -1304,6 +1362,40 @@ pub fn fight_banner_font_size(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (1.0 - elapsed / FIGHT_BANNER_POP_S).clamp(0.0, 1.0);
     FIGHT_BANNER_BASE_FONT_PX * (1.0 + FIGHT_BANNER_POP_SCALE_AMP * t)
+}
+
+/// sRGB tint of the match-start "FIGHT!" banner at time `t` seconds: a sine
+/// tint breath in sync with [`fight_banner_pulse_alpha`] via
+/// `s = 0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)` (same phase, so
+/// the alpha crest and brightest tint coincide), interpolating each channel
+/// from [`FIGHT_BANNER_RGB`] (s = 0, trough) to [`FIGHT_BANNER_TINT_CREST_RGB`]
+/// (s = 1, crest). Non-finite `t` returns the base [`FIGHT_BANNER_RGB`] tint.
+/// Always finite, every channel bounded between base and crest, periodic
+/// with `TAU / FIGHT_BANNER_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn fight_banner_tint_at(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return FIGHT_BANNER_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * FIGHT_BANNER_PULSE_RAD_PER_S).sin();
+    [
+        FIGHT_BANNER_RGB[0] + (FIGHT_BANNER_TINT_CREST_RGB[0] - FIGHT_BANNER_RGB[0]) * s,
+        FIGHT_BANNER_RGB[1] + (FIGHT_BANNER_TINT_CREST_RGB[1] - FIGHT_BANNER_RGB[1]) * s,
+        FIGHT_BANNER_RGB[2] + (FIGHT_BANNER_TINT_CREST_RGB[2] - FIGHT_BANNER_RGB[2]) * s,
+    ]
+}
+
+/// Colour of the match-start "FIGHT!" banner at remaining `timer` seconds
+/// out of `duration` and time `t`: [`fight_banner_tint_at`]`(t)` RGB composed
+/// with the alpha of [`fight_banner_pulse_alpha`]`(timer, duration, t)` (0.0
+/// when hidden/expired/invalid). Always finite. Pure.
+pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = fight_banner_tint_at(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        fight_banner_pulse_alpha(timer, duration, t),
+    )
 }
 
 /// Scoreboard visibility rule: shown only while Tab is held during a live
@@ -4458,7 +4550,9 @@ fn update_hud(
     // is hidden (menu open or F10 toggle) or the timer has expired; text is
     // rebuilt only when the radius line changes, and the orange tint fades
     // over the last ZONE_BANNER_FADE_S seconds while breathing between 78%
-    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S. Its font
+    // and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S, with the
+    // tint itself breathing in sync from ZONE_BANNER_RGB to
+    // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at). Its font
     // size also pops at shrink start (31.72 px down to 26 px) over
     // ZONE_BANNER_POP_S of banner age.
     for (mut text, mut color, mut vis, mut font) in &mut panels_texts.p5() {
@@ -4469,12 +4563,7 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = Color::srgba(
-                1.0,
-                0.55,
-                0.22,
-                zone_banner_pulse_alpha(hud.zone_banner_timer, ZONE_BANNER_S, t),
-            );
+            color.0 = zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t);
             // Shrink-start size pop: peaks when the banner arms and decays
             // linearly back to the base size over the pop window.
             let next = FontSize::Px(zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S));
@@ -4528,18 +4617,15 @@ fn update_hud(
     // preset to "FIGHT!" at spawn, and the gold tint fades over the last
     // FIGHT_BANNER_FADE_S seconds while breathing between
     // FIGHT_BANNER_PULSE_MIN and 100% of that fade envelope at
-    // FIGHT_BANNER_PULSE_RAD_PER_S. Its font size also pops at match start
+    // FIGHT_BANNER_PULSE_RAD_PER_S, with the tint itself breathing in sync
+    // from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
+    // (fight_banner_color_at). Its font size also pops at match start
     // (105 px down to 84 px) over FIGHT_BANNER_POP_S of banner age.
     for (_text, mut color, mut vis, mut font) in &mut panels_texts.p7() {
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
-            color.0 = Color::srgba(
-                1.0,
-                0.85,
-                0.30,
-                fight_banner_pulse_alpha(hud.fight_banner_timer, FIGHT_BANNER_S, t),
-            );
+            color.0 = fight_banner_color_at(hud.fight_banner_timer, FIGHT_BANNER_S, t);
             // Start-punch size pop: peaks at match start and decays linearly
             // back to the base size over the pop window.
             let next = FontSize::Px(fight_banner_font_size(
@@ -8824,6 +8910,88 @@ mod tests {
     }
 
     #[test]
+    fn zone_banner_tint_at_breathes_and_guards() {
+        let base = ZONE_BANNER_RGB;
+        let crest = ZONE_BANNER_TINT_CREST_RGB;
+        let mid = [1.0f32, 0.655, 0.36];
+        let rate = ZONE_BANNER_PULSE_RAD_PER_S;
+        let expected_base = [1.0f32, 0.55, 0.22];
+        let expected_crest = [1.0f32, 0.76, 0.5];
+
+        for (c, (b, e)) in base.iter().zip(expected_base.iter()).enumerate() {
+            assert!((b - e).abs() < 1e-6, "base[{c}]={b} want={e}");
+            assert!(b.is_finite() && (0.0..=1.0).contains(b), "base[{c}]={b}");
+        }
+        for (c, (v, e)) in crest.iter().zip(expected_crest.iter()).enumerate() {
+            assert!((v - e).abs() < 1e-6, "crest[{c}]={v} want={e}");
+            assert!(v.is_finite() && (0.0..=1.0).contains(v), "crest[{c}]={v}");
+        }
+        assert!(crest[1] > base[1], "crest G {} base {}", crest[1], base[1]);
+        assert!(crest[2] > base[2], "crest B {} base {}", crest[2], base[2]);
+        assert!((crest[0] - base[0]).abs() < 1e-6);
+        assert!((rate - 6.0).abs() < 1e-6, "rate={rate}");
+
+        let close3 = |got: [f32; 3], want: [f32; 3], tol: f32, label: &str| {
+            for (c, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() < tol, "{label} c={c} got={g} want={w}");
+            }
+        };
+
+        // t = 0 -> sin = 0 -> s = 0.5 -> midpoint.
+        close3(zone_banner_tint_at(0.0), mid, 1e-5, "t=0");
+        // sin = 1 -> s = 1 -> crest.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        close3(zone_banner_tint_at(crest_t), crest, 1e-5, "crest");
+        // sin = -1 -> s = 0 -> base (trough).
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        close3(zone_banner_tint_at(trough_t), base, 1e-5, "trough");
+        // Half a period later sin = 0 again -> midpoint.
+        let half_t = std::f32::consts::PI / rate;
+        close3(zone_banner_tint_at(half_t), mid, 1e-5, "half period");
+
+        // Non-finite time returns the base tint exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = zone_banner_tint_at(bad);
+            for (c, (g, b)) in tint.iter().zip(base.iter()).enumerate() {
+                assert_eq!(g.to_bits(), b.to_bits(), "t={bad} c={c}");
+            }
+        }
+
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.05f32, 0.2, 0.5] {
+            let a = zone_banner_tint_at(t);
+            let b = zone_banner_tint_at(t + period);
+            for (c, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                assert!((x - y).abs() < 1e-4, "period t={t} c={c} a={x} b={y}");
+            }
+        }
+
+        // Sweep one full cycle: finite, bounded per channel, deterministic.
+        for i in 0..=100 {
+            let t = period * i as f32 / 100.0;
+            let tint = zone_banner_tint_at(t);
+            assert!(
+                tint.iter().all(|v| v.is_finite()),
+                "i={i} t={t} tint={tint:?}"
+            );
+            for (c, ((v, b), cr)) in tint.iter().zip(base.iter()).zip(crest.iter()).enumerate() {
+                let lo = b.min(*cr) - 1e-5;
+                let hi = b.max(*cr) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(v),
+                    "i={i} t={t} c={c} v={v} range={lo}..={hi}"
+                );
+            }
+            assert_eq!(
+                tint.map(f32::to_bits),
+                zone_banner_tint_at(t).map(f32::to_bits),
+                "i={i} t={t}"
+            );
+        }
+    }
+
+    #[test]
     fn weapon_changed_ignores_first_frame_and_equal_ids() {
         assert!(!weapon_changed(None, "rifle"), "first observed frame");
         assert!(!weapon_changed(Some("rifle"), "rifle"), "same id");
@@ -10360,6 +10528,216 @@ mod tests {
         assert!(
             (base..=base * (1.0 + amp) + 1e-4).contains(&at_start),
             "peak={at_start}"
+        );
+    }
+
+    #[test]
+    fn fight_banner_tint_at_breathes_and_guards() {
+        let base = FIGHT_BANNER_RGB;
+        let crest = FIGHT_BANNER_TINT_CREST_RGB;
+        let mid = [1.0f32, 0.905, 0.46];
+        let rate = FIGHT_BANNER_PULSE_RAD_PER_S;
+        let expected_base = [1.0f32, 0.85, 0.3];
+        let expected_crest = [1.0f32, 0.96, 0.62];
+
+        for (c, (b, e)) in base.iter().zip(expected_base.iter()).enumerate() {
+            assert!((b - e).abs() < 1e-6, "base[{c}]={b} want={e}");
+            assert!(b.is_finite() && (0.0..=1.0).contains(b), "base[{c}]={b}");
+        }
+        for (c, (v, e)) in crest.iter().zip(expected_crest.iter()).enumerate() {
+            assert!((v - e).abs() < 1e-6, "crest[{c}]={v} want={e}");
+            assert!(v.is_finite() && (0.0..=1.0).contains(v), "crest[{c}]={v}");
+        }
+        assert!(crest[1] > base[1], "crest G {} base {}", crest[1], base[1]);
+        assert!(crest[2] > base[2], "crest B {} base {}", crest[2], base[2]);
+        assert!((crest[0] - base[0]).abs() < 1e-6);
+        assert!((rate - 8.0).abs() < 1e-6, "rate={rate}");
+
+        let close3 = |got: [f32; 3], want: [f32; 3], tol: f32, label: &str| {
+            for (c, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() < tol, "{label} c={c} got={g} want={w}");
+            }
+        };
+
+        // t = 0 -> sin = 0 -> s = 0.5 -> midpoint.
+        close3(fight_banner_tint_at(0.0), mid, 1e-5, "t=0");
+        // sin = 1 -> s = 1 -> crest.
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        close3(fight_banner_tint_at(crest_t), crest, 1e-5, "crest");
+        // sin = -1 -> s = 0 -> base (trough).
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        close3(fight_banner_tint_at(trough_t), base, 1e-5, "trough");
+        // Half a period later sin = 0 again -> midpoint.
+        let half_t = std::f32::consts::PI / rate;
+        close3(fight_banner_tint_at(half_t), mid, 1e-5, "half period");
+
+        // Non-finite time returns the base tint exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = fight_banner_tint_at(bad);
+            for (c, (g, b)) in tint.iter().zip(base.iter()).enumerate() {
+                assert_eq!(g.to_bits(), b.to_bits(), "t={bad} c={c}");
+            }
+        }
+
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.05f32, 0.2, 0.5] {
+            let a = fight_banner_tint_at(t);
+            let b = fight_banner_tint_at(t + period);
+            for (c, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                assert!((x - y).abs() < 1e-4, "period t={t} c={c} a={x} b={y}");
+            }
+        }
+
+        // Sweep one full cycle: finite, bounded per channel, deterministic.
+        for i in 0..=100 {
+            let t = period * i as f32 / 100.0;
+            let tint = fight_banner_tint_at(t);
+            assert!(
+                tint.iter().all(|v| v.is_finite()),
+                "i={i} t={t} tint={tint:?}"
+            );
+            for (c, ((v, b), cr)) in tint.iter().zip(base.iter()).zip(crest.iter()).enumerate() {
+                let lo = b.min(*cr) - 1e-5;
+                let hi = b.max(*cr) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(v),
+                    "i={i} t={t} c={c} v={v} range={lo}..={hi}"
+                );
+            }
+            assert_eq!(
+                tint.map(f32::to_bits),
+                fight_banner_tint_at(t).map(f32::to_bits),
+                "i={i} t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn banner_color_at_composes_tint_and_alpha_guards() {
+        let timers = [0.0f32, -0.1, f32::NAN, 0.3, ZONE_BANNER_S];
+        let phases = [0.0f32, 0.2, f32::NAN, f32::INFINITY];
+
+        // Zone banner: RGB is the tint breath, alpha is the pulse alpha.
+        for timer in timers {
+            for t in phases {
+                let c = zone_banner_color_at(timer, ZONE_BANNER_S, t);
+                let s = c.to_srgba();
+                let tint = zone_banner_tint_at(t);
+                let want_alpha = zone_banner_pulse_alpha(timer, ZONE_BANNER_S, t);
+                for (c, (ch, want)) in [s.red, s.green, s.blue]
+                    .into_iter()
+                    .zip(tint.iter().copied())
+                    .enumerate()
+                {
+                    assert!(
+                        (ch - want).abs() < 1e-5,
+                        "zone rgb timer={timer} t={t} c={c} ch={ch} want={want}"
+                    );
+                }
+                assert!(
+                    (s.alpha - want_alpha).abs() < 1e-6,
+                    "zone alpha timer={timer} t={t} alpha={} want={want_alpha}",
+                    s.alpha
+                );
+                if timer <= 0.0 {
+                    assert_eq!(s.alpha, 0.0, "zone hidden timer={timer} t={t}");
+                }
+                for ch in [s.red, s.green, s.blue, s.alpha] {
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0).contains(&ch),
+                        "zone channel timer={timer} t={t} ch={ch}"
+                    );
+                }
+                let again = zone_banner_color_at(timer, ZONE_BANNER_S, t).to_srgba();
+                assert_eq!(
+                    [
+                        s.red.to_bits(),
+                        s.green.to_bits(),
+                        s.blue.to_bits(),
+                        s.alpha.to_bits()
+                    ],
+                    [
+                        again.red.to_bits(),
+                        again.green.to_bits(),
+                        again.blue.to_bits(),
+                        again.alpha.to_bits()
+                    ],
+                    "zone deterministic timer={timer} t={t}"
+                );
+            }
+        }
+
+        // Fight banner: same composition, with the fight pulse rate.
+        let fight_timers = [0.0f32, -0.1, f32::NAN, 0.3, FIGHT_BANNER_S];
+        for timer in fight_timers {
+            for t in phases {
+                let c = fight_banner_color_at(timer, FIGHT_BANNER_S, t);
+                let s = c.to_srgba();
+                let tint = fight_banner_tint_at(t);
+                let want_alpha = fight_banner_pulse_alpha(timer, FIGHT_BANNER_S, t);
+                for (c, (ch, want)) in [s.red, s.green, s.blue]
+                    .into_iter()
+                    .zip(tint.iter().copied())
+                    .enumerate()
+                {
+                    assert!(
+                        (ch - want).abs() < 1e-5,
+                        "fight rgb timer={timer} t={t} c={c} ch={ch} want={want}"
+                    );
+                }
+                assert!(
+                    (s.alpha - want_alpha).abs() < 1e-6,
+                    "fight alpha timer={timer} t={t} alpha={} want={want_alpha}",
+                    s.alpha
+                );
+                if timer <= 0.0 {
+                    assert_eq!(s.alpha, 0.0, "fight hidden timer={timer} t={t}");
+                }
+                for ch in [s.red, s.green, s.blue, s.alpha] {
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0).contains(&ch),
+                        "fight channel timer={timer} t={t} ch={ch}"
+                    );
+                }
+                let again = fight_banner_color_at(timer, FIGHT_BANNER_S, t).to_srgba();
+                assert_eq!(
+                    [
+                        s.red.to_bits(),
+                        s.green.to_bits(),
+                        s.blue.to_bits(),
+                        s.alpha.to_bits()
+                    ],
+                    [
+                        again.red.to_bits(),
+                        again.green.to_bits(),
+                        again.blue.to_bits(),
+                        again.alpha.to_bits()
+                    ],
+                    "fight deterministic timer={timer} t={t}"
+                );
+            }
+        }
+
+        // At full lifetime on the pulse crest the fight banner shows the
+        // crest tint with the pulse alpha.
+        let crest_t = std::f32::consts::FRAC_PI_2 / FIGHT_BANNER_PULSE_RAD_PER_S;
+        let crest_color = fight_banner_color_at(FIGHT_BANNER_S, FIGHT_BANNER_S, crest_t).to_srgba();
+        for (c, (ch, want)) in [crest_color.red, crest_color.green, crest_color.blue]
+            .into_iter()
+            .zip(FIGHT_BANNER_TINT_CREST_RGB.iter().copied())
+            .enumerate()
+        {
+            assert!(
+                (ch - want).abs() < 1e-5,
+                "fight crest c={c} ch={ch} want={want}"
+            );
+        }
+        let want_alpha = fight_banner_pulse_alpha(FIGHT_BANNER_S, FIGHT_BANNER_S, crest_t);
+        assert!(
+            (crest_color.alpha - want_alpha).abs() < 1e-6,
+            "fight crest alpha={} want={want_alpha}",
+            crest_color.alpha
         );
     }
 
