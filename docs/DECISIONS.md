@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1024)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1026)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7263,6 +7263,51 @@
   `wall_danger_blend_eased_smoothsteps_and_guards` and
   `wall_danger_blend_eased_matches_identity_at_ends_and_smoothsteps_interior`
   added (existing zone_fx tests unchanged; 974 tests at merge).
+- **Smoothstep-eased reload-flash fade alpha (#1026)**: `hud.rs` adds four
+  documented public pure helpers right after their legacy counterparts:
+  `reload_flash_alpha_eased(timer: f32) -> f32`,
+  `reload_flash_color_eased(timer: f32) -> Color`,
+  `reload_flash_alpha_for_eased(timer: f32, weapon_id: &str) -> f32` and
+  `reload_flash_color_for_eased(timer: f32, weapon_id: &str) -> Color`.
+  `reload_flash_alpha_eased`: non-finite or non-positive `timer` -> 0.0;
+  else `f = (timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` with
+  `RELOAD_COMPLETE_FLASH_S = 0.18` s and the cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`. Hold and endpoints unchanged (timer >=
+  0.18 -> 1.0, timer <= 0 or non-finite -> 0.0), midpoint preserved
+  (`timer = 0.09`, `f = 0.5` -> 0.5 equal to legacy `reload_flash_alpha`),
+  stays brighter early in the decay (`timer = 0.135`, `f = 0.75` -> 0.84375
+  vs legacy 0.75) and eases gently to zero near expiry (`timer = 0.045`,
+  `f = 0.25` -> 0.15625 vs legacy 0.25); bounded `0.0..=1.0`,
+  non-decreasing in `timer`, finite/deterministic/pure with zero slope at
+  expiry and at full flash. `reload_flash_color_eased` keeps
+  `RELOAD_BAR_DONE_COLOR` RGB with alpha
+  `done.alpha * reload_flash_alpha_eased(timer)`.
+  `reload_flash_alpha_for_eased` delegates exactly to
+  `reload_flash_alpha_eased` when `reload_flash_duration_scale(weapon_id)
+  == 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
+  timers -> 0.0 and finite timers map `f = (timer /
+  reload_flash_duration_for(weapon_id)).clamp(0.0, 1.0)` through the same
+  smoothstep (per-weapon durations: sniper 0.225 s, shotgun 0.207 s, lmg
+  0.198 s, smg 0.153 s, rifle/unknown/empty 0.18 s; half-window -> 0.5,
+  three-quarter window -> 0.84375, quarter window -> 0.15625 for every
+  id; bounded `0.0..=1.0`, non-decreasing in `timer`, deterministic).
+  `reload_flash_color_for_eased` delegates to `reload_flash_color_eased` at
+  scale 1.0, otherwise `RELOAD_BAR_DONE_COLOR` RGB with alpha
+  `done.alpha * reload_flash_alpha_for_eased(timer, weapon_id)`.
+  `update_reload_bar` computes `let flash =
+  reload_flash_alpha_for_eased(flash_timer, weapon_id);` (driving
+  `show = visible || flash > 0.0` and progress) and uses
+  `reload_flash_color_for_eased(flash_timer, weapon_id)` for flash-only
+  frames; widths, visible-branch colours, timer arming/decay and
+  visibility untouched. Legacy linear `reload_flash_alpha`,
+  `reload_flash_color`, `reload_flash_alpha_for` and
+  `reload_flash_color_for` keep bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves. Module docs,
+  `RELOAD_COMPLETE_FLASH_S` docs, helper docs, `update_reload_bar` doc and
+  inline comments updated; tests `reload_flash_eased_alpha_settles_smoothly`
+  and
+  `reload_flash_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing hud tests unchanged; 976 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
