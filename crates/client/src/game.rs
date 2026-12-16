@@ -69,13 +69,16 @@
 //! [`viewmodel_lag_scale`] (sniper trails most, then lmg and shotgun, smg
 //! snappiest, rifle baseline). The stored easing state stays unscaled and
 //! every offset is exactly `0.0` at rest, leaving the resting pose
-//! bit-identical. The strafe-lag easing response rate also scales per weapon
-//! via [`viewmodel_strafe_lag_response_scale`] / [`viewmodel_strafe_lag_step_for`]
+//! bit-identical. Both the strafe-lag and airborne-lag easing response rates
+//! scale per weapon: strafe lag via [`viewmodel_strafe_lag_response_scale`] /
+//! [`viewmodel_strafe_lag_step_for`] and airborne lag via
+//! [`viewmodel_air_lag_response_scale`] / [`viewmodel_air_lag_step_for`]
 //! (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0),
-//! so heavy weapons trail into and out of the strafe inertia lag a little
-//! slower while the SMG snaps in and out quicker; the lag amplitude
+//! so heavy weapons trail into and out of the strafe and airborne inertia lag
+//! a little slower while the SMG snaps in and out quicker; the lag amplitudes
 //! ([`VIEWMODEL_STRAFE_LAG_MAX_M`], [`viewmodel_strafe_lag_target`],
-//! [`viewmodel_lag_scale`]) stays unchanged.
+//! [`VIEWMODEL_AIR_LAG_MAX_M`], [`viewmodel_air_lag_target`],
+//! [`viewmodel_lag_scale`]) stay unchanged.
 //!
 //! Viewmodel landing dip: the shared camera landing dip
 //! ([`landing_dip_offset`]) stays unchanged while the first-person viewmodel
@@ -957,8 +960,11 @@ pub struct Viewmodel {
     pub sprint_pose: f32,
     /// Current camera-up-axis airborne lag offset (metres, camera frame),
     /// eased toward `viewmodel_air_lag_target(local.state.vel.y,
-    /// local.state.grounded)` in `update_viewmodel`. Exactly 0.0 when
-    /// grounded, dead, or at rest, leaving the resting pose bit-identical.
+    /// local.state.grounded)` in `update_viewmodel` via
+    /// [`viewmodel_air_lag_step_for`] with the per-weapon
+    /// [`viewmodel_air_lag_response_scale`] (heavy weapons ease slower, SMG
+    /// snappier, rifle baseline). Exactly 0.0 when grounded, dead, or at rest,
+    /// leaving the resting pose bit-identical.
     pub air_lag: f32,
 }
 
@@ -4364,7 +4370,10 @@ pub const VIEWMODEL_AIR_LAG_MAX_M: f32 = 0.010;
 pub const VIEWMODEL_AIR_LAG_REF_SPEED_MPS: f32 = 8.0;
 /// Exponential smoothing rate (weight per second) of [`Viewmodel::air_lag`]:
 /// at 9.0 /s the lag reaches ~95% of its target in ~0.33 s and eases back to
-/// rest at the same pace when the player lands or dies.
+/// rest at the same pace when the player lands or dies. The rate is scaled per
+/// weapon by [`viewmodel_air_lag_response_scale`] through
+/// [`viewmodel_air_lag_step_for`], keeping this base rate for rifle, unknown
+/// and empty ids.
 pub const VIEWMODEL_AIR_LAG_RESPONSE_PER_S: f32 = 9.0;
 
 /// Target camera-up-axis airborne lag offset (metres) for a signed vertical
@@ -4415,6 +4424,42 @@ pub fn viewmodel_air_lag_step(current: f32, target: f32, dt: f32) -> f32 {
     } else {
         next
     }
+}
+
+/// Per-weapon viewmodel airborne-lag easing response multiplier: sniper 0.85,
+/// shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy
+/// weapons trail into and out of the airborne inertia lag a little slower
+/// while the SMG snaps in and out quicker, mirroring
+/// `viewmodel_strafe_lag_response_scale`, `strafe_lean_response_scale` and
+/// `slide_tilt_response_scale`. Always finite and positive, bounded [0.8,
+/// 1.3]. Pure.
+pub fn viewmodel_air_lag_response_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon viewmodel airborne-lag easing step: scales positive finite `dt`
+/// by [`viewmodel_air_lag_response_scale`]`(weapon_id)` and delegates to
+/// [`viewmodel_air_lag_step`], preserving every guard of
+/// `viewmodel_air_lag_step` (non-finite current snaps to the clamped target
+/// or 0.0, non-finite target or non-finite/non-positive dt holds the clamped
+/// current, clamp to the lag range, the 1e-6 target-zero snap) while easing
+/// at `VIEWMODEL_AIR_LAG_RESPONSE_PER_S *
+/// viewmodel_air_lag_response_scale(weapon_id)` per second. Rifle and
+/// unknown/empty ids reproduce [`viewmodel_air_lag_step`] exactly. Finite and
+/// deterministic. Pure.
+pub fn viewmodel_air_lag_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * viewmodel_air_lag_response_scale(weapon_id)
+    } else {
+        dt
+    };
+    viewmodel_air_lag_step(current, target, scaled_dt)
 }
 
 /// Vertical lift of the loot vanish burst above the decoded floor anchor.
@@ -5167,13 +5212,15 @@ fn update_viewmodel(
     );
 
     // Airborne inertia: lag the weapon vertically opposite vertical velocity,
-    // easing back to exactly 0.0 when grounded or dead.
+    // easing at the per-weapon rate (heavy guns slower, SMG snappier, rifle
+    // baseline) back to exactly 0.0 when grounded or dead.
     let air_target = if local.state.alive {
         viewmodel_air_lag_target(local.state.vel.y, local.state.grounded)
     } else {
         0.0
     };
-    viewmodel.air_lag = viewmodel_air_lag_step(viewmodel.air_lag, air_target, dt);
+    viewmodel.air_lag =
+        viewmodel_air_lag_step_for(viewmodel.air_lag, air_target, dt, &local.weapon.id);
 
     // Look sway: track per-frame camera yaw/pitch deltas (yaw wrapped
     // across the +/-PI seam) into a clamped camera-frame lag target and
@@ -11941,6 +11988,263 @@ mod tests {
                 "sweep frame {frame} left bounds: {lag}"
             );
         }
+    }
+
+    #[test]
+    fn viewmodel_air_lag_response_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(viewmodel_air_lag_response_scale("rifle"), 1.0);
+        assert_eq!(viewmodel_air_lag_response_scale(""), 1.0);
+        assert_eq!(viewmodel_air_lag_response_scale("railgun"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = viewmodel_air_lag_response_scale("sniper");
+        let shotgun = viewmodel_air_lag_response_scale("shotgun");
+        let lmg = viewmodel_air_lag_response_scale("lmg");
+        let smg = viewmodel_air_lag_response_scale("smg");
+        let rifle = viewmodel_air_lag_response_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every scale is finite, positive and inside the documented bounds.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let s = viewmodel_air_lag_response_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id:?} scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id:?} scale {s}");
+        }
+        // Ordering: SMG snaps quickest, heavy guns ease slowest.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "unknown", ""] {
+            assert_eq!(
+                viewmodel_air_lag_response_scale(id).to_bits(),
+                viewmodel_air_lag_response_scale(id).to_bits()
+            );
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = viewmodel_air_lag_response_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+        }
+        // The catalog's rifle entry keeps the exact 1.0 baseline.
+        for w in weapon_catalog() {
+            if w.id == "rifle" {
+                assert_eq!(viewmodel_air_lag_response_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_air_lag_step_for_scales_response_and_guards() {
+        let max = VIEWMODEL_AIR_LAG_MAX_M;
+        let base = VIEWMODEL_AIR_LAG_RESPONSE_PER_S;
+        let dt = 1.0_f32 / 60.0;
+        // Rifle, empty and unknown ids reproduce viewmodel_air_lag_step
+        // exactly.
+        for id in ["rifle", "", "railgun"] {
+            for (c, t, step) in [
+                (0.0_f32, max, 1.0_f32 / 60.0),
+                (0.4 * max, 0.0, 0.02),
+                (0.7 * max, -max, 0.03),
+                (0.4 * max, max, 0.0),
+            ] {
+                assert_eq!(
+                    viewmodel_air_lag_step_for(c, t, step, id),
+                    viewmodel_air_lag_step(c, t, step),
+                    "id {id:?} c {c} t {t} dt {step}"
+                );
+            }
+        }
+        // Single frame from 0 -> max at 60 Hz eases at base_rate * scale.
+        let sniper_one = viewmodel_air_lag_step_for(0.0, max, dt, "sniper");
+        let rifle_one = viewmodel_air_lag_step_for(0.0, max, dt, "rifle");
+        let smg_one = viewmodel_air_lag_step_for(0.0, max, dt, "smg");
+        let want_sniper_one = max * (base * 0.85) / 60.0;
+        let want_rifle_one = max * (base / 60.0);
+        let want_smg_one = max * (base * 1.25) / 60.0;
+        assert!(
+            (sniper_one - want_sniper_one).abs() < 1e-9,
+            "sniper one {sniper_one} vs {want_sniper_one}"
+        );
+        assert!(
+            (rifle_one - want_rifle_one).abs() < 1e-9,
+            "rifle one {rifle_one} vs {want_rifle_one}"
+        );
+        assert!(
+            (smg_one - want_smg_one).abs() < 1e-9,
+            "smg one {smg_one} vs {want_smg_one}"
+        );
+        // From 0.4 * max toward max at 30 Hz: heavier guns ease less far.
+        let step_30 = 1.0_f32 / 30.0;
+        let sniper_mid = viewmodel_air_lag_step_for(0.4 * max, max, step_30, "sniper");
+        let rifle_mid = viewmodel_air_lag_step_for(0.4 * max, max, step_30, "rifle");
+        let smg_mid = viewmodel_air_lag_step_for(0.4 * max, max, step_30, "smg");
+        let want_sniper_mid = 0.4 * max + 0.6 * max * (base * 0.85) / 30.0;
+        let want_rifle_mid = 0.4 * max + 0.6 * max * (base / 30.0);
+        let want_smg_mid = 0.4 * max + 0.6 * max * (base * 1.25) / 30.0;
+        assert!(
+            (sniper_mid - want_sniper_mid).abs() < 1e-9,
+            "sniper mid {sniper_mid} vs {want_sniper_mid}"
+        );
+        assert!(
+            (rifle_mid - want_rifle_mid).abs() < 1e-9,
+            "rifle mid {rifle_mid} vs {want_rifle_mid}"
+        );
+        assert!(
+            (smg_mid - want_smg_mid).abs() < 1e-9,
+            "smg mid {smg_mid} vs {want_smg_mid}"
+        );
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // Large dt lands exactly on the clamped target for every id.
+        for id in all_ids {
+            assert_eq!(
+                viewmodel_air_lag_step_for(0.0, max, 10.0, id),
+                max,
+                "id {id:?}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step_for(max, 0.0, 10.0, id),
+                0.0,
+                "id {id:?}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step_for(0.0, -max, 10.0, id),
+                -max,
+                "id {id:?}"
+            );
+        }
+        // Non-finite or non-positive dt returns clamped current unchanged.
+        for id in all_ids {
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_air_lag_step_for(0.4 * max, max, bad_dt, id),
+                    0.4 * max,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    viewmodel_air_lag_step_for(max * 2.0, 0.0, bad_dt, id),
+                    max,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    viewmodel_air_lag_step_for(-max * 2.0, 0.0, bad_dt, id),
+                    -max,
+                    "id {id:?} dt {bad_dt}"
+                );
+            }
+        }
+        // Non-finite current snaps to the clamped finite target, or to 0.0
+        // when the target is non-finite too.
+        for id in all_ids {
+            let snapped = viewmodel_air_lag_step_for(f32::NAN, 0.6 * max, dt, id);
+            assert!(
+                (snapped - 0.6 * max).abs() < 1e-9,
+                "id {id:?} nan current gave {snapped}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step_for(f32::NAN, f32::NAN, dt, id),
+                0.0,
+                "id {id:?}"
+            );
+        }
+        // Non-finite target leaves current unchanged (clamped).
+        for id in all_ids {
+            for bad_target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let held = viewmodel_air_lag_step_for(0.4 * max, bad_target, dt, id);
+                assert!(
+                    (held - 0.4 * max).abs() < 1e-9,
+                    "id {id:?} target {bad_target} gave {held}"
+                );
+            }
+        }
+        // 120-frame 60 Hz ease in then out: finite, bounded, monotonic, ends
+        // at exactly 0.0, deterministic, and SMG reaches 90% quicker than the
+        // rifle which is quicker than the sniper.
+        let mut nine_frames: Vec<(&str, usize)> = Vec::new();
+        for id in all_ids {
+            let mut lag = 0.0_f32;
+            let mut rise = Vec::new();
+            let mut reached_90 = None;
+            for frame in 1..=120 {
+                let before = lag;
+                lag = viewmodel_air_lag_step_for(lag, max, dt, id);
+                assert_eq!(
+                    lag.to_bits(),
+                    viewmodel_air_lag_step_for(before, max, dt, id).to_bits(),
+                    "id {id:?} frame {frame} nondeterministic"
+                );
+                assert!(lag.is_finite(), "id {id:?} frame {frame} gave {lag}");
+                assert!(
+                    (-max..=max).contains(&lag),
+                    "id {id:?} frame {frame} gave {lag}"
+                );
+                assert!(
+                    lag >= before,
+                    "id {id:?} frame {frame} fell: {lag} < {before}"
+                );
+                if lag >= 0.9 * max && reached_90.is_none() {
+                    reached_90 = Some(frame);
+                }
+                rise.push(lag);
+            }
+            let frames = reached_90.expect("reached 90% of max");
+            nine_frames.push((id, frames));
+            // Replay produces the identical bit pattern.
+            let mut replay = 0.0_f32;
+            for (frame, expected) in (1..=120).zip(rise.iter()) {
+                replay = viewmodel_air_lag_step_for(replay, max, dt, id);
+                assert_eq!(
+                    replay.to_bits(),
+                    expected.to_bits(),
+                    "id {id:?} replay frame {frame}"
+                );
+            }
+            // Ease back out to exact rest.
+            for frame in 1..=120 {
+                let before = lag;
+                lag = viewmodel_air_lag_step_for(lag, 0.0, dt, id);
+                assert!(lag.is_finite(), "id {id:?} decay frame {frame} gave {lag}");
+                assert!(
+                    (-max..=max).contains(&lag),
+                    "id {id:?} decay frame {frame} gave {lag}"
+                );
+                assert!(
+                    lag <= before,
+                    "id {id:?} decay frame {frame} rose: {lag} > {before}"
+                );
+            }
+            assert_eq!(
+                lag, 0.0,
+                "id {id:?} did not settle at exactly 0.0 by frame 120"
+            );
+        }
+        let frames_for = |id: &str| -> usize {
+            nine_frames
+                .iter()
+                .find(|(wid, _)| *wid == id)
+                .map(|(_, f)| *f)
+                .expect("id sampled")
+        };
+        let smg_frames = frames_for("smg");
+        let rifle_frames = frames_for("rifle");
+        let sniper_frames = frames_for("sniper");
+        assert_eq!(smg_frames, 12, "smg frames {smg_frames}");
+        assert_eq!(rifle_frames, 15, "rifle frames {rifle_frames}");
+        assert_eq!(sniper_frames, 17, "sniper frames {sniper_frames}");
+        assert!(
+            smg_frames < rifle_frames,
+            "smg {smg_frames} rifle {rifle_frames}"
+        );
+        assert!(
+            rifle_frames < sniper_frames,
+            "rifle {rifle_frames} sniper {sniper_frames}"
+        );
     }
 
     #[test]
