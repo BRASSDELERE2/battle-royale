@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#802)
+## Client feature/graphics pass (2026-12-15, PRs #394-#804)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4063,6 +4063,35 @@
   `weapon_slots_pop_weapon_scale_per_weapon_and_bounds` and
   `weapon_slots_font_size_for_scales_pop_and_guards` added (existing tests
   unchanged; 731 tests at merge).
+- **Viewmodel idle-sway rate per weapon (#804)**: `game.rs` adds pure
+  `pub fn viewmodel_idle_rate_scale(weapon_id: &str) -> f32` right after
+  `viewmodel_idle_sway`: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle
+  and unknown/empty ids 1.0 (heavy weapons breathe slower and calmer while
+  the SMG drifts a little quicker, matching the pulse-rate mapping used by
+  low-ammo and equip-toast pulses; always finite and positive, bounded
+  [0.8, 1.3]), plus pure
+  `pub fn viewmodel_idle_sway_for(t: f32, moving_amt: f32, weapon_id: &str)
+  -> (f32, f32)`: delegates exactly to unchanged `viewmodel_idle_sway(t,
+  moving_amt, weapon_id)` when `viewmodel_idle_rate_scale(weapon_id) == 1.0`
+  (rifle/unknown/empty); otherwise evaluates `idle_sway(t *
+  viewmodel_idle_rate_scale(weapon_id), moving_amt)` and multiplies
+  componentwise by `viewmodel_idle_scale(weapon_id)` (sniper 0.75, lmg 0.85,
+  shotgun 0.9, smg 1.15, rifle/unknown/empty 1.0). Preserves every guard of
+  `idle_sway`: non-finite `t` or non-finite `moving_amt` -> (0.0, 0.0),
+  exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; bounded
+  `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)` and
+  `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
+  viewmodel_idle_scale(weapon_id)`; finite and deterministic. `update_viewmodel`
+  calls `viewmodel_idle_sway_for(time.elapsed_secs(), bob_amt,
+  &local.weapon.id)` in place of `viewmodel_idle_sway(...)`; `idle_sway`,
+  `viewmodel_idle_scale`, `viewmodel_idle_sway` and constants
+  `IDLE_SWAY_AMP_M = 0.004`, `IDLE_SWAY_RATE_X = 1.3`,
+  `IDLE_SWAY_RATE_Y = 1.9`, `IDLE_SWAY_UP_FACTOR = 0.6` stay unchanged.
+  Module header rate mention, `IDLE_SWAY_RATE_X/Y` constant docs, helper
+  docs and the `update_viewmodel` wiring comment updated; tests
+  `viewmodel_idle_rate_scale_per_weapon_and_catalog` and
+  `viewmodel_idle_sway_for_scales_rate_and_guards` added (existing tests
+  unchanged; 733 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

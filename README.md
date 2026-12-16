@@ -850,7 +850,24 @@ Working, in the current build:
   idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
   steadiest, LMG 0.85x, shotgun 0.9x, SMG 1.15x liveliest, rifle/unknown
   1.0x) and is still exactly zero at t = 0 and at full movement so sprint
-  poses are unchanged, with the same non-finite guards and bounds, the world
+  poses are unchanged, with the same non-finite guards and bounds, and the
+  idle-sway rate (tempo) now scales per weapon via
+  `viewmodel_idle_rate_scale(weapon_id)` (sniper 0.8, shotgun 0.85, lmg 0.9,
+  smg 1.3, rifle/unknown/empty 1.0; finite, positive, bounded [0.8, 1.3])
+  through `viewmodel_idle_sway_for(t, moving_amt, weapon_id)`, which
+  delegates exactly to unchanged `viewmodel_idle_sway` when the rate scale
+  is 1.0 (rifle/unknown/empty) and otherwise evaluates
+  `idle_sway(t * rate_scale, moving_amt)` multiplied componentwise by
+  `viewmodel_idle_scale(weapon_id)` (all guards preserved: non-finite time
+  or movement -> (0, 0), zero at t == 0 and when moving >= 1; bounded by
+  `IDLE_SWAY_AMP_M * viewmodel_idle_scale` right and
+  `IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * viewmodel_idle_scale` up; heavy
+  weapons breathe slower and calmer while the SMG drifts a little quicker,
+  matching the low-ammo/equip-toast pulse-rate mapping; the amplitude
+  multiplier `viewmodel_idle_scale` and base `IDLE_SWAY_*` rates/constants
+  are unchanged), wired into `update_viewmodel` as
+  `viewmodel_idle_sway_for(time.elapsed_secs(), bob_amt, &local.weapon.id)`,
+  the world
   camera gets a
   +6 deg sprint FOV kick on top of the user FOV (while the grapple is
   attached, the FOV speed input includes vertical velocity — total 3D
