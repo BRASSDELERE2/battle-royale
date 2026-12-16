@@ -15,15 +15,18 @@
 //!   base tint unchanged at the trough, 35% lighter toward white at the
 //!   crest; non-finite time returns the base tint), and whose font size
 //!   pops at arm time from the 18 px base up to 21.96 px (factor 1.22,
-//!   decaying linearly back to the base over [`AUDIO_TOAST_POP_S`],
-//!   [`audio_toast_font_size`])). Simultaneously it slides up into place
-//!   via the pure guarded [`audio_toast_slide_px`] helper: at arm
+//!   settling back to the base on an eased quadratic curve over
+//!   [`AUDIO_TOAST_POP_S`], [`audio_toast_font_size_eased`])). Simultaneously
+//!   it slides up into place via the pure guarded
+//!   [`audio_toast_slide_px_eased`] helper: at arm
 //!   (`timer = AUDIO_TOAST_S`) the toast starts [`AUDIO_TOAST_SLIDE_PX`]
-//!   (8 px) below its resting position and slides linearly up to 0 over
+//!   (8 px) below its resting position and settles quadratically up to 0 over
 //!   [`AUDIO_TOAST_POP_S`] (0.24 s), written to the node's
 //!   `UiTransform.translation` y as `+slide` (positive = downward because
 //!   screen Y grows downward); non-finite or settled timers return 0 px,
-//!   bounded `0.0..=AUDIO_TOAST_SLIDE_PX`. During the final fade tail
+//!   bounded `0.0..=AUDIO_TOAST_SLIDE_PX`. The legacy linear
+//!   [`audio_toast_font_size`] and [`audio_toast_slide_px`] helpers remain
+//!   unchanged for compatibility and tests. During the final fade tail
 //!   the toast also drifts upward by up to [`AUDIO_TOAST_EXIT_PX`] (6 px) as
 //!   it fades out via the pure guarded [`audio_toast_exit_px`] helper
 //!   (0 while `timer >= AUDIO_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
@@ -32,7 +35,7 @@
 //!   recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] (12%,
 //!   18 px -> 15.84 px) via the pure guarded
 //!   [`audio_toast_exit_shrink_scale`] multiplier composed with the
-//!   unchanged [`audio_toast_font_size`] pop, so it recedes softly as it
+//!   [`audio_toast_font_size_eased`] pop, so it recedes softly as it
 //!   fades and lifts away. Also [`AudioStats`]
 //!   counters for the debug
 //!   overlay.
@@ -1754,14 +1757,15 @@ pub const AUDIO_TOAST_BASE_FONT_PX: f32 = 18.0;
 pub const AUDIO_TOAST_POP_SCALE_AMP: f32 = 0.22;
 
 /// Duration (seconds) of the audio-toast arm-time font-size pop: the size
-/// decays linearly from the peak back to [`AUDIO_TOAST_BASE_FONT_PX`] over
-/// this window and rests there for the remainder of the toast.
+/// settles from the peak back to [`AUDIO_TOAST_BASE_FONT_PX`] on an eased
+/// quadratic curve over this window via [`audio_toast_font_size_eased`] and
+/// rests there for the remainder of the toast.
 pub const AUDIO_TOAST_POP_S: f32 = 0.24;
 
 /// Vertical settle-slide distance (HUD px) of the audio toast: right when it
-/// arms the text sits this far below its resting position and slides
-/// linearly up to rest over [`AUDIO_TOAST_POP_S`] via
-/// [`audio_toast_slide_px`], in sync with the arm-time font-size pop.
+/// arms the text sits this far below its resting position and settles
+/// quadratically up to rest over [`AUDIO_TOAST_POP_S`] via
+/// [`audio_toast_slide_px_eased`], in sync with the arm-time font-size pop.
 pub const AUDIO_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// Upward exit-float distance (HUD px) of the audio toast during its final
@@ -1867,6 +1871,28 @@ pub fn audio_toast_font_size(timer: f32) -> f32 {
     AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * t)
 }
 
+/// Eased quadratic font size (px) for the audio toggle toast at remaining
+/// `timer` seconds, used by the runtime toast. Non-positive or non-finite
+/// timers return [`AUDIO_TOAST_BASE_FONT_PX`] (18 px) exactly. Otherwise the
+/// toast age is `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
+/// `t = (1.0 - elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, and with
+/// `s = t * t` the size is
+/// `AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * s)`:
+/// peak ~21.96 px right when the toast arms (timer == AUDIO_TOAST_S),
+/// matching the legacy [`audio_toast_font_size`] endpoints, settling faster
+/// through the middle of the pop window with zero slope at the end and
+/// resting at 18 px afterwards. Bounded `18.0..=21.96`, finite,
+/// deterministic, non-increasing as the toast ages. Pure.
+pub fn audio_toast_font_size_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return AUDIO_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (AUDIO_TOAST_S - timer).max(0.0);
+    let t = (1.0 - elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    AUDIO_TOAST_BASE_FONT_PX * (1.0 + AUDIO_TOAST_POP_SCALE_AMP * s)
+}
+
 /// Vertical settle-slide offset (HUD px, positive = downward / below rest)
 /// of the audio toast at remaining `timer` seconds: non-finite timers return
 /// 0.0 (settled); otherwise `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
@@ -1885,6 +1911,31 @@ pub fn audio_toast_slide_px(timer: f32) -> f32 {
     let elapsed = (AUDIO_TOAST_S - timer).max(0.0);
     let t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0);
     AUDIO_TOAST_SLIDE_PX * (1.0 - t)
+}
+
+/// Eased quadratic vertical settle-slide offset (HUD px, positive = downward
+/// / below rest) of the audio toast at remaining `timer` seconds, used by the
+/// runtime toast. Non-finite timers return 0.0 (settled); otherwise
+/// `elapsed = (AUDIO_TOAST_S - timer).max(0.0)` and
+/// `t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0)`, and with
+/// `rest = 1.0 - t` the offset is `AUDIO_TOAST_SLIDE_PX * rest * rest`. At
+/// arm (`timer = AUDIO_TOAST_S`) the toast starts `AUDIO_TOAST_SLIDE_PX`
+/// (8 px) below rest, matching the legacy [`audio_toast_slide_px`] endpoints,
+/// settles faster through the middle of the window with zero slope at the end
+/// and reaches 0 by the end of [`AUDIO_TOAST_POP_S`] (timer
+/// `AUDIO_TOAST_S - AUDIO_TOAST_POP_S` = 0.96 s); timers longer than the
+/// total clamp at the full 8 px offset (already-armed frames) and
+/// settled/negative timers return 0.0. Always finite, bounded
+/// `0.0..=AUDIO_TOAST_SLIDE_PX`, non-decreasing as `timer` grows toward arm
+/// time, deterministic. Pure.
+pub fn audio_toast_slide_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let elapsed = (AUDIO_TOAST_S - timer).max(0.0);
+    let t = (elapsed / AUDIO_TOAST_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    AUDIO_TOAST_SLIDE_PX * rest * rest
 }
 
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
@@ -1914,7 +1965,7 @@ pub fn audio_toast_exit_px(timer: f32) -> f32 {
 /// AUDIO_TOAST_FADE_S` and recedes linearly to `1.0 -
 /// AUDIO_TOAST_EXIT_SHRINK_FRAC` (0.88) as the timer runs from the start of
 /// the fade tail down to 0 (clamping at 0.88 for negative timers).
-/// Multiplied with the unchanged [`audio_toast_font_size`]`(timer)` pop when
+/// Multiplied with the [`audio_toast_font_size_eased`]`(timer)` pop when
 /// driving the pooled node's `FontSize`. Always finite, bounded
 /// `[1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
 /// non-decreasing as `timer` grows, deterministic. Pure.
@@ -2014,11 +2065,12 @@ fn spawn_audio_toast(mut commands: Commands) {
 /// white synced to the pulse via [`audio_toast_tint_at`],
 /// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds with a
 /// gentle breathing alpha pulse ([`audio_toast_pulse_alpha`]) driven by
-/// elapsed time, pop its font size at arm time ([`audio_toast_font_size`],
-/// 18 px up to ~22 px decaying linearly back to 18 px over
-/// [`AUDIO_TOAST_POP_S`]), and drive the synced vertical settle slide
-/// ([`audio_toast_slide_px`]) through `UiTransform.translation` y over the
-/// same pop window, starting 8 px below rest at arm and easing up to 0,
+/// elapsed time, pop its font size at arm time
+/// ([`audio_toast_font_size_eased`], 18 px up to ~22 px easing back to 18 px
+/// on a quadratic curve over [`AUDIO_TOAST_POP_S`]), and drive the synced
+/// vertical settle slide ([`audio_toast_slide_px_eased`]) through
+/// `UiTransform.translation` y over the same pop window, starting 8 px below
+/// rest at arm and easing up to 0,
 /// then float it gently upward during the final fade tail
 /// ([`audio_toast_exit_px`]) by up to 6 px as it fades out, while its font
 /// size also recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] via
@@ -2054,9 +2106,9 @@ fn update_audio_toast(
     }
     let tint = audio_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(
-        audio_toast_font_size(toast.timer) * audio_toast_exit_shrink_scale(toast.timer),
+        audio_toast_font_size_eased(toast.timer) * audio_toast_exit_shrink_scale(toast.timer),
     );
-    let slide = audio_toast_slide_px(toast.timer);
+    let slide = audio_toast_slide_px_eased(toast.timer);
     let exit = audio_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
@@ -3284,6 +3336,244 @@ mod tests {
         assert!(
             (mid_size - 19.98).abs() < 1e-4,
             "mid size {mid_size} != 19.98"
+        );
+    }
+
+    #[test]
+    fn audio_toast_eased_pop_and_slide_settle_quadratically() {
+        let total = AUDIO_TOAST_S;
+        let pop = AUDIO_TOAST_POP_S;
+        let base = AUDIO_TOAST_BASE_FONT_PX;
+        let amp = AUDIO_TOAST_POP_SCALE_AMP;
+        let slide_px = AUDIO_TOAST_SLIDE_PX;
+        assert!((base - 18.0).abs() < 1e-4, "base {base}");
+        assert!((amp - 0.22).abs() < 1e-6, "amp {amp}");
+        assert!((slide_px - 8.0).abs() < 1e-4, "slide {slide_px}");
+
+        // Guards: non-positive or non-finite timers rest at base / 0.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0_f32, -0.05] {
+            assert_eq!(
+                audio_toast_font_size_eased(timer),
+                base,
+                "guarded font at timer {timer}"
+            );
+            assert_eq!(
+                audio_toast_slide_px_eased(timer),
+                0.0,
+                "guarded slide at timer {timer}"
+            );
+        }
+
+        // Arm peak and slide offset are unchanged.
+        let arm_font = audio_toast_font_size_eased(total);
+        assert!(
+            (arm_font - base * (1.0 + amp)).abs() < 1e-4,
+            "arm font {arm_font}"
+        );
+        let arm_slide = audio_toast_slide_px_eased(total);
+        assert!((arm_slide - slide_px).abs() < 1e-4, "arm slide {arm_slide}");
+
+        // Half-way through the pop window: t = 0.5 -> s = 0.25, rest^2 = 0.25.
+        let half_timer = total - pop * 0.5;
+        let half_font = audio_toast_font_size_eased(half_timer);
+        let expect_half_font = base * (1.0 + amp * 0.25);
+        assert!(
+            (half_font - expect_half_font).abs() < 1e-3,
+            "half font {half_font} vs {expect_half_font}"
+        );
+        assert!((half_font - 18.99).abs() < 1e-3, "half font {half_font}");
+        let half_slide = audio_toast_slide_px_eased(half_timer);
+        assert!(
+            (half_slide - slide_px * 0.25).abs() < 1e-4,
+            "half slide {half_slide}"
+        );
+
+        // Quarter elapsed from arm: t = 0.75 -> s = 0.5625.
+        let quarter_timer = total - pop * 0.25;
+        let quarter_font = audio_toast_font_size_eased(quarter_timer);
+        let expect_quarter_font = base * (1.0 + amp * 0.5625);
+        assert!(
+            (quarter_font - expect_quarter_font).abs() < 1e-3,
+            "quarter font {quarter_font} vs {expect_quarter_font}"
+        );
+        assert!(
+            (quarter_font - 20.2275).abs() < 1e-3,
+            "quarter font {quarter_font}"
+        );
+        let quarter_slide = audio_toast_slide_px_eased(quarter_timer);
+        assert!(
+            (quarter_slide - slide_px * 0.5625).abs() < 1e-4,
+            "quarter slide {quarter_slide}"
+        );
+        assert!(
+            (quarter_slide - 4.5).abs() < 1e-4,
+            "quarter slide {quarter_slide}"
+        );
+
+        // Three-quarters elapsed from arm: t = 0.25 -> s = 0.0625.
+        let three_quarter_timer = total - pop * 0.75;
+        let three_quarter_font = audio_toast_font_size_eased(three_quarter_timer);
+        let expect_three_quarter_font = base * (1.0 + amp * 0.0625);
+        assert!(
+            (three_quarter_font - expect_three_quarter_font).abs() < 1e-3,
+            "three-quarter font {three_quarter_font} vs {expect_three_quarter_font}"
+        );
+        assert!(
+            (three_quarter_font - 18.2475).abs() < 1e-3,
+            "three-quarter font {three_quarter_font}"
+        );
+        let three_quarter_slide = audio_toast_slide_px_eased(three_quarter_timer);
+        assert!(
+            (three_quarter_slide - slide_px * 0.0625).abs() < 1e-4,
+            "three-quarter slide {three_quarter_slide}"
+        );
+        assert!(
+            (three_quarter_slide - 0.5).abs() < 1e-4,
+            "three-quarter slide {three_quarter_slide}"
+        );
+
+        // Settled and tail timers rest exactly at base / 0.
+        for timer in [total - pop, 0.2_f32] {
+            let font = audio_toast_font_size_eased(timer);
+            assert!(
+                (font - base).abs() < 1e-4,
+                "settled font at {timer}: {font}"
+            );
+            let slide = audio_toast_slide_px_eased(timer);
+            assert!(slide.abs() < 1e-6, "settled slide at {timer}: {slide}");
+        }
+
+        // Over-armed timers clamp at the arm peak / full offset.
+        let over_font = audio_toast_font_size_eased(total + 1.0);
+        assert!(
+            (over_font - base * (1.0 + amp)).abs() < 1e-4,
+            "over font {over_font}"
+        );
+        let over_slide = audio_toast_slide_px_eased(total + 1.0);
+        assert!(
+            (over_slide - slide_px).abs() < 1e-4,
+            "over slide {over_slide}"
+        );
+
+        // Sweep the pop window as the timer descends from arm to 0: finite,
+        // bounded, non-increasing, never above the legacy linear curve, and
+        // deterministic.
+        let peak_font = base * (1.0 + amp);
+        let mut prev_font = f32::INFINITY;
+        let mut prev_slide = f32::INFINITY;
+        for i in 0..=100 {
+            let timer = total * (1.0 - i as f32 / 99.0);
+            let font = audio_toast_font_size_eased(timer);
+            assert!(font.is_finite(), "non-finite font at timer {timer}");
+            assert!(
+                font >= base - 1e-4 && font <= peak_font + 1e-3,
+                "font {font} out of bounds at timer {timer}"
+            );
+            assert!(
+                font <= prev_font + 1e-4,
+                "font grew as timer descended at {timer}: {font} > {prev_font}"
+            );
+            assert!(
+                font <= audio_toast_font_size(timer) + 1e-4,
+                "eased font above legacy at timer {timer}: {font}"
+            );
+            prev_font = font;
+
+            let slide = audio_toast_slide_px_eased(timer);
+            assert!(slide.is_finite(), "non-finite slide at timer {timer}");
+            assert!(
+                (-1e-4..=slide_px + 1e-4).contains(&slide),
+                "slide {slide} out of bounds at timer {timer}"
+            );
+            assert!(
+                slide <= prev_slide + 1e-4,
+                "slide grew as timer descended at {timer}: {slide} > {prev_slide}"
+            );
+            assert!(
+                slide <= audio_toast_slide_px(timer) + 1e-4,
+                "eased slide above legacy at timer {timer}: {slide}"
+            );
+            prev_slide = slide;
+
+            assert_eq!(
+                font.to_bits(),
+                audio_toast_font_size_eased(timer).to_bits(),
+                "non-deterministic eased font at timer {timer}"
+            );
+            assert_eq!(
+                slide.to_bits(),
+                audio_toast_slide_px_eased(timer).to_bits(),
+                "non-deterministic eased slide at timer {timer}"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_toast_eased_matches_legacy_at_ends_and_settles_faster() {
+        let total = AUDIO_TOAST_S;
+        let pop = AUDIO_TOAST_POP_S;
+
+        // Endpoints match the legacy linear helpers.
+        for timer in [total, total - pop, 0.2_f32, 0.0_f32, total + 1.0] {
+            let eased_font = audio_toast_font_size_eased(timer);
+            let legacy_font = audio_toast_font_size(timer);
+            assert!(
+                (eased_font - legacy_font).abs() < 1e-4,
+                "font endpoint mismatch at timer {timer}: {eased_font} vs {legacy_font}"
+            );
+            let eased_slide = audio_toast_slide_px_eased(timer);
+            let legacy_slide = audio_toast_slide_px(timer);
+            assert!(
+                (eased_slide - legacy_slide).abs() < 1e-4,
+                "slide endpoint mismatch at timer {timer}: {eased_slide} vs {legacy_slide}"
+            );
+        }
+
+        // Strictly inside the legacy curves in the interior: lower font,
+        // smaller slide, settling faster than linear decay.
+        let settled_font = audio_toast_font_size_eased(total - pop);
+        for frac in [0.25_f32, 0.5, 0.75] {
+            let timer = total - pop * frac;
+            let eased_font = audio_toast_font_size_eased(timer);
+            let legacy_font = audio_toast_font_size(timer);
+            assert!(
+                eased_font <= legacy_font - 1e-3,
+                "eased font not faster at frac {frac}: {eased_font} vs {legacy_font}"
+            );
+            assert!(
+                eased_font >= settled_font - 1e-4,
+                "eased font below settled at frac {frac}: {eased_font}"
+            );
+            let eased_slide = audio_toast_slide_px_eased(timer);
+            let legacy_slide = audio_toast_slide_px(timer);
+            assert!(
+                eased_slide <= legacy_slide - 1e-3,
+                "eased slide not faster at frac {frac}: {eased_slide} vs {legacy_slide}"
+            );
+            assert!(
+                eased_slide >= -1e-4,
+                "eased slide negative at frac {frac}: {eased_slide}"
+            );
+        }
+
+        // Runtime composition with the fade-tail exit shrink at half-pop.
+        let mid_timer = total - pop * 0.5;
+        let composed =
+            audio_toast_font_size_eased(mid_timer) * audio_toast_exit_shrink_scale(mid_timer);
+        assert!(
+            (composed - 18.99).abs() < 1e-3,
+            "composed half-pop font {composed} != 18.99"
+        );
+
+        // Deterministic across repeated calls.
+        let probe = total - pop * 0.3;
+        assert_eq!(
+            audio_toast_font_size_eased(probe).to_bits(),
+            audio_toast_font_size_eased(probe).to_bits()
+        );
+        assert_eq!(
+            audio_toast_slide_px_eased(probe).to_bits(),
+            audio_toast_slide_px_eased(probe).to_bits()
         );
     }
 
