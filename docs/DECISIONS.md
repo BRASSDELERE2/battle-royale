@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#975)
+## Client feature/graphics pass (2026-12-15, PRs #394-#977)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6402,6 +6402,35 @@
   tests `grapple_anchor_attach_wobble_eased_rings_down_quadratically` and
   `grapple_anchor_attach_wobble_eased_matches_legacy_at_ends_and_settles_faster`
   added (existing grapple tests unchanged; 922 tests at merge).
+- **Quadratic ease-out muzzle light intensity decay (#977)**: `game.rs`
+  adds documented public pure `pub fn muzzle_light_intensity_eased(
+  weapon_id: &str, timer: f32) -> f32` right after legacy
+  `muzzle_light_intensity`: returns 0.0 for non-finite or non-positive
+  `timer`; otherwise `t = (timer / muzzle_flash_life_s(weapon_id)).clamp(
+  0.0, 1.0)` and it returns `MUZZLE_LIGHT_BASE_INTENSITY *
+  muzzle_light_scale(weapon_id) * t * t` (quadratic ease). Per-weapon peaks
+  at the shot are unchanged (sniper 5600, shotgun 5000, lmg 4400, rifle
+  4000, smg 3000); at half timer (`t = 0.5`, factor 0.25) the intensities
+  are sniper 1400, shotgun 1250, lmg 1100, rifle 1000, smg 750; at quarter
+  window the factor is 0.0625, at three-quarter window 0.5625, and a small
+  tail at `life * 0.05` is `peak * 0.0025` (feathers to zero near expiry).
+  It falls faster right after the shot than the legacy linear ramp and
+  eases to 0 with zero slope as `timer` reaches 0, equals legacy
+  `muzzle_light_intensity` at the endpoints (`timer <= 0` -> 0, `timer >=`
+  window -> peak), stays strictly between 0 and legacy linear inside,
+  bounded `0.0..=peak`, non-decreasing in `timer`, finite, deterministic
+  and pure. `update_viewmodel`'s live muzzle-light block now sets
+  `pl.intensity = muzzle_light_intensity_eased(&local.weapon.id,
+  local.muzzle_timer) * muzzle_light_flicker_for(&local.weapon.id,
+  time.elapsed_secs());` (with an inline comment); flicker tempo
+  (`muzzle_light_flicker_for`), warm-tint helpers, flash lifetime scaling
+  and all other systems stay unchanged. Legacy linear
+  `muzzle_light_intensity` keeps its body/signature unchanged and is marked
+  `#[allow(dead_code)]` as a compatibility/test curve. Module header muzzle
+  paragraph and helper docs updated; tests
+  `muzzle_light_intensity_eased_decays_quadratically` and
+  `muzzle_light_intensity_eased_matches_legacy_at_ends_and_composes_with_flicker`
+  added (existing tests unchanged; 924 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
