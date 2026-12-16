@@ -89,8 +89,10 @@
 //! Post (graphics #4, applied in `apply_quality_to_cameras`): plan rule
 //! Low/Medium = no optional post FX, High = Bloom only (HDR-thresholded,
 //! see `bloom_for_preset`) plus a subtle built-in vignette; CAS strength
-//! scales with render-scale (`cas_strength_for_render_scale`, F4 opt-in,
-//! default off); X1's tonemapping/exposure pin (TonyMcMapface, EV100
+//! scales with render-scale through the eased runtime helper
+//! `cas_strength_for_render_scale_eased` (F4 opt-in, default off; the
+//! legacy linear `cas_strength_for_render_scale` stays for
+//! compatibility/tests); X1's tonemapping/exposure pin (TonyMcMapface, EV100
 //! 9.7) is kept as-is and built on with 1.10 post-saturation grading
 //! (same pass, no extra cost). `BR_PRESET=low|medium|high` forces the
 //! preset for screenshot/bench captures, `BR_AA=` still overrides AA.
@@ -429,8 +431,30 @@ pub const POST_SATURATION: f32 = 1.10;
 /// and CAS extraction also skips strength 0). Only applies when the user
 /// enables CAS (F4, default off — see `QualitySettings::cas_enabled`), so
 /// Low's default frame cost is unchanged.
+#[allow(dead_code)] // legacy linear CAS strength curve kept for compatibility and tests; runtime uses cas_strength_for_render_scale_eased
 pub fn cas_strength_for_render_scale(render_scale: f32) -> f32 {
     ((1.0 - render_scale.clamp(0.5, 1.0)) * 2.4).clamp(0.0, 0.85)
+}
+
+/// CAS sharpening strength tied to render scale, eased with a cubic
+/// smoothstep of the normalized legacy strength. Non-finite scales return
+/// exactly 0.0 (safe no-sharpening fallback instead of NaN). At native
+/// resolution (1.0) the curve has zero slope, so sharpening stays off and
+/// grows softly just below 1.0; at aggressive downscales it approaches the
+/// same 0.85 cap as the legacy linear `cas_strength_for_render_scale`
+/// (0.70 -> ~0.796 vs legacy 0.72, 0.85 -> ~0.328 vs legacy 0.36, 0.95 ->
+/// ~0.046 vs legacy 0.12). Bounded to 0.0..=0.85, continuous and
+/// non-increasing in `render_scale`. Only applies when the user enables CAS
+/// (F4, default off — see `QualitySettings::cas_enabled`), so Low's default
+/// frame cost is unchanged.
+pub fn cas_strength_for_render_scale_eased(render_scale: f32) -> f32 {
+    if !render_scale.is_finite() {
+        return 0.0;
+    }
+    let s = render_scale.clamp(0.5, 1.0);
+    let raw = ((1.0 - s) * 2.4).clamp(0.0, 0.85);
+    let w = (raw / 0.85).clamp(0.0, 1.0);
+    0.85 * w * w * (3.0 - 2.0 * w)
 }
 
 pub fn next_preset(p: QualityPreset) -> QualityPreset {
@@ -2253,7 +2277,7 @@ fn handle_keys(
         info!(
             "CAS sharpening -> {} (strength {:.2} at render_scale {:.2})",
             if settings.cas_enabled { "on" } else { "off" },
-            cas_strength_for_render_scale(settings.render_scale),
+            cas_strength_for_render_scale_eased(settings.render_scale),
             settings.render_scale
         );
         if let Some(t) = toast.as_deref_mut() {
@@ -2445,7 +2469,7 @@ fn apply_quality_to_cameras(
 ) {
     let table = settings.table();
     let fog = settings.fog_falloff();
-    let cas_strength = cas_strength_for_render_scale(settings.render_scale);
+    let cas_strength = cas_strength_for_render_scale_eased(settings.render_scale);
     let cas_effective = settings.cas_enabled && cas_strength > 0.0;
     for (
         entity,
@@ -2887,6 +2911,121 @@ mod tests {
         // Clamped outside the preset range.
         assert_eq!(cas_strength_for_render_scale(2.0), 0.0);
         assert!(cas_strength_for_render_scale(0.1) <= 0.85);
+    }
+
+    #[test]
+    fn cas_strength_eased_settles_smoothly() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(cas_strength_for_render_scale_eased(bad), 0.0);
+        }
+        for scale in [1.0f32, 1.5, 2.0] {
+            assert_eq!(cas_strength_for_render_scale_eased(scale), 0.0);
+        }
+        for scale in [0.5f32, 0.1, 0.0, -1.0] {
+            let v = cas_strength_for_render_scale_eased(scale);
+            assert!((v - 0.85).abs() < 1e-5, "{scale} -> {v}");
+        }
+        let mid_scale = 1.0 - 0.425 / 2.4;
+        let mid = cas_strength_for_render_scale_eased(mid_scale);
+        assert!((mid - cas_strength_for_render_scale(mid_scale)).abs() < 1e-5);
+        assert!((mid - 0.425).abs() < 1e-5, "mid -> {mid}");
+        let q_scale = 1.0 - 0.2125 / 2.4;
+        let q = cas_strength_for_render_scale_eased(q_scale);
+        assert!((q - 0.1328125).abs() < 1e-5, "quarter -> {q}");
+        let t_scale = 1.0 - 0.6375 / 2.4;
+        let t = cas_strength_for_render_scale_eased(t_scale);
+        assert!((t - 0.7171875).abs() < 1e-5, "three-quarter -> {t}");
+        let near = cas_strength_for_render_scale_eased(0.99);
+        assert!(near > 0.0 && near <= 0.01, "near native -> {near}");
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let s = 0.5 + 0.5 * i as f32 / 99.0;
+            let v = cas_strength_for_render_scale_eased(s);
+            assert!(v.is_finite(), "non-finite at {s}");
+            assert!(
+                (-1e-5..=0.85 + 1e-5).contains(&v),
+                "out of range at {s}: {v}"
+            );
+            assert!(v <= prev + 1e-5, "not non-increasing at {s}: {v} > {prev}");
+            prev = v;
+        }
+        let a = cas_strength_for_render_scale_eased(0.83);
+        let b = cas_strength_for_render_scale_eased(0.83);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn cas_strength_eased_matches_legacy_and_smoothsteps_near_native() {
+        let legacy070 = cas_strength_for_render_scale(0.70);
+        assert!((legacy070 - 0.72).abs() < 1e-5);
+        let eased070 = cas_strength_for_render_scale_eased(0.70);
+        assert!(
+            eased070 >= legacy070 + 1e-3,
+            "eased 0.70 {eased070} vs legacy {legacy070}"
+        );
+        assert!(eased070 <= 0.85 + 1e-5);
+
+        let legacy085 = cas_strength_for_render_scale(0.85);
+        let eased085 = cas_strength_for_render_scale_eased(0.85);
+        assert!(
+            eased085 <= legacy085 - 1e-3,
+            "eased 0.85 {eased085} vs legacy {legacy085}"
+        );
+        assert!(eased085 > 0.0);
+
+        let legacy095 = cas_strength_for_render_scale(0.95);
+        let eased095 = cas_strength_for_render_scale_eased(0.95);
+        assert!(
+            eased095 <= legacy095 - 1e-3,
+            "eased 0.95 {eased095} vs legacy {legacy095}"
+        );
+        assert!(eased095 > 0.0 && eased095 <= 0.05, "eased 0.95 {eased095}");
+
+        let legacy100 = cas_strength_for_render_scale(1.0);
+        let eased100 = cas_strength_for_render_scale_eased(1.0);
+        assert!((eased100 - legacy100).abs() < 1e-6);
+
+        let legacy050 = cas_strength_for_render_scale(0.5);
+        let eased050 = cas_strength_for_render_scale_eased(0.5);
+        assert!((eased050 - legacy050).abs() < 1e-6);
+
+        let legacy090 = cas_strength_for_render_scale(0.9);
+        let eased090 = cas_strength_for_render_scale_eased(0.9);
+        assert!(
+            eased090 < legacy090 - 1e-3 && eased090 > 0.0,
+            "eased 0.9 {eased090} vs legacy {legacy090}"
+        );
+
+        let legacy075 = cas_strength_for_render_scale(0.75);
+        let eased075 = cas_strength_for_render_scale_eased(0.75);
+        assert!(
+            eased075 > legacy075 + 1e-3 && eased075 <= 0.85,
+            "eased 0.75 {eased075} vs legacy {legacy075}"
+        );
+
+        for scale in [
+            0.4f32, 0.5, 0.6, 0.645833, 0.7, 0.734375, 0.75, 0.8, 0.8229167, 0.85, 0.9, 0.95, 0.99,
+            1.0, 1.1,
+        ] {
+            let eased = cas_strength_for_render_scale_eased(scale);
+            let legacy = cas_strength_for_render_scale(scale);
+            assert!(eased.is_finite(), "non-finite at {scale}");
+            assert!(
+                (-1e-5..=0.85 + 1e-5).contains(&eased),
+                "out of range at {scale}: {eased}"
+            );
+            let weight = (legacy / 0.85).clamp(0.0, 1.0);
+            if weight == 0.0 || weight == 1.0 || (weight - 0.5).abs() < 1e-6 {
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "parity at {scale}: {eased} vs {legacy}"
+                );
+            }
+        }
+        let a = cas_strength_for_render_scale_eased(0.83);
+        let b = cas_strength_for_render_scale_eased(0.83);
+        assert_eq!(a.to_bits(), b.to_bits());
+        assert_eq!(a.to_bits(), a.to_bits());
     }
 
     #[test]
