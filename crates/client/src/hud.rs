@@ -60,6 +60,10 @@
 //! Every remote is checked each frame and the nearest [`NAMEPLATE_SLOTS`]
 //! visible candidates fill the pool (`nearest_nameplate_ids`), so low-id
 //! far/off-screen/occluded remotes cannot starve nearer high-id players.
+//! Label alpha fades from 1.0 inside 40 m down to 0.55 at 80 m on the cubic
+//! smoothstep runtime helper [`nameplate_far_alpha_eased`] (zero slope at
+//! both thresholds), while the legacy linear [`nameplate_far_alpha`] stays
+//! unchanged for compatibility and tests.
 //!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
@@ -601,7 +605,10 @@
 //!   when a world voxel blocks the camera-to-anchor ray
 //!   ([`nameplate_line_blocked`]); shown only during a live match
 //!   (`lobby_state == 2`) while the local player is alive
-//!   ([`nameplate_live_visible`]).
+//!   ([`nameplate_live_visible`]). Label alpha eases from full opacity at
+//!   40 m to the 0.55 floor at 80 m via the cubic smoothstep
+//!   [`nameplate_far_alpha_eased`] (legacy linear [`nameplate_far_alpha`]
+//!   kept for compatibility and tests).
 
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
@@ -1183,13 +1190,19 @@ pub const NAMEPLATE_SLOTS: usize = 8;
 /// Nameplate anchor height above a remote player's interpolated feet (m):
 /// clears the ~1.8 m torso/head cuboids.
 pub const NAMEPLATE_HEIGHT_M: f32 = 2.2;
-/// Beyond this camera-to-anchor distance (m) a nameplate is hidden.
+/// Beyond this camera-to-anchor distance (m) a nameplate is hidden. Also the
+/// far end of the distance-fade band, where the eased runtime curve
+/// ([`nameplate_far_alpha_eased`]) reaches [`NAMEPLATE_FAR_MIN_ALPHA`].
 pub const NAMEPLATE_MAX_DIST_M: f32 = 80.0;
 /// Distance (m) within which a nameplate keeps full alpha; farther labels
-/// fade linearly down to [`NAMEPLATE_FAR_MIN_ALPHA`] at [`NAMEPLATE_MAX_DIST_M`].
+/// ease down on the cubic smoothstep curve ([`nameplate_far_alpha_eased`],
+/// used by the runtime `update_nameplates`) to [`NAMEPLATE_FAR_MIN_ALPHA`]
+/// at [`NAMEPLATE_MAX_DIST_M`], with zero slope at both thresholds. The
+/// legacy linear curve ([`nameplate_far_alpha`]) shares the same endpoints.
 pub const NAMEPLATE_FADE_NEAR_M: f32 = 40.0;
 /// Alpha floor a nameplate reaches at [`NAMEPLATE_MAX_DIST_M`] (and keeps
-/// beyond it), so distant labels recede without popping.
+/// beyond it), so distant labels recede without popping. The eased runtime
+/// curve settles onto this floor softly (zero slope at the far threshold).
 pub const NAMEPLATE_FAR_MIN_ALPHA: f32 = 0.55;
 /// Line-of-sight slack (m): a raycast hit within this distance of the
 /// nameplate anchor still counts as visible, so the target's own head
@@ -4612,10 +4625,13 @@ pub fn nameplate_color_at(hp_frac: f32, t: f32) -> Color {
 /// (metres).
 ///
 /// Non-finite distances fall back to full alpha (1.0). At or inside
-/// [`NAMEPLATE_FADE_NEAR_M`] (40 m) alpha is 1.0; from there it eases
+/// [`NAMEPLATE_FADE_NEAR_M`] (40 m) alpha is 1.0; from there it fades
 /// linearly down to [`NAMEPLATE_FAR_MIN_ALPHA`] (0.55) at
 /// [`NAMEPLATE_MAX_DIST_M`] (80 m) and is capped there for any farther
-/// distance, so labels recede gently without popping. Pure, no alloc.
+/// distance. Bounded `0.55..=1.0`, non-increasing, finite, deterministic.
+/// Pure, no alloc. Legacy linear curve kept for compatibility and tests;
+/// runtime `update_nameplates` uses [`nameplate_far_alpha_eased`].
+#[allow(dead_code)] // legacy linear nameplate distance-fade curve kept for compatibility and tests; runtime uses nameplate_far_alpha_eased
 pub fn nameplate_far_alpha(dist: f32) -> f32 {
     if !dist.is_finite() || dist <= NAMEPLATE_FADE_NEAR_M {
         return 1.0;
@@ -4623,6 +4639,33 @@ pub fn nameplate_far_alpha(dist: f32) -> f32 {
     let t = ((dist - NAMEPLATE_FADE_NEAR_M) / (NAMEPLATE_MAX_DIST_M - NAMEPLATE_FADE_NEAR_M))
         .clamp(0.0, 1.0);
     1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * t
+}
+
+/// Eased alpha multiplier for a nameplate at camera-to-anchor distance
+/// `dist` (metres), used by the runtime `update_nameplates`.
+///
+/// Same guards as [`nameplate_far_alpha`]: non-finite distances fall back to
+/// full alpha (1.0), and at or inside [`NAMEPLATE_FADE_NEAR_M`] (40 m) alpha
+/// is 1.0. Farther out, `t = (dist - NAMEPLATE_FADE_NEAR_M) /
+/// (NAMEPLATE_MAX_DIST_M - NAMEPLATE_FADE_NEAR_M)` clamped to `0.0..=1.0`,
+/// and the cubic smoothstep `s = t * t * (3.0 - 2.0 * t)` maps the band to
+/// `1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * s`, i.e. `1.0 - 0.45 * s`
+/// ([`NAMEPLATE_FAR_MIN_ALPHA`] 0.55 at [`NAMEPLATE_MAX_DIST_M`] 80 m, and
+/// capped there for any farther distance). Zero slope at both the near and
+/// far thresholds so labels leave full opacity gently and settle softly onto
+/// the 0.55 floor. Matches the legacy linear curve at the endpoints and
+/// midpoint (0.775 at 60 m), holds brighter early (0.9296875 vs 0.8875 at
+/// 50 m) and recedes sooner late (0.6203125 vs 0.6625 at 70 m). Bounded
+/// `0.55..=1.0`, non-increasing in `dist`, finite, deterministic. Pure,
+/// no alloc.
+pub fn nameplate_far_alpha_eased(dist: f32) -> f32 {
+    if !dist.is_finite() || dist <= NAMEPLATE_FADE_NEAR_M {
+        return 1.0;
+    }
+    let t = ((dist - NAMEPLATE_FADE_NEAR_M) / (NAMEPLATE_MAX_DIST_M - NAMEPLATE_FADE_NEAR_M))
+        .clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    1.0 + (NAMEPLATE_FAR_MIN_ALPHA - 1.0) * s
 }
 
 /// Copy `color` with its sRGB alpha replaced by `alpha`.
@@ -7884,8 +7927,10 @@ fn update_hud(
 /// nearer high-id players of a nameplate. Then one pass over the
 /// pool writes `left`/`top`, colour ([`nameplate_color_at`] at the elapsed
 /// `Time` on health / `cfg.max_health`, so low-HP labels pulse red-orange
-/// while high/mid stay flat, with alpha faded by [`nameplate_far_alpha`]
-/// through [`nameplate_with_alpha`]), visibility, and rebuilds the label string via
+/// while high/mid stay flat, with alpha faded by the eased cubic-smoothstep
+/// [`nameplate_far_alpha_eased`] through [`nameplate_with_alpha`]; the
+/// legacy linear [`nameplate_far_alpha`] stays unchanged for compatibility
+/// and tests), visibility, and rebuilds the label string via
 /// [`nameplate_label_with_shield`] (`#id  hp+shield  NNm` when shield > 0,
 /// else `#id  hp  NNm`) only when the slot's id, health, shield or rounded
 /// distance bucket changed. The whole pass hides the pool while a menu
@@ -8151,7 +8196,7 @@ fn update_nameplates(
                 top: c.top,
                 color: nameplate_with_alpha(
                     nameplate_color_at(hp_frac, t),
-                    nameplate_far_alpha(c.dist),
+                    nameplate_far_alpha_eased(c.dist),
                 ),
             });
         }
@@ -20583,6 +20628,123 @@ mod tests {
             assert!(a <= prev + 1e-7, "d={d} a={a} prev={prev} not monotonic");
             prev = a;
         }
+    }
+
+    #[test]
+    fn nameplate_far_alpha_eased_settles_smoothly() {
+        let near = NAMEPLATE_FADE_NEAR_M;
+        let far = NAMEPLATE_MAX_DIST_M;
+        let min_a = NAMEPLATE_FAR_MIN_ALPHA;
+        assert!((near - 40.0).abs() < 1e-6, "near={near}");
+        assert!((far - 80.0).abs() < 1e-6, "far={far}");
+        assert!((min_a - 0.55).abs() < 1e-6, "min_a={min_a}");
+        // Non-finite distances keep full alpha.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(nameplate_far_alpha_eased(bad), 1.0, "bad={bad}");
+        }
+        // Full alpha at and inside the near threshold.
+        for d in [0.0f32, -5.0, near, near * 0.5] {
+            assert!((nameplate_far_alpha_eased(d) - 1.0).abs() < 1e-6, "d={d}");
+        }
+        // Capped at the floor at and beyond the visibility limit.
+        for d in [far, 120.0, 1e6] {
+            assert!(
+                (nameplate_far_alpha_eased(d) - min_a).abs() < 1e-6,
+                "d={d} a={}",
+                nameplate_far_alpha_eased(d)
+            );
+        }
+        // Cubic smoothstep interior: t=0.25 -> s=0.15625, t=0.5 -> s=0.5,
+        // t=0.75 -> s=0.84375.
+        assert!((nameplate_far_alpha_eased(50.0) - 0.9296875).abs() < 1e-5);
+        assert!((nameplate_far_alpha_eased(60.0) - 0.775).abs() < 1e-5);
+        assert!((nameplate_far_alpha_eased(70.0) - 0.6203125).abs() < 1e-5);
+        // Sweep across the fade band: finite, bounded, non-increasing,
+        // deterministic.
+        let mut prev = nameplate_far_alpha_eased(near);
+        for i in 0..100 {
+            let d = near + (far - near) * i as f32 / 99.0;
+            let a = nameplate_far_alpha_eased(d);
+            assert!(a.is_finite(), "d={d} a={a}");
+            assert!(
+                (min_a - 1e-5..=1.0 + 1e-5).contains(&a),
+                "d={d} a={a} out of bounds"
+            );
+            assert!(a <= prev + 1e-5, "d={d} a={a} prev={prev} not monotonic");
+            assert_eq!(a.to_bits(), nameplate_far_alpha_eased(d).to_bits());
+            prev = a;
+        }
+        // Wider sweep from zero to beyond the far threshold.
+        let mut prev = nameplate_far_alpha_eased(0.0);
+        for i in 0..100 {
+            let d = 120.0 * i as f32 / 99.0;
+            let a = nameplate_far_alpha_eased(d);
+            assert!(a.is_finite(), "d={d} a={a}");
+            assert!(
+                (min_a - 1e-5..=1.0 + 1e-5).contains(&a),
+                "d={d} a={a} out of bounds"
+            );
+            assert!(a <= prev + 1e-5, "d={d} a={a} prev={prev} not monotonic");
+            assert_eq!(a.to_bits(), nameplate_far_alpha_eased(d).to_bits());
+            prev = a;
+        }
+    }
+
+    #[test]
+    fn nameplate_far_alpha_eased_matches_legacy_and_smoothsteps_interior() {
+        let near = NAMEPLATE_FADE_NEAR_M;
+        let far = NAMEPLATE_MAX_DIST_M;
+        let min_a = NAMEPLATE_FAR_MIN_ALPHA;
+        // Endpoints and guards match the legacy linear curve.
+        for d in [0.0f32, -5.0, near, far, 120.0] {
+            let eased = nameplate_far_alpha_eased(d);
+            let legacy = nameplate_far_alpha(d);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "d={d} eased={eased} legacy={legacy}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let eased = nameplate_far_alpha_eased(bad);
+            let legacy = nameplate_far_alpha(bad);
+            assert_eq!(eased, 1.0, "bad={bad}");
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "bad={bad} eased={eased} legacy={legacy}"
+            );
+        }
+        // Midpoint parity at 60 m.
+        let mid_eased = nameplate_far_alpha_eased(60.0);
+        let mid_legacy = nameplate_far_alpha(60.0);
+        assert!(
+            (mid_eased - mid_legacy).abs() < 1e-5,
+            "eased={mid_eased} legacy={mid_legacy}"
+        );
+        // Brighter early (50 m), dimmer sooner late (70 m).
+        let early_eased = nameplate_far_alpha_eased(50.0);
+        let early_legacy = nameplate_far_alpha(50.0);
+        assert!(
+            early_eased >= early_legacy + 1e-3 && early_eased <= 1.0 + 1e-5,
+            "eased={early_eased} legacy={early_legacy}"
+        );
+        let late_eased = nameplate_far_alpha_eased(70.0);
+        let late_legacy = nameplate_far_alpha(70.0);
+        assert!(
+            late_eased <= late_legacy - 1e-3 && late_eased >= min_a - 1e-5,
+            "eased={late_eased} legacy={late_legacy}"
+        );
+        // Composition with nameplate_with_alpha keeps RGB and carries eased alpha.
+        let base = Color::srgb(1.0, 0.5, 0.25);
+        let eased_alpha = nameplate_far_alpha_eased(70.0);
+        let faded = nameplate_with_alpha(base, eased_alpha).to_srgba();
+        assert!((faded.red - 1.0).abs() < 1e-4, "{faded:?}");
+        assert!((faded.green - 0.5).abs() < 1e-4, "{faded:?}");
+        assert!((faded.blue - 0.25).abs() < 1e-4, "{faded:?}");
+        assert!((faded.alpha - eased_alpha).abs() < 1e-5, "{faded:?}");
+        // Deterministic repeated results.
+        let a = nameplate_far_alpha_eased(55.0);
+        let b = nameplate_far_alpha_eased(55.0);
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 
     #[test]
