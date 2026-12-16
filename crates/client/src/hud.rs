@@ -183,7 +183,15 @@
 //!   [`crosshair_hit_pop_event`]`(hitmarker_timer, weapon_id, killed)` while
 //!   body hits delegate exactly to the unchanged [`crosshair_hit_pop_for`]
 //!   (kill peaks: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px; max sniper
-//!   kill 8.125 px), and the gap clamp uses
+//!   kill 8.125 px). The live HUD now drives this tick pop on the cubic
+//!   smoothstep eased helpers [`crosshair_hit_pop_eased`] /
+//!   [`crosshair_hit_pop_for_eased`] / [`crosshair_hit_pop_event_eased`]:
+//!   the pop matches the linear ramp at both endpoints and the midpoint,
+//!   stays wider early and snaps closed with zero slope near expiry, while
+//!   the full-timer peaks are unchanged. The legacy linear helpers
+//!   [`crosshair_hit_pop`], [`crosshair_hit_pop_for`] and
+//!   [`crosshair_hit_pop_event`] stay unchanged for compatibility and tests.
+//!   The gap clamp uses
 //!   [`crosshair_hit_pop_cap_for`]`(weapon_id, killed)` (body cap
 //!   `CROSS_HIT_POP_PX * scale`, kill cap 1.25x); non-finite or non-positive
 //!   timers still add 0.0 px. The resting gap
@@ -3529,11 +3537,35 @@ pub fn crosshair_gap_for(
 /// * CROSS_HIT_POP_PX` — full [`CROSS_HIT_POP_PX`] right at hit confirm,
 /// decaying linearly to 0 when the hitmarker expires. Bounded
 /// `[0, CROSS_HIT_POP_PX]` and non-decreasing in `hitmarker_timer`.
+#[allow(dead_code)] // legacy linear crosshair hit-pop curve kept for compatibility and tests; runtime uses crosshair_hit_pop_eased
 pub fn crosshair_hit_pop(hitmarker_timer: f32) -> f32 {
     if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
         0.0
     } else {
         (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0) * CROSS_HIT_POP_PX
+    }
+}
+
+/// Eased crosshair tick gap (HUD px) contributed by a confirmed hit.
+///
+/// Same guards and bounds as [`crosshair_hit_pop`] (0 when `hitmarker_timer`
+/// is non-positive or non-finite, clamped to full [`CROSS_HIT_POP_PX`] at and
+/// beyond [`CROSS_HIT_POP_S`]), but the decay is a cubic smoothstep
+/// `s = f * f * (3 - 2 * f)` on `f = (hitmarker_timer / CROSS_HIT_POP_S)
+/// .clamp(0, 1)`, returning `s * CROSS_HIT_POP_PX`. The pop matches the legacy
+/// linear ramp at the midpoint (`f = 0.5`) and at both endpoints, stays wider
+/// early (`f = 0.75` gives `0.84375 * CROSS_HIT_POP_PX`) and settles more
+/// gently near expiry (`f = 0.25` gives `0.15625 * CROSS_HIT_POP_PX`), with
+/// zero slope at hit confirm/full and at expiry. Bounded
+/// `[0, CROSS_HIT_POP_PX]` and non-decreasing in `hitmarker_timer`, finite
+/// and deterministic. Pure.
+pub fn crosshair_hit_pop_eased(hitmarker_timer: f32) -> f32 {
+    if !hitmarker_timer.is_finite() || hitmarker_timer <= 0.0 {
+        0.0
+    } else {
+        let f = (hitmarker_timer / CROSS_HIT_POP_S).clamp(0.0, 1.0);
+        let s = f * f * (3.0 - 2.0 * f);
+        s * CROSS_HIT_POP_PX
     }
 }
 
@@ -3556,8 +3588,18 @@ pub fn crosshair_hit_pop_weapon_scale(weapon_id: &str) -> f32 {
 /// [`crosshair_hit_pop_weapon_scale`]`(weapon_id)`. Non-positive or
 /// non-finite timers still return 0.0; bounded `[0.0, CROSS_HIT_POP_PX *
 /// scale]`. Finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear crosshair hit-pop curve kept for compatibility and tests; runtime uses crosshair_hit_pop_for_eased
 pub fn crosshair_hit_pop_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
     crosshair_hit_pop(hitmarker_timer) * crosshair_hit_pop_weapon_scale(weapon_id)
+}
+
+/// Eased crosshair hit-confirm tick pop (px) for `weapon_id`:
+/// [`crosshair_hit_pop_eased`]`(hitmarker_timer)` scaled by
+/// [`crosshair_hit_pop_weapon_scale`]`(weapon_id)`. Non-positive or
+/// non-finite timers still return 0.0; bounded `[0.0, CROSS_HIT_POP_PX *
+/// scale]`. Finite and deterministic. Pure.
+pub fn crosshair_hit_pop_for_eased(hitmarker_timer: f32, weapon_id: &str) -> f32 {
+    crosshair_hit_pop_eased(hitmarker_timer) * crosshair_hit_pop_weapon_scale(weapon_id)
 }
 
 /// Crosshair hit-confirm tick pop (px) for a hit event: `killed == false`
@@ -3569,11 +3611,28 @@ pub fn crosshair_hit_pop_for(hitmarker_timer: f32, weapon_id: &str) -> f32 {
 /// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST]` (kill
 /// peaks: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px; absolute max sniper
 /// kill 8.125 px). Finite and deterministic. Pure.
+#[allow(dead_code)] // legacy linear crosshair hit-pop curve kept for compatibility and tests; runtime uses crosshair_hit_pop_event_eased
 pub fn crosshair_hit_pop_event(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
     if !killed {
         return crosshair_hit_pop_for(hitmarker_timer, weapon_id);
     }
     crosshair_hit_pop_for(hitmarker_timer, weapon_id) * HIT_KILL_POP_BOOST
+}
+
+/// Eased crosshair hit-confirm tick pop (px) for a hit event:
+/// `killed == false` delegates exactly to [`crosshair_hit_pop_for_eased`]
+/// (body hits unchanged); a kill confirm (`killed == true`) multiplies the
+/// eased tick pop by [`HIT_KILL_POP_BOOST`] (1.25), so the ticks kick out
+/// further on an eliminating hit. Non-positive or non-finite timers still
+/// return 0.0; bounded `[0.0, CROSS_HIT_POP_PX *
+/// crosshair_hit_pop_weapon_scale(weapon_id) * HIT_KILL_POP_BOOST]` (kill
+/// peaks unchanged: rifle 6.25 px, sniper 7.8125 px, SMG 5.3125 px; absolute
+/// max sniper kill 8.125 px). Finite and deterministic. Pure.
+pub fn crosshair_hit_pop_event_eased(hitmarker_timer: f32, weapon_id: &str, killed: bool) -> f32 {
+    if !killed {
+        return crosshair_hit_pop_for_eased(hitmarker_timer, weapon_id);
+    }
+    crosshair_hit_pop_for_eased(hitmarker_timer, weapon_id) * HIT_KILL_POP_BOOST
 }
 
 /// Upper bound (px) on the crosshair tick pop for `weapon_id` at hit event
@@ -7315,15 +7374,16 @@ fn update_hud(
     // Dynamic crosshair: weapon-scaled resting gap plus spread from
     // horizontal speed, recoil/muzzle heat and airtime; wider + dimmed while
     // reloading, hidden while the HUD is hidden (menu open / F10 toggle) or
-    // while dead. Confirmed hits add the weapon-scaled tick pop, boosted by
-    // HIT_KILL_POP_BOOST on a kill confirm, clamped to the matching scaled
-    // (and kill-boosted) cap. Only Val/Color writes, no allocation.
+    // while dead. Confirmed hits add the weapon-scaled eased smoothstep tick
+    // pop over the hitmarker window, boosted by HIT_KILL_POP_BOOST on a kill
+    // confirm, clamped to the matching scaled (and kill-boosted) cap. Only
+    // Val/Color writes, no allocation.
     let hs = if local.state.vel.x.is_finite() && local.state.vel.z.is_finite() {
         local.state.vel.x.hypot(local.state.vel.z)
     } else {
         0.0
     };
-    let hit_pop = crosshair_hit_pop_event(
+    let hit_pop = crosshair_hit_pop_event_eased(
         local.hitmarker_timer,
         &local.weapon.id,
         local.last_hit_killed,
@@ -10620,6 +10680,171 @@ mod tests {
         let smg_kill = crosshair_hit_pop_cap_for("smg", true);
         assert!((smg_body - 4.25).abs() < 1e-5, "smg body={smg_body}");
         assert!((smg_kill - 5.3125).abs() < 1e-5, "smg kill={smg_kill}");
+    }
+
+    #[test]
+    fn crosshair_hit_pop_eased_settles_smoothly() {
+        let px = CROSS_HIT_POP_PX;
+        let dur = CROSS_HIT_POP_S;
+        let boost = HIT_KILL_POP_BOOST;
+        assert!((px - 5.0).abs() < 1e-6, "px={px}");
+        assert!((dur - 0.1).abs() < 1e-6, "dur={dur}");
+        assert!((boost - 1.25).abs() < 1e-6, "boost={boost}");
+        // Guards: inactive and non-finite timers add nothing.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+            let p = crosshair_hit_pop_eased(t);
+            assert_eq!(p, 0.0, "timer={t} pop={p}");
+        }
+        // Hold at and beyond the hitmarker window: full pop.
+        for t in [dur, dur * 2.0] {
+            let p = crosshair_hit_pop_eased(t);
+            assert!((p - px).abs() < 1e-5, "timer={t} pop={p}");
+        }
+        // Smoothstep interior points: wider early, parity at midpoint,
+        // gentler near expiry.
+        let early = crosshair_hit_pop_eased(dur * 0.75);
+        assert!((early - px * 0.84375).abs() < 1e-5, "early={early}");
+        let mid = crosshair_hit_pop_eased(dur * 0.5);
+        assert!((mid - px * 0.5).abs() < 1e-5, "mid={mid}");
+        let late = crosshair_hit_pop_eased(dur * 0.25);
+        assert!((late - px * 0.15625).abs() < 1e-5, "late={late}");
+        // Sweep the whole window: finite, bounded, non-decreasing and
+        // deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let t = dur * i as f32 / 99.0;
+            let p = crosshair_hit_pop_eased(t);
+            assert!(p.is_finite(), "i={i} pop={p}");
+            assert!(
+                (-1e-5..=px + 1e-5).contains(&p),
+                "i={i} pop={p} outside 0..={px}"
+            );
+            assert!(p >= prev - 1e-5, "i={i} pop={p} below prev={prev}");
+            let again = crosshair_hit_pop_eased(t);
+            assert_eq!(p.to_bits(), again.to_bits(), "i={i} not deterministic");
+            prev = p;
+        }
+        // Per-weapon scaling matches the legacy weapon scale exactly.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let got = crosshair_hit_pop_for_eased(dur * 0.5, id);
+            let expected = px * 0.5 * crosshair_hit_pop_weapon_scale(id);
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "id={id} got={got} expected={expected}"
+            );
+            for t in [f32::NAN, 0.0, -0.1] {
+                let p = crosshair_hit_pop_for_eased(t, id);
+                assert_eq!(p, 0.0, "id={id} t={t} pop={p}");
+            }
+        }
+        // Event helpers: body parity, kill boost, unchanged kill peaks.
+        for id in ["rifle", "sniper", "smg"] {
+            let body = crosshair_hit_pop_event_eased(dur * 0.75, id, false);
+            let base = crosshair_hit_pop_for_eased(dur * 0.75, id);
+            assert!(
+                (body - base).abs() < 1e-6,
+                "id={id} body={body} base={base}"
+            );
+            let kill = crosshair_hit_pop_event_eased(dur * 0.75, id, true);
+            let expected = base * boost;
+            assert!(
+                (kill - expected).abs() < 1e-6,
+                "id={id} kill={kill} expected={expected}"
+            );
+        }
+        let sniper_kill = crosshair_hit_pop_event_eased(dur, "sniper", true);
+        assert!(
+            (sniper_kill - px * 1.25 * boost).abs() < 1e-5,
+            "sniper kill={sniper_kill}"
+        );
+        assert_eq!(crosshair_hit_pop_event_eased(0.0, "sniper", true), 0.0);
+    }
+
+    #[test]
+    fn crosshair_hit_pop_eased_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let px = CROSS_HIT_POP_PX;
+        let dur = CROSS_HIT_POP_S;
+        let boost = HIT_KILL_POP_BOOST;
+        assert!((px - 5.0).abs() < 1e-6, "px={px}");
+        assert!((dur - 0.1).abs() < 1e-6, "dur={dur}");
+        assert!((boost - 1.25).abs() < 1e-6, "boost={boost}");
+        // Base endpoints and guards match the legacy linear curve.
+        for t in [0.0f32, -0.05, dur, dur * 2.0] {
+            let eased = crosshair_hit_pop_eased(t);
+            let legacy = crosshair_hit_pop(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased={eased} legacy={legacy}"
+            );
+        }
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let eased = crosshair_hit_pop_eased(t);
+            let legacy = crosshair_hit_pop(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased={eased} legacy={legacy}"
+            );
+        }
+        // Midpoint parity, wider early, gentler near expiry.
+        let eased_mid = crosshair_hit_pop_eased(dur * 0.5);
+        let legacy_mid = crosshair_hit_pop(dur * 0.5);
+        assert!(
+            (eased_mid - legacy_mid).abs() < 1e-5,
+            "mid eased={eased_mid} legacy={legacy_mid}"
+        );
+        let eased_early = crosshair_hit_pop_eased(dur * 0.75);
+        let legacy_early = crosshair_hit_pop(dur * 0.75);
+        assert!(
+            eased_early >= legacy_early + 1e-3 && eased_early <= px + 1e-5,
+            "early eased={eased_early} legacy={legacy_early}"
+        );
+        let eased_late = crosshair_hit_pop_eased(dur * 0.25);
+        let legacy_late = crosshair_hit_pop(dur * 0.25);
+        assert!(
+            eased_late <= legacy_late - 1e-3 && eased_late >= -1e-5,
+            "late eased={eased_late} legacy={legacy_late}"
+        );
+        // Per-weapon event parity on endpoints, midpoint and interior shifts.
+        for id in ["sniper", "smg", "rifle"] {
+            for killed in [false, true] {
+                for t in [0.0f32, dur, dur * 2.0] {
+                    let eased = crosshair_hit_pop_event_eased(t, id, killed);
+                    let legacy = crosshair_hit_pop_event(t, id, killed);
+                    assert!(
+                        (eased - legacy).abs() < 1e-6,
+                        "id={id} killed={killed} t={t} eased={eased} legacy={legacy}"
+                    );
+                }
+                let eased_mid = crosshair_hit_pop_event_eased(dur * 0.5, id, killed);
+                let legacy_mid = crosshair_hit_pop_event(dur * 0.5, id, killed);
+                assert!(
+                    (eased_mid - legacy_mid).abs() < 1e-5,
+                    "id={id} killed={killed} mid eased={eased_mid} legacy={legacy_mid}"
+                );
+                let eased_early = crosshair_hit_pop_event_eased(dur * 0.75, id, killed);
+                let legacy_early = crosshair_hit_pop_event(dur * 0.75, id, killed);
+                assert!(
+                    eased_early >= legacy_early + 1e-3,
+                    "id={id} killed={killed} early eased={eased_early} legacy={legacy_early}"
+                );
+                let eased_late = crosshair_hit_pop_event_eased(dur * 0.25, id, killed);
+                let legacy_late = crosshair_hit_pop_event(dur * 0.25, id, killed);
+                assert!(
+                    eased_late <= legacy_late - 1e-3,
+                    "id={id} killed={killed} late eased={eased_late} legacy={legacy_late}"
+                );
+            }
+        }
+        // Deterministic bit-for-bit repeat at interior kill and body samples.
+        for (t, id, killed) in [(dur * 0.3, "smg", true), (dur * 0.3, "rifle", false)] {
+            let first = crosshair_hit_pop_event_eased(t, id, killed);
+            let second = crosshair_hit_pop_event_eased(t, id, killed);
+            assert_eq!(
+                first.to_bits(),
+                second.to_bits(),
+                "id={id} killed={killed} t={t} not deterministic"
+            );
+        }
     }
 
     #[test]
