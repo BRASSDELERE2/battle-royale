@@ -663,26 +663,49 @@ Working, in the current build:
   non-finite time settles at the midpoint), dead players never pulse and
   fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and valid reload
   heating still wins over the pulse; the big bottom-right ammo counter also
-  pops its font size from the 42 px base up to ~50 px (`42 * 1.18 = 49.56
-  px`) when a reload completes, driven by the same `reload_flash_timer` as
-  the reload-bar completion flash and decaying linearly back to 42 px over
-  its flash window (a non-finite or non-positive timer shows the base
-  size), and that completion flash window is now per-weapon:
+  pops its font size from the 42 px base (`AMMO_BASE_FONT_PX`) up to ~50 px
+  (`42 * 1.18 = 49.56 px`) when a reload completes, driven by the same
+  `reload_flash_timer` as the reload-bar completion flash and now settling
+  quadratically back to 42 px over its flash window via the runtime eased
+  pure helpers `ammo_font_size_eased(reload_flash_timer)` and
+  `ammo_font_size_for_eased(reload_flash_timer, weapon_id)`: non-finite or
+  non-positive timers return the 42 px base, otherwise
+  `t = (timer / window).clamp(0.0, 1.0)` (base window
+  `RELOAD_COMPLETE_FLASH_S = 0.18` s; the per-weapon helper uses
+  `reload_flash_duration_for(weapon_id)` unless
+  `reload_flash_duration_scale(weapon_id) == 1.0`, in which case it
+  delegates exactly to `ammo_font_size_eased`), `s = t * t`, and the size
+  is `42 * (1.0 + AMMO_RELOAD_POP_SCALE_AMP * s)` with
+  `AMMO_RELOAD_POP_SCALE_AMP = 0.18`; the peak is unchanged at 49.56 px
+  at full/over-long timers, while half-window size softens to 43.89 px
+  (`s = 0.25`), quarter-window 42.4725 px (`s = 0.0625`), three-quarter
+  window 46.2525 px (`s = 0.5625`) and settled 42 px, so the eased curve
+  matches the legacy linear helpers at both endpoints, settles faster
+  right after reload completion with zero slope as the timer drains to 0,
+  stays strictly inside the legacy curve between them, is bounded
+  `42.0..=49.56`, non-decreasing in timer and finite/deterministic/pure,
+  and that completion flash window is now per-weapon:
   `reload_flash_duration_scale(weapon_id)` returns sniper 1.25, shotgun
   1.15, lmg 1.1, smg 0.85 and rifle/unknown/empty 1.0, and
   `reload_flash_duration_for(weapon_id)` = `RELOAD_COMPLETE_FLASH_S * scale`
   gives the flash lifetime (base 0.18 s; sniper 0.225 s, shotgun 0.207 s,
   lmg 0.198 s, smg 0.153 s; bounds 0.153..=0.225), with
   `reload_flash_alpha_for` / `reload_flash_color_for` handling the bar
-  flash opacity/colour and `ammo_font_size_for` giving the big ammo digits
-  the matching per-weapon punch window (peak 49.56 px, base 42 px) - each
-  delegates exactly to the unchanged base helper (`reload_flash_alpha`,
-  `reload_flash_color`, `ammo_font_size`) for rifle/unknown/empty ids -
-  wired in `update_reload_bar` (which arms `reload_flash_timer =
+  flash opacity/colour and `ammo_font_size_for_eased` giving the big ammo
+  digits the matching per-weapon quadratic punch window (peak 49.56 px,
+  base 42 px) - the per-weapon helpers (`reload_flash_alpha_for`,
+  `reload_flash_color_for`, `ammo_font_size_for_eased`) each delegate
+  exactly to their unchanged base counterpart (`reload_flash_alpha`,
+  `reload_flash_color`, `ammo_font_size_eased`) for rifle/unknown/empty
+  ids - wired in `update_reload_bar` (which arms `reload_flash_timer =
   reload_flash_duration_for(weapon_id)` from `LocalPlayer.weapon.id`) and
-  `update_hud`'s ammo branch, while the low-ammo colour pulse, reload
-  state text, ammo subline text and existing base helpers/constants stay
-  unchanged), plus an
+  `update_hud`'s ammo branch as `FontSize::Px(ammo_font_size_for_eased(
+  hud.reload_flash_timer, &local.weapon.id))`, while the ammo colour/
+  low-ammo pulse, reload state text, reload bar, ammo subline text and
+  existing base helpers/constants stay unchanged and the legacy linear
+  `ammo_font_size` / `ammo_font_size_for` keep their bodies/signatures
+  unchanged and are marked `#[allow(dead_code)]` as compatibility/test
+  curves), plus an
   owned-weapon slot strip
   on a compact 14 px line under the ammo subline in the bottom-right
   panel, e.g. `[1 RIFLE 30]  2 SMG 18`: one segment per owned weapon in
@@ -952,7 +975,7 @@ Working, in the current build:
   weapons keep the pale-gold confirmation on screen longer while the SMG's
   snaps past quicker), while menus, the F10-hidden HUD and death clear
   the completion edge so no flash is armed; the ammo-digit punch uses the
-  same window via `ammo_font_size_for`), compass, zone timer, a colour-coded kill feed
+  same window via `ammo_font_size_for_eased`), compass, zone timer, a colour-coded kill feed
   (5 pooled rows:
   own kills gold and naming the equipped weapon, e.g.
   `You > RIPPER SMG > kill confirmed` (weapon name trimmed and uppercased;
@@ -1669,11 +1692,28 @@ Working, in the current build:
   `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S * scale` = 10.0/s * scale, so heavy
   weapons trail into and out of the strafe lag a little slower while the
   SMG snaps quicker, and rifle/unknown/empty ids reproduce
-  `viewmodel_strafe_lag_step` exactly), wired into `update_viewmodel` as
+  `viewmodel_strafe_lag_step` exactly), with the lag target now the
+  signed cubic smoothstep pure helper
+  `viewmodel_strafe_lag_target_eased(lateral_speed)` instead of the legacy
+  linear `viewmodel_strafe_lag_target`: non-finite speeds return 0.0,
+  otherwise `u = (lateral_speed / STRAFE_REF_SPEED_MPS).clamp(-1.0, 1.0)`,
+  `a = |u|`, smoothstep magnitude `m = a * a * (3.0 - 2.0 * a)`, signed
+  `signed = if u < 0.0 { -m } else { m }` (exact 0.0 at `u == 0.0`), and
+  target `-signed * VIEWMODEL_STRAFE_LAG_MAX_M` (`STRAFE_REF_SPEED_MPS =
+  5.0`, `VIEWMODEL_STRAFE_LAG_MAX_M = 0.012`), so saturated endpoints are
+  unchanged (`|speed| >= STRAFE_REF_SPEED_MPS` -> -MAX at +REF, +MAX at
+  -REF, equal to legacy with zero slope at the caps), magnitudes are
+  `0.15625 * MAX` at `0.25 * REF` (softer than legacy 0.25), `0.5 * MAX`
+  at `0.5 * REF` (equal to legacy) and `0.84375 * MAX` at `0.75 * REF`
+  (slightly above legacy 0.75), with zero slope at rest, sign preserved
+  (positive lateral -> negative offset), bounded `-MAX..=MAX`,
+  finite/deterministic/pure, and the legacy linear
+  `viewmodel_strafe_lag_target` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]`, wired into `update_viewmodel` as
   `viewmodel_strafe_lag_step_for(viewmodel.strafe_lag, lag_target, dt,
-  &local.weapon.id)`, with the lag amplitude/target
-  (`VIEWMODEL_STRAFE_LAG_MAX_M`, `viewmodel_strafe_lag_target`), the base
-  `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S` rate and `viewmodel_lag_scale`
+  &local.weapon.id)` with `lag_target =
+  viewmodel_strafe_lag_target_eased(lateral)` when alive else 0.0, and the
+  base `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S` rate and `viewmodel_lag_scale`
   unchanged), a sprint pose (while
   sprinting the weapon eases down 0.025 m, back 0.010 m and cants 0.08 rad
   about the view axis, returning when not sprinting; the carry pose scales
@@ -1705,11 +1745,29 @@ Working, in the current build:
   `VIEWMODEL_AIR_LAG_RESPONSE_PER_S * scale` = 9.0/s * scale, so heavy
   weapons trail into and out of airborne lag a little slower while the SMG
   snaps quicker, and rifle/unknown/empty ids reproduce
-  `viewmodel_air_lag_step` exactly), wired into `update_viewmodel` as
+  `viewmodel_air_lag_step` exactly), with the lag target now the signed
+  cubic smoothstep pure helper
+  `viewmodel_air_lag_target_eased(vertical_speed, grounded)` instead of
+  the legacy linear `viewmodel_air_lag_target`: grounded or non-finite
+  speeds return 0.0, otherwise
+  `u = (vertical_speed / VIEWMODEL_AIR_LAG_REF_SPEED_MPS).clamp(-1.0, 1.0)`,
+  `a = |u|`, smoothstep magnitude `m = a * a * (3.0 - 2.0 * a)`, signed
+  `signed = if u < 0.0 { -m } else { m }` (exact 0.0 at `u == 0.0`), and
+  target `-signed * VIEWMODEL_AIR_LAG_MAX_M` (max 0.010, ref 8.0 m/s), so
+  saturated endpoints are unchanged (`|speed| >= REF` -> -MAX at +REF,
+  +MAX at -REF, equal to legacy with zero slope at the caps), magnitudes
+  are `0.15625 * MAX` at `0.25 * REF` (softer than legacy 0.25), `0.5 *
+  MAX` at `0.5 * REF` (equal to legacy) and `0.84375 * MAX` at `0.75 *
+  REF` (slightly above legacy 0.75), with zero slope at rest, sign
+  preserved (positive upward speed -> negative offset), bounded
+  `-MAX..=MAX`, finite/deterministic/pure, and the legacy linear
+  `viewmodel_air_lag_target` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]`, wired into `update_viewmodel` as
   `viewmodel_air_lag_step_for(viewmodel.air_lag, air_target, dt,
-  &local.weapon.id)`, with lag amplitude/target (`VIEWMODEL_AIR_LAG_MAX_M`,
-  `VIEWMODEL_AIR_LAG_REF_SPEED_MPS`, `viewmodel_air_lag_target`) and
-  `viewmodel_lag_scale` unchanged), and dry firing on
+  &local.weapon.id)` with `air_target =
+  viewmodel_air_lag_target_eased(local.state.vel.y,
+  local.state.grounded)` when alive else 0.0, and `viewmodel_lag_scale`
+  unchanged), and dry firing on
   an empty magazine or mid-reload adds a small decaying viewmodel dip/back nudge
   (up to 0.018 m down and 0.012 m back, linear decay 7/s settling in
   ~143 ms) without kicking the camera; the click nudge scales per equipped
