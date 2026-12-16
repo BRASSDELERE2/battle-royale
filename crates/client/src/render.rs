@@ -27,6 +27,10 @@
 //! linearly over its last [`RENDER_TOAST_FADE_S`] seconds with a gentle
 //! breathing alpha pulse ([`render_toast_pulse_alpha`],
 //! [`RENDER_TOAST_PULSE_MIN`] trough at [`RENDER_TOAST_PULSE_RAD_PER_S`]).
+//! The tint also gently brightens toward white in sync with the pulse via
+//! [`render_toast_tint_at`] ([`RENDER_TOAST_TINT_CREST_PULL`] = 0.35: base
+//! kind colour unchanged at the trough, 35% lighter toward white at the
+//! crest; non-finite time returns the base tint).
 //! Its font size also pops at arm time, from the 18 px base
 //! ([`RENDER_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22,
 //! [`RENDER_TOAST_POP_SCALE_AMP`]), decaying linearly back to 18 px over
@@ -474,6 +478,11 @@ pub const RENDER_TOAST_FOG_RGB: [f32; 3] = [0.78, 0.88, 1.0];
 /// White fallback text tint for unknown or empty render toast text.
 pub const RENDER_TOAST_DEFAULT_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 
+/// Fractional pull of each render-toast channel toward white at the crest of
+/// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
+/// sync with [`render_toast_pulse_alpha`] via [`render_toast_tint_at`].
+pub const RENDER_TOAST_TINT_CREST_PULL: f32 = 0.35;
+
 /// Text shown in the render toast after F2 changes the quality preset.
 pub fn quality_toast_line(preset: QualityPreset) -> String {
     format!("QUALITY {}", preset_name(preset).to_uppercase())
@@ -582,6 +591,29 @@ pub fn render_toast_tint_rgb(text: &str) -> [f32; 3] {
     }
 }
 
+/// Text tint RGB for the graphics hotkey toast line `text` at time `t`
+/// seconds: the setting-kind base tint [`render_toast_tint_rgb`]`(text)`
+/// gently brightens toward white `[1.0, 1.0, 1.0]` in sync with
+/// [`render_toast_pulse_alpha`] via `s = 0.5 + 0.5 * sin(t *
+/// RENDER_TOAST_PULSE_RAD_PER_S)`: each channel is `base + (1.0 - base) *
+/// RENDER_TOAST_TINT_CREST_PULL * s`, so at the pulse trough the base kind
+/// colour is unchanged and at the crest it is 35% lighter. Non-finite `t`
+/// returns the base tint exactly. Always finite, every channel in `0.0..=1.0`,
+/// periodic with `TAU / RENDER_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn render_toast_tint_at(text: &str, t: f32) -> [f32; 3] {
+    let base = render_toast_tint_rgb(text);
+    if !t.is_finite() {
+        return base;
+    }
+    let s = 0.5 + 0.5 * (t * RENDER_TOAST_PULSE_RAD_PER_S).sin();
+    let k = RENDER_TOAST_TINT_CREST_PULL * s;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
 /// State of the bottom-centre graphics hotkey confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -628,7 +660,8 @@ fn spawn_render_toast(mut commands: Commands) {
 
 /// Update: count down the render toast timer, show the pooled text node with
 /// the armed line while visible, tint it per setting kind
-/// ([`render_toast_tint_rgb`]), and fade its alpha out over the final
+/// ([`render_toast_tint_rgb`]) with a gentle tint breath synced to the pulse
+/// ([`render_toast_tint_at`]), and fade its alpha out over the final
 /// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
 /// ([`render_toast_pulse_alpha`]) driven by elapsed time. Its font size also
 /// pops at arm time ([`render_toast_font_size`], 18 px up to ~22 px decaying
@@ -655,7 +688,7 @@ fn update_render_toast(
         }
         return;
     }
-    let tint = render_toast_tint_rgb(&toast.text);
+    let tint = render_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(render_toast_font_size(toast.timer));
     for (mut text, mut vis, mut color, mut font) in &mut nodes {
         if **text != toast.text {
@@ -3018,6 +3051,187 @@ mod tests {
                 "fade alpha {fade_alpha} at t {t} exceeds 0.25 envelope"
             );
         }
+    }
+
+    #[test]
+    fn render_toast_tint_at_breathes_toward_white_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        // Constants are pinned and sane (bound to locals).
+        let pull = RENDER_TOAST_TINT_CREST_PULL;
+        assert!((pull - 0.35).abs() < 1e-6, "pull={pull}");
+        assert!(pull.is_finite() && pull > 0.0 && pull < 1.0);
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() < 1e-6, "rate={rate}");
+
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let half_t = PI / rate;
+        let period = TAU / rate;
+
+        for text in [
+            "QUALITY HIGH",
+            "AA TAA",
+            "CAS ON",
+            "WIREFRAME OFF",
+            "FOG DENSE",
+            "",
+            "junk",
+        ] {
+            let base = render_toast_tint_rgb(text);
+            let midpoint: [f32; 3] = [
+                base[0] + (1.0 - base[0]) * 0.35 * 0.5,
+                base[1] + (1.0 - base[1]) * 0.35 * 0.5,
+                base[2] + (1.0 - base[2]) * 0.35 * 0.5,
+            ];
+            let crest: [f32; 3] = [
+                base[0] + (1.0 - base[0]) * 0.35,
+                base[1] + (1.0 - base[1]) * 0.35,
+                base[2] + (1.0 - base[2]) * 0.35,
+            ];
+
+            // Non-finite time returns the base tint exactly.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = render_toast_tint_at(text, bad_t);
+                for c in 0..3 {
+                    assert_eq!(
+                        got[c].to_bits(),
+                        base[c].to_bits(),
+                        "text={text:?} bad_t={bad_t} c={c}"
+                    );
+                }
+            }
+
+            let at_zero = render_toast_tint_at(text, 0.0);
+            let at_crest = render_toast_tint_at(text, crest_t);
+            let at_trough = render_toast_tint_at(text, trough_t);
+            let at_half = render_toast_tint_at(text, half_t);
+            for c in 0..3 {
+                assert!(
+                    (at_zero[c] - midpoint[c]).abs() < 1e-5,
+                    "t=0 text={text:?} c={c}: {} vs {}",
+                    at_zero[c],
+                    midpoint[c]
+                );
+                assert!(
+                    (at_half[c] - midpoint[c]).abs() < 1e-5,
+                    "half text={text:?} c={c}: {} vs {}",
+                    at_half[c],
+                    midpoint[c]
+                );
+                assert!(
+                    (at_crest[c] - crest[c]).abs() < 1e-5,
+                    "crest text={text:?} c={c}: {} vs {}",
+                    at_crest[c],
+                    crest[c]
+                );
+                assert!(
+                    (at_trough[c] - base[c]).abs() < 1e-5,
+                    "trough text={text:?} c={c}: {} vs {}",
+                    at_trough[c],
+                    base[c]
+                );
+            }
+
+            // Periodic in t with TAU / RATE.
+            for t in [0.05f32, 0.2] {
+                let a = render_toast_tint_at(text, t);
+                let b = render_toast_tint_at(text, t + period);
+                for c in 0..3 {
+                    assert!(
+                        (b[c] - a[c]).abs() < 1e-4,
+                        "period drift text={text:?} t={t} c={c}: {} vs {}",
+                        a[c],
+                        b[c]
+                    );
+                }
+            }
+
+            // Sweep one full period: finite, bounded, deterministic.
+            for i in 0..100 {
+                let t = period * i as f32 / 99.0;
+                let rgb = render_toast_tint_at(text, t);
+                let again = render_toast_tint_at(text, t);
+                for c in 0..3 {
+                    let v = rgb[c];
+                    assert!(v.is_finite(), "non-finite text={text:?} t={t} c={c}: {v}");
+                    assert!(
+                        v >= base[c] - 1e-5 && v <= 1.0 + 1e-5,
+                        "out of range text={text:?} t={t} c={c}: {v} base={}",
+                        base[c]
+                    );
+                    assert_eq!(v.to_bits(), again[c].to_bits(), "text={text:?} t={t} c={c}");
+                }
+            }
+
+            // White default text stays white at every t.
+            if text.is_empty() {
+                for i in 0..100 {
+                    let t = period * i as f32 / 99.0;
+                    let rgb = render_toast_tint_at(text, t);
+                    for (c, value) in rgb.iter().enumerate() {
+                        assert!(
+                            (value - 1.0).abs() < 1e-6,
+                            "white drift c={c} t={t}: {value}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_toast_tint_at_keeps_setting_kinds_distinct() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest_t = FRAC_PI_2 / RENDER_TOAST_PULSE_RAD_PER_S;
+        let quality = render_toast_tint_at("QUALITY HIGH", crest_t);
+        let aa = render_toast_tint_at("AA TAA", crest_t);
+        let cas = render_toast_tint_at("CAS ON", crest_t);
+        let wireframe = render_toast_tint_at("WIREFRAME OFF", crest_t);
+        let fog = render_toast_tint_at("FOG DENSE", crest_t);
+
+        // Setting-kind tints stay clearly distinguishable at the crest.
+        assert!(
+            (quality[0] - aa[0]).abs() > 0.1,
+            "quality/aa red: {} vs {}",
+            quality[0],
+            aa[0]
+        );
+        assert!(
+            (cas[1] - wireframe[1]).abs() > 0.1,
+            "cas/wireframe green: {} vs {}",
+            cas[1],
+            wireframe[1]
+        );
+        assert!(
+            (fog[2] - quality[2]).abs() > 0.1,
+            "fog/quality blue: {} vs {}",
+            fog[2],
+            quality[2]
+        );
+
+        // Crest channels are finite, in range, and deterministic.
+        for (name, rgb) in [
+            ("quality", quality),
+            ("aa", aa),
+            ("cas", cas),
+            ("wireframe", wireframe),
+            ("fog", fog),
+        ] {
+            for c in rgb {
+                assert!(c.is_finite(), "{name} non-finite channel {c}");
+                assert!((0.0..=1.0).contains(&c), "{name} out-of-range channel {c}");
+            }
+        }
+        assert_eq!(
+            render_toast_tint_at("QUALITY HIGH", crest_t).map(f32::to_bits),
+            quality.map(f32::to_bits)
+        );
+        assert_eq!(
+            render_toast_tint_at("FOG DENSE", crest_t).map(f32::to_bits),
+            fog.map(f32::to_bits)
+        );
     }
 
     fn handle_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
