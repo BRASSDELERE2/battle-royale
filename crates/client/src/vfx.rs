@@ -199,6 +199,16 @@
 //! unchanged swell-then-shrink curve in `update_vfx` for `ParticleKind::Dust`
 //! only; spark/casing/chip pops, muzzle smoke, hit pops, tumble easing,
 //! gravity/drag, pooling and emission stay unchanged.
+//!
+//! Muzzle-smoke spawn pop: fresh [`ParticleKind::MuzzleSmoke`] wisps also play
+//! a brief one-shot spawn scale pop via the pure guarded
+//! [`muzzle_smoke_spawn_pop`]`(age)` helper: right at emission they appear
+//! `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size and decay
+//! linearly back to 1.0x over [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s; non-finite
+//! age maps to 1.0), multiplying the unchanged swell-then-shrink curve in
+//! `update_vfx` for `ParticleKind::MuzzleSmoke` only; spark/casing/chip/dust
+//! pops, hit pops, tumble easing, gravity/drag, pooling and emission stay
+//! unchanged.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -459,6 +469,14 @@ pub enum ParticleKind {
     /// (upward drift), light drag, short growing-then-shrinking life, and a
     /// tumble that eases off over life via [`muzzle_smoke_tumble_angle_scale`]
     /// so fresh smoke rolls livelier out of the barrel and calms as it rises.
+    /// Fresh wisps also play a brief one-shot spawn scale pop via
+    /// [`muzzle_smoke_spawn_pop`]`(age)`: they appear
+    /// `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size at
+    /// emission and decay linearly back to 1.0x over
+    /// [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s; non-finite age maps to 1.0),
+    /// multiplying the unchanged swell-then-shrink curve in `update_vfx` for
+    /// `ParticleKind::MuzzleSmoke` only; spark/casing/chip/dust pops, hit pops,
+    /// tumble easing, gravity/drag, pooling and emission stay unchanged.
     MuzzleSmoke,
 }
 
@@ -1580,6 +1598,16 @@ pub const DUST_SPAWN_POP_S: f32 = 0.06;
 /// to 1.0 over [`DUST_SPAWN_POP_S`].
 pub const DUST_SPAWN_POP_AMP: f32 = 0.25;
 
+/// Length (seconds of particle age) of the fresh muzzle-smoke spawn scale
+/// pop: a wisp appears `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` its normal size
+/// and decays linearly back to 1.0x over this window via
+/// [`muzzle_smoke_spawn_pop`], in sync with the smoke's fade shrink.
+pub const MUZZLE_SMOKE_SPAWN_POP_S: f32 = 0.05;
+/// Fractional start-size pop applied to fresh muzzle-smoke wisps right at
+/// emission: peak factor `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x),
+/// decaying linearly to 1.0 over [`MUZZLE_SMOKE_SPAWN_POP_S`].
+pub const MUZZLE_SMOKE_SPAWN_POP_AMP: f32 = 0.20;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1873,6 +1901,30 @@ pub fn dust_spawn_pop(age: f32) -> f32 {
     }
     let t = (age / DUST_SPAWN_POP_S).clamp(0.0, 1.0);
     1.0 + DUST_SPAWN_POP_AMP * (1.0 - t)
+}
+
+/// One-shot spawn scale-pop factor for a muzzle-smoke wisp particle at `age`
+/// seconds since emission: `1.0` for non-finite `age` or once `age >=
+/// MUZZLE_SMOKE_SPAWN_POP_S`; `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20) at
+/// `age <= 0.0`; otherwise `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * (1.0 - (age /
+/// MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to
+/// rest over 0.05 s in sync with the smoke's fade shrink. Multiplied with
+/// the unchanged swell-then-shrink curve when driving pooled wisp
+/// transforms, so a fresh muzzle wisp blooms slightly larger as it leaves
+/// the barrel and settles into its normal swell; sparks, casings, chips and
+/// dust keep [`spark_spawn_pop`] / [`casing_spawn_pop`] / [`chip_spawn_pop`]
+/// / [`dust_spawn_pop`] and every other particle kind multiplies by exactly
+/// 1.0. Always finite, bounded `1.0..=1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP`
+/// (1.0..=1.20), non-increasing as `age` grows, deterministic. Pure.
+pub fn muzzle_smoke_spawn_pop(age: f32) -> f32 {
+    if !age.is_finite() || age >= MUZZLE_SMOKE_SPAWN_POP_S {
+        return 1.0;
+    }
+    if age <= 0.0 {
+        return 1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP;
+    }
+    let t = (age / MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0);
+    1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * (1.0 - t)
 }
 
 fn setup_vfx_pool(
@@ -2300,16 +2352,15 @@ fn update_vfx(
         } else {
             p.size * fade.powf(0.4).max(0.05)
         };
-        // Fresh sparks, ejected casings, flying voxel chips and kicked-up dust
-        // puffs each layer a brief one-shot spawn scale pop on top of their
-        // unchanged shrink (or swell-then-shrink) curve; other particle kinds
-        // stay at 1.0x.
+        // Fresh sparks, ejected casings, flying voxel chips, kicked-up dust
+        // puffs and muzzle-smoke wisps each layer a brief one-shot spawn scale
+        // pop on top of their unchanged shrink (or swell-then-shrink) curve.
         let spawn_pop = match p.kind {
             ParticleKind::Spark => spark_spawn_pop(p.age),
             ParticleKind::Casing => casing_spawn_pop(p.age),
             ParticleKind::ImpactChip | ParticleKind::DeathChip => chip_spawn_pop(p.age),
             ParticleKind::Dust => dust_spawn_pop(p.age),
-            _ => 1.0,
+            ParticleKind::MuzzleSmoke => muzzle_smoke_spawn_pop(p.age),
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
@@ -2317,9 +2368,10 @@ fn update_vfx(
             // dust puffs ease off their tumble spin over life so brass slows
             // into a weightier roll, fresh smoke calms as it rises, flying
             // debris settles as it falls and dust puffs settle as they swell
-            // and fade; fresh sparks', casings', chips' and dust puffs' spawn
-            // pops ride on their shrink (or swell-then-shrink) curves, while
-            // sparks keep constant-rate tumble.
+            // and fade; fresh sparks', casings', chips', dust puffs' and
+            // muzzle-smoke wisps' spawn pops ride on their shrink (or
+            // swell-then-shrink) curves, while sparks keep constant-rate
+            // tumble.
             let tumble_age = match p.kind {
                 ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
                 ParticleKind::MuzzleSmoke => {
@@ -4857,6 +4909,115 @@ mod tests {
         assert!(
             mid_base > baseline(0.0),
             "dust should swell past spawn size"
+        );
+    }
+
+    #[test]
+    fn muzzle_smoke_spawn_pop_pops_and_settles() {
+        let s = MUZZLE_SMOKE_SPAWN_POP_S;
+        assert!((s - 0.05).abs() < 1e-6, "window was {s}");
+        let amp = MUZZLE_SMOKE_SPAWN_POP_AMP;
+        assert!((amp - 0.20).abs() < 1e-6, "amp was {amp}");
+        assert!(amp > 0.0 && amp <= 0.5, "amp {amp} out of sane range");
+        assert!(s > 0.0, "window {s} must be positive");
+        // Non-finite ages fall back to rest (1.0x).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(muzzle_smoke_spawn_pop(bad), 1.0, "bad input {bad}");
+        }
+        // Peak at and before spawn, then linear decay over the window.
+        assert!((muzzle_smoke_spawn_pop(0.0) - (1.0 + amp)).abs() < 1e-6);
+        assert!((muzzle_smoke_spawn_pop(-0.05) - (1.0 + amp)).abs() < 1e-6);
+        assert!((muzzle_smoke_spawn_pop(0.0) - 1.20).abs() < 1e-6);
+        assert!((muzzle_smoke_spawn_pop(s) - 1.0).abs() < 1e-6);
+        assert!((muzzle_smoke_spawn_pop(s * 2.0) - 1.0).abs() < 1e-6);
+        assert!((muzzle_smoke_spawn_pop(s * 0.25) - (1.0 + amp * 0.75)).abs() < 1e-5);
+        assert!((muzzle_smoke_spawn_pop(s * 0.5) - (1.0 + amp * 0.5)).abs() < 1e-5);
+        assert!((muzzle_smoke_spawn_pop(s * 0.75) - (1.0 + amp * 0.25)).abs() < 1e-5);
+        // Just before the window closes the pop is nearly settled (continuous).
+        assert!((muzzle_smoke_spawn_pop(s - 1e-4) - 1.0).abs() < 0.003);
+        // Sweep: finite, bounded, non-increasing, deterministic.
+        let samples = 100;
+        let mut prev = f32::INFINITY;
+        for i in 0..=samples {
+            let age = s * i as f32 / samples as f32;
+            let a = muzzle_smoke_spawn_pop(age);
+            assert!(a.is_finite(), "non-finite pop at age={age}");
+            assert!(
+                a >= 1.0 - 1e-6 && a <= 1.0 + amp + 1e-5,
+                "pop {a} out of bounds at age={age}"
+            );
+            assert!(prev >= a - 1e-6, "pop increased at age={age}: {a} > {prev}");
+            prev = a;
+            assert_eq!(a.to_bits(), muzzle_smoke_spawn_pop(age).to_bits());
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_spawn_pop_composes_with_swell_shrink() {
+        let s = MUZZLE_SMOKE_SPAWN_POP_S;
+        let amp = MUZZLE_SMOKE_SPAWN_POP_AMP;
+        let size = 0.035_f32;
+        let grow = 2.2_f32;
+        let life = MUZZLE_SMOKE_LIFE_S;
+        let baseline = |t: f32| {
+            let fade = (1.0 - t).clamp(0.0, 1.0);
+            size * (1.0 + (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)
+        };
+        for age in [0.0_f32, 0.0125, 0.025, 0.0375, 0.05, 0.1] {
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let pop = muzzle_smoke_spawn_pop(age);
+            let scaled = base * pop;
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "scaled size {scaled} invalid at age={age}"
+            );
+            if age == 0.0 {
+                assert!((scaled - base * (1.0 + amp)).abs() < 1e-6);
+                assert!(scaled > base);
+            }
+            if age >= s {
+                assert_eq!(pop, 1.0);
+                assert!((scaled - base).abs() < 1e-6);
+            }
+        }
+        // The fresh-wisp peak boost is visibly bigger than the unpopped size.
+        assert!(baseline(0.0) * amp > 0.005);
+        // Sweep across the whole pop window and past it.
+        let samples = 79;
+        for i in 0..=samples {
+            let age = s * 3.0 * i as f32 / samples as f32;
+            let t = (age / life).clamp(0.0, 1.0);
+            let base = baseline(t);
+            let scaled = base * muzzle_smoke_spawn_pop(age);
+            assert!(
+                scaled.is_finite() && scaled > 0.0,
+                "swept size {scaled} invalid at age={age}"
+            );
+            assert!(scaled >= base - 1e-6, "scale shrank at age={age}");
+            assert!(
+                scaled <= base * (1.0 + amp) + 1e-5,
+                "scale overshot at age={age}: {scaled}"
+            );
+            assert_eq!(
+                scaled.to_bits(),
+                (base * muzzle_smoke_spawn_pop(age)).to_bits(),
+                "scale not deterministic at age={age}"
+            );
+        }
+        // Mid-life the pop has settled, so the swell-then-shrink curve is
+        // untouched bit-for-bit and peaks above the spawn size.
+        let mid_age = 0.3_f32;
+        let mid_t = (mid_age / life).clamp(0.0, 1.0);
+        assert_eq!(muzzle_smoke_spawn_pop(mid_age), 1.0);
+        let mid_base = baseline(mid_t);
+        assert_eq!(
+            mid_base.to_bits(),
+            (mid_base * muzzle_smoke_spawn_pop(mid_age)).to_bits()
+        );
+        assert!(
+            mid_base > baseline(0.0),
+            "muzzle smoke should swell past spawn size"
         );
     }
 
