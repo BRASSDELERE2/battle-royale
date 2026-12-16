@@ -6233,7 +6233,7 @@
   HUD systems are unchanged. Tests
   `status_color_live_at_pulses_outside_live_only` and
   `status_color_live_at_matches_compass_pulse_phase` added (existing hud
-  tests unchanged; 910 tests at merge).
+  tests unchanged; 912 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
