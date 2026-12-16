@@ -269,9 +269,10 @@
 //! puffs burst slightly larger as they are kicked up and ease into their
 //! normal swell (faster initial settle than the legacy linear
 //! [`dust_spawn_pop`], which stays unchanged for compatibility and tests).
-//! This multiplies the unchanged swell-then-shrink curve in `update_vfx` for
-//! `ParticleKind::Dust` only; spark/casing/chip pops, muzzle smoke, hit pops,
-//! tumble easing, gravity/drag, pooling and emission stay unchanged.
+//! This multiplies the eased swell-then-shrink curve
+//! ([`particle_swell_size_eased`]) in `update_vfx` for `ParticleKind::Dust`
+//! only; spark/casing/chip pops, muzzle smoke, hit pops, tumble easing,
+//! gravity/drag, pooling and emission stay unchanged.
 //!
 //! Muzzle-smoke spawn pop: fresh [`ParticleKind::MuzzleSmoke`] wisps also play
 //! a brief one-shot spawn scale pop via the pure guarded
@@ -282,10 +283,31 @@
 //! zero slope at the window end, so a fresh muzzle wisp blooms slightly larger
 //! as it leaves the barrel and eases into its normal swell (faster initial
 //! settle than the legacy linear [`muzzle_smoke_spawn_pop`], which stays
-//! unchanged for compatibility and tests). This multiplies the unchanged
-//! swell-then-shrink curve in `update_vfx` for `ParticleKind::MuzzleSmoke`
-//! only; spark/casing/chip/dust pops, hit pops, tumble easing, gravity/drag,
-//! pooling and emission stay unchanged.
+//! unchanged for compatibility and tests). This multiplies the eased
+//! swell-then-shrink curve ([`particle_swell_size_eased`]) in `update_vfx`
+//! for `ParticleKind::MuzzleSmoke` only; spark/casing/chip/dust pops, hit
+//! pops, tumble easing, gravity/drag, pooling and emission stay unchanged.
+//!
+//! Dust/muzzle-smoke swell ramp: grow-then-shrink particles
+//! ([`ParticleKind::Dust`] grow 2.0, [`ParticleKind::MuzzleSmoke`] grow 2.2)
+//! ease their expansion over the first half of life via two pure guarded
+//! helpers. [`particle_swell_progress_eased`]`(t01)` clamps normalized life
+//! `t = t01.clamp(0.0, 1.0)` (non-finite `t01` -> 0.0), forms the legacy
+//! linear swell progress `p = (t * 2.0).clamp(0.0, 1.0)` (which completes at
+//! mid-life) and returns the cubic smoothstep `p * p * (3.0 - 2.0 * p)`.
+//! [`particle_swell_size_eased`]`(base_size, t01, grow)` combines it with the
+//! unchanged shrink/floor envelope as `base * (1.0 + (g - 1.0) * eased) *
+//! fade.sqrt().max(0.05)` (non-finite `t01` -> `t = 0.0`, non-finite or
+//! negative `base_size` -> 0.0, non-finite `grow` -> 1.0 and finite `grow`
+//! clamped to at least 1.0). Endpoints, the midpoint (`t = 0.25`, `p = 0.5`
+//! -> 0.5) and mid-life completion (`t >= 0.5` -> 1.0, holding full grow
+//! through the shrink half) match the legacy inline linear ramp
+//! `(t * 2.0).min(1.0)`, but the smoothstep has zero slope at spawn and at
+//! the mid-life join, so dust puffs and muzzle smoke swell in softly
+//! (`t = 0.125` -> progress 0.15625 vs legacy 0.25) and hand off smoothly
+//! into the shrink half (`t = 0.375` -> 0.84375 vs legacy 0.75). Runtime
+//! `update_vfx` uses [`particle_swell_size_eased`] for its `grow > 1.0`
+//! branch, before layered spawn pops and the 0.004 scale floor.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
@@ -583,6 +605,59 @@ pub fn decal_spawn_spin_eased(age: f32) -> f32 {
     DECAL_SPAWN_SPIN_AMP_RAD * (1.0 - s)
 }
 
+/// Normalized swell progress for the grow-then-shrink particles
+/// (`ParticleKind::Dust`, `ParticleKind::MuzzleSmoke`) at normalized life
+/// `t01`: `0.0` for non-finite `t01`; otherwise `t = t01.clamp(0.0, 1.0)`,
+/// `p = (t * 2.0).clamp(0.0, 1.0)` (the legacy linear swell completes at
+/// mid-life) and returns the cubic smoothstep `p * p * (3.0 - 2.0 * p)`.
+/// Returns `0.0` exactly for `t <= 0.0` (including `0.0` and `-0.5`), `0.5`
+/// at `t = 0.25` (parity with the legacy linear `p`), `0.15625` at
+/// `t = 0.125` (vs legacy 0.25), `0.84375` at `t = 0.375` (vs legacy 0.75)
+/// and `1.0` exactly for `t >= 0.5` (the swell completes at mid-life as
+/// before and holds full grow through the shrink half). The zero slope at
+/// `p = 0` and `p = 1` makes the puff swell in softly near spawn (`t = 0.005`
+/// -> about 0.000298) and join the shrink half smoothly near mid-life
+/// (`t = 0.495` -> about 0.999702). Always finite in `0.0..=1.0`,
+/// non-decreasing in `t`, deterministic. Pure.
+pub fn particle_swell_progress_eased(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 0.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    let p = (t * 2.0).clamp(0.0, 1.0);
+    p * p * (3.0 - 2.0 * p)
+}
+
+/// Eased full grow-branch particle scale before spawn pop for a
+/// grow-then-shrink particle (`ParticleKind::Dust`, `ParticleKind::MuzzleSmoke`)
+/// at normalized life `t01`, base size `base_size` and grow factor `grow`;
+/// replaces the old inline linear swell curve in `update_vfx`. Sanitizes:
+/// non-finite `t01` -> `t = 0.0`, else `t = t01.clamp(0.0, 1.0)`; non-finite
+/// `base_size` -> `0.0`, else `base = base_size.max(0.0)`; non-finite `grow`
+/// -> `1.0`, else `g = grow.max(1.0)`. Then `fade = (1.0 - t).max(0.0)` and
+/// returns `base * (1.0 + (g - 1.0) * particle_swell_progress_eased(t)) *
+/// fade.sqrt().max(0.05)`. For `base_size = 0.06`, `grow = 2.0`: `0.06` at
+/// `t = 0.0`, about 0.064894 at `t = 0.125` (vs legacy linear 0.070156),
+/// 0.077942 at `t = 0.25` (parity), 0.087457 at `t = 0.375` (vs legacy
+/// 0.083010), 0.084853 at `t = 0.5` (parity) and 0.006 at `t = 1.0` (parity,
+/// 0.05 floor). Always finite and bounded `0.0..=base * g` for finite
+/// inputs, continuous in `t01`, deterministic. Pure.
+pub fn particle_swell_size_eased(base_size: f32, t01: f32, grow: f32) -> f32 {
+    let t = if t01.is_finite() {
+        t01.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let base = if base_size.is_finite() {
+        base_size.max(0.0)
+    } else {
+        0.0
+    };
+    let g = if grow.is_finite() { grow.max(1.0) } else { 1.0 };
+    let fade = (1.0 - t).max(0.0);
+    base * (1.0 + (g - 1.0) * particle_swell_progress_eased(t)) * fade.sqrt().max(0.05)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParticleKind {
     /// Warm voxel chips flying off an impact point (gravity, tumble that
@@ -596,8 +671,9 @@ pub enum ParticleKind {
     /// age maps to 1.0), multiplied with the unchanged chip shrink curve
     /// `p.size * fade.powf(0.4).max(0.05)` in `update_vfx`.
     ImpactChip,
-    /// Pale expanding cubes (gravity-less, drag, grow-then-shrink, tumble
-    /// eased over life via the cubic cumulative [`dust_tumble_angle_scale_eased`]
+    /// Pale expanding cubes (gravity-less, drag, grow-then-shrink with the
+    /// eased swell ramp [`particle_swell_size_eased`] / grow 2.0, tumble eased
+    /// over life via the cubic cumulative [`dust_tumble_angle_scale_eased`]
     /// so fresh puffs hold their spin early, spin livelier when kicked up and
     /// settle smoothly as they swell and fade). Fresh dust
     /// puffs also play a brief one-shot spawn scale pop via
@@ -605,7 +681,8 @@ pub enum ParticleKind {
     /// (1.25x) their normal size right at spawn and settle quadratically
     /// (ease-out with zero slope at the window end) back to 1.0x over
     /// [`DUST_SPAWN_POP_S`] (0.06 s; non-finite age maps to 1.0), multiplying
-    /// the unchanged swell-then-shrink curve in `update_vfx` for
+    /// the eased swell-then-shrink curve ([`particle_swell_size_eased`]) in
+    /// `update_vfx` for
     /// `ParticleKind::Dust` only; spark/casing/chip pops, muzzle smoke, hit
     /// pops, tumble easing, gravity/drag, pooling and emission stay unchanged.
     Dust,
@@ -640,7 +717,8 @@ pub enum ParticleKind {
     /// stay unchanged.
     Casing,
     /// Warm pale gun-smoke cube that rises and grows: negative gravity
-    /// (upward drift), light drag, short growing-then-shrinking life, and a
+    /// (upward drift), light drag, short growing-then-shrinking life eased by
+    /// the eased swell ramp [`particle_swell_size_eased`] (grow 2.2), and a
     /// tumble that eases off over life via the cubic cumulative
     /// [`muzzle_smoke_tumble_angle_scale_eased`] so fresh smoke rolls livelier
     /// out of the barrel, holds its spin early and calms smoothly as it rises.
@@ -649,8 +727,9 @@ pub enum ParticleKind {
     /// `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.20x) their normal size at
     /// emission and settle quadratically (ease-out with zero slope at the
     /// window end) back to 1.0x over [`MUZZLE_SMOKE_SPAWN_POP_S`] (0.05 s;
-    /// non-finite age maps to 1.0), multiplying the unchanged
-    /// swell-then-shrink curve in `update_vfx` for `ParticleKind::MuzzleSmoke`
+    /// non-finite age maps to 1.0), multiplying the eased swell-then-shrink
+    /// curve ([`particle_swell_size_eased`]) in `update_vfx` for
+    /// `ParticleKind::MuzzleSmoke`
     /// only; spark/casing/chip/dust pops, hit pops, tumble easing,
     /// gravity/drag, pooling and emission stay unchanged.
     MuzzleSmoke,
@@ -2414,8 +2493,9 @@ pub fn chip_spawn_pop_eased(age: f32) -> f32 {
 /// DUST_SPAWN_POP_S`; `1.0 + DUST_SPAWN_POP_AMP` (1.25) at `age <= 0.0`;
 /// otherwise `1.0 + DUST_SPAWN_POP_AMP * (1.0 - (age /
 /// DUST_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to rest over
-/// 0.06 s in sync with the dust's fade shrink. Multiplied with the unchanged
-/// dust swell-then-shrink curve when driving pooled dust transforms, so
+/// 0.06 s in sync with the dust's fade shrink. Multiplied with the eased
+/// dust swell-then-shrink curve ([`particle_swell_size_eased`]) when driving
+/// pooled dust transforms, so
 /// fresh puffs burst slightly larger as they are kicked up and settle into
 /// their normal swell; sparks, casings and chips keep [`spark_spawn_pop`] /
 /// [`casing_spawn_pop`] / [`chip_spawn_pop`] and every other particle kind
@@ -2444,8 +2524,9 @@ pub fn dust_spawn_pop(age: f32) -> f32 {
 /// puffs burst slightly larger as they are kicked up and ease into their
 /// normal swell (faster initial settle than the legacy linear
 /// [`dust_spawn_pop`], equal at the endpoints and bounded between 1.0 and the
-/// linear curve inside the window). Multiplied with the unchanged
-/// swell-then-shrink curve when driving pooled dust transforms;
+/// linear curve inside the window). Multiplied with the eased
+/// swell-then-shrink curve ([`particle_swell_size_eased`]) when driving
+/// pooled dust transforms;
 /// [`dust_spawn_pop`] stays unchanged for compatibility/tests. Always finite,
 /// bounded `1.0..=1.0 + DUST_SPAWN_POP_AMP` (1.0..=1.25), non-increasing as
 /// `age` grows, deterministic. Pure.
@@ -2467,7 +2548,8 @@ pub fn dust_spawn_pop_eased(age: f32) -> f32 {
 /// `age <= 0.0`; otherwise `1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP * (1.0 - (age /
 /// MUZZLE_SMOKE_SPAWN_POP_S).clamp(0.0, 1.0))`, decaying linearly back to
 /// rest over 0.05 s in sync with the smoke's fade shrink. Multiplied with
-/// the unchanged swell-then-shrink curve when driving pooled wisp
+/// the eased swell-then-shrink curve ([`particle_swell_size_eased`]) when
+/// driving pooled wisp
 /// transforms, so a fresh muzzle wisp blooms slightly larger as it leaves
 /// the barrel and settles into its normal swell; sparks, casings, chips and
 /// dust keep [`spark_spawn_pop`] / [`casing_spawn_pop`] / [`chip_spawn_pop`]
@@ -2497,8 +2579,9 @@ pub fn muzzle_smoke_spawn_pop(age: f32) -> f32 {
 /// it leaves the barrel and settles into its normal swell (faster initial
 /// settle than the legacy linear [`muzzle_smoke_spawn_pop`], equal at the
 /// endpoints and bounded between 1.0 and the linear curve inside the
-/// window). Multiplied with the unchanged swell-then-shrink curve when
-/// driving pooled wisp transforms; [`muzzle_smoke_spawn_pop`] stays unchanged
+/// window). Multiplied with the eased swell-then-shrink curve
+/// ([`particle_swell_size_eased`]) when driving pooled wisp transforms;
+/// [`muzzle_smoke_spawn_pop`] stays unchanged
 /// for compatibility/tests. Always finite, bounded
 /// `1.0..=1.0 + MUZZLE_SMOKE_SPAWN_POP_AMP` (1.0..=1.20), non-increasing as
 /// `age` grows, deterministic. Pure.
@@ -2934,8 +3017,10 @@ fn update_vfx(
         let t = p.age / p.life;
         let fade = (1.0 - t).clamp(0.0, 1.0);
         let s = if grow > 1.0 {
-            // Dust: swell to grow x by mid-life, then shrink away.
-            p.size * (1.0 + (grow - 1.0) * (t * 2.0).min(1.0)) * fade.sqrt().max(0.05)
+            // Dust and muzzle smoke: eased swell to grow x by mid-life
+            // (cubic smoothstep with zero slope at spawn and at the mid-life
+            // join), then shrink away.
+            particle_swell_size_eased(p.size, t, grow)
         } else {
             p.size * fade.powf(0.4).max(0.05)
         };
@@ -6106,6 +6191,211 @@ mod tests {
                 "{name}: legacy nondeterministic at probe age"
             );
         }
+    }
+
+    #[test]
+    fn particle_swell_progress_eased_settles_smoothly() {
+        let small = 0.01_f32;
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                particle_swell_progress_eased(bad),
+                0.0,
+                "non-finite t01 {bad}"
+            );
+        }
+        for t in [0.0_f32, -0.5] {
+            assert_eq!(particle_swell_progress_eased(t), 0.0);
+        }
+        for (t, expected) in [(0.125_f32, 0.15625_f32), (0.25, 0.5), (0.375, 0.84375)] {
+            let v = particle_swell_progress_eased(t);
+            assert!(
+                (v - expected).abs() < 1e-6,
+                "progress at t={t}: {v} != {expected}"
+            );
+        }
+        for t in [0.5_f32, 0.75, 1.0, 2.0] {
+            assert_eq!(particle_swell_progress_eased(t), 1.0);
+        }
+        let near_start = particle_swell_progress_eased(0.005);
+        assert!(
+            near_start >= 0.0 && near_start <= small * 0.1,
+            "near-start progress {near_start}"
+        );
+        let near_mid = particle_swell_progress_eased(0.495);
+        assert!(
+            (0.999..=1.0 + 1e-5).contains(&near_mid),
+            "near-mid progress {near_mid}"
+        );
+        let samples = 100;
+        let mut prev = f32::NEG_INFINITY;
+        for i in 0..=samples {
+            let t = i as f32 / 99.0;
+            let v = particle_swell_progress_eased(t);
+            assert!(v.is_finite(), "non-finite progress at t={t}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "progress {v} out of bounds at t={t}"
+            );
+            assert!(
+                v >= prev - 1e-5,
+                "progress decreased at t={t}: {v} < {prev}"
+            );
+            prev = v;
+        }
+        let probe = 0.3_f32;
+        let a = particle_swell_progress_eased(probe);
+        let b = particle_swell_progress_eased(probe);
+        assert_eq!(a.to_bits(), b.to_bits());
+
+        // Size helper guards and values.
+        let base = 0.06_f32;
+        let grow = 2.0_f32;
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                particle_swell_size_eased(bad, 0.25, grow),
+                0.0,
+                "non-finite base {bad}"
+            );
+            assert_eq!(
+                particle_swell_size_eased(bad, 0.5, 2.2),
+                0.0,
+                "non-finite base {bad}"
+            );
+        }
+        assert_eq!(particle_swell_size_eased(-base, 0.25, grow), 0.0);
+        for t in [-0.5_f32, 0.0] {
+            assert!(
+                (particle_swell_size_eased(base, t, grow) - base).abs() < 1e-6,
+                "negative/zero t={t}"
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                (particle_swell_size_eased(base, bad, grow) - base).abs() < 1e-6,
+                "non-finite t={bad} swell"
+            );
+            assert!(
+                (particle_swell_size_eased(base, bad, 1.0) - base).abs() < 1e-6,
+                "non-finite t={bad} neutral"
+            );
+        }
+        let expired = particle_swell_size_eased(base, 1.0, grow);
+        assert!(
+            (expired - base * grow * 0.05).abs() < 1e-6,
+            "expired size {expired}"
+        );
+        assert!((expired - 0.006).abs() < 1e-6);
+        let at_0125 = base * 1.15625 * 0.875_f32.sqrt();
+        assert!((at_0125 - 0.064894).abs() < 1e-5);
+        let v_0125 = particle_swell_size_eased(base, 0.125, grow);
+        assert!(
+            (v_0125 - at_0125).abs() < 1e-5,
+            "t=0.125 size {v_0125} != {at_0125}"
+        );
+        let at_025 = base * 1.5 * 0.75_f32.sqrt();
+        assert!((at_025 - 0.077942).abs() < 1e-5);
+        let v_025 = particle_swell_size_eased(base, 0.25, grow);
+        assert!(
+            (v_025 - at_025).abs() < 1e-5,
+            "t=0.25 size {v_025} != {at_025}"
+        );
+        let at_0375 = base * 1.84375 * 0.625_f32.sqrt();
+        assert!((at_0375 - 0.087457).abs() < 1e-5);
+        let v_0375 = particle_swell_size_eased(base, 0.375, grow);
+        assert!(
+            (v_0375 - at_0375).abs() < 1e-5,
+            "t=0.375 size {v_0375} != {at_0375}"
+        );
+        let at_05 = base * 2.0 * 0.5_f32.sqrt();
+        assert!((at_05 - 0.084853).abs() < 1e-5);
+        let v_05 = particle_swell_size_eased(base, 0.5, grow);
+        assert!((v_05 - at_05).abs() < 1e-5, "t=0.5 size {v_05} != {at_05}");
+        let at_grow22 = base * 1.6 * 0.75_f32.sqrt();
+        assert!((at_grow22 - 0.083138).abs() < 1e-5);
+        let v_grow22 = particle_swell_size_eased(base, 0.25, 2.2);
+        assert!(
+            (v_grow22 - at_grow22).abs() < 1e-5,
+            "grow 2.2 size {v_grow22} != {at_grow22}"
+        );
+        let neutral = base * 0.75_f32.sqrt();
+        for neutral_grow in [1.0_f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5] {
+            let v = particle_swell_size_eased(base, 0.25, neutral_grow);
+            assert!(
+                (v - neutral).abs() < 1e-6,
+                "neutral grow {neutral_grow} size {v} != {neutral}"
+            );
+        }
+        let mut prev = 0.0_f32;
+        for i in 0..=samples {
+            let t = i as f32 / 99.0;
+            let v = particle_swell_size_eased(base, t, grow);
+            assert!(v.is_finite(), "non-finite size at t={t}");
+            assert!(
+                v >= 0.0 && v <= base * grow + 1e-6,
+                "size {v} out of bounds at t={t}"
+            );
+            prev = v;
+        }
+        assert!(prev > 0.0);
+        let probe_size = particle_swell_size_eased(0.06, 0.423, 2.2);
+        let probe_size_b = particle_swell_size_eased(0.06, 0.423, 2.2);
+        assert_eq!(probe_size.to_bits(), probe_size_b.to_bits());
+    }
+
+    #[test]
+    fn particle_swell_size_eased_matches_legacy_ramp_at_ends_and_midpoint() {
+        let base = 0.06_f32;
+        let small = 0.01_f32;
+        for grow in [2.0_f32, 2.2] {
+            let legacy = |t: f32| {
+                base * (1.0 + (grow - 1.0) * (t * 2.0).min(1.0))
+                    * (1.0 - t).max(0.0).sqrt().max(0.05)
+            };
+            for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                let eased = particle_swell_size_eased(base, t, grow);
+                let lin = legacy(t);
+                assert!(
+                    (eased - lin).abs() < 1e-6,
+                    "grow {grow}: mismatch at t={t}: eased {eased} legacy {lin}"
+                );
+            }
+            let early_eased = particle_swell_size_eased(base, 0.125, grow);
+            let early_legacy = legacy(0.125);
+            assert!(
+                early_eased <= early_legacy - small * 0.1,
+                "grow {grow}: eased {early_eased} not gentler than legacy {early_legacy} at t=0.125"
+            );
+            assert!(early_eased > 0.0);
+            let late_eased = particle_swell_size_eased(base, 0.375, grow);
+            let late_legacy = legacy(0.375);
+            assert!(
+                late_eased >= late_legacy + small * 0.1,
+                "grow {grow}: eased {late_eased} not above legacy {late_legacy} at t=0.375"
+            );
+            assert!(late_eased <= base * grow + 1e-6);
+            let samples = 200;
+            for i in 0..=samples {
+                let t = i as f32 / 199.0;
+                let v = particle_swell_size_eased(base, t, grow);
+                assert!(v.is_finite(), "grow {grow}: non-finite size at t={t}");
+                assert!(v >= 0.0, "grow {grow}: negative size {v} at t={t}");
+                assert!(
+                    v <= base * grow + 1e-6,
+                    "grow {grow}: size {v} overshot at t={t}"
+                );
+            }
+            for t in [0.0_f32, 0.25, 0.5, 1.0] {
+                let eased = particle_swell_size_eased(base, t, grow);
+                let lin = legacy(t);
+                assert!(
+                    (eased - lin).abs() < 1e-6,
+                    "grow {grow}: sweep parity at t={t}: eased {eased} legacy {lin}"
+                );
+            }
+        }
+        let a = particle_swell_size_eased(0.06, 0.31, 2.0);
+        let b = particle_swell_size_eased(0.06, 0.31, 2.0);
+        assert_eq!(a.to_bits(), b.to_bits());
     }
 
     #[test]
