@@ -72,6 +72,20 @@
 //! keeps shrinking and decays after it stops; hidden walls reset the
 //! tracking; all guards fall back to no flash.
 //!
+//! Breach flash: when the local player crosses from inside the zone to
+//! outside it while the wall is shown, `update_zone_wall` tops up a
+//! `ZONE_WALL_BREACH_FLASH_S` (0.45 s) countdown; [`wall_breach_flash`]
+//! returns a linearly decaying `0.0..=` [`ZONE_WALL_BREACH_FLASH_AMP`]
+//! (0.35, below the closing-flash peak) brightness boost so the wall flares
+//! briefly to warn the player they just stepped into the damage zone.
+//! [`wall_breach_edge`] fires only on an inside-to-outside transition
+//! (never on the first shown frame or on every outside frame), and the two
+//! flash timers stay independent: [`wall_flash_combined`] feeds the larger
+//! of the closing and breach flashes to [`wall_tint_rgb_flash`] /
+//! [`wall_base_color_flash`] (keeping its clamp at `ZONE_WALL_CLOSE_FLASH_AMP`
+//! intact). Hidden walls and first shown frames reset the tracking so only
+//! a genuine inside-to-outside transition fires it.
+//!
 //! Wiring (see `main.rs`, after `game::install`): `crate::zone_fx::install(&mut app);`
 
 use bevy::asset::RenderAssetUsages;
@@ -227,6 +241,17 @@ pub const ZONE_WALL_CLOSE_FLASH_AMP: f32 = 0.45;
 /// against sub-millimetre float jitter).
 pub const ZONE_WALL_CLOSE_EPS_M: f32 = 1e-4;
 
+/// Duration (seconds) of the zone-wall boundary-breach flash: when the
+/// local player crosses from inside the zone to outside it while the wall
+/// is shown, a countdown timer is armed to this window and decays linearly
+/// back to zero.
+pub const ZONE_WALL_BREACH_FLASH_S: f32 = 0.45;
+/// Peak fractional RGB brightening of the zone-wall breach flash: at the
+/// transition frame the linear tint is multiplied by `1.0 + AMP` (1.35x).
+/// Kept below [`ZONE_WALL_CLOSE_FLASH_AMP`] so the existing flash clamp in
+/// [`wall_tint_rgb_flash`] never truncates it.
+pub const ZONE_WALL_BREACH_FLASH_AMP: f32 = 0.35;
+
 /// True when `pos` lies outside the zone cylinder centred at `centre`
 /// with `radius`: horizontal XZ distance strictly greater than `radius`
 /// (vertical offset ignored — the zone is an infinite cylinder, matching
@@ -306,6 +331,45 @@ pub fn wall_close_flash(timer: f32) -> f32 {
     }
     let t = (timer / ZONE_WALL_CLOSE_FLASH_S).clamp(0.0, 1.0);
     ZONE_WALL_CLOSE_FLASH_AMP * t
+}
+
+/// Brightness boost of the zone-wall boundary-breach flash for remaining
+/// `timer` seconds: `0.0` for non-positive or non-finite `timer`; otherwise
+/// `ZONE_WALL_BREACH_FLASH_AMP * (timer / ZONE_WALL_BREACH_FLASH_S).clamp(0.0,
+/// 1.0)` - full peak [`ZONE_WALL_BREACH_FLASH_AMP`] (0.35) at `timer >=
+/// ZONE_WALL_BREACH_FLASH_S`, decaying linearly to 0 at `timer == 0`.
+/// Bounded `0.0..=AMP`, finite and deterministic. Pure.
+pub fn wall_breach_flash(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / ZONE_WALL_BREACH_FLASH_S).clamp(0.0, 1.0);
+    ZONE_WALL_BREACH_FLASH_AMP * t
+}
+
+/// True only on an inside-to-outside transition while the wall is shown:
+/// `prev_outside == Some(false) && outside`. A `None` previous state (first
+/// shown frame, or after the wall was hidden) never fires, so the flash
+/// triggers once per crossing rather than on every outside frame. Pure.
+pub fn wall_breach_edge(prev_outside: Option<bool>, outside: bool) -> bool {
+    prev_outside == Some(false) && outside
+}
+
+/// Combined flash strength fed to [`wall_tint_rgb_flash`] /
+/// [`wall_base_color_flash`]: the larger of the closing flash and breach
+/// flash, with each value clamped to `0.0..=ZONE_WALL_CLOSE_FLASH_AMP` and
+/// any non-finite input treated as `0.0` (so NaN/inf can never brighten or
+/// dim the wall). Bounded `0.0..=ZONE_WALL_CLOSE_FLASH_AMP`, finite and
+/// deterministic. Pure.
+pub fn wall_flash_combined(close_flash: f32, breach_flash: f32) -> f32 {
+    let clamp = |f: f32| {
+        if f.is_finite() {
+            f.clamp(0.0, ZONE_WALL_CLOSE_FLASH_AMP)
+        } else {
+            0.0
+        }
+    };
+    clamp(close_flash).max(clamp(breach_flash))
 }
 
 /// Composed wall alpha multiplier: 1.0 for non-finite time; while outside
@@ -485,8 +549,17 @@ pub fn spawn_zone_wall(
 /// multiplied by `1.0 + flash` on top of the neutral/danger blend while
 /// alpha stays the shimmer pulse. The flash stays at peak while the radius
 /// keeps shrinking and fades out over 0.6 s after it stops; hidden walls
-/// reset the radius tracking and timer. Geometry, winding and visibility
-/// rules are unchanged.
+/// reset the radius tracking and timer. Separately, an independent breach
+/// flash tracks the local player's previous outside state in a
+/// `Local<Option<bool>>` (`None` while hidden / on the first shown frame so
+/// no stale edge fires) and tops up a `Local<f32>` timer to
+/// [`ZONE_WALL_BREACH_FLASH_S`] only when [`wall_breach_edge`] reports a
+/// genuine inside-to-outside transition while the wall is shown; it decays
+/// linearly each frame and [`wall_breach_flash`] turns it into a shorter,
+/// dimmer warning boost. [`wall_flash_combined`] takes the larger of the two
+/// flashes (still clamped to [`ZONE_WALL_CLOSE_FLASH_AMP`]) while the two
+/// timers stay independent. Geometry, winding and visibility rules are
+/// unchanged.
 /// Uses `Option` resources so test/headless Apps without game resources
 /// never panic, and does no per-frame allocation.
 #[allow(clippy::too_many_arguments)] // Bevy system params (resources, Locals, query)
@@ -497,6 +570,8 @@ pub fn update_zone_wall(
     mut blend: Local<f32>,
     mut last_radius: Local<Option<f32>>,
     mut close_timer: Local<f32>,
+    mut last_outside: Local<Option<bool>>,
+    mut breach_timer: Local<f32>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut walls: Query<
         (
@@ -539,14 +614,33 @@ pub fn update_zone_wall(
         *last_radius = None;
         *close_timer = 0.0;
     }
-    let close_flash = wall_close_flash(*close_timer);
+    // Top up the breach flash timer on an inside->outside crossing while the
+    // wall is shown; decay it otherwise. Hidden walls reset tracking so the
+    // next shown frame never fires a stale edge.
+    if scale.is_some() {
+        if wall_breach_edge(*last_outside, outside) {
+            *breach_timer = ZONE_WALL_BREACH_FLASH_S;
+        } else if dt.is_finite() && dt > 0.0 {
+            *breach_timer = (*breach_timer - dt).max(0.0);
+        } else if !breach_timer.is_finite() {
+            *breach_timer = 0.0;
+        }
+        *last_outside = Some(outside);
+    } else {
+        *last_outside = None;
+        *breach_timer = 0.0;
+    }
+    let flash = wall_flash_combined(
+        wall_close_flash(*close_timer),
+        wall_breach_flash(*breach_timer),
+    );
     let alpha = if scale.is_some() {
         wall_shimmer_alpha_blend(time.elapsed_secs(), *blend)
     } else {
         1.0
     };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
-    let want = scale.map(|_| wall_base_color_flash(*blend, alpha, close_flash));
+    let want = scale.map(|_| wall_base_color_flash(*blend, alpha, flash));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -1406,6 +1500,122 @@ mod tests {
             prev = f;
         }
         assert!(prev <= 1e-6, "flash did not decay to zero: {prev}");
+    }
+
+    #[test]
+    fn wall_breach_flash_decays_from_peak_and_guards() {
+        let s = ZONE_WALL_BREACH_FLASH_S;
+        let amp = ZONE_WALL_BREACH_FLASH_AMP;
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        assert!(s.is_finite() && s > 0.0);
+        assert!((s - 0.45).abs() < 1e-6);
+        assert!(amp.is_finite() && amp > 0.0);
+        assert!((amp - 0.35).abs() < 1e-6);
+        assert!(amp < close_amp, "breach amp {amp} !< close amp {close_amp}");
+        // Non-finite and non-positive timers produce no flash.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 0.0, -0.0] {
+            assert_eq!(wall_breach_flash(bad), 0.0);
+        }
+        // Peak at or above the window, half at half the window.
+        assert!((wall_breach_flash(s * 2.0) - amp).abs() < 1e-6);
+        assert!((wall_breach_flash(s) - amp).abs() < 1e-6);
+        assert!((wall_breach_flash(s * 0.5) - amp * 0.5).abs() < 1e-5);
+        assert!((wall_breach_flash(s * 0.5) - 0.175).abs() < 1e-5);
+        // 100-sample sweep over 0.0..=s * 1.5: finite, bounded, monotone in
+        // the timer (non-decreasing as the timer grows) and deterministic.
+        let mut prev = 0.0f32;
+        for i in 0..=100 {
+            let timer = s * 1.5 * (i as f32 / 100.0);
+            let f = wall_breach_flash(timer);
+            assert!(f.is_finite(), "non-finite breach flash at timer={timer}");
+            assert!(
+                (-1e-6..=amp + 1e-6).contains(&f),
+                "breach flash {f} out of range at timer={timer}"
+            );
+            assert!(
+                f >= prev - 1e-6,
+                "breach flash fell as timer grew at timer={timer}: {prev} -> {f}"
+            );
+            assert_eq!(f, wall_breach_flash(timer));
+            prev = f;
+        }
+        assert!(
+            (prev - amp).abs() < 1e-6,
+            "breach flash never reached peak: {prev}"
+        );
+    }
+
+    #[test]
+    fn wall_breach_edge_only_fires_on_inside_to_outside() {
+        assert!(wall_breach_edge(Some(false), true));
+        assert!(!wall_breach_edge(Some(false), false));
+        assert!(!wall_breach_edge(Some(true), true));
+        assert!(!wall_breach_edge(Some(true), false));
+        assert!(!wall_breach_edge(None, true));
+        assert!(!wall_breach_edge(None, false));
+    }
+
+    #[test]
+    fn wall_flash_combined_caps_takes_max_and_guards() {
+        let amp = ZONE_WALL_BREACH_FLASH_AMP;
+        let close_amp = ZONE_WALL_CLOSE_FLASH_AMP;
+        let samples = [0.0f32, 0.175, 0.35, 0.45];
+        for &close in &samples {
+            for &breach in &samples {
+                let got = wall_flash_combined(close, breach);
+                let expect = close.max(breach);
+                assert!(
+                    (got - expect).abs() < 1e-6,
+                    "combined({close}, {breach}) = {got} != {expect}"
+                );
+            }
+        }
+        // Values above the closing-flash amplitude clamp to it.
+        assert!((wall_flash_combined(0.9, 0.9) - close_amp).abs() < 1e-6);
+        assert!((wall_flash_combined(0.9, 0.1) - close_amp).abs() < 1e-6);
+        assert!((wall_flash_combined(0.1, 0.9) - close_amp).abs() < 1e-6);
+        // Negatives clamp to zero.
+        assert_eq!(wall_flash_combined(-0.5, -0.2), 0.0);
+        assert_eq!(wall_flash_combined(-1.0, 0.0), 0.0);
+        // Any non-finite argument counts as zero in that slot.
+        assert!((wall_flash_combined(f32::NAN, 0.2) - 0.2).abs() < 1e-6);
+        assert!((wall_flash_combined(0.2, f32::INFINITY) - 0.2).abs() < 1e-6);
+        assert_eq!(wall_flash_combined(f32::NAN, f32::NAN), 0.0);
+        assert_eq!(wall_flash_combined(f32::NEG_INFINITY, f32::INFINITY), 0.0);
+        assert!((wall_flash_combined(f32::INFINITY, 0.3) - 0.3).abs() < 1e-6);
+        // 100-sample sweep over pairs: finite, bounded, deterministic.
+        for i in 0..=100 {
+            let a = -0.2 + 0.8 * (i as f32 / 100.0);
+            for j in 0..=10 {
+                let b = 0.8 * (j as f32 / 10.0);
+                let got = wall_flash_combined(a, b);
+                assert!(got.is_finite(), "non-finite combined at ({a}, {b})");
+                assert!(
+                    (0.0..=close_amp).contains(&got),
+                    "combined {got} out of range at ({a}, {b})"
+                );
+                assert_eq!(got, wall_flash_combined(a, b));
+            }
+        }
+        // Wiring composition: the combined breach peak reaches the tint with
+        // the breach amplitude and leaves alpha untouched.
+        let combined = wall_flash_combined(0.0, amp);
+        let tint = wall_tint_rgb_flash(1.0, combined);
+        let base = wall_tint_rgb_blend(1.0);
+        for ch in 0..3 {
+            let expect = base[ch] * (1.0 + amp);
+            assert!(
+                (tint[ch] - expect).abs() < 1e-5,
+                "combined breach tint channel {ch}: {} != {expect}",
+                tint[ch]
+            );
+        }
+        let color = wall_base_color_flash(1.0, 0.8, combined).to_linear();
+        assert!(
+            (color.alpha - 0.8).abs() < 1e-6,
+            "combined breach flash changed alpha: {}",
+            color.alpha
+        );
     }
 
     #[test]
