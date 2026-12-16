@@ -109,6 +109,19 @@
 //! brightness, or transforms. Zero preset dependence (identical on
 //! Low/Medium/High so F2 does not pop) and negligible frame cost; the sky
 //! dome keeps its startup-baked static base tint.
+//!
+//! Breathing fog span (graphics polish): the linear distance-fog range drifts
+//! slowly through pure guarded helpers [`fog_breath_scale`] and
+//! [`fog_breath_span`] at [`FOG_BREATH_RAD_PER_S`] (~20 s period, distinct
+//! from the daylight sun/ambient rates), scaling both endpoints together by
+//! a subtle plus/minus [`FOG_BREATH_AMP`] (1.5%) around the base span so the
+//! fog gently clears and pulls in without changing colour. Non-finite time,
+//! start, or end falls back to the sanitised base span. The `breathe_fog`
+//! Update system overlays only the linear fog falloff every frame (after
+//! `apply_quality_to_cameras`), leaving fog colour and all other camera
+//! settings untouched and leaving non-linear falloffs unchanged. Zero preset
+//! dependence (F6 base spans come from `QualitySettings::fog_falloff` and are
+//! never modified by the breath).
 
 use std::sync::Arc;
 
@@ -488,8 +501,55 @@ pub fn preset_name(p: QualityPreset) -> &'static str {
 
 /// Fog cycle for F6: 0 = preset linear fog, 1 = clearer (pushed out to the
 /// far plane), 2 = denser (pulled in). Per-preset spans live in
-/// `shared::config::PresetTable` (`fog_start_m`/`fog_end_m`).
+/// `shared::config::PresetTable` (`fog_start_m`/`fog_end_m`). These base
+/// spans are unchanged by the subtle breathing overlay applied per frame by
+/// `breathe_fog` via [`fog_breath_span`].
 pub const FOG_CYCLE_LEN: usize = 3;
+
+/// Angular rate of the slow breathing linear-fog span in radians per second.
+/// The breath uses `k = 1 + FOG_BREATH_AMP * sin(t * FOG_BREATH_RAD_PER_S)`,
+/// giving one full cycle roughly every 20.3 seconds (distinct from the
+/// daylight sun/ambient rates so the atmosphere drifts independently).
+pub const FOG_BREATH_RAD_PER_S: f32 = 0.31;
+
+/// Fractional amplitude of the breathing fog span: the linear fog range
+/// scales by plus/minus 1.5% around its base, subtly clearing (crest) and
+/// pulling in (trough) the distance fog.
+pub const FOG_BREATH_AMP: f32 = 0.015;
+
+/// Breathing scale factor for the linear fog span at elapsed time `t`.
+/// Non-finite `t` returns exactly `1.0` (no breath, base span); otherwise
+/// `1.0 + FOG_BREATH_AMP * (t * FOG_BREATH_RAD_PER_S).sin()`, bounded in
+/// `[1 - FOG_BREATH_AMP, 1 + FOG_BREATH_AMP]` and periodic with period
+/// `TAU / FOG_BREATH_RAD_PER_S` (~20.3 s).
+pub fn fog_breath_scale(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + FOG_BREATH_AMP * (t * FOG_BREATH_RAD_PER_S).sin()
+}
+
+/// Breathing linear fog span derived from `(start, end)` at elapsed time `t`.
+/// The base span is sanitised first: non-finite or negative `start` clamps to
+/// `0.0`, non-finite or below-start `end` clamps to the sanitised start, so
+/// the output is always finite, non-negative, and ordered `start <= end`.
+/// Both endpoints then scale together by [`fog_breath_scale`]`(t)`, keeping
+/// their ratio and ordering; non-finite `t` returns the sanitised base span
+/// unchanged.
+pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
+    let base_start = if start.is_finite() {
+        start.max(0.0)
+    } else {
+        0.0
+    };
+    let base_end = if end.is_finite() {
+        end.max(base_start)
+    } else {
+        base_start
+    };
+    let k = fog_breath_scale(t);
+    (base_start * k, base_end * k)
+}
 
 /// Total lifetime of the bottom-centre graphics hotkey confirmation toast,
 /// in seconds, counted down from the frame F2-F6 is pressed.
@@ -2066,6 +2126,9 @@ pub fn install(app: &mut App) {
     // Subtle breathing daylight tints run after the preset side effects so
     // the per-frame tint overrides the static base colour set on preset change.
     app.add_systems(Update, breathe_daylight.after(apply_preset_side_effects));
+    // Subtle breathing linear-fog span runs after `apply_quality_to_cameras`
+    // resets the base fog each frame, overlaying only the distance span.
+    app.add_systems(Update, breathe_fog.after(apply_quality_to_cameras));
 
     info!(
         "render: WorldGrid ready {}x{}x{} voxels ({} m), AA_TEST={}, keys F2 preset / F3 AA / F4 CAS / F5 wireframe / F6 fog",
@@ -2527,6 +2590,21 @@ fn breathe_daylight(
     }
 }
 
+/// Slow breathing linear-fog span: overlays [`fog_breath_span`] on every
+/// camera's linear [`DistanceFog`] falloff at elapsed time every frame (after
+/// `apply_quality_to_cameras`, which resets the base fog). Only the linear
+/// distance span is written; fog colour and all other camera settings are
+/// untouched, and non-linear base falloffs are left unchanged.
+fn breathe_fog(time: Res<Time>, settings: Res<QualitySettings>, mut fogs: Query<&mut DistanceFog>) {
+    let t = time.elapsed_secs();
+    if let FogFalloff::Linear { start, end } = settings.fog_falloff() {
+        let (s, e) = fog_breath_span(start, end, t);
+        for mut fog in &mut fogs {
+            fog.falloff = FogFalloff::Linear { start: s, end: e };
+        }
+    }
+}
+
 /// Enforce preset/AA state on every Camera3d each frame (cheap; usually
 /// one camera). Inserts/removes AA components only on mismatch — notably
 /// it never re-inserts TAA while active, and Bevy resets TAA history
@@ -2590,6 +2668,8 @@ fn apply_quality_to_cameras(
         {
             p.far = table.view_distance_m;
         }
+        // Base fog span; the `breathe_fog` system runs after this system each
+        // frame and overlays the slow +/-1.5% breath on the linear falloff.
         match fog_q {
             Some(mut f) => {
                 f.falloff = fog.clone();
@@ -2971,6 +3051,92 @@ mod tests {
         s.preset = QualityPreset::High;
         s.fog_density_idx = 0;
         assert_eq!(linear(s.fog_falloff()), (140.0, 340.0));
+    }
+
+    #[test]
+    fn fog_breath_scale_bounded_periodic_and_guards() {
+        let amp = FOG_BREATH_AMP;
+        let rate = FOG_BREATH_RAD_PER_S;
+        assert!((amp - 0.015).abs() < 1e-6, "amp = {amp}");
+        assert!((rate - 0.31).abs() < 1e-6, "rate = {rate}");
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fog_breath_scale(t), 1.0, "non-finite t = {t}");
+        }
+        assert!((fog_breath_scale(0.0) - 1.0).abs() < 1e-6);
+        let crest = std::f32::consts::PI / (2.0 * rate);
+        assert!((fog_breath_scale(crest) - (1.0 + amp)).abs() < 1e-6);
+        let trough = 3.0 * std::f32::consts::PI / (2.0 * rate);
+        assert!((fog_breath_scale(trough) - (1.0 - amp)).abs() < 1e-6);
+        let period = std::f32::consts::TAU / rate;
+        assert!((fog_breath_scale(1.7 + period) - fog_breath_scale(1.7)).abs() < 1e-5);
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let k = fog_breath_scale(t);
+            assert!(k.is_finite(), "k finite at t = {t}");
+            assert!(
+                k >= 1.0 - amp - 1e-5 && k <= 1.0 + amp + 1e-5,
+                "k = {k} bounded at t = {t}"
+            );
+            assert!(k > 0.0, "k positive at t = {t}");
+        }
+        let a = fog_breath_scale(0.73);
+        let b = fog_breath_scale(0.73);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn fog_breath_span_scales_base_and_guards() {
+        let amp = FOG_BREATH_AMP;
+        let rate = FOG_BREATH_RAD_PER_S;
+        let bases: [(f32, f32); 4] = [(50.0, 130.0), (140.0, 340.0), (22.5, 78.0), (85.0, 150.0)];
+        let crest = std::f32::consts::PI / (2.0 * rate);
+        let trough = 3.0 * std::f32::consts::PI / (2.0 * rate);
+        let period = std::f32::consts::TAU / rate;
+        for (s, e) in bases {
+            let (s0, e0) = fog_breath_span(s, e, 0.0);
+            assert!((s0 - s).abs() < 1e-4 && (e0 - e).abs() < 1e-4);
+            let (sc, ec) = fog_breath_span(s, e, crest);
+            assert!((sc - s * (1.0 + amp)).abs() < 1e-3, "crest start {sc}");
+            assert!((ec - e * (1.0 + amp)).abs() < 1e-3, "crest end {ec}");
+            let (st, et) = fog_breath_span(s, e, trough);
+            assert!((st - s * (1.0 - amp)).abs() < 1e-3, "trough start {st}");
+            assert!((et - e * (1.0 - amp)).abs() < 1e-3, "trough end {et}");
+            let (s1, e1) = fog_breath_span(s, e, 1.7);
+            let (s2, e2) = fog_breath_span(s, e, 1.7 + period);
+            assert!((s1 - s2).abs() < 1e-3 && (e1 - e2).abs() < 1e-3);
+        }
+        let (base_start, base_end) = (50.0f32, 130.0f32);
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let (s, e) = fog_breath_span(base_start, base_end, t);
+            assert!(s.is_finite() && e.is_finite(), "finite at t = {t}");
+            assert!(s <= e, "ordered at t = {t}: {s} <= {e}");
+            assert!(
+                s >= base_start * (1.0 - amp) - 1e-3 && s <= base_start * (1.0 + amp) + 1e-3,
+                "start bounded at t = {t}: {s}"
+            );
+            assert!(
+                e >= base_end * (1.0 - amp) - 1e-3 && e <= base_end * (1.0 + amp) + 1e-3,
+                "end bounded at t = {t}: {e}"
+            );
+        }
+        let (a, b) = fog_breath_span(f32::NAN, 100.0, 0.0);
+        assert!((a - 0.0).abs() < 1e-6 && (b - 100.0).abs() < 1e-6);
+        let (a, b) = fog_breath_span(50.0, f32::INFINITY, 0.0);
+        assert!((a - 50.0).abs() < 1e-6 && (b - 50.0).abs() < 1e-6);
+        let (a, b) = fog_breath_span(-10.0, 50.0, 0.0);
+        assert!((a - 0.0).abs() < 1e-6 && (b - 50.0).abs() < 1e-6);
+        let (a, b) = fog_breath_span(80.0, 20.0, 0.0);
+        assert!((a - 80.0).abs() < 1e-6 && (b - 80.0).abs() < 1e-6);
+        assert_eq!(fog_breath_span(f32::NAN, f32::NAN, 0.0), (0.0, 0.0));
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (s, e) = fog_breath_span(50.0, 130.0, t);
+            assert!((s - 50.0).abs() < 1e-6 && (e - 130.0).abs() < 1e-6);
+        }
+        let p = fog_breath_span(50.0, 130.0, 0.73);
+        let q = fog_breath_span(50.0, 130.0, 0.73);
+        assert_eq!(p.0.to_bits(), q.0.to_bits());
+        assert_eq!(p.1.to_bits(), q.1.to_bits());
     }
 
     #[test]
