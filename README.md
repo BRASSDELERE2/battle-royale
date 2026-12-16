@@ -183,12 +183,21 @@ Working, in the current build:
   1.0]` (`t = 0` sits at the midpoint `[0.95, 0.95, 0.96]`; non-finite
   time returns the base trough tint; always opaque, finite, each channel
   bounded between base and crest, period `TAU / 1.4`, deterministic), and
-  `wordmark_color(t)` wraps that tint in `Color::srgb`. The spawn
-  `shadowed_label` entity is tagged with the `WordmarkText` marker and
-  `pulse_wordmark` writes `wordmark_color(t)` to its `TextColor` only when
-  it changed, registered right after `pulse_splash` in the chained Update
-  tuple; the spawn colour literal `Color::srgb(0.97, 0.97, 0.97)` and all
-  existing splash helpers/constants/system stay unchanged. The footer
+  `wordmark_color(t)` wraps that tint in `Color::srgb`. The wordmark also
+  gently breathes its scale in sync with the colour breath via the pure
+  guarded `wordmark_breath_scale(t)` helper (`WORDMARK_BREATH_SCALE_AMP =
+  0.025`): `1.0 + 0.025 * sin(t * 1.4)` (non-finite `t` returns 1.0;
+  bounded 0.975..=1.025, always positive, periodic with `TAU / 1.4` (~4.5 s),
+  finite and deterministic), so the crest is pure white at 1.025 and the
+  trough is silver-white at 0.975. The spawn `shadowed_label` entity is
+  tagged with `(WordmarkText, UiTransform::IDENTITY)` and `pulse_wordmark`
+  queries `(&mut TextColor, &mut UiTransform), With<WordmarkText>` and writes
+  `wordmark_color(t)` to `TextColor` plus `UiTransform.scale =
+  Vec2::splat(wordmark_breath_scale(t))` only when changed (translation,
+  rotation, shadow and layout untouched), registered right after
+  `pulse_splash` in the chained Update tuple; the spawn colour literal
+  `Color::srgb(0.97, 0.97, 0.97)`, tint breath helpers and all existing
+  splash helpers/constants/system stay unchanged. The footer
   controls hint text (`footer_hint_text`) now also breathes its `TextColor`
   from the muted grey trough `FOOTER_HINT_TINT_BASE_RGB = [0.65, 0.65,
   0.68]` to the brighter, slightly cooler grey crest
@@ -1200,7 +1209,18 @@ Working, in the current build:
   labels lift away rather than just dissolving in place, while the 0.25 s
   slide-in window (settled by timer 1.55) never overlaps the 0.5 s fade
   tail and the alpha pulse, tint breath, font pop, text and visibility
-  stay unchanged;
+  stay unchanged, and during the final `EQUIP_TOAST_FADE_S` (0.5 s) fade
+  tail the equip toast font size also recedes linearly by up to
+  `EQUIP_TOAST_EXIT_SHRINK_FRAC = 0.10` (10%, 20 px -> 18 px at expiry) via
+  the pure guarded `equip_toast_exit_shrink_scale(timer)` helper (`remaining
+  = timer.clamp(0.0, 0.5)`, returning `1.0 - 0.10 * (1.0 - remaining / 0.5)`;
+  1.0 while timer >= 0.5, linear to 0.90 as timer falls to 0, clamping at
+  0.90 for negative timers; non-finite -> 1.0; bounded 0.90..=1.0, positive,
+  non-decreasing as timer grows, finite and deterministic), multiplied with
+  the unchanged per-weapon `equip_toast_font_size_for` pop in `update_hud`
+  so the live size spans 18.0 px .. 25.0 px (the pop settles at timer 1.55
+  before the 0.5 s fade tail starts) while alpha pulse, tint breath, text,
+  slide and exit float stay unchanged;
   the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
