@@ -98,6 +98,19 @@
 //! via [`cloud_drift_x`]; mesh data, breath/tint phases, wrap span and
 //! the elapsed-0 offset (-160 m) stay unchanged.
 //!
+//! Cloud float: both layers also float gently up and down around their
+//! resting height (y = 2.0) via the pure guarded [`cloud_float_y`]`(t,
+//! amp, rate)` helper, which returns `amp * sin(t * rate)` (non-finite
+//! `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`, periodic
+//! `TAU / |rate|`). The low layer floats +/- [`LOW_CLOUD_FLOAT_AMP_M`]
+//! (0.5 m) at [`LOW_CLOUD_FLOAT_RAD_PER_S`] (0.22 rad/s, ~28.6 s cycle)
+//! and the high layer +/- [`HIGH_CLOUD_FLOAT_AMP_M`] (0.85 m) at
+//! [`HIGH_CLOUD_FLOAT_RAD_PER_S`] (0.18 rad/s, ~34.9 s cycle), written in
+//! [`drift_clouds`] as `translation.y = 2.0 + float` alongside the
+//! existing x drift/gust offsets, so the layers float out of step with
+//! each other and with the drift; spawn transforms, z, breath/tints and
+//! wrap stay untouched.
+//!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
 //! base colour is pulsed every frame by [`breathe_high_clouds`] using
 //! [`high_cloud_alpha`] — a subtle 72%..100% breathing at 0.6 rad/s
@@ -702,6 +715,23 @@ pub const LOW_CLOUD_GUST_RAD_PER_S: f32 = 0.25;
 pub const HIGH_CLOUD_GUST_AMP_M: f32 = 1.2;
 /// Angular rate (rad/s) of the high cloud layer's wind gust.
 pub const HIGH_CLOUD_GUST_RAD_PER_S: f32 = 0.3;
+/// Vertical float amplitude (metres) of the low cloud layer: the low clouds
+/// drift and gust horizontally while gently floating up and down by this many
+/// metres around their resting height (y = 2.0) at
+/// [`LOW_CLOUD_FLOAT_RAD_PER_S`] via [`cloud_float_y`].
+pub const LOW_CLOUD_FLOAT_AMP_M: f32 = 0.5;
+/// Angular rate (radians per second) of the low cloud layer's vertical
+/// float (~28.6 s per cycle at 0.22 rad/s).
+pub const LOW_CLOUD_FLOAT_RAD_PER_S: f32 = 0.22;
+/// Vertical float amplitude (metres) of the high cloud layer: the high
+/// wispy clouds float gently up and down by this many metres around their
+/// resting height (y = 2.0) at [`HIGH_CLOUD_FLOAT_RAD_PER_S`] via
+/// [`cloud_float_y`], a little higher and slower than the low layer so the
+/// layers float out of step.
+pub const HIGH_CLOUD_FLOAT_AMP_M: f32 = 0.85;
+/// Angular rate (radians per second) of the high cloud layer's vertical
+/// float (~34.9 s per cycle at 0.18 rad/s).
+pub const HIGH_CLOUD_FLOAT_RAD_PER_S: f32 = 0.18;
 /// Trough multiplier on the high wispy cloud layer's material base
 /// alpha: the breath pulses between this 72% and the 100% peak
 /// ([`high_cloud_alpha`]).
@@ -1047,6 +1077,19 @@ pub fn cloud_drift_x(
         - wrap_span_m * 0.5
 }
 
+/// Vertical cloud-layer float offset (metres) at time `t` seconds: non-finite
+/// `t`, `amp` or `rate` returns 0.0 (no float); otherwise `amp * sin(t *
+/// rate)`, so a layer rises to `+amp` at the crest and sinks to `-amp` at the
+/// trough around its resting height. Always finite, bounded `[-|amp|,
+/// |amp|]`, periodic with period `TAU / |rate|` (constant 0 when `rate` is
+/// 0), deterministic. Pure.
+pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32 {
+    if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
+        return 0.0;
+    }
+    amp * (t * rate).sin()
+}
+
 /// Eastward drift with a gentle wind gust, wrapped over a 320 m span
 /// around the arena centre: the low layer drifts at
 /// [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) with a gust of amplitude
@@ -1059,9 +1102,16 @@ pub fn cloud_drift_x(
 /// high), so neither stalls or reverses. The wrap formula is unchanged
 /// (`(linear drift + gust) % 320 - 160`) and computed via
 /// [`cloud_drift_x`], mapping the offset into -160..160 m around the
-/// grid centre; the wrap pop happens ~150 m away inside linear fog. The
-/// marker components are distinct, so the two `&mut Transform` queries
-/// are disjoint.
+/// grid centre; the wrap pop happens ~150 m away inside linear fog. Both
+/// layers also float gently up and down around their resting height
+/// (y = 2.0) via [`cloud_float_y`]: the low layer +/- 0.5 m at 0.22 rad/s
+/// ([`LOW_CLOUD_FLOAT_AMP_M`], [`LOW_CLOUD_FLOAT_RAD_PER_S`]) and the
+/// high layer +/- 0.85 m at 0.18 rad/s ([`HIGH_CLOUD_FLOAT_AMP_M`],
+/// [`HIGH_CLOUD_FLOAT_RAD_PER_S`]), written as `translation.y = 2.0 +
+/// float` alongside the x drift so the layers float out of step. Spawn
+/// transforms, z, breath/tints and wrap stay untouched. The marker
+/// components are distinct, so the two `&mut Transform` queries are
+/// disjoint.
 fn drift_clouds(
     time: Res<Time>,
     grid: Option<Res<crate::render::WorldGrid>>,
@@ -1087,11 +1137,15 @@ fn drift_clouds(
         HIGH_CLOUD_GUST_RAD_PER_S,
         CLOUD_DRIFT_WRAP_SPAN_M,
     );
+    let low_float = cloud_float_y(elapsed, LOW_CLOUD_FLOAT_AMP_M, LOW_CLOUD_FLOAT_RAD_PER_S);
+    let high_float = cloud_float_y(elapsed, HIGH_CLOUD_FLOAT_AMP_M, HIGH_CLOUD_FLOAT_RAD_PER_S);
     for mut t in &mut low_clouds {
         t.translation.x = centre_x + low_offset;
+        t.translation.y = 2.0 + low_float;
     }
     for mut t in &mut high_clouds {
         t.translation.x = centre_x + high_offset;
+        t.translation.y = 2.0 + high_float;
     }
 }
 
@@ -1202,6 +1256,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     const HORIZON: [f32; 3] = [0.48, 0.61, 0.79]; // approx linear fog (0.72,0.80,0.90) srgb
 
@@ -2392,5 +2447,104 @@ mod tests {
             let got = cloud_drift_x(10.0, low_base, low_amp, low_rate, bad_span);
             assert_eq!(got, 0.0, "span {bad_span} returned {got}");
         }
+    }
+
+    #[test]
+    fn cloud_float_y_bounded_periodic_and_guards() {
+        let low_amp = LOW_CLOUD_FLOAT_AMP_M;
+        let low_rate = LOW_CLOUD_FLOAT_RAD_PER_S;
+        let high_amp = HIGH_CLOUD_FLOAT_AMP_M;
+        let high_rate = HIGH_CLOUD_FLOAT_RAD_PER_S;
+        assert!((low_amp - 0.5).abs() < 1e-6);
+        assert!((low_rate - 0.22).abs() < 1e-6);
+        assert!((high_amp - 0.85).abs() < 1e-6);
+        assert!((high_rate - 0.18).abs() < 1e-6);
+        for v in [low_amp, low_rate, high_amp, high_rate] {
+            assert!(v.is_finite() && v > 0.0, "non-finite or non-positive {v}");
+        }
+        assert!(high_amp > low_amp);
+        assert!(low_rate > high_rate);
+
+        // Non-finite t, amp or rate returns 0.0 exactly.
+        let good = [1.3f32, low_amp, low_rate];
+        for slot in 0..3 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good;
+                args[slot] = bad;
+                let got = cloud_float_y(args[0], args[1], args[2]);
+                assert_eq!(got, 0.0, "slot {slot} with {bad} returned {got}");
+            }
+        }
+
+        // t = 0 returns 0.0; rate 0 returns 0.0 for any finite t.
+        assert!(cloud_float_y(0.0, low_amp, low_rate).abs() < 1e-6);
+        assert!(cloud_float_y(0.0, high_amp, high_rate).abs() < 1e-6);
+        for t in [0.0f32, 0.5, 1.3, 7.7, 100.0] {
+            assert!(cloud_float_y(t, low_amp, 0.0).abs() < 1e-6);
+            assert!(cloud_float_y(t, high_amp, 0.0).abs() < 1e-6);
+        }
+
+        // Crest at TAU / (4 * rate) reaches +amp, trough at 3 * TAU / (4 * rate)
+        // reaches -amp, for both layers.
+        for (amp, rate) in [(low_amp, low_rate), (high_amp, high_rate)] {
+            let crest = cloud_float_y(TAU / (4.0 * rate), amp, rate);
+            assert!((crest - amp).abs() < 1e-5, "crest {crest} vs {amp}");
+            let trough = cloud_float_y(3.0 * TAU / (4.0 * rate), amp, rate);
+            assert!((trough + amp).abs() < 1e-5, "trough {trough} vs {}", -amp);
+        }
+        let period_low = cloud_float_y(1.3 + TAU / low_rate, low_amp, low_rate);
+        let base_low = cloud_float_y(1.3, low_amp, low_rate);
+        assert!((period_low - base_low).abs() < 1e-4);
+
+        // 200-sample sweep per layer: finite, bounded, deterministic.
+        for (amp, rate) in [(low_amp, low_rate), (high_amp, high_rate)] {
+            let span = TAU / rate;
+            for i in 0..200 {
+                let t = i as f32 * span / 199.0;
+                let a = cloud_float_y(t, amp, rate);
+                let b = cloud_float_y(t, amp, rate);
+                assert!(a.is_finite(), "non-finite float at t={t}");
+                assert!(
+                    (-amp - 1e-5..=amp + 1e-5).contains(&a),
+                    "out of bounds at t={t}: {a} (amp {amp})"
+                );
+                assert_eq!(a, b, "non-deterministic float at t={t}");
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_float_y_layers_out_of_step() {
+        let low_amp = LOW_CLOUD_FLOAT_AMP_M;
+        let low_rate = LOW_CLOUD_FLOAT_RAD_PER_S;
+        let high_amp = HIGH_CLOUD_FLOAT_AMP_M;
+        let high_rate = HIGH_CLOUD_FLOAT_RAD_PER_S;
+        for t in [0.5f32, 1.3, 2.7, 5.0] {
+            let low = cloud_float_y(t, low_amp, low_rate);
+            let high = cloud_float_y(t, high_amp, high_rate);
+            assert!(low.is_finite(), "non-finite low float at t={t}");
+            assert!(high.is_finite(), "non-finite high float at t={t}");
+            assert!(
+                (-low_amp - 1e-5..=low_amp + 1e-5).contains(&low),
+                "low out of bounds at t={t}: {low}"
+            );
+            assert!(
+                (-high_amp - 1e-5..=high_amp + 1e-5).contains(&high),
+                "high out of bounds at t={t}: {high}"
+            );
+            assert!(
+                (low - high).abs() > 1e-3,
+                "layers in step at t={t}: low {low}, high {high}"
+            );
+            let low_again = cloud_float_y(t, low_amp, low_rate);
+            let high_again = cloud_float_y(t, high_amp, high_rate);
+            assert_eq!(low, low_again);
+            assert_eq!(high, high_again);
+        }
+
+        // High crest reaches high_amp and exceeds the low layer's amplitude.
+        let high_crest = cloud_float_y(TAU / (4.0 * high_rate), high_amp, high_rate);
+        assert!((high_crest - high_amp).abs() < 1e-5);
+        assert!(high_crest > low_amp);
     }
 }
