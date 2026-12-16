@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1037)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1039)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7502,6 +7502,35 @@
   `nameplate_far_alpha_eased_settles_smoothly` and
   `nameplate_far_alpha_eased_matches_legacy_and_smoothsteps_interior` added
   (existing hud tests unchanged; 988 tests at merge).
+- **Cubic smoothstep landing-dust size ramp (#1039)**: `vfx.rs` adds one
+  documented public pure helper `landing_dust_scale_eased(prev_vy: f32) ->
+  f32` right after the legacy linear `landing_dust_scale`: non-finite
+  `prev_vy` or `prev_vy > LANDING_DUST_MIN_VY` (-4.0) -> neutral 1.0
+  (matching `landing_dust_count`'s zero-dust gate); otherwise `speed =
+  (-prev_vy).min(LANDING_DUST_FULL_SPEED_MPS)` (12.0), `lo =
+  -LANDING_DUST_MIN_VY` (4.0), `t = ((speed - lo) / (12.0 -
+  lo)).clamp(0.0, 1.0)`, cubic smoothstep `s = t * t * (3.0 - 2.0 * t)`,
+  returning `LANDING_DUST_MIN_SCALE` (0.85) + `(LANDING_DUST_MAX_SCALE`
+  (1.45) - 0.85) * s. Endpoints and midpoint match legacy `landing_dust_scale`
+  (-4 m/s -> 0.85, -8 m/s -> 1.15, -12 m/s and -40 m/s -> 1.45), gentle
+  landings stay near the small size (-5 m/s -> 0.87578125 vs legacy 0.925;
+  -6 m/s -> 0.94375 vs legacy 1.0) while hard falls bloom to the full size
+  late (-10 m/s -> 1.35625 vs legacy 1.3), with zero slope at both the -4
+  and -12 m/s thresholds. Bounded 0.85..=1.45 for real landings,
+  non-decreasing as the fall gets harder, finite, deterministic and pure.
+  Runtime wiring in `game.rs`: local landing edge calls
+  `dust_puff_scaled(..., landing_dust_scale_eased(local.prev_vy))` and remote
+  landings call `dust_puff_scaled(..., landing_dust_scale_eased(prev_vy))`;
+  landing dust counts, emit positions, footstep dust, camera dip
+  (`landing_dip_scale_eased`) and all other logic stay unchanged. Legacy
+  linear `landing_dust_scale` keeps its body/signature unchanged and is
+  marked `#[allow(dead_code)]` as a compatibility/test curve. Module docs,
+  constant docs (`LANDING_DUST_MIN_VY`, `LANDING_DUST_FULL_SPEED_MPS`,
+  `LANDING_DUST_MIN_SCALE`, `LANDING_DUST_MAX_SCALE`), helper docs and
+  `game.rs` docs/comments updated; tests
+  `landing_dust_scale_eased_settles_smoothly` and
+  `landing_dust_scale_eased_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing vfx/game tests unchanged; 990 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
