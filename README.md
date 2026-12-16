@@ -1464,27 +1464,40 @@ Working, in the current build:
   `equip_toast_color_at(...)` in place of `equip_toast_color(...)` (the
   existing pulse/rate/font-size helpers stay unchanged), and its font size
   now also pops at arm time from the 20 px
-  base up to 24 px (`20 * 1.2`) via `equip_toast_font_size`, decaying
-  linearly back to 20 px over 0.25 s of toast age (`EQUIP_TOAST_POP_S`;
-  elapsed = duration - timer, with timer > duration clamping to the peak
-  and non-finite or non-positive inputs resting at 20 px), with the
-  arm-time font pop depth now scaled per weapon via pure
+  base up to 24 px (`20 * 1.2`) over 0.25 s of toast age
+  (`EQUIP_TOAST_POP_S`) on a quadratic ease via the pure guarded helpers
+  `equip_toast_font_size_eased(timer, duration)` and
+  `equip_toast_font_size_for_eased(timer, duration, weapon_id)`: non-finite
+  or non-positive `timer` or `duration` returns the 20 px base
+  (`EQUIP_TOAST_BASE_FONT_PX = 20.0`), otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (1.0 - elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, `s = t * t`,
+  base size `20 * (1.0 + 0.2 * s)` (`EQUIP_TOAST_POP_SCALE_AMP = 0.2`) and
+  per-weapon size `20 * (1.0 + 0.2 * scale * s)` with pure
   `equip_toast_pop_weapon_scale(weapon_id)` (sniper 1.25, shotgun 1.15,
   lmg 1.1, smg 0.85, rifle/unknown/empty 1.0; finite, positive, bounded
-  [0.8, 1.3]) through pure
-  `equip_toast_font_size_for(timer, duration, weapon_id)`, which delegates
-  exactly to the unchanged `equip_toast_font_size(timer, duration)` when
-  the scale is 1.0 (rifle/unknown/empty) and otherwise uses the same pop
-  window `EQUIP_TOAST_POP_S` (0.25 s) with amplitude
-  `0.2 * scale` (`EQUIP_TOAST_POP_SCALE_AMP = 0.2`; non-finite or
-  non-positive inputs return the 20 px base), peaking at arm time at
+  [0.8, 1.3]); the per-weapon helper delegates exactly to the base eased
+  helper when the scale is 1.0 (rifle/unknown/empty). Arm-time peaks are
+  unchanged (over-armed timers with timer > duration clamp elapsed to 0):
   rifle 24.0 px, sniper 25.0 px, shotgun 24.6 px, lmg 24.4 px and
-  smg 23.4 px (bounded 20.0..=25.0, finite and deterministic), wired in
-  `update_hud`'s equip toast row with `equip_toast_font_size_for(
-  hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id)` (the base
-  helper, pulse/tint helpers and constants stay unchanged), while its
-  breathing alpha pulse, fade envelope, weapon-tinted colour, stats text,
-  position and visibility stay unchanged, and the toast also slides up
+  smg 23.4 px; half elapsed (0.125 s, `t = 0.5`, `s = 0.25`) gives base
+  21.0 px, sniper 21.25 px, shotgun 21.15 px, lmg 21.1 px, smg 20.85 px;
+  quarter elapsed (0.0625 s, `t = 0.75`, `s = 0.5625`) gives base/rifle
+  22.25 px; three-quarter elapsed (0.1875 s, `t = 0.25`, `s = 0.0625`)
+  gives base/rifle 20.25 px; settled (`elapsed >= 0.25` or `timer <= 0`)
+  rests at 20 px. Equal to the legacy linear curves at both endpoints,
+  settles faster right after arming, has zero slope at the end of the pop
+  window, stays strictly inside legacy between the endpoints, bounded
+  `20.0..=peak`, non-decreasing as `timer` grows toward `duration`,
+  finite, deterministic and pure. Wired in `update_hud`'s equip toast row
+  as `FontSize::Px(equip_toast_font_size_for_eased(
+  hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id) *
+  equip_toast_exit_shrink_scale(hud.equip_toast_timer))`; the legacy linear
+  `equip_toast_font_size` and `equip_toast_font_size_for` keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`, while
+  its breathing alpha pulse, fade envelope, weapon-tinted colour, stats
+  text, position, visibility and slide/exit logic stay unchanged, and the
+  toast also slides up
   into place on arm via pure `equip_toast_slide_px(timer, duration)` with
   `EQUIP_TOAST_SLIDE_PX = 12.0`: at arm (`timer = duration`, base 1.8 s) it
   starts 12 px below rest and slides linearly to 0 over `EQUIP_TOAST_POP_S`
@@ -1518,7 +1531,7 @@ Working, in the current build:
   1.0 while timer >= 0.5, linear to 0.90 as timer falls to 0, clamping at
   0.90 for negative timers; non-finite -> 1.0; bounded 0.90..=1.0, positive,
   non-decreasing as timer grows, finite and deterministic), multiplied with
-  the unchanged per-weapon `equip_toast_font_size_for` pop in `update_hud`
+  the per-weapon eased `equip_toast_font_size_for_eased` pop in `update_hud`
   so the live size spans 18.0 px .. 25.0 px (the pop settles at timer 1.55
   before the 0.5 s fade tail starts) while alpha pulse, tint breath, text,
   slide and exit float stay unchanged;
