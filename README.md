@@ -2843,7 +2843,40 @@ Working, in the current build:
   `let bob = camera_bob_offset_eased(local.bob_phase, hspeed,
   world.cfg.sprint_speed, local.state.alive)` feeding `+ Vec3::Y * bob`
   on the shared eye, while the legacy linear `camera_bob_offset` keeps its
-  body/signature unchanged and is marked `#[allow(dead_code)]`), and both cameras get a
+  body/signature unchanged and is marked `#[allow(dead_code)]`), the same
+  walk bob now also sways the shared eye sideways and gently rolls the
+  view (PR #1082): two more pure guarded helpers right after
+  `camera_bob_offset_eased` run at the step frequency `sin(bob_phase)`
+  (half the vertical bob's `sin(2 * bob_phase)` rate) so the head traces
+  a subtle figure-eight in sync with the viewmodel's horizontal bob, with
+  constants `CAMERA_BOB_LATERAL_AMP_M = 0.004` (4 mm max lateral eye sway
+  at full sprint along the camera right vector `(cos(yaw), 0,
+  -sin(yaw))`) and `CAMERA_BOB_ROLL_RAD = 0.004` rad (~0.23 deg gentle
+  cant, peaking together with the lateral sway). Both
+  `camera_bob_lateral_offset(bob_phase, speed, sprint_speed, alive)` and
+  `camera_bob_roll_rad(...)` share `camera_bob_offset_eased`'s guards
+  (not alive, non-finite phase/speed/sprint_speed, or `sprint_speed <=
+  0.0` -> exactly 0.0) and return `bob_phase.sin() * AMP *
+  camera_bob_weight_eased(speed, sprint_speed)` (AMP =
+  `CAMERA_BOB_LATERAL_AMP_M` / `CAMERA_BOB_ROLL_RAD`): at peak phase
+  `FRAC_PI_2` quarter sprint -> `0.000625`, half -> `0.002`, three-quarter
+  -> `0.003375`, full or above -> `0.004`, trough `-FRAC_PI_2` -> `-0.004`
+  (metres for lateral, radians for roll); phase `0.0` or PI -> ~0.0, phase
+  + PI negates the value (within 1e-6), bounded -0.004..=+0.004, zero
+  slope in speed at rest and full sprint, finite/deterministic/pure.
+  `update_camera` evaluates `bob_lateral =
+  camera_bob_lateral_offset(local.bob_phase, hspeed,
+  world.cfg.sprint_speed, local.state.alive)` and `bob_roll =
+  camera_bob_roll_rad(...)` beside `bob`, builds `bob_right =
+  Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin())`, feeds `+ bob_right *
+  bob_lateral` into the shared eye after the unchanged `+ Vec3::Y * bob`
+  and adds `+ bob_roll` to the shared rotation roll beside punch roll,
+  slide roll, strafe lean and hit-flinch roll; the vertical bob curve is
+  unchanged and at rest, zero speed, dead or on non-finite inputs the new
+  terms are exactly 0.0 so eye and rotation stay identical. Tests
+  `camera_bob_lateral_and_roll_guards_and_phase` and
+  `camera_bob_lateral_and_roll_follow_eased_speed_weight` added (1036
+  tests at merge: 1034 baseline + 2), and both cameras get a
   brief per-weapon recoil punch on each shot (now recovering at a per-weapon
   rate: `cam_punch_decay(punch, dt, weapon_id)` scales positive finite `dt`
   by `cam_punch_recovery_scale` (sniper 0.85, shotgun 0.9, lmg 0.95,
