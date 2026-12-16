@@ -81,7 +81,13 @@
 //! constant (2 px up at the pulse crest, 2 px down at the trough, 0 at zero
 //! crossings; non-finite time falls back to rest 0 px), written to the
 //! splash `UiTransform.translation` y as `-bob` since screen Y grows
-//! downward,
+//! downward, while the wordmark's text colour also breathes gently from a
+//! calm silver-white trough (`WORDMARK_TINT_BASE_RGB`) to a pure white
+//! crest (`WORDMARK_TINT_CREST_RGB`) at `WORDMARK_BREATH_RAD_PER_S` (1.4
+//! rad/s, ~4.5 s per cycle) via the pure guarded `wordmark_tint(t)` /
+//! `wordmark_color(t)` helpers (non-finite time falls back to the base
+//! tint; `t = 0` sits at the midpoint 0.95, 0.95, 0.96), written to the
+//! wordmark `TextColor` per frame in `pulse_wordmark` only when it changed,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, with the active hovered or
@@ -1406,6 +1412,17 @@ pub const SPLASH_ROT_AMP_DEG: f32 = 2.5;
 /// [`splash_pulse_rotation_deg`]: the splash floats 2 px up at the pulse
 /// crest and 2 px down at the trough via [`splash_pulse_bob_px`].
 pub const SPLASH_BOB_AMP_PX: f32 = 2.0;
+/// sRGB colour of the main-menu wordmark at the trough of its slow colour
+/// breath: a calm silver-white with a faintly cool cast.
+pub const WORDMARK_TINT_BASE_RGB: [f32; 3] = [0.90, 0.90, 0.92];
+/// sRGB colour of the main-menu wordmark at the crest of its slow colour
+/// breath: pure crisp white, so the title gently brightens like a sunlit
+/// sheen.
+pub const WORDMARK_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 1.0];
+/// Angular rate (radians per second) of the main-menu wordmark colour
+/// breath (~4.5 s per full cycle at 1.4 rad/s, calm and much slower than the
+/// splash's 6.0 rad/s wobble).
+pub const WORDMARK_BREATH_RAD_PER_S: f32 = 1.4;
 /// Stone-button palette (procedural approximation of the classic
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
@@ -1608,6 +1625,7 @@ pub fn install(app: &mut App) {
                 update_menu_texts,
                 style_menu_buttons,
                 pulse_splash,
+                pulse_wordmark,
             )
                 .chain(),
         );
@@ -1929,6 +1947,9 @@ pub fn next_splash(seed: u64) -> (u64, &'static str) {
 #[derive(Component)]
 struct SplashText;
 
+#[derive(Component)]
+struct WordmarkText;
+
 /// Re-roll the splash text whenever the menu transitions back into
 /// [`MenuScreen::Main`] from another screen (Back from Settings/Credits/
 /// Controls, or returning from a match via `Hidden`). Startup and
@@ -2012,6 +2033,34 @@ pub fn splash_pulse_bob_px(t: f32) -> f32 {
     SPLASH_BOB_AMP_PX * (t * SPLASH_PULSE_RAD_PER_S).sin()
 }
 
+/// sRGB tint of the main-menu wordmark at time `t` seconds: non-finite `t`
+/// returns the base trough tint [`WORDMARK_TINT_BASE_RGB`]; otherwise
+/// `s = 0.5 + 0.5 * sin(t * WORDMARK_BREATH_RAD_PER_S)` and each channel
+/// interpolates linearly from base (s = 0, trough) to crest (s = 1, crest),
+/// so the title breathes gently between silver-white and pure white with
+/// t = 0 at the midpoint (0.95, 0.95, 0.96). Always opaque, finite, each
+/// channel bounded between base and crest, periodic with
+/// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn wordmark_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return WORDMARK_TINT_BASE_RGB;
+    }
+    let s = 0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin();
+    [
+        WORDMARK_TINT_BASE_RGB[0] + (WORDMARK_TINT_CREST_RGB[0] - WORDMARK_TINT_BASE_RGB[0]) * s,
+        WORDMARK_TINT_BASE_RGB[1] + (WORDMARK_TINT_CREST_RGB[1] - WORDMARK_TINT_BASE_RGB[1]) * s,
+        WORDMARK_TINT_BASE_RGB[2] + (WORDMARK_TINT_CREST_RGB[2] - WORDMARK_TINT_BASE_RGB[2]) * s,
+    ]
+}
+
+/// Opaque sRGB [`Color`] of the main-menu wordmark at time `t` seconds:
+/// wraps [`wordmark_tint`]`(t)` in `Color::srgb`. Non-finite `t` returns the
+/// base trough tint colour. Pure.
+pub fn wordmark_color(t: f32) -> Color {
+    let c = wordmark_tint(t);
+    Color::srgb(c[0], c[1], c[2])
+}
+
 /// Pulse the splash scale (classic wobble), rotation sway, vertical bob and
 /// tint while the menu is up, driven by the pure guarded
 /// [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
@@ -2036,6 +2085,20 @@ fn pulse_splash(
         tr.scale = Vec2::splat(scale);
         tr.rotation = Rot2::degrees(rot_deg);
         tr.translation = Val2::new(Val::Px(0.0), Val::Px(-bob));
+        if color.0 != want {
+            color.0 = want;
+        }
+    }
+}
+
+/// Gently breathe the main-menu wordmark colour between the silver-white
+/// trough and pure white crest via [`wordmark_color`] at the current elapsed
+/// time. Writes the `TextColor` only when it changed; layout and transforms
+/// stay untouched.
+fn pulse_wordmark(time: Res<Time>, mut q: Query<&mut TextColor, With<WordmarkText>>) {
+    let t = time.elapsed_secs();
+    let want = wordmark_color(t);
+    for mut color in &mut q {
         if color.0 != want {
             color.0 = want;
         }
@@ -2169,7 +2232,7 @@ fn spawn_menu(
             Name::new("TitleWrap"),
         ))
         .id();
-    shadowed_label(
+    let wordmark = shadowed_label(
         &mut commands,
         title_wrap,
         "BATTLE ROYALE",
@@ -2177,6 +2240,7 @@ fn spawn_menu(
         Color::srgb(0.97, 0.97, 0.97),
         4.0,
     );
+    commands.entity(wordmark).insert(WordmarkText);
     // Initial splash seed (fresh per launch); later returns to the main
     // menu re-roll from `MenuState::splash_seed` via `next_splash`.
     let seed = std::time::SystemTime::now()
@@ -4656,6 +4720,171 @@ mod tests {
                 splash_pulse_rotation_deg(t).to_bits(),
                 splash_pulse_rotation_deg(t).to_bits(),
                 "tilt not deterministic at t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn wordmark_tint_breathes_between_base_and_crest() {
+        let base = WORDMARK_TINT_BASE_RGB;
+        let crest = WORDMARK_TINT_CREST_RGB;
+        let rate = WORDMARK_BREATH_RAD_PER_S;
+
+        // Palette anchors: silver-white trough, pure white crest, calm rate.
+        let want_base = [0.90_f32, 0.90, 0.92];
+        let want_crest = [1.0_f32, 1.0, 1.0];
+        for ch in 0..3 {
+            assert!(
+                (base[ch] - want_base[ch]).abs() < 1e-6,
+                "base ch {ch}: {} vs {}",
+                base[ch],
+                want_base[ch]
+            );
+            assert!(
+                (crest[ch] - want_crest[ch]).abs() < 1e-6,
+                "crest ch {ch}: {} vs {}",
+                crest[ch],
+                want_crest[ch]
+            );
+            assert!(base[ch].is_finite() && (0.0..=1.0).contains(&base[ch]));
+            assert!(crest[ch].is_finite() && (0.0..=1.0).contains(&crest[ch]));
+            assert!(
+                crest[ch] >= base[ch],
+                "crest ch {ch} {} below base {}",
+                crest[ch],
+                base[ch]
+            );
+        }
+        assert!((rate - 1.4).abs() < 1e-6, "rate {rate}");
+
+        // Non-finite time falls back to the exact base tint (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = wordmark_tint(bad);
+            let color = wordmark_color(bad).to_srgba();
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - base[ch]).abs() < 1e-6,
+                    "non-finite t={bad} ch {ch}: {} vs {}",
+                    got[ch],
+                    base[ch]
+                );
+            }
+            assert!((color.red - base[0]).abs() < 1e-6, "t={bad} red");
+            assert!((color.green - base[1]).abs() < 1e-6, "t={bad} green");
+            assert!((color.blue - base[2]).abs() < 1e-6, "t={bad} blue");
+            assert!((color.alpha - 1.0).abs() < 1e-6, "t={bad} alpha");
+        }
+
+        // Per-channel comparison helper.
+        let assert_near = |got: [f32; 3], want: [f32; 3], tol: f32, what: &str| {
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - want[ch]).abs() < tol,
+                    "{what} ch {ch}: {} vs {}",
+                    got[ch],
+                    want[ch]
+                );
+            }
+        };
+
+        // t = 0 (sin 0 = 0) sits at the midpoint (0.95, 0.95, 0.96).
+        assert_near(wordmark_tint(0.0), [0.95, 0.95, 0.96], 1e-5, "t=0 midpoint");
+
+        // Crest and trough times of the sine breath.
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        assert_near(wordmark_tint(crest_t), crest, 1e-5, "crest tint");
+        assert_near(wordmark_tint(trough_t), base, 1e-5, "trough tint");
+
+        // Sweep over one full period: finite, bounded, deterministic.
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = wordmark_tint(t);
+            let again = wordmark_tint(t);
+            for ch in 0..3 {
+                let lo = base[ch].min(crest[ch]) - 1e-5;
+                let hi = base[ch].max(crest[ch]) + 1e-5;
+                assert!(got[ch].is_finite(), "non-finite at t={t} ch {ch}");
+                assert!(
+                    (lo..=hi).contains(&got[ch]),
+                    "out of bounds at t={t} ch {ch}: {}",
+                    got[ch]
+                );
+                assert_eq!(got[ch].to_bits(), again[ch].to_bits());
+            }
+        }
+
+        // wordmark_color matches wordmark_tint channel-for-channel, opaque.
+        for t in [0.0_f32, 0.31, 1.2, crest_t] {
+            let tint = wordmark_tint(t);
+            let color = wordmark_color(t).to_srgba();
+            assert!((color.red - tint[0]).abs() < 1e-6, "t={t} red");
+            assert!((color.green - tint[1]).abs() < 1e-6, "t={t} green");
+            assert!((color.blue - tint[2]).abs() < 1e-6, "t={t} blue");
+            assert!((color.alpha - 1.0).abs() < 1e-6, "t={t} alpha");
+        }
+    }
+
+    #[test]
+    fn wordmark_tint_slower_than_splash_pulse() {
+        let rate = WORDMARK_BREATH_RAD_PER_S;
+        let splash_rate = SPLASH_PULSE_RAD_PER_S;
+        assert!(
+            rate < splash_rate,
+            "rate {rate} not slower than {splash_rate}"
+        );
+
+        // Period ~4.49 s at 1.4 rad/s, much longer than the splash's ~1.05 s.
+        let period = std::f32::consts::TAU / rate;
+        let want_period = std::f32::consts::TAU / 1.4;
+        assert!(
+            (period - want_period).abs() < 1e-5,
+            "period {period} vs {want_period}"
+        );
+        assert!(period > 4.487 && period < 4.489, "period {period}");
+        let splash_period = std::f32::consts::TAU / splash_rate;
+        assert!(
+            period > splash_period,
+            "wordmark period {period} not longer than splash period {splash_period}"
+        );
+
+        // Periodic with TAU / rate.
+        let a = wordmark_tint(0.31);
+        let b = wordmark_tint(0.31 + period);
+        for ch in 0..3 {
+            assert!(
+                (a[ch] - b[ch]).abs() < 1e-4,
+                "period ch {ch}: {} vs {}",
+                a[ch],
+                b[ch]
+            );
+        }
+
+        // Wordmark crest is tuned independently of the splash wobble.
+        let crest = WORDMARK_TINT_CREST_RGB;
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let got = wordmark_tint(crest_t);
+        for ch in 0..3 {
+            assert!(
+                (got[ch] - crest[ch]).abs() < 1e-5,
+                "crest ch {ch}: {} vs {}",
+                got[ch],
+                crest[ch]
+            );
+        }
+
+        // Deterministic: repeated calls agree bit-for-bit.
+        for t in [0.0_f32, 0.31, 1.2, crest_t] {
+            assert_eq!(
+                wordmark_tint(t).map(f32::to_bits),
+                wordmark_tint(t).map(f32::to_bits),
+                "tint not deterministic at t={t}"
+            );
+            assert_eq!(
+                wordmark_color(t).to_srgba(),
+                wordmark_color(t).to_srgba(),
+                "color not deterministic at t={t}"
             );
         }
     }
