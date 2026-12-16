@@ -279,8 +279,13 @@
 //!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
 //!   timers; non-finite timer -> 0.0), subtracted from the slide offset on
 //!   `UiTransform.translation` y as `slide - exit` (negative Y = upward), so
-//!   fading labels lift away rather than just dissolving in place; alpha,
-//!   tint, font and slide behaviour are unchanged.
+//!   fading labels lift away rather than just dissolving in place. In sync
+//!   with that upward exit float and fade, during the same final
+//!   `EQUIP_TOAST_FADE_S` (0.5 s) fade tail the toast's font size also
+//!   recedes linearly by up to [`EQUIP_TOAST_EXIT_SHRINK_FRAC`] (10%, from
+//!   20 px down to 18 px at expiry) via the pure guarded
+//!   [`equip_toast_exit_shrink_scale`]`(timer)` multiplier composed with the
+//!   unchanged per-weapon [`equip_toast_font_size_for`] pop.
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]), and the stats suffix also matches
 //!   the pickup prompt's fire mode, reload time and headshot multiplier
@@ -624,6 +629,11 @@ pub const EQUIP_TOAST_SLIDE_PX: f32 = 12.0;
 /// pixels via [`equip_toast_exit_px`], so fading labels lift away rather
 /// than just dissolving in place.
 pub const EQUIP_TOAST_EXIT_PX: f32 = 6.0;
+/// Fractional font-size recede of the equip toast during its final fade-out
+/// tail: as the toast fades over [`EQUIP_TOAST_FADE_S`] its font size also
+/// shrinks linearly by up to this fraction (10%, 20 px to 18 px) via
+/// [`equip_toast_exit_shrink_scale`], so it recedes softly as it lifts away.
+pub const EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
 /// centre label after the lobby countdown ends (lobby state 1 -> 2).
 pub const FIGHT_BANNER_S: f32 = 0.9;
@@ -1586,6 +1596,27 @@ pub fn equip_toast_exit_px(timer: f32) -> f32 {
     }
     let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
     EQUIP_TOAST_EXIT_PX * (1.0 - remaining / EQUIP_TOAST_FADE_S)
+}
+
+/// Font-size recede multiplier of the equip toast during its fade-out tail at
+/// remaining `timer` seconds: non-finite `timer` returns 1.0 (no shrink);
+/// otherwise `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)` and returns
+/// `1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+/// EQUIP_TOAST_FADE_S)`, so the toast keeps full size while `timer >=
+/// EQUIP_TOAST_FADE_S` (0.5 s) and recedes linearly to `1.0 -
+/// EQUIP_TOAST_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the start of
+/// the fade tail down to 0 (clamping at 0.90 for negative timers).
+/// Multiplied with the unchanged [`equip_toast_font_size_for`]`(timer,
+/// duration, weapon_id)` pop when driving the pooled node's `FontSize`.
+/// Always finite, bounded `[1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC, 1.0]`
+/// (0.90..=1.0), positive, non-decreasing as `timer` grows, deterministic.
+/// Pure.
+pub fn equip_toast_exit_shrink_scale(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
+    1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / EQUIP_TOAST_FADE_S)
 }
 
 /// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
@@ -5452,7 +5483,11 @@ fn update_hud(
     // UiTransform. During the fade tail it also drifts upward by up to
     // equip_toast_exit_px px: the translation y is slide - exit (negative Y =
     // upward on screen), so fading labels lift away instead of dissolving in
-    // place while the settle slide, text, colour and font pop stay unchanged.
+    // place while the settle slide, text and colour stay unchanged. In sync
+    // with that upward exit float and fade, during the same fade tail its
+    // font size also recedes linearly by up to EQUIP_TOAST_EXIT_SHRINK_FRAC
+    // (10%, 20 px down to 18 px at expiry) via equip_toast_exit_shrink_scale
+    // multiplied onto the pop font size.
     for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -5473,12 +5508,12 @@ fn update_hud(
             );
             // Arming size pop: peaks when the toast arms and decays linearly
             // back to the base size over the pop window, with the pop depth
-            // scaled per weapon (heavier weapons punch harder, smg tighter).
-            let next = FontSize::Px(equip_toast_font_size_for(
-                hud.equip_toast_timer,
-                EQUIP_TOAST_S,
-                &local.weapon.id,
-            ));
+            // scaled per weapon (heavier weapons punch harder, smg tighter);
+            // in the fade tail the synced exit shrink recedes it softly.
+            let next = FontSize::Px(
+                equip_toast_font_size_for(hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id)
+                    * equip_toast_exit_shrink_scale(hud.equip_toast_timer),
+            );
             if font.font_size != next {
                 font.font_size = next;
             }
@@ -12060,6 +12095,132 @@ mod tests {
             assert_eq!(combined.to_bits(), again.to_bits(), "i={i}");
             if i == 0 {
                 assert!((combined - -exit).abs() < 1e-5, "combined={combined}");
+            }
+        }
+    }
+
+    #[test]
+    fn equip_toast_exit_shrink_scale_recedes_in_fade_and_guards() {
+        let frac = EQUIP_TOAST_EXIT_SHRINK_FRAC;
+        let fade = EQUIP_TOAST_FADE_S;
+        let ttl = EQUIP_TOAST_S;
+        assert!((frac - 0.10).abs() < 1e-6, "frac={frac}");
+        assert!((fade - 0.5).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 1.8).abs() < 1e-6, "ttl={ttl}");
+        assert!(frac > 0.0 && frac < 0.5, "frac={frac}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        // Non-finite timers never shrink.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(equip_toast_exit_shrink_scale(bad), 1.0, "timer={bad}");
+        }
+        // Full size while alive and right at the start of the fade tail.
+        for timer in [ttl, 1.0, fade + 0.2, fade] {
+            let got = equip_toast_exit_shrink_scale(timer);
+            assert!((got - 1.0).abs() < 1e-6, "timer={timer} got={got}");
+        }
+        // Expiry and negative timers clamp at the full recede.
+        let zero = equip_toast_exit_shrink_scale(0.0);
+        assert!((zero - (1.0 - frac)).abs() < 1e-5, "zero={zero}");
+        let neg = equip_toast_exit_shrink_scale(-0.3);
+        assert!((neg - (1.0 - frac)).abs() < 1e-5, "neg={neg}");
+        // Linear recede through the fade tail: 75% remaining -> 25% shrunk.
+        let q3 = equip_toast_exit_shrink_scale(fade * 0.75);
+        assert!((q3 - (1.0 - frac * 0.25)).abs() < 1e-5, "q3={q3}");
+        let half = equip_toast_exit_shrink_scale(fade * 0.5);
+        assert!((half - (1.0 - frac * 0.5)).abs() < 1e-5, "half={half}");
+        let q1 = equip_toast_exit_shrink_scale(fade * 0.25);
+        assert!((q1 - (1.0 - frac * 0.75)).abs() < 1e-5, "q1={q1}");
+
+        // Ascending sweep: finite, bounded, non-decreasing as timer grows and
+        // deterministic.
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let a = equip_toast_exit_shrink_scale(timer);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&a),
+                "i={i} timer={timer} a={a}"
+            );
+            if i > 0 {
+                let prev = equip_toast_exit_shrink_scale(ttl * (i - 1) as f32 / 100.0);
+                assert!(prev <= a + 1e-6, "i={i} prev={prev} a={a}");
+            }
+            assert_eq!(
+                a.to_bits(),
+                equip_toast_exit_shrink_scale(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn equip_toast_exit_shrink_scale_composes_with_weapon_pop() {
+        let base = EQUIP_TOAST_BASE_FONT_PX;
+        let frac = EQUIP_TOAST_EXIT_SHRINK_FRAC;
+        let fade = EQUIP_TOAST_FADE_S;
+        let ttl = EQUIP_TOAST_S;
+        let pop = EQUIP_TOAST_POP_S;
+        // The arming size pop settles before the fade tail begins.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        for id in [
+            "rifle",
+            "shotgun",
+            "sniper",
+            "smg",
+            "lmg",
+            "",
+            "plasma-launcher",
+        ] {
+            let size = |timer: f32| {
+                equip_toast_font_size_for(timer, ttl, id) * equip_toast_exit_shrink_scale(timer)
+            };
+            let peak = equip_toast_font_size_for(ttl, ttl, id);
+            assert!((size(ttl) - peak).abs() < 1e-4, "id={id} peak={peak}");
+            assert!(
+                (size(ttl - pop) - base).abs() < 1e-4,
+                "id={id} settled={}",
+                size(ttl - pop)
+            );
+            assert!(
+                (size(fade) - base).abs() < 1e-4,
+                "id={id} fade_start={}",
+                size(fade)
+            );
+            assert!(
+                (size(fade * 0.5) - base * (1.0 - frac * 0.5)).abs() < 1e-4,
+                "id={id} mid_fade={}",
+                size(fade * 0.5)
+            );
+            assert!(
+                (size(0.0) - base * (1.0 - frac)).abs() < 1e-4,
+                "id={id} expiry={}",
+                size(0.0)
+            );
+
+            for i in 0..=100 {
+                let timer = ttl * i as f32 / 100.0;
+                let s = size(timer);
+                assert!(s.is_finite(), "id={id} i={i} s={s}");
+                assert!(
+                    (base * (1.0 - frac) - 1e-4..=peak + 1e-4).contains(&s),
+                    "id={id} i={i} timer={timer} s={s}"
+                );
+                assert_eq!(
+                    s.to_bits(),
+                    size(timer).to_bits(),
+                    "id={id} i={i} timer={timer}"
+                );
+                // During the fade tail the size shrinks as the timer falls,
+                // i.e. it is non-decreasing as the timer grows.
+                if i > 0 && timer <= fade {
+                    let prev = size(ttl * (i - 1) as f32 / 100.0);
+                    assert!(
+                        prev <= s + 1e-6,
+                        "id={id} i={i} timer={timer} prev={prev} s={s}"
+                    );
+                }
             }
         }
     }
