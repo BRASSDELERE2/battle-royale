@@ -89,7 +89,14 @@
 //! hover scale via `menu_button_pulse_scale(t)` /
 //! `menu_button_animated_scale(...)` (0.98x..1.02x at
 //! `MENU_BTN_PULSE_RAD_PER_S` = 4.0 rad/s; inactive/rest/pressed buttons
-//! keep their exact static scale), UiClick sound on pointer
+//! keep their exact static scale); the same active hovered or
+//! keyboard-selected unpressed button's blue-grey fill also breathes in
+//! sync from `MENU_BTN_HOVER_RGB` (0.52, 0.57, 0.69) at the pulse trough to
+//! a brighter `MENU_BTN_HOVER_CREST_RGB` (0.64, 0.70, 0.84) at the crest via
+//! the pure guarded `menu_button_pulse_color(t)` helper (non-finite time
+//! falls back to the base hover colour; t = 0 midpoint 0.58, 0.635, 0.765)
+//! and `menu_button_color_at(...)`, while pressed, resting and inactive
+//! buttons keep their exact `btn_color` values, UiClick sound on pointer
 //! activation and on Enter/Space/ArrowLeft/ArrowRight keyboard activations
 //! (Esc stays silent), soft UiHover tick on pointer entry and on keyboard
 //! row moves), corner footer
@@ -1403,7 +1410,17 @@ pub const SPLASH_BOB_AMP_PX: f32 = 2.0;
 /// bevelled stone button - no Mojang textures): mid-grey fill, lighter
 /// blue-grey on hover/keyboard-select, darker inset when pressed.
 const BTN_NORMAL: Color = Color::srgb(0.44, 0.44, 0.45);
-const BTN_HOVER: Color = Color::srgb(0.52, 0.57, 0.69);
+/// sRGB base (trough) fill of a hovered or keyboard-selected menu button.
+pub const MENU_BTN_HOVER_RGB: [f32; 3] = [0.52, 0.57, 0.69];
+/// sRGB crest fill of a hovered or keyboard-selected unpressed active menu
+/// button at the top of its breathing pulse: a slightly brighter blue-grey
+/// that keeps the hovered fill lively in step with the scale pulse.
+pub const MENU_BTN_HOVER_CREST_RGB: [f32; 3] = [0.64, 0.70, 0.84];
+const BTN_HOVER: Color = Color::srgb(
+    MENU_BTN_HOVER_RGB[0],
+    MENU_BTN_HOVER_RGB[1],
+    MENU_BTN_HOVER_RGB[2],
+);
 const BTN_PRESSED: Color = Color::srgb(0.30, 0.30, 0.32);
 /// Bevel strip colours: light top/left edge, dark bottom/right edge.
 const BEVEL_LIGHT: Color = Color::srgb(0.68, 0.68, 0.68);
@@ -1466,6 +1483,32 @@ pub fn menu_button_pulse_scale(t: f32) -> f32 {
     1.0 + MENU_BTN_PULSE_AMP * (t * MENU_BTN_PULSE_RAD_PER_S).sin()
 }
 
+/// Breathing fill colour for a hovered / keyboard-selected unpressed active
+/// menu button at time `t` seconds, synced to the same sine phase as
+/// [`menu_button_pulse_scale`]: non-finite `t` returns the base hover fill
+/// [`MENU_BTN_HOVER_RGB`] exactly; otherwise `s = 0.5 + 0.5 * sin(t *
+/// MENU_BTN_PULSE_RAD_PER_S)` and each sRGB channel interpolates linearly
+/// from [`MENU_BTN_HOVER_RGB`] (s = 0, pulse trough) to
+/// [`MENU_BTN_HOVER_CREST_RGB`] (s = 1, pulse crest, in step with the scale
+/// crest), so t = 0 sits at the midpoint (0.58, 0.635, 0.765). Always
+/// opaque, finite, each channel bounded between base and crest, periodic
+/// with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn menu_button_pulse_color(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            MENU_BTN_HOVER_RGB[0],
+            MENU_BTN_HOVER_RGB[1],
+            MENU_BTN_HOVER_RGB[2],
+        );
+    }
+    let s = 0.5 + 0.5 * (t * MENU_BTN_PULSE_RAD_PER_S).sin();
+    Color::srgb(
+        MENU_BTN_HOVER_RGB[0] + (MENU_BTN_HOVER_CREST_RGB[0] - MENU_BTN_HOVER_RGB[0]) * s,
+        MENU_BTN_HOVER_RGB[1] + (MENU_BTN_HOVER_CREST_RGB[1] - MENU_BTN_HOVER_RGB[1]) * s,
+        MENU_BTN_HOVER_RGB[2] + (MENU_BTN_HOVER_CREST_RGB[2] - MENU_BTN_HOVER_RGB[2]) * s,
+    )
+}
+
 /// Final animated scale for a menu button at time `t` seconds: the static
 /// [`menu_button_scale`]`(active, selected, hovered, pressed)` multiplied by
 /// [`menu_button_pulse_scale`]`(t)` only while the button is on the active
@@ -1485,6 +1528,26 @@ pub fn menu_button_animated_scale(
         base * menu_button_pulse_scale(t)
     } else {
         base
+    }
+}
+
+/// Final fill colour for a menu button at time `t` seconds: the active
+/// hovered-or-selected unpressed combination (`active && (selected ||
+/// hovered) && !pressed`) returns [`menu_button_pulse_color`]`(t)`, while
+/// every other combination (inactive, rest, pressed) returns the unchanged
+/// [`btn_color`]`(false, selected, hovered, pressed)` value exactly (normal,
+/// hover or pressed fill). Always opaque, finite, deterministic. Pure.
+pub fn menu_button_color_at(
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> Color {
+    if active && (selected || hovered) && !pressed {
+        menu_button_pulse_color(t)
+    } else {
+        btn_color(false, selected, hovered, pressed)
     }
 }
 
@@ -2610,7 +2673,12 @@ fn style_menu_buttons(
     for (entity, mut bg, mut xf, btn, hovered, pressed) in buttons.iter_mut() {
         let active = menu.screen == btn.screen;
         let selected = active && menu.selected == btn.idx;
-        *bg = BackgroundColor(btn_color(btn.primary, selected, hovered.0, pressed));
+        // `primary` only tints the spawn-time resting fill; keep reading it
+        // here so the component field stays live for clippy's dead-code lint.
+        let _ = btn.primary;
+        *bg = BackgroundColor(menu_button_color_at(
+            active, selected, hovered.0, pressed, t,
+        ));
         let scale = menu_button_animated_scale(active, selected, hovered.0, pressed, t);
         let target = Vec2::splat(scale);
         if xf.scale != target {
@@ -4832,6 +4900,142 @@ mod tests {
                             assert!((crest - base * (1.0 + amp)).abs() < 1e-6);
                             assert!((trough - base * (1.0 - amp)).abs() < 1e-6);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    fn rgba(c: Color) -> [f32; 4] {
+        let s = c.to_srgba();
+        [s.red, s.green, s.blue, s.alpha]
+    }
+
+    fn rgb_close(got: [f32; 4], want: [f32; 3], tol: f32) -> bool {
+        (got[0] - want[0]).abs() <= tol
+            && (got[1] - want[1]).abs() <= tol
+            && (got[2] - want[2]).abs() <= tol
+            && (got[3] - 1.0).abs() <= 1e-6
+    }
+
+    #[test]
+    fn menu_button_pulse_color_breathes_and_guards() {
+        let base = MENU_BTN_HOVER_RGB;
+        let crest = MENU_BTN_HOVER_CREST_RGB;
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let amp = MENU_BTN_PULSE_AMP;
+        let want_base = [0.52_f32, 0.57, 0.69];
+        let want_crest = [0.64_f32, 0.70, 0.84];
+        for ((b, c), (wb, wc)) in base
+            .iter()
+            .zip(crest.iter())
+            .zip(want_base.iter().zip(want_crest.iter()))
+        {
+            assert!((*b - *wb).abs() < 1e-6, "base {b} vs {wb}");
+            assert!((*c - *wc).abs() < 1e-6, "crest {c} vs {wc}");
+            assert!(b.is_finite() && (0.0..=1.0).contains(b));
+            assert!(c.is_finite() && (0.0..=1.0).contains(c));
+            assert!(*c >= *b, "crest {c} below base {b}");
+        }
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(menu_button_pulse_color(bad));
+            assert!(rgb_close(got, base, 1e-6), "t={bad}: got {got:?}");
+        }
+
+        let at_zero = rgba(menu_button_pulse_color(0.0));
+        let mid = [0.58_f32, 0.635, 0.765];
+        assert!(rgb_close(at_zero, mid, 1e-5), "t=0: got {at_zero:?}");
+
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        let at_crest = rgba(menu_button_pulse_color(crest_t));
+        assert!(rgb_close(at_crest, crest, 1e-5), "crest: {at_crest:?}");
+        let at_trough = rgba(menu_button_pulse_color(trough_t));
+        assert!(rgb_close(at_trough, base, 1e-5), "trough: {at_trough:?}");
+
+        // Fill crest is in phase with the scale crest.
+        let scale_crest = menu_button_pulse_scale(crest_t);
+        assert!(
+            (scale_crest - (1.0 + amp)).abs() < 1e-5,
+            "scale {scale_crest}"
+        );
+
+        let period = std::f32::consts::TAU / rate;
+        for i in 0..100 {
+            let t = i as f32 * period / 100.0;
+            let got = rgba(menu_button_pulse_color(t));
+            let again = rgba(menu_button_pulse_color(t));
+            assert_eq!(got, again, "not deterministic at t={t}");
+            for (c, v) in got.iter().enumerate() {
+                assert!(v.is_finite(), "non-finite channel {c} at t={t}");
+            }
+            assert!((got[3] - 1.0).abs() < 1e-6, "alpha at t={t}: {got:?}");
+            for (g, (lo, hi)) in got.iter().zip(base.iter().zip(crest.iter())) {
+                let low = lo.min(*hi) - 1e-5;
+                let high = lo.max(*hi) + 1e-5;
+                assert!(*g >= low && *g <= high, "t={t}: {g} not in {low}..={high}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_color_at_breathes_only_active_hover_selected() {
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::TAU / (4.0 * rate);
+        let trough_t = 3.0 * std::f32::consts::TAU / (4.0 * rate);
+        let base = MENU_BTN_HOVER_RGB;
+        let crest = MENU_BTN_HOVER_CREST_RGB;
+        let normal = [0.44_f32, 0.44, 0.45];
+        let pressed = [0.30_f32, 0.30, 0.32];
+
+        for (t, want) in [(crest_t, crest), (trough_t, base)] {
+            let pulses = rgba(menu_button_pulse_color(t));
+            // Active hovered unpressed.
+            let got = rgba(menu_button_color_at(true, false, true, false, t));
+            assert!(rgb_close(got, want, 1e-5), "hover t={t}: {got:?}");
+            assert_eq!(got, pulses, "hover t={t}");
+            // Active keyboard-selected unpressed.
+            let got = rgba(menu_button_color_at(true, true, false, false, t));
+            assert!(rgb_close(got, want, 1e-5), "selected t={t}: {got:?}");
+            assert_eq!(got, pulses, "selected t={t}");
+            // Active selected AND hovered unpressed still breathes.
+            let got = rgba(menu_button_color_at(true, true, true, false, t));
+            assert!(rgb_close(got, want, 1e-5), "both t={t}: {got:?}");
+            // Pressed wins over hover and selection.
+            let got = rgba(menu_button_color_at(true, false, true, true, t));
+            assert!(
+                rgb_close(got, pressed, 1e-6),
+                "hover+pressed t={t}: {got:?}"
+            );
+            let got = rgba(menu_button_color_at(true, true, false, true, t));
+            assert!(rgb_close(got, pressed, 1e-6), "sel+pressed t={t}: {got:?}");
+            let got = rgba(menu_button_color_at(true, true, true, true, t));
+            assert!(rgb_close(got, pressed, 1e-6), "all+pressed t={t}: {got:?}");
+            // Inactive and resting stay normal at both times.
+            let got = rgba(menu_button_color_at(false, false, false, false, t));
+            assert!(rgb_close(got, normal, 1e-6), "inactive t={t}: {got:?}");
+            let got = rgba(menu_button_color_at(true, false, false, false, t));
+            assert!(rgb_close(got, normal, 1e-6), "resting t={t}: {got:?}");
+        }
+
+        // Non-finite time on an active hovered unpressed button gives base.
+        let got = rgba(menu_button_color_at(true, false, true, false, f32::NAN));
+        assert!(rgb_close(got, base, 1e-6), "nan hover: {got:?}");
+
+        // Deterministic across the full truth table.
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let a = rgba(menu_button_color_at(
+                            active, selected, hovered, pressed, crest_t,
+                        ));
+                        let b = rgba(menu_button_color_at(
+                            active, selected, hovered, pressed, crest_t,
+                        ));
+                        assert_eq!(a, b, "not deterministic");
+                        assert!((a[3] - 1.0).abs() < 1e-6, "alpha {a:?}");
                     }
                 }
             }
