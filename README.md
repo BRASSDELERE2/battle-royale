@@ -1169,7 +1169,17 @@ Working, in the current build:
   and in sync breathes a subtle warm tint on its material base colour
   (linear RGB neutral `[1.0, 1.0, 1.0]` at the trough to `[1.06, 1.0,
   0.86]` at the crest; baked vertex core/halo colours untouched, rest
-  neutral, non-finite clock neutral)
+  neutral, non-finite clock neutral), with a quick secondary glare
+  flicker from `sun_glare_flicker(t)` (`SUN_GLARE_FLICKER_AMP = 0.035`,
+  `SUN_GLARE_FLICKER_RAD_PER_S = 4.3`, `1.0 + 0.035 * sin(t * 4.3)`,
+  bounded 0.965..=1.035, non-finite time -> 1.0) layered onto both the
+  slow scale breathing and the warm tint via `sun_pulse_scale_at(t)`
+  (base `sun_pulse_scale(t)` times flicker, ~0.9505..=1.0505, non-finite
+  time -> 1.0) and `sun_pulse_tint_at(t)` (each channel of base
+  `sun_pulse_tint(t)` times flicker; non-finite time ->
+  `SUN_TINT_NEUTRAL_RGB`; at t=0 flicker is 1.0 so it matches the base
+  midpoint `[1.03, 1.0, 0.93]`), wired in `pulse_sun_disc` while the
+  original `sun_pulse_scale` / `sun_pulse_tint` helpers stay unchanged
   (dome + disc = 2 draw calls), sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s

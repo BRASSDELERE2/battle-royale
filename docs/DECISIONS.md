@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#839)
+## Client feature/graphics pass (2026-12-15, PRs #394-#842)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4569,6 +4569,32 @@
   `wall_tint_rgb_flash_breath_composes_and_guards` and
   `wall_base_color_flash_breath_keeps_alpha_and_base_shape` added (existing
   tests unchanged; 771 on its branch, 773 on main with #838 merged).
+- **Sun-disc quick glare flicker (#842)**: `sky.rs` adds documented
+  public constants `SUN_GLARE_FLICKER_AMP: f32 = 0.035` and
+  `SUN_GLARE_FLICKER_RAD_PER_S: f32 = 4.3` right after
+  `SUN_TINT_WARM_RGB`, plus pure `pub fn sun_glare_flicker(t: f32) -> f32`
+  right after `sun_pulse_tint`: non-finite `t` returns 1.0 (no flicker);
+  otherwise `1.0 + SUN_GLARE_FLICKER_AMP * sin(t *
+  SUN_GLARE_FLICKER_RAD_PER_S)`, bounded 0.965..=1.035, positive,
+  periodic with `TAU / 4.3`, finite and deterministic. Pure
+  `pub fn sun_pulse_scale_at(t: f32) -> f32` right after that returns
+  exactly 1.0 (resting scale) for non-finite `t`, else `sun_pulse_scale(t)
+  * sun_glare_flicker(t)`, bounded `[(1 - 0.015) * (1 - 0.035), (1 + 0.015)
+  * (1 + 0.035)]` (~0.9505..=1.0505). Pure
+  `pub fn sun_pulse_tint_at(t: f32) -> [f32; 3]` right after that returns
+  `SUN_TINT_NEUTRAL_RGB` exactly for non-finite `t`, else each channel of
+  `sun_pulse_tint(t)` multiplied by `sun_glare_flicker(t)`; at `t = 0.0`
+  flicker is 1.0 so it equals the base midpoint `[1.03, 1.0, 0.93]`, and
+  only non-finite time returns neutral `[1.0, 1.0, 1.0]`. Wired in
+  `pulse_sun_disc`: `let scale = Vec3::splat(sun_pulse_scale_at(t));` and
+  `let tint = sun_pulse_tint_at(t);` replace the base calls; the
+  material-change guard, `suns` query and translation/rotation are
+  untouched. `sun_pulse_scale` / `sun_pulse_tint` bodies and signatures
+  stay unchanged and remain runtime-reachable via the `_at` wrappers.
+  Module "Sun pulse" paragraph and `pulse_sun_disc` doc updated; tests
+  `sun_glare_flicker_bounded_guards_and_periodic` and
+  `sun_pulse_layers_flicker_onto_base_pulse` added (existing sky tests
+  unchanged; 775 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
