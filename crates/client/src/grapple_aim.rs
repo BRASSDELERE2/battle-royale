@@ -92,14 +92,19 @@
 //! [`grapple_anchor_attach_glow`] stay unchanged for compatibility and tests,
 //! while the runtime uses the eased ones. The fresh attach also
 //! plays a brief damped wobble tilt via the pure guarded
-//! [`grapple_anchor_attach_wobble`] helper returning `(tilt_x, tilt_z)` radians
-//! with X amplitude [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] (0.35 rad) and Z
-//! amplitude that times [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE`] (0.6) at
-//! [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S`] (22 rad/s), decaying
-//! linearly to exactly zero over [`GRAPPLE_ANCHOR_ATTACH_POP_S`], layered as
-//! extra X/Z rotation on top of the reverse Y spin in `update_grapple_anchor`
-//! so the anchor rocks and rings down as it pops in; non-finite or expired
-//! ages return (0.0, 0.0) so the resting rotation equals the plain Y spin.
+//! [`grapple_anchor_attach_wobble_eased`] helper returning `(tilt_x, tilt_z)`
+//! radians with X amplitude [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] (0.35
+//! rad) and Z amplitude that times [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE`]
+//! (0.6) at [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S`] (22 rad/s). The
+//! runtime uses the eased quadratic envelope `decay = (1 - t)^2` over
+//! [`GRAPPLE_ANCHOR_ATTACH_POP_S`] with the same phase, amplitudes and window:
+//! it rings down faster right after attach and feathers to rest with zero
+//! slope at the window end. The legacy linear helper
+//! [`grapple_anchor_attach_wobble`] (envelope `1 - t`) stays unchanged for
+//! compatibility and tests. The tilt is layered as extra X/Z rotation on top
+//! of the reverse Y spin in `update_grapple_anchor` so the anchor rocks and
+//! rings down as it pops in; non-finite or expired ages return (0.0, 0.0) so
+//! the resting rotation equals the plain Y spin.
 //! A fresh attach also twirls the marker in with an ease-out spin-in boost:
 //! the steady reverse Y spin receives an extra cumulative angle from the pure
 //! guarded [`grapple_anchor_attach_spin_boost`] helper rising with `u * (2 - u)`
@@ -198,9 +203,11 @@ pub const GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD: f32 = 1.2;
 /// Peak tilt amplitude (radians) of the brief damped attach wobble played by
 /// the attached-anchor marker right after a fresh grapple attach: the X-axis
 /// tilt swings up to this amplitude and the Z-axis tilt up to
-/// `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE` times it, both decaying linearly
-/// to zero over [`GRAPPLE_ANCHOR_ATTACH_POP_S`] via
-/// [`grapple_anchor_attach_wobble`].
+/// `GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE` times it. The runtime uses the
+/// eased quadratic envelope of [`grapple_anchor_attach_wobble_eased`]
+/// (`decay = (1 - t)^2`, zero slope at the window end) over
+/// [`GRAPPLE_ANCHOR_ATTACH_POP_S`]; the legacy linear
+/// [`grapple_anchor_attach_wobble`] stays for compatibility and tests.
 pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD: f32 = 0.35;
 /// Fraction of [`GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD`] used by the Z-axis
 /// attach wobble tilt so the two axes rock out of phase by different
@@ -209,6 +216,8 @@ pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE: f32 = 0.6;
 /// Angular rate (radians per second) of the damped attach wobble oscillation
 /// (~0.29 s per full cycle at 22 rad/s, much quicker than the 0.22 s attach
 /// pop window so the anchor visibly rocks and rings down as it pops in).
+/// Shared by both [`grapple_anchor_attach_wobble_eased`] (used at runtime)
+/// and the legacy linear [`grapple_anchor_attach_wobble`].
 pub const GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S: f32 = 22.0;
 /// Y-axis spin rate (rad/s) of the attached-anchor marker: slow reverse spin
 /// to distinguish it from [`GRAPPLE_AIM_SPIN_RATE`].
@@ -520,12 +529,48 @@ pub fn grapple_anchor_attach_glow_eased(age: f32) -> f32 {
 /// rest orientation. Always finite; `|tilt_x| <= AMP` (0.35 rad) and
 /// `|tilt_z| <= AMP * Z_SCALE` (0.21 rad), both shrinking linearly inside
 /// the decay envelope `AMP * decay`; deterministic. Pure.
+#[allow(dead_code)] // legacy linear wobble envelope kept for compatibility and tests; runtime uses grapple_anchor_attach_wobble_eased
 pub fn grapple_anchor_attach_wobble(age: f32) -> (f32, f32) {
     if !age.is_finite() || age <= 0.0 || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
         return (0.0, 0.0);
     }
     let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
     let decay = 1.0 - t;
+    let phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S;
+    (
+        GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * phase.sin(),
+        GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD
+            * GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE
+            * decay
+            * (phase * 1.3).sin(),
+    )
+}
+
+/// Eased damped attach-wobble tilt `(tilt_x, tilt_z)` in radians for the
+/// attached-anchor marker at `age` seconds since the current anchor appeared,
+/// used by `update_grapple_anchor`. Exactly `(0.0, 0.0)` for non-finite
+/// `age`, `age <= 0.0`, or once `age >= GRAPPLE_ANCHOR_ATTACH_POP_S`;
+/// otherwise `t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0)`,
+/// `rest = 1.0 - t`, `decay = rest * rest` (the quadratic envelope) and
+/// `phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S`, returning X
+/// tilt `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * sin(phase)` and Z
+/// tilt `GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD *
+/// GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE * decay * sin(phase * 1.3)`. Shares
+/// the phase, amplitudes and window of the legacy linear
+/// [`grapple_anchor_attach_wobble`], so inside the window it equals the
+/// legacy result multiplied componentwise by `rest` (same oscillation, faster
+/// initial ring-down, equal at the window endpoints); the envelope has zero
+/// slope at the window end so the rock feathers smoothly into the plain
+/// Y-spin rest orientation. Always finite and bounded `|tilt_x| <= AMP *
+/// rest * rest <= AMP` (0.35 rad) and `|tilt_z| <= AMP * Z_SCALE * rest *
+/// rest <= AMP * Z_SCALE` (0.21 rad). Deterministic. Pure.
+pub fn grapple_anchor_attach_wobble_eased(age: f32) -> (f32, f32) {
+    if !age.is_finite() || age <= 0.0 || age >= GRAPPLE_ANCHOR_ATTACH_POP_S {
+        return (0.0, 0.0);
+    }
+    let t = (age / GRAPPLE_ANCHOR_ATTACH_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    let decay = rest * rest;
     let phase = age * GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S;
     (
         GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD * decay * phase.sin(),
@@ -799,8 +844,9 @@ pub fn spawn_grapple_anchor_marker(
 /// [`grapple_anchor_attach_glow_eased`] and settle on the same quadratic
 /// curve back to 1.0 over the same window. In sync it also rocks the marker
 /// with a brief damped
-/// attach wobble tilt ([`grapple_anchor_attach_wobble`]) layered as extra X/Z
-/// rotation on top of the reverse Y spin, decaying linearly to zero over the
+/// attach wobble tilt ([`grapple_anchor_attach_wobble_eased`]) layered as
+/// extra X/Z rotation on top of the reverse Y spin, decaying on the eased
+/// quadratic `(1 - t)^2` envelope to zero with zero slope at the end of the
 /// same window so the resting rotation equals the plain Y spin. In sync it
 /// also twirls the marker in with an ease-out spin-in boost from
 /// [`grapple_anchor_attach_spin_boost`] added to the steady reverse Y spin
@@ -841,7 +887,7 @@ pub fn update_grapple_anchor(
             }
         }
         let pop = grapple_anchor_attach_pop_eased(*attach_age);
-        let (wobble_x, wobble_z) = grapple_anchor_attach_wobble(*attach_age);
+        let (wobble_x, wobble_z) = grapple_anchor_attach_wobble_eased(*attach_age);
         let spin_boost = grapple_anchor_attach_spin_boost(*attach_age);
         let t = time.elapsed_secs();
         let (rgb, em) = grapple_anchor_glow(t);
@@ -1486,6 +1532,175 @@ mod tests {
         );
         let (x2, z2) = grapple_anchor_attach_wobble(age);
         assert_eq!((x, z), (x2, z2));
+    }
+
+    #[test]
+    fn grapple_anchor_attach_wobble_eased_rings_down_quadratically() {
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        let amp = GRAPPLE_ANCHOR_ATTACH_WOBBLE_AMP_RAD;
+        let zscale = GRAPPLE_ANCHOR_ATTACH_WOBBLE_Z_SCALE;
+        let rate = GRAPPLE_ANCHOR_ATTACH_WOBBLE_RATE_RAD_PER_S;
+        assert!((s - 0.22).abs() < 1e-6, "s {s}");
+        assert!((amp - 0.35).abs() < 1e-6, "amp {amp}");
+        assert!((zscale - 0.6).abs() < 1e-6, "zscale {zscale}");
+        assert!((rate - 22.0).abs() < 1e-6, "rate {rate}");
+        assert!(s > 0.0 && amp > 0.0 && zscale > 0.0 && rate > 0.0);
+
+        // Non-finite ages and non-positive/expired ages rest exactly at zero.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for age in [0.0, -0.05, s, s * 2.0] {
+                assert_eq!(
+                    grapple_anchor_attach_wobble_eased(bad),
+                    (0.0, 0.0),
+                    "bad age {bad} with {age} should rest at zero"
+                );
+            }
+        }
+        for age in [0.0, -0.05, s, s * 2.0] {
+            assert_eq!(
+                grapple_anchor_attach_wobble_eased(age),
+                (0.0, 0.0),
+                "age {age} should rest at zero tilt"
+            );
+        }
+
+        // Interior ages follow the documented quadratic envelope formula.
+        for frac in [0.1f32, 0.25, 0.5, 0.75, 0.9] {
+            let age = s * frac;
+            let rest = 1.0 - frac;
+            let phase = age * rate;
+            let expected_x = amp * rest * rest * phase.sin();
+            let expected_z = amp * zscale * rest * rest * (phase * 1.3).sin();
+            let (x, z) = grapple_anchor_attach_wobble_eased(age);
+            assert!(x.is_finite() && z.is_finite(), "non-finite ({x}, {z})");
+            assert!(
+                (x - expected_x).abs() < 1e-5,
+                "frac {frac} x {x} vs {expected_x}"
+            );
+            assert!(
+                (z - expected_z).abs() < 1e-5,
+                "frac {frac} z {z} vs {expected_z}"
+            );
+            assert!(x.abs() <= amp + 1e-5, "frac {frac} x {x} above amp");
+            assert!(
+                z.abs() <= amp * zscale + 1e-5,
+                "frac {frac} z {z} above z amp"
+            );
+            assert!(
+                x.abs() <= amp * rest * rest + 1e-5,
+                "frac {frac} x {x} above quadratic envelope"
+            );
+            assert!(
+                z.abs() <= amp * zscale * rest * rest + 1e-5,
+                "frac {frac} z {z} above quadratic envelope"
+            );
+            let (x2, z2) = grapple_anchor_attach_wobble_eased(age);
+            assert_eq!(x.to_bits(), x2.to_bits(), "non-deterministic x at {frac}");
+            assert_eq!(z.to_bits(), z2.to_bits(), "non-deterministic z at {frac}");
+        }
+
+        // Sweep across the whole window: finite, bounded and inside the
+        // non-increasing quadratic envelope.
+        let mut prev_env = f32::INFINITY;
+        for i in 0..100 {
+            let age = s * i as f32 / 99.0;
+            let (x, z) = grapple_anchor_attach_wobble_eased(age);
+            assert!(x.is_finite() && z.is_finite(), "non-finite at age {age}");
+            assert!(x.abs() <= amp + 1e-5, "x {x} above amp at age {age}");
+            assert!(
+                z.abs() <= amp * zscale + 1e-5,
+                "z {z} above z amp at age {age}"
+            );
+            let t = (age / s).clamp(0.0, 1.0);
+            let rest = 1.0 - t;
+            let env = amp * rest * rest;
+            assert!(
+                x.abs() <= env + 1e-5,
+                "x {x} outside quadratic envelope at age {age}"
+            );
+            assert!(
+                z.abs() <= zscale * env + 1e-5,
+                "z {z} outside quadratic envelope at age {age}"
+            );
+            assert!(
+                env <= prev_env + 1e-6,
+                "envelope grew at age {age}: {env} vs {prev_env}"
+            );
+            prev_env = env;
+        }
+
+        // Tail of the window is nearly settled (quadratic: ~1e-4 of peak).
+        let (tail_x, tail_z) = grapple_anchor_attach_wobble_eased(s * 0.99);
+        assert!(
+            tail_x.abs() <= amp * 1e-4 + 1e-4,
+            "tail x {tail_x} above eased tail envelope"
+        );
+        assert!(
+            tail_z.abs() <= amp * zscale * 1e-4 + 1e-4,
+            "tail z {tail_z} above eased tail envelope"
+        );
+    }
+
+    #[test]
+    fn grapple_anchor_attach_wobble_eased_matches_legacy_at_ends_and_settles_faster() {
+        let s = GRAPPLE_ANCHOR_ATTACH_POP_S;
+        for frac in [0.05f32, 0.2, 0.4, 0.6, 0.8] {
+            let age = s * frac;
+            let rest = 1.0 - frac;
+            let (lx, lz) = grapple_anchor_attach_wobble(age);
+            let (ex, ez) = grapple_anchor_attach_wobble_eased(age);
+            // Same phase and amplitudes: eased equals legacy times `rest`.
+            assert!(
+                (ex - lx * rest).abs() < 1e-5,
+                "frac {frac} x {ex} vs legacy*rest {}",
+                lx * rest
+            );
+            assert!(
+                (ez - lz * rest).abs() < 1e-5,
+                "frac {frac} z {ez} vs legacy*rest {}",
+                lz * rest
+            );
+            // Quadratic envelope is smaller in magnitude inside the window.
+            if lx.abs() > 1e-4 {
+                assert!(
+                    ex.abs() <= lx.abs() + 1e-6,
+                    "frac {frac} eased x {ex} exceeds legacy x {lx}"
+                );
+            }
+            if lz.abs() > 1e-4 {
+                assert!(
+                    ez.abs() <= lz.abs() + 1e-6,
+                    "frac {frac} eased z {ez} exceeds legacy z {lz}"
+                );
+            }
+            if (frac - 0.2).abs() < f32::EPSILON {
+                let legacy_max = lx.abs().max(lz.abs());
+                let eased_max = ex.abs().max(ez.abs());
+                assert!(
+                    eased_max < legacy_max - 1e-3,
+                    "eased {eased_max} did not settle clearly faster than legacy {legacy_max}"
+                );
+            }
+        }
+
+        // Endpoints agree exactly with the legacy helper's rest value.
+        assert_eq!(grapple_anchor_attach_wobble_eased(0.0), (0.0, 0.0));
+        assert_eq!(
+            grapple_anchor_attach_wobble_eased(0.0),
+            grapple_anchor_attach_wobble(0.0)
+        );
+        assert_eq!(grapple_anchor_attach_wobble_eased(s), (0.0, 0.0));
+        assert_eq!(
+            grapple_anchor_attach_wobble_eased(s),
+            grapple_anchor_attach_wobble(s)
+        );
+
+        // Deterministic bit-for-bit at repeated calls.
+        let age = s * 0.3;
+        let (x, z) = grapple_anchor_attach_wobble_eased(age);
+        let (x2, z2) = grapple_anchor_attach_wobble_eased(age);
+        assert_eq!(x.to_bits(), x2.to_bits());
+        assert_eq!(z.to_bits(), z2.to_bits());
     }
 
     #[test]
