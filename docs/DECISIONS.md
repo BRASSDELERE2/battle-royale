@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#833)
+## Client feature/graphics pass (2026-12-15, PRs #394-#836)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4460,6 +4460,56 @@
   added). Tests `slide_dust_scale_per_weapon_and_catalog` and
   `slide_dust_scale_guards_unknown_and_case` added (existing tests
   unchanged; 764 tests at merge).
+- **Casing tumble spin easing (#835)**: `vfx.rs` adds documented public
+  `CASING_TUMBLE_DECAY: f32 = 0.35` right after `CASING_SPIN` (fraction of
+  total tumble angle a casing sheds by end of life) and pure
+  `pub fn casing_tumble_angle_scale(t01: f32) -> f32` right after
+  `casing_spin_scaled`: non-finite `t01` returns 1.0; otherwise
+  `t = t01.clamp(0.0, 1.0)` and returns `1.0 - CASING_TUMBLE_DECAY * t`,
+  easing linearly from 1.0 at spawn to 0.65 at end of life. Multiplying a
+  casing's `spin * age` angles by this factor keeps rotation continuous
+  and monotonic (instantaneous rate 1.0x spin at spawn, `1.0 - 2.0 *
+  CASING_TUMBLE_DECAY` = 0.3x at end), so brass spins fastest off the
+  muzzle and slows into a weightier roll; bounded [0.65, 1.0], finite,
+  deterministic. Wired in `update_vfx`'s particle transform block: shared
+  `tumble_age = if p.kind == ParticleKind::Casing { p.age *
+  casing_tumble_angle_scale(p.age / p.life) } else { p.age }` multiplies
+  the three `Quat::from_euler(EulerRot::YXZ, p.spin.x * tumble_age, ...)`
+  angles; non-casing kinds keep the exact `p.age` factor and
+  translation/scale/fade/velocity/drag/growth are unchanged. Module casing
+  paragraph and `ParticleKind::Casing` doc updated; tests
+  `casing_tumble_angle_scale_eases_and_guards` and
+  `casing_tumble_angle_scale_keeps_spawn_and_monotonic_rotation` added
+  (existing tests unchanged; 766 tests at merge).
+- **Menu button fill colour breath (#836)**: `menu.rs` adds documented
+  public constants `MENU_BTN_HOVER_RGB: [f32; 3] = [0.52, 0.57, 0.69]`
+  (base/trough fill of a hovered or keyboard-selected button) and
+  `MENU_BTN_HOVER_CREST_RGB: [f32; 3] = [0.64, 0.70, 0.84]` (brighter
+  crest); `BTN_HOVER` now derives from `MENU_BTN_HOVER_RGB` (same value)
+  while `BTN_NORMAL` [0.44, 0.44, 0.45] and `BTN_PRESSED` [0.30, 0.30,
+  0.32] are untouched. Pure `pub fn menu_button_pulse_color(t: f32) ->
+  Color` right after `menu_button_pulse_scale`: non-finite `t` returns the
+  base hover fill exactly; otherwise `s = 0.5 + 0.5 * sin(t *
+  MENU_BTN_PULSE_RAD_PER_S)` (rate 4.0, same sine phase as the scale
+  pulse) and each sRGB channel interpolates linearly from base (s = 0
+  trough) to crest (s = 1 crest, in step with the scale crest), so t = 0
+  sits at midpoint [0.58, 0.635, 0.765]; always opaque, finite, bounded
+  base..crest per channel, period TAU/4.0, deterministic. Pure `pub fn
+  menu_button_color_at(active, selected, hovered, pressed, t) -> Color`
+  right after `menu_button_animated_scale`: returns `menu_button_pulse_color(t)`
+  only when `active && (selected || hovered) && !pressed`, otherwise the
+  exact unchanged `btn_color(false, selected, hovered, pressed)` fill.
+  Wired in `style_menu_buttons` as `*bg =
+  BackgroundColor(menu_button_color_at(active, selected, hovered.0,
+  pressed, t));` (the loop keeps `let _ = btn.primary;` since `btn_color`
+  ignores primary; hover-sound edge logic, scale animation and
+  `HoverTracker` unchanged). `btn_color`, `menu_button_scale`,
+  `menu_button_pulse_scale` and `menu_button_animated_scale` bodies stay
+  unchanged. Module stone-bevel buttons bullet updated; tests
+  `menu_button_pulse_color_breathes_and_guards` and
+  `menu_button_color_at_breathes_only_active_hover_selected` added
+  (existing tests unchanged; 766 on its branch, 768 on main with both
+  merged).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
