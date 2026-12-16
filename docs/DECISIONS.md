@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#960)
+## Client feature/graphics pass (2026-12-15, PRs #394-#962)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6165,6 +6165,31 @@
   `wall_close_flash_eased_holds_peak_and_eases_to_zero` and
   `wall_breach_flash_eased_holds_peak_and_eases_to_zero` added (existing
   tests unchanged; 906 tests at merge).
+- **Compass outside-zone warning colour pulse (#962)**: `hud.rs` adds
+  documented public `COMPASS_WARN_PULSE_COLOR: Color =
+  Color::srgb(1.0, 0.55, 0.38)` and `COMPASS_WARN_PULSE_RAD_PER_S: f32 =
+  6.0` right after `COMPASS_COLOR`, plus documented pure
+  `pub fn compass_warn_pulse_color(t: f32) -> Color` right after
+  `compass_color`: non-finite `t` returns `status_color(true)` exactly
+  (trough, s = 0); otherwise `s = 0.5 + 0.5 * sin(t *
+  COMPASS_WARN_PULSE_RAD_PER_S)` (~1.05 s cycle at 6 rad/s) and each sRGB
+  channel is lerped `base + (crest - base) * s` from `status_color(true)`
+  (red-orange 1.0, 0.35, 0.25) toward `COMPASS_WARN_PULSE_COLOR` (warm
+  crest 1.0, 0.55, 0.38); always opaque, finite, channels bounded between
+  base and crest, periodic `TAU / 6`, deterministic. Documented pure
+  `pub fn compass_color_at(outside: bool, live: bool, t: f32) -> Color`
+  right after it returns `compass_warn_pulse_color(t)` while
+  `outside && live` and otherwise delegates to the unchanged
+  `compass_color(outside, live)` so resting/inside strips stay exactly
+  `COMPASS_COLOR` (white). Wired in `update_hud`'s compass row as
+  `c.0 = compass_color_at(outside_zone, local.lobby_state == 2, t);`
+  replacing the direct `compass_color` call; cached strip text
+  (`compass_line_with_zone`), `compass_color`, `status_color` and the
+  status-line/timer-warning helpers are unchanged. Module docs compass
+  bullet plus constant/helper docs updated; tests
+  `compass_warn_pulse_color_pulses_bounded_and_guards` and
+  `compass_color_at_pulses_warning_only_outside_live` added (existing
+  tests unchanged; 908 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

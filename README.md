@@ -1351,9 +1351,21 @@ Working, in the current build:
   (`Color::WHITE`, matching spawn) inside the zone or outside a live match,
   switching to the status line's red-orange outside-zone warning
   `status_color(true)` while the local player is outside the zone in a live
-  match, written per frame in the compass row branch while the cached strip
-  text (including the `Z` marker) stays unchanged (`compass_line` /
-  `compass_line_with_zone`, status line and 16 px layout unchanged),
+  match, and while outside in a live match that warning colour now breathes
+  via pure `compass_warn_pulse_color(t)`: each sRGB channel is lerped from
+  `status_color(true)` (red-orange 1.0, 0.35, 0.25) trough to
+  `COMPASS_WARN_PULSE_COLOR` (1.0, 0.55, 0.38) warm crest with
+  `s = 0.5 + 0.5 * sin(t * COMPASS_WARN_PULSE_RAD_PER_S)` at
+  `COMPASS_WARN_PULSE_RAD_PER_S = 6.0` rad/s (~1.05 s cycle; non-finite `t`
+  returns the exact base warning colour; always opaque, channels bounded
+  between base and crest, periodic TAU/6, deterministic). Pure
+  `compass_color_at(outside, live, t)` returns that pulse while
+  `outside && live` and otherwise delegates to the unchanged
+  `compass_color(outside, live)` so resting/inside strips stay exactly white.
+  The compass row branch in `update_hud` now writes `compass_color_at`
+  per frame while the cached strip text (including the `Z` marker) stays
+  unchanged (`compass_line` / `compass_line_with_zone`, status-line and
+  timer-warning helpers and 16 px layout unchanged),
   the status line
   turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, in the last 10 seconds before the next
