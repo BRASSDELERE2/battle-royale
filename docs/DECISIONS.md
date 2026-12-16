@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#827)
+## Client feature/graphics pass (2026-12-15, PRs #394-#829)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4396,6 +4396,27 @@
   `grapple_ready_pulse_color_breathes_and_guards` and
   `grapple_line_color_at_breathes_only_ready_pulse` added (existing tests
   unchanged; 758 tests at merge).
+- **Tracer spark scale (#829)**: `game.rs` adds documented public constants
+  right after `TRACER_BASE_WIDTH_M`: `TRACER_HEAD_POP_AMP: f32 = 0.35`,
+  `TRACER_HEAD_POP_FRAC: f32 = 0.18`, `TRACER_SPARK_AMP: f32 = 0.10`,
+  `TRACER_SPARK_CYCLES: f32 = 2.0`, plus pure
+  `pub fn tracer_spark_scale(t01: f32) -> f32` right after `tracer_life_s`:
+  non-finite `t01` returns 1.0; otherwise `t = t01.clamp(0.0, 1.0)`,
+  `head = TRACER_HEAD_POP_AMP * (1.0 - (t / TRACER_HEAD_POP_FRAC).clamp(0.0,
+  1.0))`, `shimmer = TRACER_SPARK_AMP * sin(t * TRACER_SPARK_CYCLES * TAU)`,
+  returning `1.0 + head + shimmer` - 1.35x at spawn (`t = 0.0`), the head
+  pop fading linearly to zero by 18% of life (`t = 0.18`), then only the
+  +/-0.10 shimmer, ending exactly at 1.0 at `t = 1.0`; bounded 0.90..=1.45,
+  finite and deterministic. Wired in `update_tracers` as `let thick =
+  TRACER_BASE_WIDTH_M * tr.width_scale * (1.0 - t01).powf(1.5).max(0.12) *
+  tracer_spark_scale(t01);` (existing taper base unchanged; tail recede,
+  visibility and materials untouched). Existing helpers `tracer_tint`,
+  `tracer_width_scale`, `tracer_life_scale`, `tracer_life_s` and
+  `TRACER_BASE_WIDTH_M` stay unchanged. Module tracer paragraph, the
+  constant/helper docs and the fade-curve comment updated; tests
+  `tracer_spark_scale_pops_shimmers_and_guards` and
+  `tracer_spark_scale_boosts_spawn_and_respects_taper` added (existing
+  tests unchanged; 760 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
