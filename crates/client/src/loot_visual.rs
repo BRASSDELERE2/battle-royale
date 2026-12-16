@@ -38,14 +38,19 @@
 //! [`loot_beam_center_y_for`]): sniper beacons are the tallest and widest,
 //! LMG next, shotgun slightly wider than the rifle baseline, and SMG the
 //! shortest and narrowest, so beacon silhouette reads at a distance. Every
-//! visible beacon's scale is multiplied by [`loot_beam_shimmer`](t, phase)
-//! where `phase = slot_index * 0.9`, a gentle +/- [`LOOT_BEAM_SHIMMER_AMP`]
+//! visible beacon's scale is multiplied by the pure guarded per-weapon helpers
+//! [`loot_beam_shimmer_rate_scale`] and [`loot_beam_shimmer_for`](weapon_id, t,
+//! phase) where `phase = slot_index * 0.9`, a gentle +/- [`LOOT_BEAM_SHIMMER_AMP`]
 //! (6%) sine at [`LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`] (2.6 rad/s) so
-//! neighbouring beacons shimmer out of phase; non-finite time/phase leaves the
-//! scale at 1.0. The shimmer is uniform across X/Y/Z and layers on top of the
-//! per-weapon base beacon scale and the highlighted-slot highlight breathing,
-//! while beam position/height centring, crate transforms and highlight pulse
-//! helpers stay unchanged.
+//! neighbouring beacons shimmer out of phase. Each weapon class scales the
+//! shimmer tempo: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/
+//! empty 1.0, so heavy beacons shimmer a little slower and the SMG's quicker
+//! while rifle/unknown/empty ids reproduce [`loot_beam_shimmer`] exactly;
+//! non-finite time/phase still leaves the scale at 1.0 and the multiplier
+//! stays bounded 0.94x..=1.06x. The shimmer is uniform across X/Y/Z and layers
+//! on top of the per-weapon base beacon scale and the highlighted-slot
+//! highlight breathing, while beam position/height centring, crate transforms
+//! and highlight pulse helpers stay unchanged.
 //!
 //! Pickup highlight: the nearest floor-loot crate within
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
@@ -117,6 +122,12 @@ pub const LOOT_BEAM_SHIMMER_AMP: f32 = 0.06;
 /// cycle at 2.6 rad/s, with a per-slot phase offset so neighbouring beams
 /// shimmer out of step.
 pub const LOOT_BEAM_SHIMMER_RATE_RAD_PER_S: f32 = 2.6;
+/// Bounds of the per-weapon loot beacon shimmer rate scale (slowest heavy
+/// weapon to quickest SMG).
+#[allow(dead_code)] // documented bounds asserted by tests, mirroring the helper docs
+pub const LOOT_BEAM_SHIMMER_RATE_SCALE_MIN: f32 = 0.8;
+#[allow(dead_code)] // documented bounds asserted by tests, mirroring the helper docs
+pub const LOOT_BEAM_SHIMMER_RATE_SCALE_MAX: f32 = 1.3;
 /// Uniform scale applied to the nearest in-range loot crate so the crate the
 /// `[E]` prompt would pick up stands out from the rest of the loot field.
 pub const LOOT_HIGHLIGHT_SCALE: f32 = 1.18;
@@ -470,6 +481,35 @@ pub fn loot_beam_shimmer(t: f32, phase: f32) -> f32 {
     1.0 + amp * (t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase).sin()
 }
 
+/// Per-weapon rate multiplier for the loot beacon shimmer: sniper 0.8,
+/// shotgun 0.85, lmg 0.9, smg 1.3, rifle and unknown/empty ids 1.0. Heavy
+/// weapons' beacons shimmer a little slower and the SMG's quicker, while
+/// the rifle baseline stays at the shared [`LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`]
+/// tempo. Always finite and positive, bounded in
+/// [`LOOT_BEAM_SHIMMER_RATE_SCALE_MIN`]..=[`LOOT_BEAM_SHIMMER_RATE_SCALE_MAX`]
+/// (0.8..=1.3). Pure.
+pub fn loot_beam_shimmer_rate_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.8,
+        "shotgun" => 0.85,
+        "lmg" => 0.9,
+        "smg" => 1.3,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon loot beacon shimmer multiplier at time `t` seconds and slot
+/// `phase` (radians): [`loot_beam_shimmer`] evaluated at `t *
+/// loot_beam_shimmer_rate_scale(weapon_id)` so each weapon class scales the
+/// shimmer tempo while keeping the same per-slot phase offset; rifle and
+/// unknown/empty ids (rate 1.0) reproduce [`loot_beam_shimmer`]`(t, phase)`
+/// exactly. Non-finite `t` or `phase` returns 1.0, the multiplier stays
+/// bounded `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]`
+/// (0.94..=1.06), positive, finite and deterministic. Pure.
+pub fn loot_beam_shimmer_for(weapon_id: &str, t: f32, phase: f32) -> f32 {
+    loot_beam_shimmer(t * loot_beam_shimmer_rate_scale(weapon_id), phase)
+}
+
 /// Per-weapon rate multiplier for the highlighted-loot breath: sniper
 /// 0.7, lmg 0.85, shotgun 0.9, smg 1.3, rifle and unknown/empty ids 1.0.
 /// Heavy weapons breathe slower and the SMG quicker. Always finite and
@@ -710,9 +750,11 @@ fn update_loot_visuals(
             );
             btf.rotation = Quat::IDENTITY;
             // The gentle per-slot shimmer layers uniformly on top of the
-            // per-weapon base beacon scale and the highlighted-slot breathing.
+            // per-weapon base beacon scale and the highlighted-slot breathing,
+            // with each weapon class's own shimmer tempo via
+            // `loot_beam_shimmer_for` (heavy beacons slower, SMG quicker).
             btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t)
-                * Vec3::splat(loot_beam_shimmer(t, phase));
+                * Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase));
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -1925,6 +1967,183 @@ mod tests {
                 b * (1.0 - amp)
             );
         }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_rate_scale_per_weapon_and_catalog() {
+        let min = LOOT_BEAM_SHIMMER_RATE_SCALE_MIN;
+        let max = LOOT_BEAM_SHIMMER_RATE_SCALE_MAX;
+        assert!((min - 0.8).abs() < 1e-6, "min {min} != 0.8");
+        assert!((max - 1.3).abs() < 1e-6, "max {max} != 1.3");
+
+        let cases = [
+            ("sniper", 0.8),
+            ("shotgun", 0.85),
+            ("lmg", 0.9),
+            ("smg", 1.3),
+            ("rifle", 1.0),
+            ("", 1.0),
+            ("railgun", 1.0),
+        ];
+        for (id, expected) in cases {
+            let scale = loot_beam_shimmer_rate_scale(id);
+            assert!(
+                (scale - expected).abs() < 1e-6,
+                "{id}: rate scale {scale} != {expected}"
+            );
+            assert!(scale.is_finite() && scale > 0.0, "{id}: invalid {scale}");
+            assert!(
+                (0.8..=1.3).contains(&scale),
+                "{id}: rate scale {scale} out of [0.8, 1.3]"
+            );
+            assert_eq!(
+                scale,
+                loot_beam_shimmer_rate_scale(id),
+                "{id}: not deterministic"
+            );
+        }
+
+        // Heavy weapons shimmer slower than the rifle baseline, SMG quicker.
+        let sniper = loot_beam_shimmer_rate_scale("sniper");
+        let shotgun = loot_beam_shimmer_rate_scale("shotgun");
+        let lmg = loot_beam_shimmer_rate_scale("lmg");
+        let rifle = loot_beam_shimmer_rate_scale("rifle");
+        let smg = loot_beam_shimmer_rate_scale("smg");
+        assert!(sniper < shotgun);
+        assert!(shotgun < lmg);
+        assert!(lmg < rifle);
+        assert!(rifle < smg);
+
+        // Every sample id is finite and positive inside the documented bounds.
+        for id in [
+            "sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun", "unknown",
+        ] {
+            let scale = loot_beam_shimmer_rate_scale(id);
+            assert!(scale.is_finite() && scale > 0.0, "{id}: invalid {scale}");
+            assert!(
+                (min..=max).contains(&scale),
+                "{id}: rate scale {scale} out of [{min}, {max}]"
+            );
+        }
+
+        // The weapon catalog maps every entry into the documented bounds and
+        // leaves the rifle at the 1.0 baseline.
+        for w in crate::game::weapon_catalog() {
+            let scale = loot_beam_shimmer_rate_scale(&w.id);
+            assert!(
+                scale.is_finite() && scale > 0.0,
+                "{}: invalid scale {scale}",
+                w.id
+            );
+            assert!(
+                (min..=max).contains(&scale),
+                "{}: scale {scale} out of [{min}, {max}]",
+                w.id
+            );
+            if w.id == "rifle" {
+                assert!((scale - 1.0).abs() < 1e-6, "rifle scale {scale} != 1.0");
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_for_scales_tempo_and_guards() {
+        let amp = LOOT_BEAM_SHIMMER_AMP;
+        let rate = LOOT_BEAM_SHIMMER_RATE_RAD_PER_S;
+        let samples = [(0.37_f32, 0.2_f32), (1.1, 0.9), (2.5, 0.0)];
+
+        // Rifle and unknown/empty ids reproduce the baseline shimmer exactly.
+        for id in ["rifle", "", "railgun", "unknown"] {
+            for (t, phase) in samples {
+                let got = loot_beam_shimmer_for(id, t, phase);
+                let base = loot_beam_shimmer(t, phase);
+                assert!(
+                    (got - base).abs() < 1e-6,
+                    "{id} t={t} phase={phase}: {got} != {base}"
+                );
+                if id == "rifle" {
+                    assert_eq!(got, base, "rifle must reproduce baseline exactly");
+                }
+            }
+        }
+
+        // Heavy weapons and the SMG evaluate the baseline at a scaled time.
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let scale = loot_beam_shimmer_rate_scale(id);
+            for (t, phase) in samples {
+                let got = loot_beam_shimmer_for(id, t, phase);
+                let expected = loot_beam_shimmer(t * scale, phase);
+                assert!(
+                    (got - expected).abs() < 1e-5,
+                    "{id} t={t} phase={phase}: {got} != {expected}"
+                );
+            }
+        }
+
+        // Bounded, finite, positive and deterministic over a time sweep.
+        let lo = 1.0 - amp - 1e-6;
+        let hi = 1.0 + amp + 1e-6;
+        for id in ["sniper", "lmg", "smg", "rifle"] {
+            for step in 0..=150 {
+                let t = step as f32 * (std::f32::consts::TAU * 2.0) / 150.0;
+                for phase in [0.0_f32, 0.9] {
+                    let s = loot_beam_shimmer_for(id, t, phase);
+                    assert!(s.is_finite() && s > 0.0, "{id} t={t} phase={phase}: {s}");
+                    assert!(
+                        s >= lo && s <= hi,
+                        "{id} t={t} phase={phase}: {s} out of [{lo}, {hi}]"
+                    );
+                    assert_eq!(
+                        s,
+                        loot_beam_shimmer_for(id, t, phase),
+                        "{id}: not deterministic"
+                    );
+                }
+            }
+        }
+
+        // Non-finite time or phase falls back to exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(loot_beam_shimmer_for("smg", bad, 0.5), 1.0);
+            assert_eq!(loot_beam_shimmer_for("smg", 0.5, bad), 1.0);
+            assert_eq!(loot_beam_shimmer_for("smg", bad, bad), 1.0);
+        }
+
+        // Zero time and phase sits on the sine zero crossing for every id.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "unknown"] {
+            let s = loot_beam_shimmer_for(id, 0.0, 0.0);
+            assert!((s - 1.0).abs() < 1e-6, "{id}: {s} != 1.0 at t=0 phase=0");
+        }
+
+        // Crest timing: the SMG reaches its shimmer crest strictly earlier than
+        // the sniper, and both reach the full crest amplitude at phase 0.
+        let crest_amp = 1.0 + amp;
+        let sniper_crest_t =
+            (std::f32::consts::TAU / 4.0) / (rate * loot_beam_shimmer_rate_scale("sniper"));
+        let smg_crest_t =
+            (std::f32::consts::TAU / 4.0) / (rate * loot_beam_shimmer_rate_scale("smg"));
+        assert!(
+            smg_crest_t < sniper_crest_t,
+            "smg crest {smg_crest_t} not earlier than sniper crest {sniper_crest_t}"
+        );
+        let sniper_crest = loot_beam_shimmer_for("sniper", sniper_crest_t, 0.0);
+        assert!(
+            (sniper_crest - crest_amp).abs() < 1e-5,
+            "sniper crest {sniper_crest} != {crest_amp}"
+        );
+        let smg_crest = loot_beam_shimmer_for("smg", smg_crest_t, 0.0);
+        assert!(
+            (smg_crest - crest_amp).abs() < 1e-5,
+            "smg crest {smg_crest} != {crest_amp}"
+        );
+
+        // At a fixed moment the tempo-scaled ids are visibly out of step.
+        let smg = loot_beam_shimmer_for("smg", 0.6, 0.0);
+        let sniper = loot_beam_shimmer_for("sniper", 0.6, 0.0);
+        assert!(
+            (smg - sniper).abs() > 1e-4,
+            "smg {smg} and sniper {sniper} shimmer in step at t=0.6"
+        );
     }
 
     #[test]
