@@ -564,10 +564,35 @@ Working, in the current build:
   bottom-centre toast (`QUALITY HIGH`, `AA TAA`, `CAS ON`, `WIREFRAME ON`,
   `FOG DENSE`, etc.) for 1.2 s, fading out over its final 0.4 s,
   positioned above both the audio toast and the screenshot toast (bottom
-  136 px vs 104 px and 72 px). While visible, that F2-F6 toast's fade
-  envelope is modulated by a gentle breathing alpha pulse (multiplier
-  0.78..1.0 at 6.0 rad/s, non-finite time at the midpoint; zero when hidden
-  or expired so the fade tail and hide gate are respected), and its text is
+  136 px vs 104 px and 72 px). While visible, that F2-F6 toast's final
+  `RENDER_TOAST_FADE_S` (0.4 s) fade-out tail follows a cubic smoothstep
+  via the public pure helper `render_toast_alpha_eased(timer)`:
+  non-finite or non-positive timers return 0.0; otherwise fade progress
+  `f = (timer / RENDER_TOAST_FADE_S).clamp(0.0, 1.0)`, smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `s`. It holds 1.0 while
+  timer >= 0.4 and reaches 0.0 at timer <= 0, matches the legacy linear
+  `render_toast_alpha` at both endpoints and the midpoint (timer 0.2,
+  `f = s = 0.5` -> 0.5), stays brighter early in the fade (timer 0.3,
+  `f = 0.75`, `s = 0.84375` vs legacy 0.75) and fades gently near expiry
+  (timer 0.1, `f = 0.25`, `s = 0.15625` vs legacy 0.25) with zero velocity
+  at the start of the fade tail and at expiry; always finite, bounded
+  0.0..=1.0, non-decreasing as `timer` grows, deterministic. That eased
+  fade envelope is modulated by a gentle breathing alpha pulse via the
+  public pure helper `render_toast_pulse_alpha_eased(timer, t)`:
+  `base = render_toast_alpha_eased(timer)`, returning 0.0 when
+  `base <= 0.0`; non-finite `t` uses 0.0, otherwise
+  `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)`
+  (`RENDER_TOAST_PULSE_RAD_PER_S = 6.0`) and it returns
+  `base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * s)`
+  (`RENDER_TOAST_PULSE_MIN = 0.78`), so the pulse crest equals `base` and
+  the trough is `base * 0.78` (at timer 0.2, eased base 0.5: crest 0.5,
+  trough 0.39, non-finite `t` midpoint factor 0.89 -> 0.445), always within
+  `base * 0.78..=base`, zero when `base` is zero (so the fade tail and hide
+  gate are respected), periodic with `TAU / 6.0`, finite and deterministic.
+  Wired in `update_render_toast` as `let alpha =
+  render_toast_pulse_alpha_eased(toast.timer, t);` in place of
+  `render_toast_pulse_alpha(toast.timer, t)`, with the hide gate
+  (`alpha <= 0.0` -> hidden) unchanged, and its text is
   now tinted per setting kind via `render_toast_tint_rgb` (gold
   `[1.0, 0.86, 0.45]` for quality, cyan `[0.55, 0.90, 1.0]` for AA, green
   `[0.62, 1.0, 0.68]` for CAS, magenta `[1.0, 0.62, 0.95]` for wireframe,
@@ -582,9 +607,10 @@ Working, in the current build:
   base tint; every channel bounded between base and 1.0; white default
   text stays white; period TAU/6.0), wired in `update_render_toast` as
   `render_toast_tint_at(&toast.text, t)` in place of
-  `render_toast_tint_rgb(&toast.text)` with `render_toast_alpha`,
-  `render_toast_pulse_alpha` and
-  `render_toast_tint_rgb` unchanged, and
+  `render_toast_tint_rgb(&toast.text)` with `render_toast_tint_rgb`
+  unchanged (the legacy linear `render_toast_alpha` and
+  `render_toast_pulse_alpha` keep their bodies/signatures unchanged and
+  are marked `#[allow(dead_code)]` as compatibility/test curves), and
   its font size now pops at arm time from the 18 px base
   (`RENDER_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
   `RENDER_TOAST_POP_SCALE_AMP = 0.22`) and settles quadratically back to
@@ -655,14 +681,13 @@ Working, in the current build:
   render_toast_exit_shrink_scale_eased(toast.timer))` and drives the slide
   with `let slide = render_toast_slide_px_eased(toast.timer);`, so the live
   font size spans 15.84 px..21.96 px (the pop settles at timer 0.96, well
-  before the 0.4 s fade tail starts). Pop, slide, alpha/fade/pulse, tint and
-  hidden-branch logic are unchanged. The legacy linear helpers
+  before the 0.4 s fade tail starts). Pop, slide, exit float/shrink, tint
+  and hidden-branch logic are unchanged. The legacy linear helpers
   `render_toast_font_size`, `render_toast_slide_px`,
   `render_toast_exit_px` and `render_toast_exit_shrink_scale` keep their
   bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
-  compatibility/test curves. Its line text, tint/colour and pulse
-  alpha, fade envelope, exit float, hide gate, stacking
-  position and pooling are unchanged.
+  compatibility/test curves. Its line text, tint/colour, hide gate,
+  stacking position and pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
