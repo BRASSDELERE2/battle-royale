@@ -1946,7 +1946,28 @@ Working, in the current build:
   decal_fade_scale_scaled(age, life_scale) * decal_spawn_pop(age)`, so
   impacts stamp in with a quick pop before settling to their jittered full
   size and then holding/fading as before; existing fade/lifetime helpers
-  are unchanged. Impact and death voxel chips' cumulative tumble angle also
+  are unchanged. Each freshly placed scorch decal also twists in-plane as
+  it appears: it starts rotated by an extra `DECAL_SPAWN_SPIN_AMP_RAD =
+  0.55` rad (~31.5 degrees) about its local +Y (the surface normal after
+  `decal_orientation`, so the quad stays flush on the wall) and the
+  residual offset eases out via `decal_spawn_spin(age)` = `0.55 * (1 - t)^2`
+  with `t = (age / DECAL_SPAWN_POP_S).clamp(0, 1)` (`DECAL_SPAWN_POP_S =
+  0.08` s), reaching 0 at 0.08 s and staying 0 (non-finite `age` -> 0.0,
+  `age <= 0` -> 0.55, bounded 0.0..=0.55, non-increasing as age grows,
+  finite and deterministic; the instantaneous spin-rate magnitude starts
+  at ~13.75 rad/s and tapers linearly to 0 so the twist settles smoothly
+  with no snap or reversal, and the cumulative rotation stays continuous
+  and monotonic). It is composed in `update_vfx`'s decal loop as `base_rot
+  * Quat::from_rotation_y(decal_spawn_spin(age))` alongside the existing
+  scale pop, with the resting orientation stored on the pooled `Decal`
+  slot (`base_rot`, initialised to `Quat::IDENTITY` at pool setup) and
+  `place_decal` storing `base_rot = rotation` while starting the transform
+  at the full twist (`rotation * Quat::from_rotation_y(decal_spawn_spin(0.0))`)
+  so a fresh decal begins fully twisted on its first frame;
+  post-multiplying about local +Y keeps the quad flush in plane. Scale
+  pop, hold/shrink fade, sizes, life scaling, materials, pooling and other
+  particles/systems stay unchanged. Impact and death voxel chips'
+  cumulative tumble angle also
   eases linearly over life via `chip_tumble_angle_scale(t01)` with
   `CHIP_TUMBLE_DECAY = 0.4` (multiplier 1.0 at spawn down to 0.6 at end of
   life, so the instantaneous rate runs 1.0x spin down to 0.2x and stays
