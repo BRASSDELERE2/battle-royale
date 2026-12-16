@@ -659,16 +659,22 @@
 //!   drains to 0). The legacy linear helpers [`ammo_font_size_for`] /
 //!   [`ammo_font_size`] remain unchanged for compatibility and tests.
 //!   The bottom-right ammo
-//!   panel's reload fill bar ([`ammo_bar_progress`] / [`ammo_bar_color`])
-//!   shares [`reload_progress`] and [`reload_bar_fill_color`] while
-//!   actively reloading, so it heats in sync from warm amber toward bright
-//!   pale gold; when not reloading (or during an invalid reload duration)
+//!   panel's reload fill bar ([`ammo_bar_progress`] /
+//!   [`ammo_bar_color_for_eased`]) shares [`reload_progress`] while
+//!   actively reloading and heats along the cubic smoothstep-eased reload
+//!   colour ramp [`reload_bar_fill_color_eased`] (zero slope at empty and
+//!   full progress, synced with the crosshair reload bar), so it heats in
+//!   sync from warm amber toward bright pale gold; the legacy linear
+//!   helpers [`ammo_bar_color`] / [`ammo_bar_color_for`] and
+//!   [`reload_bar_fill_color`] remain unchanged for compatibility and
+//!   tests. When not reloading (or during an invalid reload duration)
 //!   it falls back to the magazine fraction, where low ammo while alive
 //!   pulses in sync with the big ammo counter (same per-weapon phase/rate
 //!   from [`low_ammo_pulse_rate_for`], base [`AMMO_PULSE_RAD_PER_S`];
 //!   rifle 7.0 rad/s, sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s,
 //!   [`AMMO_BAR_LOW_COLOR`] to [`AMMO_BAR_LOW_PULSE_COLOR`] via
-//!   [`ammo_bar_low_color_for`]) and otherwise sits at the idle grey-blue.
+//!   [`ammo_bar_low_color_for`]) and otherwise sits at the idle grey-blue
+//!   [`AMMO_BAR_IDLE_COLOR`].
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
 //!   is outbound-only {seq, damage, killed, ammo_left} — no attacker
 //!   or direction — and inbound damage has no event (Ack health delta
@@ -1279,14 +1285,17 @@ pub const RELOAD_BAR_BREATH_AMP: f32 = 0.10;
 pub const RELOAD_BAR_BREATH_RAD_PER_S: f32 = 5.0;
 /// Low-ammo fill colour for the bottom-right ammo-panel bar: deep red at the
 /// dark (resting) end of the pulse when the magazine is at or below a quarter
-/// while the local player is alive and not reloading ([`ammo_bar_color`] /
-/// [`ammo_bar_low_color`]).
+/// while the local player is alive and not reloading ([`ammo_bar_color_eased`]
+/// / [`ammo_bar_color_for_eased`] at runtime, plus the legacy linear
+/// [`ammo_bar_color`] and [`ammo_bar_low_color`]).
 pub const AMMO_BAR_LOW_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
 /// Bright red-orange crest of the ammo-panel bar's low-ammo pulse,
 /// matching [`AMMO_LOW_PULSE_COLOR`] on the big ammo counter.
 pub const AMMO_BAR_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// Idle fill colour for the bottom-right ammo-panel bar: muted grey-blue
-/// when not reloading and not in the low-ammo red state ([`ammo_bar_color`]).
+/// when not reloading and not in the low-ammo red state
+/// ([`ammo_bar_color_eased`] / [`ammo_bar_color_for_eased`] and the legacy
+/// linear [`ammo_bar_color`]).
 pub const AMMO_BAR_IDLE_COLOR: Color = Color::srgb(0.55, 0.62, 0.72);
 /// Base lifetime (seconds) of the full-bar completion flash shown when a
 /// visible reload finishes: the fill snaps to 100% in
@@ -4954,14 +4963,17 @@ pub fn ammo_bar_low_color(t: f32) -> Color {
     )
 }
 
-/// Fill colour for the bottom-right ammo-panel bar: while actively
-/// reloading with valid finite positive durations, [`reload_bar_fill_color`]
-/// for `progress` (warm amber heating to bright pale gold in sync with the
-/// crosshair bar); otherwise when `low_ammo && alive` the synced counter
-/// pulse [`ammo_bar_low_color`]`(t)` (deep red to bright red-orange at
-/// [`AMMO_PULSE_RAD_PER_S`]); else the idle grey-blue
-/// ([`AMMO_BAR_IDLE_COLOR`]). Non-finite/invalid reload durations take the
-/// low/idle branch. Always finite. Pure.
+/// Legacy linear fill colour for the bottom-right ammo-panel bar: while
+/// actively reloading with valid finite positive durations,
+/// [`reload_bar_fill_color`] for `progress` (warm amber heating to bright
+/// pale gold in sync with the crosshair bar); otherwise when
+/// `low_ammo && alive` the synced counter pulse [`ammo_bar_low_color`]`(t)`
+/// (deep red to bright red-orange at [`AMMO_PULSE_RAD_PER_S`]); else the
+/// idle grey-blue ([`AMMO_BAR_IDLE_COLOR`]). Non-finite/invalid reload
+/// durations take the low/idle branch. Always finite. Pure. Unchanged for
+/// compatibility and tests; runtime uses the cubic smoothstep-eased
+/// [`ammo_bar_color_eased`].
+#[allow(dead_code)] // legacy linear ammo-bar reload colour kept for compatibility and tests; runtime uses ammo_bar_color_eased
 pub fn ammo_bar_color(
     reloading: f32,
     reload_s: f32,
@@ -4972,6 +4984,37 @@ pub fn ammo_bar_color(
 ) -> Color {
     if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
         reload_bar_fill_color(progress)
+    } else if low_ammo && alive {
+        ammo_bar_low_color(t)
+    } else {
+        AMMO_BAR_IDLE_COLOR
+    }
+}
+
+/// Eased fill colour for the bottom-right ammo-panel bar: identical branch
+/// guards and order to the legacy linear [`ammo_bar_color`], but while
+/// actively reloading with valid finite positive durations it returns the
+/// cubic smoothstep-eased [`reload_bar_fill_color_eased`]`(progress)` so
+/// the bar fill heats from warm amber toward bright pale gold along the
+/// same eased ramp as the crosshair reload bar (zero slope at empty and
+/// full progress, warming a little slower near the start and settling
+/// more gently near completion). Otherwise when `low_ammo && alive` it
+/// returns the synced counter pulse [`ammo_bar_low_color`]`(t)`; else the
+/// idle grey-blue ([`AMMO_BAR_IDLE_COLOR`]). Non-finite/invalid reload
+/// durations take the low/idle branch exactly like
+/// [`ammo_bar_color`]. Always finite, deterministic and pure. Runtime
+/// helper wired into `update_hud`; the legacy linear [`ammo_bar_color`]
+/// remains unchanged for compatibility and tests.
+pub fn ammo_bar_color_eased(
+    reloading: f32,
+    reload_s: f32,
+    low_ammo: bool,
+    alive: bool,
+    progress: f32,
+    t: f32,
+) -> Color {
+    if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
+        reload_bar_fill_color_eased(progress)
     } else if low_ammo && alive {
         ammo_bar_low_color(t)
     } else {
@@ -5026,13 +5069,17 @@ pub fn ammo_bar_low_color_for(t: f32, weapon_id: &str) -> Color {
     )
 }
 
-/// Fill colour for the bottom-right ammo-panel bar for `weapon_id`: while
-/// actively reloading with valid finite positive durations,
-/// [`reload_bar_fill_color`] for `progress`; otherwise when
+/// Legacy linear fill colour for the bottom-right ammo-panel bar for
+/// `weapon_id`: while actively reloading with valid finite positive
+/// durations, [`reload_bar_fill_color`] for `progress`; otherwise when
 /// `low_ammo && alive`, [`ammo_bar_low_color_for`]`(t, weapon_id)`; else
 /// [`AMMO_BAR_IDLE_COLOR`]. Delegates exactly to [`ammo_bar_color`] when
 /// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; non-finite/invalid reload
-/// durations take the low/idle branch. Always finite. Pure.
+/// durations take the low/idle branch. Always finite. Pure. Unchanged for
+/// compatibility and tests; runtime uses the cubic smoothstep-eased
+/// [`ammo_bar_color_for_eased`].
+#[allow(dead_code)]
+// legacy linear ammo-bar reload colour kept for compatibility and tests; runtime uses ammo_bar_color_for_eased
 #[allow(clippy::too_many_arguments)]
 pub fn ammo_bar_color_for(
     reloading: f32,
@@ -5048,6 +5095,42 @@ pub fn ammo_bar_color_for(
     }
     if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
         reload_bar_fill_color(progress)
+    } else if low_ammo && alive {
+        ammo_bar_low_color_for(t, weapon_id)
+    } else {
+        AMMO_BAR_IDLE_COLOR
+    }
+}
+
+/// Eased fill colour for the bottom-right ammo-panel bar for `weapon_id`:
+/// identical branch guards and order to the legacy linear
+/// [`ammo_bar_color_for`], but while actively reloading with valid finite
+/// positive durations it returns the cubic smoothstep-eased
+/// [`reload_bar_fill_color_eased`]`(progress)` so the bar fill heats from
+/// warm amber toward bright pale gold along the same eased ramp as the
+/// crosshair reload bar (zero slope at empty and full progress). Otherwise
+/// when `low_ammo && alive` it returns [`ammo_bar_low_color_for`]`(t,
+/// weapon_id)`; else [`AMMO_BAR_IDLE_COLOR`]. Delegates exactly to
+/// [`ammo_bar_color_eased`] when `low_ammo_pulse_rate_scale(weapon_id) ==
+/// 1.0`; non-finite/invalid reload durations take the low/idle branch.
+/// Always finite, deterministic and pure. Runtime helper wired into
+/// `update_hud`; the legacy linear [`ammo_bar_color_for`] remains
+/// unchanged for compatibility and tests.
+#[allow(clippy::too_many_arguments)]
+pub fn ammo_bar_color_for_eased(
+    reloading: f32,
+    reload_s: f32,
+    low_ammo: bool,
+    alive: bool,
+    progress: f32,
+    t: f32,
+    weapon_id: &str,
+) -> Color {
+    if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
+        return ammo_bar_color_eased(reloading, reload_s, low_ammo, alive, progress, t);
+    }
+    if reloading.is_finite() && reloading > 0.0 && reload_s.is_finite() && reload_s > 0.0 {
+        reload_bar_fill_color_eased(progress)
     } else if low_ammo && alive {
         ammo_bar_low_color_for(t, weapon_id)
     } else {
@@ -8138,8 +8221,11 @@ fn update_hud(
     }
 
     // Bar fills (per frame Val writes, no alloc). The bottom-right ammo
-    // panel reload fill shares reload_progress / reload_bar_fill_color with
-    // the crosshair bar so both heat from warm amber to pale gold together.
+    // panel reload fill shares reload_progress with the crosshair bar, and
+    // its fill colour heats up along the cubic smoothstep-eased reload
+    // colour ramp (reload_bar_fill_color_eased, zero slope at empty/full
+    // progress) via ammo_bar_color_for_eased, synced with the reload bar so
+    // both heat from warm amber to pale gold together.
     let reload_frac = ammo_bar_progress(
         local.reloading,
         local.weapon.reload_s,
@@ -8186,7 +8272,10 @@ fn update_hud(
     // bright-cyan when shield is low and settles back to the spawn colour
     // SHIELD_COLOR.
     let shield_color = shield_fill_color_at(sh_frac, sh_flash, t);
-    let reload_color = ammo_bar_color_for(
+    // The ammo-panel bar fill heats up along the cubic smoothstep-eased
+    // reload colour ramp while reloading (zero slope at empty/full progress),
+    // synced with the crosshair reload bar.
+    let reload_color = ammo_bar_color_for_eased(
         local.reloading,
         local.weapon.reload_s,
         low_ammo,
@@ -26424,6 +26513,258 @@ mod tests {
                 (b.red, b.green, b.blue, b.alpha)
             );
         }
+    }
+
+    #[test]
+    fn ammo_bar_color_eased_uses_eased_reload_ramp_and_guards() {
+        let r = 1.0f32;
+        let rs = 2.0f32;
+        let idle = AMMO_BAR_IDLE_COLOR;
+        let finite = |c: Color| {
+            let s = c.to_srgba();
+            s.red.is_finite() && s.green.is_finite() && s.blue.is_finite() && s.alpha.is_finite()
+        };
+        // Active reload matches the cubic smoothstep-eased reload fill colour.
+        for p in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let got = ammo_bar_color_eased(r, rs, false, true, p, 0.0);
+            assert!(
+                ammo_srgba_close(got, reload_bar_fill_color_eased(p), 1e-6),
+                "p={p} got {got:?}"
+            );
+        }
+        // Shared endpoints and midpoint with the legacy linear helper.
+        for p in [0.0f32, 0.5, 1.0] {
+            let got = ammo_bar_color_eased(r, rs, false, true, p, 0.0);
+            let legacy = ammo_bar_color(r, rs, false, true, p, 0.0);
+            assert!(
+                ammo_srgba_close(got, legacy, 1e-6),
+                "parity p={p} got {got:?} legacy {legacy:?}"
+            );
+        }
+        // Quarter progress holds warmer/dimmer near the start; three-quarter
+        // progress settles brighter toward the done colour.
+        let q1_legacy = ammo_bar_color(r, rs, false, true, 0.25, 0.0).to_srgba();
+        let q1 = ammo_bar_color_eased(r, rs, false, true, 0.25, 0.0).to_srgba();
+        assert!((q1.red - q1_legacy.red).abs() <= 1e-6);
+        assert!(q1.red.is_finite() && q1.green.is_finite());
+        assert!(
+            q1.green <= q1_legacy.green - 1e-4,
+            "q1 green {} legacy {}",
+            q1.green,
+            q1_legacy.green
+        );
+        assert!(
+            q1.blue <= q1_legacy.blue - 1e-4,
+            "q1 blue {} legacy {}",
+            q1.blue,
+            q1_legacy.blue
+        );
+        assert!(
+            q1.alpha <= q1_legacy.alpha - 1e-4,
+            "q1 alpha {} legacy {}",
+            q1.alpha,
+            q1_legacy.alpha
+        );
+        assert!((q1.red - 1.0).abs() <= 1e-5, "q1 red {}", q1.red);
+        assert!(
+            (q1.green - 0.8065625).abs() <= 1e-5,
+            "q1 green {}",
+            q1.green
+        );
+        assert!((q1.blue - 0.3825).abs() <= 1e-5, "q1 blue {}", q1.blue);
+        assert!(
+            (q1.alpha - 0.9578125).abs() <= 1e-5,
+            "q1 alpha {}",
+            q1.alpha
+        );
+        let q3_legacy = ammo_bar_color(r, rs, false, true, 0.75, 0.0).to_srgba();
+        let q3 = ammo_bar_color_eased(r, rs, false, true, 0.75, 0.0).to_srgba();
+        assert!((q3.red - q3_legacy.red).abs() <= 1e-6);
+        assert!(
+            q3.green >= q3_legacy.green + 1e-4,
+            "q3 green {} legacy {}",
+            q3.green,
+            q3_legacy.green
+        );
+        assert!(
+            q3.blue >= q3_legacy.blue + 1e-4,
+            "q3 blue {} legacy {}",
+            q3.blue,
+            q3_legacy.blue
+        );
+        assert!(
+            q3.alpha >= q3_legacy.alpha + 1e-4,
+            "q3 alpha {} legacy {}",
+            q3.alpha,
+            q3_legacy.alpha
+        );
+        assert!((q3.red - 1.0).abs() <= 1e-5, "q3 red {}", q3.red);
+        assert!(
+            (q3.green - 0.9234375).abs() <= 1e-5,
+            "q3 green {}",
+            q3.green
+        );
+        assert!((q3.blue - 0.6575).abs() <= 1e-5, "q3 blue {}", q3.blue);
+        assert!(
+            (q3.alpha - 0.9921875).abs() <= 1e-5,
+            "q3 alpha {}",
+            q3.alpha
+        );
+        // Invalid reload durations fall through exactly to the legacy
+        // low/idle branches.
+        for &(reloading, reload_s, low_ammo, alive) in &[
+            (0.0f32, rs, true, true),
+            (-1.0, rs, true, true),
+            (f32::NAN, rs, true, true),
+            (f32::INFINITY, rs, false, true),
+            (r, 0.0, true, true),
+            (r, -1.0, true, true),
+            (r, f32::NAN, false, true),
+            (0.0, rs, true, false),
+            (0.0, rs, false, false),
+        ] {
+            let got = ammo_bar_color_eased(reloading, reload_s, low_ammo, alive, 0.37, 0.3);
+            let legacy = ammo_bar_color(reloading, reload_s, low_ammo, alive, 0.37, 0.3);
+            assert!(
+                ammo_srgba_close(got, legacy, 1e-6),
+                "fallback r={reloading} rs={reload_s} low={low_ammo} alive={alive} got {got:?} legacy {legacy:?}"
+            );
+            assert!(finite(got));
+        }
+        // Valid reload still wins over the low-ammo and dead branches, with
+        // the eased ramp colour.
+        for &(low_ammo, alive) in &[(true, false), (false, false), (true, true)] {
+            let got = ammo_bar_color_eased(r, rs, low_ammo, alive, 0.37, 0.3);
+            assert!(ammo_srgba_close(
+                got,
+                reload_bar_fill_color_eased(0.37),
+                1e-6
+            ));
+        }
+        // Non-reloading low/alive pulse and idle matches the legacy helper.
+        assert!(ammo_srgba_close(
+            ammo_bar_color_eased(0.0, rs, true, true, 0.37, 0.3),
+            ammo_bar_low_color(0.3),
+            1e-6
+        ));
+        assert!(ammo_srgba_close(
+            ammo_bar_color_eased(0.0, rs, false, true, 0.37, 0.3),
+            idle,
+            1e-6
+        ));
+        assert!(ammo_srgba_close(
+            ammo_bar_color_eased(0.0, rs, true, false, 0.37, 0.3),
+            idle,
+            1e-6
+        ));
+        // Deterministic repeated channels.
+        let a = ammo_bar_color_eased(r, rs, false, true, 0.4, 0.3).to_srgba();
+        let b = ammo_bar_color_eased(r, rs, false, true, 0.4, 0.3).to_srgba();
+        assert_eq!(
+            (a.red, a.green, a.blue, a.alpha),
+            (b.red, b.green, b.blue, b.alpha)
+        );
+    }
+
+    #[test]
+    fn ammo_bar_color_for_eased_matches_base_low_idle_and_per_weapon() {
+        let r = 1.0f32;
+        let rs = 2.0f32;
+        let idle = AMMO_BAR_IDLE_COLOR;
+        let ids = ["rifle", "", "sniper", "shotgun", "lmg", "smg", "unknown"];
+        for id in ids {
+            // Active reload uses the eased reload ramp regardless of weapon.
+            for p in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let got = ammo_bar_color_for_eased(r, rs, false, true, p, 0.3, id);
+                assert!(
+                    ammo_srgba_close(got, reload_bar_fill_color_eased(p), 1e-6),
+                    "id={id:?} p={p} got {got:?}"
+                );
+            }
+            // Legacy parity at the shared endpoints and midpoint.
+            for p in [0.0f32, 0.5, 1.0] {
+                let got = ammo_bar_color_for_eased(r, rs, false, true, p, 0.3, id);
+                let legacy = ammo_bar_color_for(r, rs, false, true, p, 0.3, id);
+                assert!(
+                    ammo_srgba_close(got, legacy, 1e-6),
+                    "id={id:?} parity p={p}"
+                );
+            }
+            // Quarter progress is dimmer/warmer; three-quarter progress is
+            // brighter toward the done colour.
+            let q1 = ammo_bar_color_for_eased(r, rs, false, true, 0.25, 0.3, id).to_srgba();
+            let q1_legacy = ammo_bar_color_for(r, rs, false, true, 0.25, 0.3, id).to_srgba();
+            assert!(
+                q1.green <= q1_legacy.green - 1e-4,
+                "id={id:?} q1 green {} legacy {}",
+                q1.green,
+                q1_legacy.green
+            );
+            assert!(
+                q1.blue <= q1_legacy.blue - 1e-4,
+                "id={id:?} q1 blue {} legacy {}",
+                q1.blue,
+                q1_legacy.blue
+            );
+            let q3 = ammo_bar_color_for_eased(r, rs, false, true, 0.75, 0.3, id).to_srgba();
+            let q3_legacy = ammo_bar_color_for(r, rs, false, true, 0.75, 0.3, id).to_srgba();
+            assert!(
+                q3.green >= q3_legacy.green + 1e-4,
+                "id={id:?} q3 green {} legacy {}",
+                q3.green,
+                q3_legacy.green
+            );
+            assert!(
+                q3.blue >= q3_legacy.blue + 1e-4,
+                "id={id:?} q3 blue {} legacy {}",
+                q3.blue,
+                q3_legacy.blue
+            );
+            // Non-reloading low/alive matches the per-weapon low pulse.
+            let low_got = ammo_bar_color_for_eased(0.0, rs, true, true, 0.37, 0.3, id);
+            assert!(
+                ammo_srgba_close(low_got, ammo_bar_low_color_for(0.3, id), 1e-6),
+                "id={id:?} low got {low_got:?}"
+            );
+            // Idle/alive (not low) and dead low-ammo stay idle grey-blue.
+            for &(low_ammo, alive) in &[(false, true), (true, false), (false, false)] {
+                let got = ammo_bar_color_for_eased(0.0, rs, low_ammo, alive, 0.37, 0.3, id);
+                assert!(
+                    ammo_srgba_close(got, idle, 1e-6),
+                    "id={id:?} low={low_ammo} alive={alive} got {got:?}"
+                );
+            }
+            // Non-finite/invalid reload values fall back to low/idle like the
+            // legacy helper.
+            for &(reloading, reload_s) in &[
+                (f32::NAN, rs),
+                (f32::INFINITY, rs),
+                (-1.0f32, rs),
+                (r, 0.0),
+                (r, -1.0),
+                (r, f32::NAN),
+                (r, f32::INFINITY),
+            ] {
+                for &(low_ammo, alive) in &[(true, true), (false, true), (true, false)] {
+                    let got = ammo_bar_color_for_eased(
+                        reloading, reload_s, low_ammo, alive, 0.37, 0.3, id,
+                    );
+                    let legacy =
+                        ammo_bar_color_for(reloading, reload_s, low_ammo, alive, 0.37, 0.3, id);
+                    assert!(
+                        ammo_srgba_close(got, legacy, 1e-6),
+                        "id={id:?} r={reloading} rs={reload_s} low={low_ammo} alive={alive}"
+                    );
+                }
+            }
+        }
+        // Deterministic repeated channels.
+        let a = ammo_bar_color_for_eased(r, rs, false, true, 0.4, 0.3, "smg").to_srgba();
+        let b = ammo_bar_color_for_eased(r, rs, false, true, 0.4, 0.3, "smg").to_srgba();
+        assert_eq!(
+            (a.red, a.green, a.blue, a.alpha),
+            (b.red, b.green, b.blue, b.alpha)
+        );
     }
 
     #[test]
