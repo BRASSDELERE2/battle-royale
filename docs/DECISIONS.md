@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1009)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1011)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -6973,6 +6973,44 @@
   `tracer_spark_scale_eased_settles_head_pop_quadratically` and
   `tracer_spark_scale_eased_matches_legacy_outside_head_window_and_settles_faster`
   added (existing game tests unchanged; 958 tests at merge).
+- **Eased equip toast settle slide and exit float/shrink (#1011)**: `hud.rs`
+  adds three documented public pure helpers right after their legacy
+  counterparts: `equip_toast_slide_px_eased(timer, duration)`,
+  `equip_toast_exit_px_eased(timer)` and
+  `equip_toast_exit_shrink_scale_eased(timer)`. Slide: same guards as
+  `equip_toast_slide_px` (non-finite timer/duration or non-positive duration
+  -> 0.0); otherwise `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)` (`0.25`),
+  `rest = 1.0 - t`, returning `EQUIP_TOAST_SLIDE_PX * rest * rest` (`12.0`,
+  quadratic ease-out). Equal to legacy at arm/over-armed (`timer >= duration`
+  -> 12 px) and once `elapsed >= 0.25` (0 px), faster initial settle with
+  zero slope at the end of the pop window and strictly smaller inside:
+  elapsed 25 / 50 / 75% of the window -> 6.75 / 3.0 / 0.75 px (legacy
+  9.0 / 6.0 / 3.0 px); bounded `0.0..=12.0`, non-increasing as elapsed
+  grows, deterministic. Exit float/shrink: non-finite timer -> 0.0 / 1.0;
+  otherwise `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)` (`0.5`),
+  `f = (1.0 - remaining / 0.5).clamp(0.0, 1.0)`, cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `EQUIP_TOAST_EXIT_PX * s`
+  (`6.0`) and `1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC * s` (`0.10`). Hold
+  timer >= 0.5 -> 0 px / 1.0; expiry timer <= 0 -> 6 px / 0.90; midpoint
+  timer 0.25 -> 3.0 px / 0.95 equal legacy; timer 0.375 -> 0.9375 px /
+  0.984375 (trails legacy 1.5 px / 0.975); timer 0.125 -> 5.0625 px /
+  0.915625 (leads legacy 4.5 px / 0.925); zero velocity at tail start and
+  expiry; bounded `0.0..=6.0` / `0.90..=1.0`, exit non-increasing and shrink
+  non-decreasing as timer grows, deterministic. Runtime wiring in
+  `update_hud`: font size `equip_toast_font_size_for_eased(...) *
+  equip_toast_exit_shrink_scale_eased(hud.equip_toast_timer)`, slide
+  `equip_toast_slide_px_eased(hud.equip_toast_timer, EQUIP_TOAST_S)`, exit
+  `equip_toast_exit_px_eased(hud.equip_toast_timer)`, composed unchanged as
+  `slide - exit`; colour/pulse alpha, text and visibility unchanged. Legacy
+  linear `equip_toast_slide_px`, `equip_toast_exit_px` and
+  `equip_toast_exit_shrink_scale` keep bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]`. Module docs, constant docs
+  (`EQUIP_TOAST_SLIDE_PX`, `EQUIP_TOAST_EXIT_PX`,
+  `EQUIP_TOAST_EXIT_SHRINK_FRAC`), helper docs and inline comments updated;
+  tests `equip_toast_eased_slide_and_exit_settle_smoothly` and
+  `equip_toast_eased_slide_and_exit_match_legacy_and_settle_faster` added
+  (existing hud tests unchanged; 960 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

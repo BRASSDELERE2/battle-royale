@@ -1520,49 +1520,74 @@ Working, in the current build:
   finite, deterministic and pure. Wired in `update_hud`'s equip toast row
   as `FontSize::Px(equip_toast_font_size_for_eased(
   hud.equip_toast_timer, EQUIP_TOAST_S, &local.weapon.id) *
-  equip_toast_exit_shrink_scale(hud.equip_toast_timer))`; the legacy linear
-  `equip_toast_font_size` and `equip_toast_font_size_for` keep their
+  equip_toast_exit_shrink_scale_eased(hud.equip_toast_timer))`; the legacy
+  linear `equip_toast_font_size` and `equip_toast_font_size_for` keep their
   bodies/signatures unchanged and are marked `#[allow(dead_code)]`, while
   its breathing alpha pulse, fade envelope, weapon-tinted colour, stats
-  text, position, visibility and slide/exit logic stay unchanged, and the
+  text and visibility stay unchanged, and the
   toast also slides up
-  into place on arm via pure `equip_toast_slide_px(timer, duration)` with
-  `EQUIP_TOAST_SLIDE_PX = 12.0`: at arm (`timer = duration`, base 1.8 s) it
-  starts 12 px below rest and slides linearly to 0 over `EQUIP_TOAST_POP_S`
-  (0.25 s; settled by timer 1.55), written to the pooled node's
+  into place on arm via pure `equip_toast_slide_px_eased(timer, duration)`,
+  a quadratic ease-out with `EQUIP_TOAST_SLIDE_PX = 12.0`: same guards as
+  the legacy linear `equip_toast_slide_px` (non-finite timer/duration or
+  non-positive duration returns 0), otherwise
+  `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`,
+  returning `12.0 * rest * rest`; at arm (`timer = duration`, base 1.8 s)
+  and over-armed timers it starts 12 px below rest and eases out to 0 over
+  `EQUIP_TOAST_POP_S` (0.25 s; settled by timer 1.55; elapsed >= 0.25 or
+  settled/expired/negative timers -> 0), written to the pooled node's
   `UiTransform.translation` y as `+slide` (positive Y = downward, screen Y
-  grows downward) only when changed; non-finite timer/duration or
-  non-positive duration returns 0, timers past duration clamp at 12 px,
-  settled/expired/negative timers return 0, bounded 0..=12 px, non-decreasing
-  as timer grows toward arm, finite and deterministic; `spawn_hud`'s equip
+  grows downward) only when changed; elapsed 25 / 50 / 75% of the pop
+  window gives 6.75 / 3.0 / 0.75 px (legacy linear 9.0 / 6.0 / 3.0 px),
+  equal to legacy at both endpoints, faster initial settle with zero slope
+  at the end of the pop window and strictly smaller than legacy inside,
+  bounded 0.0..=12.0 px, non-increasing as elapsed grows (non-decreasing as
+  timer grows toward arm), finite and deterministic; `spawn_hud`'s equip
   toast insert adds `UiTransform::IDENTITY` and `update_hud`'s
   `With<EquipToastText>` query (`p6`) gains `&mut UiTransform`, with its
   hidden branch, timer arming and all other writes untouched (alpha pulse,
   fade, tint breath, per-weapon pulse rate and per-weapon font pop
   unchanged); during the final `EQUIP_TOAST_FADE_S` (0.5 s) fade tail the
   toast also drifts upward by up to `EQUIP_TOAST_EXIT_PX = 6.0` px via the
-  pure guarded `equip_toast_exit_px(timer)` helper (`remaining =
-  timer.clamp(0.0, 0.5)`, returning `EQUIP_TOAST_EXIT_PX * (1.0 -
-  remaining / 0.5)`; 0 while timer >= 0.5, linear to 6 px as timer falls
-  to 0, clamping at 6 px for negative timers; non-finite -> 0.0; bounded
-  0.0..=6.0, non-increasing as timer grows, finite and deterministic),
+  pure guarded `equip_toast_exit_px_eased(timer)` helper (non-finite timer
+  -> 0.0; otherwise `remaining = timer.clamp(0.0, 0.5)`,
+  `f = (1.0 - remaining / 0.5).clamp(0.0, 1.0)`, cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `6.0 * s`; 0 while timer >= 0.5,
+  easing to 6 px as timer falls to 0 and clamping at 6 px for negative
+  timers; equal to the legacy linear `equip_toast_exit_px` at the hold and
+  expiry endpoints and at the midpoint timer 0.25 -> 3.0 px, trailing legacy
+  at timer 0.375 -> 0.9375 px (legacy 1.5 px) and leading it at timer 0.125
+  -> 5.0625 px (legacy 4.5 px), with zero velocity at the start and expiry
+  of the tail; bounded 0.0..=6.0, non-increasing as timer grows, finite and
+  deterministic),
   subtracted from the slide offset as `slide - exit` on
   `UiTransform.translation` y (negative Y = upward on screen) so fading
   labels lift away rather than just dissolving in place, while the 0.25 s
   slide-in window (settled by timer 1.55) never overlaps the 0.5 s fade
   tail and the alpha pulse, tint breath, font pop, text and visibility
   stay unchanged, and during the final `EQUIP_TOAST_FADE_S` (0.5 s) fade
-  tail the equip toast font size also recedes linearly by up to
+  tail the equip toast font size also recedes by up to
   `EQUIP_TOAST_EXIT_SHRINK_FRAC = 0.10` (10%, 20 px -> 18 px at expiry) via
-  the pure guarded `equip_toast_exit_shrink_scale(timer)` helper (`remaining
-  = timer.clamp(0.0, 0.5)`, returning `1.0 - 0.10 * (1.0 - remaining / 0.5)`;
-  1.0 while timer >= 0.5, linear to 0.90 as timer falls to 0, clamping at
-  0.90 for negative timers; non-finite -> 1.0; bounded 0.90..=1.0, positive,
-  non-decreasing as timer grows, finite and deterministic), multiplied with
+  the pure guarded `equip_toast_exit_shrink_scale_eased(timer)` helper
+  (non-finite timer -> 1.0; same `remaining`, `f` and cubic smoothstep `s`
+  as the exit float, returning `1.0 - 0.10 * s`; 1.0 while timer >= 0.5,
+  easing to 0.90 as timer falls to 0 and clamping at 0.90 for negative
+  timers; equal to the legacy linear `equip_toast_exit_shrink_scale` at the
+  hold and expiry endpoints and at the midpoint timer 0.25 -> 0.95, receding
+  less at timer 0.375 -> 0.984375 (legacy 0.975) and more at timer 0.125 ->
+  0.915625 (legacy 0.925); bounded 0.90..=1.0, positive, non-decreasing as
+  timer grows, finite and deterministic), multiplied with
   the per-weapon eased `equip_toast_font_size_for_eased` pop in `update_hud`
-  so the live size spans 18.0 px .. 25.0 px (the pop settles at timer 1.55
-  before the 0.5 s fade tail starts) while alpha pulse, tint breath, text,
-  slide and exit float stay unchanged;
+  as `equip_toast_font_size_for_eased(...) *
+  equip_toast_exit_shrink_scale_eased(hud.equip_toast_timer)` (the runtime
+  `slide` and `exit` locals also call `equip_toast_slide_px_eased` and
+  `equip_toast_exit_px_eased`, composed as `slide - exit` unchanged) so the
+  live size spans 18.0 px .. 25.0 px (the pop settles at timer 1.55 before
+  the 0.5 s fade tail starts) while alpha pulse, tint breath, text,
+  visibility, colour and the `slide - exit` composition stay unchanged;
+  the legacy linear `equip_toast_slide_px`, `equip_toast_exit_px` and
+  `equip_toast_exit_shrink_scale` keep their bodies/signatures unchanged and
+  are marked `#[allow(dead_code)]`;
   the live-match status line appends a
   camera-relative safe-zone
   bearing and distance-to-safety hint (e.g. " | ZONE AHEAD-R 34m" outside,
