@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#883)
+## Client feature/graphics pass (2026-12-15, PRs #394-#884)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5169,6 +5169,27 @@
   updated; tests `cloud_float_y_bounded_periodic_and_guards` and
   `cloud_float_y_layers_out_of_step` added (existing tests unchanged; 821
   tests at merge).
+- **Render toast fade-tail exit float (#884)**: `render.rs` adds documented
+  public constant `RENDER_TOAST_EXIT_PX: f32 = 6.0` right after
+  `RENDER_TOAST_SLIDE_PX` (8.0), plus documented pure guarded
+  `pub fn render_toast_exit_px(timer: f32) -> f32` right after
+  `render_toast_slide_px`: non-finite `timer` returns 0.0 exactly;
+  otherwise `remaining = timer.clamp(0.0, RENDER_TOAST_FADE_S)` (`0.4`) and
+  it returns `RENDER_TOAST_EXIT_PX * (1.0 - remaining / RENDER_TOAST_FADE_S)`,
+  so it is 0 while `timer >= 0.4` (not yet fading) and drifts linearly from
+  0 to 6 px as the timer runs from the start of the fade tail down to 0,
+  clamping at 6 px for negative timers. Always finite, bounded `0.0..=6.0`,
+  non-increasing as `timer` grows, deterministic. Wired in
+  `update_render_toast`: `let exit = render_toast_exit_px(toast.timer);` and
+  the per-node translation becomes `Val2::new(Val::Px(0.0), Val::Px(slide -
+  exit))` (positive Y = downward on screen, so subtracting `exit` lifts the
+  text upward as it fades; the arm settle slide window and the fade-tail
+  exit do not overlap). Timer countdown, alpha gate, line text, tint/colour
+  composition, font-size pop, visibility and pooling stay untouched. Module
+  render-toast paragraph and `update_render_toast` doc updated; tests
+  `render_toast_exit_px_floats_during_fade_and_guards` and
+  `render_toast_exit_px_composes_with_slide_settle` added (existing tests
+  unchanged; 823 tests at merge combined with #883).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

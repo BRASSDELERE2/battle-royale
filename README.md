@@ -425,11 +425,22 @@ Working, in the current build:
   the full 8 px, always finite, bounded 0..=8 px and non-decreasing as the
   timer grows toward arm time. `spawn_render_toast` adds
   `UiTransform::IDENTITY` to the pooled toast, and `update_render_toast`
-  writes the offset to the node's `UiTransform.translation` y as `+slide`
-  (positive Y = downward, since screen Y grows downward) only when
-  changed, while its line text, alpha pulse, fade envelope, tint breath
-  helpers and colour composition, hide gate, stacking position and
-  pooling are unchanged.
+  writes the translation y as `slide - exit` (positive Y = downward, since
+  screen Y grows downward, so subtracting the exit float lifts the text
+  upward as it fades) only when changed. During the final
+  `RENDER_TOAST_FADE_S` (0.4 s) fade-out tail the toast also drifts upward
+  by up to `RENDER_TOAST_EXIT_PX = 6.0` px via pure guarded
+  `render_toast_exit_px(timer)`: non-finite timers return 0, otherwise
+  `remaining = timer.clamp(0.0, 0.4)` and it returns
+  `6.0 * (1.0 - remaining / 0.4)`, so it holds its resting height while
+  timer >= 0.4 and drifts linearly from 0 to 6 px as the timer runs down to
+  0 (negative timers clamp at 6 px); always finite, bounded 0..=6 px and
+  non-increasing as the timer grows, deterministic. Wired in
+  `update_render_toast` as `let exit = render_toast_exit_px(toast.timer);`
+  and `Val2::new(Val::Px(0.0), Val::Px(slide - exit))`; the arm settle
+  slide window and the fade-tail exit do not overlap. Its line text,
+  alpha pulse, fade envelope, tint breath helpers and colour composition,
+  font-size pop, hide gate, stacking position and pooling are unchanged.
   Credits renders the generated `assets/CREDITS.md`. Menu
   buttons subtly scale up (1.04x) on hover or keyboard selection and dip
   (0.97x) while pressed, staying 1.0x at rest or on inactive screens.
