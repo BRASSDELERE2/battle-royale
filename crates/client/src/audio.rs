@@ -28,15 +28,18 @@
 //!   [`audio_toast_font_size`] and [`audio_toast_slide_px`] helpers remain
 //!   unchanged for compatibility and tests. During the final fade tail
 //!   the toast also drifts upward by up to [`AUDIO_TOAST_EXIT_PX`] (6 px) as
-//!   it fades out via the pure guarded [`audio_toast_exit_px`] helper
-//!   (0 while `timer >= AUDIO_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
+//!   it fades out via the pure guarded [`audio_toast_exit_px_eased`] helper
+//!   (0 while `timer >= AUDIO_TOAST_FADE_S`, easing via cubic smoothstep to
+//!   6 px at `timer <= 0` with zero velocity at both ends of the tail,
 //!   composed with the arm slide as `slide - exit` so positive Y stays
 //!   downward). During the same fade tail the toast's font size also
-//!   recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] (12%,
-//!   18 px -> 15.84 px) via the pure guarded
-//!   [`audio_toast_exit_shrink_scale`] multiplier composed with the
+//!   recedes by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] (12%,
+//!   18 px -> 15.84 px) via the pure guarded cubic-smoothstep
+//!   [`audio_toast_exit_shrink_scale_eased`] multiplier composed with the
 //!   [`audio_toast_font_size_eased`] pop, so it recedes softly as it
-//!   fades and lifts away. Also [`AudioStats`]
+//!   fades and lifts away. The legacy linear [`audio_toast_exit_px`] and
+//!   [`audio_toast_exit_shrink_scale`] helpers remain unchanged for
+//!   compatibility and tests. Also [`AudioStats`]
 //!   counters for the debug
 //!   overlay.
 //! - NOT wired to audible playback by default: no audio assets exist yet
@@ -1770,14 +1773,18 @@ pub const AUDIO_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// Upward exit-float distance (HUD px) of the audio toast during its final
 /// fade-out tail: as the toast fades over [`AUDIO_TOAST_FADE_S`] it also
-/// drifts up by this many pixels from rest via [`audio_toast_exit_px`], so it
-/// lifts away as it vanishes.
+/// drifts up by this many pixels from rest via the cubic-smoothstep
+/// [`audio_toast_exit_px_eased`] runtime helper (the legacy linear
+/// [`audio_toast_exit_px`] stays unchanged for compatibility and tests), so
+/// it lifts away with ease-in/ease-out motion as it vanishes.
 pub const AUDIO_TOAST_EXIT_PX: f32 = 6.0;
 
 /// Fractional font-size recede of the audio toast during its final fade-out
 /// tail: as the toast fades over [`AUDIO_TOAST_FADE_S`] its font size also
-/// shrinks linearly by up to this fraction (12%, 18 px -> 15.84 px) via
-/// [`audio_toast_exit_shrink_scale`], so it recedes softly as it lifts away.
+/// shrinks by up to this fraction (12%, 18 px -> 15.84 px) via the
+/// cubic-smoothstep [`audio_toast_exit_shrink_scale_eased`] runtime helper
+/// (the legacy linear [`audio_toast_exit_shrink_scale`] stays unchanged for
+/// compatibility and tests), so it recedes softly as it lifts away.
 pub const AUDIO_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
 
 /// Text tint RGB for the audio toast while master audio is muted (warm
@@ -1941,8 +1948,10 @@ pub fn audio_toast_slide_px_eased(timer: f32) -> f32 {
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
 /// subtracting from `UiTransform.translation` y because negative Y is upward
 /// on screen) of the audio toast during its fade-out tail at remaining
-/// `timer` seconds: non-finite `timer` returns 0.0 (no drift); otherwise
-/// `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and returns
+/// `timer` seconds: this is the legacy linear curve, kept unchanged for
+/// compatibility and tests; runtime toast rendering uses
+/// [`audio_toast_exit_px_eased`]. Non-finite `timer` returns 0.0 (no drift);
+/// otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and returns
 /// `AUDIO_TOAST_EXIT_PX * (1.0 - remaining / AUDIO_TOAST_FADE_S)`, so the
 /// toast holds its resting height while `timer >= AUDIO_TOAST_FADE_S` and
 /// drifts linearly upward from 0 to `AUDIO_TOAST_EXIT_PX` (6 px) as the
@@ -1957,10 +1966,37 @@ pub fn audio_toast_exit_px(timer: f32) -> f32 {
     AUDIO_TOAST_EXIT_PX * (1.0 - remaining / AUDIO_TOAST_FADE_S)
 }
 
+/// Eased upward exit-float offset (HUD px, positive = upward drift, applied
+/// by subtracting from `UiTransform.translation` y) of the audio toast during
+/// its fade-out tail at remaining `timer` seconds, used by the runtime toast.
+/// Non-finite `timer` returns 0.0 (no drift); otherwise
+/// `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)`,
+/// `f = (1.0 - remaining / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)` is the exit
+/// progress and `s = f * f * (3.0 - 2.0 * f)` is the cubic smoothstep, and
+/// the offset is `AUDIO_TOAST_EXIT_PX * s`. This holds the same resting
+/// height and endpoints as the legacy linear [`audio_toast_exit_px`] (0
+/// while `timer >= AUDIO_TOAST_FADE_S`, `AUDIO_TOAST_EXIT_PX` = 6 px at
+/// `timer <= 0`) and equals it at the midpoint, but eases the tail in and
+/// out with zero velocity at both ends: it trails linear through the first
+/// half, leads through the last quarter, and always stays finite and bounded
+/// `0.0..=AUDIO_TOAST_EXIT_PX`, non-increasing as `timer` grows,
+/// deterministic. Pure.
+pub fn audio_toast_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S);
+    let f = (1.0 - remaining / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    AUDIO_TOAST_EXIT_PX * s
+}
+
 /// Font-size recede multiplier of the audio toast during its fade-out tail at
-/// remaining `timer` seconds: non-finite `timer` returns 1.0 (no shrink);
-/// otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)` and returns
-/// `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
+/// remaining `timer` seconds: this is the legacy linear curve, kept unchanged
+/// for compatibility and tests; runtime toast rendering uses
+/// [`audio_toast_exit_shrink_scale_eased`]. Non-finite `timer` returns 1.0
+/// (no shrink); otherwise `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)`
+/// and returns `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining /
 /// AUDIO_TOAST_FADE_S)`, so the toast keeps full size while `timer >=
 /// AUDIO_TOAST_FADE_S` and recedes linearly to `1.0 -
 /// AUDIO_TOAST_EXIT_SHRINK_FRAC` (0.88) as the timer runs from the start of
@@ -1975,6 +2011,32 @@ pub fn audio_toast_exit_shrink_scale(timer: f32) -> f32 {
     }
     let remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S);
     1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / AUDIO_TOAST_FADE_S)
+}
+
+/// Eased font-size recede multiplier of the audio toast during its fade-out
+/// tail at remaining `timer` seconds, used by the runtime toast. Non-finite
+/// `timer` returns 1.0 (no shrink); otherwise
+/// `remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S)`,
+/// `f = (1.0 - remaining / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0)` is the exit
+/// progress and `s = f * f * (3.0 - 2.0 * f)` is the cubic smoothstep, and
+/// the multiplier is `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * s`. This keeps
+/// the same full size and endpoints as the legacy linear
+/// [`audio_toast_exit_shrink_scale`] (1.0 while `timer >= AUDIO_TOAST_FADE_S`,
+/// `1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC` = 0.88 at `timer <= 0`) and matches
+/// it at the midpoint, but eases the recede in and out with zero velocity at
+/// both ends: it trails linear through the first half and leads through the
+/// last quarter. Multiplied with the [`audio_toast_font_size_eased`]`(timer)`
+/// pop when driving the pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC, 1.0]` (0.88..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn audio_toast_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, AUDIO_TOAST_FADE_S);
+    let f = (1.0 - remaining / AUDIO_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - AUDIO_TOAST_EXIT_SHRINK_FRAC * s
 }
 
 /// Text tint RGB for the audio toggle toast line `text`: `AUDIO MUTED` ->
@@ -2072,9 +2134,13 @@ fn spawn_audio_toast(mut commands: Commands) {
 /// `UiTransform.translation` y over the same pop window, starting 8 px below
 /// rest at arm and easing up to 0,
 /// then float it gently upward during the final fade tail
-/// ([`audio_toast_exit_px`]) by up to 6 px as it fades out, while its font
-/// size also recedes linearly by up to [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] via
-/// [`audio_toast_exit_shrink_scale`] in sync with the fade and exit float.
+/// ([`audio_toast_exit_px_eased`], cubic smoothstep) by up to 6 px as it
+/// fades out, while its font size also recedes by up to
+/// [`AUDIO_TOAST_EXIT_SHRINK_FRAC`] via
+/// [`audio_toast_exit_shrink_scale_eased`] (cubic smoothstep) in sync with
+/// the fade and exit float; the legacy linear [`audio_toast_exit_px`] and
+/// [`audio_toast_exit_shrink_scale`] helpers stay unchanged for compatibility
+/// and tests.
 /// Hidden whenever the timer is zero.
 fn update_audio_toast(
     time: Res<Time>,
@@ -2106,10 +2172,10 @@ fn update_audio_toast(
     }
     let tint = audio_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(
-        audio_toast_font_size_eased(toast.timer) * audio_toast_exit_shrink_scale(toast.timer),
+        audio_toast_font_size_eased(toast.timer) * audio_toast_exit_shrink_scale_eased(toast.timer),
     );
     let slide = audio_toast_slide_px_eased(toast.timer);
-    let exit = audio_toast_exit_px(toast.timer);
+    let exit = audio_toast_exit_px_eased(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
             **text = toast.text.clone();
@@ -3621,6 +3687,171 @@ mod tests {
             prev = e;
             assert_eq!(e.to_bits(), audio_toast_exit_px(timer).to_bits(), "i={i}");
         }
+    }
+
+    #[test]
+    fn audio_toast_eased_exit_float_and_shrink_settle_smoothly() {
+        let fade = AUDIO_TOAST_FADE_S;
+        let exit = AUDIO_TOAST_EXIT_PX;
+        let frac = AUDIO_TOAST_EXIT_SHRINK_FRAC;
+
+        // Pinned fade window, exit-float distance, and recede fraction.
+        assert!((fade - 0.4).abs() < 1e-6, "fade={fade}");
+        assert!((exit - 6.0).abs() < 1e-4, "exit={exit}");
+        assert!((frac - 0.12).abs() < 1e-6, "frac={frac}");
+
+        // Non-finite timers return the guarded hold values exactly.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(audio_toast_exit_px_eased(timer), 0.0, "timer={timer} exit");
+            assert_eq!(
+                audio_toast_exit_shrink_scale_eased(timer),
+                1.0,
+                "timer={timer} shrink"
+            );
+        }
+
+        // Hold timers: no float and no shrink until the fade tail begins.
+        for timer in [fade, 0.8f32, 1.2f32] {
+            let e = audio_toast_exit_px_eased(timer);
+            let s = audio_toast_exit_shrink_scale_eased(timer);
+            assert!(e.abs() < 1e-6, "timer={timer} e={e}");
+            assert!((s - 1.0).abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Expiry timers: full float and full recede.
+        for timer in [0.0f32, -0.2f32] {
+            let e = audio_toast_exit_px_eased(timer);
+            let s = audio_toast_exit_shrink_scale_eased(timer);
+            assert!((e - 6.0).abs() < 1e-6, "timer={timer} e={e}");
+            assert!((s - 0.88).abs() < 1e-6, "timer={timer} s={s}");
+        }
+
+        // Quarter progress (f = 0.25, s = 0.15625): smoothstep trails linear.
+        let quarter = fade * 0.75;
+        let qe = audio_toast_exit_px_eased(quarter);
+        let qs = audio_toast_exit_shrink_scale_eased(quarter);
+        assert!((qe - 0.9375).abs() < 1e-4, "quarter exit={qe}");
+        assert!((qs - 0.98125).abs() < 1e-5, "quarter shrink={qs}");
+
+        // Halfway (f = 0.5, s = 0.5): midpoint preserved.
+        let half = fade * 0.5;
+        let he = audio_toast_exit_px_eased(half);
+        let hs = audio_toast_exit_shrink_scale_eased(half);
+        assert!((he - 3.0).abs() < 1e-4, "half exit={he}");
+        assert!((hs - 0.94).abs() < 1e-5, "half shrink={hs}");
+
+        // Three-quarter progress (f = 0.75, s = 0.84375): smoothstep leads linear.
+        let three_quarter = fade * 0.25;
+        let te = audio_toast_exit_px_eased(three_quarter);
+        let ts = audio_toast_exit_shrink_scale_eased(three_quarter);
+        assert!((te - 5.0625).abs() < 1e-4, "three-quarter exit={te}");
+        assert!((ts - 0.89875).abs() < 1e-5, "three-quarter shrink={ts}");
+
+        // 100-sample ascending sweep over the fade tail: finite, bounded,
+        // monotone (exit non-increasing, shrink non-decreasing as timer grows),
+        // and deterministic.
+        let mut prev_exit = f32::INFINITY;
+        let mut prev_shrink = f32::NEG_INFINITY;
+        for i in 0..100 {
+            let timer = fade * i as f32 / 99.0;
+            let e = audio_toast_exit_px_eased(timer);
+            let s = audio_toast_exit_shrink_scale_eased(timer);
+            assert!(e.is_finite(), "i={i} e={e}");
+            assert!((-1e-5..=exit + 1e-5).contains(&e), "i={i} e={e}");
+            assert!(e <= prev_exit + 1e-5, "i={i} prev={prev_exit} e={e}");
+            prev_exit = e;
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!((1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&s), "i={i} s={s}");
+            assert!(s >= prev_shrink - 1e-5, "i={i} prev={prev_shrink} s={s}");
+            prev_shrink = s;
+            assert_eq!(
+                e.to_bits(),
+                audio_toast_exit_px_eased(timer).to_bits(),
+                "i={i} exit deterministic"
+            );
+            assert_eq!(
+                s.to_bits(),
+                audio_toast_exit_shrink_scale_eased(timer).to_bits(),
+                "i={i} shrink deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_toast_eased_exit_matches_legacy_at_ends_and_smoothsteps_interior() {
+        let fade = AUDIO_TOAST_FADE_S;
+        let exit = AUDIO_TOAST_EXIT_PX;
+        let frac = AUDIO_TOAST_EXIT_SHRINK_FRAC;
+
+        // Endpoints match the legacy linear curve within tolerance.
+        for timer in [0.0f32, -0.2, fade, 1.2] {
+            let eased_exit = audio_toast_exit_px_eased(timer);
+            let legacy_exit = audio_toast_exit_px(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            let eased_shrink = audio_toast_exit_shrink_scale_eased(timer);
+            let legacy_shrink = audio_toast_exit_shrink_scale(timer);
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+        // Expiry pins the constants themselves.
+        assert!((audio_toast_exit_px_eased(0.0) - exit).abs() < 1e-6);
+        assert!((audio_toast_exit_shrink_scale_eased(0.0) - (1.0 - frac)).abs() < 1e-6);
+
+        // Midpoint preserved: smoothstep(0.5) = 0.5.
+        let half = fade * 0.5;
+        assert!((audio_toast_exit_px_eased(half) - audio_toast_exit_px(half)).abs() < 1e-5);
+        assert!(
+            (audio_toast_exit_shrink_scale_eased(half) - audio_toast_exit_shrink_scale(half)).abs()
+                < 1e-5
+        );
+
+        // First half (f = 0.25): eased exit trails linear, eased shrink keeps
+        // the toast larger than linear.
+        let early = fade * 0.75;
+        let early_exit = audio_toast_exit_px_eased(early);
+        let legacy_early_exit = audio_toast_exit_px(early);
+        assert!(
+            early_exit <= legacy_early_exit - 1e-3,
+            "early exit eased={early_exit} legacy={legacy_early_exit}"
+        );
+        let early_shrink = audio_toast_exit_shrink_scale_eased(early);
+        let legacy_early_shrink = audio_toast_exit_shrink_scale(early);
+        assert!(
+            early_shrink >= legacy_early_shrink + 1e-4,
+            "early shrink eased={early_shrink} legacy={legacy_early_shrink}"
+        );
+
+        // Later tail (f = 0.75): eased exit leads linear, eased shrink recedes
+        // further than linear.
+        let late = fade * 0.25;
+        let late_exit = audio_toast_exit_px_eased(late);
+        let legacy_late_exit = audio_toast_exit_px(late);
+        assert!(
+            late_exit >= legacy_late_exit + 1e-3,
+            "late exit eased={late_exit} legacy={legacy_late_exit}"
+        );
+        let late_shrink = audio_toast_exit_shrink_scale_eased(late);
+        let legacy_late_shrink = audio_toast_exit_shrink_scale(late);
+        assert!(
+            late_shrink <= legacy_late_shrink - 1e-4,
+            "late shrink eased={late_shrink} legacy={legacy_late_shrink}"
+        );
+
+        // Deterministic repeated evaluation.
+        let probe = fade * 0.3;
+        assert_eq!(
+            audio_toast_exit_px_eased(probe).to_bits(),
+            audio_toast_exit_px_eased(probe).to_bits()
+        );
+        assert_eq!(
+            audio_toast_exit_shrink_scale_eased(probe).to_bits(),
+            audio_toast_exit_shrink_scale_eased(probe).to_bits()
+        );
     }
 
     #[test]
