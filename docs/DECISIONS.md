@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#821)
+## Client feature/graphics pass (2026-12-15, PRs #394-#823)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4328,6 +4328,26 @@
   row comment updated; tests `equip_toast_pop_weapon_scale_per_weapon_and_bounds`
   and `equip_toast_font_size_for_scales_pop_and_guards` added (existing tests
   unchanged; 752 tests at merge).
+- **Muzzle light flicker (#823)**: `game.rs` adds `pub const
+  MUZZLE_LIGHT_FLICKER_MIN: f32 = 0.82` and `pub const
+  MUZZLE_LIGHT_FLICKER_RAD_PER_S: f32 = 110.0` (about 17.5 Hz, ~1.4 cycles
+  across the rifle's 0.08 s flash) right after `muzzle_light_intensity`,
+  plus pure `pub fn muzzle_light_flicker(t: f32) -> f32` right after them:
+  returns 1.0 for non-finite `t`, otherwise `MUZZLE_LIGHT_FLICKER_MIN +
+  (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * (0.5 + 0.5 * sin(t *
+  MUZZLE_LIGHT_FLICKER_RAD_PER_S))` (0.82 + 0.18 * the half-sine, so
+  bounded 0.82..=1.0, positive, periodic with TAU/110 s, finite and
+  deterministic). Wired in `update_viewmodel`: `pl.intensity =
+  muzzle_light_intensity(&local.weapon.id, local.muzzle_timer) *
+  muzzle_light_flicker(time.elapsed_secs());` so the live muzzle
+  PointLight flickers between 82% and 100% of the linear per-weapon decay
+  and never exceeds its peak. Existing `muzzle_light_intensity`,
+  `muzzle_light_scale`, `muzzle_light_range`, `muzzle_light_color` and
+  `muzzle_flash_life_s` stay unchanged. Module muzzle-flash paragraph and
+  constant/helper docs updated; tests
+  `muzzle_light_flicker_bounded_guarded_and_periodic` and
+  `muzzle_light_flicker_modulates_intensity_within_peak` added (existing
+  tests unchanged; 754 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

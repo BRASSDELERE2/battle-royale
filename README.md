@@ -819,9 +819,19 @@ Working, in the current build:
   (`update_muzzle` / `muzzle_flash_size`) normalize by that window, so the
   full-window peak intensity and quad base size per weapon are unchanged
   (sniper 5600, shotgun 5000, LMG 4400, rifle 4000, SMG 3000) and the flash
-  simply decays over its own window; the muzzle PointLight
-  range also scales per weapon from an 8.0 m base constant: sniper 10.0 m,
-  shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
+  simply decays over its own window, with the live muzzle PointLight
+  intensity also modulated by a deterministic flicker: pure
+  `muzzle_light_flicker(t)` returns `0.82 + 0.18 * (0.5 + 0.5 * sin(t *
+  110.0))` (amplitude constants `MUZZLE_LIGHT_FLICKER_MIN = 0.82` and
+  `MUZZLE_LIGHT_FLICKER_RAD_PER_S = 110.0` rad/s, about 1.4 cycles across
+  the rifle's 0.08 s flash; non-finite time returns 1.0; bounded
+  0.82..=1.0; period TAU/110, finite and deterministic), multiplied into
+  `muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)` in
+  `update_viewmodel` so the flash sparkles between 82% and 100% of its
+  existing linear decay and never exceeds the per-weapon peak, while the
+  colour, range, scale and intensity helpers stay unchanged; the muzzle
+  PointLight range also scales per weapon from an 8.0 m base constant:
+  sniper 10.0 m, shotgun 9.0 m, LMG 8.8 m, rifle 8.0 m default, SMG 6.5 m;
   the base flash grows from 0.13 to 0.22 over its per-weapon flash window
   before that multiplier), a reload
   dip/roll animation whose dip and roll amplitude scale per weapon
