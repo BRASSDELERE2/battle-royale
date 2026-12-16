@@ -92,7 +92,13 @@
 //! `landing_dip_offset(dip) * (scale - 1.0)`): heavy guns dip deeper, the
 //! SMG lighter, and rifle/unknown are exactly zero. The extra offset is
 //! exactly `0.0` at `land_dip == 0.0`, leaving the resting pose bit-identical;
-//! a non-finite dip gives `0.0`.
+//! a non-finite dip gives `0.0`. The landing-dip recovery rate also scales
+//! per weapon via [`land_dip_recovery_scale`] / [`land_dip_decay_for`]
+//! (sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0),
+//! so heavy weapons settle out of the dip a touch slower while the SMG
+//! recovers quicker; `landing_dip_scale`, `landing_dip_offset`,
+//! `viewmodel_landing_scale`, `viewmodel_landing_offset`, `LAND_DIP_MAX_M`
+//! and the landing trigger stay unchanged.
 //!
 //! Viewmodel recoil kick: each local shot sets [`LocalPlayer::recoil`] from
 //! [`viewmodel_kick_scale`] (sniper 1.35, shotgun 1.25, lmg 0.8, smg 0.55,
@@ -444,7 +450,9 @@ pub struct LocalPlayer {
     pub hit_flinch: f32,
     /// Landing camera dip weight (`0.0..=1.0`): set on each hard local
     /// landing (scaled by [`landing_dip_scale`] from the pre-contact descent
-    /// speed) and decayed to zero in ~154 ms by [`land_dip_decay`]. Drops
+    /// speed) and decayed by [`land_dip_decay_for`] with the per-weapon
+    /// [`land_dip_recovery_scale`] (heavy weapons settle slower, the SMG
+    /// quicker; rifle baseline, ~154 ms base for rifle). Drops
     /// the first-person eye by [`landing_dip_offset`] in `update_camera`
     /// (shared by the world and viewmodel cameras) so landings have weight.
     pub land_dip: f32,
@@ -3833,7 +3841,9 @@ pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: b
 /// the view.
 pub const LAND_DIP_MAX_M: f32 = 0.07;
 /// Linear decay rate (dip weight per second) of [`LocalPlayer::land_dip`]:
-/// a full 1.0 dip settles back to 0.0 in ~154 ms.
+/// a full 1.0 dip settles back to 0.0 in ~154 ms. The rate is scaled per
+/// weapon by [`land_dip_recovery_scale`] through [`land_dip_decay_for`]
+/// (base 6.5/s for rifle/unknown/empty ids).
 pub const LAND_DIP_DECAY_PER_S: f32 = 6.5;
 /// Descent speed threshold (m/s, negative = falling) at which a landing
 /// starts to dip; matches the landing dust threshold so gentler landings
@@ -3909,6 +3919,39 @@ pub fn land_dip_decay(dip: f32, dt: f32) -> f32 {
         return d;
     }
     (d - dt * LAND_DIP_DECAY_PER_S).max(0.0)
+}
+
+/// Per-weapon landing-dip recovery rate multiplier: sniper 0.85, shotgun 0.9,
+/// lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy weapons take a
+/// touch longer to settle out of the landing camera dip while the SMG
+/// recovers quicker, mirroring `hit_flinch_recovery_scale`,
+/// `viewmodel_kick_recovery_scale` and `cam_punch_recovery_scale`. Always
+/// finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn land_dip_recovery_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon landing-dip decay step: scales positive finite `dt` by
+/// [`land_dip_recovery_scale`]`(weapon_id)` and delegates to
+/// [`land_dip_decay`], preserving every guard of `land_dip_decay`
+/// (non-finite dip resets to 0.0, non-finite or non-positive dt holds the
+/// clamped dip, finite dip clamps to 0.0..=1.0) while decaying linearly at
+/// `LAND_DIP_DECAY_PER_S * land_dip_recovery_scale(weapon_id)` per second.
+/// Rifle and unknown/empty ids reproduce [`land_dip_decay`] exactly. Finite
+/// and deterministic. Pure.
+pub fn land_dip_decay_for(dip: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * land_dip_recovery_scale(weapon_id)
+    } else {
+        dt
+    };
+    land_dip_decay(dip, scaled_dt)
 }
 
 // ---------------------------------------------------------------------------
@@ -5219,7 +5262,7 @@ fn update_viewmodel(
     let dt = time.delta_secs();
     local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id);
     local.cam_punch = cam_punch_decay(local.cam_punch, dt, &local.weapon.id);
-    local.land_dip = land_dip_decay(local.land_dip, dt);
+    local.land_dip = land_dip_decay_for(local.land_dip, dt, &local.weapon.id);
     local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick, dt, &local.weapon.id);
     // Per-weapon easing rate: heavy guns lean in/out a little slower, SMG
     // snaps quicker, rifle baseline.
@@ -8274,6 +8317,219 @@ mod tests {
             landing_dip_offset(landing_dip_scale(-8.0)),
             LAND_DIP_MAX_M * 0.5
         );
+    }
+
+    #[test]
+    fn land_dip_recovery_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(land_dip_recovery_scale("rifle"), 1.0);
+        assert_eq!(land_dip_recovery_scale(""), 1.0);
+        assert_eq!(land_dip_recovery_scale("railgun"), 1.0);
+        // Exact per-weapon recovery multipliers.
+        let sniper = land_dip_recovery_scale("sniper");
+        let shotgun = land_dip_recovery_scale("shotgun");
+        let lmg = land_dip_recovery_scale("lmg");
+        let smg = land_dip_recovery_scale("smg");
+        let rifle = land_dip_recovery_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        // Every multiplier is finite, positive and bounded.
+        for s in [
+            sniper,
+            shotgun,
+            lmg,
+            smg,
+            rifle,
+            land_dip_recovery_scale(""),
+            land_dip_recovery_scale("railgun"),
+        ] {
+            assert!(s.is_finite() && s > 0.0, "scale {s}");
+            assert!((0.8..=1.3).contains(&s), "scale {s}");
+        }
+        // Ordering: the SMG recovers quickest, heavy guns slowest.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Every catalog weapon maps to a finite, positive, bounded scale,
+        // and the rifle is exactly the 1.0 baseline.
+        for w in weapon_catalog() {
+            let s = land_dip_recovery_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+            if w.id == "rifle" {
+                assert_eq!(s, 1.0, "{} scale {s}", w.id);
+            }
+        }
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "rifle", "lmg", "smg", "unknown", ""] {
+            assert_eq!(
+                land_dip_recovery_scale(id).to_bits(),
+                land_dip_recovery_scale(id).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn land_dip_decay_for_scales_recovery_and_guards() {
+        // Rifle, empty and unknown ids reproduce `land_dip_decay` exactly
+        // over every dip/dt sample (including non-finite values).
+        for id in ["rifle", "", "railgun"] {
+            for dip in [
+                0.0_f32,
+                0.4,
+                1.0,
+                1.5,
+                -0.5,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                for dt in [
+                    0.0_f32,
+                    -0.1,
+                    f32::NAN,
+                    f32::INFINITY,
+                    f32::NEG_INFINITY,
+                    1.0 / 60.0,
+                    0.05,
+                ] {
+                    assert_eq!(
+                        land_dip_decay_for(dip, dt, id).to_bits(),
+                        land_dip_decay(dip, dt).to_bits(),
+                        "id {id:?} dip {dip} dt {dt}"
+                    );
+                }
+            }
+        }
+        // One 60 Hz frame from a full dip: rate is 6.5/s scaled per weapon.
+        let dt = 1.0 / 60.0;
+        let sniper_one = land_dip_decay_for(1.0, dt, "sniper");
+        let expected_sniper = 1.0 - dt * (6.5 * 0.85);
+        assert!(
+            (sniper_one - expected_sniper).abs() < 1e-6,
+            "sniper {sniper_one} vs {expected_sniper}"
+        );
+        let rifle_one = land_dip_decay_for(1.0, dt, "rifle");
+        let expected_rifle = 1.0 - dt * 6.5;
+        assert!(
+            (rifle_one - expected_rifle).abs() < 1e-6,
+            "rifle {rifle_one} vs {expected_rifle}"
+        );
+        let smg_one = land_dip_decay_for(1.0, dt, "smg");
+        let expected_smg = 1.0 - dt * (6.5 * 1.25);
+        assert!(
+            (smg_one - expected_smg).abs() < 1e-6,
+            "smg {smg_one} vs {expected_smg}"
+        );
+        // From 0.4 at dt = 0.05: sniper 0.12375, rifle 0.075, smg clamps 0.
+        let sniper_step = land_dip_decay_for(0.4, 0.05, "sniper");
+        let expected_sniper_step = 0.4 - 0.05 * (6.5 * 0.85);
+        assert!(
+            (sniper_step - expected_sniper_step).abs() < 1e-6,
+            "sniper {sniper_step} vs {expected_sniper_step}"
+        );
+        let rifle_step = land_dip_decay_for(0.4, 0.05, "rifle");
+        let expected_rifle_step = 0.4 - 0.05 * 6.5;
+        assert!(
+            (rifle_step - expected_rifle_step).abs() < 1e-6,
+            "rifle {rifle_step} vs {expected_rifle_step}"
+        );
+        assert_eq!(land_dip_decay_for(0.4, 0.05, "smg"), 0.0);
+        // Large dt lands exactly on zero for every id.
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in all_ids {
+            assert_eq!(land_dip_decay_for(1.0, 10.0, id), 0.0, "id {id:?}");
+        }
+        // Non-finite dip resets to zero for every id.
+        for id in all_ids {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    land_dip_decay_for(bad, 1.0 / 60.0, id),
+                    0.0,
+                    "id {id:?} dip {bad}"
+                );
+                assert_eq!(land_dip_decay_for(bad, 0.0, id), 0.0, "id {id:?} dip {bad}");
+            }
+        }
+        // Invalid dt holds the clamped dip for every id.
+        for id in all_ids {
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    land_dip_decay_for(0.4, bad_dt, id),
+                    0.4,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    land_dip_decay_for(1.5, bad_dt, id),
+                    1.0,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    land_dip_decay_for(-0.5, bad_dt, id),
+                    0.0,
+                    "id {id:?} dt {bad_dt}"
+                );
+            }
+        }
+        // 120-frame simulation at 60 Hz: monotone, bounded, settles to exact
+        // zero and stays there; replay is bit-for-bit deterministic.
+        for id in all_ids {
+            let mut dip = 1.0_f32;
+            let mut prev = dip;
+            let mut replay = 1.0_f32;
+            let mut zero_frame = None;
+            for frame in 0..120 {
+                dip = land_dip_decay_for(dip, dt, id);
+                replay = land_dip_decay_for(replay, dt, id);
+                assert_eq!(dip.to_bits(), replay.to_bits(), "id {id:?} frame {frame}");
+                assert!(dip.is_finite(), "id {id:?} frame {frame} gave {dip}");
+                assert!((0.0..=1.0).contains(&dip), "id {id:?} frame {frame} {dip}");
+                assert!(dip <= prev, "id {id:?} frame {frame} rose: {dip} > {prev}");
+                if zero_frame.is_none() && dip == 0.0 {
+                    zero_frame = Some(frame + 1);
+                }
+                if zero_frame.is_some() {
+                    assert_eq!(dip, 0.0, "id {id:?} frame {frame} left zero");
+                }
+                prev = dip;
+            }
+            assert_eq!(dip, 0.0, "id {id:?} never settled");
+            assert!(zero_frame.is_some(), "id {id:?} never hit zero");
+        }
+        // Frames to reach exact zero from 1.0 at 60 Hz: SMG quickest, rifle
+        // baseline, sniper slowest.
+        let frames_to_zero = |id: &str| -> u32 {
+            let mut dip = 1.0_f32;
+            for frame in 1..=120 {
+                dip = land_dip_decay_for(dip, dt, id);
+                if dip == 0.0 {
+                    return frame;
+                }
+            }
+            panic!("{id} never reached zero");
+        };
+        let smg_frames = frames_to_zero("smg");
+        let rifle_frames = frames_to_zero("rifle");
+        let sniper_frames = frames_to_zero("sniper");
+        assert!(
+            smg_frames < rifle_frames,
+            "smg {smg_frames} rifle {rifle_frames}"
+        );
+        assert!(
+            rifle_frames < sniper_frames,
+            "rifle {rifle_frames} sniper {sniper_frames}"
+        );
+        assert_eq!(smg_frames, 8, "smg frames {smg_frames}");
+        assert_eq!(rifle_frames, 10, "rifle frames {rifle_frames}");
+        assert_eq!(sniper_frames, 11, "sniper frames {sniper_frames}");
+        // Deterministic replay of the frame counts.
+        assert_eq!(frames_to_zero("smg"), smg_frames);
+        assert_eq!(frames_to_zero("rifle"), rifle_frames);
+        assert_eq!(frames_to_zero("sniper"), sniper_frames);
     }
 
     #[test]
