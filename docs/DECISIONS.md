@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1086)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1088)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8558,6 +8558,46 @@
   `fog_breath_scale_bounded_periodic_and_guards` and
   `fog_breath_span_scales_base_and_guards` added (existing fog tests pass
   unchanged; 1040 tests at merge: 1038 baseline + 2).
+- **Subtle recoil FOV kick (#1088)**: `game.rs` adds documented public
+  constant `FOV_RECOIL_KICK_RAD = 0.006` rad (beside
+  `SPRINT_FOV_KICK_RAD`; extra world-camera field of view, ~0.34 deg at
+  recoil display weight 1.0, sniper/shotgun peaks add ~0.46 deg) and pure
+  helper `fov_recoil_kick(recoil) -> f32` right after `speed_fov_for`:
+  non-finite `recoil` -> `0.0` exactly; else
+  `viewmodel_recoil_weight_eased(recoil) * FOV_RECOIL_KICK_RAD`. Reuses
+  the eased recoil display weight: sub-unit cubic smoothstep
+  `r * r * (3.0 - 2.0 * r)` with zero slope at rest and at 1.0, linear
+  excess above 1.0 preserving heavy-weapon peak amplitudes (sniper 1.35,
+  shotgun 1.25, clamp 1.5). Values: recoil `<= 0` (`0.0`, `-0.5`) -> `0.0`
+  exactly; `0.25` -> `0.15625 * 0.006 = 0.0009375`; `0.5` -> `0.003`;
+  `0.75` -> `0.0050625`; `1.0` -> `0.006`; `1.25` -> `0.0075`; `1.35` ->
+  `0.0081`; `1.5` and above (clamped) -> `0.009`; non-finite `[NAN,
+  INFINITY, NEG_INFINITY]` -> `0.0` exactly; near rest `0.01` ->
+  ~`1.788e-6` (<= `1e-3 * 0.006` = `6e-6`) and near one `0.99` -> within
+  `1e-5` of `0.006` (~`0.005998`); bounded `0.0..=0.009`,
+  non-decreasing, finite, deterministic, pure. Runtime `update_camera`
+  computes `let target = speed_fov_for(base_fov, fov_speed,
+  world.cfg.walk_speed, world.cfg.sprint_speed, &local.weapon.id) +
+  fov_recoil_kick(local.recoil);` feeding the unchanged `p.fov =
+  fov_step_for(p.fov, target, dt, &local.weapon.id);` for world cameras,
+  while the viewmodel camera keeps its fixed `VIEWMODEL_FOV_RAD` (55 deg);
+  zero at rest so the resting/base FOV is unchanged, and the speed/grapple
+  arguments and `fov_step_for` stay unchanged. The FOV comment in
+  `update_camera` (mentioning the subtle recoil FOV punch using the eased
+  recoil display weight, heavy-weapon peaks preserved, zero at rest so
+  base FOV unchanged), module-level camera/FOV docs and constant/helper
+  docs updated; legacy `viewmodel_recoil_weight_eased`,
+  `viewmodel_kick_decay`, `speed_fov*` and `fov_step*` helpers unchanged.
+  Tests `fov_recoil_kick_settles_smoothly` (non-finite/non-positive
+  guards, values at 0.25/0.5/0.75/1.0/1.25/1.35/1.5/2.5, near-rest and
+  near-one zero-slope bounds, 100-sample bounded monotone sweep over
+  0..1.5, determinism) and
+  `fov_recoil_kick_adds_to_speed_fov_without_touching_rest` (zero at rest
+  not touching `speed_fov_for`, additive `0.003` at recoil 0.5, full
+  `0.006` at 1.0, sniper peak 1.35 adds `0.0081`, non-finite recoil
+  leaves target unchanged, bounded `<= +0.009`, determinism) added
+  (existing FOV tests pass unchanged; 1042 tests at merge: 1040 baseline
+  + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
