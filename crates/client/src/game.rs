@@ -157,12 +157,18 @@
 //!
 //! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
 //! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
-//! intensity from [`muzzle_light_scale`] via [`muzzle_light_intensity`], so
-//! heavy guns (sniper, shotgun, lmg) flash brighter and wider and the smg
-//! softer and tighter. Intensity decays linearly over the per-weapon flash
+//! intensity from [`muzzle_light_scale`] via [`muzzle_light_intensity_eased`],
+//! so heavy guns (sniper, shotgun, lmg) flash brighter and wider and the smg
+//! softer and tighter. The live light decays on the eased quadratic curve
+//! from [`muzzle_light_intensity_eased`]
+//! (`t = (timer / muzzle_flash_life_s).clamp(0, 1)`, `t^2`: full peak at shot,
+//! faster initial falloff than a linear ramp, zero slope as the timer reaches
+//! 0, same per-weapon window and peak as legacy) over the per-weapon flash
 //! window [`muzzle_flash_life_s`] (base [`MUZZLE_FLASH_LIFE_S`] scaled by
 //! [`muzzle_flash_life_scale`]): sniper 0.10 s, lmg 0.092 s, shotgun 0.088 s,
-//! rifle 0.08 s, smg 0.068 s. The live intensity is also modulated by
+//! rifle 0.08 s, smg 0.068 s. The legacy linear [`muzzle_light_intensity`]
+//! stays unchanged for compatibility and tests (with `allow(dead_code)` if
+//! clippy requires it). The live intensity is also modulated by
 //! [`muzzle_light_flicker`] of elapsed time between [`MUZZLE_LIGHT_FLICKER_MIN`]
 //! (0.82) and 1.0 at [`MUZZLE_LIGHT_FLICKER_RAD_PER_S`] (110 rad/s, about 1.4
 //! cycles across the rifle's 0.08 s flash) so the flash reads as a crisp spark
@@ -1304,12 +1310,39 @@ pub fn muzzle_light_range(weapon_id: &str) -> f32 {
 /// is non-finite or not positive, otherwise `MUZZLE_LIGHT_BASE_INTENSITY *
 /// muzzle_light_scale` scaled linearly by `timer / muzzle_flash_life_s`
 /// clamped to `[0.0, 1.0]`. Always finite and non-negative.
+#[allow(dead_code)] // legacy linear muzzle-light curve kept for compatibility and tests; runtime uses muzzle_light_intensity_eased
 pub fn muzzle_light_intensity(weapon_id: &str, timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return 0.0;
     }
     let t = (timer / muzzle_flash_life_s(weapon_id)).clamp(0.0, 1.0);
     MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t
+}
+
+/// Eased quadratic muzzle `PointLight` intensity for a weapon at `timer`
+/// seconds remaining in its per-weapon flash window
+/// [`muzzle_flash_life_s`]. Same guards and peak as
+/// [`muzzle_light_intensity`]: 0.0 when `timer` is non-finite or not
+/// positive, otherwise `t = (timer / muzzle_flash_life_s).clamp(0.0, 1.0)`
+/// and `MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale * t * t`.
+///
+/// The `t^2` quadratic ease gives a full peak at the shot (`timer >=`
+/// window), falls off faster right after the shot than the legacy linear
+/// ramp, and eases to 0 with zero slope as the timer reaches 0. It equals
+/// the legacy linear curve at the endpoints (`timer <= 0` -> 0.0,
+/// `timer >=` window -> peak), stays strictly between 0 and the legacy
+/// linear value inside the window, and is bounded `0.0..=peak` (peak
+/// `4000 * scale`: sniper 5600, shotgun 5000, lmg 4400, rifle 4000, smg
+/// 3000). Non-decreasing in `timer`; at half window (`t = 0.5`) the timer
+/// factor is 0.25 (sniper 1400, shotgun 1250, lmg 1100, rifle 1000, smg
+/// 750), at quarter window 0.0625, and at three-quarter window 0.5625.
+/// Always finite, deterministic and pure.
+pub fn muzzle_light_intensity_eased(weapon_id: &str, timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return 0.0;
+    }
+    let t = (timer / muzzle_flash_life_s(weapon_id)).clamp(0.0, 1.0);
+    MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t * t
 }
 
 /// Trough fraction of the muzzle-light flicker multiplier: during a flash
@@ -5961,7 +5994,9 @@ fn update_viewmodel(
             tf.rotation = view_rot;
         }
         if let Ok(mut pl) = lights.get_mut(light_e) {
-            pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)
+            // Eased quadratic intensity settle: full peak at the shot, faster
+            // initial falloff and zero slope as the muzzle timer reaches 0.
+            pl.intensity = muzzle_light_intensity_eased(&local.weapon.id, local.muzzle_timer)
                 * muzzle_light_flicker_for(&local.weapon.id, time.elapsed_secs());
             // Warm flicker tint: sync the live light colour to the same
             // per-weapon intensity flicker tempo so flashes pulse warm at
@@ -7297,6 +7332,122 @@ mod tests {
                 assert!(v.is_finite(), "{id} @ {timer} not finite");
                 assert!(v >= 0.0, "{id} @ {timer} negative");
                 assert_eq!(v, muzzle_light_intensity(id, timer), "{id} @ {timer}");
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_light_intensity_eased_decays_quadratically() {
+        let base_i = MUZZLE_LIGHT_BASE_INTENSITY;
+        assert!((base_i - 4000.0).abs() < 1e-3);
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+            let life = muzzle_flash_life_s(id);
+            let peak = base_i * muzzle_light_scale(id);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+                assert_eq!(
+                    muzzle_light_intensity_eased(id, bad),
+                    0.0,
+                    "{id} bad timer {bad}"
+                );
+            }
+            assert!((muzzle_light_intensity_eased(id, life) - peak).abs() < 1e-3);
+            assert!((muzzle_light_intensity_eased(id, life * 2.0) - peak).abs() < 1e-3);
+            assert!((muzzle_light_intensity_eased(id, life * 0.5) - peak * 0.25).abs() < 1e-3);
+            assert!((muzzle_light_intensity_eased(id, life * 0.25) - peak * 0.0625).abs() < 1e-3);
+            assert!((muzzle_light_intensity_eased(id, life * 0.75) - peak * 0.5625).abs() < 1e-3);
+            assert!((muzzle_light_intensity_eased(id, life * 0.05) - peak * 0.0025).abs() < 1e-3);
+            let mut prev = 0.0f32;
+            for i in 0..100 {
+                let timer = life * i as f32 / 99.0;
+                let v = muzzle_light_intensity_eased(id, timer);
+                assert!(v.is_finite(), "{id} @ {timer} not finite");
+                assert!(v >= prev - 1e-3, "{id} decreased at {timer}: {prev} -> {v}");
+                assert!(
+                    (-1e-3..=peak + 1e-3).contains(&v),
+                    "{id} @ {timer} out of bounds {v} (peak {peak})"
+                );
+                assert!(
+                    v <= muzzle_light_intensity(id, timer) + 1e-3,
+                    "{id} @ {timer} exceeded legacy linear {v}"
+                );
+                assert_eq!(
+                    v.to_bits(),
+                    muzzle_light_intensity_eased(id, timer).to_bits(),
+                    "{id} @ {timer} not deterministic"
+                );
+                prev = v;
+            }
+        }
+        // Half-window values for the named weapon ids (timer factor 0.25).
+        assert!(
+            (muzzle_light_intensity_eased("sniper", muzzle_flash_life_s("sniper") * 0.5) - 1400.0)
+                .abs()
+                < 1e-3
+        );
+        assert!(
+            (muzzle_light_intensity_eased("shotgun", muzzle_flash_life_s("shotgun") * 0.5)
+                - 1250.0)
+                .abs()
+                < 1e-3
+        );
+        assert!(
+            (muzzle_light_intensity_eased("lmg", muzzle_flash_life_s("lmg") * 0.5) - 1100.0).abs()
+                < 1e-3
+        );
+        assert!(
+            (muzzle_light_intensity_eased("rifle", muzzle_flash_life_s("rifle") * 0.5) - 1000.0)
+                .abs()
+                < 1e-3
+        );
+        assert!(
+            (muzzle_light_intensity_eased("smg", muzzle_flash_life_s("smg") * 0.5) - 750.0).abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn muzzle_light_intensity_eased_matches_legacy_at_ends_and_composes_with_flicker() {
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", ""] {
+            let life = muzzle_flash_life_s(id);
+            let peak = MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(id);
+            assert!(peak > 0.0);
+            for timer in [0.0f32, -0.05, life, life * 2.0] {
+                let eased = muzzle_light_intensity_eased(id, timer);
+                let legacy = muzzle_light_intensity(id, timer);
+                assert!(
+                    (eased - legacy).abs() < 1e-3,
+                    "{id} endpoint {timer}: eased {eased} vs legacy {legacy}"
+                );
+            }
+            for timer in [life * 0.25, life * 0.5, life * 0.75] {
+                let eased = muzzle_light_intensity_eased(id, timer);
+                let legacy = muzzle_light_intensity(id, timer);
+                assert!(
+                    eased <= legacy - 1e-3,
+                    "{id} interior {timer}: eased {eased} not below legacy {legacy}"
+                );
+                assert!(eased >= -1e-6, "{id} interior {timer}: negative {eased}");
+            }
+            let timer = life * 0.5;
+            let e = muzzle_light_intensity_eased(id, timer);
+            for t in [0.0f32, 0.013, 0.31, 1.7] {
+                let f = muzzle_light_flicker_for(id, t);
+                let v = e * f;
+                assert!(v.is_finite(), "{id} @ {t} not finite");
+                assert!(
+                    v >= e * MUZZLE_LIGHT_FLICKER_MIN - 1e-3,
+                    "{id} @ {t} below flicker trough {v}"
+                );
+                assert!(v <= e + 1e-3, "{id} @ {t} above eased peak {v}");
+                assert!(
+                    v <= muzzle_light_intensity(id, timer) + 1e-3,
+                    "{id} @ {t} exceeded legacy linear {v}"
+                );
+                assert_eq!(
+                    v.to_bits(),
+                    (e * muzzle_light_flicker_for(id, t)).to_bits(),
+                    "{id} @ {t} not deterministic"
+                );
             }
         }
     }
