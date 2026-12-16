@@ -48,16 +48,20 @@
 //! linear [`viewmodel_bob_offsets`] stays unchanged for compatibility and
 //! tests; the shared camera bob stays independent of weapon.
 //!
-//! Viewmodel idle sway: the standing-still breathing drift comes from
-//! [`viewmodel_idle_sway`], i.e. [`idle_sway`]'s Lissajous offset scaled per
-//! weapon by [`viewmodel_idle_scale`] (sniper steadiest, SMG liveliest,
-//! rifle baseline), while still fading to exactly zero at sprint speed. The
-//! sway rate (tempo) also scales per weapon via [`viewmodel_idle_rate_scale`]
-//! through the runtime helper [`viewmodel_idle_sway_for`] (sniper 0.8,
-//! shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0), so heavy weapons
-//! breathe slower and calmer while the SMG drifts a touch quicker; the
-//! amplitude multiplier ([`viewmodel_idle_scale`]), the `IDLE_SWAY_*`
-//! constants and [`idle_sway`] stay unchanged.
+//! Viewmodel idle sway: the standing-still breathing drift comes from the
+//! runtime helper [`viewmodel_idle_sway_for_eased`], i.e. [`idle_sway_eased`]'s
+//! Lissajous offset mapped through the cubic smoothstep movement fade
+//! [`idle_sway_weight_eased`] (zero slope at standstill and at full movement,
+//! still exactly zero at sprint speed) and scaled per weapon by
+//! [`viewmodel_idle_scale`] (sniper steadiest, SMG liveliest, rifle baseline).
+//! The sway rate (tempo) also scales per weapon via [`viewmodel_idle_rate_scale`]
+//! through [`viewmodel_idle_sway_for_eased`] (sniper 0.8, shotgun 0.85,
+//! lmg 0.9, smg 1.3, rifle/unknown/empty 1.0), so heavy weapons breathe slower
+//! and calmer while the SMG drifts a touch quicker; the amplitude multiplier
+//! ([`viewmodel_idle_scale`]), the `IDLE_SWAY_*` constants and the legacy
+//! linear-fade [`idle_sway`] / [`viewmodel_idle_sway`] /
+//! [`viewmodel_idle_sway_for`] helpers stay unchanged for compatibility and
+//! tests.
 //!
 //! Viewmodel reload animation: the mid-reload dip and view-axis roll weights
 //! come from [`viewmodel_reload_pose`], scaled per weapon by
@@ -6269,19 +6273,38 @@ pub const IDLE_SWAY_AMP_M: f32 = 0.004;
 /// Deliberately different from [`IDLE_SWAY_RATE_Y`] so the combined
 /// motion traces a slow Lissajous figure-eight/ellipse instead of a flat
 /// straight-line wobble. The base rate is scaled per weapon by
-/// [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for`]; the
-/// base rate applies to rifle/unknown/empty ids.
+/// [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for_eased`]
+/// (and the legacy [`viewmodel_idle_sway_for`]); the base rate applies to
+/// rifle/unknown/empty ids.
 pub const IDLE_SWAY_RATE_X: f32 = 1.3;
 /// Vertical angular rate (radians/second) of the idle breathing drift.
 /// Incommensurate with [`IDLE_SWAY_RATE_X`] so the pattern never repeats
 /// exactly and reads as organic breathing. The base rate is scaled per weapon
-/// by [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for`]; the
-/// base rate applies to rifle/unknown/empty ids.
+/// by [`viewmodel_idle_rate_scale`] through [`viewmodel_idle_sway_for_eased`]
+/// (and the legacy [`viewmodel_idle_sway_for`]); the base rate applies to
+/// rifle/unknown/empty ids.
 pub const IDLE_SWAY_RATE_Y: f32 = 1.9;
 /// Vertical amplitude as a fraction of [`IDLE_SWAY_AMP_M`]: the chest
 /// rises a little less than the weapon drifts sideways, keeping the
 /// motion subtle in the sight line.
 pub const IDLE_SWAY_UP_FACTOR: f32 = 0.6;
+
+/// Movement fade weight for the eased idle breathing sway: `1.0` at a
+/// complete standstill, `0.0` at full sprint movement, and a cubic
+/// smoothstep of the remaining standstill fraction in between. Non-finite
+/// `moving_amt` yields `0.0` (treated as fully moving, matching the legacy
+/// [`idle_sway`] guard); out-of-range finite movement clamps into `0.0..=1.0`.
+/// The curve has zero slope at standstill and at full movement, stays
+/// bounded `0.0..=1.0` and is non-increasing in `moving_amt`. Finite and
+/// deterministic. Pure.
+pub fn idle_sway_weight_eased(moving_amt: f32) -> f32 {
+    if !moving_amt.is_finite() {
+        return 0.0;
+    }
+    let moving = moving_amt.clamp(0.0, 1.0);
+    let remaining = 1.0 - moving;
+    remaining * remaining * (3.0 - 2.0 * remaining)
+}
 
 /// Idle breathing sway offsets `(right_m, up_m)` in the camera frame
 /// (metres) at elapsed time `t` seconds for movement amount
@@ -6289,11 +6312,14 @@ pub const IDLE_SWAY_UP_FACTOR: f32 = 0.6;
 ///
 /// Two different rates ([`IDLE_SWAY_RATE_X`] and [`IDLE_SWAY_RATE_Y`])
 /// produce a slow Lissajous figure-eight/elliptical drift. The offset is
-/// exactly zero at `t == 0.0` and scales linearly with `1 - moving_amt`,
-/// so it fades to exactly zero at full movement where the walk bob
-/// already dominates. Non-finite time yields `(0.0, 0.0)`. Non-finite
-/// movement is treated as fully moving (`1.0`) so a bad value can never
-/// add extra sway; out-of-range movement clamps into `0.0..=1.0`.
+/// exactly zero at `t == 0.0` and uses the legacy linear fade with
+/// `1 - moving_amt` (kept for compatibility and tests; runtime uses
+/// [`idle_sway_eased`]), so it fades to exactly zero at full movement where
+/// the walk bob already dominates. Non-finite time yields `(0.0, 0.0)`.
+/// Non-finite movement is treated as fully moving (`1.0`) so a bad value can
+/// never add extra sway; out-of-range movement clamps into `0.0..=1.0`.
+#[allow(dead_code)]
+// legacy linear idle-sway fade kept for compatibility and tests; runtime uses idle_sway_eased
 pub fn idle_sway(t: f32, moving_amt: f32) -> (f32, f32) {
     if !t.is_finite() {
         return (0.0, 0.0);
@@ -6304,6 +6330,28 @@ pub fn idle_sway(t: f32, moving_amt: f32) -> (f32, f32) {
         1.0
     };
     let scale = 1.0 - moving;
+    let right_m = (t * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * scale;
+    let up_m = (t * IDLE_SWAY_RATE_Y).sin() * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale;
+    (right_m, up_m)
+}
+
+/// Eased idle breathing sway offsets `(right_m, up_m)` in the camera frame
+/// (metres) at elapsed time `t` seconds for movement amount
+/// `moving_amt` (`0.0` == standing still, `1.0` == full sprint).
+///
+/// Same Lissajous drift as [`idle_sway`], but the movement fade weight comes
+/// from the cubic smoothstep [`idle_sway_weight_eased`] instead of the legacy
+/// linear `1 - moving_amt`, so the sway holds stronger near standstill and
+/// fades out sooner near sprint with zero slope at both endpoints. Still
+/// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`, and for non-finite
+/// `t` or `moving_amt`; matches [`idle_sway`] at movement `0.0`, `0.5` and
+/// `1.0`. Bounded `|right_m| <= IDLE_SWAY_AMP_M`, `|up_m| <= IDLE_SWAY_AMP_M *
+/// IDLE_SWAY_UP_FACTOR`. Finite and deterministic. Pure.
+pub fn idle_sway_eased(t: f32, moving_amt: f32) -> (f32, f32) {
+    if !t.is_finite() {
+        return (0.0, 0.0);
+    }
+    let scale = idle_sway_weight_eased(moving_amt);
     let right_m = (t * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * scale;
     let up_m = (t * IDLE_SWAY_RATE_Y).sin() * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale;
     (right_m, up_m)
@@ -6329,10 +6377,27 @@ pub fn viewmodel_idle_scale(weapon_id: &str) -> f32 {
 /// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; otherwise bounded
 /// `|right_m| <= IDLE_SWAY_AMP_M * 1.5`, `|up_m| <= IDLE_SWAY_AMP_M *
 /// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure. Uses the base
-/// idle rates; [`viewmodel_idle_sway_for`] is the runtime variant that also
-/// scales the rate per weapon.
+/// idle rates; the legacy [`viewmodel_idle_sway_for`] and the eased runtime
+/// variant [`viewmodel_idle_sway_for_eased`] also scale the rate per weapon.
+#[allow(dead_code)]
+// legacy linear idle-sway fade kept for compatibility and tests; runtime uses viewmodel_idle_sway_eased
 pub fn viewmodel_idle_sway(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
     let (right_m, up_m) = idle_sway(t, moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
+/// Per-weapon eased idle breathing sway offsets `(right_m, up_m)` in metres:
+/// [`idle_sway_eased`]`(t, moving_amt)` multiplied componentwise by
+/// [`viewmodel_idle_scale`]`(weapon_id)`. Preserves every guard of
+/// `idle_sway_eased`: non-finite `t` or non-finite `moving_amt` -> `(0.0, 0.0)`,
+/// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; otherwise bounded
+/// `|right_m| <= IDLE_SWAY_AMP_M * 1.5`, `|up_m| <= IDLE_SWAY_AMP_M *
+/// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure. Uses the base
+/// idle rates; [`viewmodel_idle_sway_for_eased`] is the runtime variant that
+/// also scales the rate per weapon.
+pub fn viewmodel_idle_sway_eased(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
+    let (right_m, up_m) = idle_sway_eased(t, moving_amt);
     let scale = viewmodel_idle_scale(weapon_id);
     (right_m * scale, up_m * scale)
 }
@@ -6362,12 +6427,36 @@ pub fn viewmodel_idle_rate_scale(weapon_id: &str) -> f32 {
 /// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; bounded
 /// `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)` and
 /// `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
-/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure.
+/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure. Keeps
+/// the legacy linear movement fade for compatibility and tests; runtime uses
+/// [`viewmodel_idle_sway_for_eased`].
+#[allow(dead_code)]
+// legacy linear idle-sway fade kept for compatibility and tests; runtime uses viewmodel_idle_sway_for_eased
 pub fn viewmodel_idle_sway_for(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
     if viewmodel_idle_rate_scale(weapon_id) == 1.0 {
         return viewmodel_idle_sway(t, moving_amt, weapon_id);
     }
     let (right_m, up_m) = idle_sway(t * viewmodel_idle_rate_scale(weapon_id), moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
+/// Per-weapon eased idle breathing sway offsets `(right_m, up_m)` in metres
+/// with the per-weapon rate: delegates exactly to [`viewmodel_idle_sway_eased`]
+/// when `viewmodel_idle_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise evaluates [`idle_sway_eased`]`(t *
+/// viewmodel_idle_rate_scale(weapon_id), moving_amt)` and multiplies
+/// componentwise by [`viewmodel_idle_scale`]`(weapon_id)`. Preserves every
+/// guard of `idle_sway_eased`: non-finite `t` or non-finite `moving_amt` ->
+/// `(0.0, 0.0)`, exactly zero at `t == 0.0` and at `moving_amt >= 1.0`;
+/// bounded `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)`
+/// and `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
+/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure.
+pub fn viewmodel_idle_sway_for_eased(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
+    if viewmodel_idle_rate_scale(weapon_id) == 1.0 {
+        return viewmodel_idle_sway_eased(t, moving_amt, weapon_id);
+    }
+    let (right_m, up_m) = idle_sway_eased(t * viewmodel_idle_rate_scale(weapon_id), moving_amt);
     let scale = viewmodel_idle_scale(weapon_id);
     (right_m * scale, up_m * scale)
 }
@@ -6559,14 +6648,16 @@ fn update_viewmodel(
     // midpoint; the shared camera bob stays unchanged.
     let (bob_x, bob_y) = viewmodel_bob_offsets_eased(local.bob_phase, speed, &local.weapon.id);
     // Idle breathing sway: a tiny slow Lissajous drift while standing
-    // still, fading linearly to exactly zero as movement reaches sprint
-    // speed (where the walk bob above dominates). Amplitude scales per
-    // weapon too (heavy guns steadier, SMG livelier), and the rate (tempo)
-    // scales per weapon as well (heavy guns breathe slower/calmer, SMG a
-    // touch quicker; rifle/unknown keep the base rate bit-identically);
-    // still exactly zero at `bob_amt == 1.0` and `t == 0.0`, so sprint
-    // poses and the first frame are unchanged.
-    let (idle_r, idle_u) = viewmodel_idle_sway_for(time.elapsed_secs(), bob_amt, &local.weapon.id);
+    // still, eased through the cubic smoothstep movement fade
+    // `idle_sway_weight_eased` (zero slope at standstill and at full
+    // movement, exactly zero at `bob_amt == 1.0` where the walk bob above
+    // dominates). Amplitude scales per weapon too (heavy guns steadier, SMG
+    // livelier), and the rate (tempo) scales per weapon as well (heavy guns
+    // breathe slower/calmer, SMG a touch quicker; rifle/unknown keep the base
+    // rate bit-identically); still exactly zero at `bob_amt == 1.0` and
+    // `t == 0.0`, so sprint poses and the first frame are unchanged.
+    let (idle_r, idle_u) =
+        viewmodel_idle_sway_for_eased(time.elapsed_secs(), bob_amt, &local.weapon.id);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
     // window (see `reload_dip`) and `roll` is the matching view-axis cant
     // (see `reload_roll`). Both scale per weapon via `viewmodel_reload_pose`
@@ -11624,6 +11715,219 @@ mod tests {
             assert!((r1 - r0).abs() < 1e-5, "{id} right period {r1} vs {r0}");
             assert!((u1 - u0).abs() < 1e-5, "{id} up period {u1} vs {u0}");
         }
+    }
+
+    #[test]
+    fn idle_sway_weight_eased_settles_smoothly() {
+        let amp = IDLE_SWAY_AMP_M;
+        let up_factor = IDLE_SWAY_UP_FACTOR;
+        // Non-finite movement is treated as fully moving, matching legacy.
+        for bad in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            assert_eq!(idle_sway_weight_eased(bad), 0.0, "bad m {bad}");
+        }
+        // Standstill (and below) holds the full amplitude.
+        for &m in &[0.0_f32, -3.0] {
+            assert_eq!(idle_sway_weight_eased(m), 1.0, "m {m}");
+        }
+        // Cubic smoothstep of the remaining standstill fraction.
+        let quarter = idle_sway_weight_eased(0.25);
+        assert!((quarter - 0.84375).abs() < 1e-6, "m 0.25 -> {quarter}");
+        let half = idle_sway_weight_eased(0.5);
+        assert!((half - 0.5).abs() < 1e-6, "m 0.5 -> {half}");
+        let three_q = idle_sway_weight_eased(0.75);
+        assert!((three_q - 0.15625).abs() < 1e-6, "m 0.75 -> {three_q}");
+        // Full sprint movement (and above) fades to exactly zero.
+        for &m in &[1.0_f32, 2.0, 99.0] {
+            assert_eq!(idle_sway_weight_eased(m), 0.0, "m {m}");
+        }
+        // Holds stronger near standstill, fades out sooner near sprint.
+        let near_rest = idle_sway_weight_eased(0.01);
+        assert!(
+            (0.999..=1.0 + 1e-5).contains(&near_rest),
+            "near rest {near_rest}"
+        );
+        let near_sprint = idle_sway_weight_eased(0.99);
+        assert!(
+            (0.0..=1e-3).contains(&near_sprint),
+            "near sprint {near_sprint}"
+        );
+        // Zero slope at both endpoints: the drop near either end is far
+        // smaller than the linear fade would give.
+        assert!(idle_sway_weight_eased(0.001) > 1.0 - 1e-5, "slope at rest");
+        assert!(idle_sway_weight_eased(0.999) < 1e-5, "slope at sprint");
+        // Monotone bounded sweep.
+        let mut prev = 1.0_f32;
+        for i in 0..=100 {
+            let m = i as f32 / 99.0;
+            let v = idle_sway_weight_eased(m);
+            assert!(v.is_finite(), "m {m} v {v}");
+            assert!((-1e-5..=1.0 + 1e-5).contains(&v), "m {m} v {v}");
+            assert!(v <= prev + 1e-5, "m {m} v {v} prev {prev}");
+            prev = v;
+        }
+        // Deterministic.
+        assert_eq!(
+            idle_sway_weight_eased(0.37).to_bits(),
+            idle_sway_weight_eased(0.37).to_bits()
+        );
+
+        // Eased sway core: guards, smoothstep scaling, bounds and determinism.
+        let t = 0.73_f32;
+        for bad_t in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            assert_eq!(idle_sway_eased(bad_t, 0.0), (0.0, 0.0), "t {bad_t}");
+        }
+        assert_eq!(idle_sway_eased(0.0, 0.0), (0.0, 0.0), "t 0");
+        for &m in &[1.0_f32, 2.0] {
+            assert_eq!(idle_sway_eased(t, m), (0.0, 0.0), "m {m}");
+        }
+        for bad_m in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            assert_eq!(idle_sway_eased(t, bad_m), (0.0, 0.0), "m {bad_m}");
+        }
+        let base = idle_sway(t, 0.0);
+        let (qr, qu) = idle_sway_eased(t, 0.25);
+        assert!(
+            (qr - base.0 * 0.84375).abs() < 1e-6,
+            "quarter right {qr} vs {}",
+            base.0
+        );
+        assert!(
+            (qu - base.1 * 0.84375).abs() < 1e-6,
+            "quarter up {qu} vs {}",
+            base.1
+        );
+        let (tr, tu) = idle_sway_eased(t, 0.75);
+        assert!(
+            (tr - base.0 * 0.15625).abs() < 1e-6,
+            "three-quarter right {tr} vs {}",
+            base.0
+        );
+        assert!(
+            (tu - base.1 * 0.15625).abs() < 1e-6,
+            "three-quarter up {tu} vs {}",
+            base.1
+        );
+        let legacy_mid = idle_sway(t, 0.5);
+        let eased_mid = idle_sway_eased(t, 0.5);
+        assert!(
+            (eased_mid.0 - legacy_mid.0).abs() < 1e-6 && (eased_mid.1 - legacy_mid.1).abs() < 1e-6,
+            "midpoint mismatch"
+        );
+        for i in 0..200 {
+            let ts = i as f32 * 0.05;
+            for m in [0.0_f32, 0.25, 0.5, 0.75] {
+                let (r, u) = idle_sway_eased(ts, m);
+                assert!(r.is_finite() && u.is_finite(), "t {ts} m {m}");
+                assert!(r.abs() <= amp + 1e-6, "t {ts} m {m} right {r}");
+                assert!(u.abs() <= amp * up_factor + 1e-6, "t {ts} m {m} up {u}");
+            }
+        }
+        let (ar, au) = idle_sway_eased(0.73, 0.3);
+        let (br, bu) = idle_sway_eased(0.73, 0.3);
+        assert_eq!(ar.to_bits(), br.to_bits());
+        assert_eq!(au.to_bits(), bu.to_bits());
+    }
+
+    #[test]
+    fn viewmodel_idle_sway_eased_matches_legacy_and_smoothsteps_interior() {
+        let amp = IDLE_SWAY_AMP_M;
+        let up_factor = IDLE_SWAY_UP_FACTOR;
+        let t = 0.73_f32;
+        let ids = ["sniper", "lmg", "shotgun", "smg", "rifle", ""];
+        let guard_ms = [0.0_f32, 1.0, 2.0, f32::NAN, f32::INFINITY];
+        let guard_ts = [t, 0.0_f32, f32::NAN, f32::INFINITY];
+        for id in ids {
+            // Endpoint and guard parity with the legacy runtime helper.
+            for &m in &guard_ms {
+                for &ts in &guard_ts {
+                    let eased = viewmodel_idle_sway_for_eased(ts, m, id);
+                    let legacy = viewmodel_idle_sway_for(ts, m, id);
+                    assert!(
+                        (eased.0 - legacy.0).abs() < 1e-6,
+                        "{id} t {ts} m {m} right {} vs {}",
+                        eased.0,
+                        legacy.0
+                    );
+                    assert!(
+                        (eased.1 - legacy.1).abs() < 1e-6,
+                        "{id} t {ts} m {m} up {} vs {}",
+                        eased.1,
+                        legacy.1
+                    );
+                }
+            }
+            // Midpoint parity.
+            let eased_mid = viewmodel_idle_sway_for_eased(t, 0.5, id);
+            let legacy_mid = viewmodel_idle_sway_for(t, 0.5, id);
+            assert!(
+                (eased_mid.0 - legacy_mid.0).abs() < 1e-6,
+                "{id} midpoint right"
+            );
+            assert!(
+                (eased_mid.1 - legacy_mid.1).abs() < 1e-6,
+                "{id} midpoint up"
+            );
+            // Interior smoothstep: quarter movement holds 0.84375 of the
+            // standstill amplitude, three-quarter movement only 0.15625.
+            let base = viewmodel_idle_sway_for(t, 0.0, id);
+            let quarter = viewmodel_idle_sway_for_eased(t, 0.25, id);
+            assert!(
+                (quarter.0 - base.0 * 0.84375).abs() < 1e-5,
+                "{id} quarter right"
+            );
+            assert!(
+                (quarter.1 - base.1 * 0.84375).abs() < 1e-5,
+                "{id} quarter up"
+            );
+            let three_q = viewmodel_idle_sway_for_eased(t, 0.75, id);
+            assert!(
+                (three_q.0 - base.0 * 0.15625).abs() < 1e-5,
+                "{id} three-quarter right"
+            );
+            assert!(
+                (three_q.1 - base.1 * 0.15625).abs() < 1e-5,
+                "{id} three-quarter up"
+            );
+            // Per-weapon bounds across a time sweep and interior movements.
+            let scale = viewmodel_idle_scale(id);
+            let max_right = amp * scale + 1e-6;
+            let max_up = amp * up_factor * scale + 1e-6;
+            for i in 0..200 {
+                let ts = i as f32 * 0.3;
+                for m in [0.0_f32, 0.25, 0.5, 0.75] {
+                    let (r, u) = viewmodel_idle_sway_for_eased(ts, m, id);
+                    assert!(r.is_finite() && u.is_finite(), "{id} t {ts} m {m}");
+                    assert!(r.abs() <= max_right, "{id} t {ts} m {m} right {r}");
+                    assert!(u.abs() <= max_up, "{id} t {ts} m {m} up {u}");
+                }
+            }
+            // Amplitude scaling matches the base eased helper.
+            let (er, eu) = viewmodel_idle_sway_eased(t, 0.3, id);
+            let base_eased = idle_sway_eased(t, 0.3);
+            assert!(
+                (er - base_eased.0 * scale).abs() < 1e-6,
+                "{id} amplitude right"
+            );
+            assert!(
+                (eu - base_eased.1 * scale).abs() < 1e-6,
+                "{id} amplitude up"
+            );
+        }
+        // Rifle-rate ids delegate exactly to the base-rate helper.
+        for id in ["rifle", "", "unknown"] {
+            let for_eased = viewmodel_idle_sway_for_eased(t, 0.3, id);
+            let base = viewmodel_idle_sway_eased(t, 0.3, id);
+            assert!(
+                (for_eased.0 - base.0).abs() < 1e-6 && (for_eased.1 - base.1).abs() < 1e-6,
+                "{id} rate-1 delegation"
+            );
+            assert_eq!(for_eased.0.to_bits(), base.0.to_bits(), "{id} right bits");
+            assert_eq!(for_eased.1.to_bits(), base.1.to_bits(), "{id} up bits");
+        }
+        // Deterministic.
+        let (ar, au) = viewmodel_idle_sway_for_eased(0.73, 0.3, "smg");
+        let (br, bu) = viewmodel_idle_sway_for_eased(0.73, 0.3, "smg");
+        assert_eq!(ar.to_bits(), br.to_bits());
+        assert_eq!(au.to_bits(), bu.to_bits());
     }
 
     #[test]
