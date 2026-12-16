@@ -15,8 +15,8 @@
 //! [`casing_tumble_angle_scale`]`(t01)` (shedding [`CASING_TUMBLE_DECAY`] =
 //! 0.35 of its angular sweep by the end of life, so brass spins fastest off
 //! the muzzle and settles into a slower roll before recycling), while other
-//! particle kinds keep their constant-rate tumble; ejection and the one casing
-//! per shot are unchanged),
+//! particle kinds keep their constant-rate tumble (muzzle smoke eases
+//! separately below); ejection and the one casing per shot are unchanged),
 //! warm rising muzzle smoke on local fire (its own
 //! [`ParticleKind::MuzzleSmoke`] kind and translucent material, distinct
 //! from the pale terrain dust, with its initial size scaled per weapon via
@@ -27,7 +27,13 @@
 //! multiplier via [`muzzle_smoke_plume_velocity`], and the sampled tumble
 //! spin also scales with the same sanitised size scale via
 //! [`muzzle_smoke_spin_scaled`] so heavy guns roll a little more while the
-//! SMG's tighter wisp rolls less and rifle/unknown ids stay unchanged), and
+//! SMG's tighter wisp rolls less and rifle/unknown ids stay unchanged; the
+//! wisp's cumulative tumble angle also eases off linearly over its life via
+//! [`muzzle_smoke_tumble_angle_scale`]`(t01)`, shedding
+//! [`MUZZLE_SMOKE_TUMBLE_DECAY`] = 0.45 of its angular sweep by the end of
+//! life (multiplier 1.0 -> 0.55, so fresh smoke rolls livelier out of the
+//! muzzle and settles into a gentler drift as it rises), while casings keep
+//! their own easing and other particle kinds keep constant-rate tumble), and
 //! pooled scorch
 //! decals left where bullets strike
 //! world geometry (lifted off the surface along the hit normal to avoid
@@ -303,7 +309,9 @@ pub enum ParticleKind {
     /// and slows into a weightier roll).
     Casing,
     /// Warm pale gun-smoke cube that rises and grows: negative gravity
-    /// (upward drift), light drag, short growing-then-shrinking life.
+    /// (upward drift), light drag, short growing-then-shrinking life, and a
+    /// tumble that eases off over life via [`muzzle_smoke_tumble_angle_scale`]
+    /// so fresh smoke rolls livelier out of the barrel and calms as it rises.
     MuzzleSmoke,
 }
 
@@ -1315,6 +1323,15 @@ const CASING_SPIN: Vec3 = Vec3::new(5.5, 3.0, 7.5);
 /// and settles into a slower roll before recycling.
 pub const CASING_TUMBLE_DECAY: f32 = 0.35;
 
+/// Fraction of its total tumble angle a muzzle-smoke wisp sheds by the end of
+/// its life: the cumulative tumble multiplier eases linearly from 1.0 at
+/// spawn to `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY` (0.55) at the end of life via
+/// [`muzzle_smoke_tumble_angle_scale`], so fresh gun smoke rolls livelier out
+/// of the muzzle and calms into a gentler drift as it rises (instantaneous
+/// rate starts at 1.0x spin and ends at `1.0 - 2.0 * MUZZLE_SMOKE_TUMBLE_DECAY`
+/// = 0.1x, still positive so the tumble never reverses).
+pub const MUZZLE_SMOKE_TUMBLE_DECAY: f32 = 0.45;
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
@@ -1434,6 +1451,27 @@ pub fn casing_tumble_angle_scale(t01: f32) -> f32 {
     }
     let t = t01.clamp(0.0, 1.0);
     1.0 - CASING_TUMBLE_DECAY * t
+}
+
+/// Cumulative tumble-angle multiplier for a muzzle-smoke wisp at normalized
+/// life `t01` (0.0 at spawn, 1.0 at end of life): non-finite input returns
+/// 1.0 (no easing); otherwise `t = t01.clamp(0.0, 1.0)` and returns
+/// `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t`, easing linearly from 1.0 at spawn
+/// down to `1.0 - MUZZLE_SMOKE_TUMBLE_DECAY` (0.55) at the end of life.
+/// Multiplying a wisp's `spin * age` rotation angles by this factor keeps
+/// the rotation continuous and monotonic (instantaneous rate starts at 1.0x
+/// spin and ends at `1.0 - 2.0 * MUZZLE_SMOKE_TUMBLE_DECAY` = 0.1x at the
+/// end), so fresh smoke spins fastest off the muzzle and calms as it rises;
+/// casings keep their own [`casing_tumble_angle_scale`] easing and other
+/// particle kinds keep their constant-rate tumble unchanged. Always finite
+/// and in `[1.0 - MUZZLE_SMOKE_TUMBLE_DECAY, 1.0]` = [0.55, 1.0];
+/// deterministic. Pure.
+pub fn muzzle_smoke_tumble_angle_scale(t01: f32) -> f32 {
+    if !t01.is_finite() {
+        return 1.0;
+    }
+    let t = t01.clamp(0.0, 1.0);
+    1.0 - MUZZLE_SMOKE_TUMBLE_DECAY * t
 }
 
 fn setup_vfx_pool(
@@ -1862,12 +1900,15 @@ fn update_vfx(
         };
         if let Ok((mut tf, _)) = transforms.get_mut(p.entity) {
             tf.translation = p.pos;
-            // Ejected casings ease off their tumble spin over life so brass
-            // slows into a weightier roll; other kinds keep constant-rate tumble.
-            let tumble_age = if p.kind == ParticleKind::Casing {
-                p.age * casing_tumble_angle_scale(p.age / p.life)
-            } else {
-                p.age
+            // Ejected casings and muzzle-smoke wisps ease off their tumble spin
+            // over life so brass slows into a weightier roll and fresh smoke
+            // calms as it rises; other kinds keep constant-rate tumble.
+            let tumble_age = match p.kind {
+                ParticleKind::Casing => p.age * casing_tumble_angle_scale(p.age / p.life),
+                ParticleKind::MuzzleSmoke => {
+                    p.age * muzzle_smoke_tumble_angle_scale(p.age / p.life)
+                }
+                _ => p.age,
             };
             tf.rotation = Quat::from_euler(
                 bevy::math::EulerRot::YXZ,
@@ -3458,6 +3499,137 @@ mod tests {
         assert!((end_rate - 0.3).abs() < 1e-6, "end rate was {end_rate}");
         // Deterministic.
         assert_eq!(eased_end, eased_quat(casing_tumble_angle_scale(1.0)));
+    }
+
+    #[test]
+    fn muzzle_smoke_tumble_angle_scale_eases_and_guards() {
+        let decay = MUZZLE_SMOKE_TUMBLE_DECAY;
+        assert!((decay - 0.45).abs() < 1e-6, "decay was {decay}");
+        let floor = 1.0 - decay;
+        assert!((floor - 0.55).abs() < 1e-6, "floor was {floor}");
+        // Non-finite inputs fall back to no easing.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(muzzle_smoke_tumble_angle_scale(bad), 1.0, "bad input {bad}");
+        }
+        assert!((muzzle_smoke_tumble_angle_scale(0.0) - 1.0).abs() < 1e-6);
+        assert!((muzzle_smoke_tumble_angle_scale(0.5) - (1.0 - decay * 0.5)).abs() < 1e-6);
+        assert!((muzzle_smoke_tumble_angle_scale(0.5) - 0.775).abs() < 1e-6);
+        assert!((muzzle_smoke_tumble_angle_scale(1.0) - floor).abs() < 1e-6);
+        assert!((muzzle_smoke_tumble_angle_scale(1.0) - 0.55).abs() < 1e-6);
+        // Out-of-range finite inputs clamp to [0, 1].
+        assert!((muzzle_smoke_tumble_angle_scale(-0.5) - 1.0).abs() < 1e-6);
+        assert!((muzzle_smoke_tumble_angle_scale(2.0) - floor).abs() < 1e-6);
+        // Deterministic.
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            assert_eq!(
+                muzzle_smoke_tumble_angle_scale(t),
+                muzzle_smoke_tumble_angle_scale(t)
+            );
+        }
+        // Sweep: finite, bounded, non-increasing, and cumulative tumble
+        // angle strictly increasing (continuous monotonic rotation).
+        let samples = 100;
+        let mut prev_scale = f32::INFINITY;
+        let mut prev_angle = -1.0_f32;
+        for i in 0..=samples {
+            let t01 = i as f32 / samples as f32;
+            let scale = muzzle_smoke_tumble_angle_scale(t01);
+            assert!(scale.is_finite(), "non-finite scale at t01={t01}");
+            assert!(
+                scale >= floor - 1e-6 && scale <= 1.0 + 1e-6,
+                "scale {scale} out of bounds at t01={t01}"
+            );
+            assert!(
+                scale <= prev_scale,
+                "scale increased at t01={t01}: {scale} > {prev_scale}"
+            );
+            prev_scale = scale;
+            let angle = t01 * scale;
+            assert!(
+                angle > prev_angle,
+                "cumulative angle did not increase at t01={t01}: {angle} <= {prev_angle}"
+            );
+            prev_angle = angle;
+        }
+    }
+
+    #[test]
+    fn muzzle_smoke_tumble_angle_scale_keeps_spawn_and_monotonic_rotation() {
+        let decay = MUZZLE_SMOKE_TUMBLE_DECAY;
+        // Spawn scale is exactly 1.0 so a fresh wisp's rotation equals the
+        // old constant-rate formula.
+        assert_eq!(muzzle_smoke_tumble_angle_scale(0.0), 1.0);
+        assert!((muzzle_smoke_tumble_angle_scale(1.0) - (1.0 - decay)).abs() < 1e-6);
+        // Instantaneous angular rate at end of life stays positive so the
+        // rotation never reverses: 1.0 - 2.0 * decay = 0.1.
+        let end_rate = 1.0 - 2.0 * decay;
+        assert!(end_rate > 0.0, "end rate {end_rate} should be positive");
+        assert!((end_rate - 0.1).abs() < 1e-6, "end rate was {end_rate}");
+        let spin = muzzle_smoke_spin_scaled(Vec3::new(1.6, 1.1, 1.4), muzzle_smoke_scale("sniper"));
+        let age = 0.35;
+        let uneased = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age,
+            spin.y * age,
+            spin.z * age,
+        );
+        let eased_end = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age * (1.0 - decay),
+            spin.y * age * (1.0 - decay),
+            spin.z * age * (1.0 - decay),
+        );
+        for q in [uneased, eased_end] {
+            assert!(
+                q.is_finite(),
+                "smoke rotation quaternion should be finite: {q:?}"
+            );
+            assert!(
+                (q.length_squared() - 1.0).abs() < 1e-5,
+                "rotations should be unit length, got {}",
+                q.length_squared()
+            );
+        }
+        let scale_at_end = muzzle_smoke_tumble_angle_scale(1.0);
+        let eased_end_via_helper = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            spin.x * age * scale_at_end,
+            spin.y * age * scale_at_end,
+            spin.z * age * scale_at_end,
+        );
+        assert!(
+            (eased_end.dot(eased_end_via_helper) - 1.0).abs() < 1e-6,
+            "eased end quaternion should match helper scale"
+        );
+        let angle_from_identity = |q: Quat| 2.0 * q.w.abs().clamp(-1.0, 1.0).acos();
+        let uneased_angle = angle_from_identity(uneased);
+        let eased_end_angle = angle_from_identity(eased_end);
+        assert!(
+            uneased_angle.is_finite() && eased_end_angle.is_finite(),
+            "angles should be finite: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        assert!(
+            eased_end_angle < uneased_angle,
+            "eased end angle {eased_end_angle} should be smaller than uneased {uneased_angle}"
+        );
+        assert!(
+            uneased_angle - eased_end_angle > 1e-3,
+            "wisp should visibly calm: uneased={uneased_angle}, eased={eased_end_angle}"
+        );
+        // Cumulative angle sweep strictly increasing over 100 samples.
+        let mut prev_sweep = -1.0_f32;
+        for i in 0..=100 {
+            let t01 = i as f32 / 100.0;
+            let sweep = age * t01 * muzzle_smoke_tumble_angle_scale(t01);
+            assert!(
+                sweep > prev_sweep,
+                "cumulative angle did not increase at t01={t01}: {sweep} <= {prev_sweep}"
+            );
+            prev_sweep = sweep;
+        }
+        // Deterministic.
+        assert_eq!(eased_end, eased_end_via_helper);
     }
 
     #[test]
