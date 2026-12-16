@@ -2959,7 +2959,8 @@ Working, in the current build:
   `landing_dip_offset`, `viewmodel_landing_offset`, `land_dip_decay`,
   `land_dip_decay_for` and all other viewmodel offsets unchanged.
   Shadows actually cast (plan-exact cascades per preset),
-  per-preset linear fog, gradient sky dome with baked sun glow and an
+  per-preset linear fog whose span also drifts through the subtle breathing
+  overlay (see below), gradient sky dome with baked sun glow and an
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
   and in sync breathes a subtle warm tint on its material base colour
   (linear RGB neutral `[1.0, 1.0, 1.0]` at the trough to `[1.06, 1.0,
@@ -4124,7 +4125,48 @@ Working, in the current build:
   tonemap settings stay unchanged; tests
   `daylight_breath_colors_bounded_periodic_and_guarded` and
   `daylight_breath_matches_base_at_t0_and_stays_subtle` added (1034 tests
-  at merge: 1032 baseline + 2).
+  at merge: 1032 baseline + 2). The linear distance-fog range now also
+  breathes slowly through pure guarded helpers `fog_breath_scale(t) -> f32`
+  and `fog_breath_span(start, end, t) -> (f32, f32)` with constants
+  `FOG_BREATH_RAD_PER_S = 0.31` rad/s (period `TAU / 0.31` ~20.27 s,
+  distinct from the daylight sun 0.37 / ambient 0.27 rates so the
+  atmosphere drifts independently) and `FOG_BREATH_AMP = 0.015` (fractional
+  plus/minus 1.5% span scale): `fog_breath_scale(t)` returns exactly `1.0`
+  for non-finite `t`, else `1.0 + FOG_BREATH_AMP * (t *
+  FOG_BREATH_RAD_PER_S).sin()`, so `t = 0` is 1.0, the crest at `t = PI /
+  (2.0 * 0.31)` is `1.0 + 0.015 = 1.015` (fog pushed out, slightly clearer)
+  and the trough at `t = 3.0 * PI / (2.0 * 0.31)` is `0.985` (fog pulled
+  in, slightly denser); bounded `0.985..=1.015`, positive, periodic with
+  period `TAU / 0.31`, finite, deterministic and pure. `fog_breath_span`
+  first sanitises the base span (`base_start = if start.is_finite() {
+  start.max(0.0) } else { 0.0 }`, `base_end = if end.is_finite() {
+  end.max(base_start) } else { base_start }`) and returns `(base_start * k,
+  base_end * k)` with `k = fog_breath_scale(t)`: finite, non-negative,
+  ordered `start <= end`, both endpoints scale together by `k` (ratio and
+  ordering preserved), non-finite `t` or `t = 0` returns the sanitised base
+  unchanged, the crest scales both endpoints by 1.015 and the trough by
+  0.985, each component staying within plus/minus 1.5% of its base and the
+  span periodic via the scale. Guards: `(NAN, 100.0, 0.0)` ->
+  `(0.0, 100.0)`, `(50.0, INFINITY, 0.0)` -> `(50.0, 50.0)`, `(-10.0,
+  50.0, 0.0)` -> `(0.0, 50.0)`, `(80.0, 20.0, 0.0)` -> `(80.0, 80.0)`,
+  `(NAN, NAN, 0.0)` -> `(0.0, 0.0)`. Base `QualitySettings::fog_falloff()`
+  spans are unchanged (Low `50.0..130.0`, F6 clearer `85.0..150.0`, F6
+  denser `22.5..78.0`; High `140.0..340.0`), and the F6 cycle still only
+  selects those base spans. The new `breathe_fog(time, settings, fogs)`
+  Update system is registered in `install` as
+  `breathe_fog.after(apply_quality_to_cameras)` (which resets the base fog
+  each frame): when `settings.fog_falloff()` is `FogFalloff::Linear {
+  start, end }` it computes `fog_breath_span(start, end,
+  time.elapsed_secs())` and writes `fog.falloff = FogFalloff::Linear {
+  start: s, end: e }` on every `DistanceFog` every frame. Only the linear
+  falloff distance span is touched: fog colour and all other camera settings
+  stay untouched, non-linear base falloffs are left unchanged (all current
+  presets are linear), and the breath has zero preset dependence. Module
+  docs, the `FOG_CYCLE_LEN` docs and the fog-match comment in
+  `apply_quality_to_cameras` updated; tests
+  `fog_breath_scale_bounded_periodic_and_guards` and
+  `fog_breath_span_scales_base_and_guards` added (existing fog tests pass
+  unchanged; 1040 tests at merge: 1038 baseline + 2).
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,

@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1084)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1086)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8513,6 +8513,51 @@
   `particle_swell_size_eased_matches_legacy_ramp_at_ends_and_midpoint`
   added (existing vfx tests pass unchanged; 1038 tests at merge: 1036
   baseline + 2).
+- **Breathing linear-fog span (#1086)**: `render.rs` adds documented public
+  pure helpers `fog_breath_scale(t) -> f32` and `fog_breath_span(start,
+  end, t) -> (f32, f32)` right after `FOG_CYCLE_LEN`, plus constants
+  `FOG_BREATH_RAD_PER_S = 0.31` rad/s (period `TAU / 0.31` ~20.27 s,
+  distinct from the daylight sun 0.37 / ambient 0.27 rates so the
+  atmosphere drifts independently) and `FOG_BREATH_AMP = 0.015` (fractional
+  plus/minus 1.5% span scale: subtle clearing/pulling of the linear fog
+  range). `fog_breath_scale(t)`: non-finite `t` returns exactly `1.0` (no
+  breath, base span); else `1.0 + FOG_BREATH_AMP * (t *
+  FOG_BREATH_RAD_PER_S).sin()`. Values: `t = 0.0` -> 1.0 within 1e-6; crest
+  `t = PI / (2.0 * 0.31)` -> `1.0 + 0.015 = 1.015` within 1e-6 (fog pushed
+  out, clearer); trough `t = 3.0 * PI / (2.0 * 0.31)` -> `0.985` within
+  1e-6 (pulled in, denser); non-finite `[NAN, INF, NEG_INF]` -> 1.0
+  exactly; bounded `[0.985, 1.015]`, positive, periodic with period
+  `TAU / 0.31`, finite, deterministic, pure. `fog_breath_span` sanitises
+  the base span first (`base_start = if start.is_finite() {
+  start.max(0.0) } else { 0.0 }`, `base_end = if end.is_finite() {
+  end.max(base_start) } else { base_start }`) and returns `(base_start * k,
+  base_end * k)` with `k = fog_breath_scale(t)`: finite, non-negative,
+  ordered `start <= end`, both endpoints scale together preserving ratio
+  and ordering; non-finite `t` returns the sanitised base unchanged, `t =
+  0` equals the sanitised base, crest scales both endpoints by 1.015, trough
+  by 0.985, each component bounded within plus/minus 1.5% of its base and
+  periodic via the scale. Guards: `fog_breath_span(NAN, 100.0, 0.0)` ->
+  `(0.0, 100.0)`, `(50.0, INFINITY, 0.0)` -> `(50.0, 50.0)`, `(-10.0,
+  50.0, 0.0)` -> `(0.0, 50.0)`, `(80.0, 20.0, 0.0)` -> `(80.0, 80.0)`,
+  `(NAN, NAN, 0.0)` -> `(0.0, 0.0)`. New system `breathe_fog(time,
+  settings, fogs)` reads the `settings.fog_falloff()` base and, when it is
+  `FogFalloff::Linear { start, end }`, computes `fog_breath_span(start, end,
+  time.elapsed_secs())` and writes `fog.falloff = FogFalloff::Linear {
+  start: s, end: e }` on every `DistanceFog` each frame; only the falloff
+  distance span is touched (fog colour and all other camera settings
+  untouched) and non-linear base falloffs are left unchanged (all current
+  presets are linear). Wired in `install` as
+  `app.add_systems(Update, breathe_fog.after(apply_quality_to_cameras));`
+  so it overlays after `apply_quality_to_cameras` resets base fog each
+  frame. Base `QualitySettings::fog_falloff()` is unchanged (Low base
+  `(50.0, 130.0)`, F6 idx 1 clearer `(85.0, 150.0)`, idx 2 denser `(22.5,
+  78.0)`; High base `(140.0, 340.0)`); the F6 cycle and preset changes still
+  set base spans only, the breath overlays afterwards with zero preset
+  dependence. Module docs, `FOG_CYCLE_LEN` docs and the fog-match comment in
+  `apply_quality_to_cameras` updated. Tests
+  `fog_breath_scale_bounded_periodic_and_guards` and
+  `fog_breath_span_scales_base_and_guards` added (existing fog tests pass
+  unchanged; 1040 tests at merge: 1038 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
