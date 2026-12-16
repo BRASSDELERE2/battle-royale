@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1011)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1013)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7011,6 +7011,46 @@
   tests `equip_toast_eased_slide_and_exit_settle_smoothly` and
   `equip_toast_eased_slide_and_exit_match_legacy_and_settle_faster` added
   (existing hud tests unchanged; 960 tests at merge).
+- **Eased zone banner settle slide and exit float/shrink (#1013)**: `hud.rs`
+  adds three documented public pure helpers right after their legacy
+  counterparts: `zone_banner_slide_px_eased(timer, duration)`,
+  `zone_banner_exit_px_eased(timer)` and
+  `zone_banner_exit_shrink_scale_eased(timer)`. Slide: same guards as
+  `zone_banner_slide_px` (non-finite timer/duration or non-positive duration
+  -> 0.0); otherwise `elapsed = (duration - timer).max(0.0)`,
+  `t = (elapsed / ZONE_BANNER_POP_S).clamp(0.0, 1.0)` (`0.3`),
+  `rest = 1.0 - t`, returning `ZONE_BANNER_SLIDE_PX * rest * rest` (`10.0`,
+  quadratic ease-out). Equal to legacy at arm/over-armed (`timer >= duration`
+  -> 10 px) and once `elapsed >= 0.3` (0 px), faster initial settle with
+  zero slope at the end of the pop window and strictly smaller inside:
+  elapsed 25 / 50 / 75% of the window -> 5.625 / 2.5 / 0.625 px (legacy
+  7.5 / 5.0 / 2.5 px); bounded `0.0..=10.0`, non-increasing as elapsed
+  grows, deterministic. Exit float/shrink: non-finite timer -> 0.0 / 1.0;
+  otherwise `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)` (`0.6`),
+  `f = (1.0 - remaining / 0.6).clamp(0.0, 1.0)`, cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `ZONE_BANNER_EXIT_PX * s`
+  (`6.0`) and `1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * s` (`0.10`). Hold
+  timer >= 0.6 -> 0 px / 1.0; expiry timer <= 0 -> 6 px / 0.90; midpoint
+  timer 0.3 -> 3.0 px / 0.95 equal legacy; timer 0.45 -> 0.9375 px /
+  0.984375 (trails legacy 1.5 px / 0.975); timer 0.15 -> 5.0625 px /
+  0.915625 (leads legacy 4.5 px / 0.925); zero velocity at tail start and
+  expiry; bounded `0.0..=6.0` / `0.90..=1.0`, exit non-increasing and shrink
+  non-decreasing as timer grows, deterministic. Runtime wiring in
+  `update_hud`: font size `zone_banner_font_size_eased(
+  hud.zone_banner_timer, ZONE_BANNER_S) *
+  zone_banner_exit_shrink_scale_eased(hud.zone_banner_timer)`, slide
+  `zone_banner_slide_px_eased(hud.zone_banner_timer, ZONE_BANNER_S)`, exit
+  `zone_banner_exit_px_eased(hud.zone_banner_timer)`, composed unchanged as
+  `-(slide + exit)`; colour/pulse alpha (`zone_banner_color_at`), text and
+  visibility unchanged. Legacy linear `zone_banner_slide_px`,
+  `zone_banner_exit_px` and `zone_banner_exit_shrink_scale` keep
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]`. Module
+  docs, constant docs (`ZONE_BANNER_FADE_S`, `ZONE_BANNER_SLIDE_PX`,
+  `ZONE_BANNER_EXIT_PX`, `ZONE_BANNER_EXIT_SHRINK_FRAC`), helper docs and
+  inline comments updated; tests
+  `zone_banner_eased_slide_and_exit_settle_smoothly` and
+  `zone_banner_eased_slide_and_exit_match_legacy_and_settle_faster` added
+  (existing hud tests unchanged; 962 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
