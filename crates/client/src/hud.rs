@@ -404,8 +404,13 @@
 //!   until age 5.0 s, ramping linearly to 8 px at age 6.0 s and clamping at
 //!   8 px for older ages; non-finite age -> 0; bounded `0.0..=8` px,
 //!   non-decreasing with age), written as `-(slide + exit)` on
-//!   `UiTransform.translation` x in sync with the fade-out alpha, while the
-//!   fade-in slide, fade-out alpha and font-size pop stay unchanged.
+//!   `UiTransform.translation` x in sync with the fade-out alpha. In sync
+//!   with that fade tail and extra left exit slide, fading rows also recede
+//!   their font size linearly by up to [`FEED_EXIT_SHRINK_FRAC`] (8%, 14 px
+//!   -> 12.88 px at age 6.0 s) via the pure guarded
+//!   [`feed_exit_shrink_scale`] multiplier composed with the unchanged
+//!   [`feed_font_size`] arrival pop, while the fade-in slide and fade-out
+//!   alpha stay unchanged.
 //! - Token: balance is NOT in the protocol (server wallet only); shows
 //!   the last server-revealed balance parsed from a failed-purchase
 //!   ShopResult reason, else "—". Kills beside it are real.
@@ -538,6 +543,11 @@ pub const FEED_SLIDE_PX: f32 = 12.0;
 /// pixels further left of rest via [`feed_exit_px`], so older rows exit left
 /// as they vanish.
 pub const FEED_EXIT_PX: f32 = 8.0;
+/// Fractional font-size recede of kill-feed rows during their final fade-out
+/// tail: as a row fades and slides out over [`FEED_FADE_S`] its font size also
+/// shrinks linearly by up to this fraction (8%, 14 px -> 12.88 px at age
+/// [`FEED_TTL_S`]) via [`feed_exit_shrink_scale`], softening the exit.
+pub const FEED_EXIT_SHRINK_FRAC: f32 = 0.08;
 /// Resting font size (px) of every pooled kill-feed row.
 pub const FEED_BASE_FONT_PX: f32 = 14.0;
 /// Relative font-size boost applied to a kill-feed row at arrival: the peak
@@ -3823,6 +3833,27 @@ pub fn feed_exit_px(age: f32) -> f32 {
     FEED_EXIT_PX * f
 }
 
+/// Font-size recede multiplier for a kill-feed row at entry `age` seconds:
+/// non-finite `age` returns 1.0 (no shrink); otherwise `fade_start =
+/// FEED_TTL_S - FEED_FADE_S` (5.0 s) and `f = ((age - fade_start) /
+/// FEED_FADE_S).clamp(0.0, 1.0)`, returning
+/// `1.0 - FEED_EXIT_SHRINK_FRAC * f`: full size through the first 5.0 s,
+/// receding linearly to `1.0 - FEED_EXIT_SHRINK_FRAC` (0.92) across the final
+/// [`FEED_FADE_S`] (1.0 s) fade-out tail, clamping at 0.92 for older ages
+/// (and staying 1.0 for negative ages). Multiplied with the unchanged
+/// [`feed_font_size`]`(age)` arrival pop when driving the pooled row's
+/// `FontSize`, so fading rows also shrink slightly as they slide out and fade.
+/// Always finite, bounded `[1.0 - FEED_EXIT_SHRINK_FRAC, 1.0]` (0.92..=1.0),
+/// positive, non-increasing with `age`, deterministic. Pure.
+pub fn feed_exit_shrink_scale(age: f32) -> f32 {
+    if !age.is_finite() {
+        return 1.0;
+    }
+    let fade_start = FEED_TTL_S - FEED_FADE_S;
+    let f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0);
+    1.0 - FEED_EXIT_SHRINK_FRAC * f
+}
+
 /// Kill-feed row colour at `age` seconds old: the kind's hue from
 /// [`feed_color`] with alpha from [`feed_fade_alpha`] at [`FEED_TTL_S`]
 /// multiplied by [`feed_fade_in_alpha`] (a brief [`FEED_FADE_IN_S`] intro
@@ -5445,9 +5476,12 @@ fn update_hud(
     // with the fade-in: `feed_slide_px(age)` px left of rest at arrival,
     // easing linearly to rest over `FEED_FADE_IN_S` via `UiTransform`; during
     // the final `FEED_FADE_S` fade-out tail it also drifts an extra
-    // `feed_exit_px(age)` px further left so fading rows exit left. Hidden
-    // while the HUD is hidden (menu open or F10 toggle) or when the row has
-    // no live entry.
+    // `feed_exit_px(age)` px further left so fading rows exit left. In sync
+    // with that fade tail and exit slide, fading rows also recede their font
+    // size linearly by up to `FEED_EXIT_SHRINK_FRAC` (8%, 14 px -> 12.88 px
+    // at age 6.0 s) via `feed_exit_shrink_scale(age)` multiplied onto the
+    // unchanged arrival pop (`feed_font_size(age)`). Hidden while the HUD is
+    // hidden (menu open or F10 toggle) or when the row has no live entry.
     for (row, mut text, mut color, mut vis, mut font, mut tr) in panels_texts.p4().iter_mut() {
         let entry = if hide_hud { None } else { hud.feed.get(row.0) };
         if let Some((kind, msg, age)) = entry {
@@ -5456,8 +5490,10 @@ fn update_hud(
             }
             color.0 = feed_row_color(*kind, *age);
             // Arrival size pop: peaks as the entry arrives and decays linearly
-            // back to the base size over the pop window.
-            let next = FontSize::Px(feed_font_size(*age));
+            // back to the base size over the pop window. Synced fade-tail font
+            // recede: fading rows shrink slightly alongside their exit slide
+            // and alpha fade over the final fade-out tail.
+            let next = FontSize::Px(feed_font_size(*age) * feed_exit_shrink_scale(*age));
             if font.font_size != next {
                 font.font_size = next;
             }
@@ -15197,6 +15233,122 @@ mod tests {
         for age in [0.0f32, pop_in, mid_life, fade_start, mid_fade, ttl] {
             let combined = -(feed_slide_px(age) + feed_exit_px(age));
             assert_eq!(combined, -(feed_slide_px(age) + feed_exit_px(age)));
+        }
+    }
+
+    #[test]
+    fn feed_exit_shrink_scale_recedes_and_guards() {
+        let frac = FEED_EXIT_SHRINK_FRAC;
+        let fade = FEED_FADE_S;
+        let ttl = FEED_TTL_S;
+        assert!((frac - 0.08).abs() < 1e-6);
+        assert!((fade - 1.0).abs() < 1e-6);
+        assert!((ttl - 6.0).abs() < 1e-6);
+        assert!(frac > 0.0 && frac < 0.5);
+        assert!(fade > 0.0 && fade < ttl);
+        let fade_start = ttl - fade;
+        assert!((fade_start - 5.0).abs() < 1e-6);
+        // Non-finite ages produce no shrink.
+        for age in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(feed_exit_shrink_scale(age), 1.0, "age={age}");
+        }
+        // Full size through the first 5.0 s (and for negative ages).
+        for age in [0.0f32, 0.15, 2.5, fade_start] {
+            assert!(
+                (feed_exit_shrink_scale(age) - 1.0).abs() < 1e-6,
+                "age={age}"
+            );
+        }
+        assert!((feed_exit_shrink_scale(-0.5) - 1.0).abs() < 1e-6);
+        // Linear recede across the final fade-out tail.
+        assert!(
+            (feed_exit_shrink_scale(fade_start + fade * 0.25) - (1.0 - frac * 0.25)).abs() < 1e-5
+        );
+        assert!(
+            (feed_exit_shrink_scale(fade_start + fade * 0.5) - (1.0 - frac * 0.5)).abs() < 1e-5
+        );
+        assert!(
+            (feed_exit_shrink_scale(fade_start + fade * 0.75) - (1.0 - frac * 0.75)).abs() < 1e-5
+        );
+        assert!((feed_exit_shrink_scale(ttl) - (1.0 - frac)).abs() < 1e-5);
+        // Older ages clamp at the full recede (0.92).
+        assert!((feed_exit_shrink_scale(ttl + 1.0) - (1.0 - frac)).abs() < 1e-5);
+        // 100-sample ascending sweep across the lifetime: finite, bounded,
+        // deterministic, and non-increasing with age.
+        let mut prev = f32::INFINITY;
+        for i in 0..100 {
+            let age = ttl * i as f32 / 99.0;
+            let s = feed_exit_shrink_scale(age);
+            assert!(
+                s.is_finite() && ((1.0 - frac - 1e-5)..=(1.0 + 1e-5)).contains(&s),
+                "age={age} s={s}"
+            );
+            assert!(prev >= s - 1e-6, "age={age}: {s} rose above {prev}");
+            assert_eq!(
+                s.to_bits(),
+                feed_exit_shrink_scale(age).to_bits(),
+                "age={age}"
+            );
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn feed_exit_shrink_scale_composes_with_font_pop_and_exit() {
+        let base = FEED_BASE_FONT_PX;
+        let amp = FEED_POP_SCALE_AMP;
+        let frac = FEED_EXIT_SHRINK_FRAC;
+        let fade = FEED_FADE_S;
+        let ttl = FEED_TTL_S;
+        let pop = FEED_POP_S;
+        let fade_start = ttl - fade;
+        // Arrival pop settles long before the fade-out tail starts.
+        assert!(fade_start > pop);
+        let size = |age: f32| feed_font_size(age) * feed_exit_shrink_scale(age);
+        assert!((base - 14.0).abs() < 1e-6);
+        assert!((size(0.0) - base * (1.0 + amp)).abs() < 1e-4);
+        assert!((size(0.0) - 16.8).abs() < 1e-4);
+        // Outside the fade tail the shrink multiplier is a no-op and the
+        // composed size matches the unchanged arrival pop exactly.
+        for age in [pop, 2.5, fade_start] {
+            assert!(
+                (feed_exit_shrink_scale(age) - 1.0).abs() < 1e-6,
+                "age={age}"
+            );
+            assert!((size(age) - feed_font_size(age)).abs() < 1e-4, "age={age}");
+        }
+        // Mid-fade: the recede is half of the full fraction (13.44 px).
+        let mid_fade = fade_start + fade * 0.5;
+        assert!((size(mid_fade) - base * (1.0 - frac * 0.5)).abs() < 1e-4);
+        assert!((size(mid_fade) - 13.44).abs() < 1e-4);
+        // Expiry: full recede (12.88 px).
+        assert!((size(ttl) - base * (1.0 - frac)).abs() < 1e-4);
+        assert!((size(ttl) - 12.88).abs() < 1e-4);
+        // 100-sample ascending sweep across the lifetime: finite, bounded,
+        // deterministic; non-increasing during the fade tail; exact pop match
+        // before the tail starts.
+        let lo = base * (1.0 - frac) - 1e-4;
+        let hi = base * (1.0 + amp) + 1e-4;
+        let mut prev_tail = f32::INFINITY;
+        for i in 0..100 {
+            let age = ttl * i as f32 / 99.0;
+            let s = size(age);
+            assert!(s.is_finite() && (lo..=hi).contains(&s), "age={age} s={s}");
+            assert_eq!(s.to_bits(), size(age).to_bits(), "age={age}");
+            if age >= fade_start {
+                assert!(
+                    prev_tail >= s - 1e-6,
+                    "age={age}: {s} rose above {prev_tail}"
+                );
+                prev_tail = s;
+            }
+            if age <= fade_start {
+                assert_eq!(
+                    size(age).to_bits(),
+                    feed_font_size(age).to_bits(),
+                    "age={age}"
+                );
+            }
         }
     }
 
