@@ -12,6 +12,15 @@
 //! starts moving the zone centre), the wall would no longer match the
 //! damage boundary, so the two formulas must stay in lockstep.
 //!
+//! Height breath: the wall height also breathes gently. In `update_zone_wall`
+//! `transform.scale.y` is multiplied by the pure guarded
+//! [`zone_wall_height_breath`]`(t)` factor oscillating `1.0 +-` [`ZONE_WALL_HEIGHT_BREATH_AMP`]
+//! (0.012, i.e. +-0.48 m over the 40 m wall) at
+//! [`ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`] (1.7 rad/s, ~3.7 s cycle, non-finite
+//! time -> 1.0), while the horizontal x/z radius scale stays exact to the
+//! server boundary, so the gameplay boundary is unchanged. Colour, flash,
+//! alpha and tint behaviour are unchanged.
+//!
 //! Look: vertex colours are linear RGBA with the wall rgb at every ring and
 //! alpha fading from [`ZONE_WALL_BASE_ALPHA`] at the ground to 0.0 at the
 //! top, so the wall reads as a bright ground-anchored glow that thins into
@@ -227,6 +236,23 @@ pub fn zone_wall_visible(lobby_state: u8, radius: f32) -> bool {
     lobby_state == 2 && radius.is_finite() && radius > 0.0
 }
 
+/// Vertical height-breath scale factor for the zone boundary wall at time `t`
+/// seconds: non-finite `t` returns 1.0 (resting height); otherwise `1.0 +
+/// ZONE_WALL_HEIGHT_BREATH_AMP * sin(t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)`,
+/// a slow height breath oscillating between 0.988 and 1.012 (~±0.48 m over
+/// the 40 m wall). Multiplied onto `transform.scale.y` in `update_zone_wall`
+/// (leaving `scale.x`/`scale.z` exactly at the radius), so the wall's top
+/// edge gently breathes while its horizontal boundary never moves. Always
+/// finite and positive, bounded `[1.0 - ZONE_WALL_HEIGHT_BREATH_AMP, 1.0 +
+/// ZONE_WALL_HEIGHT_BREATH_AMP]`, periodic with `TAU /
+/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S` (~3.7 s), deterministic. Pure.
+pub fn zone_wall_height_breath(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S).sin()
+}
+
 /// Lowest alpha multiplier of the outside-zone danger pulse (the wall
 /// breathes between this and 1.0 while the local player is taking zone
 /// damage, warning them without covering the view).
@@ -240,6 +266,16 @@ pub const ZONE_WALL_PULSE_RAD_PER_S: f32 = 5.0;
 pub const ZONE_WALL_INSIDE_MIN_ALPHA: f32 = 0.88;
 /// Angular rate (rad/s) of the gentle inside-zone breath.
 pub const ZONE_WALL_INSIDE_RAD_PER_S: f32 = 0.9;
+
+/// Fractional vertical height-breath amplitude of the zone boundary wall:
+/// `transform.scale.y` oscillates between `1.0 - ZONE_WALL_HEIGHT_BREATH_AMP`
+/// (0.988) and `1.0 + ZONE_WALL_HEIGHT_BREATH_AMP` (1.012, ±0.48 m over the
+/// 40 m wall) via [`zone_wall_height_breath`], while the x/z radius scale
+/// stays exact to the server boundary so gameplay is unaffected.
+pub const ZONE_WALL_HEIGHT_BREATH_AMP: f32 = 0.012;
+/// Angular rate (radians per second) of the zone wall's vertical height
+/// breath: ~3.7 s per cycle at 1.7 rad/s (`TAU / 1.7`).
+pub const ZONE_WALL_HEIGHT_BREATH_RAD_PER_S: f32 = 1.7;
 
 /// Duration (seconds) of the zone-wall closing flash: while the zone
 /// radius shrinks, a countdown timer is topped up to this window and
@@ -712,13 +748,19 @@ pub fn update_zone_wall(
     } else {
         1.0
     };
+    let height_breath = if scale.is_some() {
+        zone_wall_height_breath(time.elapsed_secs())
+    } else {
+        1.0
+    };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
     let want =
         scale.map(|_| wall_base_color_flash_breath(*blend, alpha, flash, time.elapsed_secs()));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
-            transform.scale = scale;
+            // Height-only breath: x/z stay bit-exact to the server radius.
+            transform.scale = Vec3::new(scale.x, scale.y * height_breath, scale.z);
             *visibility = Visibility::Inherited;
             if let (Some(want), Some(mut mat)) = (want, materials.get_mut(&material.0))
                 && mat.base_color != want
@@ -739,6 +781,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::{FRAC_PI_2, TAU};
 
     type WallArrays = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u32>);
 
@@ -901,6 +944,84 @@ mod tests {
         assert_eq!(zone_wall_scale(f32::INFINITY), None);
         assert_eq!(zone_wall_scale(f32::NEG_INFINITY), None);
         assert!(ZONE_WALL_HEIGHT_M > 0.0 && ZONE_WALL_HEIGHT_M.is_finite());
+    }
+
+    #[test]
+    fn zone_wall_height_breath_breathes_bounded_and_guards() {
+        let amp = ZONE_WALL_HEIGHT_BREATH_AMP;
+        let rate = ZONE_WALL_HEIGHT_BREATH_RAD_PER_S;
+        assert!((amp - 0.012).abs() < 1e-6);
+        assert!((rate - 1.7).abs() < 1e-6);
+        assert!(amp > 0.0 && amp < 0.1);
+        assert!(rate > 0.0);
+        // Non-finite time rests at exactly 1.0.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_wall_height_breath(t), 1.0);
+        }
+        // Zero time starts at the resting height (sin(0) = 0).
+        assert!((zone_wall_height_breath(0.0) - 1.0).abs() < 1e-6);
+        // Exact crest and trough: sin = 1 at PI/2, sin = -1 at 3*PI/2.
+        let crest_t = FRAC_PI_2 / rate;
+        assert!((zone_wall_height_breath(crest_t) - (1.0 + amp)).abs() < 1e-5);
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        assert!((zone_wall_height_breath(trough_t) - (1.0 - amp)).abs() < 1e-5);
+        // One-period sweep: finite, positive, bounded, deterministic.
+        let lo = 1.0 - amp - 1e-5;
+        let hi = 1.0 + amp + 1e-5;
+        for i in 0..120 {
+            let t = (TAU / rate) * i as f32 / 119.0;
+            let b = zone_wall_height_breath(t);
+            assert!(b.is_finite() && b > 0.0, "bad breath {b} at t={t}");
+            assert!(
+                (lo..=hi).contains(&b),
+                "height breath {b} out of range at t={t}"
+            );
+            assert_eq!(b.to_bits(), zone_wall_height_breath(t).to_bits());
+        }
+    }
+
+    #[test]
+    fn zone_wall_height_breath_scales_only_height_and_keeps_radius() {
+        let amp = ZONE_WALL_HEIGHT_BREATH_AMP;
+        let rate = ZONE_WALL_HEIGHT_BREATH_RAD_PER_S;
+        let height = ZONE_WALL_HEIGHT_M;
+        let scale = zone_wall_scale(25.0).expect("valid radius");
+        assert!((scale - Vec3::new(25.0, height, 25.0)).length() < 1e-5);
+        for t in [0.0f32, 0.31, 0.77, 1.5] {
+            let breath = zone_wall_height_breath(t);
+            let scaled = Vec3::new(scale.x, scale.y * breath, scale.z);
+            // Horizontal radius stays bit-exact to the server boundary.
+            assert_eq!(scaled.x.to_bits(), scale.x.to_bits());
+            assert_eq!(scaled.z.to_bits(), scale.z.to_bits());
+            assert!((scaled.y - height * breath).abs() < 1e-4);
+            assert!(
+                (height * (1.0 - amp) - 1e-4..=height * (1.0 + amp) + 1e-4).contains(&scaled.y)
+            );
+        }
+        // Peak vertical displacement is about 0.48 m over the 40 m wall.
+        let max_dy = height * amp;
+        assert!(max_dy <= 0.5, "height breath too strong: {max_dy} m");
+        assert!(max_dy > 0.4, "height breath too weak: {max_dy} m");
+        // Periodic with TAU / rate.
+        let period = TAU / rate;
+        let a = zone_wall_height_breath(0.31);
+        let b = zone_wall_height_breath(0.31 + period);
+        assert!((a - b).abs() < 1e-4, "not periodic: {a} vs {b}");
+        // Deterministic across repeated calls.
+        assert_eq!(a.to_bits(), zone_wall_height_breath(0.31).to_bits());
+        // Two-period sweep reaches both the crest and the trough.
+        let mut max = f32::NEG_INFINITY;
+        let mut min = f32::INFINITY;
+        for i in 0..80 {
+            let t = (2.0 * TAU / rate) * i as f32 / 79.0;
+            let v = zone_wall_height_breath(t);
+            assert!(v.is_finite(), "non-finite breath at t={t}");
+            assert_eq!(v.to_bits(), zone_wall_height_breath(t).to_bits());
+            max = max.max(v);
+            min = min.min(v);
+        }
+        assert!(max >= 1.0 + amp - 1e-3, "crest never reached: {max}");
+        assert!(min <= 1.0 - amp + 1e-3, "trough never reached: {min}");
     }
 
     #[test]
