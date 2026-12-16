@@ -3383,10 +3383,46 @@ Working, in the current build:
   hit pop spins fullest as it punches out and its tumble eases smoothly off
   with zero rate slope at spawn and expiry as it shrinks away; legacy linear
   `hit_pop_tumble_angle_scale` keeps its body/signature unchanged and is
-  marked `#[allow(dead_code)]` as a compatibility/test curve, while the pop
-  scale (`hit_pop_scale`, `pop_scale`), spin rates (`hit_pop_spin_rates`),
-  spawn pop, rotation formula, per-weapon spin/life scales, spark counts and
-  visibility stay unchanged, and the particle counts now also scale per
+  marked `#[allow(dead_code)]` as a compatibility/test curve; the pop
+  diamond's scale also eases over its life along the cubic smoothstep
+  time-warped pure guarded `hit_pop_scale_eased(killed, t)` helper right
+  after legacy linear `hit_pop_scale`: non-finite `t` -> `0.0`, finite `t`
+  clamped to `0.0..=1.0` (same guard/clamp as legacy), then smoothstep
+  `s = t * t * (3.0 - 2.0 * t)` is fed to the same expand-and-shrink
+  envelope `hit_pop_base_scale(killed) * (0.3 + 1.1 * s) * (1.0 - s * s).max(0.05)`
+  with `hit_pop_base_scale` unchanged (killed 1.0, non-killed 0.55). Because
+  `s(t)` has zero slope at both ends, the diamond grows in gently from
+  `base * 0.3` with no velocity jump at placement, peaks near mid-life and
+  settles sooner into the 0.05 floor near expiry. Values (`base` = 1.0
+  killed / 0.55 non-killed): non-finite or `t <= 0` -> `base * 0.3` (0.3 /
+  0.165); `t = 0.25` -> `base * 0.460355` (0.460355 / 0.253195) vs legacy
+  `base * 0.5390625` (0.5390625 / 0.296484); `t = 0.5` -> `base * 0.6375`
+  (0.6375 / 0.350625), equal to legacy (midpoint preserved); `t = 0.75` ->
+  `base * 0.353806` (~0.353806 / ~0.194593) vs legacy `base * 0.4921875`
+  (0.4921875 / 0.270703); `t >= 1` -> `base * 0.07` (0.07 / 0.0385), equal
+  to legacy; near start `t = 0.01` stays within `base * 0.3` and
+  `base * 0.3 + 1e-3 * base`, near end `t = 0.99` within `base * 0.069` and
+  `base * 0.07 + 1e-6` (zero slope at placement and floor settle), and at
+  `t = 0.96` eased is `base * 0.069743` (below legacy `base * 0.1063`,
+  already on the floor); the true curve minimum is at the floor boundary
+  `s = sqrt(0.95)` (~0.974679) with `base * 0.068607`, so the 100-sample
+  sweep bounds are `base * 0.068 ..= base * 0.64 + 1e-6`; kill-boost ratio
+  `hit_pop_scale_eased(true, t) / hit_pop_scale_eased(false, t)` stays
+  `1 / 0.55` within 1e-5 across `t` in `[0.0, 0.25, 0.5, 0.75, 1.0]`,
+  always finite, positive and deterministic. Wired in `update_vfx`'s
+  hit-pop loop as `let s = hit_pop_scale_eased(hp.killed, t) * pop_scale;`
+  with `pop_scale = sanitize_impact_scale(hp.size_scale)`,
+  `tf.scale = Vec3::splat(s.max(0.01))`, translation, eased tumble rotation
+  `angle_t = t * hit_pop_tumble_angle_scale_eased(t)` and spin composition
+  unchanged; legacy `hit_pop_scale` keeps its body/signature unchanged and
+  is marked `#[allow(dead_code)]`, with module hit-pop docs,
+  `VfxEvent::HitPop` and `fire_hit_pop` docs and the hit-pop loop comment
+  updated, and tests `hit_pop_scale_eased_settles_smoothly` and
+  `hit_pop_scale_eased_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing hit-pop tests pass unchanged; 1030 tests at merge: 1028
+  baseline + 2); spin rates (`hit_pop_spin_rates`), spawn pop, rotation
+  formula, per-weapon spin/life scales, spark counts and visibility stay
+  unchanged, and the particle counts now also scale per
   weapon via
   `hit_pop_spark_count_for` (12 kill / 5 hit base sparks) and
   `impact_chip_count_for` (12 player / 8 world base chips): both multiply
