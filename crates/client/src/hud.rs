@@ -65,6 +65,17 @@
 //! both thresholds), while the legacy linear [`nameplate_far_alpha`] stays
 //! unchanged for compatibility and tests.
 //!
+//! Raw health/shield hit flash timers in `HudState` still decay linearly per
+//! frame at `SHIELD_FLASH_DECAY_PER_S` (2.5/s), armed to 1.0 by a health or
+//! shield drop over `SHIELD_HIT_DROP`. Runtime `update_hud` maps them to
+//! display weights through the public pure guarded
+//! [`hud_flash_weight_eased`] cubic-smoothstep helper (zero velocity at rest
+//! and at full flash, midpoint preserved) before the red/blue vignette, the
+//! health/shield bar fills and the health readout line, so the fill/line
+//! tint-pulse thresholds (`HEALTH_FLASH_TINT_MIN` /
+//! `SHIELD_FLASH_TINT_MIN`) compare against the eased display weight. The
+//! legacy pure display helpers remain unchanged for compatibility and tests.
+//!
 //! Data sources (existing client-side protocol state only — no fabricated
 //! values; `game.rs` HUD-state feed feeds the counters):
 //! - HP/shield: `LocalPlayer.state` (Ack scalars) vs `LocalWorld.cfg` maxes.
@@ -931,17 +942,27 @@ pub const FIGHT_BANNER_RGB: [f32; 3] = [1.0, 0.85, 0.3];
 /// breathing pulse: a paler, brighter gold, interpolated from
 /// [`FIGHT_BANNER_RGB`] (trough) by [`fight_banner_tint_at`].
 pub const FIGHT_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.96, 0.62];
-/// Shield hit feedback: flash decays at the same 2.5/s rate as the health
-/// `flash`, a drop of more than 0.5 shield points triggers it, the fill
-/// pulses bright while `shield_flash > 0.05`, and the bar's ghost trail
-/// reuses the health `GhostBar` timing (`GHOST_DELAY_S` / drain rate).
+/// Shield hit feedback: the raw stored `shield_flash` timer decays linearly
+/// at the same 2.5/s rate as the health `flash`, a drop of more than 0.5
+/// shield points arms it to 1.0, and the bar's ghost trail reuses the health
+/// `GhostBar` timing (`GHOST_DELAY_S` / drain rate). Runtime display reads
+/// smoothstep-map the raw timer through [`hud_flash_weight_eased`] (zero
+/// velocity at rest and full flash), so the bright flash fill compares its
+/// eased display weight against `SHIELD_FLASH_TINT_MIN` (0.05): a raw flash
+/// of 0.1 eases to ~0.028 and already settles back to the resting/low pulse,
+/// while the legacy pure display helpers still compare raw flash values.
 const SHIELD_FLASH_DECAY_PER_S: f32 = 2.5;
 const SHIELD_HIT_DROP: f32 = 0.5;
+/// Shield fill: fresh shield-hit flash threshold compared at runtime against
+/// the eased display weight ([`hud_flash_weight_eased`] of `shield_flash`);
+/// above this [`shield_fill_color_at`] / [`shield_fill_color`] show the
+/// pulsing flash tint.
 const SHIELD_FLASH_TINT_MIN: f32 = 0.05;
 const SHIELD_COLOR: Color = Color::srgb(0.35, 0.75, 1.0);
 const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
 /// Brighter icy crest colour of the fresh shield-hit flash pulse: while
-/// `shield_flash > SHIELD_FLASH_TINT_MIN` the shield fill breathes per sRGB
+/// the eased runtime display weight (`hud_flash_weight_eased(shield_flash)`)
+/// exceeds `SHIELD_FLASH_TINT_MIN` the shield fill breathes per sRGB
 /// channel between [`SHIELD_FLASH_COLOR`] (trough) and this colour (crest)
 /// via [`shield_flash_tint_at`] and [`shield_fill_color_at`].
 pub const SHIELD_FLASH_PULSE_COLOR: Color = Color::srgb(0.78, 0.94, 1.0);
@@ -960,16 +981,19 @@ const SHIELD_LOW_PULSE_COLOR: Color = Color::srgb(0.55, 0.84, 1.0);
 /// Angular rate (radians per second) of the low-shield bar pulse: one full
 /// deep-blue -> bright-cyan -> deep-blue cycle takes `2*PI / 6.0` (~1.05 s).
 const SHIELD_PULSE_RAD_PER_S: f32 = 6.0;
-/// Health fill: fresh damage flash threshold; while the decaying hit flash
-/// is above this the health fill shows the flat [`HEALTH_FLASH_COLOR`].
+/// Health fill: fresh damage flash threshold compared at runtime against the
+/// eased display weight ([`hud_flash_weight_eased`] of the linearly decaying
+/// raw hit flash); while it is above this the health fill shows the
+/// breathing [`HEALTH_FLASH_COLOR`] / [`HEALTH_FLASH_PULSE_COLOR`] pulse.
+/// The legacy pure helpers still compare raw flash values.
 const HEALTH_FLASH_TINT_MIN: f32 = 0.05;
 /// Health fill: flat warning red during a fresh damage flash.
 const HEALTH_FLASH_COLOR: Color = Color::srgb(0.92, 0.28, 0.20);
 /// Brighter warm crest colour of the fresh health damage flash pulse: while
-/// the normalized damage flash exceeds `HEALTH_FLASH_TINT_MIN` the health bar
-/// fill and readout text breathe per sRGB channel between
-/// [`HEALTH_FLASH_COLOR`] (trough) and this colour (crest) via
-/// [`health_flash_tint_at`].
+/// the eased runtime display weight (`hud_flash_weight_eased` of the raw
+/// damage flash) exceeds `HEALTH_FLASH_TINT_MIN` the health bar fill and
+/// readout text breathe per sRGB channel between [`HEALTH_FLASH_COLOR`]
+/// (trough) and this colour (crest) via [`health_flash_tint_at`].
 pub const HEALTH_FLASH_PULSE_COLOR: Color = Color::srgb(1.0, 0.55, 0.42);
 /// Angular rate (radians per second) of the fresh health damage flash pulse:
 /// ~0.63 s per cycle at 10 rad/s (`TAU / 10.0`).
@@ -1008,13 +1032,17 @@ pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// the pulse crest while fresh health-hit flashes stay pure red (see
 /// [`vignette_red_tint`]). A shield-only hit tints the frame blue at up to
 /// 0.28 alpha, and red wins whenever its alpha is at least the blue one
-/// (so a health hit always dominates a shield hit).
+/// (so a health hit always dominates a shield hit). At runtime the red and
+/// blue flash alphas are driven by the eased display weights
+/// ([`hud_flash_weight_eased`] of the raw linearly decaying hit timers).
 pub const VIGNETTE_RED_RGB: [f32; 3] = [1.0, 0.08, 0.04];
 /// Warm orange crest of the low-HP vignette pulse: the red tint lerps from
 /// [`VIGNETTE_RED_RGB`] toward this at the pulse crest while low health
 /// drives the vignette.
 pub const VIGNETTE_LOW_PULSE_RGB: [f32; 3] = [1.0, 0.34, 0.12];
 const VIGNETTE_BLUE_RGB: [f32; 3] = [0.10, 0.42, 1.0];
+/// Blue shield-hit vignette alpha at full display weight (0.28); runtime
+/// scales it by the eased `hud_flash_weight_eased` weight of the shield flash.
 const VIGNETTE_SHIELD_ALPHA: f32 = 0.28;
 
 // Crosshair geometry (HUD pixels). Rest gap plus the per-frame spread
@@ -1261,8 +1289,14 @@ pub struct HudState {
     fps: f32,
     ghost: GhostBar,
     prev_hp: f32,
+    /// Raw health damage flash timer (`0.0..=1.0`): armed to 1.0 by a health
+    /// drop and decayed linearly per frame at `SHIELD_FLASH_DECAY_PER_S`;
+    /// display reads smoothstep-map it through `hud_flash_weight_eased`.
     flash: f32,
     prev_sh: f32,
+    /// Raw shield hit flash timer (`0.0..=1.0`): armed to 1.0 by a shield
+    /// drop and decayed linearly per frame at `SHIELD_FLASH_DECAY_PER_S`;
+    /// display reads smoothstep-map it through `hud_flash_weight_eased`.
     shield_flash: f32,
     shield_ghost: GhostBar,
     feed: VecDeque<(FeedKind, String, f32)>,
@@ -2836,6 +2870,36 @@ pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
 /// false, so it never fires on missing data). Pure (unit-tested).
 fn hit_flash(cur: f32, prev: f32) -> bool {
     cur < prev - SHIELD_HIT_DROP
+}
+
+/// Runtime display weight for the linearly decaying health/shield hit
+/// flashes: maps a raw stored `HudState.flash` / `HudState.shield_flash`
+/// timer through a cubic smoothstep `w * w * (3.0 - 2.0 * w)` so the red
+/// damage / blue shield vignette and the health/shield bar flashes ease in
+/// with zero slope at rest and settle with zero velocity at expiry while
+/// the raw timers keep decaying linearly per frame at
+/// `SHIELD_FLASH_DECAY_PER_S`. Non-finite `weight` returns `0.0` exactly;
+/// finite inputs clamp to `0.0..=1.0` first so endpoints are preserved
+/// (`weight <= 0.0` gives `0.0`, `weight >= 1.0` gives `1.0`) and the
+/// midpoint is unchanged (`0.5` gives `0.5`). Interior weights ease below
+/// the linear ramp early and above it late (`0.25` gives `0.15625`, `0.75`
+/// gives `0.84375`). Always bounded `0.0..=1.0`, non-decreasing in `weight`,
+/// finite, deterministic and pure.
+///
+/// Runtime fill/line tint thresholds (`SHIELD_FLASH_TINT_MIN` /
+/// `HEALTH_FLASH_TINT_MIN`) compare against this eased display weight, so
+/// a raw flash of 0.1 maps to about 0.028 and sits below the 0.05 shield
+/// threshold (the fill falls back to its resting/low pulse while the weight
+/// settles). The legacy pure display helpers (`vignette_alpha`,
+/// `vignette_rgba`, [`shield_fill_color_at`], [`health_fill_color_at`],
+/// [`health_line_color_at`]) stay unchanged and are still pinned with raw
+/// flash values by tests.
+pub fn hud_flash_weight_eased(weight: f32) -> f32 {
+    if !weight.is_finite() {
+        return 0.0;
+    }
+    let w = weight.clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
 }
 
 /// Vignette colour `[r, g, b, a]` (sRGB channels).
@@ -6937,8 +7001,11 @@ fn update_hud(
     let sh_frac = frac(local.state.shield, cfg.max_shield);
 
     // Damage flash trigger + ghost trails (per frame, no alloc). Health
-    // and shield each get their own flash timer + decaying ghost; both
-    // flashes decay at SHIELD_FLASH_DECAY_PER_S (2.5/s).
+    // and shield each get their own flash timer + decaying ghost; both raw
+    // stored flashes still decay linearly at SHIELD_FLASH_DECAY_PER_S
+    // (2.5/s), while the runtime display weight is smoothstep-mapped
+    // through hud_flash_weight_eased before the vignette and bar/readout
+    // colours below so flashes settle with zero velocity at expiry.
     if hit_flash(local.state.health, hud.prev_hp) {
         hud.flash = 1.0;
     }
@@ -7316,11 +7383,19 @@ fn update_hud(
         local.ammo,
         local.weapon.mag_size,
     );
+    // Runtime display weights: the raw stored hud.flash / hud.shield_flash
+    // timers above keep decaying linearly per frame; the display
+    // smoothstep-maps them through hud_flash_weight_eased (zero velocity at
+    // rest and at full flash) and reuses the eased weights for all four
+    // per-frame display reads below (vignette, health fill, shield fill,
+    // health readout line).
+    let hp_flash = hud_flash_weight_eased(hud.flash);
+    let sh_flash = hud_flash_weight_eased(hud.shield_flash);
     // Frame vignette: red for health damage / low HP (the low-HP pulse warms
     // toward orange at the crest while fresh health-hit flashes stay pure
     // red), blue for shield-only hits (see vignette_rgba for the palette and
-    // dominance rule). Zero alpha while the HUD is hidden (any menu open or
-    // F10 toggle).
+    // dominance rule), driven by the eased display weights. Zero alpha while
+    // the HUD is hidden (any menu open or F10 toggle).
     let vig = if hide_hud {
         [
             VIGNETTE_RED_RGB[0],
@@ -7329,18 +7404,21 @@ fn update_hud(
             0.0,
         ]
     } else {
-        vignette_rgba(hp_frac, hud.flash, hud.shield_flash, t)
+        vignette_rgba(hp_frac, hp_flash, sh_flash, t)
     };
     let vig_color = Color::srgba(vig[0], vig[1], vig[2], vig[3]);
     let low_ammo = local.weapon.mag_size > 0 && local.ammo <= (local.weapon.mag_size / 4).max(1);
     // Health fill breathes warm red to brighter red-orange while a damage
-    // flash is fresh, and otherwise pulses deep red to bright warning
-    // red-orange when low.
-    let hp_color = health_fill_color_at(hp_frac, hud.flash, t);
-    // Shield fill breathes icy blue to icy-white while a shield hit is fresh;
-    // otherwise it pulses deep-blue to bright-cyan when shield is low and
-    // settles back to the spawn colour SHIELD_COLOR.
-    let shield_color = shield_fill_color_at(sh_frac, hud.shield_flash, t);
+    // flash is fresh (eased display weight hp_flash above
+    // HEALTH_FLASH_TINT_MIN, so a raw flash of 0.1 settles early), and
+    // otherwise pulses deep red to bright warning red-orange when low.
+    let hp_color = health_fill_color_at(hp_frac, hp_flash, t);
+    // Shield fill breathes icy blue to icy-white while a shield hit is fresh
+    // (eased display weight sh_flash above SHIELD_FLASH_TINT_MIN, so a raw
+    // flash of 0.1 settles early); otherwise it pulses deep-blue to
+    // bright-cyan when shield is low and settles back to the spawn colour
+    // SHIELD_COLOR.
+    let shield_color = shield_fill_color_at(sh_frac, sh_flash, t);
     let reload_color = ammo_bar_color_for(
         local.reloading,
         local.weapon.reload_s,
@@ -7681,9 +7759,11 @@ fn update_hud(
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the pulsing
             // damage flash and low-HP pulse animate smoothly while the
-            // readout stays cached.
+            // readout stays cached; hp_flash is the smoothstep-eased display
+            // weight of the raw linearly decaying hud.flash timer
+            // (hud_flash_weight_eased), shared with the fill and vignette.
             if let Some(mut c) = color {
-                c.0 = health_line_color_at(hp_frac, hud.flash, t);
+                c.0 = health_line_color_at(hp_frac, hp_flash, t);
             }
         } else if ammo.is_some() {
             if let Some(s) = &ammo_line
@@ -9417,6 +9497,152 @@ mod tests {
             assert!(low[0] > low[1] && low[0] > low[2], "t={t} {low:?}");
             assert!(low[3] > 0.05, "t={t} alpha={}", low[3]);
         }
+    }
+
+    #[test]
+    fn hud_flash_weight_eased_settles_smoothly() {
+        // Non-finite raw weights collapse to 0.0 exactly.
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(hud_flash_weight_eased(bad), 0.0, "non-finite weight={bad}");
+        }
+        // Endpoints preserved: rested or negative -> 0.0, full or over -> 1.0.
+        for &w in &[0.0f32, -0.5] {
+            assert_eq!(hud_flash_weight_eased(w), 0.0, "rest weight={w}");
+        }
+        for &w in &[1.0f32, 1.5] {
+            assert_eq!(hud_flash_weight_eased(w), 1.0, "full weight={w}");
+        }
+        // Cubic smoothstep landmark values: midpoint preserved, lower quarter
+        // eases early, upper three-quarter stays brighter late.
+        for &(w, expected) in &[(0.25f32, 0.15625f32), (0.5, 0.5), (0.75, 0.84375)] {
+            let got = hud_flash_weight_eased(w);
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "w={w} got={got} want={expected}"
+            );
+        }
+        // 100-sample sweep across 0..=1: finite, bounded, non-decreasing and
+        // deterministic.
+        let mut prev = hud_flash_weight_eased(0.0);
+        for i in 0..=99 {
+            let w = i as f32 / 99.0;
+            let v = hud_flash_weight_eased(w);
+            assert!(v.is_finite(), "w={w} v={v}");
+            assert!(
+                (-1e-5..=1.0 + 1e-5).contains(&v),
+                "w={w} v={v} outside 0.0..=1.0"
+            );
+            assert!(v >= prev - 1e-5, "w={w}: {v} below {prev}");
+            assert_eq!(
+                v.to_bits(),
+                hud_flash_weight_eased(w).to_bits(),
+                "determinism w={w}"
+            );
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn hud_flash_weight_eased_matches_legacy_and_smoothsteps_flash_display() {
+        // Endpoints and non-finite inputs match the legacy clamp.
+        for &w in &[0.0f32, -0.5, 1.0, 1.5] {
+            let legacy = w.clamp(0.0, 1.0);
+            let eased = hud_flash_weight_eased(w);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "endpoint w={w} eased={eased} legacy={legacy}"
+            );
+        }
+        for &bad in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                (hud_flash_weight_eased(bad) - 0.0).abs() < 1e-6,
+                "non-finite legacy fallback weight={bad}"
+            );
+        }
+        // Midpoint parity, interior ordering and determinism.
+        assert!((hud_flash_weight_eased(0.5) - 0.5).abs() < 1e-6);
+        assert!(hud_flash_weight_eased(0.25) <= 0.25 - 1e-3);
+        assert!(hud_flash_weight_eased(0.75) >= 0.75 + 1e-3);
+        assert_eq!(
+            hud_flash_weight_eased(0.3).to_bits(),
+            hud_flash_weight_eased(0.3).to_bits()
+        );
+
+        // Vignette composition: eased lower-quarter flash dims the red
+        // vignette early, eased three-quarter flash keeps it brighter late.
+        let eased_low = vignette_alpha(1.0, hud_flash_weight_eased(0.25), 0.0);
+        assert!(
+            (eased_low - 0.35 * 0.15625).abs() < 1e-5,
+            "eased_low={eased_low}"
+        );
+        assert!(eased_low <= vignette_alpha(1.0, 0.25, 0.0) - 1e-4);
+        let eased_high = vignette_alpha(1.0, hud_flash_weight_eased(0.75), 0.0);
+        assert!(eased_high >= vignette_alpha(1.0, 0.75, 0.0) + 1e-4);
+        for (a, b) in [
+            (
+                vignette_rgba(1.0, hud_flash_weight_eased(1.0), 0.0, 0.0),
+                vignette_rgba(1.0, 1.0, 0.0, 0.0),
+            ),
+            (
+                vignette_rgba(1.0, hud_flash_weight_eased(0.0), 0.0, 0.0),
+                vignette_rgba(1.0, 0.0, 0.0, 0.0),
+            ),
+        ] {
+            for ch in 0..4 {
+                assert!(
+                    (a[ch] - b[ch]).abs() < 1e-6,
+                    "vignette channel {ch}: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        // Fill/line composition via sRGBA channel comparison.
+        let srgba_close = |a: Color, b: Color, eps: f32| {
+            let a = a.to_srgba();
+            let b = b.to_srgba();
+            (a.red - b.red).abs() <= eps
+                && (a.green - b.green).abs() <= eps
+                && (a.blue - b.blue).abs() <= eps
+                && (a.alpha - b.alpha).abs() <= eps
+        };
+        // Shield fill: eased 0.75 (0.84375) stays above SHIELD_FLASH_TINT_MIN
+        // and shows the pulsing flash tint at t=0.
+        assert!(srgba_close(
+            shield_fill_color_at(1.0, hud_flash_weight_eased(0.75), 0.0),
+            shield_flash_tint_at(0.0),
+            1e-6,
+        ));
+        // Raw flash 0.1 eases to ~0.028, below SHIELD_FLASH_TINT_MIN (0.05),
+        // so the runtime fill falls back to the resting colour early.
+        let eased_raw_low = hud_flash_weight_eased(0.1);
+        let shield_tint_min = SHIELD_FLASH_TINT_MIN;
+        assert!(
+            eased_raw_low < shield_tint_min,
+            "eased_raw_low={eased_raw_low} should sit below {shield_tint_min}"
+        );
+        assert!(srgba_close(
+            shield_fill_color_at(1.0, eased_raw_low, 0.0),
+            shield_fill_color_at(1.0, 0.0, 0.0),
+            1e-6,
+        ));
+        // Health fill: endpoints compose to the unchanged full/rest displays.
+        assert!(srgba_close(
+            health_fill_color_at(1.0, hud_flash_weight_eased(1.0), 0.0),
+            health_fill_color_at(1.0, 1.0, 0.0),
+            1e-6,
+        ));
+        assert!(srgba_close(
+            health_fill_color_at(1.0, hud_flash_weight_eased(0.0), 0.0),
+            health_fill_color_at(1.0, 0.0, 0.0),
+            1e-6,
+        ));
+        // Health readout line: eased 0.75 remains above the flash threshold
+        // and matches the raw 0.75 pulse colour.
+        assert!(srgba_close(
+            health_line_color_at(1.0, hud_flash_weight_eased(0.75), 0.0),
+            health_line_color_at(1.0, 0.75, 0.0),
+            1e-6,
+        ));
     }
 
     #[test]
