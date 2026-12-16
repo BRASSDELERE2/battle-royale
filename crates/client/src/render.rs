@@ -33,15 +33,23 @@
 //! crest; non-finite time returns the base tint).
 //! Its font size also pops at arm time, from the 18 px base
 //! ([`RENDER_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22,
-//! [`RENDER_TOAST_POP_SCALE_AMP`]), decaying linearly back to 18 px over
-//! [`RENDER_TOAST_POP_S`] ([`render_toast_font_size`]). The toast also slides
-//! up into place at arm time via the pure guarded [`render_toast_slide_px`]
-//! helper: at arm (`timer = RENDER_TOAST_S`) it starts
-//! [`RENDER_TOAST_SLIDE_PX`] (8 px) below its resting position and slides
-//! linearly up to 0 over [`RENDER_TOAST_POP_S`] (0.24 s), written to the
-//! node's `UiTransform.translation` y as `+slide` (positive = downward
-//! because screen Y grows downward); non-finite or settled timers return
-//! 0 px, bounded `0.0..=RENDER_TOAST_SLIDE_PX`. During the final fade tail
+//! [`RENDER_TOAST_POP_SCALE_AMP`]), settling back to 18 px over
+//! [`RENDER_TOAST_POP_S`]. The live toast system uses the pure guarded eased
+//! quadratic helper [`render_toast_font_size_eased`] (`18 * (1 + 0.22 * t^2)`
+//! for normalized remaining pop `t`): same arm peak and resting size as
+//! [`render_toast_font_size`], but a faster initial settle and zero slope at
+//! the end of the pop window (strictly below the legacy linear curve inside
+//! it). The legacy linear helper stays unchanged for compatibility/tests.
+//! The toast also slides up into place at arm time via the pure guarded
+//! eased helper [`render_toast_slide_px_eased`]: at arm
+//! (`timer = RENDER_TOAST_S`) it starts [`RENDER_TOAST_SLIDE_PX`] (8 px)
+//! below its resting position and settles quadratically up to 0 over
+//! [`RENDER_TOAST_POP_S`] (0.24 s, `8 * (1 - t)^2`), written to the node's
+//! `UiTransform.translation` y as `+slide` (positive = downward because
+//! screen Y grows downward); non-finite or settled timers return 0 px,
+//! bounded `0.0..=RENDER_TOAST_SLIDE_PX`, matching arm/rest endpoints of the
+//! unchanged legacy [`render_toast_slide_px`] while sitting strictly inside
+//! it (smaller slide) mid-window. During the final fade tail
 //! the toast also drifts upward by up to [`RENDER_TOAST_EXIT_PX`] (6 px) as
 //! it fades out via the pure guarded [`render_toast_exit_px`] helper
 //! (0 while `timer >= RENDER_TOAST_FADE_S`, linear to 6 px at `timer <= 0`,
@@ -50,8 +58,8 @@
 //! size also recedes linearly by up to [`RENDER_TOAST_EXIT_SHRINK_FRAC`]
 //! (12%, 18 px -> 15.84 px) via the pure guarded
 //! [`render_toast_exit_shrink_scale`] multiplier composed with the unchanged
-//! [`render_toast_font_size`] pop, in sync with the upward exit float and
-//! fade.
+//! [`render_toast_font_size_eased`] pop, in sync with the upward exit float
+//! and fade.
 //! Env `AA_TEST=1` adds the AA test geometry (see `spawn_aa_test_geometry`).
 //!
 //! Bevy 0.20.1 APIs used here were verified against the local registry
@@ -468,14 +476,18 @@ pub const RENDER_TOAST_BASE_FONT_PX: f32 = 18.0;
 pub const RENDER_TOAST_POP_SCALE_AMP: f32 = 0.22;
 
 /// Duration (seconds) of the render-toast arm-time font-size pop: the
-/// size decays linearly from the peak back to [`RENDER_TOAST_BASE_FONT_PX`]
-/// over this window and rests there for the remainder of the toast.
+/// size settles from the peak back to [`RENDER_TOAST_BASE_FONT_PX`] over
+/// this window and rests there for the remainder of the toast. The runtime
+/// eases this quadratically via [`render_toast_font_size_eased`]; the legacy
+/// linear [`render_toast_font_size`] stays for compatibility/tests.
 pub const RENDER_TOAST_POP_S: f32 = 0.24;
 
 /// Vertical settle-slide distance (HUD px) of the render toast: right when
-/// it arms the text sits this far below its resting position and slides
-/// linearly up to rest over [`RENDER_TOAST_POP_S`] via
-/// [`render_toast_slide_px`], in sync with the arm-time font-size pop.
+/// it arms the text sits this far below its resting position and settles
+/// up to rest over [`RENDER_TOAST_POP_S`] via the eased
+/// [`render_toast_slide_px_eased`] helper, in sync with the arm-time
+/// font-size pop. The legacy linear [`render_toast_slide_px`] stays for
+/// compatibility/tests.
 pub const RENDER_TOAST_SLIDE_PX: f32 = 8.0;
 
 /// Upward exit-float distance (HUD px) of the render toast during its final
@@ -595,6 +607,7 @@ pub fn render_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
 /// decaying linearly to 18 px over [`RENDER_TOAST_POP_S`] and resting
 /// there afterwards. Bounded `18.0..=21.96`, finite and deterministic.
 /// Pure.
+#[allow(dead_code)] // Legacy linear helper kept for compatibility/tests.
 pub fn render_toast_font_size(timer: f32) -> f32 {
     if !timer.is_finite() || timer <= 0.0 {
         return RENDER_TOAST_BASE_FONT_PX;
@@ -602,6 +615,30 @@ pub fn render_toast_font_size(timer: f32) -> f32 {
     let elapsed = (RENDER_TOAST_S - timer).max(0.0);
     let t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
     RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * t)
+}
+
+/// Eased (quadratic settle) variant of [`render_toast_font_size`] driving
+/// the live render toast node: same guards, age
+/// `elapsed = (RENDER_TOAST_S - timer).max(0.0)` and normalized pop
+/// `t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, but with
+/// `s = t * t` returning
+/// `RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * s)`.
+/// Matches the legacy helper's endpoints exactly (21.96 px peak at arm,
+/// 18 px once `timer <= RENDER_TOAST_S - RENDER_TOAST_POP_S`) and sits
+/// strictly below it inside the pop window, giving a faster initial settle
+/// and zero slope at the end of the window. Over-armed timers clamp to the
+/// peak; non-positive or non-finite timers return
+/// [`RENDER_TOAST_BASE_FONT_PX`]. Always finite, bounded `18.0..=21.96`,
+/// non-increasing as elapsed grows (non-decreasing as `timer` grows toward
+/// arm), deterministic. Pure.
+pub fn render_toast_font_size_eased(timer: f32) -> f32 {
+    if !timer.is_finite() || timer <= 0.0 {
+        return RENDER_TOAST_BASE_FONT_PX;
+    }
+    let elapsed = (RENDER_TOAST_S - timer).max(0.0);
+    let t = (1.0 - elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
+    let s = t * t;
+    RENDER_TOAST_BASE_FONT_PX * (1.0 + RENDER_TOAST_POP_SCALE_AMP * s)
 }
 
 /// Vertical settle-slide offset (HUD px, positive = downward / below rest)
@@ -616,6 +653,7 @@ pub fn render_toast_font_size(timer: f32) -> f32 {
 /// (already-armed frames) and settled/negative timers return 0.0. Always
 /// finite, bounded `0.0..=RENDER_TOAST_SLIDE_PX`, non-decreasing as `timer`
 /// grows toward arm time, deterministic. Pure.
+#[allow(dead_code)] // Legacy linear helper kept for compatibility/tests.
 pub fn render_toast_slide_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
@@ -623,6 +661,29 @@ pub fn render_toast_slide_px(timer: f32) -> f32 {
     let elapsed = (RENDER_TOAST_S - timer).max(0.0);
     let t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
     RENDER_TOAST_SLIDE_PX * (1.0 - t)
+}
+
+/// Eased (quadratic settle) variant of [`render_toast_slide_px`] driving
+/// the live render toast node: non-finite timers return 0.0 (settled);
+/// otherwise same age `elapsed = (RENDER_TOAST_S - timer).max(0.0)` and
+/// normalized pop `t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0)`, with
+/// `rest = 1.0 - t` returning `RENDER_TOAST_SLIDE_PX * rest * rest`. Matches
+/// the legacy helper's endpoints (full `RENDER_TOAST_SLIDE_PX` = 8 px below
+/// rest at arm `timer = RENDER_TOAST_S`, 0 px once `timer <=
+/// RENDER_TOAST_S - RENDER_TOAST_POP_S`) and sits strictly below it inside
+/// the window, so the slide settles faster initially and has zero slope at
+/// the end of the pop window. Over-armed timers clamp to the full slide;
+/// negative or settled timers return 0.0. Always finite, bounded
+/// `0.0..=RENDER_TOAST_SLIDE_PX`, non-increasing as elapsed grows
+/// (non-decreasing as `timer` grows toward arm), deterministic. Pure.
+pub fn render_toast_slide_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let elapsed = (RENDER_TOAST_S - timer).max(0.0);
+    let t = (elapsed / RENDER_TOAST_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    RENDER_TOAST_SLIDE_PX * rest * rest
 }
 
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
@@ -761,15 +822,19 @@ fn spawn_render_toast(mut commands: Commands) {
 /// ([`render_toast_tint_at`]), and fade its alpha out over the final
 /// [`RENDER_TOAST_FADE_S`] seconds with a gentle breathing alpha pulse
 /// ([`render_toast_pulse_alpha`]) driven by elapsed time. Its font size also
-/// pops at arm time ([`render_toast_font_size`], 18 px up to ~22 px decaying
-/// over [`RENDER_TOAST_POP_S`]). Drives the synced vertical settle slide
-/// ([`render_toast_slide_px`]) through `UiTransform.translation` y over the
-/// same pop window, starting 8 px below rest at arm and sliding linearly up
-/// to 0, and during the final fade tail drifts the text gently upward by up
-/// to 6 px ([`render_toast_exit_px`]) so it lifts away as it fades out. In
-/// sync with that exit float and fade, the font size also recedes linearly
-/// during the final fade tail by up to 12% via
-/// [`render_toast_exit_shrink_scale`] composed with the unchanged pop.
+/// pops at arm time via the eased quadratic
+/// [`render_toast_font_size_eased`] (18 px up to ~22 px settling back
+/// quadratically over [`RENDER_TOAST_POP_S`], matching the arm peak/rest of
+/// the legacy linear [`render_toast_font_size`] while settling faster).
+/// Drives the synced eased vertical settle slide
+/// ([`render_toast_slide_px_eased`]) through `UiTransform.translation` y
+/// over the same pop window, starting 8 px below rest at arm and settling
+/// quadratically up to 0 (matching the endpoints of the legacy linear
+/// [`render_toast_slide_px`]), and during the final fade tail drifts the
+/// text gently upward by up to 6 px ([`render_toast_exit_px`]) so it lifts
+/// away as it fades out. In sync with that exit float and fade, the font
+/// size also recedes linearly during the final fade tail by up to 12% via
+/// [`render_toast_exit_shrink_scale`] composed with the eased pop.
 /// Hidden whenever the timer is zero.
 fn update_render_toast(
     time: Res<Time>,
@@ -801,9 +866,9 @@ fn update_render_toast(
     }
     let tint = render_toast_tint_at(&toast.text, t);
     let next_size = FontSize::Px(
-        render_toast_font_size(toast.timer) * render_toast_exit_shrink_scale(toast.timer),
+        render_toast_font_size_eased(toast.timer) * render_toast_exit_shrink_scale(toast.timer),
     );
-    let slide = render_toast_slide_px(toast.timer);
+    let slide = render_toast_slide_px_eased(toast.timer);
     let exit = render_toast_exit_px(toast.timer);
     for (mut text, mut vis, mut color, mut font, mut tr) in &mut nodes {
         if **text != toast.text {
@@ -3091,6 +3156,225 @@ mod tests {
         let end_size = render_toast_font_size(end_timer);
         assert!(end_slide.abs() < 1e-5, "end_slide={end_slide}");
         assert!((end_size - base).abs() < 1e-5, "end_size={end_size}");
+    }
+
+    #[test]
+    fn render_toast_eased_pop_and_slide_settle_quadratically() {
+        let total = RENDER_TOAST_S;
+        let pop = RENDER_TOAST_POP_S;
+        let base = RENDER_TOAST_BASE_FONT_PX;
+        let amp = RENDER_TOAST_POP_SCALE_AMP;
+        let slide_px = RENDER_TOAST_SLIDE_PX;
+        assert!((total - 1.2).abs() < 1e-4, "total={total}");
+        assert!((pop - 0.24).abs() < 1e-4, "pop={pop}");
+        assert!((base - 18.0).abs() < 1e-4, "base={base}");
+        assert!((amp - 0.22).abs() < 1e-6, "amp={amp}");
+        assert!((slide_px - 8.0).abs() < 1e-4, "slide_px={slide_px}");
+
+        let peak = base * (1.0 + amp);
+
+        // Guards: non-positive or non-finite timers settle at base / zero.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.05] {
+            assert_eq!(render_toast_font_size_eased(timer), base, "timer={timer}");
+            assert_eq!(render_toast_slide_px_eased(timer), 0.0, "timer={timer}");
+        }
+
+        // Arm: same 21.96 px peak and full 8 px slide below rest.
+        let arm_size = render_toast_font_size_eased(total);
+        assert!(
+            (arm_size - peak).abs() < 1e-4,
+            "arm_size={arm_size} peak={peak}"
+        );
+        assert!((arm_size - 21.96).abs() < 1e-4, "arm_size={arm_size}");
+        let arm_slide = render_toast_slide_px_eased(total);
+        assert!((arm_slide - slide_px).abs() < 1e-4, "arm_slide={arm_slide}");
+
+        // Half the pop window elapsed (t = 0.5 -> quadratic factor 0.25).
+        let half_timer = total - pop * 0.5;
+        let half_size = render_toast_font_size_eased(half_timer);
+        assert!(
+            (half_size - base * (1.0 + amp * 0.25)).abs() < 1e-3,
+            "half_size={half_size}"
+        );
+        assert!((half_size - 18.99).abs() < 1e-3, "half_size={half_size}");
+        let half_slide = render_toast_slide_px_eased(half_timer);
+        assert!(
+            (half_slide - slide_px * 0.25).abs() < 1e-4,
+            "half_slide={half_slide}"
+        );
+        assert!((half_slide - 2.0).abs() < 1e-4, "half_slide={half_slide}");
+
+        // Quarter elapsed (t = 0.75 -> quadratic factor 0.5625).
+        let q_timer = total - pop * 0.25;
+        let q_size = render_toast_font_size_eased(q_timer);
+        assert!(
+            (q_size - base * (1.0 + amp * 0.5625)).abs() < 1e-3,
+            "q_size={q_size}"
+        );
+        assert!((q_size - 20.2275).abs() < 1e-3, "q_size={q_size}");
+        let q_slide = render_toast_slide_px_eased(q_timer);
+        assert!(
+            (q_slide - slide_px * 0.5625).abs() < 1e-4,
+            "q_slide={q_slide}"
+        );
+        assert!((q_slide - 4.5).abs() < 1e-4, "q_slide={q_slide}");
+
+        // Three quarters elapsed (t = 0.25 -> quadratic factor 0.0625).
+        let tq_timer = total - pop * 0.75;
+        let tq_size = render_toast_font_size_eased(tq_timer);
+        assert!(
+            (tq_size - base * (1.0 + amp * 0.0625)).abs() < 1e-3,
+            "tq_size={tq_size}"
+        );
+        assert!((tq_size - 18.2475).abs() < 1e-3, "tq_size={tq_size}");
+        let tq_slide = render_toast_slide_px_eased(tq_timer);
+        assert!(
+            (tq_slide - slide_px * 0.0625).abs() < 1e-4,
+            "tq_slide={tq_slide}"
+        );
+        assert!((tq_slide - 0.5).abs() < 1e-4, "tq_slide={tq_slide}");
+
+        // Settled pop end and fade tail rest at base size and zero slide.
+        for timer in [total - pop, 0.2] {
+            let settled_size = render_toast_font_size_eased(timer);
+            assert!(
+                (settled_size - base).abs() < 1e-4,
+                "timer={timer} settled_size={settled_size}"
+            );
+            let settled_slide = render_toast_slide_px_eased(timer);
+            assert!(
+                settled_slide.abs() < 1e-6,
+                "timer={timer} settled_slide={settled_slide}"
+            );
+        }
+
+        // Over-armed timers clamp to the arm peak and full slide.
+        let over = total + 1.0;
+        let over_size = render_toast_font_size_eased(over);
+        assert!(
+            (over_size - peak).abs() < 1e-4,
+            "over_size={over_size} peak={peak}"
+        );
+        let over_slide = render_toast_slide_px_eased(over);
+        assert!(
+            (over_slide - slide_px).abs() < 1e-4,
+            "over_slide={over_slide}"
+        );
+
+        // 100-sample sweep from arm down to expiry: finite, bounded,
+        // non-increasing as timer descends, never above the legacy linear
+        // helper, and bit-deterministic.
+        let mut prev_size = f32::INFINITY;
+        let mut prev_slide = f32::INFINITY;
+        for i in 0..100 {
+            let timer = total * (1.0 - i as f32 / 99.0);
+
+            let size = render_toast_font_size_eased(timer);
+            assert!(size.is_finite(), "i={i} size={size}");
+            assert!(
+                (base - 1e-4..=peak + 1e-3).contains(&size),
+                "i={i} size={size}"
+            );
+            assert!(
+                size <= prev_size + 1e-4,
+                "i={i} prev_size={prev_size} size={size}"
+            );
+            assert!(
+                size <= render_toast_font_size(timer) + 1e-4,
+                "i={i} timer={timer} size={size}"
+            );
+            assert_eq!(
+                size.to_bits(),
+                render_toast_font_size_eased(timer).to_bits(),
+                "i={i}"
+            );
+            prev_size = size;
+
+            let slide = render_toast_slide_px_eased(timer);
+            assert!(slide.is_finite(), "i={i} slide={slide}");
+            assert!(
+                (-1e-4..=slide_px + 1e-4).contains(&slide),
+                "i={i} slide={slide}"
+            );
+            assert!(
+                slide <= prev_slide + 1e-4,
+                "i={i} prev_slide={prev_slide} slide={slide}"
+            );
+            assert!(
+                slide <= render_toast_slide_px(timer) + 1e-4,
+                "i={i} timer={timer} slide={slide}"
+            );
+            assert_eq!(
+                slide.to_bits(),
+                render_toast_slide_px_eased(timer).to_bits(),
+                "i={i}"
+            );
+            prev_slide = slide;
+        }
+    }
+
+    #[test]
+    fn render_toast_eased_matches_legacy_at_ends_and_settles_faster() {
+        let total = RENDER_TOAST_S;
+        let pop = RENDER_TOAST_POP_S;
+
+        // Endpoints and settled timers match the legacy linear helpers.
+        for timer in [total, total - pop, 0.2f32, 0.0, total + 1.0] {
+            let eased_size = render_toast_font_size_eased(timer);
+            let legacy_size = render_toast_font_size(timer);
+            assert!(
+                (eased_size - legacy_size).abs() < 1e-4,
+                "timer={timer} eased={eased_size} legacy={legacy_size}"
+            );
+            let eased_slide = render_toast_slide_px_eased(timer);
+            let legacy_slide = render_toast_slide_px(timer);
+            assert!(
+                (eased_slide - legacy_slide).abs() < 1e-4,
+                "timer={timer} eased={eased_slide} legacy={legacy_slide}"
+            );
+        }
+
+        // Inside the pop window the eased curves sit strictly below legacy
+        // (font lower, slide smaller) and never below the resting floor.
+        let rest_size = render_toast_font_size(total - pop);
+        for frac in [0.25f32, 0.5, 0.75] {
+            let timer = total - pop * frac;
+            let eased_size = render_toast_font_size_eased(timer);
+            let legacy_size = render_toast_font_size(timer);
+            assert!(
+                eased_size <= legacy_size - 1e-3,
+                "frac={frac} eased={eased_size} legacy={legacy_size}"
+            );
+            assert!(
+                eased_size >= rest_size - 1e-4,
+                "frac={frac} eased={eased_size} rest={rest_size}"
+            );
+            let eased_slide = render_toast_slide_px_eased(timer);
+            let legacy_slide = render_toast_slide_px(timer);
+            assert!(
+                eased_slide <= legacy_slide - 1e-3,
+                "frac={frac} eased={eased_slide} legacy={legacy_slide}"
+            );
+            assert!(eased_slide >= -1e-4, "frac={frac} eased={eased_slide}");
+        }
+
+        // Runtime composition with the fade-tail shrink at half-pop: the
+        // shrunk half-pop is 18.99 px (shrink scale is 1.0 this early).
+        let half_timer = total - pop * 0.5;
+        let composed =
+            render_toast_font_size_eased(half_timer) * render_toast_exit_shrink_scale(half_timer);
+        assert!((composed - 18.99).abs() < 1e-3, "composed={composed}");
+
+        // Deterministic at an interior sample.
+        let probe = total - pop * 0.3;
+        assert_eq!(
+            render_toast_font_size_eased(probe).to_bits(),
+            render_toast_font_size_eased(probe).to_bits()
+        );
+        assert_eq!(
+            render_toast_slide_px_eased(probe).to_bits(),
+            render_toast_slide_px_eased(probe).to_bits()
+        );
     }
 
     #[test]
