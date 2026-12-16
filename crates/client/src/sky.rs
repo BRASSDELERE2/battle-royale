@@ -75,6 +75,20 @@
 //! glare subtly shimmers and warms without visibly moving the sun; a
 //! non-finite clock still falls back to neutral tint and resting scale.
 //!
+//! Warm glare crest: the live sun-disc tint is warmed at each fast
+//! glare-flicker crest via the pure guarded [`sun_glare_warm_tint_at`]
+//! helper: starting from unchanged [`sun_pulse_tint_at`]`(t)` (which
+//! already layers the slow warm pulse and uniform glare flicker
+//! brightness), each channel gets an additive warm boost
+//! `SUN_GLARE_WARM_AMP * s * [1.0, 0.5, 0.15]` (red most, green half,
+//! blue almost none; `s = 0.5 + 0.5 * sin(t *
+//! SUN_GLARE_FLICKER_RAD_PER_S)`, 0 at flicker trough, 1 at crest;
+//! `SUN_GLARE_WARM_AMP` = 0.12), so the disc flares warmer as it glints
+//! brighter. Non-finite `t` returns exact [`sun_pulse_tint_at`]`(t)`
+//! (neutral fallback); bounded, with the additive warm shift periodic at
+//! the flicker period, deterministic; the scale path via
+//! [`sun_pulse_scale_at`] is unchanged.
+//!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
 //! settings. The low layer (~14 clusters at 28-38 m) is opaque and
@@ -195,6 +209,12 @@ pub const SUN_GLARE_FLICKER_AMP: f32 = 0.035;
 /// (~1.46 s per full cycle at 4.3 rad/s, much quicker than the 0.8 rad/s
 /// base sun pulse).
 pub const SUN_GLARE_FLICKER_RAD_PER_S: f32 = 4.3;
+/// Peak additive warm-glare boost (linear RGB, red channel) added to the
+/// sun-disc tint at the crest of its fast glare flicker via
+/// [`sun_glare_warm_tint_at`]: the red channel gains `SUN_GLARE_WARM_AMP`
+/// (0.12), green half that (0.06) and blue 15% (0.018), so the glint warms
+/// toward hot flare light instead of only scaling uniformly.
+pub const SUN_GLARE_WARM_AMP: f32 = 0.12;
 
 /// White-hot disc centre (linear HDR RGBA; channels above 1.0 tonemap
 /// to a white core like the rest of the scene).
@@ -639,6 +659,31 @@ pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
     let base = sun_pulse_tint(t);
     let f = sun_glare_flicker(t);
     [base[0] * f, base[1] * f, base[2] * f]
+}
+
+/// Final linear RGB sun-disc material tint at time `t` seconds with a
+/// chromatic warm shift at the fast glare-flicker crest: starts from the
+/// unchanged [`sun_pulse_tint_at`]`(t)` (which layers the slow warm pulse
+/// and uniform flicker brightness) and adds a warm boost
+/// `k = SUN_GLARE_WARM_AMP * s` with `s = 0.5 + 0.5 * sin(t *
+/// SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker trough, 1 at crest), giving
+/// red `+k`, green `+k * 0.5` and blue `+k * 0.15` - so the sun disc flares
+/// warmer as its glint peaks. Non-finite `t` returns the exact
+/// [`sun_pulse_tint_at`]`(t)` fallback (`SUN_TINT_NEUTRAL_RGB`, no warm
+/// boost). Otherwise always finite and positive: each channel is bounded
+/// between [`sun_pulse_tint_at`]`(t)` and that base plus
+/// `SUN_GLARE_WARM_AMP * [1.0, 0.5, 0.15]` (roughly up to 1.228 red, 1.157
+/// green, 1.115 blue at crest). The additive warm shift is periodic with
+/// period `TAU / SUN_GLARE_FLICKER_RAD_PER_S` (the full tint also carries
+/// the slower base pulse), deterministic. Pure.
+pub fn sun_glare_warm_tint_at(t: f32) -> [f32; 3] {
+    let base = sun_pulse_tint_at(t);
+    if !t.is_finite() {
+        return base;
+    }
+    let s = 0.5 + 0.5 * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
+    let k = SUN_GLARE_WARM_AMP * s;
+    [base[0] + k, base[1] + k * 0.5, base[2] + k * 0.15]
 }
 
 /// Base-alpha multiplier for the high wispy cloud layer at time `t`
@@ -1151,12 +1196,14 @@ fn drift_clouds(
 
 /// Gently breathe the sun disc: scale every [`SunDisc`] entity
 /// uniformly by [`sun_pulse_scale_at`] and tint its shared material's
-/// `base_color` by [`sun_pulse_tint_at`] at the current elapsed time, so the
-/// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) and warms at
+/// `base_color` by [`sun_glare_warm_tint_at`] at the current elapsed time,
+/// so the additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) and warms at
 /// the crest (neutral white at the trough, multiplying the baked vertex
 /// core/halo colours), with the quick glare flicker from
-/// [`sun_glare_flicker`] layered onto both the scale and the warm tint by
-/// the `_at` wrappers. Translation and rotation are left untouched, so
+/// [`sun_glare_flicker`] layered onto both the unchanged
+/// [`sun_pulse_scale_at`] scale path and the warm tint, plus the additive
+/// hot chromatic warm shift at each fast glare-flicker crest via
+/// [`sun_glare_warm_tint_at`]. Translation and rotation are left untouched, so
 /// the sun never visibly moves; the computed scale is always finite and
 /// a non-finite clock falls back to neutral tint. Uses
 /// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
@@ -1169,7 +1216,7 @@ fn pulse_sun_disc(
 ) {
     let t = time.elapsed_secs();
     let scale = Vec3::splat(sun_pulse_scale_at(t));
-    let tint = sun_pulse_tint_at(t);
+    let tint = sun_glare_warm_tint_at(t);
     let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
     for (mut transform, mat_handle) in &mut suns {
         transform.scale = scale;
@@ -2035,6 +2082,188 @@ mod tests {
         assert!(
             (sun_glare_flicker(crest) - 1.0).abs() > (sun_pulse_scale(crest) - 1.0).abs(),
             "flicker contribution is not larger than the base pulse"
+        );
+    }
+
+    #[test]
+    fn sun_glare_warm_tint_at_warms_crest_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let amp = SUN_GLARE_WARM_AMP;
+        let rate = SUN_GLARE_FLICKER_RAD_PER_S;
+        assert!((amp - 0.12).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 4.3).abs() < 1e-6, "rate {rate}");
+        assert!(amp > 0.0 && amp <= 0.5, "amp out of range: {amp}");
+        assert!(rate > 0.0, "rate must be positive: {rate}");
+        let weights = [1.0f32, 0.5, 0.15];
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        // Non-finite time returns the exact sun_pulse_tint_at fallback.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = sun_glare_warm_tint_at(bad);
+            let fallback = sun_pulse_tint_at(bad);
+            for c in 0..3 {
+                assert!(
+                    (got[c] - fallback[c]).abs() < 1e-6,
+                    "non-finite t channel {c}: {} vs {}",
+                    got[c],
+                    fallback[c]
+                );
+            }
+        }
+        // Trough: no warm boost, matches the base tint.
+        let at_trough = sun_glare_warm_tint_at(trough_t);
+        let trough_base = sun_pulse_tint_at(trough_t);
+        for c in 0..3 {
+            assert!(
+                (at_trough[c] - trough_base[c]).abs() < 1e-5,
+                "trough channel {c}: {} vs {}",
+                at_trough[c],
+                trough_base[c]
+            );
+        }
+        // Crest: red gains amp, green half, blue 15%.
+        let base = sun_pulse_tint_at(crest_t);
+        let got = sun_glare_warm_tint_at(crest_t);
+        for c in 0..3 {
+            let want = base[c] + amp * weights[c];
+            assert!(
+                (got[c] - want).abs() < 1e-5,
+                "crest channel {c}: {} vs {want}",
+                got[c]
+            );
+        }
+        assert!(
+            got[0] - base[0] > got[1] - base[1],
+            "red increment must exceed green"
+        );
+        assert!(
+            got[1] - base[1] > got[2] - base[2],
+            "green increment must exceed blue"
+        );
+        // t = 0: s = 0.5, half of the warm boost.
+        let base0 = sun_pulse_tint_at(0.0);
+        let got0 = sun_glare_warm_tint_at(0.0);
+        for c in 0..3 {
+            let want = base0[c] + amp * 0.5 * weights[c];
+            assert!(
+                (got0[c] - want).abs() < 1e-5,
+                "t=0 channel {c}: {} vs {want}",
+                got0[c]
+            );
+        }
+        // Full-period sweep: bounded between base and base + boost, finite,
+        // positive, deterministic.
+        for i in 0..120 {
+            let t = (TAU / rate) * i as f32 / 119.0;
+            let tint = sun_glare_warm_tint_at(t);
+            let repeat = sun_glare_warm_tint_at(t);
+            let base = sun_pulse_tint_at(t);
+            for c in 0..3 {
+                assert!(
+                    tint[c].is_finite() && tint[c] > 0.0,
+                    "bad channel {c} at t={t}: {}",
+                    tint[c]
+                );
+                assert!(
+                    tint[c] >= base[c] - 1e-5,
+                    "channel {c} below base at t={t}: {} vs {}",
+                    tint[c],
+                    base[c]
+                );
+                assert!(
+                    tint[c] <= base[c] + amp * weights[c] + 1e-5,
+                    "channel {c} above bound at t={t}: {}",
+                    tint[c]
+                );
+                assert_eq!(tint[c].to_bits(), repeat[c].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn sun_glare_warm_tint_at_periodic_and_deterministic() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let amp = SUN_GLARE_WARM_AMP;
+        let rate = SUN_GLARE_FLICKER_RAD_PER_S;
+        let period = TAU / rate;
+        // The full tint also carries the slower base pulse, so the additive
+        // warm shift itself is what repeats with the flicker period.
+        for t in [0.0f32, 0.31, 0.77, 1.5] {
+            let got = sun_glare_warm_tint_at(t);
+            let repeat = sun_glare_warm_tint_at(t);
+            let shifted = sun_glare_warm_tint_at(t + period);
+            let base = sun_pulse_tint_at(t);
+            let base_shifted = sun_pulse_tint_at(t + period);
+            for c in 0..3 {
+                let inc = got[c] - base[c];
+                let inc_shifted = shifted[c] - base_shifted[c];
+                assert!(
+                    (inc - inc_shifted).abs() < 1e-4,
+                    "warm shift not periodic at t={t} channel {c}: {inc} vs {inc_shifted}"
+                );
+                assert!(
+                    inc >= -1e-6,
+                    "negative increment at t={t} channel {c}: {inc}"
+                );
+                assert_eq!(got[c].to_bits(), repeat[c].to_bits());
+            }
+            let red_inc = got[0] - base[0];
+            assert!(
+                red_inc <= amp + 1e-5,
+                "red increment {red_inc} exceeds amp {amp} at t={t}"
+            );
+        }
+        // The warm shift itself is periodic.
+        let shift_a = sun_glare_warm_tint_at(0.31)[0] - sun_pulse_tint_at(0.31)[0];
+        let shift_b =
+            sun_glare_warm_tint_at(0.31 + period)[0] - sun_pulse_tint_at(0.31 + period)[0];
+        assert!(
+            (shift_a - shift_b).abs() < 1e-4,
+            "warm shift not periodic: {shift_a} vs {shift_b}"
+        );
+        // Two crests one full period apart carry the same warm shift.
+        let crest_a = sun_glare_warm_tint_at(FRAC_PI_2 / rate);
+        let crest_base_a = sun_pulse_tint_at(FRAC_PI_2 / rate);
+        let crest_b = sun_glare_warm_tint_at(FRAC_PI_2 / rate + period);
+        let crest_base_b = sun_pulse_tint_at(FRAC_PI_2 / rate + period);
+        for c in 0..3 {
+            let shift_crest_a = crest_a[c] - crest_base_a[c];
+            let shift_crest_b = crest_b[c] - crest_base_b[c];
+            assert!(
+                (shift_crest_a - shift_crest_b).abs() < 1e-4,
+                "crest channel {c} shift not periodic: {shift_crest_a} vs {shift_crest_b}"
+            );
+        }
+        // Sweep two full periods: finite, deterministic, bounded.
+        let mut max_red = f32::MIN;
+        let mut min_red = f32::MAX;
+        for i in 0..60 {
+            let t = (2.0 * TAU / rate) * i as f32 / 59.0;
+            let tint = sun_glare_warm_tint_at(t);
+            let repeat = sun_glare_warm_tint_at(t);
+            let base = sun_pulse_tint_at(t);
+            for c in 0..3 {
+                assert!(tint[c].is_finite(), "non-finite channel {c} at t={t}");
+                assert_eq!(tint[c].to_bits(), repeat[c].to_bits());
+            }
+            let red_inc = tint[0] - base[0];
+            max_red = max_red.max(red_inc);
+            min_red = min_red.min(red_inc);
+        }
+        // Exact trough and crest are reachable within the period.
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crest_inc = sun_glare_warm_tint_at(crest_t)[0] - sun_pulse_tint_at(crest_t)[0];
+        let trough_inc = sun_glare_warm_tint_at(trough_t)[0] - sun_pulse_tint_at(trough_t)[0];
+        max_red = max_red.max(crest_inc);
+        min_red = min_red.min(trough_inc);
+        assert!(
+            (max_red - amp).abs() < 1e-4,
+            "max red increment {max_red} vs amp {amp}"
+        );
+        assert!(
+            min_red.abs() < 1e-4,
+            "min red increment {min_red} not near zero"
         );
     }
 
