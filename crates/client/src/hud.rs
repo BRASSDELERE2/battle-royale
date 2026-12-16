@@ -73,7 +73,11 @@
 //!   frame) the strip pops its font size from its 14 px base
 //!   ([`WEAPON_SLOTS_BASE_FONT_PX`]) up to 18.9 px
 //!   ([`WEAPON_SLOTS_POP_SCALE_AMP`]), decaying linearly back to 14 px over
-//!   [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]). The strip's colour
+//!   [`WEAPON_SLOTS_POP_S`]. The pop depth scales per weapon through
+//!   [`weapon_slots_pop_weapon_scale`]`(weapon_id)` (sniper 1.25 peak
+//!   20.125 px, shotgun 1.15 peak 19.635 px, lmg 1.1 peak 19.39 px, smg
+//!   0.85 peak 18.165 px, rifle/unknown/empty 1.0 peak 18.9 px) via
+//!   [`weapon_slots_font_size_for`]. The strip's colour
 //!   also syncs with the ammo state ([`weapon_slots_color`] /
 //!   [`weapon_slots_color_for`]): amber [`AMMO_RELOAD_COLOR`] while
 //!   reloading, the red-orange low-ammo pulse at the equipped weapon's
@@ -1601,12 +1605,14 @@ pub const WEAPON_SLOTS_BASE_FONT_PX: f32 = 14.0;
 /// Fractional extra font size applied to the bottom-right weapon slot strip
 /// right when the equipped weapon changes (peak = `WEAPON_SLOTS_BASE_FONT_PX *
 /// (1 + 0.35)` = 18.9 px), decaying linearly to 0 over
-/// [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]).
+/// [`WEAPON_SLOTS_POP_S`] ([`weapon_slots_font_size`]). This 0.35 base
+/// amplitude (and the 18.9 px rifle peak) is scaled per weapon by
+/// [`weapon_slots_pop_weapon_scale`] through [`weapon_slots_font_size_for`].
 pub const WEAPON_SLOTS_POP_SCALE_AMP: f32 = 0.35;
 /// Weapon-switch pop window (seconds) for the bottom-right slot strip: the
 /// font-size pop decays linearly from its peak back to
 /// [`WEAPON_SLOTS_BASE_FONT_PX`] over this window
-/// ([`weapon_slots_font_size`]).
+/// ([`weapon_slots_font_size`] / [`weapon_slots_font_size_for`]).
 pub const WEAPON_SLOTS_POP_S: f32 = 0.25;
 
 /// Font size (px) for the bottom-right owned-weapon slot strip at remaining
@@ -1623,6 +1629,43 @@ pub fn weapon_slots_font_size(pop_timer: f32) -> f32 {
     }
     let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
     WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * t)
+}
+
+/// Per-weapon amplitude scale for the owned-weapon slot strip's switch
+/// punch: sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.85, rifle and
+/// unknown/empty ids 1.0 (same mapping as [`crosshair_hit_pop_weapon_scale`]).
+/// Heavy weapons punch the strip out further while the SMG's pop stays
+/// tighter. Always finite and positive, bounded in `[0.8, 1.3]`. Pure.
+pub fn weapon_slots_pop_weapon_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 1.25,
+        "shotgun" => 1.15,
+        "lmg" => 1.1,
+        "smg" => 0.85,
+        _ => 1.0,
+    }
+}
+
+/// Font size (px) for the bottom-right owned-weapon slot strip at remaining
+/// pop-timer seconds for `weapon_id`: delegates exactly to
+/// [`weapon_slots_font_size`] when `weapon_slots_pop_weapon_scale(weapon_id)
+/// == 1.0` (rifle/unknown/empty); otherwise non-finite or non-positive
+/// timers return [`WEAPON_SLOTS_BASE_FONT_PX`] (14 px) and finite timers use
+/// `t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0)` with size
+/// `WEAPON_SLOTS_BASE_FONT_PX * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP *
+/// weapon_slots_pop_weapon_scale(weapon_id) * t)` - peaks: rifle 18.9 px,
+/// sniper 20.125 px, shotgun 19.635 px, lmg 19.39 px, smg 18.165 px.
+/// Bounded `14.0..=20.125`, finite and deterministic. Pure.
+pub fn weapon_slots_font_size_for(pop_timer: f32, weapon_id: &str) -> f32 {
+    if weapon_slots_pop_weapon_scale(weapon_id) == 1.0 {
+        return weapon_slots_font_size(pop_timer);
+    }
+    if !pop_timer.is_finite() || pop_timer <= 0.0 {
+        return WEAPON_SLOTS_BASE_FONT_PX;
+    }
+    let t = (pop_timer / WEAPON_SLOTS_POP_S).clamp(0.0, 1.0);
+    WEAPON_SLOTS_BASE_FONT_PX
+        * (1.0 + WEAPON_SLOTS_POP_SCALE_AMP * weapon_slots_pop_weapon_scale(weapon_id) * t)
 }
 
 /// Centre death screen fade-in duration (seconds) after local death: the
@@ -4936,9 +4979,13 @@ fn update_hud(
                 **text = s.clone();
             }
             // Switch-punch size pop: peaks when the weapon changes and decays
-            // linearly back to the base size over the pop window.
+            // linearly back to the base size over the pop window, with a
+            // per-weapon pop depth (heavier weapons punch harder, SMG tighter).
             if let Some(mut f) = font {
-                let next = FontSize::Px(weapon_slots_font_size(hud.weapon_slots_pop_timer));
+                let next = FontSize::Px(weapon_slots_font_size_for(
+                    hud.weapon_slots_pop_timer,
+                    &local.weapon.id,
+                ));
                 if f.font_size != next {
                     f.font_size = next;
                 }
@@ -7983,6 +8030,126 @@ mod tests {
         );
         // State default starts at rest (no pop on startup).
         assert_eq!(HudState::default().weapon_slots_pop_timer, 0.0);
+    }
+
+    #[test]
+    fn weapon_slots_pop_weapon_scale_per_weapon_and_bounds() {
+        let sniper = weapon_slots_pop_weapon_scale("sniper");
+        let shotgun = weapon_slots_pop_weapon_scale("shotgun");
+        let lmg = weapon_slots_pop_weapon_scale("lmg");
+        let smg = weapon_slots_pop_weapon_scale("smg");
+        let rifle = weapon_slots_pop_weapon_scale("rifle");
+        let empty = weapon_slots_pop_weapon_scale("");
+        let unknown = weapon_slots_pop_weapon_scale("railgun");
+        assert!((sniper - 1.25).abs() < 1e-6, "sniper={sniper}");
+        assert!((shotgun - 1.15).abs() < 1e-6, "shotgun={shotgun}");
+        assert!((lmg - 1.1).abs() < 1e-6, "lmg={lmg}");
+        assert!((smg - 0.85).abs() < 1e-6, "smg={smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle={rifle}");
+        assert!((empty - 1.0).abs() < 1e-6, "empty={empty}");
+        assert!((unknown - 1.0).abs() < 1e-6, "unknown={unknown}");
+        // Every sample is finite, positive and bounded in [0.8, 1.3].
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let s = weapon_slots_pop_weapon_scale(id);
+            assert!(s.is_finite() && s > 0.0, "id={id} scale={s}");
+            assert!((0.8..=1.3).contains(&s), "id={id} scale={s} out of bounds");
+        }
+        // Ordering: sniper > shotgun > lmg > rifle > smg.
+        assert!(sniper > shotgun, "{sniper} <= {shotgun}");
+        assert!(shotgun > lmg, "{shotgun} <= {lmg}");
+        assert!(lmg > rifle, "{lmg} <= {rifle}");
+        assert!(rifle > smg, "{rifle} <= {smg}");
+        // Deterministic and matches the crosshair hit-pop per-weapon mapping.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"] {
+            let a = weapon_slots_pop_weapon_scale(id);
+            let b = weapon_slots_pop_weapon_scale(id);
+            assert_eq!(a, b, "id={id} not deterministic");
+            let diff = a - crosshair_hit_pop_weapon_scale(id);
+            assert!(diff.abs() < 1e-6, "id={id} diff={diff}");
+        }
+    }
+
+    #[test]
+    fn weapon_slots_font_size_for_scales_pop_and_guards() {
+        let base = WEAPON_SLOTS_BASE_FONT_PX;
+        let amp = WEAPON_SLOTS_POP_SCALE_AMP;
+        let pop = WEAPON_SLOTS_POP_S;
+        let timers = [
+            0.0f32,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            pop * 0.25,
+            pop,
+            pop * 2.0,
+        ];
+        // Scale-1.0 ids delegate exactly to `weapon_slots_font_size`.
+        for id in ["rifle", "", "railgun"] {
+            for t in timers {
+                assert_eq!(
+                    weapon_slots_font_size_for(t, id).to_bits(),
+                    weapon_slots_font_size(t).to_bits(),
+                    "id={id} timer={t} differs from base helper"
+                );
+            }
+        }
+        // Invalid timers rest at the base 14 px for every id.
+        for id in ["rifle", "sniper", "shotgun", "lmg", "smg", "", "railgun"] {
+            for t in [0.0f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let s = weapon_slots_font_size_for(t, id);
+                assert_eq!(s, base, "id={id} timer={t} size={s}");
+                assert_eq!(s, 14.0, "id={id} timer={t} size={s}");
+            }
+        }
+        // Peaks at the full pop window scale per weapon.
+        for (id, peak) in [
+            ("rifle", 18.9f32),
+            ("sniper", 20.125),
+            ("shotgun", 19.635),
+            ("lmg", 19.39),
+            ("smg", 18.165),
+        ] {
+            let s = weapon_slots_font_size_for(pop, id);
+            assert!((s - peak).abs() < 1e-4, "id={id} peak={s} expected={peak}");
+        }
+        // Scaled ids follow the exact formula across the decay window.
+        for id in ["sniper", "shotgun", "lmg", "smg"] {
+            let scale = weapon_slots_pop_weapon_scale(id);
+            for t in [pop, pop * 0.5, pop * 2.0] {
+                let expected = 14.0 * (1.0 + 0.35 * scale * (t / pop).clamp(0.0, 1.0));
+                let s = weapon_slots_font_size_for(t, id);
+                assert!(
+                    (s - expected).abs() < 1e-5,
+                    "id={id} timer={t} size={s} expected={expected}"
+                );
+            }
+        }
+        // At full pop: sniper > rifle > smg.
+        let sniper_full = weapon_slots_font_size_for(pop, "sniper");
+        let rifle_full = weapon_slots_font_size_for(pop, "rifle");
+        let smg_full = weapon_slots_font_size_for(pop, "smg");
+        assert!(sniper_full > rifle_full, "{sniper_full} <= {rifle_full}");
+        assert!(rifle_full > smg_full, "{rifle_full} <= {smg_full}");
+        // Sweep sniper and smg timers: finite, bounded, deterministic.
+        let max_bound = 14.0 * (1.0 + 0.35 * 1.25) + 1e-4;
+        for id in ["sniper", "smg"] {
+            for i in 0..=100 {
+                let t = pop * 1.5 * i as f32 / 100.0;
+                let s = weapon_slots_font_size_for(t, id);
+                assert!(s.is_finite(), "id={id} timer={t} size={s}");
+                assert!(
+                    (14.0 - 1e-5..=max_bound).contains(&s),
+                    "id={id} timer={t} size={s} out of bounds"
+                );
+                assert_eq!(
+                    s,
+                    weapon_slots_font_size_for(t, id),
+                    "id={id} timer={t} not deterministic"
+                );
+            }
+        }
+        let _ = amp;
     }
 
     #[test]
