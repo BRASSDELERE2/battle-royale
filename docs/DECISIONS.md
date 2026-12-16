@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#905)
+## Client feature/graphics pass (2026-12-15, PRs #394-#907)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -5439,6 +5439,31 @@
   `mote_twinkle_rate_scale_varies_bounded_and_deterministic` and
   `mote_tempo_helpers_keep_phase_vary_rate_and_sync` added (existing tests
   unchanged; 843 tests at merge).
+- **Zone banner fade-tail upward exit float (#907)**: `hud.rs` adds
+  documented public constant `ZONE_BANNER_EXIT_PX: f32 = 6.0` right after
+  `ZONE_BANNER_SLIDE_PX` (10.0) and documented pure
+  `pub fn zone_banner_exit_px(timer: f32) -> f32` right after
+  `zone_banner_slide_px`: non-finite `timer` returns 0.0; otherwise
+  `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)` (`ZONE_BANNER_FADE_S`
+  = 0.6) and it returns `ZONE_BANNER_EXIT_PX * (1.0 - remaining /
+  ZONE_BANNER_FADE_S)`. The banner holds its resting height while `timer >=
+  0.6`, drifts linearly upward from 0 to 6 px as the timer runs from the
+  start of the fade tail (0.6 s) down to 0, and clamps at 6 px for negative
+  timers; bounded `0.0..=6.0` px, non-increasing as `timer` grows, finite
+  and deterministic. Wired in `update_hud`'s zone banner block: after
+  `let slide = zone_banner_slide_px(hud.zone_banner_timer, ZONE_BANNER_S);`
+  it adds `let exit = zone_banner_exit_px(hud.zone_banner_timer);` and
+  computes `let target = Val2::new(Val::Px(0.0), Val::Px(-(slide + exit)));`
+  (negative Y = upward drift on screen during the fade tail), so fading
+  warnings lift away rather than just dissolving in place; the 0.3 s
+  slide-in pop window (`ZONE_BANNER_POP_S`, ends at timer 2.2 for the base
+  2.5 s duration) never overlaps the 0.6 s fade tail. Banner colour/tint/
+  pulse (`zone_banner_color_at`), text, font-size pop, visibility, hidden
+  branch and other HUD panels unchanged. Module docs zone-banner bullet and
+  constant/helper docs updated; tests
+  `zone_banner_exit_px_drifts_up_and_guards` and
+  `zone_banner_exit_px_composes_with_slide_in` added, existing tests
+  unchanged (845 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
