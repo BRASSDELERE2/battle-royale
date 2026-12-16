@@ -747,7 +747,18 @@ Working, in the current build:
   speed — so straight-up and diagonal pulls widen the view, while normal
   walking, sprinting and jumping stay horizontal-only), a subtle roll lean
   during slides (easing to about -3.4 deg and back at 9/s, exact old
-  rotation when not sliding), a slight strafe bank (up to 0.02 rad /
+  rotation when not sliding; the slide camera-tilt easing rate now scales
+  per weapon via `slide_tilt_response_scale(weapon_id)` (sniper 0.85,
+  shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0; bounded
+  [0.8, 1.3]) through `slide_tilt_step_for(current, target, dt,
+  weapon_id)`, which scales only positive finite `dt` and delegates to
+  unchanged `slide_tilt_step` (all guards and the 0.0..=1.0 clamp
+  preserved; easing rate `SLIDE_TILT_RESPONSE_PER_S * scale` = 9.0/s *
+  scale, so heavy weapons lean into and out of the slide roll a little
+  slower while the SMG snaps quicker, and rifle/unknown/empty ids
+  reproduce `slide_tilt_step` exactly), wired into `update_viewmodel`,
+  with roll amplitude `SLIDE_ROLL_RAD`, `slide_camera_roll` and offsets
+  unchanged), a slight strafe bank (up to 0.02 rad /
   ~1.15 deg, eased in `update_camera` and shared by the world and
   viewmodel cameras), taking health damage briefly flinches both cameras
   down (up to 0.012 rad / ~0.69 deg pitch) with a tiny roll (up to 0.008
