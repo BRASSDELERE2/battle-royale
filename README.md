@@ -1981,6 +1981,21 @@ Working, in the current build:
   so the anchor rocks quickly as it pops in and rings down to the plain
   reverse Y-spin rest orientation; attach pop/glow, attach-age logic,
   visibility, translation, scale pop and the aim marker stay unchanged.
+  On a fresh attach the cyan anchor marker also twirls in with an ease-out
+  spin-in boost via `grapple_anchor_attach_spin_boost(age)`: the steady
+  reverse Y spin receives an extra cumulative angle rising with
+  `u * (2 - u)` (u = `(age / 0.22).clamp(0, 1)`,
+  `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22`) from 0.0 to
+  `GRAPPLE_ANCHOR_ATTACH_SPIN_AMP_RAD = 1.2` rad over the same 0.22 s
+  window - about 10.9 rad/s of extra spin at attach tapering linearly to 0
+  so it joins the steady reverse Y spin smoothly - then keeps that phase
+  offset; non-finite age returns 0.0, bounded 0..=1.2 rad, non-decreasing.
+  `update_grapple_anchor` computes
+  `spin_boost = grapple_anchor_attach_spin_boost(*attach_age)` alongside
+  pop and wobble and sets `tf.rotation =
+  Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost) *
+  Quat::from_rotation_x(wobble_x) * Quat::from_rotation_z(wobble_z)`,
+  while attach pop/glow/wobble and the aim marker stay unchanged.
   While attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
   (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s via
