@@ -236,7 +236,12 @@
 //!   timers; non-finite timer returns 0 px), composed on
 //!   `UiTransform.translation` y as `-(slide + exit)` (negative Y = upward on
 //!   screen), so fading warnings lift away rather than just dissolving in
-//!   place; alpha/tint/font/slide behaviour unchanged.
+//!   place. In sync with that upward exit float and fade, during the same
+//!   final `ZONE_BANNER_FADE_S` (0.6 s) fade tail the banner's font size also
+//!   recedes linearly by up to [`ZONE_BANNER_EXIT_SHRINK_FRAC`] (10%, from
+//!   26 px down to 23.4 px at expiry) via the pure guarded
+//!   [`zone_banner_exit_shrink_scale`]`(timer)` multiplier composed with the
+//!   unchanged [`zone_banner_font_size`] pop.
 //! - Equip toast: `LocalPlayer.weapon.id`/`.name`; a change in the
 //!   observed id (1/2/3 keys, Q previous, or a server-confirmed pickup)
 //!   shows `EQUIPPED  {NAME}  ({mag} MAG, {dmg} DMG, {MODE}, {reload:.1}S
@@ -576,6 +581,12 @@ pub const ZONE_BANNER_SLIDE_PX: f32 = 10.0;
 /// pixels via [`zone_banner_exit_px`], so fading warnings lift away rather
 /// than just dissolving in place.
 pub const ZONE_BANNER_EXIT_PX: f32 = 6.0;
+/// Fractional font-size recede of the zone shrink warning banner during its
+/// final fade-out tail: as the banner fades over [`ZONE_BANNER_FADE_S`] its
+/// font size also shrinks linearly by up to this fraction (10%, 26 px ->
+/// 23.4 px) via [`zone_banner_exit_shrink_scale`], so it recedes softly as
+/// it lifts away.
+pub const ZONE_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
 /// identical to the previous inline colour. Interpolated toward
 /// [`ZONE_BANNER_TINT_CREST_RGB`] by [`zone_banner_tint_at`].
@@ -1371,6 +1382,26 @@ pub fn zone_banner_exit_px(timer: f32) -> f32 {
     }
     let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
     ZONE_BANNER_EXIT_PX * (1.0 - remaining / ZONE_BANNER_FADE_S)
+}
+
+/// Font-size recede multiplier of the zone shrink warning banner during its
+/// fade-out tail at remaining `timer` seconds: non-finite `timer` returns 1.0
+/// (no shrink); otherwise `remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S)`
+/// and returns `1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * (1.0 - remaining /
+/// ZONE_BANNER_FADE_S)`, so the banner keeps full size while `timer >=
+/// ZONE_BANNER_FADE_S` (0.6 s) and recedes linearly to `1.0 -
+/// ZONE_BANNER_EXIT_SHRINK_FRAC` (0.90) as the timer runs from the start of
+/// the fade tail down to 0 (clamping at 0.90 for negative timers).
+/// Multiplied with the unchanged [`zone_banner_font_size`]`(timer, duration)`
+/// pop when driving the pooled node's `FontSize`. Always finite, bounded
+/// `[1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC, 1.0]` (0.90..=1.0), positive,
+/// non-decreasing as `timer` grows, deterministic. Pure.
+pub fn zone_banner_exit_shrink_scale(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, ZONE_BANNER_FADE_S);
+    1.0 - ZONE_BANNER_EXIT_SHRINK_FRAC * (1.0 - remaining / ZONE_BANNER_FADE_S)
 }
 
 /// sRGB tint of the zone shrink warning banner at time `t` seconds: a sine
@@ -5429,7 +5460,11 @@ fn update_hud(
     // ZONE_BANNER_POP_S via UiTransform. During the fade tail it also drifts
     // upward by up to ZONE_BANNER_EXIT_PX px (zone_banner_exit_px): the
     // translation y is -(slide + exit) (negative Y = upward on screen), so
-    // fading warnings lift away rather than just dissolving in place.
+    // fading warnings lift away rather than just dissolving in place. In sync
+    // with that upward exit float and fade, during the same fade tail its font
+    // size also recedes linearly by up to ZONE_BANNER_EXIT_SHRINK_FRAC (10%,
+    // 26 px down to 23.4 px at expiry) via zone_banner_exit_shrink_scale
+    // multiplied onto the pop font size.
     for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p5() {
         if hide_hud || hud.zone_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -5440,8 +5475,12 @@ fn update_hud(
             }
             color.0 = zone_banner_color_at(hud.zone_banner_timer, ZONE_BANNER_S, t);
             // Shrink-start size pop: peaks when the banner arms and decays
-            // linearly back to the base size over the pop window.
-            let next = FontSize::Px(zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S));
+            // linearly back to the base size over the pop window; in the fade
+            // tail the synced exit shrink recedes it softly.
+            let next = FontSize::Px(
+                zone_banner_font_size(hud.zone_banner_timer, ZONE_BANNER_S)
+                    * zone_banner_exit_shrink_scale(hud.zone_banner_timer),
+            );
             if font.font_size != next {
                 font.font_size = next;
             }
@@ -10710,6 +10749,120 @@ mod tests {
             assert_eq!(combined.to_bits(), again.to_bits(), "i={i}");
             if i == 0 {
                 assert!((combined - -exit).abs() < 1e-5, "combined={combined}");
+            }
+        }
+    }
+
+    #[test]
+    fn zone_banner_exit_shrink_scale_recedes_in_fade_and_guards() {
+        let frac = ZONE_BANNER_EXIT_SHRINK_FRAC;
+        let fade = ZONE_BANNER_FADE_S;
+        let ttl = ZONE_BANNER_S;
+        assert!((frac - 0.10).abs() < 1e-6, "frac={frac}");
+        assert!((fade - 0.6).abs() < 1e-6, "fade={fade}");
+        assert!((ttl - 2.5).abs() < 1e-6, "ttl={ttl}");
+        assert!(frac > 0.0 && frac < 0.5, "frac={frac}");
+        assert!(fade > 0.0 && fade < ttl, "fade={fade} ttl={ttl}");
+
+        // Non-finite timers never shrink.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_banner_exit_shrink_scale(bad), 1.0, "timer={bad}");
+        }
+        // Full size while alive and right at the start of the fade tail.
+        for timer in [ttl, 1.5, fade + 0.2, fade] {
+            let got = zone_banner_exit_shrink_scale(timer);
+            assert!((got - 1.0).abs() < 1e-6, "timer={timer} got={got}");
+        }
+        // Expiry and negative timers clamp at the full recede.
+        let zero = zone_banner_exit_shrink_scale(0.0);
+        assert!((zero - (1.0 - frac)).abs() < 1e-5, "zero={zero}");
+        let neg = zone_banner_exit_shrink_scale(-0.3);
+        assert!((neg - (1.0 - frac)).abs() < 1e-5, "neg={neg}");
+        // Linear recede through the fade tail: 75% remaining -> 25% shrunk.
+        let q3 = zone_banner_exit_shrink_scale(fade * 0.75);
+        assert!((q3 - (1.0 - frac * 0.25)).abs() < 1e-5, "q3={q3}");
+        let half = zone_banner_exit_shrink_scale(fade * 0.5);
+        assert!((half - (1.0 - frac * 0.5)).abs() < 1e-5, "half={half}");
+        let q1 = zone_banner_exit_shrink_scale(fade * 0.25);
+        assert!((q1 - (1.0 - frac * 0.75)).abs() < 1e-5, "q1={q1}");
+
+        // Ascending sweep: finite, bounded, deterministic and non-decreasing
+        // as timer grows (shrink eases off as the timer rises).
+        let mut prev = zone_banner_exit_shrink_scale(0.0);
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let a = zone_banner_exit_shrink_scale(timer);
+            assert!(a.is_finite(), "i={i} a={a}");
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&a),
+                "i={i} timer={timer} a={a}"
+            );
+            if i > 0 {
+                assert!(prev <= a + 1e-6, "i={i} prev={prev} a={a}");
+            }
+            prev = a;
+            assert_eq!(
+                a.to_bits(),
+                zone_banner_exit_shrink_scale(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn zone_banner_exit_shrink_scale_composes_with_font_pop() {
+        let base = ZONE_BANNER_BASE_FONT_PX;
+        let amp = ZONE_BANNER_POP_SCALE_AMP;
+        let frac = ZONE_BANNER_EXIT_SHRINK_FRAC;
+        let fade = ZONE_BANNER_FADE_S;
+        let ttl = ZONE_BANNER_S;
+        let pop = ZONE_BANNER_POP_S;
+        // The arming size pop settles before the fade tail begins.
+        assert!(ttl - pop > fade, "ttl={ttl} pop={pop} fade={fade}");
+
+        let size =
+            |timer: f32| zone_banner_font_size(timer, ttl) * zone_banner_exit_shrink_scale(timer);
+        assert!(
+            (size(ttl) - base * (1.0 + amp)).abs() < 1e-4,
+            "arm={}",
+            size(ttl)
+        );
+        assert!(
+            (size(ttl - pop) - base).abs() < 1e-4,
+            "pop_end={}",
+            size(ttl - pop)
+        );
+        assert!(
+            (size(fade) - base).abs() < 1e-4,
+            "fade_start={}",
+            size(fade)
+        );
+        assert!(
+            (size(fade * 0.5) - base * (1.0 - frac * 0.5)).abs() < 1e-4,
+            "mid_fade={}",
+            size(fade * 0.5)
+        );
+        assert!(
+            (size(0.0) - base * (1.0 - frac)).abs() < 1e-4,
+            "expiry={}",
+            size(0.0)
+        );
+
+        let peak = base * (1.0 + amp);
+        for i in 0..=100 {
+            let timer = ttl * i as f32 / 100.0;
+            let s = size(timer);
+            assert!(s.is_finite(), "i={i} s={s}");
+            assert!(
+                (base * (1.0 - frac) - 1e-4..=peak + 1e-4).contains(&s),
+                "i={i} timer={timer} s={s}"
+            );
+            assert_eq!(s.to_bits(), size(timer).to_bits(), "i={i} timer={timer}");
+            // During the fade tail the size shrinks as the timer falls, i.e.
+            // it is non-decreasing as the timer grows.
+            if i > 0 && timer <= fade {
+                let prev = size(ttl * (i - 1) as f32 / 100.0);
+                assert!(prev <= s + 1e-6, "i={i} timer={timer} prev={prev} s={s}");
             }
         }
     }
