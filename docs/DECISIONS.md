@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1048)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1050)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7748,6 +7748,43 @@
   `particle_tumble_angle_scales_eased_settle_smoothly` and
   `particle_tumble_angle_scales_eased_match_legacy_at_ends_and_ease_spin_rate`
   added (existing vfx tests unchanged; 1000 tests at merge).
+- **Cubic smoothstep viewmodel recoil and dry-fire display weights (#1050)**:
+  `game.rs` adds two documented pure guarded public helpers:
+  `viewmodel_recoil_weight_eased(recoil: f32) -> f32` and
+  `dry_fire_weight_eased(kick: f32) -> f32`. Recoil: non-finite -> 0.0;
+  otherwise `r = recoil.clamp(0.0, 1.5)` and for `r <= 1.0` it returns
+  cubic smoothstep `r * r * (3.0 - 2.0 * r)` with zero slope at rest and at
+  1.0, while `r > 1.0` returns `r` unchanged so the linear excess preserves
+  the heavy-weapon peak amplitudes (sniper 1.35, shotgun 1.25); values
+  `0.25` -> 0.15625, `0.5` -> 0.5, `0.75` -> 0.84375, `1.0` -> 1.0, `1.25`
+  -> 1.25, `1.35` -> 1.35, `1.5` -> 1.5, inputs above 1.5 clamp to 1.5;
+  bounded 0.0..=1.5, non-decreasing, finite, deterministic, pure. Dry fire:
+  non-finite -> 0.0; otherwise `k = kick.clamp(0.0, 1.0)` and
+  `k * k * (3.0 - 2.0 * k)` (zero slope at rest and full); values `0.25` ->
+  0.15625, `0.5` -> 0.5, `0.75` -> 0.84375, `1.0`/`1.5` -> 1.0; bounded
+  0.0..=1.0, non-decreasing, finite, deterministic, pure. Raw stored
+  `local.recoil` and `local.dry_fire_kick` weights still decay linearly per
+  frame through the unchanged `viewmodel_kick_decay` (`RECOIL_DECAY_PER_S =
+  5.0`/s scaled by `viewmodel_kick_recovery_scale`: sniper 0.85, shotgun
+  0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0) and
+  `dry_fire_kick_decay_for` (`DRY_FIRE_KICK_DECAY_PER_S = 7.0`/s scaled by
+  `dry_fire_recovery_scale`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25,
+  rifle/unknown 1.0), set at fire via `viewmodel_kick_scale` (sniper 1.35,
+  shotgun 1.25, lmg 0.8, smg 0.55, rifle 1.0) and dry fire (1.0).
+  `update_viewmodel` maps only the display weights:
+  `viewmodel_dry_fire_offset(dry_fire_weight_eased(local.dry_fire_kick),
+  &local.weapon.id)` and
+  `let recoil_w = viewmodel_recoil_weight_eased(local.recoil);` used for
+  `- fwd * recoil_w * 0.06` and `+ up * recoil_w * 0.02`. Composition:
+  `viewmodel_dry_fire_offset(dry_fire_weight_eased(0.25), "rifle")` =
+  (0.0028125, 0.001875) m and for 0.75/sniper = (0.018984375, 0.01265625) m.
+  Existing pure mapping/decay helpers (`viewmodel_kick_decay`,
+  `dry_fire_kick_decay`, `dry_fire_kick_offset`, `viewmodel_dry_fire_offset`,
+  etc.) keep their bodies/signatures and stay runtime-used with eased
+  weights. Module, struct and helper docs updated; tests
+  `viewmodel_weight_eased_settles_smoothly` and
+  `viewmodel_weight_eased_matches_legacy_and_composes_offsets` added
+  (existing game tests unchanged; 1002 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

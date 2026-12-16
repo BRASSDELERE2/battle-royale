@@ -2268,8 +2268,22 @@ Working, in the current build:
   `local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick, dt,
   &local.weapon.id)`, with the dry-fire amplitude scaling
   (`viewmodel_dry_fire_scale`, `viewmodel_dry_fire_offset`) and
-  `DRY_FIRE_DIP_M` / `DRY_FIRE_BACK_M` constants unchanged, while the
-  viewmodel look sway, strafe lag and
+  `DRY_FIRE_DIP_M` / `DRY_FIRE_BACK_M` constants unchanged. The raw stored
+  kick weight keeps decaying linearly per frame (7/s base, scaled by
+  `dry_fire_recovery_scale`), while only the display weight is mapped through
+  the pure guarded cubic smoothstep helper `dry_fire_weight_eased(kick)`
+  (non-finite -> 0.0; otherwise `k = kick.clamp(0.0, 1.0)` and
+  `k * k * (3.0 - 2.0 * k)`: `0.0` -> `0.0`, `0.25` -> `0.15625`, `0.5` ->
+  `0.5`, `0.75` -> `0.84375`, `1.0`/`1.5` -> `1.0`; zero slope at rest and
+  full weight; bounded 0.0..=1.0, non-decreasing, finite, deterministic),
+  wired into `update_viewmodel` as
+  `viewmodel_dry_fire_offset(dry_fire_weight_eased(local.dry_fire_kick),
+  &local.weapon.id)` so eased quarter-weight rifle sits at (0.0028125,
+  0.001875) m down/back and eased three-quarter sniper at (0.018984375,
+  0.01265625) m, while the legacy `dry_fire_kick_decay`,
+  `dry_fire_kick_decay_for`, `dry_fire_kick_offset` and
+  `viewmodel_dry_fire_offset` helpers keep their bodies/signatures unchanged;
+  the viewmodel look sway, strafe lag and
   airborne lag offsets all scale per equipped weapon too (sniper 1.2x most
   trailing, LMG 1.15x, shotgun 1.1x, SMG 0.85x snappiest, rifle/unknown 1.0x),
   keeping every easing/target guard and the exact zero resting pose, and the
@@ -2282,10 +2296,24 @@ Working, in the current build:
   clamping `recoil` to `0.0..=1.5`, mapping non-finite recoil to 0.0,
   leaving the clamped weight unchanged on non-finite or non-positive `dt`
   and flooring at 0.0, wired into `update_viewmodel` as
-  `local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id)`
-  while the initial kick weight `viewmodel_kick_scale` and the viewmodel
-  recoil pose offsets stay unchanged, the viewmodel
-  walk-bob amplitude scales per weapon (sniper 0.75x steadiest, LMG 0.85x,
+  `local.recoil = viewmodel_kick_decay(local.recoil, dt, &local.weapon.id)`,
+  while the raw stored `local.recoil` weight still decays linearly per frame
+  and only the display weight is mapped through the pure guarded piecewise
+  smoothstep helper `viewmodel_recoil_weight_eased(recoil)` (non-finite ->
+  0.0; otherwise `r = recoil.clamp(0.0, 1.5)`: for `r <= 1.0` returns
+  `r * r * (3.0 - 2.0 * r)` with zero slope at rest and at 1.0, and for
+  `r > 1.0` returns `r` unchanged so the linear excess preserves the
+  heavy-weapon peak amplitudes: `0.0` -> `0.0`, `0.25` -> `0.15625`, `0.5` ->
+  0.5, `0.75` -> `0.84375`, `1.0` -> 1.0, `1.25` -> 1.25, `1.35` -> 1.35,
+  `1.5` -> 1.5, values above 1.5 clamp to 1.5; bounded 0.0..=1.5,
+  non-decreasing, finite, deterministic), wired into `update_viewmodel` as
+  `let recoil_w = viewmodel_recoil_weight_eased(local.recoil)` driving
+  `- fwd * recoil_w * 0.06` and `+ up * recoil_w * 0.02` while the initial
+  kick weight `viewmodel_kick_scale` (sniper 1.35, shotgun 1.25, rifle 1.0,
+  lmg 0.8, smg 0.55) and the legacy linear helpers (`viewmodel_kick_decay`,
+  `dry_fire_kick_decay`, `dry_fire_kick_offset`, `viewmodel_dry_fire_offset`)
+  stay unchanged and the viewmodel recoil pose offsets stay unchanged, the
+  viewmodel walk-bob amplitude scales per weapon (sniper 0.75x steadiest, LMG 0.85x,
   shotgun 0.9x, SMG 1.15x
   liveliest, rifle/unknown 1.0x) while the camera bob stays unchanged, the
   idle breathing sway amplitude also scales per equipped weapon (sniper 0.75x
