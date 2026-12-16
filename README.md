@@ -176,6 +176,19 @@ Working, in the current build:
   changed. Splash text, re-roll logic
   (`reroll_splash_on_main_open` / `next_splash`), scale pulse, tint
   breath, rotation sway, font, shadow and all buttons/screens are unchanged;
+  active, unpressed, hovered or keyboard-selected menu buttons now also
+  gently breathe around their hover scale via pure guarded
+  `menu_button_pulse_scale(t)` = `1.0 + 0.02 * sin(t * 4.0)` (amplitude
+  `MENU_BTN_PULSE_AMP = 0.02`, rate `MENU_BTN_PULSE_RAD_PER_S = 4.0` rad/s,
+  non-finite time resting at exactly 1.0; bounded 0.98..=1.02, period
+  TAU/4.0, ~1.57 s) through pure
+  `menu_button_animated_scale(active, selected, hovered, pressed, t)`,
+  which multiplies the static `menu_button_scale` value by the pulse only
+  while `active && (selected || hovered) && !pressed` (inactive, resting and
+  pressed buttons return the exact static scale); `style_menu_buttons` takes
+  `time: Res<Time>` and calls it with `time.elapsed_secs()`, while
+  `menu_button_scale`, button colours, hover sound tracking and
+  `next_hovered` stay unchanged;
   rows:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent

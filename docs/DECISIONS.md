@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#813)
+## Client feature/graphics pass (2026-12-15, PRs #394-#815)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4223,6 +4223,32 @@
   least 90% of the sprint FOV kick: smg 13, rifle 17, lmg 18, shotgun 19,
   sniper 20, asserted exact; existing tests unchanged; 742 + 2 = 744 tests
   at merge).
+- **Menu button hover pulse (#815)**: `menu.rs` adds
+  `pub const MENU_BTN_PULSE_AMP: f32 = 0.02` and
+  `pub const MENU_BTN_PULSE_RAD_PER_S: f32 = 4.0` right after
+  `MENU_BTN_SCALE_PRESSED`, plus pure
+  `pub fn menu_button_pulse_scale(t: f32) -> f32` right after
+  `menu_button_scale`: non-finite `t` returns 1.0, otherwise
+  `1.0 + MENU_BTN_PULSE_AMP * sin(t * MENU_BTN_PULSE_RAD_PER_S)` (bounded
+  0.98..=1.02, positive, period `TAU / 4.0` ~1.57 s, crest 1.02 at
+  `FRAC_PI_2 / 4.0`, trough 0.98 at `3 * FRAC_PI_2 / 4.0`, finite and
+  deterministic). Also adds pure `pub fn menu_button_animated_scale(active,
+  selected, hovered, pressed, t) -> f32` right after it: takes
+  `base = menu_button_scale(active, selected, hovered, pressed)` and
+  multiplies by `menu_button_pulse_scale(t)` only while
+  `active && (selected || hovered) && !pressed` (active, unpressed, hovered
+  or keyboard-selected buttons breathe around their hover scale); every
+  other combination (inactive, rest, pressed) returns the static
+  `menu_button_scale` value exactly. `style_menu_buttons` now takes
+  `time: Res<Time>`, computes `let t = time.elapsed_secs();` before the loop
+  and calls `menu_button_animated_scale(active, selected, hovered.0,
+  pressed, t)` in place of `menu_button_scale(...)`; button colours
+  (`btn_color`), hover sound tracking and `next_hovered` stay untouched,
+  and `menu_button_scale` is unchanged. Module docs (hover/pressed scale
+  note), `style_menu_buttons` doc comment and constant/helper docs updated;
+  tests `menu_button_pulse_scale_bounded_periodic_and_guards` and
+  `menu_button_animated_scale_pulses_only_active_unpressed` added (existing
+  tests unchanged; 746 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
