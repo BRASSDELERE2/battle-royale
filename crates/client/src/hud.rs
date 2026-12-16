@@ -317,29 +317,36 @@
 //!   23.4 px, rifle/unknown/empty 1.0 peak 24.0 px at factor 1.2,
 //!   [`EQUIP_TOAST_POP_SCALE_AMP`]).
 //!   The toast also slides up into place at arm time via the pure guarded
-//!   [`equip_toast_slide_px`]`(timer, duration)` helper: at arm
-//!   (`timer = duration`) it starts [`EQUIP_TOAST_SLIDE_PX`] (12 px) below
-//!   its resting position and slides linearly up to 0 over
-//!   [`EQUIP_TOAST_POP_S`] (0.25 s, settled by timer 1.55 for the base
-//!   duration), written to the pooled node's `UiTransform.translation` y as
-//!   `+slide` (positive Y = downward because screen Y grows downward);
-//!   non-finite or settled timers/durations return 0 px, bounded
-//!   `0.0..=EQUIP_TOAST_SLIDE_PX`. During the final `EQUIP_TOAST_FADE_S`
-//!   seconds of its fade tail the toast also drifts upward by up to
-//!   [`EQUIP_TOAST_EXIT_PX`] (6 px) via the pure guarded
-//!   [`equip_toast_exit_px`] helper (0 while `timer >= EQUIP_TOAST_FADE_S`,
-//!   linear to 6 px as `timer` falls to 0, clamping at 6 px for negative
-//!   timers; non-finite timer -> 0.0), subtracted from the slide offset on
-//!   `UiTransform.translation` y as `slide - exit` (negative Y = upward), so
-//!   fading labels lift away rather than just dissolving in place. In sync
-//!   with that upward exit float and fade, during the same final
-//!   `EQUIP_TOAST_FADE_S` (0.5 s) fade tail the toast's font size also
-//!   recedes linearly by up to [`EQUIP_TOAST_EXIT_SHRINK_FRAC`] (10%, from
-//!   20 px down to 18 px at expiry) via the pure guarded
-//!   [`equip_toast_exit_shrink_scale`]`(timer)` multiplier composed with the
-//!   runtime eased per-weapon [`equip_toast_font_size_for_eased`] pop (the
-//!   legacy linear [`equip_toast_font_size_for`] stays unchanged for
-//!   compatibility and tests).
+//!   runtime [`equip_toast_slide_px_eased`]`(timer, duration)` helper (a
+//!   quadratic ease-out): at arm (`timer = duration`) it starts
+//!   [`EQUIP_TOAST_SLIDE_PX`] (12 px) below its resting position and eases
+//!   out to 0 over [`EQUIP_TOAST_POP_S`] (0.25 s, settled by timer 1.55 for
+//!   the base duration, faster initial settle and zero slope at the end,
+//!   6.75 / 3.0 / 0.75 px at 25 / 50 / 75% of the window vs the legacy
+//!   linear 9.0 / 6.0 / 3.0 px), written to the pooled node's
+//!   `UiTransform.translation` y as `+slide` (positive Y = downward because
+//!   screen Y grows downward); non-finite or settled timers/durations return
+//!   0 px, bounded `0.0..=EQUIP_TOAST_SLIDE_PX`. The legacy linear
+//!   [`equip_toast_slide_px`] helper stays unchanged for compatibility and
+//!   tests. During the final `EQUIP_TOAST_FADE_S` seconds of its fade tail
+//!   the toast also drifts upward by up to [`EQUIP_TOAST_EXIT_PX`] (6 px)
+//!   via the pure guarded [`equip_toast_exit_px_eased`] helper (a cubic
+//!   smoothstep with zero velocity at the start and expiry of the tail: 0
+//!   while `timer >= EQUIP_TOAST_FADE_S`, easing to 6 px as `timer` falls to
+//!   0 and clamping at 6 px for negative timers; non-finite timer -> 0.0),
+//!   subtracted from the slide offset on `UiTransform.translation` y as
+//!   `slide - exit` (negative Y = upward), so fading labels lift away rather
+//!   than just dissolving in place. The legacy linear [`equip_toast_exit_px`]
+//!   stays unchanged for compatibility and tests. In sync with that upward
+//!   exit float and fade, during the same final `EQUIP_TOAST_FADE_S` (0.5 s)
+//!   fade tail the toast's font size also recedes by up to
+//!   [`EQUIP_TOAST_EXIT_SHRINK_FRAC`] (10%, from 20 px down to 18 px) on a
+//!   cubic smoothstep via the pure guarded runtime
+//!   [`equip_toast_exit_shrink_scale_eased`]`(timer)` multiplier composed
+//!   with the runtime eased per-weapon [`equip_toast_font_size_for_eased`]
+//!   pop (the legacy linear [`equip_toast_exit_shrink_scale`] and
+//!   [`equip_toast_font_size_for`] stay unchanged for compatibility and
+//!   tests).
 //!   The mag/total-damage suffix matches the floor-loot pickup prompt's
 //!   stats ([`equip_toast_stats_line`]), and the stats suffix also matches
 //!   the pickup prompt's fire mode, reload time and headshot multiplier
@@ -748,20 +755,27 @@ pub const EQUIP_TOAST_POP_SCALE_AMP: f32 = 0.2;
 /// and tests) decays linearly over the same window.
 pub const EQUIP_TOAST_POP_S: f32 = 0.25;
 /// Vertical settle-slide distance (HUD px) of the equip toast: right when it
-/// arms the text sits this far below its resting position and slides
-/// linearly up to rest over [`EQUIP_TOAST_POP_S`] via
-/// [`equip_toast_slide_px`], in sync with the arm-time font-size pop.
+/// arms the text sits this far below its resting position and slides up to
+/// rest over [`EQUIP_TOAST_POP_S`] on a quadratic ease-out via the runtime
+/// [`equip_toast_slide_px_eased`] helper (faster initial settle, zero slope
+/// at the end), in sync with the arm-time font-size pop. The legacy linear
+/// [`equip_toast_slide_px`] stays unchanged for compatibility and tests.
 pub const EQUIP_TOAST_SLIDE_PX: f32 = 12.0;
 /// Upward exit-float distance (HUD px) of the equip toast during its
 /// fade-out tail: while the toast fades over its last
 /// [`EQUIP_TOAST_FADE_S`] seconds it also drifts up by up to this many
-/// pixels via [`equip_toast_exit_px`], so fading labels lift away rather
-/// than just dissolving in place.
+/// pixels on a cubic smoothstep via the runtime [`equip_toast_exit_px_eased`]
+/// helper (zero velocity at the start and expiry of the tail), so fading
+/// labels lift away rather than just dissolving in place. The legacy linear
+/// [`equip_toast_exit_px`] stays unchanged for compatibility and tests.
 pub const EQUIP_TOAST_EXIT_PX: f32 = 6.0;
 /// Fractional font-size recede of the equip toast during its final fade-out
 /// tail: as the toast fades over [`EQUIP_TOAST_FADE_S`] its font size also
-/// shrinks linearly by up to this fraction (10%, 20 px to 18 px) via
-/// [`equip_toast_exit_shrink_scale`], so it recedes softly as it lifts away.
+/// shrinks by up to this fraction (10%, 20 px to 18 px) on a cubic
+/// smoothstep via the runtime [`equip_toast_exit_shrink_scale_eased`]
+/// helper, so it recedes softly as it lifts away. The legacy linear
+/// [`equip_toast_exit_shrink_scale`] stays unchanged for compatibility and
+/// tests.
 pub const EQUIP_TOAST_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Match-start "FIGHT!" banner: total lifetime (seconds) of the big gold
 /// centre label after the lobby countdown ends (lobby state 1 -> 2). Its
@@ -1863,6 +1877,9 @@ pub fn equip_toast_font_size_for_eased(timer: f32, duration: f32, weapon_id: &st
 /// and settled/expired/negative timers return 0.0. Always finite, bounded
 /// `0.0..=EQUIP_TOAST_SLIDE_PX`, non-decreasing as `timer` grows toward
 /// `duration`, deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_slide_px_eased`].
+#[allow(dead_code)] // legacy linear equip-toast slide curve kept for compatibility and tests; runtime uses equip_toast_slide_px_eased
 pub fn equip_toast_slide_px(timer: f32, duration: f32) -> f32 {
     if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
         return 0.0;
@@ -1870,6 +1887,32 @@ pub fn equip_toast_slide_px(timer: f32, duration: f32) -> f32 {
     let elapsed = (duration - timer).max(0.0);
     let t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
     EQUIP_TOAST_SLIDE_PX * (1.0 - t)
+}
+
+/// Eased runtime vertical settle-slide offset (HUD px, positive = downward /
+/// below rest) of the equip toast at remaining `timer` seconds out of
+/// `duration`: same guards as [`equip_toast_slide_px`] (non-finite `timer`
+/// or `duration`, or non-positive `duration`, returns 0.0). Otherwise
+/// `elapsed = (duration - timer).max(0.0)`,
+/// `t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`,
+/// and the quadratic ease-out returns `EQUIP_TOAST_SLIDE_PX * rest * rest`.
+/// Shares the exact arm offset [`EQUIP_TOAST_SLIDE_PX`] (12 px, including
+/// over-armed timers `timer > duration`) and the 0 px rest value once
+/// `elapsed >= EQUIP_TOAST_POP_S` with the legacy linear
+/// [`equip_toast_slide_px`], but settles faster right after arming and eases
+/// out with zero slope at the end of the pop window (at elapsed
+/// `EQUIP_TOAST_POP_S * 0.25` -> 6.75 px vs legacy 9.0 px, at 0.5 -> 3.0 px
+/// vs legacy 6.0 px, at 0.75 -> 0.75 px vs legacy 3.0 px). Always finite,
+/// bounded `0.0..=EQUIP_TOAST_SLIDE_PX`, non-increasing as `elapsed` grows
+/// (non-decreasing as `timer` grows toward `duration`), deterministic. Pure.
+pub fn equip_toast_slide_px_eased(timer: f32, duration: f32) -> f32 {
+    if !timer.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let elapsed = (duration - timer).max(0.0);
+    let t = (elapsed / EQUIP_TOAST_POP_S).clamp(0.0, 1.0);
+    let rest = 1.0 - t;
+    EQUIP_TOAST_SLIDE_PX * rest * rest
 }
 
 /// Upward exit-float offset (HUD px, positive = upward drift, applied by
@@ -1883,12 +1926,43 @@ pub fn equip_toast_slide_px(timer: f32, duration: f32) -> f32 {
 /// timer runs from the start of the fade tail down to 0 (clamping at 6 px
 /// for negative timers). Always finite, bounded `0.0..=EQUIP_TOAST_EXIT_PX`,
 /// non-increasing as `timer` grows, deterministic. Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_exit_px_eased`].
+#[allow(dead_code)] // legacy linear equip-toast exit-float curve kept for compatibility and tests; runtime uses equip_toast_exit_px_eased
 pub fn equip_toast_exit_px(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 0.0;
     }
     let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
     EQUIP_TOAST_EXIT_PX * (1.0 - remaining / EQUIP_TOAST_FADE_S)
+}
+
+/// Eased runtime upward exit-float offset (HUD px, positive = upward drift,
+/// subtracted from the settle slide on `UiTransform.translation` y) of the
+/// equip toast during its fade-out tail at remaining `timer` seconds:
+/// non-finite `timer` returns 0.0; otherwise
+/// `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)`,
+/// `f = (1.0 - remaining / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` returns
+/// `EQUIP_TOAST_EXIT_PX * s`. Shares the exact hold value 0 px while
+/// `timer >= EQUIP_TOAST_FADE_S` (0.5 s) and the full 6 px expiry value at
+/// `timer <= 0` (including negative timers) with the legacy linear
+/// [`equip_toast_exit_px`], and matches it at the fade-tail midpoint
+/// `timer = EQUIP_TOAST_FADE_S * 0.5` (3.0 px), but trails the linear ramp
+/// in the first half of the tail (at `timer = 0.375`, `f = 0.25`:
+/// 0.9375 px vs legacy 1.5 px) and leads it in the final quarter (at
+/// `timer = 0.125`, `f = 0.75`: 5.0625 px vs legacy 4.5 px), with zero
+/// velocity at the start and expiry of the tail. Always finite, bounded
+/// `0.0..=EQUIP_TOAST_EXIT_PX`, non-increasing as `timer` grows,
+/// deterministic. Pure.
+pub fn equip_toast_exit_px_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 0.0;
+    }
+    let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
+    let f = (1.0 - remaining / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    EQUIP_TOAST_EXIT_PX * s
 }
 
 /// Font-size recede multiplier of the equip toast during its fade-out tail at
@@ -1906,12 +1980,44 @@ pub fn equip_toast_exit_px(timer: f32) -> f32 {
 /// Always finite, bounded `[1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC, 1.0]`
 /// (0.90..=1.0), positive, non-decreasing as `timer` grows, deterministic.
 /// Pure.
+/// Legacy linear curve kept for compatibility and tests; runtime `update_hud`
+/// uses [`equip_toast_exit_shrink_scale_eased`].
+#[allow(dead_code)] // legacy linear equip-toast exit-shrink curve kept for compatibility and tests; runtime uses equip_toast_exit_shrink_scale_eased
 pub fn equip_toast_exit_shrink_scale(timer: f32) -> f32 {
     if !timer.is_finite() {
         return 1.0;
     }
     let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
     1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC * (1.0 - remaining / EQUIP_TOAST_FADE_S)
+}
+
+/// Eased runtime font-size recede multiplier of the equip toast during its
+/// fade-out tail at remaining `timer` seconds: non-finite `timer` returns
+/// 1.0; otherwise `remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S)`,
+/// `f = (1.0 - remaining / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0)`, and the
+/// cubic smoothstep `s = f * f * (3.0 - 2.0 * f)` returns `1.0 -
+/// EQUIP_TOAST_EXIT_SHRINK_FRAC * s`. Shares the exact hold value 1.0 while
+/// `timer >= EQUIP_TOAST_FADE_S` (0.5 s), the full recede `1.0 -
+/// EQUIP_TOAST_EXIT_SHRINK_FRAC` (0.90) at `timer <= 0`, and the midpoint
+/// `timer = EQUIP_TOAST_FADE_S * 0.5` (0.95) with the legacy linear
+/// [`equip_toast_exit_shrink_scale`], but recedes less in the first half of
+/// the tail (at `timer = 0.375`, `f = 0.25`: 0.984375 vs legacy 0.975) and
+/// more in the final quarter (at `timer = 0.125`, `f = 0.75`: 0.915625 vs
+/// legacy 0.925), with zero shrink velocity at the start and expiry of the
+/// tail. Composed with the runtime eased [`equip_toast_font_size_for_eased`]
+/// pop (the legacy linear [`equip_toast_font_size_for`] stays unchanged for
+/// compatibility and tests) when driving the pooled node's `FontSize`.
+/// Always finite, bounded `[1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC, 1.0]`
+/// (0.90..=1.0), positive, non-decreasing as `timer` grows, deterministic.
+/// Pure.
+pub fn equip_toast_exit_shrink_scale_eased(timer: f32) -> f32 {
+    if !timer.is_finite() {
+        return 1.0;
+    }
+    let remaining = timer.clamp(0.0, EQUIP_TOAST_FADE_S);
+    let f = (1.0 - remaining / EQUIP_TOAST_FADE_S).clamp(0.0, 1.0);
+    let s = f * f * (3.0 - 2.0 * f);
+    1.0 - EQUIP_TOAST_EXIT_SHRINK_FRAC * s
 }
 
 /// Single-line equip toast label: `EQUIPPED  {WEAPON NAME}` with the name
@@ -6402,16 +6508,18 @@ fn update_hud(
     // 20 px over EQUIP_TOAST_POP_S of toast age (same arm peak and rest as
     // the legacy linear curve, faster initial settle, zero slope at the end).
     // In sync with that pop, it slides up
-    // into place at arm time: equip_toast_slide_px px below rest (positive Y
-    // = downward) easing linearly to rest over EQUIP_TOAST_POP_S via
+    // into place at arm time: equip_toast_slide_px_eased px below rest
+    // (positive Y = downward) easing out quadratically to rest over
+    // EQUIP_TOAST_POP_S (faster initial settle, zero slope at the end) via
     // UiTransform. During the fade tail it also drifts upward by up to
-    // equip_toast_exit_px px: the translation y is slide - exit (negative Y =
-    // upward on screen), so fading labels lift away instead of dissolving in
-    // place while the settle slide, text and colour stay unchanged. In sync
-    // with that upward exit float and fade, during the same fade tail its
-    // font size also recedes linearly by up to EQUIP_TOAST_EXIT_SHRINK_FRAC
-    // (10%, 20 px down to 18 px at expiry) via equip_toast_exit_shrink_scale
-    // multiplied onto the pop font size.
+    // equip_toast_exit_px_eased px on a cubic smoothstep: the translation y
+    // is slide - exit (negative Y = upward on screen), so fading labels lift
+    // away instead of dissolving in place while the settle slide, text and
+    // colour stay unchanged. In sync with that upward exit float and fade,
+    // during the same fade tail its font size also recedes by up to
+    // EQUIP_TOAST_EXIT_SHRINK_FRAC (10%, 20 px down to 18 px at expiry) via
+    // the eased equip_toast_exit_shrink_scale_eased smoothstep multiplied
+    // onto the pop font size.
     for (mut text, mut color, mut vis, mut font, mut tr) in &mut panels_texts.p6() {
         if hide_hud || hud.equip_toast_timer <= 0.0 {
             *vis = Visibility::Hidden;
@@ -6441,19 +6549,20 @@ fn update_hud(
                     hud.equip_toast_timer,
                     EQUIP_TOAST_S,
                     &local.weapon.id,
-                ) * equip_toast_exit_shrink_scale(hud.equip_toast_timer),
+                ) * equip_toast_exit_shrink_scale_eased(hud.equip_toast_timer),
             );
             if font.font_size != next {
                 font.font_size = next;
             }
             // Synced settle slide plus fade-tail upward exit drift: positive
             // Y translation moves the toast down below its resting spot on
-            // screen (screen Y grows downward), easing linearly up to rest
-            // over the pop window; in the fade tail the exit float is
-            // subtracted (slide - exit; negative Y = upward), so fading
-            // labels lift away rather than just dissolving in place.
-            let slide = equip_toast_slide_px(hud.equip_toast_timer, EQUIP_TOAST_S);
-            let exit = equip_toast_exit_px(hud.equip_toast_timer);
+            // screen (screen Y grows downward), easing out quadratically up
+            // to rest over the pop window; in the fade tail the smoothstep
+            // exit float is subtracted (slide - exit; negative Y = upward),
+            // so fading labels lift away rather than just dissolving in
+            // place.
+            let slide = equip_toast_slide_px_eased(hud.equip_toast_timer, EQUIP_TOAST_S);
+            let exit = equip_toast_exit_px_eased(hud.equip_toast_timer);
             let target = Val2::new(Val::Px(0.0), Val::Px(slide - exit));
             if tr.translation != target {
                 tr.translation = target;
@@ -14097,6 +14206,258 @@ mod tests {
                 "i={i}"
             );
         }
+    }
+
+    #[test]
+    fn equip_toast_eased_slide_and_exit_settle_smoothly() {
+        let pop = EQUIP_TOAST_POP_S;
+        let slide_px = EQUIP_TOAST_SLIDE_PX;
+        let fade = EQUIP_TOAST_FADE_S;
+        let exit_px = EQUIP_TOAST_EXIT_PX;
+        let frac = EQUIP_TOAST_EXIT_SHRINK_FRAC;
+        let dur = EQUIP_TOAST_S;
+        assert!((pop - 0.25).abs() < 1e-6, "pop={pop}");
+        assert!((slide_px - 12.0).abs() < 1e-6, "slide_px={slide_px}");
+        assert!((fade - 0.5).abs() < 1e-6, "fade={fade}");
+        assert!((exit_px - 6.0).abs() < 1e-6, "exit_px={exit_px}");
+        assert!((frac - 0.10).abs() < 1e-6, "frac={frac}");
+        assert!((dur - 1.8).abs() < 1e-6, "dur={dur}");
+
+        // Slide guards: non-finite timers/durations and bad durations.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = equip_toast_slide_px_eased(bad, dur);
+            assert_eq!(got, 0.0, "timer={bad}");
+            let got = equip_toast_slide_px_eased(dur, bad);
+            assert_eq!(got, 0.0, "duration={bad}");
+        }
+        for bad in [0.0f32, -0.1] {
+            let got = equip_toast_slide_px_eased(dur, bad);
+            assert_eq!(got, 0.0, "duration={bad}");
+        }
+
+        // Slide values: full 12 px at arm and over-armed, quadratic ease-out.
+        let arm = equip_toast_slide_px_eased(dur, dur);
+        assert!((arm - 12.0).abs() < 1e-4, "arm={arm}");
+        let over = equip_toast_slide_px_eased(dur + 1.0, dur);
+        assert!((over - 12.0).abs() < 1e-4, "over={over}");
+        let q1 = equip_toast_slide_px_eased(dur - pop * 0.25, dur);
+        assert!(
+            (q1 - 12.0 * 0.5625).abs() < 1e-3,
+            "q1={q1} want={}",
+            12.0 * 0.5625
+        );
+        let half = equip_toast_slide_px_eased(dur - pop * 0.5, dur);
+        assert!((half - 3.0).abs() < 1e-4, "half={half}");
+        let q3 = equip_toast_slide_px_eased(dur - pop * 0.75, dur);
+        assert!((q3 - 0.75).abs() < 1e-4, "q3={q3}");
+        let end = equip_toast_slide_px_eased(dur - pop, dur);
+        assert!(end.abs() < 1e-4, "end={end}");
+        let past = equip_toast_slide_px_eased(dur - pop * 2.0, dur);
+        assert!(past.abs() < 1e-4, "past={past}");
+
+        // Sweep across the pop window: finite, bounded, non-increasing as
+        // elapsed grows, never above the legacy linear curve, deterministic.
+        let mut prev = f32::INFINITY;
+        for i in 0..=100 {
+            let elapsed = pop * 1.5 * i as f32 / 99.0;
+            let timer = dur - elapsed;
+            let v = equip_toast_slide_px_eased(timer, dur);
+            assert!(v.is_finite(), "i={i} v={v}");
+            assert!(
+                (-1e-4..=slide_px + 1e-4).contains(&v),
+                "i={i} elapsed={elapsed} v={v}"
+            );
+            assert!(v <= prev + 1e-4, "i={i} prev={prev} v={v}");
+            assert!(
+                v <= equip_toast_slide_px(timer, dur) + 1e-4,
+                "i={i} timer={timer} v={v} legacy={}",
+                equip_toast_slide_px(timer, dur)
+            );
+            prev = v;
+            assert_eq!(
+                v.to_bits(),
+                equip_toast_slide_px_eased(timer, dur).to_bits(),
+                "i={i}"
+            );
+        }
+
+        // Exit/shrink guards: non-finite timer -> exit 0.0, shrink 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(equip_toast_exit_px_eased(bad), 0.0, "timer={bad}");
+            assert_eq!(equip_toast_exit_shrink_scale_eased(bad), 1.0, "timer={bad}");
+        }
+        // Hold: no float and no shrink while timer >= fade.
+        for timer in [fade, 0.8, 1.2] {
+            let exit = equip_toast_exit_px_eased(timer);
+            assert!(exit.abs() < 1e-6, "timer={timer} exit={exit}");
+            let shrink = equip_toast_exit_shrink_scale_eased(timer);
+            assert!((shrink - 1.0).abs() < 1e-6, "timer={timer} shrink={shrink}");
+        }
+        // Expiry and negative timers clamp at full float and full recede.
+        for timer in [0.0f32, -0.2] {
+            let exit = equip_toast_exit_px_eased(timer);
+            assert!((exit - 6.0).abs() < 1e-6, "timer={timer} exit={exit}");
+            let shrink = equip_toast_exit_shrink_scale_eased(timer);
+            assert!(
+                (shrink - (1.0 - frac)).abs() < 1e-6,
+                "timer={timer} shrink={shrink}"
+            );
+        }
+        // Smoothstep quarter points.
+        let exit_q3 = equip_toast_exit_px_eased(fade * 0.75);
+        assert!((exit_q3 - 0.9375).abs() < 1e-4, "exit_q3={exit_q3}");
+        let shrink_q3 = equip_toast_exit_shrink_scale_eased(fade * 0.75);
+        assert!((shrink_q3 - 0.984375).abs() < 1e-5, "shrink_q3={shrink_q3}");
+        let exit_half = equip_toast_exit_px_eased(fade * 0.5);
+        assert!((exit_half - 3.0).abs() < 1e-4, "exit_half={exit_half}");
+        let shrink_half = equip_toast_exit_shrink_scale_eased(fade * 0.5);
+        assert!(
+            (shrink_half - 0.95).abs() < 1e-5,
+            "shrink_half={shrink_half}"
+        );
+        let exit_q1 = equip_toast_exit_px_eased(fade * 0.25);
+        assert!((exit_q1 - 5.0625).abs() < 1e-4, "exit_q1={exit_q1}");
+        let shrink_q1 = equip_toast_exit_shrink_scale_eased(fade * 0.25);
+        assert!((shrink_q1 - 0.915625).abs() < 1e-5, "shrink_q1={shrink_q1}");
+
+        // Sweep across the fade tail: exit non-increasing and shrink
+        // non-decreasing as timer grows, labelled bounds and deterministic.
+        let mut prev_exit = f32::INFINITY;
+        let mut prev_shrink = f32::NEG_INFINITY;
+        for i in 0..=100 {
+            let timer = fade * i as f32 / 99.0;
+            let exit = equip_toast_exit_px_eased(timer);
+            let shrink = equip_toast_exit_shrink_scale_eased(timer);
+            assert!(exit.is_finite(), "i={i} exit={exit}");
+            assert!(shrink.is_finite(), "i={i} shrink={shrink}");
+            assert!(
+                (-1e-5..=exit_px + 1e-5).contains(&exit),
+                "i={i} timer={timer} exit={exit}"
+            );
+            assert!(
+                (1.0 - frac - 1e-5..=1.0 + 1e-5).contains(&shrink),
+                "i={i} timer={timer} shrink={shrink}"
+            );
+            assert!(
+                exit <= prev_exit + 1e-6,
+                "i={i} prev={prev_exit} exit={exit}"
+            );
+            assert!(
+                shrink >= prev_shrink - 1e-6,
+                "i={i} prev={prev_shrink} shrink={shrink}"
+            );
+            prev_exit = exit;
+            prev_shrink = shrink;
+            assert_eq!(
+                exit.to_bits(),
+                equip_toast_exit_px_eased(timer).to_bits(),
+                "i={i}"
+            );
+            assert_eq!(
+                shrink.to_bits(),
+                equip_toast_exit_shrink_scale_eased(timer).to_bits(),
+                "i={i}"
+            );
+        }
+    }
+
+    #[test]
+    fn equip_toast_eased_slide_and_exit_match_legacy_and_settle_faster() {
+        let dur = EQUIP_TOAST_S;
+        let pop = EQUIP_TOAST_POP_S;
+        let fade = EQUIP_TOAST_FADE_S;
+
+        // Slide endpoints match the legacy linear curve exactly.
+        for timer in [dur, dur - pop, dur - pop * 2.0, 0.5, dur + 1.0] {
+            let eased = equip_toast_slide_px_eased(timer, dur);
+            let legacy = equip_toast_slide_px(timer, dur);
+            assert!(
+                (eased - legacy).abs() < 1e-4,
+                "timer={timer} eased={eased} legacy={legacy}"
+            );
+        }
+        // Interior of the pop window: strictly below legacy, never negative.
+        for f in [0.25f32, 0.5, 0.75] {
+            let timer = dur - pop * f;
+            let eased = equip_toast_slide_px_eased(timer, dur);
+            let legacy = equip_toast_slide_px(timer, dur);
+            assert!(
+                eased <= legacy - 1e-3,
+                "f={f} eased={eased} legacy={legacy}"
+            );
+            assert!(eased >= -1e-4, "f={f} eased={eased}");
+        }
+        // Exit float and shrink endpoints match the legacy linear curves.
+        for timer in [0.0f32, -0.2, fade, 0.8] {
+            let eased_exit = equip_toast_exit_px_eased(timer);
+            let legacy_exit = equip_toast_exit_px(timer);
+            assert!(
+                (eased_exit - legacy_exit).abs() < 1e-5,
+                "timer={timer} eased={eased_exit} legacy={legacy_exit}"
+            );
+            let eased_shrink = equip_toast_exit_shrink_scale_eased(timer);
+            let legacy_shrink = equip_toast_exit_shrink_scale(timer);
+            assert!(
+                (eased_shrink - legacy_shrink).abs() < 1e-5,
+                "timer={timer} eased={eased_shrink} legacy={legacy_shrink}"
+            );
+        }
+        // Midpoint matches legacy.
+        let mid_exit = equip_toast_exit_px_eased(fade * 0.5);
+        let mid_exit_legacy = equip_toast_exit_px(fade * 0.5);
+        assert!(
+            (mid_exit - mid_exit_legacy).abs() < 1e-5,
+            "mid_exit={mid_exit} legacy={mid_exit_legacy}"
+        );
+        let mid_shrink = equip_toast_exit_shrink_scale_eased(fade * 0.5);
+        let mid_shrink_legacy = equip_toast_exit_shrink_scale(fade * 0.5);
+        assert!(
+            (mid_shrink - mid_shrink_legacy).abs() < 1e-5,
+            "mid_shrink={mid_shrink} legacy={mid_shrink_legacy}"
+        );
+        // First half of the fade tail trails the linear ramp.
+        let early_timer = fade * 0.75;
+        let early_exit = equip_toast_exit_px_eased(early_timer);
+        let early_exit_legacy = equip_toast_exit_px(early_timer);
+        assert!(
+            early_exit <= early_exit_legacy - 1e-3,
+            "early_exit={early_exit} legacy={early_exit_legacy}"
+        );
+        let early_shrink = equip_toast_exit_shrink_scale_eased(early_timer);
+        let early_shrink_legacy = equip_toast_exit_shrink_scale(early_timer);
+        assert!(
+            early_shrink >= early_shrink_legacy + 1e-4,
+            "early_shrink={early_shrink} legacy={early_shrink_legacy}"
+        );
+        // Final quarter of the fade tail leads the linear ramp.
+        let late_timer = fade * 0.25;
+        let late_exit = equip_toast_exit_px_eased(late_timer);
+        let late_exit_legacy = equip_toast_exit_px(late_timer);
+        assert!(
+            late_exit >= late_exit_legacy + 1e-3,
+            "late_exit={late_exit} legacy={late_exit_legacy}"
+        );
+        let late_shrink = equip_toast_exit_shrink_scale_eased(late_timer);
+        let late_shrink_legacy = equip_toast_exit_shrink_scale(late_timer);
+        assert!(
+            late_shrink <= late_shrink_legacy - 1e-4,
+            "late_shrink={late_shrink} legacy={late_shrink_legacy}"
+        );
+        // Deterministic repeated bit patterns.
+        let fade_timer = fade * 0.3;
+        assert_eq!(
+            equip_toast_exit_px_eased(fade_timer).to_bits(),
+            equip_toast_exit_px_eased(fade_timer).to_bits()
+        );
+        assert_eq!(
+            equip_toast_exit_shrink_scale_eased(fade_timer).to_bits(),
+            equip_toast_exit_shrink_scale_eased(fade_timer).to_bits()
+        );
+        let slide_timer = dur - pop * 0.3;
+        assert_eq!(
+            equip_toast_slide_px_eased(slide_timer, dur).to_bits(),
+            equip_toast_slide_px_eased(slide_timer, dur).to_bits()
+        );
     }
 
     #[test]
