@@ -434,9 +434,12 @@ pub struct LocalPlayer {
     pub land_dip: f32,
     /// Slide camera tilt weight (`0.0..=1.0`): eased toward `1.0` while the
     /// local player is [`MoveState::Sliding`] and back toward `0.0` once
-    /// the slide ends, via [`slide_tilt_step`] in `update_viewmodel`.
-    /// Rolled into the first-person camera by [`slide_camera_roll`] in
-    /// `update_camera` so the world and viewmodel cameras lean together.
+    /// the slide ends, via [`slide_tilt_step_for`] in `update_viewmodel`
+    /// with the per-weapon [`slide_tilt_response_scale`] (heavy weapons ease
+    /// into and out of the lean a little slower, the SMG snaps quicker,
+    /// rifle baseline). Rolled into the first-person camera by
+    /// [`slide_camera_roll`] in `update_camera` so the world and viewmodel
+    /// cameras lean together.
     pub slide_tilt: f32,
     /// Accumulated seconds toward the next slide dust puff while the local
     /// player is sliding on the ground (scaled by [`SLIDE_DUST_INTERVAL_S`]):
@@ -3852,7 +3855,9 @@ pub const SLIDE_ROLL_RAD: f32 = -0.06;
 /// Exponential smoothing rate (weight per second) of
 /// [`LocalPlayer::slide_tilt`]: at 9.0 /s the tilt eases to ~90% of the
 /// way to its target in ~0.25 s and settles back upright at the same pace
-/// when the slide ends.
+/// when the slide ends. The rate is scaled per weapon by
+/// [`slide_tilt_response_scale`] through [`slide_tilt_step_for`], with the
+/// base 9.0 /s rate for rifle and unknown/empty ids.
 pub const SLIDE_TILT_RESPONSE_PER_S: f32 = 9.0;
 
 /// Target slide tilt weight for a movement state: `1.0` while
@@ -3883,6 +3888,39 @@ pub fn slide_tilt_step(current: f32, target: f32, dt: f32) -> f32 {
     }
     let k = (dt * SLIDE_TILT_RESPONSE_PER_S).clamp(0.0, 1.0);
     (current + (target - current) * k).clamp(0.0, 1.0)
+}
+
+/// Per-weapon slide camera-tilt easing response multiplier: sniper 0.85,
+/// shotgun 0.9, lmg 0.95, smg 1.25, rifle and unknown/empty ids 1.0. Heavy
+/// weapons lean into and out of the slide roll a little slower while the SMG
+/// snaps in and out quicker, mirroring `viewmodel_sprint_response_scale`,
+/// `viewmodel_kick_recovery_scale` and `cam_punch_recovery_scale`. Always
+/// finite and positive, bounded [0.8, 1.3]. Pure.
+pub fn slide_tilt_response_scale(weapon_id: &str) -> f32 {
+    match weapon_id {
+        "sniper" => 0.85,
+        "shotgun" => 0.9,
+        "lmg" => 0.95,
+        "smg" => 1.25,
+        _ => 1.0,
+    }
+}
+
+/// Per-weapon slide camera-tilt easing step: scales positive finite `dt` by
+/// [`slide_tilt_response_scale`]`(weapon_id)` and delegates to
+/// [`slide_tilt_step`], preserving every guard of `slide_tilt_step`
+/// (non-finite current snaps to the clamped target, non-finite target or
+/// non-finite/non-positive dt holds the clamped current, result clamped to
+/// 0.0..=1.0) while easing at `SLIDE_TILT_RESPONSE_PER_S *
+/// slide_tilt_response_scale(weapon_id)` per second. Rifle and unknown/empty
+/// ids reproduce [`slide_tilt_step`] exactly. Finite and deterministic. Pure.
+pub fn slide_tilt_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
+    let scaled_dt = if dt.is_finite() && dt > 0.0 {
+        dt * slide_tilt_response_scale(weapon_id)
+    } else {
+        dt
+    };
+    slide_tilt_step(current, target, scaled_dt)
 }
 
 /// Camera roll (radians) for a slide tilt weight: clamp `tilt` to
@@ -4961,10 +4999,13 @@ fn update_viewmodel(
     local.cam_punch = cam_punch_decay(local.cam_punch, dt, &local.weapon.id);
     local.land_dip = land_dip_decay(local.land_dip, dt);
     local.dry_fire_kick = dry_fire_kick_decay_for(local.dry_fire_kick, dt, &local.weapon.id);
-    local.slide_tilt = slide_tilt_step(
+    // Per-weapon easing rate: heavy guns lean in/out a little slower, SMG
+    // snaps quicker, rifle baseline.
+    local.slide_tilt = slide_tilt_step_for(
         local.slide_tilt,
         slide_tilt_target(local.state.move_state),
         dt,
+        &local.weapon.id,
     );
     local.muzzle_timer = (local.muzzle_timer - dt).max(0.0);
     local.hitmarker_timer = (local.hitmarker_timer - dt).max(0.0);
@@ -8265,6 +8306,245 @@ mod tests {
         }
         assert!(tilt < 0.1, "tilt after settling was {tilt}");
         assert!(tilt >= 0.0);
+    }
+
+    #[test]
+    fn slide_tilt_response_scale_per_weapon_and_catalog() {
+        // Rifle is the 1.0 baseline; unknown/future ids and the empty string
+        // also fall back to the baseline.
+        assert_eq!(slide_tilt_response_scale("rifle"), 1.0);
+        assert_eq!(slide_tilt_response_scale(""), 1.0);
+        assert_eq!(slide_tilt_response_scale("railgun"), 1.0);
+        // Exact per-weapon multipliers.
+        let sniper = slide_tilt_response_scale("sniper");
+        let shotgun = slide_tilt_response_scale("shotgun");
+        let lmg = slide_tilt_response_scale("lmg");
+        let smg = slide_tilt_response_scale("smg");
+        let rifle = slide_tilt_response_scale("rifle");
+        assert!((sniper - 0.85).abs() < 1e-6, "sniper {sniper}");
+        assert!((shotgun - 0.9).abs() < 1e-6, "shotgun {shotgun}");
+        assert!((lmg - 0.95).abs() < 1e-6, "lmg {lmg}");
+        assert!((smg - 1.25).abs() < 1e-6, "smg {smg}");
+        assert!((rifle - 1.0).abs() < 1e-6, "rifle {rifle}");
+        // Every scale is finite, positive and inside the documented bounds.
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", "", "railgun"] {
+            let s = slide_tilt_response_scale(id);
+            assert!(s.is_finite() && s > 0.0, "{id:?} scale {s}");
+            assert!((0.8..=1.3).contains(&s), "{id:?} scale {s}");
+        }
+        // Ordering: SMG snaps quickest, heavy guns ease slowest.
+        assert!(smg > rifle, "smg {smg} rifle {rifle}");
+        assert!(rifle > lmg, "rifle {rifle} lmg {lmg}");
+        assert!(lmg > shotgun, "lmg {lmg} shotgun {shotgun}");
+        assert!(shotgun > sniper, "shotgun {shotgun} sniper {sniper}");
+        // Deterministic: repeated calls return bit-identical values.
+        for id in ["sniper", "shotgun", "lmg", "rifle", "smg", "unknown", ""] {
+            assert_eq!(
+                slide_tilt_response_scale(id).to_bits(),
+                slide_tilt_response_scale(id).to_bits()
+            );
+        }
+        // Every catalog weapon maps to a finite, positive, bounded scale.
+        for w in weapon_catalog() {
+            let s = slide_tilt_response_scale(&w.id);
+            assert!(s.is_finite() && s > 0.0, "{} scale {s}", w.id);
+            assert!((0.8..=1.3).contains(&s), "{} scale {s}", w.id);
+        }
+        // The catalog's rifle entry keeps the exact 1.0 baseline.
+        for w in weapon_catalog() {
+            if w.id == "rifle" {
+                assert_eq!(slide_tilt_response_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn slide_tilt_step_for_scales_response_and_guards() {
+        let base = SLIDE_TILT_RESPONSE_PER_S;
+        let dt = 1.0_f32 / 60.0;
+        // Rifle, empty and unknown ids reproduce slide_tilt_step exactly.
+        for id in ["rifle", "", "railgun"] {
+            for (c, t, step) in [
+                (0.0_f32, 1.0_f32, 1.0_f32 / 60.0),
+                (0.4, 0.0, 0.02),
+                (0.7, 1.0, 0.03),
+                (0.4, 1.0, 0.0),
+            ] {
+                assert_eq!(
+                    slide_tilt_step_for(c, t, step, id),
+                    slide_tilt_step(c, t, step),
+                    "id {id:?} c {c} t {t} dt {step}"
+                );
+            }
+        }
+        // Single frame from 0 -> 1 at 60 Hz eases at base_rate * scale.
+        let sniper_one = slide_tilt_step_for(0.0, 1.0, dt, "sniper");
+        let rifle_one = slide_tilt_step_for(0.0, 1.0, dt, "rifle");
+        let smg_one = slide_tilt_step_for(0.0, 1.0, dt, "smg");
+        let want_sniper_one = (base * 0.85) / 60.0;
+        let want_rifle_one = base / 60.0;
+        let want_smg_one = (base * 1.25) / 60.0;
+        assert!(
+            (sniper_one - want_sniper_one).abs() < 1e-6,
+            "sniper one {sniper_one} vs {want_sniper_one}"
+        );
+        assert!(
+            (rifle_one - want_rifle_one).abs() < 1e-6,
+            "rifle one {rifle_one} vs {want_rifle_one}"
+        );
+        assert!(
+            (smg_one - want_smg_one).abs() < 1e-6,
+            "smg one {smg_one} vs {want_smg_one}"
+        );
+        // From 0.4 toward 1.0 at 30 Hz: heavier guns ease less far.
+        let step_30 = 1.0_f32 / 30.0;
+        let sniper_mid = slide_tilt_step_for(0.4, 1.0, step_30, "sniper");
+        let rifle_mid = slide_tilt_step_for(0.4, 1.0, step_30, "rifle");
+        let smg_mid = slide_tilt_step_for(0.4, 1.0, step_30, "smg");
+        let want_sniper_mid = 0.4 + 0.6 * (base * 0.85) / 30.0;
+        let want_rifle_mid = 0.4 + 0.6 * (base / 30.0);
+        let want_smg_mid = 0.4 + 0.6 * (base * 1.25) / 30.0;
+        assert!(
+            (sniper_mid - want_sniper_mid).abs() < 1e-5,
+            "sniper mid {sniper_mid} vs {want_sniper_mid}"
+        );
+        assert!(
+            (rifle_mid - want_rifle_mid).abs() < 1e-5,
+            "rifle mid {rifle_mid} vs {want_rifle_mid}"
+        );
+        assert!(
+            (smg_mid - want_smg_mid).abs() < 1e-5,
+            "smg mid {smg_mid} vs {want_smg_mid}"
+        );
+        let all_ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        // Large dt lands exactly on the clamped target for every id.
+        for id in all_ids {
+            assert_eq!(slide_tilt_step_for(0.0, 1.0, 10.0, id), 1.0, "id {id:?}");
+            assert_eq!(slide_tilt_step_for(1.0, 0.0, 10.0, id), 0.0, "id {id:?}");
+        }
+        // Non-finite or non-positive dt returns clamped current unchanged.
+        for id in all_ids {
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    slide_tilt_step_for(0.4, 1.0, bad_dt, id),
+                    0.4,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    slide_tilt_step_for(0.4, 0.0, bad_dt, id),
+                    0.4,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    slide_tilt_step_for(1.5, 0.0, bad_dt, id),
+                    1.0,
+                    "id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    slide_tilt_step_for(-0.5, 1.0, bad_dt, id),
+                    0.0,
+                    "id {id:?} dt {bad_dt}"
+                );
+            }
+        }
+        // Non-finite current snaps to the clamped target.
+        for id in all_ids {
+            let snapped = slide_tilt_step_for(f32::NAN, 0.6, dt, id);
+            assert!(
+                (snapped - 0.6).abs() < 1e-6,
+                "id {id:?} nan current gave {snapped}"
+            );
+        }
+        // Non-finite target leaves current unchanged (clamped).
+        for id in all_ids {
+            for bad_target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let held = slide_tilt_step_for(0.4, bad_target, dt, id);
+                assert!(
+                    (held - 0.4).abs() < 1e-6,
+                    "id {id:?} target {bad_target} gave {held}"
+                );
+            }
+        }
+        // 120-frame 60 Hz ease in then out: finite, bounded, monotonic,
+        // settles near the targets, deterministic, and SMG reaches 90%
+        // quicker than the rifle which is quicker than the sniper.
+        let mut frames_to_90: Vec<(&str, usize)> = Vec::new();
+        for id in all_ids {
+            let mut w = 0.0_f32;
+            let mut rise = Vec::new();
+            let mut reached_90 = None;
+            for frame in 1..=120 {
+                let before = w;
+                w = slide_tilt_step_for(w, 1.0, dt, id);
+                assert_eq!(
+                    w.to_bits(),
+                    slide_tilt_step_for(before, 1.0, dt, id).to_bits(),
+                    "id {id:?} frame {frame} nondeterministic"
+                );
+                assert!(w.is_finite(), "id {id:?} frame {frame} gave {w}");
+                assert!((0.0..=1.0).contains(&w), "id {id:?} frame {frame} gave {w}");
+                assert!(w >= before, "id {id:?} frame {frame} fell: {w} < {before}");
+                if w >= 0.9 && reached_90.is_none() {
+                    reached_90 = Some(frame);
+                }
+                rise.push(w);
+            }
+            assert!(
+                (w - 1.0).abs() < 1e-3,
+                "id {id:?} did not settle near 1.0 by frame 120: {w}"
+            );
+            let frames = reached_90.expect("reached 0.9");
+            frames_to_90.push((id, frames));
+            // Replay produces the identical bit pattern.
+            let mut replay = 0.0_f32;
+            for (frame, expected) in (1..=120).zip(rise.iter()) {
+                replay = slide_tilt_step_for(replay, 1.0, dt, id);
+                assert_eq!(
+                    replay.to_bits(),
+                    expected.to_bits(),
+                    "id {id:?} replay frame {frame}"
+                );
+            }
+            // Ease back out upright.
+            for frame in 1..=120 {
+                let before = w;
+                w = slide_tilt_step_for(w, 0.0, dt, id);
+                assert!(w.is_finite(), "id {id:?} decay frame {frame} gave {w}");
+                assert!(
+                    (0.0..=1.0).contains(&w),
+                    "id {id:?} decay frame {frame} gave {w}"
+                );
+                assert!(
+                    w <= before,
+                    "id {id:?} decay frame {frame} rose: {w} > {before}"
+                );
+            }
+            assert!(
+                w.abs() < 1e-3,
+                "id {id:?} did not settle near 0.0 by frame 120: {w}"
+            );
+        }
+        let frames_for = |id: &str| -> usize {
+            frames_to_90
+                .iter()
+                .find(|(wid, _)| *wid == id)
+                .map(|(_, f)| *f)
+                .expect("id sampled")
+        };
+        let smg_frames = frames_for("smg");
+        let rifle_frames = frames_for("rifle");
+        let sniper_frames = frames_for("sniper");
+        assert_eq!(smg_frames, 12, "smg frames to 0.9");
+        assert_eq!(rifle_frames, 15, "rifle frames to 0.9");
+        assert_eq!(sniper_frames, 17, "sniper frames to 0.9");
+        assert!(
+            smg_frames < rifle_frames,
+            "smg {smg_frames} rifle {rifle_frames}"
+        );
+        assert!(
+            rifle_frames < sniper_frames,
+            "rifle {rifle_frames} sniper {sniper_frames}"
+        );
     }
 
     #[test]
