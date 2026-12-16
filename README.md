@@ -1110,47 +1110,58 @@ Working, in the current build:
   `feed_font_size(age)` at the endpoints, faster initial settle right as
   the row arrives, strictly inside legacy between, zero slope at the pop
   window end, bounded 14..=16.8 px, non-increasing with age, finite and
-  deterministic; `update_hud` composes it with the unchanged
-  `feed_exit_shrink_scale` as
-  `FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale(*age))`
+  deterministic; `update_hud` composes it with the eased
+  `feed_exit_shrink_scale_eased` as
+  `FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale_eased(*age))`
   and the legacy linear `feed_font_size` keeps its body/signature
   unchanged with `#[allow(dead_code)]`; rows
-  slides in horizontally from `FEED_SLIDE_PX = 12.0` px left of its resting
-  spot to 0 over its first `FEED_FADE_IN_S` (0.15 s) via the pure guarded
-  `feed_slide_px(age)` helper (non-finite or settled ages at or past the
-  window return 0, negative ages clamp at the full 12 px, otherwise
-  `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)` and
-  `FEED_SLIDE_PX * (1.0 - t)`; bounded 0..=12 px, non-increasing as age
-  grows, deterministic), written to pooled `FeedRow` nodes'
+  slide in horizontally from `FEED_SLIDE_PX = 12.0` px left of their resting
+  spot to 0 over their first `FEED_FADE_IN_S` (0.15 s) via the pure guarded
+  `feed_slide_px_eased(age)` helper (non-finite or settled ages at or past
+  the window return 0, ages at or below 0 clamp at the full 12 px,
+  otherwise `t = (age / FEED_FADE_IN_S).clamp(0.0, 1.0)`, `rest = 1.0 - t`,
+  returning `FEED_SLIDE_PX * rest * rest`: quadratic ease-out, 12 px at
+  arrival, 6.75 px at quarter window (age 0.0375 s, legacy linear
+  `feed_slide_px` 9.0 px), 3.0 px at half (legacy 6.0 px), 0.75 px at
+  three quarters (legacy 3.0 px), 0 px at age >= 0.15 s; matches legacy at
+  both window endpoints, settles faster inside with zero slope at the end
+  of the slide window, bounded 0..=12 px, non-increasing as age grows,
+  deterministic), written to pooled `FeedRow` nodes'
   `UiTransform.translation` x as `-slide` (negative X is left because
   screen X grows rightward) only when changed and in sync with the
   fade-in alpha (`UiTransform::IDENTITY` added to the pooled row spawn and
   the `p4` query); during the final `FEED_FADE_S` (1.0 s) fade-out tail
   (ages 5.0..6.0 s of `FEED_TTL_S` = 6.0) fading rows also drift an extra
   `FEED_EXIT_PX = 8.0` px further left via the pure guarded
-  `feed_exit_px(age)` helper (`fade_start = FEED_TTL_S - FEED_FADE_S` =
-  5.0, `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, returning
-  `FEED_EXIT_PX * f`; 0 through the first 5.0 s, ramping linearly to 8 px
-  by age 6.0 and clamping at 8 px for older ages; non-finite age -> 0;
-  bounded 0..=8 px, non-decreasing with age, deterministic), written as
+  `feed_exit_px_eased(age)` helper (non-finite age -> 0; otherwise
+  `fade_start = FEED_TTL_S - FEED_FADE_S` = 5.0,
+  `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, cubic
+  smoothstep `s = f * f * (3.0 - 2.0 * f)`, returning `FEED_EXIT_PX * s`;
+  0 px through the first 5.0 s, 1.25 px at age 5.25 s trailing the legacy
+  linear `feed_exit_px(age)` at 2.0 px, 4.0 px at the 5.5 s midpoint equal
+  to legacy, 6.75 px at age 5.75 s leading legacy 6.0 px, and 8 px at age
+  6.0 and older, with zero velocity at tail start and expiry; bounded
+  0..=8 px, non-decreasing with age, deterministic), written as
   `-(slide + exit)` on pooled `FeedRow` nodes' `UiTransform.translation` x
   (negative X is left) so rows slide in from 12 px left, rest mid-life,
   then slide out an extra 8 px left while they fade; during that same
   final `FEED_FADE_S` (1.0 s) fade-out tail (ages 5.0..6.0 s of
-  `FEED_TTL_S` = 6.0) fading rows also recede their font size linearly by
-  up to `FEED_EXIT_SHRINK_FRAC = 0.08` (8%: 14 px -> 12.88 px at age 6.0)
-  via the pure guarded `feed_exit_shrink_scale(age)` helper
-  (`fade_start = FEED_TTL_S - FEED_FADE_S` = 5.0,
-  `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0, 1.0)`, returning
-  `1.0 - 0.08 * f`; 1.0 through the first 5.0 s, linear to 0.92 at age
-  6.0 and clamping at 0.92 for older ages; non-finite age -> 1.0;
-  bounded 0.92..=1.0, non-increasing with age, deterministic),
+  `FEED_TTL_S` = 6.0) fading rows also recede their font size by up to
+  `FEED_EXIT_SHRINK_FRAC = 0.08` (8%: 14 px -> 12.88 px at age 6.0) via
+  the pure guarded `feed_exit_shrink_scale_eased(age)` helper (non-finite
+  age -> 1.0; otherwise the same `f` and cubic smoothstep `s`, returning
+  `1.0 - 0.08 * s`; 1.0 through the first 5.0 s, 0.9875 at age 5.25 s,
+  0.96 at the 5.5 s midpoint equal to the legacy linear
+  `feed_exit_shrink_scale(age)`, 0.9325 at age 5.75 s, 0.92 at age 6.0
+  and older; bounded 0.92..=1.0, non-increasing with age, deterministic),
   multiplied with the eased `feed_font_size_eased(age)` arrival pop in
   `update_hud` so the live row font size spans 12.88..16.8 px and the
   0.2 s pop settles long before the 5.0 s fade tail starts, while the
   text, intro fade-in `feed_fade_in_alpha`, fade-out alpha, colour
   rules, 6 s TTL, row stacking, visibility and pooling stay
-  unchanged; the own-kill
+  unchanged; the legacy linear `feed_slide_px`, `feed_exit_px` and
+  `feed_exit_shrink_scale` helpers keep their bodies/signatures unchanged
+  and are marked `#[allow(dead_code)]`; the own-kill
   counter resyncs across match resets, so a multi-kill match never
   suppresses the next match's kill confirmations), lobby roster, a Tab-held
   scoreboard overlay (alive count, zone radius, next zone-shrink countdown

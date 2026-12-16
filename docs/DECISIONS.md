@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1020)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1022)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7195,6 +7195,48 @@
   `screenshot_toast_eased_alpha_settles_smoothly` and
   `screenshot_toast_eased_alpha_matches_legacy_at_ends_and_smoothsteps_interior`
   added (existing screenshot tests unchanged; 970 tests at merge).
+- **Eased kill-feed slide-in and exit float/shrink (#1022)**: `hud.rs`
+  adds three documented public pure helpers right after their legacy
+  counterparts: `feed_slide_px_eased(age: f32) -> f32`,
+  `feed_exit_px_eased(age: f32) -> f32` and
+  `feed_exit_shrink_scale_eased(age: f32) -> f32`. Slide-in guards
+  `!age.is_finite() || age >= FEED_FADE_IN_S` -> 0.0, `age <= 0.0` ->
+  `FEED_SLIDE_PX` (12.0), else `t = (age / FEED_FADE_IN_S).clamp(0.0,
+  1.0)` (`FEED_FADE_IN_S = 0.15`) and `rest = 1.0 - t`, returning
+  `FEED_SLIDE_PX * rest * rest` (quadratic ease-out, zero slope at window
+  end): 12 px at age 0 or below, 6.75 px at quarter window (age 0.0375 s,
+  legacy linear `feed_slide_px` 9.0 px), 3.0 px at half (legacy 6.0 px),
+  0.75 px at three quarters (legacy 3.0 px), 0 px at age >= 0.15 s; equals
+  legacy at both endpoints, faster initial settle, bounded `0.0..=12.0`,
+  non-increasing with age, deterministic. Exit float/shrink: non-finite
+  age -> 0.0 / 1.0; otherwise `fade_start = FEED_TTL_S - FEED_FADE_S`
+  (`6.0 - 1.0 = 5.0`), `f = ((age - fade_start) / FEED_FADE_S).clamp(0.0,
+  1.0)` (`FEED_FADE_S = 1.0`), cubic smoothstep
+  `s = f * f * (3.0 - 2.0 * f)`, returning `FEED_EXIT_PX * s`
+  (`FEED_EXIT_PX = 8.0`) and
+  `1.0 - FEED_EXIT_SHRINK_FRAC * s` (`FEED_EXIT_SHRINK_FRAC = 0.08`).
+  Hold through age 5.0 s -> 0 px / 1.0; expiry age >= 6.0 -> 8 px / 0.92;
+  midpoint age 5.5 (`f = s = 0.5`) -> 4.0 px / 0.96 equal to the legacy
+  linear `feed_exit_px` / `feed_exit_shrink_scale`; age 5.25 (`f = 0.25`,
+  `s = 0.15625`) -> 1.25 px / 0.9875 (trails legacy 2.0 px / 0.98); age
+  5.75 (`f = 0.75`, `s = 0.84375`) -> 6.75 px / 0.9325 (leads legacy
+  6.0 px / 0.94); zero velocity at tail start and expiry; bounded
+  `0.0..=8.0` / `0.92..=1.0`, exit non-decreasing and shrink
+  non-increasing with age, deterministic. Runtime wiring in `update_hud`:
+  `FontSize::Px(feed_font_size_eased(*age) * feed_exit_shrink_scale_eased(*age))`,
+  `let slide = feed_slide_px_eased(*age);`,
+  `let exit = feed_exit_px_eased(*age);` and
+  `Val2::new(Val::Px(-(slide + exit)), Val::Px(0.0))` (negative X moves
+  left of rest); colour/fade (`feed_row_color`), text, visibility and
+  stacking unchanged. Legacy linear `feed_slide_px`, `feed_exit_px` and
+  `feed_exit_shrink_scale` keep bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` (the eased `feed_font_size_eased` arrival pop from
+  #995 remains). Module docs kill-feed bullet, constant docs
+  (`FEED_SLIDE_PX`, `FEED_EXIT_PX`, `FEED_EXIT_SHRINK_FRAC`,
+  `FEED_FADE_S`, `FEED_FADE_IN_S`), helper docs and inline comments
+  updated; tests `feed_eased_slide_and_exit_settle_smoothly` and
+  `feed_eased_slide_and_exit_match_legacy_and_settle_faster` added
+  (existing hud tests unchanged; 972 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
