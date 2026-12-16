@@ -137,7 +137,12 @@
 //! softer and tighter. Intensity decays linearly over the per-weapon flash
 //! window [`muzzle_flash_life_s`] (base [`MUZZLE_FLASH_LIFE_S`] scaled by
 //! [`muzzle_flash_life_scale`]): sniper 0.10 s, lmg 0.092 s, shotgun 0.088 s,
-//! rifle 0.08 s, smg 0.068 s.
+//! rifle 0.08 s, smg 0.068 s. The live intensity is also modulated by
+//! [`muzzle_light_flicker`] of elapsed time between [`MUZZLE_LIGHT_FLICKER_MIN`]
+//! (0.82) and 1.0 at [`MUZZLE_LIGHT_FLICKER_RAD_PER_S`] (110 rad/s, about 1.4
+//! cycles across the rifle's 0.08 s flash) so the flash reads as a crisp spark
+//! rather than a smooth ramp; the peak never exceeds [`muzzle_light_intensity`],
+//! and non-finite time returns 1.0.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -1182,6 +1187,30 @@ pub fn muzzle_light_intensity(weapon_id: &str, timer: f32) -> f32 {
     }
     let t = (timer / muzzle_flash_life_s(weapon_id)).clamp(0.0, 1.0);
     MUZZLE_LIGHT_BASE_INTENSITY * muzzle_light_scale(weapon_id) * t
+}
+
+/// Trough fraction of the muzzle-light flicker multiplier: during a flash
+/// the live light intensity oscillates between this fraction (0.82) and the
+/// full [`muzzle_light_intensity`] peak via [`muzzle_light_flicker`].
+pub const MUZZLE_LIGHT_FLICKER_MIN: f32 = 0.82;
+/// Angular rate (radians per second) of the muzzle-light flicker: ~17.5 Hz
+/// at 110 rad/s, about 1.4 cycles across the rifle's 0.08 s flash window.
+pub const MUZZLE_LIGHT_FLICKER_RAD_PER_S: f32 = 110.0;
+
+/// Flicker multiplier for the muzzle `PointLight` at elapsed time `t`
+/// seconds: `MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) *
+/// (0.5 + 0.5 * sin(t * MUZZLE_LIGHT_FLICKER_RAD_PER_S))`, or `1.0` for a
+/// non-finite `t`. Bounded `[MUZZLE_LIGHT_FLICKER_MIN, 1.0]` (0.82..=1.0),
+/// positive, periodic with `TAU / MUZZLE_LIGHT_FLICKER_RAD_PER_S`, finite
+/// and deterministic. Multiplied into [`muzzle_light_intensity`] when
+/// driving the pooled light so the flash sparkles without exceeding its
+/// peak. Pure.
+pub fn muzzle_light_flicker(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = 0.5 + 0.5 * (t * MUZZLE_LIGHT_FLICKER_RAD_PER_S).sin();
+    MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * s
 }
 
 /// Base muzzle-flash window in seconds at the rifle baseline (the historical
@@ -5654,7 +5683,8 @@ fn update_viewmodel(
             tf.rotation = view_rot;
         }
         if let Ok(mut pl) = lights.get_mut(light_e) {
-            pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer);
+            pl.intensity = muzzle_light_intensity(&local.weapon.id, local.muzzle_timer)
+                * muzzle_light_flicker(time.elapsed_secs());
         }
     }
 }
@@ -6888,6 +6918,113 @@ mod tests {
                 (past - peak).abs() < 1e-3,
                 "{id} past window {past} should clamp to peak {peak}"
             );
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_bounded_guarded_and_periodic() {
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        assert!((min - 0.82).abs() < 1e-6, "flicker min {min}");
+        assert!((rate - 110.0).abs() < 1e-6, "flicker rate {rate}");
+        assert!(min.is_finite() && min > 0.0 && min < 1.0);
+        assert!(rate.is_finite() && rate > 0.0);
+        // Non-finite elapsed time is guarded to the no-op multiplier.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(muzzle_light_flicker(bad), 1.0, "bad time {bad}");
+        }
+        // Zero crossing sits halfway between trough and crest.
+        let mid = min + (1.0 - min) * 0.5;
+        assert!(
+            (muzzle_light_flicker(0.0) - mid).abs() < 1e-5,
+            "t=0 flicker {} vs {mid}",
+            muzzle_light_flicker(0.0)
+        );
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        assert!(
+            (muzzle_light_flicker(crest_t) - 1.0).abs() < 1e-5,
+            "crest flicker {}",
+            muzzle_light_flicker(crest_t)
+        );
+        assert!(
+            (muzzle_light_flicker(trough_t) - min).abs() < 1e-5,
+            "trough flicker {}",
+            muzzle_light_flicker(trough_t)
+        );
+        // Periodic with TAU / rate.
+        let period = std::f32::consts::TAU / rate;
+        for t in [0.005f32, 0.02, 0.05] {
+            let drift = (muzzle_light_flicker(t + period) - muzzle_light_flicker(t)).abs();
+            assert!(drift < 1e-4, "t {t} drift {drift}");
+        }
+        // Sweep a full cycle: finite, bounded, positive and deterministic.
+        for i in 0..100 {
+            let t = period * (i as f32 / 99.0);
+            let f = muzzle_light_flicker(t);
+            assert!(f.is_finite(), "sweep t {t} not finite");
+            assert!(
+                (min - 1e-5..=1.0 + 1e-5).contains(&f),
+                "sweep t {t} flicker {f} out of bounds"
+            );
+            assert!(f > 0.0, "sweep t {t} flicker {f} not positive");
+            assert_eq!(f, muzzle_light_flicker(t), "sweep t {t} nondeterministic");
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_modulates_intensity_within_peak() {
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        for id in ["sniper", "rifle", "smg", ""] {
+            let life = muzzle_flash_life_s(id);
+            let base = muzzle_light_intensity(id, life);
+            assert!(base > 0.0, "{id} peak {base} not positive");
+            for t in [0.0f32, crest_t, trough_t, f32::NAN, f32::INFINITY] {
+                let modulated = base * muzzle_light_flicker(t);
+                assert!(modulated.is_finite(), "{id} @ {t} not finite");
+                assert!(modulated >= 0.0, "{id} @ {t} negative");
+                assert!(
+                    modulated <= base + 1e-3,
+                    "{id} @ {t} modulated {modulated} above peak {base}"
+                );
+                assert!(
+                    modulated >= base * 0.82 - 1e-2,
+                    "{id} @ {t} modulated {modulated} below trough floor"
+                );
+                if t == trough_t {
+                    assert!(
+                        (modulated - base * min).abs() <= base * 1e-4 + 1e-3,
+                        "{id} trough modulated {modulated} vs {}",
+                        base * min
+                    );
+                }
+                if !t.is_finite() {
+                    assert!(
+                        (modulated - base).abs() <= 1e-3,
+                        "{id} non-finite t {t} modulated {modulated} vs peak {base}"
+                    );
+                }
+            }
+            // Zero timer produces zero light regardless of flicker.
+            assert_eq!(
+                muzzle_light_intensity(id, 0.0) * muzzle_light_flicker(crest_t),
+                0.0,
+                "{id} zero timer not exactly dark"
+            );
+            // Half-life stays lit and flicker never pushes it past the peak.
+            let half = muzzle_light_intensity(id, life * 0.5);
+            assert!(half > 0.0, "{id} half-life {half} not positive");
+            for t in [0.0f32, crest_t, trough_t, f32::NAN, f32::INFINITY] {
+                let modulated = half * muzzle_light_flicker(t);
+                assert!(modulated.is_finite(), "{id} half @ {t} not finite");
+                assert!(
+                    (0.0..=base + 1e-3).contains(&modulated),
+                    "{id} half @ {t} modulated {modulated} outside [0, {base}]"
+                );
+            }
         }
     }
 
