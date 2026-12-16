@@ -94,7 +94,13 @@
 //!   ([`GRAPPLE_COOLDOWN_COLOR`]), and a pulsing red-orange rejection
 //!   warning between [`GRAPPLE_REJECT_COLOR`] and
 //!   [`GRAPPLE_REJECT_PULSE_COLOR`] at [`GRAPPLE_REJECT_PULSE_RAD_PER_S`]
-//!   rad/s while rejected.
+//!   rad/s while rejected. The live HUD uses [`grapple_line_color_at`]:
+//!   while ready with no active rejection the line gently breathes between
+//!   [`GRAPPLE_READY_COLOR`] (trough) and [`GRAPPLE_READY_PULSE_COLOR`]
+//!   (crest) via [`grapple_ready_pulse_color`] at
+//!   [`GRAPPLE_READY_PULSE_RAD_PER_S`] rad/s (non-finite `t` rests at the
+//!   base gold), while the rejection pulse and the attached/cooldown colours
+//!   are unchanged.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
 //!   centre `X` turns red-orange on a confirmed kill and white on a body
 //!   hit, and its font size pops from the 34 px base
@@ -3588,6 +3594,13 @@ pub const GRAPPLE_REJECT_PULSE_COLOR: Color = Color::srgb(1.0, 0.56, 0.42);
 /// Angular rate (rad/s) of the rejection warning pulse on the bottom-right
 /// grapple status line.
 pub const GRAPPLE_REJECT_PULSE_RAD_PER_S: f32 = 9.0;
+/// Bright warm-gold crest of the gentle breathing pulse on the grapple
+/// status line while ready, interpolated from [`GRAPPLE_READY_COLOR`]
+/// (trough) by [`grapple_ready_pulse_color`].
+pub const GRAPPLE_READY_PULSE_COLOR: Color = Color::srgb(1.0, 0.9, 0.62);
+/// Angular rate (radians per second) of the grapple-ready breathing pulse on
+/// the bottom-right status line.
+pub const GRAPPLE_READY_PULSE_RAD_PER_S: f32 = 3.0;
 
 /// Colour of the bottom-right grapple status line: while a rejection is
 /// active (`rejected_timer` finite and positive) pulses per sRGB channel
@@ -3597,6 +3610,11 @@ pub const GRAPPLE_REJECT_PULSE_RAD_PER_S: f32 = 9.0;
 /// rule). Otherwise `Attached` -> [`GRAPPLE_ATTACHED_COLOR`], `Cooldown` ->
 /// [`GRAPPLE_COOLDOWN_COLOR`], `Ready` -> [`GRAPPLE_READY_COLOR`]. Always
 /// opaque, finite and deterministic. Pure.
+///
+/// This is the flat state palette; the live HUD paints the status line with
+/// [`grapple_line_color_at`], which layers the gentle ready breathing pulse
+/// from [`grapple_ready_pulse_color`] on top of the `Ready` branch while
+/// delegating to this function exactly for rejections, attached and cooldown.
 pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
     if rejected_timer.is_finite() && rejected_timer > 0.0 {
         let tt = if t.is_finite() { t } else { 0.0 };
@@ -3614,6 +3632,41 @@ pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> C
         GrapplePhase::Cooldown => GRAPPLE_COOLDOWN_COLOR,
         GrapplePhase::Ready => GRAPPLE_READY_COLOR,
     }
+}
+
+/// sRGB colour of the grapple status line while ready at time `t` seconds: a
+/// gentle sine breath with `s = 0.5 + 0.5 * sin(t * GRAPPLE_READY_PULSE_RAD_PER_S)`
+/// interpolating each channel from [`GRAPPLE_READY_COLOR`] (s = 0, trough)
+/// toward [`GRAPPLE_READY_PULSE_COLOR`] (s = 1, crest). Non-finite `t`
+/// returns [`GRAPPLE_READY_COLOR`]. Always opaque, finite, every channel
+/// bounded between base and crest, periodic with
+/// `TAU / GRAPPLE_READY_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn grapple_ready_pulse_color(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_READY_COLOR;
+    }
+    let s = 0.5 + 0.5 * (t * GRAPPLE_READY_PULSE_RAD_PER_S).sin();
+    let lo = GRAPPLE_READY_COLOR.to_srgba();
+    let hi = GRAPPLE_READY_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
+/// Colour of the bottom-right grapple status line for the live HUD: when a
+/// rejection is active (`rejected_timer` finite and positive) or the phase
+/// is not `Ready`, delegates exactly to [`grapple_line_color`]`(phase,
+/// rejected_timer, t)` (rejection pulse, attached cyan and cooldown slate
+/// unchanged); otherwise (Ready, no active rejection) returns
+/// [`grapple_ready_pulse_color`]`(t)` so the ready line breathes gold.
+/// Always opaque, finite and deterministic. Pure.
+pub fn grapple_line_color_at(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
+    if (rejected_timer.is_finite() && rejected_timer > 0.0) || phase != GrapplePhase::Ready {
+        return grapple_line_color(phase, rejected_timer, t);
+    }
+    grapple_ready_pulse_color(t)
 }
 
 /// Kill-feed line for a local floor-loot pickup.
@@ -5235,11 +5288,15 @@ fn update_hud(
             {
                 **text = s.clone();
             }
-            // Per-frame (not gated on the ~0.1 s text refresh) so the
-            // rejection pulse animates smoothly while the text stays cached.
+            // Per-frame (not gated on the ~0.1 s text refresh) so the ready
+            // breathing pulse and the rejection pulse animate smoothly while
+            // the text stays cached.
             if let Some(mut c) = color {
-                c.0 =
-                    grapple_line_color(local.state.grapple.phase, local.grapple_rejected_timer, t);
+                c.0 = grapple_line_color_at(
+                    local.state.grapple.phase,
+                    local.grapple_rejected_timer,
+                    t,
+                );
             }
         } else if hit.is_some() {
             show = show && show_hit;
@@ -13038,6 +13095,164 @@ mod tests {
                 grapple_line_color(GrapplePhase::Cooldown, rej, t).to_srgba()
             );
         }
+    }
+
+    #[test]
+    fn grapple_ready_pulse_color_breathes_and_guards() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+
+        let base = GRAPPLE_READY_COLOR.to_srgba();
+        let crest = GRAPPLE_READY_PULSE_COLOR.to_srgba();
+        let rate = GRAPPLE_READY_PULSE_RAD_PER_S;
+
+        // Palette constants: expected sRGB values and in-range finite channels.
+        for (got, want) in [(base, [1.0, 0.8, 0.4]), (crest, [1.0, 0.9, 0.62])] {
+            for (g, w) in [got.red, got.green, got.blue].into_iter().zip(want) {
+                assert!((g - w).abs() <= 1e-6, "got {g} want {w}");
+            }
+            for v in [got.red, got.green, got.blue, got.alpha] {
+                assert!(v.is_finite() && (0.0..=1.0).contains(&v), "{v} in {got:?}");
+            }
+            assert!((got.alpha - 1.0).abs() <= 1e-6, "alpha={}", got.alpha);
+        }
+        assert!((rate - 3.0).abs() <= 1e-6, "rate={rate}");
+        assert!(crest.green > base.green, "crest {crest:?} base {base:?}");
+        assert!(crest.blue > base.blue, "crest {crest:?} base {base:?}");
+        assert!((crest.red - base.red).abs() <= 1e-6, "red channel differs");
+
+        // Non-finite t returns the base gold exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_ready_pulse_color(bad).to_srgba(), base, "bad={bad}");
+        }
+
+        // Midpoint, crest, trough and half period of the sine breath.
+        let mid = Color::srgb(1.0, 0.85, 0.51);
+        assert!(srgba_close(grapple_ready_pulse_color(0.0), mid, 1e-5));
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        assert!(srgba_close(
+            grapple_ready_pulse_color(crest_t),
+            GRAPPLE_READY_PULSE_COLOR,
+            1e-5
+        ));
+        assert!(srgba_close(
+            grapple_ready_pulse_color(trough_t),
+            GRAPPLE_READY_COLOR,
+            1e-5
+        ));
+        assert!(srgba_close(
+            grapple_ready_pulse_color(std::f32::consts::PI / rate),
+            mid,
+            1e-5
+        ));
+
+        // Periodic with TAU / rate.
+        let period = TAU / rate;
+        for t in [0.05f32, 0.2, 0.5] {
+            let a = grapple_ready_pulse_color(t).to_srgba();
+            let b = grapple_ready_pulse_color(t + period).to_srgba();
+            assert!((a.red - b.red).abs() < 1e-4, "t={t} red {a:?} {b:?}");
+            assert!((a.green - b.green).abs() < 1e-4, "t={t} green {a:?} {b:?}");
+            assert!((a.blue - b.blue).abs() < 1e-4, "t={t} blue {a:?} {b:?}");
+        }
+
+        // 100-sample sweep over one period: finite, opaque, bounded between
+        // trough and crest per channel, deterministic.
+        let r_lo = base.red.min(crest.red) - 1e-5;
+        let r_hi = base.red.max(crest.red) + 1e-5;
+        let g_lo = base.green.min(crest.green) - 1e-5;
+        let g_hi = base.green.max(crest.green) + 1e-5;
+        let b_lo = base.blue.min(crest.blue) - 1e-5;
+        let b_hi = base.blue.max(crest.blue) + 1e-5;
+        for i in 0..100 {
+            let t = i as f32 / 99.0 * period;
+            let c = grapple_ready_pulse_color(t).to_srgba();
+            for v in [c.red, c.green, c.blue, c.alpha] {
+                assert!(v.is_finite(), "t={t} c={c:?}");
+            }
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "t={t} alpha={}", c.alpha);
+            assert!((r_lo..=r_hi).contains(&c.red), "t={t} c={c:?}");
+            assert!((g_lo..=g_hi).contains(&c.green), "t={t} c={c:?}");
+            assert!((b_lo..=b_hi).contains(&c.blue), "t={t} c={c:?}");
+            assert_eq!(c, grapple_ready_pulse_color(t).to_srgba(), "t={t}");
+        }
+    }
+
+    #[test]
+    fn grapple_line_color_at_breathes_only_ready_pulse() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest_t = FRAC_PI_2 / 3.0;
+        let trough_t = 3.0 * FRAC_PI_2 / 3.0;
+        let phases = [
+            GrapplePhase::Ready,
+            GrapplePhase::Attached,
+            GrapplePhase::Cooldown,
+        ];
+        let rejects = [0.0f32, 0.2, -0.1, f32::NAN, f32::INFINITY];
+        let times = [0.0f32, crest_t, 0.7, f32::NAN, f32::INFINITY];
+
+        for phase in phases {
+            for rej in rejects {
+                for t in times {
+                    let active = rej.is_finite() && rej > 0.0;
+                    let got_color = grapple_line_color_at(phase, rej, t);
+                    let got = got_color.to_srgba();
+                    if active || phase != GrapplePhase::Ready {
+                        // Exact delegation to the state palette / rejection pulse.
+                        let want = grapple_line_color(phase, rej, t).to_srgba();
+                        assert_eq!(got.red.to_bits(), want.red.to_bits());
+                        assert_eq!(got.green.to_bits(), want.green.to_bits());
+                        assert_eq!(got.blue.to_bits(), want.blue.to_bits());
+                        assert_eq!(got.alpha.to_bits(), want.alpha.to_bits());
+                    } else {
+                        // Ready with no active rejection breathes gold.
+                        let want = grapple_ready_pulse_color(t).to_srgba();
+                        for (a, b) in [
+                            (got.red, want.red),
+                            (got.green, want.green),
+                            (got.blue, want.blue),
+                        ] {
+                            assert!(
+                                (a - b).abs() <= 1e-5,
+                                "phase={phase:?} rej={rej} t={t} got {got:?} want {want:?}"
+                            );
+                        }
+                    }
+                    for v in [got.red, got.green, got.blue, got.alpha] {
+                        assert!(v.is_finite(), "phase={phase:?} rej={rej} t={t} c={got:?}");
+                        assert!(
+                            (0.0..=1.0).contains(&v),
+                            "phase={phase:?} rej={rej} t={t} c={got:?}"
+                        );
+                    }
+                    assert!(
+                        (got.alpha - 1.0).abs() <= 1e-6,
+                        "phase={phase:?} rej={rej} t={t} alpha={}",
+                        got.alpha
+                    );
+                    // Deterministic.
+                    let again = grapple_line_color_at(phase, rej, t).to_srgba();
+                    assert_eq!(got.red.to_bits(), again.red.to_bits());
+                    assert_eq!(got.green.to_bits(), again.green.to_bits());
+                    assert_eq!(got.blue.to_bits(), again.blue.to_bits());
+                    assert_eq!(got.alpha.to_bits(), again.alpha.to_bits());
+                }
+            }
+        }
+
+        // Ready with no rejection actually breathes: crest differs from base,
+        // trough sits back at base gold.
+        let breathing = grapple_line_color_at(GrapplePhase::Ready, 0.0, crest_t);
+        assert!(
+            !srgba_close(breathing, GRAPPLE_READY_COLOR, 1e-4),
+            "crest {breathing:?} should differ from base"
+        );
+        assert!(srgba_close(
+            grapple_line_color_at(GrapplePhase::Ready, 0.0, trough_t),
+            GRAPPLE_READY_COLOR,
+            1e-5
+        ));
     }
 
     #[test]
