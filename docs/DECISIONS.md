@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#789)
+## Client feature/graphics pass (2026-12-15, PRs #394-#791)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -3897,6 +3897,33 @@
   `grapple_aim_appear_glow_flashes_and_guards` and
   `grapple_aim_appear_glow_scales_glow_colors` added (existing tests
   unchanged; 717 tests at merge).
+- **Per-weapon hit-flinch recovery rate (#791)**: `game.rs` adds pure
+  `pub fn hit_flinch_recovery_scale(weapon_id: &str) -> f32` right after
+  `hit_flinch_decay`: sniper 0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle
+  and unknown/empty ids 1.0 (always finite and positive, bounded [0.8, 1.3]),
+  so heavy weapons take a touch longer to settle from a hit flinch while the
+  SMG recovers quicker (mirrors `viewmodel_kick_recovery_scale`,
+  `cam_punch_recovery_scale` and `dry_fire_recovery_scale`). Pure
+  `pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32`
+  scales positive finite `dt` by `hit_flinch_recovery_scale(weapon_id)` and
+  delegates to unchanged `hit_flinch_decay`, preserving every guard
+  (non-finite flinch resets to 0.0, non-finite or non-positive `dt` holds
+  the clamped flinch, finite flinch clamps to 0.0..=1.0) while decaying
+  linearly at `HIT_FLINCH_DECAY_PER_S * scale` per second (base 6.0/s; a
+  full rifle flinch settles from 1.0 to zero in ~167 ms); rifle/unknown/empty
+  ids reproduce `hit_flinch_decay` exactly. `update_camera` now calls
+  `local.hit_flinch = hit_flinch_decay_for(local.hit_flinch, dt,
+  &local.weapon.id)` in place of `hit_flinch_decay(...)`; `hit_flinch_pitch`,
+  `hit_flinch_roll`, `hit_flinch_decay`, `hit_flinch_kick`, the constants
+  (`HIT_FLINCH_PITCH_RAD = 0.012`, `HIT_FLINCH_ROLL_RAD = 0.008`,
+  `HIT_FLINCH_DECAY_PER_S = 6.0`), rotation application and the health-drop
+  impact trigger stay unchanged. `HIT_FLINCH_DECAY_PER_S` doc,
+  `LocalPlayer::hit_flinch` field doc and `hit_flinch_decay` docs updated
+  (no module-doc hit-flinch mention existed, so none changed); tests
+  `hit_flinch_recovery_scale_per_weapon_and_catalog` and
+  `hit_flinch_decay_for_scales_recovery_and_guards` added (60 Hz frames to
+  reach exact zero from full flinch: smg 8, rifle 10, sniper 12, asserted
+  exact plus ordering; existing tests unchanged; 719 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

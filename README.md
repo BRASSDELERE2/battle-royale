@@ -856,10 +856,22 @@ Working, in the current build:
   full `1.0` at `HIT_FLINCH_FULL_FRAC = 0.25` (25% of max health lost in
   one hit), clamping at 1.0 for bigger hits/death, wired into the ack
   health-drop trigger (`local.hit_flinch = hit_flinch_kick(prev_hp,
-  local.state.health, world.cfg.max_health)`), while `hit_flinch_pitch` /
-  `hit_flinch_roll`, `HIT_FLINCH_PITCH_RAD = 0.012`,
-  `HIT_FLINCH_ROLL_RAD = 0.008`, `HIT_FLINCH_DECAY_PER_S = 6.0` decay and
-  shield-only no-flinch behaviour stay unchanged, a subtle first-person camera walk bob (up to
+  local.state.health, world.cfg.max_health)`), and its recovery rate now
+  scales per weapon via `hit_flinch_recovery_scale(weapon_id)` (sniper
+  0.85, shotgun 0.9, lmg 0.95, smg 1.25, rifle/unknown/empty 1.0;
+  bounded [0.8, 1.3]) through
+  `hit_flinch_decay_for(flinch, dt, weapon_id)`, which scales only positive
+  finite `dt` and delegates to unchanged `hit_flinch_decay` (all guards
+  preserved; linear decay at `HIT_FLINCH_DECAY_PER_S * scale` = 6.0/s *
+  scale, so heavy weapons settle a touch slower while the SMG recovers
+  quicker, and rifle/unknown/empty ids reproduce `hit_flinch_decay`
+  exactly), wired into `update_camera` as
+  `hit_flinch_decay_for(local.hit_flinch, dt, &local.weapon.id)` (60 Hz
+  frames from full flinch to exact zero: smg 8, rifle 10, sniper 12),
+  while `hit_flinch_pitch` / `hit_flinch_roll`,
+  `HIT_FLINCH_PITCH_RAD = 0.012`, `HIT_FLINCH_ROLL_RAD = 0.008`,
+  `HIT_FLINCH_DECAY_PER_S = 6.0` base decay and shield-only no-flinch
+  behaviour stay unchanged, a subtle first-person camera walk bob (up to
   8 mm vertical eye offset at full sprint, scaled by horizontal speed and
   using the matching viewmodel bob phase; zero at rest or when dead, shared
   by the world and viewmodel cameras), and both cameras get a
