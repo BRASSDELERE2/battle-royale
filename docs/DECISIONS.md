@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#808)
+## Client feature/graphics pass (2026-12-15, PRs #394-#810)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4142,6 +4142,26 @@
   `render_toast_tint_at_breathes_toward_white_and_guards` and
   `render_toast_tint_at_keeps_setting_kinds_distinct` added (existing tests
   unchanged; 737 tests at merge).
+- **Audio toast tint breath (#810)**: `audio.rs` adds
+  `pub const AUDIO_TOAST_TINT_CREST_PULL: f32 = 0.35` right after
+  `AUDIO_TOAST_DEFAULT_RGB`, plus pure
+  `pub fn audio_toast_tint_at(text: &str, t: f32) -> [f32; 3]` right after
+  `audio_toast_tint_rgb`: `base = audio_toast_tint_rgb(text)`;
+  non-finite `t` returns `base` exactly; otherwise
+  `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)` (6.0 rad/s,
+  same phase as the alpha pulse) and `k = AUDIO_TOAST_TINT_CREST_PULL *
+  s`, with each channel `base + (1.0 - base) * k` (trough = base message
+  tint unchanged, crest = 35% lighter toward white `[1.0, 1.0, 1.0]`);
+  every channel bounded between base and 1.0, periodic with `TAU / 6.0`,
+  white default text stays white, deterministic. `update_audio_toast`
+  computes `let tint = audio_toast_tint_at(&toast.text, t);` in place of
+  `audio_toast_tint_rgb(&toast.text)`; existing helpers
+  (`audio_toast_alpha`, `audio_toast_pulse_alpha`, `audio_toast_font_size`,
+  `audio_toast_tint_rgb`) and constants stay unchanged. Module toast
+  paragraph, constant/helper docs and `update_audio_toast` doc updated;
+  tests `audio_toast_tint_at_breathes_toward_white_and_guards` and
+  `audio_toast_tint_at_keeps_kinds_distinct` added (existing tests
+  unchanged; 739 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

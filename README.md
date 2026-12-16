@@ -259,7 +259,19 @@ Working, in the current build:
   green `[0.62, 1.0, 0.72]` for `AUDIO ON`, cyan `[0.55, 0.9, 1.0]` for
   `AUDIO DEBUG ON`, cool grey `[0.82, 0.86, 0.92]` for `AUDIO DEBUG OFF`,
   and white `[1.0, 1.0, 1.0]` fallback for empty/unrecognised lines),
-  composed with that breathing pulse alpha, and its font size now pops at
+  composed with that breathing pulse alpha, and that tint now breathes
+  toward white in sync with the alpha pulse: `audio_toast_tint_at(text, t)`
+  starts from the message base tint `audio_toast_tint_rgb(text)` and pulls
+  each channel toward `[1.0, 1.0, 1.0]` by
+  `AUDIO_TOAST_TINT_CREST_PULL = 0.35` times the same
+  `0.5 + 0.5 * sin(t * 6.0)` pulse phase (trough = base tint unchanged,
+  crest = 35% lighter toward white; non-finite time returns the base tint;
+  every channel bounded between base and 1.0; white default text stays
+  white; period TAU/6.0), wired in `update_audio_toast` as
+  `audio_toast_tint_at(&toast.text, t)` in place of
+  `audio_toast_tint_rgb(&toast.text)` with `audio_toast_alpha`,
+  `audio_toast_pulse_alpha`, `audio_toast_font_size` and
+  `audio_toast_tint_rgb` unchanged, and its font size now pops at
   arm time from the 18 px base (`AUDIO_TOAST_BASE_FONT_PX`) up to 21.96 px
   (scale factor 1.22, `AUDIO_TOAST_POP_SCALE_AMP = 0.22`) and decays
   linearly back to 18 px over `AUDIO_TOAST_POP_S = 0.24` s via
