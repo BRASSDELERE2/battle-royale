@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#823)
+## Client feature/graphics pass (2026-12-15, PRs #394-#825)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4348,6 +4348,27 @@
   `muzzle_light_flicker_bounded_guarded_and_periodic` and
   `muzzle_light_flicker_modulates_intensity_within_peak` added (existing
   tests unchanged; 754 tests at merge).
+- **HUD death-screen font pop (#825)**: `hud.rs` adds
+  `pub const DEATH_BASE_FONT_PX: f32 = 28.0`,
+  `pub const DEATH_POP_SCALE_AMP: f32 = 0.25` and
+  `pub const DEATH_POP_S: f32 = 0.45` (equal to `DEATH_FADE_S`) right after
+  `DEATH_TEXT_RGB`, plus pure `pub fn death_font_size(elapsed: f32) -> f32`
+  right after `death_color`: non-finite `elapsed` returns
+  `DEATH_BASE_FONT_PX` (28 px); finite `elapsed` uses
+  `t = (1.0 - elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)` and returns
+  `DEATH_BASE_FONT_PX * (1.0 + DEATH_POP_SCALE_AMP * t)` - peak 35 px at
+  death (elapsed <= 0.0), decaying linearly to 28 px over `DEATH_POP_S`
+  (0.45 s) and resting there afterwards; bounded 28.0..=35.0, finite and
+  deterministic. Wired in `update_hud`'s death branch: after the unchanged
+  colour fade `c.0 = death_color(hud.death_fade_timer)` it sets
+  `FontSize::Px(death_font_size(hud.death_fade_timer))` when changed;
+  `show`, text rebuild and visibility are untouched. `spawn_hud` spawns the
+  death text at `DEATH_BASE_FONT_PX` instead of the 28.0 literal. Existing
+  `death_fade_alpha`, `death_color`, `DEATH_FADE_S` and `DEATH_TEXT_RGB`
+  stay unchanged. Module death-screen bullet, constant/helper docs and
+  death-branch comment updated; tests `death_font_size_pops_and_decays` and
+  `death_font_size_aligns_with_fade_window` added (existing tests
+  unchanged; 756 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
