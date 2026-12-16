@@ -39,6 +39,18 @@
 //! (80% of [`MOTE_SIZE_M`] at the twinkle trough) and 100% at the crest
 //! ([`mote_size_scale`]), so dimmer motes read as slightly smaller specks.
 //!
+//! Per-mote twinkle tempo: on top of the fixed per-index phase, each mote also
+//! gets a deterministic twinkle tempo multiplier in
+//! [`MOTE_TWINKLE_RATE_SCALE_MIN`, `MOTE_TWINKLE_RATE_SCALE_MAX`]
+//! (0.75x..=1.3x of [`MOTE_TWINKLE_RATE`], i.e. ~1.275..=2.21 rad/s) from
+//! [`mote_twinkle_rate_scale`]`(index)`, so neighbouring motes shimmer at
+//! slightly different tempos as well as phases. The live path uses
+//! [`mote_twinkle_tempo`], [`mote_size_scale_tempo`] and [`mote_tint_tempo`]
+//! to keep alpha, cube size and warm/cool tint in step per mote, at that
+//! mote's own tempo; the legacy base-tempo helpers ([`mote_twinkle`],
+//! [`mote_size_scale`], [`mote_tint_at`]) are unchanged for compatibility and
+//! tests.
+//!
 //! Gentle sway: on top of the shared linear drift, each mote layers a slow,
 //! bounded Lissajous offset from [`mote_sway`]: amplitude [`MOTE_SWAY_AMP_M`]
 //! (0.12 m) on X and Z, 60% of that on Y via [`MOTE_SWAY_Y_SCALE`] (0.6),
@@ -174,6 +186,14 @@ pub const MOTE_TWINKLE_MIN: f32 = 0.65;
 /// (1.0) at the crest, in step with its alpha twinkle. Deliberately gentler
 /// than the alpha range so the motes still read as dust, not pulsing sprites.
 pub const MOTE_SIZE_TWINKLE_MIN: f32 = 0.8;
+/// Lower bound of the per-mote twinkle tempo multiplier: the slowest motes
+/// shimmer at 0.75x the base [`MOTE_TWINKLE_RATE`] (~1.275 rad/s), via
+/// [`mote_twinkle_rate_scale`].
+pub const MOTE_TWINKLE_RATE_SCALE_MIN: f32 = 0.75;
+/// Upper bound of the per-mote twinkle tempo multiplier: the quickest motes
+/// shimmer at 1.3x the base [`MOTE_TWINKLE_RATE`] (~2.21 rad/s), via
+/// [`mote_twinkle_rate_scale`].
+pub const MOTE_TWINKLE_RATE_SCALE_MAX: f32 = 1.3;
 /// Fractional pull of a mote's colour toward [`MOTE_COOL_RGB`] at the
 /// trough of its twinkle (dimmest / smallest phase): 0.30.
 pub const MOTE_TINT_COOL_PULL: f32 = 0.30;
@@ -185,6 +205,9 @@ pub const MOTE_TINT_WARM_PULL: f32 = 0.25;
 const VERTS_PER_MOTE: usize = 8;
 /// Indices per cube (12 triangles).
 const INDICES_PER_MOTE: usize = 36;
+/// Hash salt for the per-mote twinkle tempo multiplier (distinct from the
+/// 0x54_00 twinkle-phase salt and all other per-mote salt domains).
+const MOTE_TWINKLE_RATE_SALT: u64 = 0x54_01;
 
 /// Corner signs of a unit cube, indexed by bit pattern
 /// (`bit0 = x`, `bit1 = y`, `bit2 = z`; set bit means `+0.5`). Scale by
@@ -362,6 +385,7 @@ pub fn mote_color(index: usize) -> [f32; 3] {
 /// sin(t * MOTE_TWINKLE_RATE + phase))`, where `phase = hash_unit(index,
 /// 0x54_00) * TAU` so neighbouring motes shimmer out of phase. Non-finite
 /// `t` returns 1.0 (no shimmer; full base alpha).
+#[allow(dead_code)] // legacy base-tempo API kept for compatibility and tests
 pub fn mote_twinkle(index: usize, t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -379,6 +403,7 @@ pub fn mote_twinkle(index: usize, t: f32) -> f32 {
 /// brightness. Non-finite `t` returns 1.0 (rest size, matching
 /// `mote_twinkle`). Always finite, in
 /// `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, deterministic. Pure.
+#[allow(dead_code)] // legacy base-tempo API kept for compatibility and tests
 pub fn mote_size_scale(index: usize, t: f32) -> f32 {
     let w = mote_twinkle(index, t);
     let span = 1.0 - MOTE_TWINKLE_MIN;
@@ -399,6 +424,7 @@ pub fn mote_size_scale(index: usize, t: f32) -> f32 {
 /// blue-white while brighter motes warm toward sunlit gold, keeping the
 /// per-index base variation. Always finite, every channel in 0.0..=1.0. Pure
 /// and deterministic.
+#[allow(dead_code)] // legacy base-tempo API kept for compatibility and tests
 pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
     let base = mote_color(index);
     if !t.is_finite() {
@@ -409,6 +435,74 @@ pub fn mote_tint_at(index: usize, t: f32) -> [f32; 3] {
         return base;
     }
     let w = mote_twinkle(index, t);
+    let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
+    let cool_k = MOTE_TINT_COOL_PULL * (1.0 - s);
+    let warm_k = MOTE_TINT_WARM_PULL * s;
+    [
+        base[0] + (MOTE_COOL_RGB[0] - base[0]) * cool_k + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
+        base[1] + (MOTE_COOL_RGB[1] - base[1]) * cool_k + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
+        base[2] + (MOTE_COOL_RGB[2] - base[2]) * cool_k + (MOTE_WARM_RGB[2] - base[2]) * warm_k,
+    ]
+}
+
+/// Deterministic per-mote twinkle tempo multiplier in
+/// `[MOTE_TWINKLE_RATE_SCALE_MIN, MOTE_TWINKLE_RATE_SCALE_MAX]`
+/// (0.75..=1.3): `MIN + (MAX - MIN) * hash_unit(index, MOTE_TWINKLE_RATE_SALT)`,
+/// so neighbouring motes shimmer at slightly different tempos as well as
+/// phases. Always finite and bounded, deterministic. Pure.
+pub fn mote_twinkle_rate_scale(index: usize) -> f32 {
+    let s = hash_unit(index, MOTE_TWINKLE_RATE_SALT);
+    MOTE_TWINKLE_RATE_SCALE_MIN + (MOTE_TWINKLE_RATE_SCALE_MAX - MOTE_TWINKLE_RATE_SCALE_MIN) * s
+}
+
+/// Per-mote tempo-aware twinkle factor in `[MOTE_TWINKLE_MIN, 1.0]` at time
+/// `t` (seconds), identical in shape to [`mote_twinkle`] but oscillating at
+/// `MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index)` (~1.275..=2.21 rad/s)
+/// with the same per-index phase `hash_unit(index, 0x54_00) * TAU`. Non-finite
+/// `t` returns 1.0 (no shimmer; full base alpha). Periodic with per-mote
+/// period `TAU / (MOTE_TWINKLE_RATE * scale)`, finite and deterministic. Pure.
+pub fn mote_twinkle_tempo(index: usize, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+    let rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index);
+    let s = 0.5 + 0.5 * (t * rate + phase).sin();
+    MOTE_TWINKLE_MIN + (1.0 - MOTE_TWINKLE_MIN) * s
+}
+
+/// Per-mote tempo-aware cube-edge scale at time `t`: maps
+/// [`mote_twinkle_tempo`]`(index, t)` from its trough (`MOTE_TWINKLE_MIN`) to
+/// its crest (1.0) linearly onto `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, mirroring
+/// [`mote_size_scale`] but in step with the per-mote tempo twinkle so dimmer
+/// motes shrink and brighten at their own pace. Non-finite `t` returns 1.0.
+/// Always finite, in `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, deterministic. Pure.
+pub fn mote_size_scale_tempo(index: usize, t: f32) -> f32 {
+    let w = mote_twinkle_tempo(index, t);
+    let span = 1.0 - MOTE_TWINKLE_MIN;
+    if span <= 0.0 {
+        return 1.0;
+    }
+    let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
+    MOTE_SIZE_TWINKLE_MIN + (1.0 - MOTE_SIZE_TWINKLE_MIN) * s
+}
+
+/// Per-mote tempo-aware colour at time `t`: the fixed [`mote_color`]`(index)`
+/// base tint with the same gentle warm/cool breath as [`mote_tint_at`] but
+/// driven by [`mote_twinkle_tempo`]`(index, t)` so tint stays in step with
+/// the mote's own twinkle tempo. Non-finite `t` returns the base tint
+/// exactly. Always finite, every channel in 0.0..=1.0. Pure and
+/// deterministic.
+pub fn mote_tint_tempo(index: usize, t: f32) -> [f32; 3] {
+    let base = mote_color(index);
+    if !t.is_finite() {
+        return base;
+    }
+    let span = 1.0 - MOTE_TWINKLE_MIN;
+    if span <= 0.0 {
+        return base;
+    }
+    let w = mote_twinkle_tempo(index, t);
     let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
     let cool_k = MOTE_TINT_COOL_PULL * (1.0 - s);
     let warm_k = MOTE_TINT_WARM_PULL * s;
@@ -549,14 +643,17 @@ fn spawn_motes(
 /// Update system: while a live match is running, rewrite the merged mesh's
 /// world-space corner positions and per-vertex colours so the cloud drifts
 /// with the camera. Each mote's RGB is its breathing colour temperature from
-/// [`mote_tint_at`] (the fixed [`mote_color`] base tint pulled gently toward
-/// [`MOTE_COOL_RGB`] at the twinkle trough and [`MOTE_WARM_RGB`] at the crest,
-/// precomputed once per frame), and its alpha is the distance fade multiplied
-/// by its gentle per-mote twinkle ([`mote_twinkle`]: 0.65..=1.0 opacity at
-/// [`MOTE_TWINKLE_RATE`] rad/s with a fixed per-index phase). In step with
-/// that alpha and tint breath, each cube's half-edge is scaled by
-/// [`mote_size_scale`] (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is
-/// also a slightly smaller, cooler speck. Hidden in the
+/// [`mote_tint_tempo`] (the fixed [`mote_color`] base tint pulled gently
+/// toward [`MOTE_COOL_RGB`] at the twinkle trough and [`MOTE_WARM_RGB`] at the
+/// crest, precomputed once per frame), and its alpha is the distance fade
+/// multiplied by its tempo-aware per-mote twinkle ([`mote_twinkle_tempo`]:
+/// 0.65..=1.0 opacity at `MOTE_TWINKLE_RATE` scaled per index by
+/// [`mote_twinkle_rate_scale`] in
+/// `[MOTE_TWINKLE_RATE_SCALE_MIN, MOTE_TWINKLE_RATE_SCALE_MAX]` (~1.275..=2.21
+/// rad/s) with a fixed per-index phase). In step with that alpha and tint
+/// breath, each cube's half-edge is scaled by [`mote_size_scale_tempo`]
+/// (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is also a slightly
+/// smaller, cooler speck shimmering at its own tempo. Hidden in the
 /// lobby/countdown/match-over, before the game resources exist, and before
 /// the world camera spawns.
 ///
@@ -600,12 +697,12 @@ fn update_motes(
     {
         let (pos, a) = mote_position_at(index, camera, t);
         *centre = pos;
-        *alpha = a * mote_twinkle(index, t);
-        *size = mote_size_scale(index, t);
+        *alpha = a * mote_twinkle_tempo(index, t);
+        *size = mote_size_scale_tempo(index, t);
     }
 
     let base_half = MOTE_SIZE_M * 0.5;
-    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(|index| mote_tint_at(index, t));
+    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(|index| mote_tint_tempo(index, t));
     for (mesh3d, mut vis) in &mut motes {
         *vis = Visibility::Inherited;
         let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
@@ -642,6 +739,7 @@ fn update_motes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::{FRAC_PI_2, TAU};
 
     fn positions(mesh: &Mesh) -> &Vec<[f32; 3]> {
         match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
@@ -1690,6 +1788,176 @@ mod tests {
         assert!(
             (0..3).any(|ch| crest0[ch].to_bits() != crest1[ch].to_bits()),
             "indices 0 and 1 share a crest tint: {crest0:?} vs {crest1:?}"
+        );
+    }
+
+    #[test]
+    fn mote_twinkle_rate_scale_varies_bounded_and_deterministic() {
+        let lo = MOTE_TWINKLE_RATE_SCALE_MIN;
+        let hi = MOTE_TWINKLE_RATE_SCALE_MAX;
+        assert!((lo - 0.75).abs() < 1e-6, "tempo floor {lo} should be 0.75");
+        assert!((hi - 1.3).abs() < 1e-6, "tempo ceiling {hi} should be 1.3");
+        assert!(lo > 0.0 && lo < 1.0);
+        assert!(hi > 1.0 && hi <= 2.0);
+
+        let mut min_scale = f32::INFINITY;
+        let mut max_scale = f32::NEG_INFINITY;
+        let mut saw_slow = false;
+        let mut saw_quick = false;
+        let mut saw_off_neutral = false;
+        for index in 0..MOTE_COUNT {
+            let scale = mote_twinkle_rate_scale(index);
+            assert!(scale.is_finite(), "tempo scale {index} not finite");
+            assert!(
+                (lo - 1e-6..=hi + 1e-6).contains(&scale),
+                "tempo scale {index} = {scale} outside [{lo}, {hi}]"
+            );
+            assert_eq!(
+                scale.to_bits(),
+                mote_twinkle_rate_scale(index).to_bits(),
+                "tempo scale {index} not deterministic"
+            );
+            let expected = lo + (hi - lo) * hash_unit(index, MOTE_TWINKLE_RATE_SALT);
+            assert!(
+                (scale - expected).abs() < 1e-6,
+                "tempo scale {index} = {scale} != expected {expected}"
+            );
+            min_scale = min_scale.min(scale);
+            max_scale = max_scale.max(scale);
+            if scale < 1.0 {
+                saw_slow = true;
+            }
+            if scale > 1.0 {
+                saw_quick = true;
+            }
+            if (scale - 1.0).abs() > 0.05 {
+                saw_off_neutral = true;
+            }
+        }
+        assert!(
+            max_scale - min_scale > 0.1,
+            "tempo scales barely vary: {min_scale}..{max_scale}"
+        );
+        assert!(saw_slow, "no mote shimmers slower than the base rate");
+        assert!(saw_quick, "no mote shimmers quicker than the base rate");
+        assert!(saw_off_neutral, "all motes hover near the base rate");
+
+        for index in 0..200 {
+            let scale = mote_twinkle_rate_scale(index);
+            assert!(scale.is_finite(), "extended tempo scale {index} not finite");
+            assert!(
+                (lo - 1e-6..=hi + 1e-6).contains(&scale),
+                "extended tempo scale {index} = {scale} outside [{lo}, {hi}]"
+            );
+        }
+    }
+
+    #[test]
+    fn mote_tempo_helpers_keep_phase_vary_rate_and_sync() {
+        let twinkle_min = MOTE_TWINKLE_MIN;
+        let size_min = MOTE_SIZE_TWINKLE_MIN;
+        for index in [0usize, 1, 7, 35] {
+            let scale = mote_twinkle_rate_scale(index);
+            let rate = MOTE_TWINKLE_RATE * scale;
+            let phase = hash_unit(index, 0x54_00) * TAU;
+            let crest_t = (FRAC_PI_2 - phase) / rate;
+            let trough_t = (3.0 * FRAC_PI_2 - phase) / rate;
+            let crest = mote_twinkle_tempo(index, crest_t);
+            let trough = mote_twinkle_tempo(index, trough_t);
+            assert!(
+                (crest - 1.0).abs() < 1e-4,
+                "mote {index} tempo crest {crest} should be 1.0"
+            );
+            assert!(
+                (trough - twinkle_min).abs() < 1e-4,
+                "mote {index} tempo trough {trough} should be {twinkle_min}"
+            );
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(mote_twinkle_tempo(index, bad), 1.0);
+                assert_eq!(mote_size_scale_tempo(index, bad), 1.0);
+                assert_eq!(mote_tint_tempo(index, bad), mote_color(index));
+            }
+            let base = mote_twinkle_tempo(index, 0.31);
+            let shifted = mote_twinkle_tempo(index, 0.31 + TAU / rate);
+            assert!(
+                (shifted - base).abs() < 1e-3,
+                "mote {index} tempo not periodic: {base} vs {shifted}"
+            );
+            for i in 0..120 {
+                let t = (TAU / rate) * i as f32 / 119.0;
+                let w = mote_twinkle_tempo(index, t);
+                assert!(w.is_finite(), "mote {index} tempo at t={t} not finite");
+                assert!(
+                    (twinkle_min - 1e-5..=1.0 + 1e-5).contains(&w),
+                    "mote {index} tempo {w} out of bounds at t={t}"
+                );
+                assert_eq!(w.to_bits(), mote_twinkle_tempo(index, t).to_bits());
+                let size = mote_size_scale_tempo(index, t);
+                assert!(
+                    size.is_finite(),
+                    "mote {index} size tempo at t={t} not finite"
+                );
+                assert!(
+                    (size_min - 1e-5..=1.0 + 1e-5).contains(&size),
+                    "mote {index} size tempo {size} out of bounds at t={t}"
+                );
+                assert_eq!(size.to_bits(), mote_size_scale_tempo(index, t).to_bits());
+                let tint = mote_tint_tempo(index, t);
+                let tint_again = mote_tint_tempo(index, t);
+                assert!(
+                    tint.iter().all(|c| c.is_finite()),
+                    "mote {index} tint tempo at t={t} not finite: {tint:?}"
+                );
+                for (ch, value) in tint.iter().enumerate() {
+                    assert!(
+                        (-1e-6..=1.0 + 1e-6).contains(value),
+                        "mote {index} tint tempo ch {ch} at t={t} out of range: {value}"
+                    );
+                    assert_eq!(
+                        value.to_bits(),
+                        tint_again[ch].to_bits(),
+                        "mote {index} tint tempo ch {ch} at t={t} not deterministic"
+                    );
+                }
+            }
+            for t in [0.0f32, 0.4, 1.3, 2.6] {
+                let w = mote_twinkle_tempo(index, t);
+                let s = ((w - twinkle_min) / (1.0 - twinkle_min)).clamp(0.0, 1.0);
+                let expected_size = size_min + (1.0 - size_min) * s;
+                let size = mote_size_scale_tempo(index, t);
+                assert!(
+                    (size - expected_size).abs() < 1e-5,
+                    "mote {index} size tempo {size} != expected {expected_size} at t={t}"
+                );
+                let base = mote_color(index);
+                let cool_k = MOTE_TINT_COOL_PULL * (1.0 - s);
+                let warm_k = MOTE_TINT_WARM_PULL * s;
+                let expected_tint = [
+                    base[0]
+                        + (MOTE_COOL_RGB[0] - base[0]) * cool_k
+                        + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
+                    base[1]
+                        + (MOTE_COOL_RGB[1] - base[1]) * cool_k
+                        + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
+                    base[2]
+                        + (MOTE_COOL_RGB[2] - base[2]) * cool_k
+                        + (MOTE_WARM_RGB[2] - base[2]) * warm_k,
+                ];
+                let tint = mote_tint_tempo(index, t);
+                for ch in 0..3 {
+                    assert!(
+                        (tint[ch] - expected_tint[ch]).abs() < 1e-5,
+                        "mote {index} tint tempo ch {ch} {} != expected {} at t={t}",
+                        tint[ch],
+                        expected_tint[ch]
+                    );
+                }
+            }
+        }
+        assert!(
+            (0..MOTE_COUNT)
+                .any(|i| (mote_twinkle_tempo(i, 0.7) - mote_twinkle(i, 0.7)).abs() > 1e-3),
+            "tempo twinkle matches the base twinkle for every mote at t=0.7"
         );
     }
 }
