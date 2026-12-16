@@ -1816,7 +1816,17 @@ Working, in the current build:
   visibility, translation, scale pop and the aim marker stay unchanged.
   While attached, the taut gizmo rope
   line between the weapon tip and the anchor pulses between warm orange
-  (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s.
+  (1.0, 0.62, 0.2) and brighter gold (1.0, 0.86, 0.48) at 6 rad/s via
+  unchanged `grapple_rope_color(t)`, and also carries a quick secondary
+  energy flicker via pure guarded `grapple_rope_flicker(t)`:
+  `1.0 + 0.07 * sin(t * 23.0)` with `GRAPPLE_ROPE_FLICKER_AMP = 0.07` and
+  `GRAPPLE_ROPE_FLICKER_RAD_PER_S = 23.0` (bounded 0.93x..=1.07x,
+  positive, ~0.27 s period `TAU / 23.0`, non-finite time returns 1.0).
+  `grapple_rope_color_at(t)` layers that flicker onto the RGB channels of
+  the unchanged `grapple_rope_color(t)` (each sRGB channel multiplied by
+  the flicker, alpha preserved, non-finite time returns
+  `GRAPPLE_ROPE_BASE_COLOR` exactly; channels may reach slightly above
+  1.0 at the crest), wired in `draw_grapple`'s `gizmos.line` call.
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
