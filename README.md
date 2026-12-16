@@ -1228,12 +1228,22 @@ Working, in the current build:
   shown only during a live match while the local player is alive (hidden in
   lobby, countdown and ended states, and while the local player is dead),
   line-of-sight gated so walls and other voxel cover hide them.
-  The centre death screen (`YOU DIED` plus cause/placement line) now fades
-  in over the first 0.45 s after local death: its alpha ramps linearly
-  0.0 -> 1.0 via `death_fade_alpha` / `death_color` (non-finite or
-  non-positive elapsed is fully transparent), holds fully opaque afterwards
-  and resets when alive again, keeping the `YOU DIED` text content, death
-  red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged. The death text
+  The centre death screen (`YOU DIED` plus cause/placement line) now eases
+  in over the first 0.45 s (`DEATH_FADE_S`) after local death: its alpha
+  ramps 0.0 -> 1.0 via a cubic smoothstep in the pure guarded
+  `death_fade_alpha_eased(elapsed)` / `death_color_eased(elapsed)` helpers
+  (non-finite or non-positive elapsed is fully transparent; otherwise `f =
+  (elapsed / DEATH_FADE_S).clamp(0.0, 1.0)`, `s = f * f * (3.0 - 2.0 * f)`
+  returned as alpha), holds fully opaque for `elapsed >= 0.45` and resets
+  when alive again, keeping the `YOU DIED` text content, death red
+  `[1.0, 0.25, 0.2]` (`DEATH_TEXT_RGB`) hue and visibility rule unchanged.
+  Endpoints and midpoint match the legacy linear curve (0.0 at death or
+  non-finite, 1.0 at/after 0.45 s, 0.5 at 0.225 s), while the eased curve
+  stays dimmer early (0.15625 vs legacy 0.25 at 0.1125 s) and brighter late
+  (0.84375 vs legacy 0.75 at 0.3375 s), bounded `0.0..=1.0`,
+  non-decreasing in elapsed with zero velocity at death and at full
+  opacity, finite, deterministic and pure; `death_color_eased` returns
+  `DEATH_TEXT_RGB` at that eased alpha. The death text
   also pops its font size at death on the eased quadratic runtime curve
   `death_font_size_eased(elapsed)`: non-finite elapsed returns the 28 px
   base (`DEATH_BASE_FONT_PX`); otherwise `t = (1.0 - elapsed.max(0.0) /
@@ -1249,7 +1259,8 @@ Working, in the current build:
   It is wired in `update_hud`'s death branch with
   `FontSize::Px(death_font_size_eased(hud.death_fade_timer))` alongside the
   unchanged fade colour, and the spawn size uses `DEATH_BASE_FONT_PX`;
-  the fade helper and colours are unchanged. The death text also slides up
+  the eased fade helper and colours are unchanged by the pop. The death text
+  also slides up
   into place as it fades in via the eased quadratic runtime curve
   `death_slide_px_eased(elapsed)` with `DEATH_SLIDE_PX = 10.0` (right after
   `DEATH_POP_S`): non-finite elapsed returns 0.0 px (settled); otherwise
@@ -1274,28 +1285,37 @@ Working, in the current build:
   compatibility/test curves; module docs, constant docs and inline wiring
   comments were updated.
   The death text's colour and alpha also gently breathe after (and during)
-  the fade-in via the pure guarded `death_text_color_at(elapsed, t)` helper:
-  non-finite `elapsed` or `t` returns the unchanged `death_color(elapsed)`
-  exactly (no pulse); otherwise `s = 0.5 + 0.5 * sin(t *
-  DEATH_TEXT_BREATH_RAD_PER_S)` with `DEATH_TEXT_BREATH_RAD_PER_S = 3.2`
-  rad/s (~1.96 s cycle; 0 at the breath trough, 1 at the crest), `k =
-  DEATH_TEXT_BREATH_PULL * s` (`DEATH_TEXT_BREATH_PULL = 0.35`), each sRGB
-  channel of `death_color(elapsed)` is lerped `base + (crest - base) * k`
+  the fade-in via the pure guarded `death_text_color_at_eased(elapsed, t)`
+  helper: non-finite `elapsed` or `t` returns the unchanged
+  `death_color_eased(elapsed)` exactly (no pulse); otherwise `s = 0.5 + 0.5
+  * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` with
+  `DEATH_TEXT_BREATH_RAD_PER_S = 3.2` rad/s (~1.96 s cycle; 0 at the breath
+  trough, 1 at the crest), `k = DEATH_TEXT_BREATH_PULL * s`
+  (`DEATH_TEXT_BREATH_PULL = 0.35`), each sRGB channel of
+  `death_color_eased(elapsed)` is lerped `base + (crest - base) * k`
   toward `DEATH_TEXT_TINT_CREST_RGB = [1.0, 0.52, 0.42]` (hot orange-red,
-  documented right after `DEATH_SLIDE_PX`), and the alpha is the
-  `death_fade_alpha` envelope multiplied by `DEATH_TEXT_BREATH_MIN_ALPHA +
-  (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s` (`DEATH_TEXT_BREATH_MIN_ALPHA =
-  0.84`, so 84%..100% of the fade alpha), so the label warms and brightens
-  at each crest and returns to its base red through the trough; always
-  finite, each channel bounded between base and crest, alpha in
-  `0.0..=death_fade_alpha(elapsed)`, periodic with `TAU / 3.2`,
+  documented right after `DEATH_SLIDE_PX`), and the alpha is the eased
+  `death_fade_alpha_eased` envelope multiplied by
+  `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s`
+  (`DEATH_TEXT_BREATH_MIN_ALPHA = 0.84`, so 84%..100% of the eased fade
+  alpha), so the label warms and brightens at each crest and returns to its
+  base red through the trough; at full fade it equals the legacy
+  `death_text_color_at` exactly and its RGB channels match it at every
+  `(elapsed, t)` (only the envelope alpha differs); always finite, each
+  channel bounded between base and crest, alpha in
+  `[base_alpha * 0.84, base_alpha]`, periodic with `TAU / 3.2`,
   deterministic. It is wired in `update_hud`'s death text loop as `c.0 =
-  death_text_color_at(hud.death_fade_timer, t)` in place of
-  `death_color(hud.death_fade_timer)`, while the static `death_color` /
-  `death_fade_alpha` helpers, the eased font-size pop and slide-up, the
-  legacy linear `death_font_size` / `death_slide_px` compatibility
-  curves, visibility and alive reset (`death_fade_timer = 0.0`) stay
-  unchanged. In sync with that tint/alpha pulse the label's
+  death_text_color_at_eased(hud.death_fade_timer, t)`, and `spawn_hud`
+  seeds the death text with `death_color_eased(DEATH_FADE_S)`, while the
+  eased font-size pop and slide-up, the legacy linear `death_font_size` /
+  `death_slide_px` compatibility curves, visibility and alive reset
+  (`death_fade_timer = 0.0`) stay unchanged. The legacy linear
+  `death_fade_alpha`,
+  `death_color` and `death_text_color_at` helpers keep their
+  bodies/signatures unchanged and are marked `#[allow(dead_code)]` as
+  compatibility/test curves; module docs, constant docs, helper docs and
+  inline wiring comments were updated. In sync with that tint/alpha pulse
+  the label's
   `UiTransform.scale` also breathes via the pure guarded
   `death_text_breath_scale(t)` helper (`DEATH_TEXT_BREATH_SCALE_AMP = 0.02`,
   documented right after `DEATH_TEXT_BREATH_RAD_PER_S`): non-finite `t`
@@ -1311,8 +1331,8 @@ Working, in the current build:
   Vec2::splat(death_text_breath_scale(t)); if tr.scale != scale { tr.scale =
   scale; }`, so `UiTransform.scale` is written only when changed; the
   translation settle slide (`death_slide_px_eased`), colour pulse
-  (`death_text_color_at`), eased font pop (`death_font_size_eased`), text,
-  visibility and alive reset stay unchanged.
+  (`death_text_color_at_eased`), eased font pop (`death_font_size_eased`),
+  text, visibility and alive reset stay unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red

@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1028)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1030)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -7352,6 +7352,44 @@
   inline comments updated; tests `impact_ramps_eased_settle_smoothly` and
   `impact_ramps_eased_match_legacy_at_ends_and_soften_chips` added
   (existing game tests unchanged; 978 tests at merge).
+- **Smoothstep-eased death-screen fade-in (#1030)**: `hud.rs` adds three
+  documented public pure helpers right after their legacy counterparts:
+  `death_fade_alpha_eased(elapsed: f32) -> f32`,
+  `death_color_eased(elapsed: f32) -> Color` and
+  `death_text_color_at_eased(elapsed: f32, t: f32) -> Color`.
+  `death_fade_alpha_eased`: non-finite or non-positive elapsed -> 0.0;
+  else `f = (elapsed / DEATH_FADE_S).clamp(0.0, 1.0)` with
+  `DEATH_FADE_S = 0.45` and cubic smoothstep `s = f * f * (3.0 - 2.0 *
+  f)`. Hold/endpoints unchanged (elapsed >= 0.45 -> 1.0; death/non-finite
+  -> 0.0), midpoint preserved (0.225 s, `f = 0.5` -> 0.5 equal to legacy
+  `death_fade_alpha`), gentle ease-in (0.1125 s, `f = 0.25` -> 0.15625 vs
+  legacy 0.25, dimmer early) and soft settle (0.3375 s, `f = 0.75` ->
+  0.84375 vs legacy 0.75, brighter late); bounded `0.0..=1.0`,
+  non-decreasing in elapsed, zero slope at death and at full opacity,
+  finite/deterministic/pure. `death_color_eased` returns `DEATH_TEXT_RGB`
+  `[1.0, 0.25, 0.2]` at `death_fade_alpha_eased(elapsed)` opacity (same
+  hue, eased alpha). `death_text_color_at_eased`: non-finite elapsed or t
+  returns `death_color_eased(elapsed)` exactly (no pulse); otherwise
+  `base = death_color_eased(elapsed).to_srgba()`, `s = 0.5 + 0.5 *
+  sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (3.2 rad/s),
+  `k = DEATH_TEXT_BREATH_PULL * s` (0.35), each sRGB channel of base
+  lerped toward `DEATH_TEXT_TINT_CREST_RGB` `[1.0, 0.52, 0.42]` by k, and
+  alpha `base.alpha * (DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 -
+  DEATH_TEXT_BREATH_MIN_ALPHA) * s)` (min 0.84); at full fade it equals
+  legacy `death_text_color_at` exactly and its RGB matches legacy at any
+  (elapsed, t) (only the envelope alpha differs), alpha bounded
+  `[base_alpha * 0.84, base_alpha]`, periodic with `TAU / 3.2`,
+  deterministic. Runtime wiring: `update_hud` sets `c.0 =
+  death_text_color_at_eased(hud.death_fade_timer, t);` and `spawn_hud`
+  seeds the death text with `death_color_eased(DEATH_FADE_S)`; the eased
+  font-size pop, slide-up, breathing scale and alive reset are untouched.
+  Legacy linear `death_fade_alpha`, `death_color` and
+  `death_text_color_at` keep bodies/signatures unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves. Module docs, death
+  bullet, `DEATH_FADE_S` / `DEATH_TEXT_RGB` docs, helper docs and inline
+  comments updated; tests `death_eased_fade_settles_smoothly` and
+  `death_eased_fade_matches_legacy_at_ends_and_smoothsteps_interior`
+  added (existing hud tests unchanged; 980 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
