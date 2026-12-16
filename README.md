@@ -2321,15 +2321,37 @@ Working, in the current build:
   the material base colour, so `ZONE_WALL_RGB * tint` = (0.90, 0.41, 0.28)
   linear; neutral white inside keeps the electric-blue look unchanged;
   the electric-blue <-> warm orange-red danger tint and the wall's shimmer
-  alpha pulse both now ease linearly over ~0.25 s (at 4.0 blend-units/s,
-  no overshoot; non-finite/negative dt or blend guarded) instead of
-  snapping: the pulse strength blends between the gentle inside breath
-  (min alpha 0.88 at 0.9 rad/s) and the stronger outside danger pulse
-  (min alpha 0.65 at 5.0 rad/s) via `wall_shimmer_alpha_blend` using the
-  same eased danger blend as the tint (out-of-range blend clamped,
-  non-finite blend falling back to the inside breath, non-finite time
-  constant 1.0), so tint and pulse transition together when crossing the
-  zone boundary;
+  alpha pulse both now cross-fade over ~0.25 s (raw blend stepped linearly
+  at 4.0 blend-units/s, no overshoot; non-finite/negative dt or blend
+  guarded) instead of snapping: the pulse strength blends between the
+  gentle inside breath (min alpha 0.88 at 0.9 rad/s) and the stronger
+  outside danger pulse (min alpha 0.65 at 5.0 rad/s) via
+  `wall_shimmer_alpha_blend` using the same eased danger blend as the tint
+  (out-of-range blend clamped, non-finite blend falling back to the inside
+  breath, non-finite time constant 1.0), so tint and pulse transition
+  together when crossing the zone boundary;
+  the raw danger blend in the `Local<f32>` state is still stepped linearly
+  each frame via `wall_danger_blend_step` at `ZONE_WALL_DANGER_FADE_PER_S`
+  (4.0/s, step timing and target unchanged), and `update_zone_wall` now
+  maps it through the documented public pure `wall_danger_blend_eased(blend)`
+  (cubic smoothstep: non-finite blend -> 0.0, else `b = blend.clamp(0.0,
+  1.0)` and returns `b * b * (3.0 - 2.0 * b)`): exact endpoints/clamping
+  (0.0 or negative -> 0.0, 1.0 or above -> 1.0), monotone non-decreasing,
+  bounded `0.0..=1.0`, finite, deterministic and symmetric about 0.5
+  (`eased(0.25) = 0.15625`, `eased(0.5) = 0.5` equal to the identity,
+  `eased(0.75) = 0.84375`), staying below the raw blend for `0 < b < 0.5`
+  and above it for `0.5 < b < 1`, with zero slope at neutral and at full
+  danger so the tint and pulse-strength crossfade eases in and out instead
+  of stepping linearly; `update_zone_wall` computes
+  `let danger = wall_danger_blend_eased(*blend);` right after the raw step
+  and passes `danger` to both `wall_shimmer_alpha_blend(time.elapsed_secs(),
+  danger)` and `wall_base_color_flash_breath(danger, alpha, flash,
+  time.elapsed_secs())`, so tint and pulse still transition together,
+  while hidden-wall handling, height breath, flash timers, transform writes
+  and material change checks are untouched and the legacy linear helpers
+  (`wall_danger_blend_step`, `wall_tint_rgb_blend`, `wall_tint_breath_scale`,
+  `wall_shimmer_alpha_blend`, `wall_base_color_flash_breath`, ...) keep
+  their bodies and signatures unchanged;
   while the wall is shown and the zone radius shrinks (a decrease beyond
   `ZONE_WALL_CLOSE_EPS_M = 1e-4` m between shown frames),
   `update_zone_wall` tops up a 0.6 s (`ZONE_WALL_CLOSE_FLASH_S`)
