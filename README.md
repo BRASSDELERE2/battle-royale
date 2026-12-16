@@ -604,8 +604,18 @@ Working, in the current build:
   in over the first 0.45 s after local death: its alpha ramps linearly
   0.0 -> 1.0 via `death_fade_alpha` / `death_color` (non-finite or
   non-positive elapsed is fully transparent), holds fully opaque afterwards
-  and resets when alive again, keeping the `YOU DIED` text content, 28 px
-  size, death red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged.
+  and resets when alive again, keeping the `YOU DIED` text content, death
+  red `[1.0, 0.25, 0.2]` hue and visibility rule unchanged. The death text
+  also pops its font size at death: `death_font_size(elapsed)` returns the
+  28 px base (`DEATH_BASE_FONT_PX`) for non-finite elapsed and otherwise
+  `28.0 * (1.0 + DEATH_POP_SCALE_AMP * t)` with `t = (1.0 -
+  elapsed.max(0.0) / DEATH_POP_S).clamp(0.0, 1.0)`,
+  `DEATH_POP_SCALE_AMP = 0.25` and `DEATH_POP_S = 0.45` s (peak 35 px at
+  death, decaying linearly to 28 px over the same 0.45 s fade-in window;
+  bounds 28..=35 px). It is wired in `update_hud`'s death branch with
+  `FontSize::Px(death_font_size(hud.death_fade_timer))` alongside the
+  unchanged fade colour, and the spawn size uses `DEATH_BASE_FONT_PX`;
+  the fade helper and colours are unchanged.
   Shield hits flash the shield bar bright cyan-white and add a blue
   vignette pulse beside the red health vignette; while low health drives
   that red damage vignette its RGB now warms from deep red
