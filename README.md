@@ -282,6 +282,18 @@ Working, in the current build:
   `[0.62, 1.0, 0.68]` for CAS, magenta `[1.0, 0.62, 0.95]` for wireframe,
   pale blue `[0.78, 0.88, 1.0]` for fog, and white fallback for
   empty/unrecognised lines), composed with that breathing pulse alpha, and
+  that tint now breathes toward white in sync with the alpha pulse:
+  `render_toast_tint_at(text, t)` starts from the setting-kind base tint
+  `render_toast_tint_rgb(text)` and pulls each channel toward
+  `[1.0, 1.0, 1.0]` by `RENDER_TOAST_TINT_CREST_PULL = 0.35` times the
+  same `0.5 + 0.5 * sin(t * 6.0)` pulse phase (trough = base kind tint
+  unchanged, crest = 35% lighter toward white; non-finite time returns the
+  base tint; every channel bounded between base and 1.0; white default
+  text stays white; period TAU/6.0), wired in `update_render_toast` as
+  `render_toast_tint_at(&toast.text, t)` in place of
+  `render_toast_tint_rgb(&toast.text)` with `render_toast_alpha`,
+  `render_toast_pulse_alpha`, `render_toast_font_size` and
+  `render_toast_tint_rgb` unchanged, and
   its font size now pops at arm time from the 18 px base
   (`RENDER_TOAST_BASE_FONT_PX`) up to 21.96 px (scale factor 1.22,
   `RENDER_TOAST_POP_SCALE_AMP = 0.22`) and decays linearly back to 18 px

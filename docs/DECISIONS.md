@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#806)
+## Client feature/graphics pass (2026-12-15, PRs #394-#808)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -4121,6 +4121,27 @@
   `screenshot_toast_tint_at_breathes_and_guards` and
   `screenshot_toast_color_at_composes_tint_and_alpha_guards` added
   (existing tests unchanged; 735 tests at merge).
+- **Render toast tint breath (#808)**: `render.rs` adds
+  `pub const RENDER_TOAST_TINT_CREST_PULL: f32 = 0.35` right after
+  `RENDER_TOAST_DEFAULT_RGB`, plus pure
+  `pub fn render_toast_tint_at(text: &str, t: f32) -> [f32; 3]` right after
+  `render_toast_tint_rgb`: `base = render_toast_tint_rgb(text)`;
+  non-finite `t` returns `base` exactly; otherwise
+  `s = 0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)` (6.0 rad/s,
+  same phase as the alpha pulse) and `k = RENDER_TOAST_TINT_CREST_PULL *
+  s`, with each channel `base + (1.0 - base) * k` (trough = base setting
+  kind tint unchanged, crest = 35% lighter toward white `[1.0, 1.0, 1.0]`);
+  every channel bounded between base and 1.0, periodic with `TAU / 6.0`,
+  white default text stays white, deterministic. `update_render_toast`
+  computes `let tint = render_toast_tint_at(&toast.text, t);` in place of
+  `render_toast_tint_rgb(&toast.text)`; existing helpers
+  (`render_toast_alpha`, `render_toast_pulse_alpha`,
+  `render_toast_font_size`, `render_toast_tint_rgb`) and constants stay
+  unchanged. Module toast paragraph, constant/helper docs and
+  `update_render_toast` doc updated; tests
+  `render_toast_tint_at_breathes_toward_white_and_guards` and
+  `render_toast_tint_at_keeps_setting_kinds_distinct` added (existing tests
+  unchanged; 737 tests at merge).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
