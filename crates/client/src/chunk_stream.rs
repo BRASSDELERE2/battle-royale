@@ -164,6 +164,13 @@ pub struct ChunkStreamConfig {
 /// [`ChunkStreamConfig::default`] derivation point.
 pub const LOW_VIEW_DISTANCE_M: f32 = 150.0;
 
+/// Largest derived load radius (chunks) that keeps `desired_chunks`'s
+/// `dx*dx + dz*dz <= r*r` integer test and the `unload_radius_chunks =
+/// load + HYSTERESIS` sum inside `i32`: `floor(sqrt(i32::MAX)) = 46_340`.
+/// View distances whose derived load radius exceeds this (e.g. absurdly
+/// large finite `f32::MAX`) fall back to the Low defaults.
+pub const MAX_LOAD_RADIUS_CHUNKS: i32 = 46_340;
+
 /// Load→unload hysteresis in chunks (× [`CHUNK_WORLD_SIZE`] = 16 m).
 const HYSTERESIS_CHUNKS: i32 = 2;
 
@@ -185,10 +192,20 @@ const HYSTERESIS_CHUNKS: i32 = 2;
 ///
 /// Non-finite (NaN/±∞), zero, or negative input falls back to the
 /// 150 m Low defaults ([`LOW_VIEW_DISTANCE_M`]) rather than
-/// producing a degenerate (zero/negative-radius) config.
+/// producing a degenerate (zero/negative-radius) config. Finite
+/// inputs whose derived load radius exceeds [`MAX_LOAD_RADIUS_CHUNKS`]
+/// (absurdly large view distances that would overflow
+/// `unload_radius_chunks` or the chunk-disc distance math) also fall
+/// back to the 150 m Low defaults instead of producing a degenerate
+/// config.
 pub fn config_for_view_distance(view_distance_m: f32) -> ChunkStreamConfig {
     let view = if view_distance_m.is_finite() && view_distance_m > 0.0 {
-        view_distance_m
+        let radius_f = (view_distance_m / CHUNK_WORLD_SIZE).ceil();
+        if radius_f.is_finite() && radius_f <= MAX_LOAD_RADIUS_CHUNKS as f32 {
+            view_distance_m
+        } else {
+            LOW_VIEW_DISTANCE_M
+        }
     } else {
         LOW_VIEW_DISTANCE_M
     };
@@ -1310,6 +1327,81 @@ mod tests {
                 low,
                 "invalid view {view} must fall back to Low defaults"
             );
+        }
+    }
+
+    #[test]
+    fn config_for_view_distance_huge_finite_falls_back_to_low() {
+        let low = ChunkStreamConfig::default();
+        for _ in 0..2 {
+            for view in [f32::MAX, 1.0e20, 1.0e12, 1.0e9, 370_721.0] {
+                let cfg = config_for_view_distance(view);
+                assert_eq!(
+                    cfg, low,
+                    "huge finite view {view} must fall back to Low defaults"
+                );
+                assert_eq!(cfg.load_radius_chunks, 19);
+                assert_eq!(cfg.unload_radius_chunks, 21);
+                assert_eq!(cfg.lod_distances_m, [50.0, 100.0, 150.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn config_for_view_distance_max_supported_boundary_is_safe() {
+        let r = MAX_LOAD_RADIUS_CHUNKS;
+        assert_eq!(r, 46_340);
+        assert!(r.checked_mul(r).is_some());
+        assert!((r + 1).checked_mul(r + 1).is_none());
+        let max_view = r as f32 * CHUNK_WORLD_SIZE;
+        for _ in 0..2 {
+            let cfg = config_for_view_distance(max_view);
+            assert_eq!(cfg.load_radius_chunks, r);
+            assert_eq!(cfg.unload_radius_chunks, r + HYSTERESIS_CHUNKS);
+            assert!(cfg.unload_radius_chunks > cfg.load_radius_chunks);
+            assert!(cfg.lod_distances_m.iter().all(|v| v.is_finite()));
+            assert!(
+                cfg.lod_distances_m[0] <= cfg.lod_distances_m[1]
+                    && cfg.lod_distances_m[1] <= cfg.lod_distances_m[2]
+            );
+            assert_eq!(cfg.lod_distances_m[2], max_view);
+            let above = config_for_view_distance(max_view + CHUNK_WORLD_SIZE);
+            assert_eq!(above, ChunkStreamConfig::default());
+        }
+    }
+
+    #[test]
+    fn config_for_view_distance_normal_values_unchanged() {
+        let cases = [
+            (8.0_f32, 1, 3, [3.0, 5.0, 8.0]),
+            (16.0, 2, 4, [5.0, 11.0, 16.0]),
+            (150.0, 19, 21, [50.0, 100.0, 150.0]),
+            (250.0, 32, 34, [83.0, 167.0, 250.0]),
+            (400.0, 50, 52, [133.0, 267.0, 400.0]),
+            (1000.0, 125, 127, [333.0, 667.0, 1000.0]),
+        ];
+        for _ in 0..2 {
+            for (view, load, unload, lods) in cases {
+                let cfg = config_for_view_distance(view);
+                assert_eq!(cfg.load_radius_chunks, load, "view {view}");
+                assert_eq!(cfg.unload_radius_chunks, unload, "view {view}");
+                assert_eq!(cfg.lod_distances_m, lods, "view {view}");
+                assert!(
+                    cfg.unload_radius_chunks > cfg.load_radius_chunks,
+                    "view {view}"
+                );
+                assert!(
+                    cfg.lod_distances_m.iter().all(|v| v.is_finite()),
+                    "view {view}"
+                );
+                assert!(
+                    cfg.lod_distances_m[0] <= cfg.lod_distances_m[1]
+                        && cfg.lod_distances_m[1] <= cfg.lod_distances_m[2],
+                    "view {view}"
+                );
+                assert_eq!(cfg.hysteresis_m, 16.0, "view {view}");
+                assert_eq!(cfg.check_interval_s, 0.25, "view {view}");
+            }
         }
     }
 
