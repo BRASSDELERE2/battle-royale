@@ -347,6 +347,17 @@
 //! estimate of RTT and server-clock offset (`rtt_samples_ms`,
 //! `clock_offsets_s`, see `server_now_estimate`). The shared
 //! `shared::netcode::ClockSync` exists but is not wired into the client.
+//!
+//! Gamepad look gate: first-person right-stick look is gated by
+//! [`gamepad_look_allowed`] on pointer lock plus a hidden menu screen,
+//! matching the mouse-look and mouse-wheel gates in `camera_input`, so a
+//! connected controller cannot turn the camera while a menu is open or the
+//! cursor is unlocked. The per-frame signed `(dyaw, dpitch)` delta comes
+//! from the pure [`gamepad_look_delta`] helper at
+//! [`GAMEPAD_LOOK_RAD_PER_S`] (2.4 rad/s, after [`deadzone`]), which guards
+//! non-finite inputs and non-positive `dt` by returning `(0.0, 0.0)`
+//! exactly; pitch stays clamped to +/-1.45 and yaw still goes through
+//! `wrap_yaw`.
 
 use crate::audio::{
     AmbienceArea, AudioCue, AudioEventQueue, FootstepScheduler, SfxEvent, Surface, WeaponKind,
@@ -2309,6 +2320,35 @@ fn deadzone(v: f32) -> f32 {
     } else {
         v.signum() * ((v.abs() - 0.15) / 0.85).clamp(0.0, 1.0)
     }
+}
+
+/// Right-stick look speed in radians per second at full stick deflection
+/// (after [`deadzone`] rescaling); the same `2.4` rad/s the camera input
+/// always used.
+pub const GAMEPAD_LOOK_RAD_PER_S: f32 = 2.4;
+
+/// Whether gamepad right-stick look may rotate the first-person camera:
+/// only while the pointer is locked in gameplay (`cursor_locked`) and no
+/// menu screen is up (`menu_hidden`), matching the mouse-look and
+/// mouse-wheel gates in `camera_input`.
+pub fn gamepad_look_allowed(cursor_locked: bool, menu_hidden: bool) -> bool {
+    cursor_locked && menu_hidden
+}
+
+/// Signed `(dyaw, dpitch)` in radians for one frame of already-deadzoned
+/// gamepad right-stick input `(rx, ry)` over `dt` seconds. Bevy convention:
+/// `rx` right positive (look right decreases yaw) and `ry` up positive
+/// (look up increases pitch). Returns `(0.0, 0.0)` exactly when `allowed`
+/// is false or when `rx`, `ry` or `dt` is non-finite, or `dt` is not
+/// positive.
+pub fn gamepad_look_delta(rx: f32, ry: f32, dt: f32, allowed: bool) -> (f32, f32) {
+    if !allowed || !rx.is_finite() || !ry.is_finite() || !dt.is_finite() || dt <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (
+        -rx * GAMEPAD_LOOK_RAD_PER_S * dt,
+        ry * GAMEPAD_LOOK_RAD_PER_S * dt,
+    )
 }
 
 /// Ground surface under a position, by RENDERED material id (render.rs
@@ -5908,7 +5948,7 @@ fn camera_input(
         cam.pitch = (cam.pitch - delta.y * MOUSE_SENS * sens_mult).clamp(-1.45, 1.45);
     }
     // Mouse wheel: only while pointer-locked in gameplay (menu hidden),
-    // mirroring the look-input gate above. Notches accumulate in
+    // mirroring the mouse-look gate above. Notches accumulate in
     // `WeaponScroll.pending` for `fixed_tick` to consume; the clamp keeps
     // a scroll burst bounded without changing the cycle direction.
     for ev in wheel.read() {
@@ -5917,12 +5957,20 @@ fn camera_input(
             scroll.pending = (scroll.pending + steps).clamp(-8, 8);
         }
     }
-    if let Some(pad) = gamepads.iter().next() {
+    // Gamepad right stick: gated exactly like mouse look and the mouse
+    // wheel above — only while pointer-locked in gameplay with no menu
+    // screen up — so a connected controller cannot turn the view behind a
+    // menu or with the cursor freed (Esc). Speed/direction come from the
+    // pure `gamepad_look_delta` helper (2.4 rad/s, non-finite or
+    // non-positive dt ignored, pitch clamped, yaw wrapped below).
+    let pad_look = gamepad_look_allowed(cam.locked, menu.screen == MenuScreen::Hidden);
+    if pad_look && let Some(pad) = gamepads.iter().next() {
         let rx = deadzone(pad.get(GamepadAxis::RightStickX).unwrap_or(0.0));
         let ry = deadzone(pad.get(GamepadAxis::RightStickY).unwrap_or(0.0));
-        if rx != 0.0 || ry != 0.0 {
-            cam.yaw -= rx * 2.4 * dt;
-            cam.pitch = (cam.pitch + ry * 2.4 * dt).clamp(-1.45, 1.45);
+        let (dyaw, dpitch) = gamepad_look_delta(rx, ry, dt, true);
+        if dyaw != 0.0 || dpitch != 0.0 {
+            cam.yaw += dyaw;
+            cam.pitch = (cam.pitch + dpitch).clamp(-1.45, 1.45);
         }
     }
     cam.yaw = wrap_yaw(cam.yaw);
@@ -11712,6 +11760,67 @@ mod tests {
         // The documented pixels-per-notch threshold is consistent with
         // the pixel cases above.
         assert_eq!(WHEEL_PIXELS_PER_NOTCH, 40.0);
+    }
+
+    #[test]
+    fn gamepad_look_allowed_requires_lock_and_hidden_menu() {
+        assert!(gamepad_look_allowed(true, true));
+        assert!(!gamepad_look_allowed(true, false));
+        assert!(!gamepad_look_allowed(false, true));
+        assert!(!gamepad_look_allowed(false, false));
+    }
+
+    #[test]
+    fn gamepad_look_delta_guards_signs_and_when_allowed() {
+        let speed = GAMEPAD_LOOK_RAD_PER_S;
+        assert!((speed - 2.4).abs() < 1e-6);
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+        // Full right stick looks right: yaw decreases.
+        assert!(close(gamepad_look_delta(1.0, 0.0, 0.5, true), (-1.2, 0.0)));
+        assert!(close(gamepad_look_delta(-1.0, 0.0, 0.5, true), (1.2, 0.0)));
+        // Full up stick looks up: pitch increases.
+        assert!(close(gamepad_look_delta(0.0, 1.0, 0.5, true), (0.0, 1.2)));
+        assert!(close(
+            gamepad_look_delta(0.0, -0.5, 0.25, true),
+            (0.0, -0.3)
+        ));
+        assert!(close(
+            gamepad_look_delta(0.5, 0.5, 0.1, true),
+            (-0.12, 0.12)
+        ));
+        // Disabled (menu open or cursor unlocked): always exactly zero.
+        assert_eq!(gamepad_look_delta(1.0, 1.0, 0.5, false), (0.0, 0.0));
+        // Zero stick leaves the camera untouched.
+        assert_eq!(gamepad_look_delta(0.0, 0.0, 0.5, true), (0.0, 0.0));
+        // Non-positive frame time is ignored.
+        assert_eq!(gamepad_look_delta(1.0, 1.0, 0.0, true), (0.0, 0.0));
+        assert_eq!(gamepad_look_delta(1.0, 1.0, -0.1, true), (0.0, 0.0));
+        // Non-finite axes or dt are ignored on every component.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(gamepad_look_delta(bad, 0.5, 0.016, true), (0.0, 0.0));
+            assert_eq!(gamepad_look_delta(0.5, bad, 0.016, true), (0.0, 0.0));
+            assert_eq!(gamepad_look_delta(0.5, -0.5, bad, true), (0.0, 0.0));
+        }
+        // Sweep across the full stick range at 60 Hz: finite and bounded.
+        let dt = 0.016;
+        let bound = speed * dt + 1e-6;
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            for rx in [-t, t] {
+                for ry in [-t, t] {
+                    let (dyaw, dpitch) = gamepad_look_delta(rx, ry, dt, true);
+                    assert!(dyaw.is_finite() && dpitch.is_finite());
+                    assert!(dyaw >= -bound && dyaw <= bound);
+                    assert!(dpitch >= -bound && dpitch <= bound);
+                }
+            }
+        }
+        // Pure and deterministic: repeated calls are bit-identical.
+        let a = gamepad_look_delta(0.37, -0.42, 0.016, true);
+        let b = gamepad_look_delta(0.37, -0.42, 0.016, true);
+        assert_eq!(a.0.to_bits(), b.0.to_bits());
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
     }
 
     #[test]
