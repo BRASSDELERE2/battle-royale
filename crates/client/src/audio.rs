@@ -987,6 +987,28 @@ pub struct Variation {
     pub variant: u8,
 }
 
+/// Keep consecutive variation samples from repeating back-to-back.
+///
+/// Returns `next` unchanged when `previous` is `None`, differs from `next`, or
+/// `next` contains a non-finite component. When `previous` exactly matches
+/// `next`, the pitch multiplier is preserved and `gain_db` is nudged by one
+/// 0.25 dB quantization step: upward unless the gain is already at the `1.0`
+/// upper bound, in which case it steps down to `0.75`. The nudged gain is
+/// clamped to `-1.0..=1.0`, so the result always differs from `next` for any
+/// finite gain in range while staying on the 0.25 dB grid and remaining
+/// deterministic.
+pub fn avoid_repeat_variation(previous: Option<(f32, f32)>, next: (f32, f32)) -> (f32, f32) {
+    if previous != Some(next) || !next.0.is_finite() || !next.1.is_finite() {
+        return next;
+    }
+    let nudged_gain = if next.1 >= 1.0 {
+        (next.1 - 0.25).clamp(-1.0, 1.0)
+    } else {
+        (next.1 + 0.25).clamp(-1.0, 1.0)
+    };
+    (next.0, nudged_gain)
+}
+
 /// Stateful variation tracker: guarantees the same `(pitch, gain)` pair is
 /// never returned twice in a row for the same event (plan Variation rules).
 /// Events where [`SfxEvent::takes_variation`] is false (loops, stingers,
@@ -1016,13 +1038,16 @@ impl VariationTracker {
             };
         }
         let mut sample = variation_for(event, rng_state);
-        // Re-roll (bounded) so the exact pair never repeats back-to-back.
+        // Re-roll (bounded) to avoid repeats cheaply; the deterministic nudge
+        // below guarantees no back-to-back repeat even if every re-roll
+        // collapses onto the previous pair.
         for _ in 0..8 {
             if self.last.get(event) != Some(&sample) {
                 break;
             }
             sample = variation_for(event, rng_state);
         }
+        sample = avoid_repeat_variation(self.last.get(event).copied(), sample);
         self.last.insert(*event, sample);
         Variation {
             pitch_mult: sample.0,
@@ -2576,6 +2601,93 @@ mod tests {
             footstep(Surface::Dirt, false).base_priority(),
             Priority::Low
         );
+    }
+
+    #[test]
+    fn avoid_repeat_variation_keeps_non_repeating_samples_unchanged() {
+        let sample = (1.025, -0.5);
+        assert_eq!(avoid_repeat_variation(None, sample), sample);
+        assert_eq!(avoid_repeat_variation(Some((1.0, 0.0)), sample), sample);
+        for next in [(0.95, -1.0), (1.0, 0.0), (1.05, 1.0)] {
+            assert_eq!(avoid_repeat_variation(None, next), next);
+            let other = (next.0, if next.1 >= 0.0 { -0.25 } else { 0.25 });
+            assert_eq!(avoid_repeat_variation(Some(other), next), next);
+            assert_eq!(
+                avoid_repeat_variation(Some(other), next),
+                avoid_repeat_variation(Some(other), next)
+            );
+        }
+        // Non-finite inputs pass through untouched even when equal.
+        let nan_pair = (f32::NAN, 0.0);
+        assert_eq!(
+            avoid_repeat_variation(Some(nan_pair), nan_pair).0.to_bits(),
+            f32::NAN.to_bits()
+        );
+        let inf_pair = (1.0, f32::INFINITY);
+        assert_eq!(
+            avoid_repeat_variation(Some(inf_pair), inf_pair).1,
+            f32::INFINITY
+        );
+    }
+
+    #[test]
+    fn avoid_repeat_variation_nudges_repeated_pairs_within_bounds() {
+        let cases = [
+            (0.0_f32, 0.25_f32),
+            (0.75, 1.0),
+            (1.0, 0.75),
+            (-1.0, -0.75),
+            (-0.25, 0.0),
+        ];
+        for pitch in [0.95_f32, 1.0, 1.05] {
+            for (input, expected) in cases {
+                let pair = (pitch, input);
+                let out = avoid_repeat_variation(Some(pair), pair);
+                assert_eq!(out.0.to_bits(), pitch.to_bits());
+                assert_eq!(out.1, expected);
+                assert_ne!(out, pair);
+                assert!((-1.0..=1.0).contains(&out.1));
+                assert_eq!((out.1 / 0.25).fract(), 0.0);
+                assert_eq!(out, avoid_repeat_variation(Some(pair), pair));
+            }
+        }
+    }
+
+    #[test]
+    fn variation_tracker_never_repeats_and_stays_in_bounds() {
+        let events = [
+            footstep(Surface::Wood, true),
+            SfxEvent::WeaponFire {
+                weapon: WeaponKind::Rifle,
+                far: false,
+            },
+        ];
+        let run = |tracker: &mut VariationTracker, state: &mut u64| {
+            let mut last: [Option<(f32, f32)>; 2] = [None, None];
+            let mut sequence = Vec::with_capacity(400);
+            for i in 0..400 {
+                let idx = i % events.len();
+                let variation = tracker.next(&events[idx], state);
+                let pair = (variation.pitch_mult, variation.gain_db);
+                if let Some(prev) = last[idx] {
+                    assert_ne!(pair, prev, "repeat at step {i} for event {idx}");
+                }
+                assert!((0.95..=1.05).contains(&variation.pitch_mult));
+                assert!((-1.0..=1.0).contains(&variation.gain_db));
+                assert!(variation.variant < 5);
+                last[idx] = Some(pair);
+                sequence.push(variation);
+            }
+            sequence
+        };
+        let mut tracker_a = VariationTracker::new();
+        let mut state_a = 0x1234_5678_9abc_def0u64;
+        let first = run(&mut tracker_a, &mut state_a);
+        let mut tracker_b = VariationTracker::new();
+        let mut state_b = 0x1234_5678_9abc_def0u64;
+        let second = run(&mut tracker_b, &mut state_b);
+        assert_eq!(first, second);
+        assert_eq!(state_a, state_b);
     }
 
     #[test]
