@@ -368,11 +368,50 @@ pub const DECAL_SPAWN_POP_AMP: f32 = 0.25;
 /// [`decal_spawn_spin`] stays unchanged for compatibility and tests.
 pub const DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55;
 
+/// Returns the unit surface normal for decal placement/orientation.
+/// Non-finite or zero/near-zero normals (squared length `<= 1e-12`,
+/// including underflowed tiny finite normals) fall back to `Vec3::Y`.
+/// Huge finite normals whose squared length overflows to infinity are
+/// rescaled by their largest absolute component then normalized so the
+/// result stays finite and unit length. Pure and deterministic.
+pub fn decal_normal_dir(normal: Vec3) -> Vec3 {
+    if !normal.is_finite() {
+        return Vec3::Y;
+    }
+    let len_sq = normal.length_squared();
+    if len_sq.is_finite() {
+        if len_sq > 1e-12 {
+            let n = normal.normalize();
+            if n.is_finite() && n.length_squared() > 0.5 {
+                return n;
+            }
+        }
+        return Vec3::Y;
+    }
+    // Overflow fallback: rescale by the largest absolute component so the
+    // squared length stays in a safe range, then normalize.
+    let scale = normal.x.abs().max(normal.y.abs()).max(normal.z.abs());
+    if !scale.is_finite() || scale <= 0.0 {
+        return Vec3::Y;
+    }
+    let scaled = normal / scale;
+    let scaled_len_sq = scaled.length_squared();
+    if scaled_len_sq.is_finite() && scaled_len_sq > 1e-12 {
+        let n = scaled.normalize();
+        if n.is_finite() && n.length_squared() > 0.5 {
+            return n;
+        }
+    }
+    Vec3::Y
+}
+
 /// World placement for a scorch decal stuck to a surface hit at `point`
 /// with outward `normal`.
 ///
 /// - `normal` is normalized; zero, non-finite or sub-epsilon normals fall
-///   back to `+Y`.
+///   back to `+Y`, while huge finite normals whose squared length overflows
+///   to infinity are rescaled safely instead of collapsing to zero or NaN
+///   (see [`decal_normal_dir`]).
 /// - `point` must be finite; otherwise it falls back to `Vec3::ZERO` so the
 ///   resulting transform is always finite.
 /// - position = `point + n * DECAL_SURFACE_OFFSET_M`.
@@ -382,11 +421,7 @@ pub const DECAL_SPAWN_SPIN_AMP_RAD: f32 = 0.55;
 ///
 /// Pure and deterministic, so it is unit-tested directly.
 pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
-    let n = if normal.is_finite() && normal.length_squared() > 1e-12 {
-        normal.normalize()
-    } else {
-        Vec3::Y
-    };
+    let n = decal_normal_dir(normal);
     let base = if point.is_finite() { point } else { Vec3::ZERO };
     let pos = base + n * DECAL_SURFACE_OFFSET_M;
     let rot = decal_orientation(normal, 0.0);
@@ -397,7 +432,9 @@ pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
 /// spun by `spin` radians in the plane of the surface.
 ///
 /// - `normal` is normalized with the same rule as [`decal_placement`]:
-///   zero, non-finite or sub-epsilon normals fall back to `+Y`.
+///   zero, non-finite or sub-epsilon normals fall back to `+Y`, while huge
+///   finite normals whose squared length overflows to infinity are rescaled
+///   safely instead of producing a NaN quaternion (see [`decal_normal_dir`]).
 /// - `spin` rotates about the quad's local `+Y` axis, which after
 ///   `Quat::from_rotation_arc(Vec3::Y, n)` alignment IS the surface normal,
 ///   so the quad stays flush on the surface while rotating in-plane. A
@@ -405,11 +442,7 @@ pub fn decal_placement(point: Vec3, normal: Vec3) -> (Vec3, Quat) {
 ///
 /// Pure and deterministic, so it is unit-tested directly.
 pub fn decal_orientation(normal: Vec3, spin: f32) -> Quat {
-    let n = if normal.is_finite() && normal.length_squared() > 1e-12 {
-        normal.normalize()
-    } else {
-        Vec3::Y
-    };
+    let n = decal_normal_dir(normal);
     let spin = if spin.is_finite() { spin } else { 0.0 };
     Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(spin)
 }
@@ -6474,6 +6507,152 @@ mod tests {
                 "expected +Y offset from origin, got {pos}"
             );
             assert!(rot.is_finite());
+        }
+    }
+
+    #[test]
+    fn decal_placement_huge_finite_normals_stay_finite_and_keep_offset() {
+        let point = Vec3::new(4.0, 5.0, 6.0);
+        let cases = [
+            (Vec3::new(f32::MAX, 0.0, 0.0), Vec3::X),
+            (Vec3::new(0.0, f32::MAX, 0.0), Vec3::Y),
+            (Vec3::new(0.0, 0.0, f32::MAX), Vec3::Z),
+            (
+                Vec3::new(f32::MAX, f32::MAX, 0.0),
+                Vec3::new(1.0, 1.0, 0.0).normalize(),
+            ),
+            (Vec3::new(-1.0e20, 0.0, 0.0), Vec3::NEG_X),
+        ];
+        for (huge, expected_dir) in cases {
+            let (pos, rot) = decal_placement(point, huge);
+            assert!(pos.is_finite(), "pos not finite for {huge:?}: {pos}");
+            assert!(rot.is_finite(), "rotation not finite for {huge:?}: {rot:?}");
+            let expected = point + expected_dir * DECAL_SURFACE_OFFSET_M;
+            assert!(
+                (pos - expected).length() < 1e-4,
+                "offset wrong for huge normal {huge:?}: {pos}"
+            );
+            let mapped = rot.mul_vec3(Vec3::Y);
+            assert!(
+                (mapped - expected_dir).length() < 1e-4,
+                "rotation should map +Y onto {expected_dir}, got {mapped}"
+            );
+            let (ref_pos, ref_rot) = decal_placement(point, expected_dir);
+            assert!(
+                (pos - ref_pos).length() < 1e-4,
+                "position differs from canonical normal for {huge:?}"
+            );
+            assert!(
+                (rot.x - ref_rot.x).abs() < 1e-4
+                    && (rot.y - ref_rot.y).abs() < 1e-4
+                    && (rot.z - ref_rot.z).abs() < 1e-4
+                    && (rot.w - ref_rot.w).abs() < 1e-4,
+                "rotation differs from canonical normal for {huge:?}: {rot:?} vs {ref_rot:?}"
+            );
+            let (pos2, rot2) = decal_placement(point, huge);
+            assert_eq!(pos, pos2);
+            assert_eq!(rot, rot2);
+        }
+    }
+
+    #[test]
+    fn decal_orientation_huge_finite_normals_map_up_and_keep_spin() {
+        let huge_normals = [
+            Vec3::new(f32::MAX, 0.0, 0.0),
+            Vec3::new(0.0, f32::MAX, 0.0),
+            Vec3::new(0.0, 0.0, f32::MAX),
+            Vec3::new(f32::MAX, f32::MAX, 0.0),
+            Vec3::new(-1.0e20, 0.0, 0.0),
+        ];
+        for huge in huge_normals {
+            let rot = decal_orientation(huge, 0.73);
+            assert!(
+                rot.x.is_finite() && rot.y.is_finite() && rot.z.is_finite() && rot.w.is_finite(),
+                "non-finite quaternion for {huge:?}: {rot:?}"
+            );
+            assert!(
+                (rot.length() - 1.0).abs() < 1e-4,
+                "non-unit quaternion for {huge:?}: {rot:?}"
+            );
+            let mapped = rot.mul_vec3(Vec3::Y);
+            let expected_dir = decal_normal_dir(huge);
+            assert!(
+                (mapped - expected_dir).length() < 1e-4,
+                "mapped +Y {mapped} should match {expected_dir}"
+            );
+            let canonical = decal_orientation(expected_dir, 0.73);
+            assert!(
+                (rot.x - canonical.x).abs() < 1e-4
+                    && (rot.y - canonical.y).abs() < 1e-4
+                    && (rot.z - canonical.z).abs() < 1e-4
+                    && (rot.w - canonical.w).abs() < 1e-4,
+                "spin orientation differs for {huge:?}: {rot:?} vs {canonical:?}"
+            );
+            let rot2 = decal_orientation(huge, 0.73);
+            assert_eq!(rot, rot2);
+        }
+        let nan_spin = decal_orientation(Vec3::new(f32::MAX, 0.0, 0.0), f32::NAN);
+        assert!(
+            nan_spin.is_finite(),
+            "non-finite spin should fall back to zero spin: {nan_spin:?}"
+        );
+        let zero_spin = decal_orientation(Vec3::new(f32::MAX, 0.0, 0.0), 0.0);
+        assert!(
+            (nan_spin.x - zero_spin.x).abs() < 1e-4
+                && (nan_spin.y - zero_spin.y).abs() < 1e-4
+                && (nan_spin.z - zero_spin.z).abs() < 1e-4
+                && (nan_spin.w - zero_spin.w).abs() < 1e-4
+        );
+    }
+
+    #[test]
+    fn decal_normal_dir_guards_degenerate_and_preserves_normal_parity() {
+        for bad in [
+            Vec3::ZERO,
+            Vec3::NAN,
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 1.0),
+            Vec3::new(1.0e-30, 0.0, 0.0),
+            Vec3::new(0.0, 1.0e-20, 0.0),
+        ] {
+            assert_eq!(
+                decal_normal_dir(bad),
+                Vec3::Y,
+                "degenerate normal {bad:?} should fall back to +Y"
+            );
+            assert_eq!(decal_normal_dir(bad), decal_normal_dir(bad));
+        }
+        for (huge, expected_dir) in [
+            (Vec3::new(f32::MAX, 0.0, 0.0), Vec3::X),
+            (Vec3::new(0.0, f32::MAX, 0.0), Vec3::Y),
+            (Vec3::new(0.0, 0.0, f32::MAX), Vec3::Z),
+            (
+                Vec3::new(f32::MAX, f32::MAX, 0.0),
+                Vec3::new(1.0, 1.0, 0.0).normalize(),
+            ),
+            (Vec3::new(-1.0e20, 0.0, 0.0), Vec3::NEG_X),
+        ] {
+            let dir = decal_normal_dir(huge);
+            assert!(dir.is_finite(), "huge normal {huge:?} gave {dir}");
+            assert!(
+                (dir.length() - 1.0).abs() < 1e-4,
+                "huge normal {huge:?} should map to unit length, got {dir}"
+            );
+            assert!(
+                (dir - expected_dir).length() < 1e-4,
+                "huge normal {huge:?} expected {expected_dir}, got {dir}"
+            );
+            assert_eq!(dir, decal_normal_dir(huge));
+        }
+        for d in [Vec3::new(0.3, -0.4, 0.5), Vec3::X, Vec3::Y, Vec3::NEG_Z] {
+            let expected = d.normalize();
+            let got = decal_normal_dir(d);
+            assert_eq!(
+                got.to_array(),
+                expected.to_array(),
+                "finite normal {d:?} should preserve exact normalize parity"
+            );
+            assert_eq!(got.to_array(), decal_normal_dir(d).to_array());
         }
     }
 
