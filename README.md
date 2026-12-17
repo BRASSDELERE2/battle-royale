@@ -1840,6 +1840,42 @@ helpers. Tests added (3):
 main 651dfbc now carries both merged code PRs (#1182 + #1183), expected
 1139 tests.
 
+Eased grapple rope pulse and flicker (#1185): `crates/client/src/game.rs`
+graphics polish continuing the eased zone-wall (#1165, #1183), HUD (#1176,
+#1182) and main-menu (#1180) breathing pulses. While attached, the gizmo rope
+line used raw-sine colour helpers -- slow warm base-to-glow pulse
+`grapple_rope_color(t)` at `GRAPPLE_ROPE_PULSE_RAD_PER_S` 6.0 and quick
+energy hum `grapple_rope_flicker(t)` (`1.0 + GRAPPLE_ROPE_FLICKER_AMP` 0.07
+* `sin(t * GRAPPLE_ROPE_FLICKER_RAD_PER_S)` 23.0) composed per sRGB RGB
+channel by `grapple_rope_color_at(t)` -- and runtime `draw_grapple` now uses
+cubic-smoothstep-eased display curves with zero slope at crest/trough and
+faster shoulders, matching legacy at crest/trough/crossings. Three new
+documented pure public helpers right after `grapple_rope_color_at` (~lines
+7565-7631): `grapple_rope_color_eased(t)` (~line 7581): non-finite `t` ->
+`GRAPPLE_ROPE_BASE_COLOR` exactly; `w = (0.5 + 0.5 * sin(t * 6.0)).clamp(0.0,
+1.0)`, `e = w*w*(3 - 2*w)`, per-channel sRGB lerp `GRAPPLE_ROPE_BASE_COLOR`
+(1.0, 0.62, 0.2) -> `GRAPPLE_ROPE_GLOW_COLOR` (1.0, 0.86, 0.48), opaque,
+bounded, `t = 0` midpoint, period `TAU / 6.0`.
+`grapple_rope_flicker_eased(t)` (~line 7607): non-finite `t` -> 1.0; `w =
+(0.5 + 0.5 * sin(t * 23.0)).clamp(0.0, 1.0)` smoothstep `e`, returns `1.0 +
+GRAPPLE_ROPE_FLICKER_AMP * (2 * e - 1.0)` bounded 0.93..=1.07, positive,
+`t = 0` -> 1.0. `grapple_rope_color_at_eased(t)` (~line 7624): non-finite `t`
+-> `GRAPPLE_ROPE_BASE_COLOR`; `Color::srgba` of eased pulse sRGB channels
+multiplied by eased flicker with alpha preserved (channels may exceed 1.0 at
+the flicker crest, like legacy). Runtime wiring `draw_grapple` (~line 7662):
+`gizmos.line(weapon_tip(cam_tf), local.state.grapple.anchor,
+grapple_rope_color_at_eased(time.elapsed_secs()))`; endpoints/geometry
+unchanged. Module header, helper and `draw_grapple` docs updated; legacy raw
+helpers (`grapple_rope_color`, `grapple_rope_flicker`, `grapple_rope_color_at`)
+keep their bodies/signatures and are marked `#[allow(dead_code)]`
+compatibility/test helpers. Tests added (3):
+`grapple_rope_color_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 19966),
+`grapple_rope_flicker_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 20065) and
+`grapple_rope_color_at_eased_composes_eased_pulse_and_flicker` (~line 20117);
+1142 tests at merge (1139 baseline + 3; rebased onto e45bcc0).
+
 ### Test matrices and knobs
 
 ```sh
@@ -6122,7 +6158,12 @@ Working, in the current build:
   the unchanged `grapple_rope_color(t)` (each sRGB channel multiplied by
   the flicker, alpha preserved, non-finite time returns
   `GRAPPLE_ROPE_BASE_COLOR` exactly; channels may reach slightly above
-  1.0 at the crest), wired in `draw_grapple`'s `gizmos.line` call.
+  1.0 at the crest). Since #1185 the runtime `draw_grapple` instead uses
+  the cubic-smoothstep-eased `grapple_rope_color_at_eased` (composing
+  `grapple_rope_color_eased` and `grapple_rope_flicker_eased`; same
+  fallbacks and bounds, zero slope at crest/trough and faster shoulders;
+  legacy raw helpers stay unchanged for compatibility and tests; see the
+  #1185 entry above) in its `gizmos.line` call.
   The runtime sun and ambient sky-fill light tints now
   also breathe slowly via pure guarded helpers `sun_color_at(t)` and
   `ambient_color_at(t)`: both return their static base tint (`sun_color()`

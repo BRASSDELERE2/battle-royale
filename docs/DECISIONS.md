@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1183)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1185)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10314,6 +10314,30 @@
   (~line 3055); 1136 tests at merge on base 180fe2c (1133 baseline + 3);
   main 651dfbc carries both merged code PRs (#1182 + #1183), expected 1139
   tests.
+- **Grapple rope pulse and flicker eased (#1185)**: `game.rs` graphics
+  polish: attached gizmo rope base-to-glow pulse (`GRAPPLE_ROPE_PULSE_RAD_PER_S`
+  6.0) and quick energy flicker (`GRAPPLE_ROPE_FLICKER_AMP` 0.07 at
+  `GRAPPLE_ROPE_FLICKER_RAD_PER_S` 23.0) now use cubic-smoothstep-eased
+  display curves `e = w*w*(3 - 2*w)` on clamped normalized sine `w = (0.5 +
+  0.5 * sin(t * rate)).clamp(0.0, 1.0)`, matching legacy at
+  crest/trough/crossings with zero slope at both extremes. Adds three
+  documented public pure eased helpers right after `grapple_rope_color_at`
+  (~lines 7565-7631): `grapple_rope_color_eased(t)` (~line 7581; non-finite
+  -> `GRAPPLE_ROPE_BASE_COLOR`, sRGB lerp base (1.0, 0.62, 0.2) -> glow
+  (1.0, 0.86, 0.48), opaque, periodic `TAU / 6.0`),
+  `grapple_rope_flicker_eased(t)` (~line 7607; non-finite -> 1.0, `1 + AMP *
+  (2e - 1)` bounded 0.93..=1.07) and `grapple_rope_color_at_eased(t)` (~line
+  7624; non-finite -> base colour, eased pulse RGB times eased flicker,
+  alpha preserved). Runtime wiring `draw_grapple` (~line 7662). Module, helper
+  and runtime comments updated; legacy raw `grapple_rope_color`,
+  `grapple_rope_flicker`, `grapple_rope_color_at` unchanged under
+  `#[allow(dead_code)]`. Tests added (3):
+  `grapple_rope_color_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 19966),
+  `grapple_rope_flicker_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 20065) and
+  `grapple_rope_color_at_eased_composes_eased_pulse_and_flicker` (~line
+  20117); 1142 tests at merge (1139 baseline + 3; rebased onto e45bcc0).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
