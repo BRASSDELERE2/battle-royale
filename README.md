@@ -1687,6 +1687,63 @@ legacy raw sine toward their endpoint. Tests added (3):
 3625) and `daylight_colors_eased_match_legacy_at_peaks_and_guard_non_finite`
 (~line 4189); 1130 tests at merge (1127 baseline + 3; rebased onto aea6735).
 
+Eased main-menu wordmark, footer hint and backdrop breaths (#1180):
+`crates/client/src/menu.rs` graphics polish: the remaining main-menu idle
+breathing overlays -- wordmark tint+scale (`WORDMARK_BREATH_RAD_PER_S` 1.4),
+footer hint tint+bob (`FOOTER_HINT_BREATH_RAD_PER_S` 1.75) and backdrop
+alpha (`MENU_BACKDROP_BREATH_RAD_PER_S` 0.9) -- previously fed raw sine
+helpers (`wordmark_tint`, `wordmark_color`, `wordmark_breath_scale`,
+`footer_hint_tint`, `footer_hint_color`, `footer_hint_bob_px`,
+`menu_backdrop_alpha`, `menu_backdrop_color`) into `pulse_wordmark` /
+`pulse_footer_hint` / `breathe_menu_backdrop`, so crests/troughs turned
+sharply -- continuing the main-menu splash pulse easing (#1174) and the
+same pattern as the atmosphere breaths (#1178), HUD pulses (#1176), grapple
+marker pulses (#1172), loot highlight pulse (#1170), ambient motes (#1168)
+and zone-wall pulses (#1165). Runtime now uses cubic-smoothstep-eased
+display curves with zero slope at crest/trough and faster shoulders. Added
+private `smoothstep01(w)` helper (~line 2636, `w*w*(3 - 2w)`) plus new
+documented pure public eased helpers (~lines 2640-2775):
+`wordmark_tint_eased(t)` (~line 2651): non-finite `t` ->
+`WORDMARK_TINT_BASE_RGB` `[0.90, 0.90, 0.92]`; else `w = (0.5 + 0.5 *
+sin(t * 1.4)).clamp(0.0, 1.0)`, `e = smoothstep01(w)`, per-channel sRGB
+lerp base -> crest `[1.0, 1.0, 1.0]`, `t = 0` midpoint `(0.95, 0.95, 0.96)`.
+`wordmark_color_eased(t)` (~line 2667): `Color::srgb` of the eased tint.
+`wordmark_breath_scale_eased(t)` (~line 2680): non-finite `t` -> 1.0; else
+`1.0 + WORDMARK_BREATH_SCALE_AMP * (2e - 1)` (`AMP` 0.025), bounded
+0.975..=1.025. `footer_hint_tint_eased(t)` (~line 2700): non-finite `t` ->
+`FOOTER_HINT_TINT_BASE_RGB` `[0.65, 0.65, 0.68]`; else eased weight `e` at
+rate 1.75, per-channel sRGB lerp base -> crest `[0.82, 0.84, 0.90]`, `t = 0`
+midpoint `(0.735, 0.745, 0.79)`. `footer_hint_color_eased(t)` (~line 2719):
+`Color::srgb` of the eased tint. `footer_hint_bob_px_eased(t)` (~line 2735):
+non-finite `t` -> 0.0; else `FOOTER_HINT_BOB_PX * e` (`BOB_PX` 1.5),
+bounded 0.0..=1.5 (crest 1.5, trough 0, `t = 0` 0.75).
+`menu_backdrop_alpha_eased(t)` (~line 2754): non-finite `t` -> 0.40
+exactly; else eased weight `e` at rate 0.9, `0.40 + 0.05 * (2e - 1)`,
+bounded 0.35..=0.45. `menu_backdrop_color_eased(t)` (~line 2768):
+`Color::srgba` of `MENU_BACKDROP_RGB` `[0.03, 0.02, 0.015]` with the eased
+alpha. Each eased helper matches the legacy raw helper at crest/trough/zero
+crossings. Runtime wiring: `pulse_wordmark` (~lines 2824-2825) uses
+`wordmark_color_eased(t)` / `wordmark_breath_scale_eased(t)`;
+`pulse_footer_hint` (~lines 2852-2853) uses `footer_hint_color_eased(t)` /
+`footer_hint_bob_px_eased(t)` (keeping the `-bob` Y sign and change-gating);
+`breathe_menu_backdrop` (~line 2877) uses
+`menu_backdrop_color_eased(time.elapsed_secs())`. The spawn static
+`menu_backdrop_color(0.0)` (~line 2947) is unchanged and the splash easing
+(#1174) stays untouched. Module header, constant docs and system doc
+comments updated; legacy raw helpers unchanged in body/signature/behavior
+(the six no longer called by runtime -- `wordmark_tint`, `wordmark_color`,
+`wordmark_breath_scale`, `footer_hint_tint`, `footer_hint_color`,
+`footer_hint_bob_px` -- annotated `#[allow(dead_code)] // legacy raw
+menu-breath helper kept for compatibility and tests`; `menu_backdrop_alpha`
+/ `menu_backdrop_color` stay live via `menu_backdrop_color(0.0)`). Tests
+added (3):
+`wordmark_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 7356), `footer_hint_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 7546) and
+`menu_backdrop_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 7729); 1133 tests at merge (1130 baseline + 3; rebased onto
+e6e7aa8).
+
 ### Test matrices and knobs
 
 ```sh
@@ -1780,7 +1837,9 @@ Working, in the current build:
   `pulse_splash` writes the tint to the splash `TextColor` only when it
   changed. The main-menu wordmark (`BATTLE ROYALE`) now also breathes
   slowly in colour via pure guarded `wordmark_tint(t)` / `wordmark_color(t)`
-  helpers: `s = 0.5 + 0.5 * sin(t * WORDMARK_BREATH_RAD_PER_S)` with
+  legacy helpers (since #1180 the runtime uses the cubic-smoothstep-eased
+  `wordmark_tint_eased(t)` / `wordmark_color_eased(t)`, see the #1180 entry
+  above): `s = 0.5 + 0.5 * sin(t * WORDMARK_BREATH_RAD_PER_S)` with
   `WORDMARK_BREATH_RAD_PER_S = 1.4` rad/s (~4.5 s per cycle, much slower
   than the splash's 6.0 rad/s wobble) linearly interpolates each channel
   from the calm silver-white trough `WORDMARK_TINT_BASE_RGB = [0.90, 0.90,
@@ -1790,15 +1849,17 @@ Working, in the current build:
   bounded between base and crest, period `TAU / 1.4`, deterministic), and
   `wordmark_color(t)` wraps that tint in `Color::srgb`. The wordmark also
   gently breathes its scale in sync with the colour breath via the pure
-  guarded `wordmark_breath_scale(t)` helper (`WORDMARK_BREATH_SCALE_AMP =
-  0.025`): `1.0 + 0.025 * sin(t * 1.4)` (non-finite `t` returns 1.0;
+  guarded `wordmark_breath_scale(t)` legacy helper (`WORDMARK_BREATH_SCALE_AMP
+  = 0.025`): `1.0 + 0.025 * sin(t * 1.4)` (non-finite `t` returns 1.0;
   bounded 0.975..=1.025, always positive, periodic with `TAU / 1.4` (~4.5 s),
   finite and deterministic), so the crest is pure white at 1.025 and the
-  trough is silver-white at 0.975. The spawn `shadowed_label` entity is
-  tagged with `(WordmarkText, UiTransform::IDENTITY)` and `pulse_wordmark`
-  queries `(&mut TextColor, &mut UiTransform), With<WordmarkText>` and writes
-  `wordmark_color(t)` to `TextColor` plus `UiTransform.scale =
-  Vec2::splat(wordmark_breath_scale(t))` only when changed (translation,
+  trough is silver-white at 0.975 (since #1180 the runtime uses
+  `wordmark_breath_scale_eased(t)`; see the #1180 entry above). The spawn
+  `shadowed_label` entity is tagged with `(WordmarkText,
+  UiTransform::IDENTITY)` and `pulse_wordmark` queries `(&mut TextColor,
+  &mut UiTransform), With<WordmarkText>` and writes
+  `wordmark_color_eased(t)` to `TextColor` plus `UiTransform.scale =
+  Vec2::splat(wordmark_breath_scale_eased(t))` only when changed (translation,
   rotation, shadow and layout untouched), registered right after
   `pulse_splash` in the chained Update tuple; the spawn colour literal
   `Color::srgb(0.97, 0.97, 0.97)`, tint breath helpers and all existing
@@ -1809,7 +1870,10 @@ Working, in the current build:
   `FOOTER_HINT_TINT_CREST_RGB = [0.82, 0.84, 0.90]` at
   `FOOTER_HINT_BREATH_RAD_PER_S = 1.75` rad/s (~3.6 s cycle, distinct from
   the wordmark's 1.4 rad/s) via pure guarded `footer_hint_tint(t)` /
-  `footer_hint_color(t)` helpers: non-finite time returns
+  `footer_hint_color(t)` legacy helpers (since #1180 the runtime uses the
+  cubic-smoothstep-eased `footer_hint_tint_eased(t)` /
+  `footer_hint_color_eased(t)`, see the #1180 entry above): non-finite time
+  returns
   `FOOTER_HINT_TINT_BASE_RGB` (base trough); otherwise `s = 0.5 + 0.5 *
   sin(t * 1.75)` linearly interpolates each channel from base (`s = 0`
   trough) to crest (`s = 1`), with `t = 0` at the midpoint `(0.735, 0.745,
@@ -1817,13 +1881,15 @@ Working, in the current build:
   with `TAU / 1.75`, deterministic; `footer_hint_color(t)` wraps the tint in
   `Color::srgb`. In `spawn_menu` the footer hint `shadowed_label` return is
   bound as `hint` and tagged with the `FooterHintText` marker, and
-  `pulse_footer_hint` writes `footer_hint_color(t)` to its `TextColor` only
-  when changed, registered right after `pulse_wordmark` in the chained
+  `pulse_footer_hint` writes `footer_hint_color_eased(t)` to its `TextColor`
+  only when changed, registered right after `pulse_wordmark` in the chained
   Update tuple; the spawn colour literal `Color::srgb(0.65, 0.65, 0.68)`,
   version label, wordmark/splash helpers and footer layout stay unchanged.
   The footer controls hint now also bobs gently upward in sync with its tint
-  breath via the pure guarded `footer_hint_bob_px(t)` helper
-  (`FOOTER_HINT_BOB_PX = 1.5`): non-finite `t` returns 0.0 exactly;
+  breath via the pure guarded `footer_hint_bob_px(t)` legacy helper
+  (`FOOTER_HINT_BOB_PX = 1.5`; since #1180 the runtime uses the
+  cubic-smoothstep-eased `footer_hint_bob_px_eased(t)`, see the #1180 entry
+  above): non-finite `t` returns 0.0 exactly;
   otherwise `s = 0.5 + 0.5 * sin(t * 1.75)` (same phase as the tint breath:
   0 at the trough, 1 at the crest) and it returns `FOOTER_HINT_BOB_PX * s`
   (`1.5 * (0.5 + 0.5 * sin(t * 1.75))`), so the hint sits at 0 px at the
@@ -1839,17 +1905,20 @@ Working, in the current build:
   also gently breathes its alpha around `MENU_BACKDROP_ALPHA_BASE = 0.40`
   by `+/-MENU_BACKDROP_BREATH_AMP` (0.05) at
   `MENU_BACKDROP_BREATH_RAD_PER_S = 0.9` rad/s (~6.98 s cycle) via pure
-  guarded `menu_backdrop_alpha(t)` = `0.40 + 0.05 * sin(t * 0.9)`
-  (non-finite time returns base alpha 0.40 exactly; bounded 0.35..=0.45,
-  always positive so it never hides the overlay, periodic with `TAU / 0.9`,
-  finite and deterministic) and `menu_backdrop_color(t)` =
-  `Color::srgba` of fixed `MENU_BACKDROP_RGB = [0.03, 0.02, 0.015]` with
-  `menu_backdrop_alpha(t)` (non-finite time gives base alpha 0.40 exactly);
-  the existing overlay spawn in `spawn_menu` is tagged with the
-  `MenuBackdropOverlay` marker and starts at `menu_backdrop_color(0.0)`,
-  and the new `breathe_menu_backdrop` system writes
-  `BackgroundColor(menu_backdrop_color(time.elapsed_secs()))` only when
-  changed, registered right after `pulse_footer_hint` in the chained Update
+  guarded `menu_backdrop_alpha(t)` = `0.40 + 0.05 * sin(t * 0.9)` legacy and
+  `menu_backdrop_color(t)` helpers (non-finite time returns base alpha 0.40
+  exactly; bounded 0.35..=0.45, always positive so it never hides the
+  overlay, periodic with `TAU / 0.9`, finite and deterministic);
+  `menu_backdrop_color(t)` = `Color::srgba` of fixed `MENU_BACKDROP_RGB =
+  [0.03, 0.02, 0.015]` with `menu_backdrop_alpha(t)` (non-finite time gives
+  base alpha 0.40 exactly). Since #1180 the runtime breathes via the
+  cubic-smoothstep-eased `menu_backdrop_alpha_eased(t)` /
+  `menu_backdrop_color_eased(t)` helpers (see the #1180 entry above). The
+  existing overlay spawn in `spawn_menu` is tagged with the
+  `MenuBackdropOverlay` marker and starts at the unchanged static
+  `menu_backdrop_color(0.0)`, and the new `breathe_menu_backdrop` system
+  writes `BackgroundColor(menu_backdrop_color_eased(time.elapsed_secs()))`
+  only when changed, registered right after `pulse_footer_hint` in the chained Update
   tuple; dirt backdrop, footer, panels and other menu elements stay
   unchanged.
   Splash text,

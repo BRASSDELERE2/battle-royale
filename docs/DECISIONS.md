@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1178)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1180)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10211,6 +10211,49 @@
   `daylight_colors_eased_match_legacy_at_peaks_and_guard_non_finite`
   (~line 4189); 1130 tests at merge (1127 baseline + 3; rebased onto
   aea6735).
+- **Main-menu wordmark, footer hint and backdrop breaths eased (#1180)**:
+  `menu.rs` graphics polish: the remaining main-menu idle breathing
+  overlays -- wordmark tint+scale (rate 1.4), footer hint tint+bob (rate
+  1.75) and backdrop alpha (rate 0.9) -- previously fed raw sine helpers
+  (`wordmark_tint`, `wordmark_color`, `wordmark_breath_scale`,
+  `footer_hint_tint`, `footer_hint_color`, `footer_hint_bob_px`,
+  `menu_backdrop_alpha`, `menu_backdrop_color`) into `pulse_wordmark` /
+  `pulse_footer_hint` / `breathe_menu_backdrop`; runtime now maps clamped
+  normalized phase `w = (0.5 + 0.5 * sin(t * rate)).clamp(0.0, 1.0)`
+  through cubic smoothstep `e = w*w*(3 - 2*w)` (private `smoothstep01` at
+  ~line 2636), giving zero slope at crest/trough and faster shoulders while
+  matching legacy at crest/trough/crossings, continuing the splash pulse
+  easing (#1174). Adds documented public pure helpers (~lines 2640-2775):
+  `wordmark_tint_eased(t)` (~line 2651; non-finite ->
+  `WORDMARK_TINT_BASE_RGB` `[0.90, 0.90, 0.92]`, else base -> crest
+  `[1.0, 1.0, 1.0]` lerp with `e`, `t = 0` midpoint `(0.95, 0.95, 0.96)`),
+  `wordmark_color_eased(t)` (~line 2667),
+  `wordmark_breath_scale_eased(t)` (~line 2680; non-finite -> 1.0, else
+  `1.0 + WORDMARK_BREATH_SCALE_AMP * (2e - 1)`, bounded 0.975..=1.025),
+  `footer_hint_tint_eased(t)` (~line 2700; non-finite ->
+  `FOOTER_HINT_TINT_BASE_RGB` `[0.65, 0.65, 0.68]`, else base -> crest
+  `[0.82, 0.84, 0.90]` lerp, `t = 0` midpoint `(0.735, 0.745, 0.79)`),
+  `footer_hint_color_eased(t)` (~line 2719), `footer_hint_bob_px_eased(t)`
+  (~line 2735; non-finite -> 0.0, else `FOOTER_HINT_BOB_PX * e` bounded
+  0..=1.5, crest 1.5, trough 0, `t = 0` 0.75), `menu_backdrop_alpha_eased(t)`
+  (~line 2754; non-finite -> 0.40, else `0.40 + 0.05 * (2e - 1)`, bounded
+  0.35..=0.45) and `menu_backdrop_color_eased(t)` (~line 2768; fixed
+  `MENU_BACKDROP_RGB` with eased alpha). Runtime wiring: `pulse_wordmark`
+  (~lines 2824-2825), `pulse_footer_hint` (~lines 2852-2853, keeping `-bob`
+  Y sign and change-gating) and `breathe_menu_backdrop` (~line 2877) use
+  the eased helpers; spawn static `menu_backdrop_color(0.0)` (~line 2947)
+  and splash easing (#1174) untouched. Module header, constant docs and
+  system docs updated; legacy raw helpers unchanged (six unused by runtime
+  now `#[allow(dead_code)] // legacy raw menu-breath helper kept for
+  compatibility and tests`; `menu_backdrop_alpha` / `menu_backdrop_color`
+  stay live via spawn). Tests added (3):
+  `wordmark_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 7356),
+  `footer_hint_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 7546) and
+  `menu_backdrop_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 7729); 1133 tests at merge (1130 baseline + 3; rebased onto
+  e6e7aa8).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
