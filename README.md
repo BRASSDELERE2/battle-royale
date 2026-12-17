@@ -67,7 +67,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `C` | slide |
 | Right mouse or `F` | grapple (hold) |
 | Left mouse | fire |
-| `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128) |
+| `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128 and an in-flight reload timer is cancelled on death since #1132) |
 | `F1` | netcode debug overlay |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
 | `F5` / `F6` | wireframe / fog |
@@ -160,9 +160,10 @@ returns `next_pressed as i32 - prev_pressed as i32` (`+1` D-pad Right
 next, `-1` D-pad Left previous, `0` when neither or both edges arrive).
 In `fixed_tick` reload reads `GamepadButton::West` and keeps the
 ammo-below-mag / not-reloading guards (since #1128 folded together with
-the alive requirement into `manual_reload_allowed`; see below),
-`local.reloading = weapon.reload_s`, `ReliableClientEvent::Reload`,
-auto-reload and audio unchanged; pickup
+the alive requirement into `manual_reload_allowed`, and since #1132 an
+in-flight reload timer is cancelled on death via `reloading_after_death`;
+see below), `local.reloading = weapon.reload_s`,
+`ReliableClientEvent::Reload`, auto-reload and audio unchanged; pickup
 reads `GamepadButton::North` inside `can_interact` with the same
 nearest-loot/range check, `PickupLoot` send and `[E] Pick up ...` HUD
 prompt; weapon cycle computes D-pad Left/Right through the helper, always
@@ -593,7 +594,11 @@ repeated equality) and `manual_reload_dead_guard_blocks_prediction`
 edge cases: dead R and dead gamepad West suppressed, alive R and West
 allowed with a partial magazine, full magazine false, open menu false,
 running reload 0.5 false, deterministic) added; existing tests unchanged;
-1077 tests at merge (1075 baseline + 2).
+1077 tests at merge (1075 baseline + 2). #1128 only blocked starting new
+manual reloads; a reload that was already in flight when the player died
+still counted down in the `fixed_tick` Timers block and could complete
+while dead, refilling stale predicted ammo. That in-flight case is
+cancelled by #1132 below.
 
 Main-menu footer gamepad nav hints (#1130): gamepad menu navigation
 (#1108/#1120) worked on the main menu, Settings, Credits and Controls
@@ -622,6 +627,41 @@ segment appears exactly once and after `F12 screenshot`, the tokens
 `D-pad navigate`, `A select`, `B back`, no CR/LF, determinism and
 `ends_with("Pad: D-pad navigate | A select | B back")`; 1078 tests at
 merge (1077 baseline + 1).
+
+Cancel in-flight reload prediction on death (#1132): #1128 stopped a dead
+player from starting a new reload, but a reload already in progress when
+the player died still counted down in the `fixed_tick` Timers block and
+could complete while dead, setting `local.ammo = local.weapon.mag_size`
+(stale predicted ammo/refill while dead). `crates/client/src/game.rs`
+adds documented public pure `reloading_after_death(reloading: f32, alive:
+bool) -> f32` (~line 2499, right after `manual_reload_allowed`): if
+`!alive || !reloading.is_finite()` it returns exactly `0.0`, else
+`reloading.max(0.0)`. Dead clears any in-flight timer (including
+non-finite and negative values) to exactly `0.0`; alive preserves finite
+positive timers and clamps negatives to `0.0`, clearing NaN/infinities
+defensively. Pure and deterministic. Runtime wiring in `fixed_tick`
+(~lines 2816-2828): `local.reloading =
+reloading_after_death(local.reloading, local.state.alive);` runs at the
+top of the Timers block immediately before the unchanged `if
+local.reloading > 0.0 { local.reloading = (local.reloading - dt).max(0.0);
+if local.reloading <= 0.0 { local.ammo = local.weapon.mag_size; } }`
+decrement/refill, so while dead the timer clears to `0.0` and never
+refills `local.ammo` on the death tick. The existing `reload_transition`
+edge (`local.was_reloading` -> not reloading, ~lines 2873-2878) emits
+`ReloadEnd` once, matching a weapon-switch cancel. Auto-reload
+(`should_auto_reload`), manual reload
+(`manual_reload_allowed`/`reload_input_pressed`), transition/audio
+helpers and `was_reloading` handling are unchanged; the module header and
+`fixed_tick` comments were updated. Tests
+`reloading_after_death_clears_dead_timers_and_guards` (~line 11958:
+alive 1.5 -> 1.5, 0.0 -> 0.0, -0.2 -> 0.0, 1e9 -> 1e9; dead 1.5/0.0/-0.2
+-> 0.0; non-finite `[NAN, INFINITY, NEG_INFINITY]` alive or dead -> 0.0;
+determinism bits) and `dead_player_reload_timer_cannot_refill_ammo`
+(~line 11983: simulates the Timers block; dead start reloading 1.0, ammo
+0, mag 30 -> one step clears timer and ammo stays 0 over 20 steps; alive
+contrast reloading 1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt
+0.5 -> 0.0 ammo 30; dead mid-reload clears 1.0 -> 0.0; deterministic)
+added; existing tests unchanged; 1080 tests at merge (1078 baseline + 2).
 
 ### Test matrices and knobs
 
@@ -5489,8 +5529,9 @@ Caveats and not there yet, honestly:
   slots while pointer-locked, gamepad D-pad Left/Right cycles owned
   slots inside `can_interact`) and floor-loot pickup
   (E or gamepad North, range + line-of-sight validated server-side, 3-slot
-  inventory; gamepad West reloads like R, and manual reload from either
-  input is ignored while dead since #1128) are
+  inventory; gamepad West reloads like R, manual reload from either
+  input is ignored while dead since #1128, and an in-flight reload timer
+  is cancelled on death so it cannot refill ammo while dead since #1132) are
   in, with per-weapon ammo/reload sync; running a magazine dry starts the
   reload locally and sends the server `Reload` request at the same edge,
   so both reload windows stay aligned. Loot placement is a small fixed
