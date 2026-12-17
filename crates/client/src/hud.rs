@@ -39,7 +39,11 @@
 //! breathes between [`CROSS_TARGET_COLOR`] (trough) and
 //! [`CROSS_TARGET_PULSE_COLOR`] (warm brighter crest) at
 //! [`CROSS_TARGET_PULSE_RAD_PER_S`] via [`crosshair_target_pulse_color`] /
-//! [`crosshair_color_at`], see [`crosshair_color`]), hitmarker,
+//! [`crosshair_color_at`], see [`crosshair_color`]; at runtime the live
+//! HUD uses the cubic smoothstep-eased [`crosshair_target_pulse_color_eased`]
+//! / [`crosshair_color_at_eased`] twins (zero slope at crest and trough,
+//! faster shoulders) while the raw helpers stay unchanged for compatibility
+//! and tests), hitmarker,
 //! kill feed, compass,
 //! zone/alive status, token line, countdown, low-HP/damage/shield-hit
 //! vignette (the low-HP pulse warms its red tint toward hot orange at the
@@ -244,13 +248,17 @@
 //!   ([`GRAPPLE_COOLDOWN_COLOR`]), and a pulsing red-orange rejection
 //!   warning between [`GRAPPLE_REJECT_COLOR`] and
 //!   [`GRAPPLE_REJECT_PULSE_COLOR`] at [`GRAPPLE_REJECT_PULSE_RAD_PER_S`]
-//!   rad/s while rejected. The live HUD uses [`grapple_line_color_at`]:
+//!   rad/s while rejected. The live HUD uses [`grapple_line_color_at_eased`]:
 //!   while ready with no active rejection the line gently breathes between
 //!   [`GRAPPLE_READY_COLOR`] (trough) and [`GRAPPLE_READY_PULSE_COLOR`]
-//!   (crest) via [`grapple_ready_pulse_color`] at
+//!   (crest) via [`grapple_ready_pulse_color_eased`] at
 //!   [`GRAPPLE_READY_PULSE_RAD_PER_S`] rad/s (non-finite `t` rests at the
-//!   base gold), while the rejection pulse and the attached/cooldown colours
-//!   are unchanged.
+//!   base gold), and the rejection pulse eases through
+//!   [`GRAPPLE_REJECT_COLOR`] / [`GRAPPLE_REJECT_PULSE_COLOR`] with zero
+//!   slope at crest and trough, while the attached/cooldown colours are
+//!   unchanged. The legacy linear [`grapple_line_color_at`] /
+//!   [`grapple_ready_pulse_color`] helpers stay unchanged for compatibility
+//!   and tests.
 //! - Hitmarker: `hitmarker_timer` + last HitConfirm (damage/killed). The
 //!   centre `X` turns red-orange on a confirmed kill and white on a body
 //!   hit, and its font size pops from the 34 px base
@@ -335,11 +343,14 @@
 //!   white ([`crosshair_color`]). While the enemy-target tint is live (not
 //!   reloading or flashing a hit) the ticks gently breathe between
 //!   [`CROSS_TARGET_COLOR`] (trough) and [`CROSS_TARGET_PULSE_COLOR`] (warm
-//!   brighter crest) at [`CROSS_TARGET_PULSE_RAD_PER_S`] rad/s via
-//!   [`crosshair_target_pulse_color`]`(t)` /
-//!   [`crosshair_color_at`]`(reloading, hit, killed, on_enemy, t)`; non-finite
-//!   time falls back to [`CROSS_TARGET_COLOR`] and reload/hit/kill/normal
-//!   precedence is unchanged.
+//!   brighter crest) at [`CROSS_TARGET_PULSE_RAD_PER_S`] rad/s via the
+//!   legacy raw [`crosshair_target_pulse_color`]`(t)` /
+//!   [`crosshair_color_at`]`(reloading, hit, killed, on_enemy, t)`, while
+//!   the live HUD drives [`crosshair_target_pulse_color_eased`]`(t)` /
+//!   [`crosshair_color_at_eased`]`(reloading, hit, killed, on_enemy, t)`
+//!   on the cubic smoothstep-eased curve (zero slope at crest and trough,
+//!   faster shoulders); non-finite time falls back to [`CROSS_TARGET_COLOR`]
+//!   and reload/hit/kill/normal precedence is unchanged.
 //! - Compass: `CameraState.yaw` (local camera heading). In a live match,
 //!   while the local player is outside the zone and the zone centre lies
 //!   within +/-60 degrees of the camera heading, the nearest 15-degree tick
@@ -353,7 +364,11 @@
 //!   trough ([`status_color`]`(true)`) and the warmer brighter crest
 //!   [`COMPASS_WARN_PULSE_COLOR`] at [`COMPASS_WARN_PULSE_RAD_PER_S`] (6
 //!   rad/s, ~1.05 s per cycle) via [`compass_warn_pulse_color`]`(t)` /
-//!   [`compass_color_at`]`(outside, live, t)`; resting/inside strips stay
+//!   [`compass_color_at`]`(outside, live, t)` (at runtime the live HUD uses
+//!   the cubic smoothstep-eased [`compass_warn_pulse_color_eased`] /
+//!   [`compass_color_at_eased`] twins, zero slope at crest and trough,
+//!   faster shoulders, while the raw helpers stay unchanged for
+//!   compatibility and tests); resting/inside strips stay
 //!   exactly [`COMPASS_COLOR`], and the legacy static [`compass_color`] is
 //!   unchanged. Written per frame while the cached strip text stays
 //!   unchanged.
@@ -382,8 +397,12 @@
 //!   opaque, bounded, periodic, deterministic), otherwise it delegates to
 //!   the unchanged [`status_color_at`]`(outside, live, zone_remain, t)`
 //!   (low-zone-timer pulse, pale-blue inside and non-live cases preserved
-//!   exactly); `update_hud` writes the status colour through
-//!   [`status_color_live_at`] and the legacy helpers are unchanged. After
+//!   exactly); `update_hud` writes the status colour through the cubic
+//!   smoothstep-eased [`status_color_live_at_eased`] (wrapping
+//!   [`compass_warn_pulse_color_eased`] while outside a live zone, zero
+//!   slope at crest and trough, faster shoulders), while the legacy raw
+//!   [`status_color_live_at`] / [`compass_warn_pulse_color`] helpers stay
+//!   unchanged for compatibility and tests. After
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
 //!   seconds along a cubic smoothstep fade envelope with zero velocity at
@@ -5037,6 +5056,10 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
 /// (s = 1, crest), so t = 0 sits at the midpoint (1.0, 0.415, 0.30, 0.975).
 /// Always finite, each channel bounded between base and crest, periodic with
 /// `TAU / CROSS_TARGET_PULSE_RAD_PER_S`, deterministic. Pure.
+///
+/// Legacy raw linear helper kept unchanged for compatibility and tests;
+/// the runtime HUD uses [`crosshair_target_pulse_color_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse helper kept for compatibility and tests
 pub fn crosshair_target_pulse_color(t: f32) -> Color {
     if !t.is_finite() {
         return CROSS_TARGET_COLOR;
@@ -5052,12 +5075,44 @@ pub fn crosshair_target_pulse_color(t: f32) -> Color {
     )
 }
 
+/// Breathing enemy-target colour for the dynamic crosshair ticks at time `t`
+/// seconds on the cubic smoothstep-eased display curve used by the runtime
+/// HUD: non-finite `t` returns [`CROSS_TARGET_COLOR`] exactly (matching the
+/// legacy helper's fallback); otherwise `w = (0.5 + 0.5 * sin(t *
+/// CROSS_TARGET_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
+/// 2.0 * w)`, and each sRGBA channel (including alpha) interpolates from
+/// [`CROSS_TARGET_COLOR`] (trough) to [`CROSS_TARGET_PULSE_COLOR`] (crest)
+/// with `e`. Matches [`crosshair_target_pulse_color`] at the crest, trough
+/// and crossings (t = 0 midpoint is (1.0, 0.415, 0.30, 0.975)), but eases
+/// with zero slope at both extremes and faster shoulders. Always finite,
+/// each channel bounded between base and crest (alpha in `0.95..=1.0`),
+/// periodic with `TAU / CROSS_TARGET_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn crosshair_target_pulse_color_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return CROSS_TARGET_COLOR;
+    }
+    let w = (0.5 + 0.5 * (t * CROSS_TARGET_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let base = CROSS_TARGET_COLOR.to_srgba();
+    let crest = CROSS_TARGET_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        base.red + (crest.red - base.red) * e,
+        base.green + (crest.green - base.green) * e,
+        base.blue + (crest.blue - base.blue) * e,
+        base.alpha + (crest.alpha - base.alpha) * e,
+    )
+}
+
 /// Final crosshair tick colour at time `t` seconds: when the aim ray is on a
 /// live enemy and no reload or hit flash takes precedence (`!reloading &&
 /// !hit && on_enemy`) it returns [`crosshair_target_pulse_color`]`(t)`;
 /// every other combination delegates exactly to the unchanged
 /// [`crosshair_color`]`(reloading, hit, killed, on_enemy)`. Always finite
 /// and deterministic. Pure.
+///
+/// Legacy raw wrapper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`crosshair_color_at_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse wrapper kept for compatibility and tests
 pub fn crosshair_color_at(
     reloading: bool,
     hit: bool,
@@ -5067,6 +5122,27 @@ pub fn crosshair_color_at(
 ) -> Color {
     if !reloading && !hit && on_enemy {
         crosshair_target_pulse_color(t)
+    } else {
+        crosshair_color(reloading, hit, killed, on_enemy)
+    }
+}
+
+/// Final crosshair tick colour at time `t` seconds on the eased display
+/// curve used by the runtime HUD: when the aim ray is on a live enemy and no
+/// reload or hit flash takes precedence (`!reloading && !hit && on_enemy`)
+/// it returns [`crosshair_target_pulse_color_eased`]`(t)`; every other
+/// combination delegates exactly to the unchanged
+/// [`crosshair_color`]`(reloading, hit, killed, on_enemy)`. Always finite
+/// and deterministic. Pure.
+pub fn crosshair_color_at_eased(
+    reloading: bool,
+    hit: bool,
+    killed: bool,
+    on_enemy: bool,
+    t: f32,
+) -> Color {
+    if !reloading && !hit && on_enemy {
+        crosshair_target_pulse_color_eased(t)
     } else {
         crosshair_color(reloading, hit, killed, on_enemy)
     }
@@ -6329,6 +6405,10 @@ pub fn compass_color(outside: bool, live: bool) -> Color {
 /// [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38). Always opaque,
 /// finite, channels bounded between base and crest, periodic with `TAU /
 /// COMPASS_WARN_PULSE_RAD_PER_S` (~1.05 s), deterministic. Pure.
+///
+/// Legacy raw linear helper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`compass_warn_pulse_color_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse helper kept for compatibility and tests
 pub fn compass_warn_pulse_color(t: f32) -> Color {
     let lo = status_color(true).to_srgba();
     let hi = COMPASS_WARN_PULSE_COLOR.to_srgba();
@@ -6345,15 +6425,64 @@ pub fn compass_warn_pulse_color(t: f32) -> Color {
     )
 }
 
+/// Breathing warning colour of the top-centre compass strip while the local
+/// player is outside a live zone at time `t` seconds on the cubic
+/// smoothstep-eased display curve used by the runtime HUD: non-finite `t`
+/// returns `status_color(true)` exactly (matching [`compass_warn_pulse_color`]'s
+/// trough fallback); otherwise `w = (0.5 + 0.5 * sin(t *
+/// COMPASS_WARN_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
+/// 2.0 * w)`, and each sRGB channel is lerped `base + (crest - base) * e`
+/// from `status_color(true)` (red-orange 1.0, 0.35, 0.25) toward
+/// [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38). Matches the legacy
+/// helper at the crest, trough and crossings (t = 0 midpoint is (1.0, 0.45,
+/// 0.315)), eases with zero slope at both extremes and faster shoulders.
+/// Always opaque, finite, channels bounded between base and crest, periodic
+/// with `TAU / COMPASS_WARN_PULSE_RAD_PER_S` (~1.05 s), deterministic. Pure.
+pub fn compass_warn_pulse_color_eased(t: f32) -> Color {
+    let lo = status_color(true).to_srgba();
+    let hi = COMPASS_WARN_PULSE_COLOR.to_srgba();
+    let w = if t.is_finite() {
+        (0.5 + 0.5 * (t * COMPASS_WARN_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let e = w * w * (3.0 - 2.0 * w);
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * e,
+        lo.green + (hi.green - lo.green) * e,
+        lo.blue + (hi.blue - lo.blue) * e,
+        1.0,
+    )
+}
+
 /// Compass strip colour with a breathing outside-zone warning: while
 /// `outside && live` returns [`compass_warn_pulse_color`]`(t)` (pulsing
 /// between the red-orange warning and the warm crest), otherwise delegates
 /// to the unchanged [`compass_color`]`(outside, live)` so resting/inside
 /// strips stay exactly [`COMPASS_COLOR`] (white). Always opaque, finite,
 /// deterministic. Pure.
+///
+/// Legacy raw wrapper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`compass_color_at_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse wrapper kept for compatibility and tests
 pub fn compass_color_at(outside: bool, live: bool, t: f32) -> Color {
     if outside && live {
         compass_warn_pulse_color(t)
+    } else {
+        compass_color(outside, live)
+    }
+}
+
+/// Compass strip colour with a breathing outside-zone warning on the cubic
+/// smoothstep-eased display curve used by the runtime HUD: while
+/// `outside && live` returns [`compass_warn_pulse_color_eased`]`(t)`
+/// (pulsing between the red-orange warning and the warm crest with zero
+/// slope at both extremes), otherwise delegates to the unchanged
+/// [`compass_color`]`(outside, live)` so resting/inside strips stay exactly
+/// [`COMPASS_COLOR`] (white). Always opaque, finite, deterministic. Pure.
+pub fn compass_color_at_eased(outside: bool, live: bool, t: f32) -> Color {
+    if outside && live {
+        compass_warn_pulse_color_eased(t)
     } else {
         compass_color(outside, live)
     }
@@ -6413,9 +6542,32 @@ pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> C
 /// zone_remain, t)`, preserving the low-zone-timer pulse, pale-blue inside
 /// colour and flat non-live outside red exactly. Always opaque, finite,
 /// deterministic. Pure.
+///
+/// Legacy raw wrapper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`status_color_live_at_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse wrapper kept for compatibility and tests
 pub fn status_color_live_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
     if outside && live {
         compass_warn_pulse_color(t)
+    } else {
+        status_color_at(outside, live, zone_remain, t)
+    }
+}
+
+/// Live status-line colour with a breathing outside-zone warning on the
+/// cubic smoothstep-eased display curve used by the runtime HUD: while
+/// `outside && live` returns [`compass_warn_pulse_color_eased`]`(t)`, so the
+/// status line directly below the compass strip pulses between
+/// `status_color(true)` (red-orange trough) and [`COMPASS_WARN_PULSE_COLOR`]
+/// (warm crest) at [`COMPASS_WARN_PULSE_RAD_PER_S`] in lockstep with the
+/// compass warning with zero slope at both extremes; every other
+/// combination (inside, non-live, low-zone-timer warning) simply delegates
+/// to the unchanged [`status_color_at`]`(outside, live, zone_remain, t)`,
+/// preserving the low-zone-timer pulse, pale-blue inside colour and flat
+/// non-live outside red exactly. Always opaque, finite, deterministic. Pure.
+pub fn status_color_live_at_eased(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
+    if outside && live {
+        compass_warn_pulse_color_eased(t)
     } else {
         status_color_at(outside, live, zone_remain, t)
     }
@@ -7587,10 +7739,12 @@ pub const GRAPPLE_READY_PULSE_RAD_PER_S: f32 = 3.0;
 /// [`GRAPPLE_COOLDOWN_COLOR`], `Ready` -> [`GRAPPLE_READY_COLOR`]. Always
 /// opaque, finite and deterministic. Pure.
 ///
-/// This is the flat state palette; the live HUD paints the status line with
-/// [`grapple_line_color_at`], which layers the gentle ready breathing pulse
-/// from [`grapple_ready_pulse_color`] on top of the `Ready` branch while
-/// delegating to this function exactly for rejections, attached and cooldown.
+/// This is the flat state palette; the legacy HUD painter uses
+/// [`grapple_line_color_at`] (kept unchanged for compatibility and tests),
+/// while the live HUD paints the status line with
+/// [`grapple_line_color_at_eased`], which layers the cubic smoothstep-eased
+/// ready/reject breathing pulses on top of the palette while delegating to
+/// this function exactly for attached and cooldown.
 pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
     if rejected_timer.is_finite() && rejected_timer > 0.0 {
         let tt = if t.is_finite() { t } else { 0.0 };
@@ -7617,6 +7771,10 @@ pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> C
 /// returns [`GRAPPLE_READY_COLOR`]. Always opaque, finite, every channel
 /// bounded between base and crest, periodic with
 /// `TAU / GRAPPLE_READY_PULSE_RAD_PER_S`, deterministic. Pure.
+///
+/// Legacy raw linear helper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`grapple_ready_pulse_color_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse helper kept for compatibility and tests
 pub fn grapple_ready_pulse_color(t: f32) -> Color {
     if !t.is_finite() {
         return GRAPPLE_READY_COLOR;
@@ -7631,6 +7789,32 @@ pub fn grapple_ready_pulse_color(t: f32) -> Color {
     )
 }
 
+/// sRGB colour of the grapple status line while ready at time `t` seconds
+/// on the cubic smoothstep-eased display curve used by the runtime HUD:
+/// non-finite `t` returns [`GRAPPLE_READY_COLOR`] exactly (matching the
+/// legacy helper); otherwise `w = (0.5 + 0.5 * sin(t *
+/// GRAPPLE_READY_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
+/// 2.0 * w)`, interpolating each channel from [`GRAPPLE_READY_COLOR`]
+/// (trough) toward [`GRAPPLE_READY_PULSE_COLOR`] (crest) with `e`. Matches
+/// [`grapple_ready_pulse_color`] at the crest, trough and crossings, but
+/// eases with zero slope at both extremes and faster shoulders. Always
+/// opaque, finite, every channel bounded between base and crest, periodic
+/// with `TAU / GRAPPLE_READY_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn grapple_ready_pulse_color_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_READY_COLOR;
+    }
+    let w = (0.5 + 0.5 * (t * GRAPPLE_READY_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lo = GRAPPLE_READY_COLOR.to_srgba();
+    let hi = GRAPPLE_READY_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * e,
+        lo.green + (hi.green - lo.green) * e,
+        lo.blue + (hi.blue - lo.blue) * e,
+    )
+}
+
 /// Colour of the bottom-right grapple status line for the live HUD: when a
 /// rejection is active (`rejected_timer` finite and positive) or the phase
 /// is not `Ready`, delegates exactly to [`grapple_line_color`]`(phase,
@@ -7638,11 +7822,47 @@ pub fn grapple_ready_pulse_color(t: f32) -> Color {
 /// unchanged); otherwise (Ready, no active rejection) returns
 /// [`grapple_ready_pulse_color`]`(t)` so the ready line breathes gold.
 /// Always opaque, finite and deterministic. Pure.
+///
+/// Legacy raw wrapper kept unchanged for compatibility and tests; the
+/// runtime HUD uses [`grapple_line_color_at_eased`].
+#[allow(dead_code)] // legacy raw HUD pulse wrapper kept for compatibility and tests
 pub fn grapple_line_color_at(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
     if (rejected_timer.is_finite() && rejected_timer > 0.0) || phase != GrapplePhase::Ready {
         return grapple_line_color(phase, rejected_timer, t);
     }
     grapple_ready_pulse_color(t)
+}
+
+/// Colour of the bottom-right grapple status line for the live HUD on the
+/// cubic smoothstep-eased display curves: when a rejection is active
+/// (`rejected_timer` finite and positive), `tt = if t.is_finite() { t } else
+/// { 0.0 }`, `w = (0.5 + 0.5 * sin(tt * GRAPPLE_REJECT_PULSE_RAD_PER_S)).clamp(0.0,
+/// 1.0)` and `e = w * w * (3.0 - 2.0 * w)`, interpolating each sRGB channel
+/// from [`GRAPPLE_REJECT_COLOR`] (trough) to [`GRAPPLE_REJECT_PULSE_COLOR`]
+/// (crest) with `e` (non-finite `t` rests at the midpoint exactly
+/// like [`grapple_line_color`]); when the phase is not `Ready` (and no
+/// active rejection) it delegates exactly to [`grapple_line_color`] so
+/// attached cyan and cooldown slate stay flat; otherwise (Ready, no active
+/// rejection) it returns [`grapple_ready_pulse_color_eased`]`(t)` so the
+/// ready line breathes gold with zero slope at both extremes. Always opaque,
+/// finite and deterministic. Pure.
+pub fn grapple_line_color_at_eased(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
+    if rejected_timer.is_finite() && rejected_timer > 0.0 {
+        let tt = if t.is_finite() { t } else { 0.0 };
+        let w = (0.5 + 0.5 * (tt * GRAPPLE_REJECT_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+        let e = w * w * (3.0 - 2.0 * w);
+        let lo = GRAPPLE_REJECT_COLOR.to_srgba();
+        let hi = GRAPPLE_REJECT_PULSE_COLOR.to_srgba();
+        return Color::srgb(
+            lo.red + (hi.red - lo.red) * e,
+            lo.green + (hi.green - lo.green) * e,
+            lo.blue + (hi.blue - lo.blue) * e,
+        );
+    }
+    if phase != GrapplePhase::Ready {
+        return grapple_line_color(phase, rejected_timer, t);
+    }
+    grapple_ready_pulse_color_eased(t)
 }
 
 /// Kill-feed line for a local floor-loot pickup.
@@ -9162,9 +9382,9 @@ fn update_hud(
     };
     // Reload dim wins; otherwise an active hitmarker flashes the ticks
     // white (red-orange on a confirmed kill), then the enemy-target tint
-    // (red-orange gently breathing between trough and warm crest while
-    // locked on), else the normal colour.
-    let cross_color = crosshair_color_at(
+    // (red-orange gently breathing between trough and warm crest on the
+    // cubic smoothstep-eased curve while locked on), else the normal colour.
+    let cross_color = crosshair_color_at_eased(
         local.reloading > 0.0,
         show_hit,
         local.last_hit_killed,
@@ -9526,10 +9746,10 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the ready
-            // breathing pulse and the rejection pulse animate smoothly while
-            // the text stays cached.
+            // breathing pulse and the rejection pulse animate smoothly on the
+            // cubic smoothstep-eased curve while the text stays cached.
             if let Some(mut c) = color {
-                c.0 = grapple_line_color_at(
+                c.0 = grapple_line_color_at_eased(
                     local.state.grapple.phase,
                     local.grapple_rejected_timer,
                     t,
@@ -9624,10 +9844,10 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame so the outside-zone warning tint follows the zone
-            // state and gently pulses while the cached strip text stays
-            // unchanged.
+            // state and gently pulses on the cubic smoothstep-eased curve
+            // while the cached strip text stays unchanged.
             if let Some(mut c) = color {
-                c.0 = compass_color_at(outside_zone, local.lobby_state == 2, t);
+                c.0 = compass_color_at_eased(outside_zone, local.lobby_state == 2, t);
             }
         } else if status_m.is_some() {
             if let Some(s) = &status
@@ -9638,9 +9858,15 @@ fn update_hud(
             // Per-frame (not gated on the ~0.1 s text refresh) so the
             // low-zone-timer amber pulse animates smoothly while the text
             // stays cached; the pulsing outside-zone red warning still wins
-            // and breathes in sync with the compass strip above.
+            // and breathes in lockstep with the compass strip above on the
+            // cubic smoothstep-eased curve.
             if let Some(mut c) = color {
-                c.0 = status_color_live_at(outside_zone, local.lobby_state == 2, zone_remain, t);
+                c.0 = status_color_live_at_eased(
+                    outside_zone,
+                    local.lobby_state == 2,
+                    zone_remain,
+                    t,
+                );
             }
         } else if debug.is_some() {
             if let Some(s) = &debug_line
@@ -15100,6 +15326,177 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let got = rgba(crosshair_color_at(false, false, false, true, bad));
             assert_close(got, base, 1e-6, "non-finite t target fallback");
+        }
+    }
+
+    #[test]
+    fn crosshair_target_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let bits = |c: Color| {
+            let s = c.to_srgba();
+            [
+                s.red.to_bits(),
+                s.green.to_bits(),
+                s.blue.to_bits(),
+                s.alpha.to_bits(),
+            ]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+
+        let rate = CROSS_TARGET_PULSE_RAD_PER_S;
+        let crest_t = PI / (2.0 * rate);
+        let trough_t = 3.0 * PI / (2.0 * rate);
+        let cross_t = PI / rate;
+        let base = rgba(CROSS_TARGET_COLOR);
+        let crest = rgba(CROSS_TARGET_PULSE_COLOR);
+        let mid = [1.0, 0.415, 0.30, 0.975];
+
+        // Crest, trough and both zero crossings match the legacy raw helper
+        // and the base/crest/midpoint palette.
+        for (t, label) in [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "zero crossing"),
+            (cross_t, "pi crossing"),
+        ] {
+            let eased = rgba(crosshair_target_pulse_color_eased(t));
+            let legacy = rgba(crosshair_target_pulse_color(t));
+            assert_close(eased, legacy, 1e-5, label);
+            let want = if label == "crest" {
+                crest
+            } else if label == "trough" {
+                base
+            } else {
+                mid
+            };
+            assert_close(eased, want, 1e-5, label);
+        }
+
+        // Upper shoulder: smoothstep moves further toward the crest than the
+        // linear ramp, never past it.
+        let upper_t = 0.25 * PI / rate;
+        let upper = rgba(crosshair_target_pulse_color_eased(upper_t));
+        let upper_legacy = rgba(crosshair_target_pulse_color(upper_t));
+        for c in 0..4 {
+            assert!(
+                upper[c] >= upper_legacy[c] - 1e-6 && upper[c] <= crest[c] + 1e-6,
+                "upper channel {c} eased {} legacy {} crest {}",
+                upper[c],
+                upper_legacy[c],
+                crest[c]
+            );
+        }
+
+        // Lower shoulder: smoothstep stays closer to the trough than legacy.
+        let lower_t = -0.25 * PI / rate;
+        let lower = rgba(crosshair_target_pulse_color_eased(lower_t));
+        let lower_legacy = rgba(crosshair_target_pulse_color(lower_t));
+        for c in 0..4 {
+            assert!(
+                lower[c] <= lower_legacy[c] + 1e-6 && lower[c] >= base[c] - 1e-6,
+                "lower channel {c} eased {} legacy {} base {}",
+                lower[c],
+                lower_legacy[c],
+                base[c]
+            );
+        }
+
+        // Non-finite times fall back to the exact base colour.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(crosshair_target_pulse_color_eased(bad), CROSS_TARGET_COLOR);
+        }
+
+        // Sweep t in 0..=100: finite, bounded per channel, alpha in
+        // 0.95..=1.0, deterministic.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let a = crosshair_target_pulse_color_eased(t);
+            let b = crosshair_target_pulse_color_eased(t);
+            assert_eq!(bits(a), bits(b), "non-deterministic at t={t}");
+            let got = rgba(a);
+            for c in 0..4 {
+                assert!(got[c].is_finite(), "t={t} channel {c} finite {}", got[c]);
+                let lo = base[c].min(crest[c]) - 1e-5;
+                let hi = base[c].max(crest[c]) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&got[c]),
+                    "t={t} channel {c} = {} outside {lo}..={hi}",
+                    got[c]
+                );
+            }
+            assert!(
+                (0.95 - 1e-5..=1.0 + 1e-5).contains(&got[3]),
+                "t={t} alpha {} outside 0.95..=1.0",
+                got[3]
+            );
+        }
+        // Periodic with TAU / rate.
+        let period = TAU / rate;
+        assert_close(
+            rgba(crosshair_target_pulse_color_eased(0.37)),
+            rgba(crosshair_target_pulse_color_eased(0.37 + period)),
+            1e-5,
+            "periodic",
+        );
+
+        // Wrapper: target case matches the legacy wrapper at peaks/crossings.
+        for t in [crest_t, trough_t, 0.0, cross_t] {
+            assert_close(
+                rgba(crosshair_color_at_eased(false, false, false, true, t)),
+                rgba(crosshair_color_at(false, false, false, true, t)),
+                1e-5,
+                "target wrapper parity",
+            );
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                crosshair_color_at_eased(false, false, false, true, bad),
+                CROSS_TARGET_COLOR,
+                "bad t={bad}"
+            );
+        }
+        // Non-target states delegate exactly to crosshair_color, including
+        // non-finite times.
+        let non_target = [
+            (true, false, false, true),
+            (true, true, true, false),
+            (false, true, false, true),
+            (false, true, true, true),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, false),
+            (true, false, true, true),
+        ];
+        let times = [
+            crest_t,
+            trough_t,
+            0.0,
+            cross_t,
+            1.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for (r, h, k, e) in non_target {
+            for t in times {
+                assert_eq!(
+                    crosshair_color_at_eased(r, h, k, e, t),
+                    crosshair_color(r, h, k, e),
+                    "non-target r={r} h={h} k={k} e={e} t={t}"
+                );
+            }
         }
     }
 
@@ -20874,6 +21271,209 @@ mod tests {
     }
 
     #[test]
+    fn compass_warn_pulse_eased_and_wrappers_match_legacy() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let bits = |c: Color| {
+            let s = c.to_srgba();
+            [
+                s.red.to_bits(),
+                s.green.to_bits(),
+                s.blue.to_bits(),
+                s.alpha.to_bits(),
+            ]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let cross_t = PI / rate;
+        let base = rgba(status_color(true));
+        let crest = rgba(COMPASS_WARN_PULSE_COLOR);
+        let mid = [1.0, 0.45, 0.315, 1.0];
+
+        // Crest, trough and crossings match the legacy raw helper.
+        for (t, label) in [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "zero crossing"),
+            (cross_t, "pi crossing"),
+        ] {
+            let eased = rgba(compass_warn_pulse_color_eased(t));
+            let legacy = rgba(compass_warn_pulse_color(t));
+            assert_close(eased, legacy, 1e-5, label);
+            let want = if label == "crest" {
+                crest
+            } else if label == "trough" {
+                base
+            } else {
+                mid
+            };
+            assert_close(eased, want, 1e-5, label);
+            assert!((eased[3] - 1.0).abs() <= 1e-6, "{label} alpha {}", eased[3]);
+        }
+
+        // Upper shoulder moves toward the crest faster than legacy without
+        // passing it.
+        let upper_t = 0.25 * PI / rate;
+        let upper = rgba(compass_warn_pulse_color_eased(upper_t));
+        let upper_legacy = rgba(compass_warn_pulse_color(upper_t));
+        for c in 0..4 {
+            assert!(
+                upper[c] >= upper_legacy[c] - 1e-6 && upper[c] <= crest[c] + 1e-6,
+                "upper channel {c} eased {} legacy {} crest {}",
+                upper[c],
+                upper_legacy[c],
+                crest[c]
+            );
+        }
+
+        // Lower shoulder stays closer to the trough than legacy without
+        // dropping below it.
+        let lower_t = -0.25 * PI / rate;
+        let lower = rgba(compass_warn_pulse_color_eased(lower_t));
+        let lower_legacy = rgba(compass_warn_pulse_color(lower_t));
+        for c in 0..4 {
+            assert!(
+                lower[c] <= lower_legacy[c] + 1e-6 && lower[c] >= base[c] - 1e-6,
+                "lower channel {c} eased {} legacy {} base {}",
+                lower[c],
+                lower_legacy[c],
+                base[c]
+            );
+        }
+
+        // Non-finite times return the exact trough base colour.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(compass_warn_pulse_color_eased(bad), status_color(true));
+        }
+
+        // Sweep t in 0..=100: finite, bounded per channel, opaque,
+        // deterministic.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let a = compass_warn_pulse_color_eased(t);
+            let b = compass_warn_pulse_color_eased(t);
+            assert_eq!(bits(a), bits(b), "non-deterministic at t={t}");
+            let got = rgba(a);
+            for c in 0..4 {
+                assert!(got[c].is_finite(), "t={t} channel {c} finite {}", got[c]);
+                let lo = base[c].min(crest[c]) - 1e-5;
+                let hi = base[c].max(crest[c]) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&got[c]),
+                    "t={t} channel {c} = {} outside {lo}..={hi}",
+                    got[c]
+                );
+            }
+            assert!(
+                (got[3] - 1.0).abs() <= 1e-6,
+                "t={t} alpha {} not opaque",
+                got[3]
+            );
+        }
+
+        // Compass wrapper: live-outside pulses on the eased curve; other
+        // combinations stay exact static compass_color for finite and
+        // non-finite times.
+        for t in [
+            0.0,
+            0.31,
+            crest_t,
+            trough_t,
+            cross_t,
+            upper_t,
+            lower_t,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                compass_color_at_eased(true, true, t),
+                compass_warn_pulse_color_eased(t),
+                "live outside compass t={t}"
+            );
+        }
+        for (outside, live) in [(true, false), (false, true), (false, false)] {
+            let flat = compass_color(outside, live);
+            for t in [
+                0.0,
+                0.31,
+                crest_t,
+                1.7,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(
+                    compass_color_at_eased(outside, live, t),
+                    flat,
+                    "outside={outside} live={live} t={t}"
+                );
+            }
+        }
+
+        // Status wrapper: outside-live pulses on the eased compass curve.
+        for remain in [5.0f32, 0.1, 50.0] {
+            for t in [
+                0.0,
+                0.31,
+                crest_t,
+                trough_t,
+                cross_t,
+                2.3,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                assert_eq!(
+                    status_color_live_at_eased(true, true, remain, t),
+                    compass_warn_pulse_color_eased(t),
+                    "live outside status remain={remain} t={t}"
+                );
+            }
+        }
+        // Low-zone-timer warning, inside and non-live cases delegate exactly
+        // to status_color_at for finite and non-finite times.
+        for (outside, live, remain) in [
+            (false, true, 5.0f32),
+            (false, true, 0.5),
+            (false, true, 50.0),
+            (false, false, 5.0),
+            (false, false, 0.5),
+            (true, false, 5.0),
+            (true, false, 0.5),
+        ] {
+            for t in [
+                0.0,
+                0.31,
+                crest_t,
+                1.7,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(
+                    status_color_live_at_eased(outside, live, remain, t),
+                    status_color_at(outside, live, remain, t),
+                    "outside={outside} live={live} remain={remain} t={t}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn match_started_only_on_countdown_to_live() {
         assert!(match_started(1, 2), "countdown -> live");
         assert!(!match_started(0, 2), "lobby -> live skips countdown");
@@ -26557,6 +27157,264 @@ mod tests {
             GRAPPLE_READY_COLOR,
             1e-5
         ));
+    }
+
+    #[test]
+    fn grapple_pulse_eased_matches_legacy_for_ready_and_reject() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let bits = |c: Color| {
+            let s = c.to_srgba();
+            [
+                s.red.to_bits(),
+                s.green.to_bits(),
+                s.blue.to_bits(),
+                s.alpha.to_bits(),
+            ]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+        let mid_of = |lo: [f32; 4], hi: [f32; 4]| {
+            [
+                lo[0] + (hi[0] - lo[0]) * 0.5,
+                lo[1] + (hi[1] - lo[1]) * 0.5,
+                lo[2] + (hi[2] - lo[2]) * 0.5,
+                lo[3] + (hi[3] - lo[3]) * 0.5,
+            ]
+        };
+
+        // Ready breathing pulse: crest, trough, crossings match legacy.
+        let ready_rate = GRAPPLE_READY_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / ready_rate;
+        let trough_t = 3.0 * FRAC_PI_2 / ready_rate;
+        let cross_t = PI / ready_rate;
+        let base = rgba(GRAPPLE_READY_COLOR);
+        let crest = rgba(GRAPPLE_READY_PULSE_COLOR);
+        for (t, label) in [
+            (crest_t, "ready crest"),
+            (trough_t, "ready trough"),
+            (0.0, "ready zero crossing"),
+            (cross_t, "ready pi crossing"),
+        ] {
+            let eased = rgba(grapple_ready_pulse_color_eased(t));
+            let legacy = rgba(grapple_ready_pulse_color(t));
+            assert_close(eased, legacy, 1e-5, label);
+            let want = if label == "ready crest" {
+                crest
+            } else if label == "ready trough" {
+                base
+            } else {
+                mid_of(base, crest)
+            };
+            assert_close(eased, want, 1e-5, label);
+        }
+
+        // Ready shoulders: upper moves toward the crest faster, lower stays
+        // closer to the trough.
+        let upper_t = 0.25 * PI / ready_rate;
+        let upper = rgba(grapple_ready_pulse_color_eased(upper_t));
+        let upper_legacy = rgba(grapple_ready_pulse_color(upper_t));
+        for c in 0..4 {
+            assert!(
+                upper[c] >= upper_legacy[c] - 1e-6 && upper[c] <= crest[c] + 1e-6,
+                "ready upper channel {c} eased {} legacy {} crest {}",
+                upper[c],
+                upper_legacy[c],
+                crest[c]
+            );
+        }
+        let lower_t = -0.25 * PI / ready_rate;
+        let lower = rgba(grapple_ready_pulse_color_eased(lower_t));
+        let lower_legacy = rgba(grapple_ready_pulse_color(lower_t));
+        for c in 0..4 {
+            assert!(
+                lower[c] <= lower_legacy[c] + 1e-6 && lower[c] >= base[c] - 1e-6,
+                "ready lower channel {c} eased {} legacy {} base {}",
+                lower[c],
+                lower_legacy[c],
+                base[c]
+            );
+        }
+
+        // Non-finite time rests at the exact base gold.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_ready_pulse_color_eased(bad), GRAPPLE_READY_COLOR);
+        }
+
+        // Ready sweep t in 0..=100: finite, bounded, opaque, deterministic.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let a = grapple_ready_pulse_color_eased(t);
+            let b = grapple_ready_pulse_color_eased(t);
+            assert_eq!(bits(a), bits(b), "ready non-deterministic at t={t}");
+            let got = rgba(a);
+            for c in 0..4 {
+                assert!(got[c].is_finite(), "ready t={t} channel {c} {}", got[c]);
+                let lo = base[c].min(crest[c]) - 1e-5;
+                let hi = base[c].max(crest[c]) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&got[c]),
+                    "ready t={t} channel {c} = {} outside {lo}..={hi}",
+                    got[c]
+                );
+            }
+            assert!(
+                (got[3] - 1.0).abs() <= 1e-6,
+                "ready t={t} alpha {} not opaque",
+                got[3]
+            );
+        }
+
+        // Line wrapper with Ready phase and no active rejection breathes on
+        // the eased ready curve (rejected_timer 0.0, negative or NaN).
+        for timer in [0.0f32, -1.0, f32::NAN] {
+            for t in [
+                0.0,
+                0.31,
+                crest_t,
+                trough_t,
+                cross_t,
+                upper_t,
+                lower_t,
+                2.2,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                assert_eq!(
+                    grapple_line_color_at_eased(GrapplePhase::Ready, timer, t),
+                    grapple_ready_pulse_color_eased(t),
+                    "ready line timer={timer} t={t}"
+                );
+            }
+        }
+
+        // Active rejection pulse (rejected_timer 0.5): peaks and crossings
+        // match legacy, non-finite t matches the legacy midpoint.
+        let rej_rate = GRAPPLE_REJECT_PULSE_RAD_PER_S;
+        let r_crest_t = FRAC_PI_2 / rej_rate;
+        let r_trough_t = 3.0 * FRAC_PI_2 / rej_rate;
+        let r_cross_t = PI / rej_rate;
+        let r_base = rgba(GRAPPLE_REJECT_COLOR);
+        let r_crest = rgba(GRAPPLE_REJECT_PULSE_COLOR);
+        for (t, label) in [
+            (r_crest_t, "reject crest"),
+            (r_trough_t, "reject trough"),
+            (0.0, "reject zero crossing"),
+            (r_cross_t, "reject pi crossing"),
+        ] {
+            let eased = rgba(grapple_line_color_at_eased(GrapplePhase::Ready, 0.5, t));
+            let legacy = rgba(grapple_line_color(GrapplePhase::Ready, 0.5, t));
+            assert_close(eased, legacy, 1e-5, label);
+            let want = if label == "reject crest" {
+                r_crest
+            } else if label == "reject trough" {
+                r_base
+            } else {
+                mid_of(r_base, r_crest)
+            };
+            assert_close(eased, want, 1e-5, label);
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let eased = rgba(grapple_line_color_at_eased(GrapplePhase::Ready, 0.5, bad));
+            let legacy = rgba(grapple_line_color(GrapplePhase::Ready, 0.5, bad));
+            assert_close(eased, legacy, 1e-5, "reject non-finite parity");
+            assert_close(eased, mid_of(r_base, r_crest), 1e-5, "reject midpoint");
+        }
+        // Reject shoulders directional.
+        let r_upper_t = 0.25 * PI / rej_rate;
+        let r_upper = rgba(grapple_line_color_at_eased(
+            GrapplePhase::Ready,
+            0.5,
+            r_upper_t,
+        ));
+        let r_upper_legacy = rgba(grapple_line_color(GrapplePhase::Ready, 0.5, r_upper_t));
+        for c in 0..4 {
+            assert!(
+                r_upper[c] >= r_upper_legacy[c] - 1e-6 && r_upper[c] <= r_crest[c] + 1e-6,
+                "reject upper channel {c} eased {} legacy {} crest {}",
+                r_upper[c],
+                r_upper_legacy[c],
+                r_crest[c]
+            );
+        }
+        let r_lower_t = -0.25 * PI / rej_rate;
+        let r_lower = rgba(grapple_line_color_at_eased(
+            GrapplePhase::Ready,
+            0.5,
+            r_lower_t,
+        ));
+        let r_lower_legacy = rgba(grapple_line_color(GrapplePhase::Ready, 0.5, r_lower_t));
+        for c in 0..4 {
+            assert!(
+                r_lower[c] <= r_lower_legacy[c] + 1e-6 && r_lower[c] >= r_base[c] - 1e-6,
+                "reject lower channel {c} eased {} legacy {} base {}",
+                r_lower[c],
+                r_lower_legacy[c],
+                r_base[c]
+            );
+        }
+
+        // Attached/Cooldown phases without rejection stay exact flat colours.
+        for (phase, flat) in [
+            (GrapplePhase::Attached, GRAPPLE_ATTACHED_COLOR),
+            (GrapplePhase::Cooldown, GRAPPLE_COOLDOWN_COLOR),
+        ] {
+            for t in [
+                0.0,
+                0.31,
+                crest_t,
+                trough_t,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                assert_eq!(
+                    grapple_line_color_at_eased(phase, 0.0, t),
+                    flat,
+                    "phase={phase:?} t={t}"
+                );
+            }
+        }
+
+        // Reject and ready line sweeps stay bounded, opaque and deterministic.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let a = grapple_line_color_at_eased(GrapplePhase::Ready, 0.5, t);
+            let b = grapple_line_color_at_eased(GrapplePhase::Ready, 0.5, t);
+            assert_eq!(bits(a), bits(b), "reject non-deterministic at t={t}");
+            let got = rgba(a);
+            for c in 0..4 {
+                assert!(got[c].is_finite(), "reject t={t} channel {c} {}", got[c]);
+                let lo = r_base[c].min(r_crest[c]) - 1e-5;
+                let hi = r_base[c].max(r_crest[c]) + 1e-5;
+                assert!(
+                    (lo..=hi).contains(&got[c]),
+                    "reject t={t} channel {c} = {} outside {lo}..={hi}",
+                    got[c]
+                );
+            }
+            assert!(
+                (got[3] - 1.0).abs() <= 1e-6,
+                "reject t={t} alpha {} not opaque",
+                got[3]
+            );
+            let r = grapple_line_color_at_eased(GrapplePhase::Ready, 0.0, t);
+            assert_eq!(
+                bits(r),
+                bits(grapple_ready_pulse_color_eased(t)),
+                "ready line sweep t={t}"
+            );
+        }
     }
 
     #[test]
