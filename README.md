@@ -105,7 +105,13 @@ toggles the help overlay alongside the rebindable help key
 OR). Both feed the unchanged `scoreboard_visible` live-match rule and help
 overlay state. The Controls screen lists them (#1120) as `Gamepad info:
 Select: scoreboard / Start: help`, so controller players can discover the
-hold-Select scoreboard and Start help toggle in-game.
+hold-Select scoreboard and Start help toggle in-game. The in-game help
+overlay itself now lists the controller bindings too (#1124): the 7-line
+`help_overlay_text` keeps lines 0-3 (keyboard/mouse and utility keys) and
+the final `gfx:` line unchanged and inserts two fixed gamepad lines
+immediately before `gfx:`: `pad: LeftStick move  RightStick look  RB fire
+  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up` and `pad:
+D-pad Left/Right cycle weapons  Select scoreboard  Start help`.
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -447,8 +453,9 @@ help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
 hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
 gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
 `None`, keeping keyboard behavior identical; the menu/F10 hide gates,
-`scoreboard_visible`, `help_overlay_text` (exact 5-line text) and gamepad
-menu/gameplay mappings are unchanged. Module header docs (~lines 60-72)
+`scoreboard_visible`, `help_overlay_text` (exact 5-line text at #1118; now
+7 lines since #1124) and gamepad menu/gameplay mappings are unchanged.
+Module header docs (~lines 60-72)
 updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
 (~line 15385: helper truth table, determinism, composition with
 `scoreboard_visible`: Select alone shows the scoreboard when live, not when
@@ -493,6 +500,36 @@ bindings (forward KeyI, back KeyK, left KeyJ, right KeyL, jump KeyU, slide
 KeyO, sprint ShiftLeft, grapple_alt KeyG, reload KeyR, debug F1, help KeyH)
 keep the exact fixed line and the same line count) added; 1072 tests at
 merge (1071 baseline + 1).
+
+Gamepad controls in the help overlay (#1124): controller support was
+completed across #1099/#1108/#1114/#1118, but the in-game help overlay
+(opened by H or gamepad Start since #1118) still listed only keyboard/mouse
+controls, so controller players opening help learned nothing about gamepad
+bindings. `help_overlay_text` in `crates/client/src/hud.rs` (~lines
+3278-3303) now returns 7 newline-separated lines (was 5). Lines 0-3 (move/
+jump/slide/sprint, grapple/fire/reload, weapons/pick up/scoreboard,
+click/Esc/debug/help/F10-F12) and the final `gfx: F2 quality ... F8 audio
+debug` line are byte-identical to before; two new fixed gamepad lines sit
+immediately before the final gfx line, after line 3: line 4 `pad:
+LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump
+  B slide  X reload  Y pick up` and line 5 `pad: D-pad Left/Right cycle
+weapons  Select scoreboard  Start help`. Two spaces separate items; the
+gfx line stays final (line 6) so existing `ends_with` semantics hold. The
+doc comment (~lines 3278-3287) and module header help-overlay docs (~lines
+61-68) updated for the 7-line layout/two fixed gamepad lines;
+`help_toggle_requested`, scoreboard helpers, `update_hud` and the overlay
+spawn node are untouched. Existing test
+`help_text_mentions_fullscreen_key` (~line 22870) updated minimally for
+the intentional layout change (7 lines, `gfx_line = lines[6]`, custom text
+has 7 lines and still ends with the exact gfx line); all token/order/
+rebinding/`ends_with`/line-3 utility-key assertions kept intact. New test
+`help_overlay_text_lists_gamepad_controls` (~line 22932: 7 lines; exact
+line 4 and line 5 strings; tokens in order on line 4 (LeftStick move,
+RightStick look, RB fire, LB grapple, LT sprint, A jump, B slide, X reload
+before Y pick up) and line 5 (D-pad Left/Right cycle weapons, Select
+scoreboard before Start help); line 6 starts `gfx: F2 quality`; no `\r`;
+deterministic repeated equality; custom bindings keep lines 4/5 identical
+with gfx final) added; 1074 tests at merge (1073 baseline + 1).
 
 ### Test matrices and knobs
 
@@ -2165,9 +2202,12 @@ Working, in the current build:
   Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
   the help overlay (H key or gamepad Start, #1118) lists the Tab scoreboard
-  and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
-  `gfx:` line listing the F2-F8 graphics/audio hotkeys (quality, AA, CAS,
-  wireframe, fog, mute, audio debug); F10 hides and restores the entire HUD (panels, feed,
+  and F10: HUD, F11: fullscreen and F12: screenshot, two fixed gamepad
+  control lines (#1124: `pad: LeftStick move ...` and `pad: D-pad
+  Left/Right cycle weapons ...`), and closes with the `gfx:` line listing
+  the F2-F8 graphics/audio hotkeys (quality, AA, CAS, wireframe, fog,
+  mute, audio debug) (7 lines total since #1124; it was 5 before, with
+  `gfx:` added as the fifth line); F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
   screenshots.
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
@@ -5257,7 +5297,8 @@ Working, in the current build:
   `help_toggle_requested(keys.just_pressed(bindings.help), pad_start)`
   (~lines 8392-8394). Missing gamepad entity yields `None`, keeping keyboard
   behavior identical; menu/F10 hide gates, `scoreboard_visible`,
-  `help_overlay_text` (exact 5-line text) and gamepad menu/gameplay mappings
+  `help_overlay_text` (exact 5-line text at #1118; now 7 lines since #1124)
+  and gamepad menu/gameplay mappings
   are unchanged; module header docs (~lines 60-72) updated. Tests
   `gamepad_scoreboard_select_held_truth_table_and_visible` (~line 15385)
   and `gamepad_start_toggles_help_overlay_request` (~line 15429) added
@@ -5302,6 +5343,30 @@ Working, in the current build:
   deterministic, variant-independent across variants 0..=5 for both
   alerts, and PurchaseFail still `Some("sfx/error_001.ogg")`. Existing
   audio tests pass unchanged; 1073 tests at merge (1072 baseline + 1).
+- Gamepad controls in the help overlay (#1124): `crates/client/src/hud.rs`
+  usability gap: the in-game help overlay (opened by H or gamepad Start
+  since #1118) listed only keyboard/mouse controls even though controller
+  support was completed across #1099/#1108/#1114/#1118, so controller
+  players opening help learned nothing about gamepad bindings.
+  `help_overlay_text` (~lines 3278-3303) now returns 7 newline-separated
+  lines (was 5); lines 0-3 and the final gfx line are byte-identical to
+  before, with two new fixed gamepad lines inserted immediately before the
+  final gfx line: line 4 `pad: LeftStick move  RightStick look  RB fire  LB
+  grapple  LT sprint  A jump  B slide  X reload  Y pick up` and line 5
+  `pad: D-pad Left/Right cycle weapons  Select scoreboard  Start help`
+  (two spaces between items; gfx stays final at line 6 so existing
+  `ends_with` semantics hold). Doc comment (~lines 3278-3287) and module
+  header help-overlay docs (~lines 61-68) updated for the 7-line layout/two
+  fixed gamepad lines; `help_toggle_requested`, scoreboard helpers,
+  `update_hud` and overlay spawn node untouched. Existing test
+  `help_text_mentions_fullscreen_key` (~line 22870) updated minimally for
+  the intentional layout change (7 lines, `gfx_line = lines[6]`, custom
+  text 7 lines with exact gfx suffix; all token/order/rebinding/`ends_with`/
+  line-3 utility-key assertions kept); new test
+  `help_overlay_text_lists_gamepad_controls` (~line 22932: 7 lines, exact
+  lines 4/5, line-4/line-5 token order, line 6 starts `gfx: F2 quality`, no
+  `\r`, deterministic, custom bindings keep lines 4/5 identical and gfx
+  final) added; 1074 tests at merge (1073 baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
