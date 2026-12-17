@@ -295,6 +295,41 @@ Module header, `SHIELD_LOW_FRAC`, `SHIELD_LOW_PULSE_COLOR`,
 `shield_ghost_bar_mirrors_health_ghost` pass unchanged; 1065 tests at
 merge: 1063 baseline + 2).
 
+Gamepad reload hint in the HUD (#1112): PR #1099 added gamepad West (Xbox
+X) manual reload, but the HUD ammo subline reload reminder still showed
+only `| R: RELOAD` for keyboard, unlike the loot pickup prompt which shows
+`[E / Y]` when a controller is connected (#1106). `crates/client/src/hud.rs`
+adds public pure `ammo_reload_hint_for(live, reloading, low_ammo, alive,
+gamepad_connected) -> &'static str` (~line 7220) right after the unchanged
+`ammo_reload_hint` (~line 7205): it delegates the guard to
+`ammo_reload_hint(live, reloading, low_ammo, alive)` and returns that
+`base` unchanged when it is empty (not live, dead, already reloading or
+magazine not low -> `""` for both input devices); otherwise a connected
+controller (`gamepad_connected`) gets `" | R / X: RELOAD"` and
+keyboard-only setups keep the exact legacy `" | R: RELOAD"`. The pad hint
+is 4 chars longer (`" / X"`); both are single-line deterministic ASCII.
+Runtime `update_hud` (~line 8191) adds an explicit `use
+bevy::input::gamepad::Gamepad;` import (~line 741), a read-only `gamepads:
+Query<&Gamepad>` parameter right after `audio_stats` (~line 8209; the
+existing `#[allow(clippy::too_many_arguments, clippy::type_complexity)]`
+is kept), computes `let gamepad_connected = gamepads.iter().next().is_some();`
+(~line 8951) once before the ammo-subline refresh closure, and calls
+`ammo_reload_hint_for(local.lobby_state == 2, local.reloading > 0.0,
+low_ammo, local.state.alive, gamepad_connected)` (~line 8962) in place of
+`ammo_reload_hint`; headless/test Apps without a gamepad entity see an
+empty query and keep the unchanged keyboard hint. Everything else in the
+ammo subline/refresh logic and the legacy keyboard-only `ammo_reload_hint`
+is unchanged (its module header ammo bullet ~lines 150-156 and the
+`update_hud` comment ~lines 8946-8950 document both forms). Test
+`ammo_reload_hint_for_shows_gamepad_x_only_when_connected` (~line 24284)
+added alongside the unchanged
+`ammo_reload_hint_only_live_alive_low_not_reloading` (~line 24246): the
+active condition returns `" | R: RELOAD"` equal to `ammo_reload_hint`
+without a pad and `" | R / X: RELOAD"` with one (differs, contains `X`),
+both deterministic; all four inactive cases return `""` for both pad
+states and equal `ammo_reload_hint`; `pad == key + 4` chars and both are
+single-line ASCII. 1066 tests at merge (1065 baseline + 1).
+
 ### Test matrices and knobs
 
 ```sh
@@ -966,8 +1001,11 @@ Working, in the current build:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
-  live, alive and not already reloading; the bottom-right ammo subline
-  text (e.g. `/ 30 MAG | RIFLE | R: RELOAD` / `RELOADING 1.2s`) now syncs
+  live, alive and not already reloading; since #1112 a connected controller
+  instead sees `R / X: RELOAD` (gamepad West/X reload), while keyboard-only
+  setups keep `R: RELOAD`; the bottom-right ammo subline
+  text (e.g. `/ 30 MAG | RIFLE | R: RELOAD` or, with a controller,
+  `/ 30 MAG | RIFLE | R / X: RELOAD` / `RELOADING 1.2s`) now syncs
   its colour with the ammo counter state via `ammo_sub_color` — amber
   `AMMO_RELOAD_COLOR` while reloading, the same red-orange low-ammo pulse
   between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s when
@@ -4970,6 +5008,34 @@ Working, in the current build:
   `shield_fill_color_urgent_matches_base_and_pulses_faster_when_low`
   (~line 24864) added (existing shield tests pass unchanged; 1065 tests
   at merge: 1063 baseline + 2).
+- Gamepad reload hint in the HUD (#1112): `crates/client/src/hud.rs`
+  adds public pure `ammo_reload_hint_for(live, reloading, low_ammo, alive,
+  gamepad_connected) -> &'static str` (~line 7220) right after the
+  unchanged `ammo_reload_hint` (~line 7205): it delegates the guard to
+  `ammo_reload_hint(...)`; when that base is empty (not live, dead,
+  already reloading or magazine not low) it returns `""` for both input
+  devices; otherwise a connected controller (`gamepad_connected`) gets
+  `" | R / X: RELOAD"`, so controller players can discover gamepad West
+  (Xbox X) manual reload (#1099), and keyboard-only setups keep the exact
+  legacy `" | R: RELOAD"`. Both hints are single-line deterministic ASCII
+  and the pad hint is 4 chars longer (`" / X"`). Runtime `update_hud`
+  (~line 8191) adds an explicit `use bevy::input::gamepad::Gamepad;`
+  import (~line 741), a read-only `gamepads: Query<&Gamepad>` parameter
+  right after `audio_stats` (~line 8209; existing
+  `#[allow(clippy::too_many_arguments, clippy::type_complexity)]` kept),
+  computes `let gamepad_connected = gamepads.iter().next().is_some();`
+  (~line 8951) before the ammo-subline refresh closure and calls
+  `ammo_reload_hint_for(local.lobby_state == 2, local.reloading > 0.0,
+  low_ammo, local.state.alive, gamepad_connected)` (~line 8962) in place of
+  `ammo_reload_hint`; headless/test Apps without a gamepad entity see an
+  empty query and keep the unchanged keyboard hint. Everything else in the
+  ammo subline/refresh logic and the legacy keyboard-only
+  `ammo_reload_hint` is unchanged; module header ammo bullet (~lines
+  150-156) and `update_hud` comment (~lines 8946-8950) updated. Test
+  `ammo_reload_hint_for_shows_gamepad_x_only_when_connected` (~line
+  24284) added (existing test
+  `ammo_reload_hint_only_live_alive_low_not_reloading` ~line 24246 passes
+  unchanged; 1066 tests at merge: 1065 baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 

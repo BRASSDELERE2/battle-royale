@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1110)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1112)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9089,6 +9089,41 @@
   `shield_flash_tint_at_*`, `shield_fill_color_at_*` and
   `shield_ghost_bar_mirrors_health_ghost` pass unchanged; 1065 tests at
   merge: 1063 baseline + 2).
+- **Gamepad reload hint in the HUD (#1112)**: `hud.rs` usability gap:
+  #1099 added gamepad West (Xbox X) manual reload, but the HUD ammo
+  subline reload reminder still showed only `| R: RELOAD` for keyboard,
+  unlike the loot pickup prompt which shows `[E / Y]` when a controller is
+  connected (#1106). Adds public pure
+  `ammo_reload_hint_for(live: bool, reloading: bool, low_ammo: bool, alive:
+  bool, gamepad_connected: bool) -> &'static str` (~line 7220) right after
+  the unchanged `ammo_reload_hint` (~line 7205): the unmodified legacy
+  helper still returns `" | R: RELOAD"` exactly when `live && alive &&
+  !reloading && low_ammo` else `""`; the new helper delegates the guard to
+  it (`let base = ammo_reload_hint(live, reloading, low_ammo, alive)`),
+  returns `base` immediately when empty (inactive conditions -> `""` for
+  both input devices), else returns `" | R / X: RELOAD"` when
+  `gamepad_connected` and `base` (exact `" | R: RELOAD"`) otherwise.
+  Deterministic pure; both hints single-line ASCII, pad hint 4 chars
+  longer (`" / X"`). Runtime `update_hud` (~line 8191) adds the explicit
+  `use bevy::input::gamepad::Gamepad;` import (~line 741) and a read-only
+  `gamepads: Query<&Gamepad>` parameter right after `audio_stats`
+  (~line 8209; existing `#[allow(clippy::too_many_arguments,
+  clippy::type_complexity)]` kept), computes `let gamepad_connected =
+  gamepads.iter().next().is_some();` (~line 8951) before the ammo_sub
+  refresh closure and replaces the call (~line 8962) with
+  `ammo_reload_hint_for(local.lobby_state == 2, local.reloading > 0.0,
+  low_ammo, local.state.alive, gamepad_connected)`; headless/test Apps
+  without gamepad entities see an empty query and keep the unchanged
+  keyboard hint. Everything else in the ammo subline/refresh logic
+  unchanged; module header ammo bullet (~lines 150-156) and `update_hud`
+  comment (~lines 8946-8950) updated. Test
+  `ammo_reload_hint_for_shows_gamepad_x_only_when_connected` (~line
+  24284) added (active false pad -> exact `" | R: RELOAD"` equal to
+  `ammo_reload_hint`; true pad -> `" | R / X: RELOAD"`, differs, contains
+  `X`, deterministic; all four inactive cases -> `""` for both pad states
+  equal to `ammo_reload_hint`; `pad == key + 4` chars; single-line ASCII;
+  existing `ammo_reload_hint_only_live_alive_low_not_reloading` ~line
+  24246 passes unchanged; 1066 tests at merge: 1065 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
