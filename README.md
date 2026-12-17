@@ -1636,6 +1636,57 @@ kept for compatibility and tests`). Tests added (3):
 (~line 23165); 1127 tests at merge (1124 baseline + 3; rebased onto
 2759fd1).
 
+Eased atmosphere fog and daylight breaths (#1178): `crates/client/src/render.rs`
+graphics polish: the fog span/tint breath (`fog_breath_scale`,
+`fog_breath_span`, `fog_color_at`) and daylight sun/ambient tint breath
+(`sun_color_at`, `ambient_color_at`) previously fed raw sine shapes into
+`breathe_fog` / `breathe_daylight`, so crests/troughs turned sharply -- the
+same easing pattern as the HUD pulses (#1176), main-menu splash pulse
+(#1174), grapple marker pulses (#1172), loot highlight pulse (#1170),
+ambient motes (#1168) and zone-wall pulses (#1165). Runtime now uses
+cubic-smoothstep-eased display curves with zero slope at crest/trough and
+faster shoulders. New documented public pure eased fog helpers right after
+`fog_color_at` (~lines 621-697): `fog_breath_scale_eased(t)` (~line 633):
+non-finite `t` -> 1.0; else `r = sin(t * FOG_BREATH_RAD_PER_S)`, `w =
+(0.5 + 0.5 * r).clamp(0.0, 1.0)`, `e = w*w*(3 - 2*w)`, returns `1.0 +
+FOG_BREATH_AMP * (2*e - 1)`, bounded 0.985..=1.015 (period `TAU / 0.31`
+~20.3 s), matching legacy at crest/trough/crossings.
+`fog_breath_span_eased(start, end, t)` (~line 653): same base-span
+sanitisation/ordering as legacy `fog_breath_span` (non-finite or negative
+`start` -> 0.0; non-finite or below-start `end` -> sanitised start), both
+endpoints scaled together by `fog_breath_scale_eased(t)`; non-finite `t`
+returns the sanitised base span unchanged. `fog_color_at_eased(t)` (~line
+682): non-finite `t` -> static base midpoint colour `(0.72, 0.80, 0.90)`
+exactly; else eased weight `e` from `sin(t * FOG_BREATH_RAD_PER_S)` and
+per-channel sRGB lerp `FOG_TINT_COOL_RGB` -> `FOG_TINT_WARM_RGB` with `e`;
+`t = 0` gives midpoint `e = 0.5`, opaque, bounded cool..warm. New documented
+public pure eased daylight helpers right after `ambient_color_at` (~lines
+1320-1400): `sun_color_at_eased(t)` (~line 1359): non-finite `t` ->
+`sun_color()` exactly; else eased weight `e` from `sin(t *
+SUN_LIGHT_BREATH_RAD_PER_S)` (0.37) and sRGB lerp `SUN_LIGHT_COOL_RGB` ->
+`SUN_LIGHT_WARM_RGB` with `e`; `t = 0` midpoint equals `sun_color()`.
+`ambient_color_at_eased(t)` (~line 1384): non-finite `t` ->
+`ambient_color()` exactly; else eased weight `e` from `sin(t *
+AMBIENT_LIGHT_BREATH_RAD_PER_S)` (0.27) and sRGB lerp
+`AMBIENT_LIGHT_COOL_RGB` -> `AMBIENT_LIGHT_WARM_RGB` with `e`; `t = 0`
+midpoint equals `ambient_color()`. Runtime wiring: `breathe_daylight`
+(~lines 2794, 2799) uses `let sun = sun_color_at_eased(t);` and `a.color =
+ambient_color_at_eased(t);` (illuminance, brightness and transforms
+unchanged); `breathe_fog` (~lines 2814-2815) uses `let (s, e) =
+fog_breath_span_eased(start, end, t);` and `let color =
+fog_color_at_eased(t);` (linear falloff only; non-linear falloffs
+unchanged). Module header, fog/daylight constant docs and helper docs
+updated; legacy raw helpers unchanged (all five now
+`#[allow(dead_code)] // legacy raw fog/daylight atmosphere helper kept for
+compatibility and tests; runtime uses ..._eased`). Notes: shoulder checks
+are directional per channel (fog blue, sun green/blue, ambient blue move
+opposite to the warm direction), since the eased shoulders overtake the
+legacy raw sine toward their endpoint. Tests added (3):
+`fog_breath_eased_scale_and_span_match_legacy_at_peaks_and_guard_non_finite`
+(~line 3525), `fog_color_at_eased_parity_bounds_and_non_finite` (~line
+3625) and `daylight_colors_eased_match_legacy_at_peaks_and_guard_non_finite`
+(~line 4189); 1130 tests at merge (1127 baseline + 3; rebased onto aea6735).
+
 ### Test matrices and knobs
 
 ```sh
@@ -5890,7 +5941,12 @@ Working, in the current build:
   = (1.0, 0.95, 0.87), `ambient_color()` = (0.60, 0.72, 0.95)) exactly on
   non-finite `t`, and otherwise per-channel sRGB lerp between their cool
   trough and warm crest by `s = 0.5 + 0.5 * sin(t * rate)` (so `t = 0` is
-  the exact midpoint equal to the static base).
+  the exact midpoint equal to the static base). Since #1178 the runtime
+  `breathe_daylight` instead uses the cubic-smoothstep-eased
+  `sun_color_at_eased` / `ambient_color_at_eased` helpers (same fallbacks,
+  bounds, tempos and crest/trough values, zero slope at crest/trough and
+  faster shoulders; legacy raw helpers stay unchanged for compatibility and
+  tests; see the #1178 entry above).
   Sun constants: `SUN_LIGHT_BREATH_RAD_PER_S = 0.37` rad/s (period
   `TAU / 0.37` ~16.98 s), `SUN_LIGHT_COOL_RGB = [1.0, 0.96, 0.90]` at the
   trough (`t = 3 * PI / (2 * 0.37)`), `SUN_LIGHT_WARM_RGB = [1.0, 0.94,
@@ -5920,7 +5976,11 @@ Working, in the current build:
   `daylight_breath_matches_base_at_t0_and_stays_subtle` added (1034 tests
   at merge: 1032 baseline + 2). The linear distance-fog range now also
   breathes slowly through pure guarded helpers `fog_breath_scale(t) -> f32`
-  and `fog_breath_span(start, end, t) -> (f32, f32)` with constants
+  and `fog_breath_span(start, end, t) -> (f32, f32)` (since #1178 the runtime
+  `breathe_fog` uses the cubic-smoothstep-eased `fog_breath_span_eased`,
+  zero slope at crest/trough and faster shoulders, with the same base-span
+  sanitisation and bounds; legacy helpers stay unchanged for compatibility
+  and tests; see the #1178 entry above) with constants
   `FOG_BREATH_RAD_PER_S = 0.31` rad/s (period `TAU / 0.31` ~20.27 s,
   distinct from the daylight sun 0.37 / ambient 0.27 rates so the
   atmosphere drifts independently) and `FOG_BREATH_AMP = 0.015` (fractional
@@ -5949,8 +6009,9 @@ Working, in the current build:
   Update system is registered in `install` as
   `breathe_fog.after(apply_quality_to_cameras)` (which resets the base fog
   each frame): when `settings.fog_falloff()` is `FogFalloff::Linear {
-  start, end }` it computes `fog_breath_span(start, end,
-  time.elapsed_secs())` and writes `fog.falloff = FogFalloff::Linear {
+  start, end }` it computes `fog_breath_span_eased(start, end,
+  time.elapsed_secs())` (since #1178; legacy raw `fog_breath_span`
+  unchanged) and writes `fog.falloff = FogFalloff::Linear {
   start: s, end: e }` on every `DistanceFog` every frame. Only the linear
   falloff distance span is touched: fog colour and all other camera settings
   stay untouched, non-linear base falloffs are left unchanged (all current
@@ -5977,10 +6038,13 @@ Working, in the current build:
   preserved), finite, deterministic, pure and periodic at the shared span
   tempo `TAU / 0.31` (~20.27 s), so the crest is both clearer (span pushed
   out 1.5%) and slightly warmer while the trough is denser (pulled in 1.5%)
-  and cooler. `breathe_fog` now computes `let color = fog_color_at(t);`
-  inside the `FogFalloff::Linear { start, end }` branch and each frame
-  writes both `fog.falloff = FogFalloff::Linear { start: s, end: e }` (via
-  `fog_breath_span`) and `fog.color = color` on every `DistanceFog`, still
+  and cooler. `breathe_fog` now computes `let color = fog_color_at_eased(t);`
+  inside the `FogFalloff::Linear { start, end }` branch (since #1178; same
+  midpoint/crest/trough bounds and non-finite fallback, zero slope at
+  crest/trough and faster shoulders; legacy raw `fog_color_at` unchanged)
+  and each frame writes both `fog.falloff = FogFalloff::Linear { start: s,
+  end: e }` (via `fog_breath_span_eased`) and `fog.color = color` on every
+  `DistanceFog`, still
   registered as `breathe_fog.after(apply_quality_to_cameras)`; only the
   linear falloff span and colour are written (all other camera/fog settings
   untouched), non-linear base falloffs are left unchanged, the legacy
