@@ -113,7 +113,11 @@ overlay itself now lists the controller bindings too (#1124): the 7-line
 the final `gfx:` line unchanged and inserts two fixed gamepad lines
 immediately before `gfx:`: `pad: LeftStick move  RightStick look  RB fire
   LB grapple  LT sprint  A jump  B slide  X reload  Y pick up` and `pad:
-D-pad Left/Right cycle weapons  Select scoreboard  Start help`.
+D-pad Left/Right cycle weapons  Select scoreboard  Start help`. Since
+#1139 its pointer line starts `click: lock mouse (or pad A)  Esc:
+unlock`, so controller players see that gamepad South (A) also
+locks/recaptures the pointer; the rest of line 3 and lines 0-2/4-6 are
+unchanged (still 7 lines).
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -251,12 +255,14 @@ menu_gamepad_adjust(pad_left, pad_right)`; since #1135 the pad branch is
 gated by `gamepad_adjust_allowed(menu.screen)` (true only for
 `MenuScreen::Settings`), and since #1137 also by
 `gamepad_adjust_row_allowed(menu.screen, menu.selected)` (Settings value
-rows 0..=10 only), so when `pad_adj != 0 &&
-gamepad_adjust_row_allowed(menu.screen, menu.selected)` it resolves
+rows 0..=10 only; since #1140 rows 0..=12 with UI volume at 11 and
+Ambience volume at 12, while Reset 13 and Back 14 stay blocked), so when
+`pad_adj != 0 && gamepad_adjust_row_allowed(menu.screen, menu.selected)`
+it resolves
 `action_for(screen, selected, pad_adj)` into `pending.0` and sets
 `clicked` when `Some`: D-pad Left/Right adjusts Settings value rows by
 -1/+1 (both cancel) with at most one `UiClick` per frame via the shared
-`clicked` flag, never fires Reset (row 11) or Back (row 12) from D-pad
+`clicked` flag, never fires Reset (row 13) or Back (row 14) from D-pad
 Left/Right (those require explicit A/South confirm, or B/Esc for Back),
 and on Main, Credits, Controls and Hidden it does nothing (never
 activates Main rows or triggers Back; South/A still activates on every
@@ -469,7 +475,8 @@ hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
 gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
 `None`, keeping keyboard behavior identical; the menu/F10 hide gates,
 `scoreboard_visible`, `help_overlay_text` (exact 5-line text at #1118; now
-7 lines since #1124) and gamepad menu/gameplay mappings are unchanged.
+7 lines since #1124, pointer line notes `(or pad A)` since #1139) and
+gamepad menu/gameplay mappings are unchanged.
 Module header docs (~lines 60-72)
 updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
 (~line 15385: helper truth table, determinism, composition with
@@ -524,7 +531,8 @@ bindings. `help_overlay_text` in `crates/client/src/hud.rs` (~lines
 3278-3303) now returns 7 newline-separated lines (was 5). Lines 0-3 (move/
 jump/slide/sprint, grapple/fire/reload, weapons/pick up/scoreboard,
 click/Esc/debug/help/F10-F12) and the final `gfx: F2 quality ... F8 audio
-debug` line are byte-identical to before; two new fixed gamepad lines sit
+debug` line are byte-identical to before (line 3's prefix later gains the
+`(or pad A)` pointer hint in #1139); two new fixed gamepad lines sit
 immediately before the final gfx line, after line 3: line 4 `pad:
 LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump
   B slide  X reload  Y pick up` and line 5 `pad: D-pad Left/Right cycle
@@ -774,7 +782,80 @@ Hidden rows 0..=12 false; determinism; composition with
 (Settings)` true) added (existing tests unchanged); 1084 tests at merge
 (1083 baseline + 1). The `row <= 10` threshold matches the 13-row
 Settings layout in effect at #1137 (0..=10 value rows, 11 Reset, 12
-Back).
+Back); #1140 widens it to `row <= 12` with the two new volume rows at
+11/12 and Reset/Back moved to 13/14 (see the #1140 entry below).
+
+Gamepad pointer-lock hint in the help overlay (#1139): #1114/#1116 added
+automatic pointer capture and gamepad South (A) recapture, #1126 updated
+the Controls pointer line, and the cursor-unlocked resume hint says
+`CLICK OR PRESS A TO CAPTURE MOUSE`, but the in-game help overlay line 3
+(click/Esc/debug/help/F10-F12) still said only `click: lock mouse  Esc:
+unlock` even though the overlay has had two fixed gamepad lines since
+#1124. `help_overlay_text` in `crates/client/src/hud.rs` (~lines
+3318-3333, doc comment ~lines 3304-3316) keeps the same 7 lines and
+changes only the line-3 prefix from `click: lock mouse  Esc: unlock` to
+`click: lock mouse (or pad A)  Esc: unlock`; the rest of line 3
+(rebindable `debug`/`help`, `F10: HUD`, `F11: fullscreen`, `F12:
+screenshot`), lines 0-2, the two fixed gamepad lines 4-5 and the final
+`gfx:` line 6 are byte-identical. Module header help-overlay docs (~lines
+61-72) updated to note the pointer line mentions gamepad South (A)
+locking/recapturing alongside mouse click and Esc unlock.
+`help_toggle_requested` (~line 3340), `update_hud`, the overlay spawn
+node and gameplay are untouched. Existing tests
+`help_text_mentions_fullscreen_key` (~line 22937) and
+`help_overlay_text_lists_gamepad_controls` (~line 22999) pass unchanged;
+new test `help_overlay_text_mentions_gamepad_pointer_lock` (~line 23068:
+7 lines; line 3 contains exact `click: lock mouse (or pad A)  Esc:
+unlock`; line-3 tokens in order `click: lock mouse (or pad A)`,
+`Esc: unlock`, `F1: debug`, `H: help`, `F10: HUD`, `F11: fullscreen`,
+`F12: screenshot`; no `\r`; lines 4-6 exact/suffix checks;
+deterministic repeated equality; custom bindings keep `(or pad A)` and
+`F2: help` with identical lines 4/5 and gfx final) added; 1085 tests at
+merge (1084 baseline + 1).
+
+Settings UI and Ambience volume rows (#1140): `PersistedSettings` and
+`AudioSettings` already carried `ui` (default 0.8) and `ambience`
+(default 0.35) with `AudioBus::Ui`/`AudioBus::Ambience`, but the Settings
+screen exposed no rows to adjust them. `crates/client/src/menu.rs` adds
+`VolumeKind::Ui`/`VolumeKind::Ambience` (~lines 816-833) mapping to
+`AudioBus::Ui`/`AudioBus::Ambience`; `row_count(Settings)` goes 13 -> 15
+(~line 868); `action_for` (~lines 877-908) keeps rows 0..=10 unchanged
+and maps row 11 to `MenuAction::Volume(VolumeKind::Ui, dir)`, row 12 to
+`MenuAction::Volume(VolumeKind::Ambience, dir)`, row 13 to
+`MenuAction::ResetDefaults` and row 14 to `MenuAction::Back` (dir
+ignored on Reset/Back, as before). `handle_menu_action` (~lines
+1210-1222) persists `user.persisted.ui` / `user.persisted.ambience`
+alongside setting the live bus volume; `SettingKind` (~lines 1501-1515)
+gains `Ui`/`Ambience`, and `setting_value_text` (~lines 3294-3301)
+formats `{}%` from the live `AudioSettings` bus value or the persisted
+value (80%/35% at defaults). `spawn_menu` (~lines 2909-2951) spawns the
+two new rows labelled `UI volume` (row 11, `SettingKind::Ui`) and
+`Ambience volume` (row 12, `SettingKind::Ambience`), moving Reset to
+defaults to index 13 and Back to 14; to fit the 15-row Settings panel at
+720p the panel is compacted (settings panel `row_gap` 7 -> 4 px,
+`setting_row` height 36 -> 32 px, inner value button height 34 -> 30 px;
+~lines 2088-2122 and 2793-2798). `gamepad_adjust_row_allowed` (~line
+947) threshold changes from `row <= 10` to `row <= 12` (~line 948), so
+the two new volume rows adjust via D-pad Left/Right while Reset (13) and
+Back (14) stay blocked and require explicit A/South (or B/Esc for Back);
+`gamepad_adjust_row_allowed` and `menu_keyboard` docs updated for rows
+0..=12. Existing tests updated intentionally for the new layout:
+`fx_density_action_handler_cycles_and_saves` (~line 3700: row-10 Fx
+density, 11/12 volumes, 13 Reset, 14 Back),
+`action_map_covers_every_row` (~line 4127: `row_count(Settings) == 15`,
+rows 11/12 volumes, 13 Reset, 14 Back, 15 None) and
+`gamepad_adjust_row_allowed_only_value_rows` (~line 7297: Settings
+0..=12 true; 13/14/15/`usize::MAX` false; non-Settings rows 0..=14
+false; composition allows rows 11/12 and Fov 9 while skipping Reset
+13/Back 14). New tests
+`settings_rows_include_ui_and_ambience_volumes` (~line 4227: row_count
+15; row 11 Ui +/-1, row 12 Ambience +/-1, 13 Reset, 14 Back, 15 None;
+rows 5..=10 keep original mappings),
+`volume_kind_buses_cover_all_audio_buses` (~line 4293: Master, Music,
+Sfx, Ui, Ambience map to their matching AudioBus) and
+`setting_value_text_formats_ui_and_ambience` (~line 4302: persisted
+defaults 80%/35%, persisted overrides 50%/40%, live AudioSettings 20%/60%
+wins, deterministic) added; 1088 tests at merge (1085 baseline + 3).
 
 ### Test matrices and knobs
 
@@ -1000,7 +1081,8 @@ Working, in the current build:
   Play, Settings, Credits, Controls,
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
-  render scale/resolution/fullscreen/volumes/sensitivity, field of view
+  render scale/resolution/fullscreen/volumes (Master, Music, Sfx, and UI
+  and Ambience rows since #1140)/sensitivity, field of view
   (60-110 deg, the world-camera base the sprint kick adds to), effects
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
   plus a Reset to defaults row, `settings.ron`). The Settings header hint
@@ -1449,7 +1531,8 @@ Working, in the current build:
   selection with wrap, D-pad Left/Right adjusts Settings value rows only
   (since #1135, guarded by `gamepad_adjust_allowed` so it never activates
   Main rows or triggers Back on other screens; since #1137, also guarded
-  by `gamepad_adjust_row_allowed` for Settings value rows 0..=10 only so
+  by `gamepad_adjust_row_allowed` for Settings value rows only (0..=10
+  at #1137, 0..=12 since #1140 with UI/Ambience volume rows 11/12), so
   Reset/Back require explicit A/South or B/Esc confirm; keyboard
   ArrowLeft/ArrowRight behavior is unchanged), South (A) activates and East (B) backs out of
   non-Main screens, with the same hover/click audio semantics. In-match HUD:
@@ -2481,7 +2564,9 @@ Working, in the current build:
   the help overlay (H key or gamepad Start, #1118) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, two fixed gamepad
   control lines (#1124: `pad: LeftStick move ...` and `pad: D-pad
-  Left/Right cycle weapons ...`), and closes with the `gfx:` line listing
+  Left/Right cycle weapons ...`; since #1139 its pointer line starts
+  `click: lock mouse (or pad A)  Esc: unlock`), and closes with the `gfx:`
+  line listing
   the F2-F8 graphics/audio hotkeys (quality, AA, CAS, wireframe, fog,
   mute, audio debug) (7 lines total since #1124; it was 5 before, with
   `gfx:` added as the fifth line); F10 hides and restores the entire HUD (panels, feed,
@@ -5441,8 +5526,10 @@ Working, in the current build:
   stay silent/ticks-only (since #1135 the pad adjust branch is guarded by
   `gamepad_adjust_allowed(menu.screen)` and only adjusts Settings rows;
   since #1137 also by `gamepad_adjust_row_allowed(menu.screen,
-  menu.selected)` for Settings value rows 0..=10 only, so Reset/Back
-  never fire from D-pad; see the #1135 and #1137 entries above). Controls screen: `controls_lines` (~lines
+  menu.selected)` for Settings value rows only (0..=10 at #1137; 0..=12
+  since #1140 with UI/Ambience at 11/12), so Reset/Back (13/14 since
+  #1140) never fire from D-pad; see the #1135, #1137 and #1140 entries
+  above). Controls screen: `controls_lines` (~lines
   212-236) now returns 18 lines, adding `Gamepad menus: D-pad navigate /
   Left-Right adjust / A select / B back` (~line 232) immediately after
   `Gamepad actions:` and before `In-game keys:`; doc comment (~lines
@@ -5578,7 +5665,8 @@ Working, in the current build:
   `help_toggle_requested(keys.just_pressed(bindings.help), pad_start)`
   (~lines 8392-8394). Missing gamepad entity yields `None`, keeping keyboard
   behavior identical; menu/F10 hide gates, `scoreboard_visible`,
-  `help_overlay_text` (exact 5-line text at #1118; now 7 lines since #1124)
+  `help_overlay_text` (exact 5-line text at #1118; now 7 lines since #1124,
+  pointer line notes `(or pad A)` since #1139)
   and gamepad menu/gameplay mappings
   are unchanged; module header docs (~lines 60-72) updated. Tests
   `gamepad_scoreboard_select_held_truth_table_and_visible` (~line 15385)
