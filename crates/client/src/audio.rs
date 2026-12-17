@@ -568,7 +568,9 @@ pub struct AudioSettings {
     pub ui: f32,
     pub ambience: f32,
     pub music: f32,
-    /// Total voice budget (plan: 32 Low / 64 High; from `shared` presets).
+    /// Total voice budget (32 Low / 64 Medium and High; from `shared`
+    /// presets). Follows the active quality preset live: `process_audio_queue`
+    /// syncs it each frame via [`sync_voice_limit_from_preset`].
     pub voice_limit: u32,
     pub hrtf_enabled: bool,
     /// Master mute (F7). When true every bus resolves to gain 0.
@@ -611,8 +613,9 @@ impl AudioSettings {
     }
 
     /// Apply a quality preset's voice limit, keeping slider values.
+    /// Delegates to [`sync_voice_limit_from_preset`].
     pub fn apply_quality_preset(&mut self, preset: QualityPreset) {
-        self.voice_limit = shared::quality_preset(preset).voice_limit;
+        sync_voice_limit_from_preset(self, preset);
     }
 
     fn clamp(v: f32) -> f32 {
@@ -672,6 +675,29 @@ impl AudioSettings {
         } else {
             self.master * self.bus_volume(bus)
         }
+    }
+}
+
+/// Voice budget for a quality preset, floored at 1 so the spatial pool
+/// always admits at least one voice (matches the `.max(1)` guard in
+/// [`SpatialVoiceManager::process`]). Pure and deterministic: 32 for Low,
+/// 64 for Medium/High per `shared::quality_preset`.
+pub fn voice_limit_for_preset(preset: QualityPreset) -> u32 {
+    shared::quality_preset(preset).voice_limit.max(1)
+}
+
+/// Sync `settings.voice_limit` to the active quality preset's budget,
+/// writing only on mismatch and returning whether the limit changed. Pure
+/// and deterministic; called every frame by `process_audio_queue` so a live
+/// preset switch (F2, Settings Quality row, adapter probe) updates the pool
+/// cap immediately.
+pub fn sync_voice_limit_from_preset(settings: &mut AudioSettings, preset: QualityPreset) -> bool {
+    let want = voice_limit_for_preset(preset);
+    if settings.voice_limit != want {
+        settings.voice_limit = want;
+        true
+    } else {
+        false
     }
 }
 
@@ -2322,14 +2348,20 @@ fn audio_keys(
 #[allow(clippy::too_many_arguments)] // Bevy system params
 fn process_audio_queue(
     time: Res<Time>,
+    quality: Option<Res<crate::render::QualitySettings>>,
     mut queue: ResMut<AudioEventQueue>,
     mut manager: ResMut<SpatialVoiceManager>,
-    settings: Res<AudioSettings>,
+    mut settings: ResMut<AudioSettings>,
     listener: Res<ListenerState>,
     world: Res<AudioWorld>,
     mut stats: ResMut<AudioStats>,
     mut processed: ResMut<ProcessedCues>,
 ) {
+    // Keep the voice budget in lockstep with the active quality preset so
+    // live preset switches (F2, Settings, adapter probe) resize the pool.
+    if let Some(q) = quality.as_deref() {
+        sync_voice_limit_from_preset(&mut settings, q.preset);
+    }
     let cues = queue.take_all();
     let outcome = manager.process(cues, &listener, world.query(), &settings, time.delta_secs());
 
@@ -3098,6 +3130,109 @@ mod tests {
         assert_eq!(s.effective_gain(AudioBus::Ui), 0.5 * s.ui);
         s.apply_quality_preset(QualityPreset::Low);
         assert_eq!(s.voice_limit, 32);
+    }
+
+    #[test]
+    fn voice_limit_for_preset_maps_all_presets() {
+        assert_eq!(voice_limit_for_preset(QualityPreset::Low), 32);
+        assert_eq!(voice_limit_for_preset(QualityPreset::Medium), 64);
+        assert_eq!(voice_limit_for_preset(QualityPreset::High), 64);
+        for p in [
+            QualityPreset::Low,
+            QualityPreset::Medium,
+            QualityPreset::High,
+        ] {
+            let n = voice_limit_for_preset(p);
+            assert!(n >= 1, "preset {:?} budget {}", p, n);
+            assert_eq!(n, shared::quality_preset(p).voice_limit.max(1));
+            assert_eq!(n, voice_limit_for_preset(p)); // deterministic
+            assert_eq!(AudioSettings::for_preset(p).voice_limit, n);
+        }
+    }
+
+    #[test]
+    fn sync_voice_limit_from_preset_only_writes_on_mismatch() {
+        let mut s = AudioSettings::competitive();
+        assert_eq!(s.voice_limit, 64);
+        assert!(!sync_voice_limit_from_preset(&mut s, QualityPreset::High));
+        assert_eq!(s.voice_limit, 64);
+        assert!(sync_voice_limit_from_preset(&mut s, QualityPreset::Low));
+        assert_eq!(s.voice_limit, 32);
+        assert!(!sync_voice_limit_from_preset(&mut s, QualityPreset::Low));
+        assert_eq!(s.voice_limit, 32);
+        assert!(sync_voice_limit_from_preset(&mut s, QualityPreset::Medium));
+        assert_eq!(s.voice_limit, 64);
+        assert!(!sync_voice_limit_from_preset(&mut s, QualityPreset::High));
+        assert_eq!(s.voice_limit, 64);
+        // Bogus values are corrected to the preset budget.
+        s.voice_limit = 0;
+        assert!(sync_voice_limit_from_preset(&mut s, QualityPreset::Low));
+        assert_eq!(s.voice_limit, 32);
+        s.voice_limit = 999;
+        assert!(sync_voice_limit_from_preset(&mut s, QualityPreset::High));
+        assert_eq!(s.voice_limit, 64);
+        // Deterministic replay.
+        let mut a = AudioSettings::competitive();
+        let mut b = AudioSettings::competitive();
+        for p in [
+            QualityPreset::Low,
+            QualityPreset::Medium,
+            QualityPreset::High,
+        ] {
+            assert_eq!(
+                sync_voice_limit_from_preset(&mut a, p),
+                sync_voice_limit_from_preset(&mut b, p)
+            );
+            assert_eq!(a.voice_limit, b.voice_limit);
+        }
+    }
+
+    fn queue_app(settings: AudioSettings, quality: Option<QualityPreset>) -> App {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(AudioEventQueue::default());
+        app.insert_resource(SpatialVoiceManager::default());
+        app.insert_resource(settings);
+        app.insert_resource(ListenerState::default());
+        app.insert_resource(AudioWorld::default());
+        app.insert_resource(AudioStats::default());
+        app.insert_resource(ProcessedCues::default());
+        if let Some(preset) = quality {
+            app.insert_resource(crate::render::QualitySettings {
+                preset,
+                ..Default::default()
+            });
+        }
+        app.add_systems(Update, process_audio_queue);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn process_audio_queue_syncs_voice_limit_from_quality_preset() {
+        // QualitySettings present: each frame syncs the budget from the preset.
+        let mut app = queue_app(AudioSettings::competitive(), Some(QualityPreset::Low));
+        assert_eq!(app.world().resource::<AudioSettings>().voice_limit, 32);
+
+        app.world_mut()
+            .resource_mut::<crate::render::QualitySettings>()
+            .preset = QualityPreset::High;
+        app.update();
+        assert_eq!(app.world().resource::<AudioSettings>().voice_limit, 64);
+
+        app.world_mut()
+            .resource_mut::<crate::render::QualitySettings>()
+            .preset = QualityPreset::Low;
+        app.update();
+        assert_eq!(app.world().resource::<AudioSettings>().voice_limit, 32);
+
+        // Bare app without QualitySettings: custom budget is left untouched.
+        let mut custom = AudioSettings::competitive();
+        custom.voice_limit = 48;
+        let mut bare = queue_app(custom, None);
+        assert_eq!(bare.world().resource::<AudioSettings>().voice_limit, 48);
+        bare.update();
+        assert_eq!(bare.world().resource::<AudioSettings>().voice_limit, 48);
     }
 
     #[test]
