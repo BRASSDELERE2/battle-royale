@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1101)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1103)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8903,6 +8903,37 @@
   `health_colors_urgent_match_base_and_pulse_faster_when_low` added
   (existing health fill/line tests pass unchanged; 1056 tests at merge:
   1054 baseline + 2).
+- **Controls screen gamepad actions line (#1103)**: usability/discoverability
+  gap: #1099 added controller gameplay actions in `game.rs` (West/X
+  reload, North/Y loot pickup, D-pad Left/Right weapon cycle) but the
+  Controls screen did not list them, so controller players could not
+  discover them in-game. `controls_lines` in `menu.rs` (~lines 207-230)
+  now returns 17 lines instead of 16: one new entry immediately after the
+  existing gamepad line (~line 225) and before the `In-game keys:` line
+  (~line 227) reads `Gamepad actions: X reload / Y pick up / D-pad
+  Left/Right cycle weapons` (~line 226). The existing gamepad line
+  (`Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB
+  grapple / LT sprint / A jump / B slide`) stays verbatim and all other
+  entries/order are unchanged. Its doc comment (~lines 198-206) now lists
+  the fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
+  pickup, D-pad Left/Right weapon cycle) alongside the fixed in-game
+  graphics/screenshot hotkeys and keeps the fixed-order, deterministic,
+  one-entry-per-line (never empty) and read-only (no rebinding UI yet)
+  notes. The Controls panel renders `controls_lines(&bindings).join("\n")`
+  (~line 2931) inside the auto-sized `panel_node()` flex column, so the
+  17th line renders without layout changes or clipping. No gameplay
+  behavior changed; `game.rs` untouched. Test
+  `controls_lines_document_gamepad_actions` (~line 4340, right after
+  `controls_lines_document_gamepad_mapping`) added: default bindings
+  contain tokens `Gamepad actions:`, `X reload`, `Y pick up`, `D-pad
+  Left/Right cycle weapons`; repeated calls are equal (deterministic);
+  custom keyboard bindings leave the fixed gamepad actions line
+  exact-unchanged. Existing tests `controls_lines_lists_every_binding`,
+  `controls_lines_document_gamepad_mapping`,
+  `controls_lines_document_f12_screenshot` and
+  `controls_lines_document_wheel_and_graphics_hotkeys` pass unchanged
+  (existing gamepad line verbatim). 1057 tests at merge (1056 baseline +
+  1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

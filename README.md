@@ -143,14 +143,44 @@ one slot step per fixed tick via `cycle_weapon_index`, optimistic
 `equip_weapon_locally`, `SfxEvent::Equip` and the `SwitchWeapon` request
 (the else branch still clears stale `scroll.pending`); D-pad edges are
 ignored in menus and death through `can_interact`. Keyboard, mouse and
-wheel behaviour is unchanged, and the main-menu Controls screen line was
-not edited (it still lists sticks move/look, RB fire tap, LB grapple, LT
-sprint, A jump, B slide). Module header and `fixed_tick` comments updated;
+wheel behaviour is unchanged, and the #1099 Controls screen line was
+not edited (it still listed sticks move/look, RB fire tap, LB grapple, LT
+sprint, A jump, B slide; the fixed gamepad actions line arrived in #1103
+below). Module header and `fixed_tick` comments updated;
 tests `gamepad_action_helpers_combine_key_and_pad_edges` (reload truth
 table, all menu-open cases false; pickup OR table; determinism) and
 `gamepad_weapon_cycle_steps_direction_and_cancel` (none/prev/next/both
 cancel, signs, `cycle_weapon_index` wrap) added; 1054 tests at merge (1052
 baseline + 2).
+
+Controls screen gamepad actions line (#1103): PR #1099's controller
+actions (West/X reload, North/Y loot pickup, D-pad Left/Right weapon
+cycle) were added to `fixed_tick` but not listed on the Controls screen,
+so controller players could not discover them in-game. `controls_lines`
+in `crates/client/src/menu.rs` (~lines 207-230) now returns 17 lines: one
+new entry immediately after the existing gamepad line (~line 225) and
+before the `In-game keys:` line (~line 227) reads `Gamepad actions: X
+reload / Y pick up / D-pad Left/Right cycle weapons` (~line 226). The
+existing gamepad line (`Gamepad: LeftStick move / RightStick look / RB
+fire (tap) / LB grapple / LT sprint / A jump / B slide`) is kept verbatim
+and all other entries/order are unchanged. Its doc comment (~lines
+198-206) now lists the fixed gamepad gameplay actions matching `game.rs`
+(X reload, Y loot pickup, D-pad Left/Right weapon cycle) alongside the
+fixed in-game graphics/screenshot hotkeys, keeping the fixed-order,
+deterministic, one-entry-per-line (never empty) and read-only (no
+rebinding UI yet) notes. The Controls panel renders
+`controls_lines(&bindings).join("\n")` (~line 2931) inside the auto-sized
+`panel_node()` flex column, so the 17th line renders without layout
+changes or clipping. No gameplay behavior changed (`game.rs` untouched).
+Test `controls_lines_document_gamepad_actions` (~line 4340) checks the
+default tokens (`Gamepad actions:`, `X reload`, `Y pick up`, `D-pad
+Left/Right cycle weapons`), determinism, and that custom keyboard
+bindings leave the fixed gamepad actions line exact-unchanged; existing
+tests `controls_lines_lists_every_binding`,
+`controls_lines_document_gamepad_mapping`,
+`controls_lines_document_f12_screenshot` and
+`controls_lines_document_wheel_and_graphics_hotkeys` pass unchanged;
+1057 tests at merge (1056 baseline + 1).
 
 ### Test matrices and knobs
 
@@ -409,8 +439,10 @@ Working, in the current build:
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
   (quality, AA, CAS, wireframe, fog), F7 mute, F8 audio debug, F10 HUD
   toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping
-  (sticks
-  move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide), and the
+  (sticks move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide)
+  and the fixed gamepad actions line (`Gamepad actions: X reload / Y pick
+  up / D-pad Left/Right cycle weapons`, right after the gamepad mapping
+  entry; 17 lines total in the auto-sized panel), and the
   main-menu footer hint line
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
@@ -4657,6 +4689,22 @@ Working, in the current build:
   1054 baseline + 2). Joins the accelerating low-health vignette pulse
   (#1097: 5.0 -> 7.5 rad/s) and LowHealth audio warning cadence (#1093),
   so the health bar fill and readout throb faster as health falls.
+- Controls screen gamepad actions line (#1103): `crates/client/src/menu.rs`
+  `controls_lines` (~lines 207-230) gains a 17th entry right after the
+  existing gamepad mapping line: `Gamepad actions: X reload / Y pick up /
+  D-pad Left/Right cycle weapons` (~line 226), making #1099's controller
+  actions (West/X reload, North/Y loot pickup, D-pad Left/Right weapon
+  cycle) discoverable in-game. The existing gamepad line is kept verbatim
+  and all other entries/order unchanged; the doc comment (~lines 198-206)
+  lists the fixed gamepad gameplay actions matching `game.rs` alongside
+  the fixed graphics/screenshot hotkeys and keeps the fixed-order/
+  deterministic/one-entry-per-line (never empty)/read-only notes. The
+  panel renders `controls_lines(&bindings).join("\n")` (~line 2931) in
+  the auto-sized `panel_node()` flex column, so the 17th line renders
+  without layout changes or clipping; no gameplay behavior changed
+  (`game.rs` untouched). Test `controls_lines_document_gamepad_actions`
+  (~line 4340) added (existing tests unchanged; 1057 tests at merge: 1056
+  baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
