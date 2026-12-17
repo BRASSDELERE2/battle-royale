@@ -819,9 +819,14 @@ fn spawn_managed_chunk(
 
 #[derive(Default)]
 struct StreamState {
-    /// Time since the last completed streaming pass. The first
-    /// run (0.0) is treated as overdue so the first Update pass
-    /// runs immediately, adopting upstream's Startup chunks.
+    /// Whether the first streaming pass has been marked due. The
+    /// first run is detected by `started == false` rather than
+    /// `elapsed_s == 0.0` (which is a valid post-pass value).
+    started: bool,
+    /// Time since the last completed streaming pass. On the first
+    /// run (`started == false`) this is primed to `check_interval_s`
+    /// so the first Update pass runs immediately, adopting upstream's
+    /// Startup chunks.
     elapsed_s: f32,
     /// Chunks that meshed empty at full resolution (air layers of
     /// the static grid); caching them avoids re-meshing air every
@@ -840,6 +845,25 @@ struct StreamState {
     /// to be refreshed on the next pass, even when its `LodBand`
     /// enum is unchanged (the band's metre range moved).
     last_config: Option<ChunkStreamConfig>,
+}
+
+/// Accumulate streaming throttle time: sanitize `elapsed_s` (non-finite or
+/// negative -> 0.0) and `dt_s` (non-finite or non-positive -> 0.0), add them,
+/// and saturate a non-finite overflow to `f32::MAX`. Always finite and
+/// non-negative; deterministic. Pure.
+pub fn stream_throttle_elapsed(elapsed_s: f32, dt_s: f32) -> f32 {
+    let prev = if elapsed_s.is_finite() && elapsed_s > 0.0 {
+        elapsed_s
+    } else {
+        0.0
+    };
+    let dt = if dt_s.is_finite() && dt_s > 0.0 {
+        dt_s
+    } else {
+        0.0
+    };
+    let next = prev + dt;
+    if next.is_finite() { next } else { f32::MAX }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -861,12 +885,13 @@ fn stream_chunks(
     // by `sync_config_from_preset`); fall back to the Low defaults
     // if `install` somehow has not run yet.
     let cfg = cfg.as_deref().cloned().unwrap_or_default();
-    if state.elapsed_s == 0.0 {
-        // First run (Local default 0.0): treat as overdue so
-        // upstream's Startup chunks are adopted immediately.
-        state.elapsed_s = f32::MAX;
+    if !state.started {
+        // First pass: mark started and treat as overdue so upstream's
+        // Startup chunks are adopted immediately.
+        state.started = true;
+        state.elapsed_s = cfg.check_interval_s;
     }
-    state.elapsed_s += time.delta_secs();
+    state.elapsed_s = stream_throttle_elapsed(state.elapsed_s, time.delta_secs());
     if state.elapsed_s < cfg.check_interval_s {
         return;
     }
@@ -2775,5 +2800,96 @@ mod tests {
             }
             previous = Some((entity, band));
         }
+    }
+
+    #[test]
+    fn stream_throttle_elapsed_accumulates_and_guards() {
+        let approx = |a: f32, b: f32| {
+            assert!(
+                (a - b).abs() <= 1e-6,
+                "expected {b:?} within 1e-6, got {a:?}"
+            );
+        };
+
+        approx(stream_throttle_elapsed(0.0, 0.1), 0.1);
+        approx(stream_throttle_elapsed(0.1, 0.15), 0.25);
+
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+            approx(stream_throttle_elapsed(0.2, bad_dt), 0.2);
+        }
+
+        approx(stream_throttle_elapsed(f32::NAN, 0.1), 0.1);
+        approx(stream_throttle_elapsed(-5.0, 0.1), 0.1);
+        approx(stream_throttle_elapsed(f32::INFINITY, 0.0), 0.0);
+        approx(stream_throttle_elapsed(f32::NEG_INFINITY, 0.1), 0.1);
+
+        let saturated = stream_throttle_elapsed(f32::MAX, f32::MAX);
+        assert_eq!(saturated, f32::MAX);
+        assert!(saturated.is_finite());
+        let overflow = stream_throttle_elapsed(f32::MAX, 1.0);
+        assert_eq!(overflow, f32::MAX);
+        assert!(overflow.is_finite());
+
+        assert_eq!(stream_throttle_elapsed(0.0, 0.0), 0.0);
+        assert_eq!(
+            stream_throttle_elapsed(0.1, 0.15),
+            stream_throttle_elapsed(0.1, 0.15),
+            "helper must be deterministic"
+        );
+    }
+
+    #[test]
+    fn streaming_first_pass_runs_immediately_with_zero_dt() {
+        use shared::config::QualityPreset;
+
+        let origin = IVec3::new(10, 0, 1);
+        let (mut app, _camera) = streaming_app(QualityPreset::Low, chunk_center_world(origin));
+        // Do not advance time: the first pass must run even with dt == 0.
+        app.update();
+
+        let rows = managed_chunk_snapshots(&mut app);
+        assert!(
+            !rows.is_empty(),
+            "first pass must spawn managed chunks with zero dt"
+        );
+        assert_chunk_present(&rows, origin);
+    }
+
+    #[test]
+    fn streaming_throttles_passes_after_first_completed_pass() {
+        use shared::config::QualityPreset;
+
+        let origin = IVec3::new(10, 0, 1);
+        let far = IVec3::new(40, 0, 1);
+        let (mut app, camera) = streaming_app(QualityPreset::Low, chunk_center_world(origin));
+
+        // First pass at 300 ms spawns chunks around the origin.
+        run_streaming_frames(&mut app, 1);
+        let rows = managed_chunk_snapshots(&mut app);
+        assert_chunk_present(&rows, origin);
+
+        // Teleport 30 chunks away (beyond Low unload radius 21), then
+        // advance only 100 ms: below the 0.25 s throttle, so no pass
+        // may run and the origin chunk must remain untouched.
+        teleport_camera(&mut app, camera, chunk_center_world(far));
+        {
+            let mut time = app.world_mut().resource_mut::<Time>();
+            time.advance_by(std::time::Duration::from_millis(100));
+        }
+        app.update();
+        let rows = managed_chunk_snapshots(&mut app);
+        assert_chunk_present(&rows, origin);
+        assert_chunk_absent(&rows, far);
+
+        // Advance 150 ms more (250 ms since the pass): now due, so the
+        // origin chunk is unloaded and the far chunk is spawned.
+        {
+            let mut time = app.world_mut().resource_mut::<Time>();
+            time.advance_by(std::time::Duration::from_millis(150));
+        }
+        app.update();
+        let rows = managed_chunk_snapshots(&mut app);
+        assert_chunk_absent(&rows, origin);
+        assert_chunk_present(&rows, far);
     }
 }
