@@ -1435,10 +1435,14 @@ impl ProcessedCue {
             SfxEvent::ShieldDamage => n5("impactGlass_light"),
             SfxEvent::ShieldBreak => "sfx/glass_001.ogg".into(),
             SfxEvent::HealthDamage => n5("impactPunch_medium"),
+            // Critical alerts play with neutral pitch/gain and variant 0 (no
+            // variation), so each needs its own asset to stay distinguishable
+            // by ear: LowHealth keeps the bong while ZoneWarning uses the
+            // distinct error tone.
             SfxEvent::LowHealth => "sfx/bong_001.ogg".into(),
             SfxEvent::KillConfirm => n4("confirmation"),
             SfxEvent::Death => "sfx/jingles_HIT15.ogg".into(),
-            SfxEvent::ZoneWarning => "sfx/bong_001.ogg".into(),
+            SfxEvent::ZoneWarning => "sfx/error_001.ogg".into(),
             SfxEvent::Countdown => "sfx/tick_002.ogg".into(),
             SfxEvent::VictoryStinger => "sfx/jingles_STEEL07.ogg".into(),
             SfxEvent::DefeatStinger => "sfx/jingles_NES00.ogg".into(),
@@ -3289,6 +3293,59 @@ mod tests {
                 "{event:?} should stay silent"
             );
         }
+    }
+
+    #[test]
+    fn alert_cues_use_distinct_assets() {
+        let processed = |event: SfxEvent, variant: u8| ProcessedCue {
+            event,
+            pos: None,
+            gain: 1.0,
+            gain_db: 0.0,
+            distance_gain: 1.0,
+            pitch_mult: 1.0,
+            gain_offset_db: 0.0,
+            variant,
+            lowpass_norm: 1.0,
+            occluded: false,
+            dist: 0.0,
+            priority: Priority::Normal,
+            bus: AudioBus::Sfx,
+            group: event.group(),
+            voice_id: 0,
+        };
+        let low = processed(SfxEvent::LowHealth, 0).asset_path();
+        let zone = processed(SfxEvent::ZoneWarning, 0).asset_path();
+        assert_eq!(low, Some("sfx/bong_001.ogg".to_string()));
+        assert_eq!(zone, Some("sfx/error_001.ogg".to_string()));
+        assert_ne!(low, zone, "low-health and zone alerts must be distinct");
+        // Repeated lookups are deterministic.
+        assert_eq!(
+            processed(SfxEvent::LowHealth, 0).asset_path(),
+            processed(SfxEvent::LowHealth, 0).asset_path()
+        );
+        assert_eq!(
+            processed(SfxEvent::ZoneWarning, 0).asset_path(),
+            processed(SfxEvent::ZoneWarning, 0).asset_path()
+        );
+        // Literal assets are independent of the variant field.
+        for v in 0..=5u8 {
+            assert_eq!(
+                processed(SfxEvent::LowHealth, v).asset_path(),
+                Some("sfx/bong_001.ogg".to_string()),
+                "LowHealth variant {v}"
+            );
+            assert_eq!(
+                processed(SfxEvent::ZoneWarning, v).asset_path(),
+                Some("sfx/error_001.ogg".to_string()),
+                "ZoneWarning variant {v}"
+            );
+        }
+        // PurchaseFail still resolves to the generic error bank.
+        assert_eq!(
+            processed(SfxEvent::PurchaseFail, 0).asset_path(),
+            Some("sfx/error_001.ogg".to_string())
+        );
     }
 
     #[test]
