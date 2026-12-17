@@ -117,6 +117,41 @@ pitch to `-1.45..=1.45`, and yaw still goes through the unchanged
 (signs/samples, guards, 100-sample bounds sweep, bit-determinism) added;
 1050 tests at merge (1048 baseline + 2).
 
+Gamepad gameplay actions (#1099): besides movement/sticks/fire/jump/slide/
+grapple/sprint, a connected controller can now reload, pick up floor loot
+and cycle owned weapons in `fixed_tick`. Three documented public pure
+helpers right after `gamepad_look_delta` in `crates/client/src/game.rs`:
+`reload_input_pressed(key_reload, pad_reload, menu_open) -> bool` returns
+`!menu_open && (key_reload || pad_reload)` (keyboard `R` or gamepad West,
+X on Xbox; any open menu screen suppresses both),
+`interact_input_pressed(key_interact, pad_interact) -> bool` returns
+`key_interact || pad_interact` (keyboard `E` or gamepad North, Y on Xbox;
+the caller keeps its existing `can_interact` gate: menu hidden and player
+alive), and `gamepad_weapon_cycle_steps(prev_pressed, next_pressed) -> i32`
+returns `next_pressed as i32 - prev_pressed as i32` (`+1` D-pad Right
+next, `-1` D-pad Left previous, `0` when neither or both edges arrive).
+In `fixed_tick` reload reads `GamepadButton::West` and keeps the
+ammo-below-mag / not-reloading guards, `local.reloading = weapon.reload_s`,
+`ReliableClientEvent::Reload`, auto-reload and audio unchanged; pickup
+reads `GamepadButton::North` inside `can_interact` with the same
+nearest-loot/range check, `PickupLoot` send and `[E] Pick up ...` HUD
+prompt; weapon cycle computes D-pad Left/Right through the helper, always
+drains the wheel pending count (`wheel_steps = std::mem::take(&mut
+scroll.pending)`), gives non-zero D-pad steps precedence over wheel steps
+and feeds the existing `can_interact && steps != 0` block so cycling stays
+one slot step per fixed tick via `cycle_weapon_index`, optimistic
+`equip_weapon_locally`, `SfxEvent::Equip` and the `SwitchWeapon` request
+(the else branch still clears stale `scroll.pending`); D-pad edges are
+ignored in menus and death through `can_interact`. Keyboard, mouse and
+wheel behaviour is unchanged, and the main-menu Controls screen line was
+not edited (it still lists sticks move/look, RB fire tap, LB grapple, LT
+sprint, A jump, B slide). Module header and `fixed_tick` comments updated;
+tests `gamepad_action_helpers_combine_key_and_pad_edges` (reload truth
+table, all menu-open cases false; pickup OR table; determinism) and
+`gamepad_weapon_cycle_steps_direction_and_cancel` (none/prev/next/both
+cancel, signs, `cycle_weapon_index` wrap) added; 1054 tests at merge (1052
+baseline + 2).
+
 ### Test matrices and knobs
 
 ```sh
@@ -4535,6 +4570,38 @@ Working, in the current build:
   `vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low`
   added (existing vignette/eased/legacy tests pass unchanged; 1052 tests
   at merge: 1050 baseline + 2).
+- Gamepad reload, pickup and weapon cycle (#1099): `crates/client/src/game.rs`
+  adds public pure `reload_input_pressed(key_reload, pad_reload, menu_open)
+  -> bool` = `!menu_open && (key_reload || pad_reload)` (keyboard R or
+  gamepad West/X, any open menu suppresses both),
+  `interact_input_pressed(key_interact, pad_interact) -> bool` =
+  `key_interact || pad_interact` (keyboard E or gamepad North/Y, caller
+  keeps `can_interact`: menu hidden and alive), and
+  `gamepad_weapon_cycle_steps(prev_pressed, next_pressed) -> i32` =
+  `next_pressed as i32 - prev_pressed as i32` (+1 D-pad Right next, -1
+  D-pad Left previous, 0 for neither or both edges cancelling), placed
+  right after `gamepad_look_delta`. `fixed_tick` reload reads
+  `GamepadButton::West` for `pad_reload` and gates the unchanged manual
+  reload block (ammo below mag, not already reloading, timer set,
+  `ReliableClientEvent::Reload`) through `reload_input_pressed`;
+  pickup inside `can_interact` reads `GamepadButton::North` for
+  `pad_interact` and uses `interact_input_pressed` with the unchanged
+  nearest_loot/range check and `PickupLoot` send (HUD prompt unchanged,
+  still `[E] Pick up ...`); weapon cycle inside `can_interact` maps D-pad
+  Left/Right through `gamepad_weapon_cycle_steps`, always drains
+  `scroll.pending` into `wheel_steps`, uses non-zero `pad_cycle` ahead of
+  `wheel_steps`, and leaves the existing `can_interact && steps != 0`
+  block (one slot step per fixed tick via `cycle_weapon_index`,
+  optimistic `equip_weapon_locally`, `SfxEvent::Equip`, `SwitchWeapon`
+  request) unchanged, with the else branch still clearing
+  `scroll.pending`; D-pad edges are ignored in menus/death via
+  `can_interact`. Keyboard/mouse/wheel mappings and the Controls screen
+  text are unchanged. Module header and `fixed_tick` comments updated;
+  tests `gamepad_action_helpers_combine_key_and_pad_edges` (reload truth
+  table with every menu-open case false, pickup OR table, determinism)
+  and `gamepad_weapon_cycle_steps_direction_and_cancel` (none/prev/next/
+  both cancel, signs, `cycle_weapon_index` wrap sanity) added (existing
+  tests unchanged; 1054 tests at merge: 1052 baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
@@ -4560,8 +4627,10 @@ Caveats and not there yet, honestly:
   server zone start radius set to 40 m on the 64 m maps and 160 m on
   large400.
 - Weapon switching (1/2/3, Q for previous, mouse wheel cycles owned
-  slots while pointer-locked) and floor-loot pickup
-  (E, range + line-of-sight validated server-side, 3-slot inventory) are
+  slots while pointer-locked, gamepad D-pad Left/Right cycles owned
+  slots inside `can_interact`) and floor-loot pickup
+  (E or gamepad North, range + line-of-sight validated server-side, 3-slot
+  inventory; gamepad West reloads like R) are
   in, with per-weapon ammo/reload sync; running a magazine dry starts the
   reload locally and sends the server `Reload` request at the same edge,
   so both reload windows stay aligned. Loot placement is a small fixed
