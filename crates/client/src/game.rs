@@ -358,6 +358,19 @@
 //! non-finite inputs and non-positive `dt` by returning `(0.0, 0.0)`
 //! exactly; pitch stays clamped to +/-1.45 and yaw still goes through
 //! `wrap_yaw`.
+//!
+//! Gamepad gameplay actions: alongside the sticks, triggers and face
+//! buttons in `fixed_tick`, a connected controller can reload with West
+//! (X on Xbox) through [`reload_input_pressed`] (suppressed while any menu
+//! screen is open, like keyboard R), pick up floor loot with North (Y on
+//! Xbox) through [`interact_input_pressed`] (combined with E inside the
+//! `can_interact` gate: menu hidden and alive), and cycle owned weapons
+//! previous/next with D-pad Left/Right through
+//! [`gamepad_weapon_cycle_steps`]. D-pad steps take precedence over pending
+//! mouse-wheel steps (wheel input is still always drained so stale scroll
+//! cannot fire later), the same `can_interact` gate applies, and cycling is
+//! still one slot step per fixed tick. Keyboard and mouse mappings are
+//! unchanged.
 
 use crate::audio::{
     AmbienceArea, AudioCue, AudioEventQueue, FootstepScheduler, SfxEvent, Surface, WeaponKind,
@@ -2351,6 +2364,27 @@ pub fn gamepad_look_delta(rx: f32, ry: f32, dt: f32, allowed: bool) -> (f32, f32
     )
 }
 
+/// Manual reload input edge from keyboard R (`key_reload`) and gamepad West
+/// (`pad_reload`, X on Xbox). Any open menu screen (`menu_open`) suppresses
+/// both so a controller press cannot start a reload while a menu has focus.
+pub fn reload_input_pressed(key_reload: bool, pad_reload: bool, menu_open: bool) -> bool {
+    !menu_open && (key_reload || pad_reload)
+}
+
+/// Loot pickup input edge from keyboard E (`key_interact`) and gamepad North
+/// (`pad_interact`, Y on Xbox). The caller keeps its existing `can_interact`
+/// gate (menu hidden and player alive) around this helper.
+pub fn interact_input_pressed(key_interact: bool, pad_interact: bool) -> bool {
+    key_interact || pad_interact
+}
+
+/// Signed weapon cycle step from the gamepad D-pad edges: `+1` for next
+/// (D-pad Right), `-1` for previous (D-pad Left), and `0` when neither or
+/// both are pressed (opposite edges cancel).
+pub fn gamepad_weapon_cycle_steps(prev_pressed: bool, next_pressed: bool) -> i32 {
+    next_pressed as i32 - prev_pressed as i32
+}
+
 /// Ground surface under a position, by RENDERED material id (render.rs
 /// PALETTE_NAMES): 1 grass, 2 dirt, 6 sand, 7/8/9 wood, 10 leaf, 18 metal,
 /// everything else stone-like. Keying off the visible material (not the
@@ -2708,12 +2742,16 @@ fn fixed_tick(
     }
     // Reload (cosmetic local prediction): the timer above refills ammo
     // after weapon.reload_s (1.6 s for the default rifle) and the HUD shows
-    // RELOADING meanwhile. The manual R press below also sends
-    // ReliableClientEvent::Reload once per press; the local timer is only
-    // prediction and the server owns the authoritative timer/ammo via
-    // AmmoUpdate.
-    if keys.just_pressed(bindings.reload)
-        && !menu_open
+    // RELOADING meanwhile. The manual reload below (keyboard R or gamepad
+    // West, X on Xbox, gated on a hidden menu through
+    // `reload_input_pressed`) also sends ReliableClientEvent::Reload once
+    // per press; the local timer is only prediction and the server owns the
+    // authoritative timer/ammo via AmmoUpdate.
+    let pad_reload = gamepads
+        .iter()
+        .next()
+        .is_some_and(|p| p.just_pressed(GamepadButton::West));
+    if reload_input_pressed(keys.just_pressed(bindings.reload), pad_reload, menu_open)
         && local.ammo < local.weapon.mag_size
         && local.reloading <= 0.0
     {
@@ -2748,8 +2786,9 @@ fn fixed_tick(
         audio_q.push_event(SfxEvent::LowHealth);
     }
 
-    // Weapon switching (1/2/3 slots, Q = previous) and floor-loot
-    // pickup (E). These are requests only: the server validates
+    // Weapon switching (1/2/3 slots, Q = previous, mouse wheel or gamepad
+    // D-pad Left/Right cycling) and floor-loot pickup (E or gamepad North,
+    // Y on Xbox). These are requests only: the server validates
     // (owned/alive/Live/cooldown, loot range+LOS) and replies with
     // WeaponState / LootPickupResult. The local equip below is an
     // optimistic prediction corrected by that reply; the prompt uses
@@ -2806,7 +2845,13 @@ fn fixed_tick(
                     ReliableClientEvent::SwitchWeaponPrevious,
                 ));
             }
-            if keys.just_pressed(KeyCode::KeyE)
+            // Floor-loot pickup: keyboard E or gamepad North (Y on Xbox),
+            // already inside the `can_interact` gate (menu hidden + alive).
+            let pad_interact = gamepads
+                .iter()
+                .next()
+                .is_some_and(|p| p.just_pressed(GamepadButton::North));
+            if interact_input_pressed(keys.just_pressed(KeyCode::KeyE), pad_interact)
                 && let Some((loot_id, _, d)) = nearest_loot
                 && d <= LOOT_PICKUP_RANGE_M
             {
@@ -2815,16 +2860,35 @@ fn fixed_tick(
                 }));
             }
             // Mouse wheel: scroll up = next owned weapon, scroll down =
-            // previous, wrapping around `owned_weapons` order. The pending
-            // count is always taken (even while dead or in a menu) so a
-            // stale scroll can never fire later. Only one slot step runs
-            // per fixed tick no matter how many notches accumulated
+            // previous, wrapping around `owned_weapons` order. Gamepad
+            // D-pad Right = next, D-pad Left = previous (via
+            // `gamepad_weapon_cycle_steps`), taking precedence over wheel
+            // steps when both arrive in the same tick. The pending count is
+            // always taken (even while dead or in a menu) so a stale scroll
+            // can never fire later. Only one slot step runs per fixed tick
+            // no matter how many notches accumulated
             // (`cycle_weapon_index` uses `dir.signum()`): the server
             // validates switch rate, and clearing `pending` means a fast
             // flick cycles one weapon per 60 Hz tick instead of queueing
             // several SwitchWeapon requests. Same guard as the slot keys
-            // (`can_interact`) and the same optimistic equip + request.
-            let steps = std::mem::take(&mut scroll.pending);
+            // (`can_interact`, so D-pad edges are ignored in menus/death)
+            // and the same optimistic equip + request.
+            let pad_cycle = gamepads
+                .iter()
+                .next()
+                .map(|p| {
+                    gamepad_weapon_cycle_steps(
+                        p.just_pressed(GamepadButton::DPadLeft),
+                        p.just_pressed(GamepadButton::DPadRight),
+                    )
+                })
+                .unwrap_or(0);
+            let wheel_steps = std::mem::take(&mut scroll.pending);
+            let steps = if pad_cycle != 0 {
+                pad_cycle
+            } else {
+                wheel_steps
+            };
             if can_interact
                 && steps != 0
                 && let Some(idx) = local
@@ -11821,6 +11885,50 @@ mod tests {
         let b = gamepad_look_delta(0.37, -0.42, 0.016, true);
         assert_eq!(a.0.to_bits(), b.0.to_bits());
         assert_eq!(a.1.to_bits(), b.1.to_bits());
+    }
+
+    #[test]
+    fn gamepad_action_helpers_combine_key_and_pad_edges() {
+        // Manual reload: either keyboard R or gamepad West while no menu is up.
+        assert!(!reload_input_pressed(false, false, false));
+        assert!(reload_input_pressed(true, false, false));
+        assert!(reload_input_pressed(false, true, false));
+        assert!(reload_input_pressed(true, true, false));
+        // An open menu suppresses both sources for every combination.
+        assert!(!reload_input_pressed(true, false, true));
+        assert!(!reload_input_pressed(false, true, true));
+        assert!(!reload_input_pressed(true, true, true));
+        assert!(!reload_input_pressed(false, false, true));
+        // Loot pickup: either keyboard E or gamepad North (caller gates).
+        assert!(!interact_input_pressed(false, false));
+        assert!(interact_input_pressed(true, false));
+        assert!(interact_input_pressed(false, true));
+        assert!(interact_input_pressed(true, true));
+        // Pure and deterministic: repeated calls agree.
+        let reload = reload_input_pressed(true, false, false);
+        let interact = interact_input_pressed(false, true);
+        assert_eq!(reload, reload_input_pressed(true, false, false));
+        assert_eq!(interact, interact_input_pressed(false, true));
+    }
+
+    #[test]
+    fn gamepad_weapon_cycle_steps_direction_and_cancel() {
+        assert_eq!(gamepad_weapon_cycle_steps(false, false), 0);
+        assert_eq!(gamepad_weapon_cycle_steps(true, false), -1);
+        assert_eq!(gamepad_weapon_cycle_steps(false, true), 1);
+        // Both D-pad edges in one tick cancel out.
+        assert_eq!(gamepad_weapon_cycle_steps(true, true), 0);
+        // Direction signs: left = previous, right = next.
+        assert_eq!(gamepad_weapon_cycle_steps(true, false).signum(), -1);
+        assert_eq!(gamepad_weapon_cycle_steps(false, true).signum(), 1);
+        // Steps feed straight into existing wrapping slot cycling.
+        let len = 3usize;
+        let prev = gamepad_weapon_cycle_steps(true, false);
+        let next = gamepad_weapon_cycle_steps(false, true);
+        assert_eq!(cycle_weapon_index(len, 0, prev), Some(2));
+        assert_eq!(cycle_weapon_index(len, 2, next), Some(0));
+        assert_eq!(cycle_weapon_index(len, 1, next), Some(2));
+        assert_eq!(cycle_weapon_index(len, 1, prev), Some(0));
     }
 
     #[test]
