@@ -96,6 +96,15 @@ colour gently breathes its alpha between 0.65 and 1.0 at 3.0 rad/s
 cursor is captured, the player is dead, the match is not live, a menu is
 open, or the F10 HUD toggle is off (visibility rules unchanged).
 
+In-match, a controller can open the scoreboard and toggle the help overlay
+too (#1118): holding gamepad Select shows the scoreboard alongside keyboard
+Tab (`scoreboard_view_held(tab_held, pad_select_held) == (tab_held ||
+pad_select_held)`, OR, never cancels), and a gamepad Start just-pressed
+toggles the help overlay alongside the rebindable help key
+(`help_toggle_requested(key_help, pad_start) == (key_help || pad_start)`,
+OR). Both feed the unchanged `scoreboard_visible` live-match rule and help
+overlay state.
+
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
 polled for movement/sticks/buttons where a pad is present.
@@ -413,6 +422,39 @@ and the `spawn_hud` comment (~lines 8127-8132) updated. Test
 `resume_hint_text_switches_for_gamepad` (~line 26905: exact labels,
 `PRESS A`, single-line, deterministic, length delta 11, printable ASCII)
 added; existing tests unchanged; 1069 tests at merge (1068 baseline + 1).
+
+Gamepad scoreboard and help controls (#1118): controller players could play
+and navigate menus, but could not open the Tab-held scoreboard (no Tab on a
+controller) or toggle the in-game help overlay (H only). `crates/client/src/hud.rs`
+adds documented public pure `scoreboard_view_held(tab_held: bool,
+pad_select_held: bool) -> bool` (~line 3197, right after the unchanged
+`scoreboard_visible`): returns `tab_held || pad_select_held` (true while
+keyboard Tab or gamepad Select is held; both cancel never), feeding the
+unchanged `scoreboard_visible` live-match rule; and documented public pure
+`help_toggle_requested(key_help: bool, pad_start: bool) -> bool` (~line
+3301, right after `help_overlay_text`): returns `key_help || pad_start`
+(true when the rebindable help key or gamepad Start was just pressed; OR).
+Runtime `update_hud` (~lines 8365-8394) reads the first gamepad entity once
+(`let pad = gamepads.iter().next(); let pad_select_held =
+pad.is_some_and(|p| p.pressed(GamepadButton::Select)); let pad_start =
+pad.is_some_and(|p| p.just_pressed(GamepadButton::Start));`), then computes
+`let show_board = scoreboard_visible(scoreboard_view_held(keys.pressed(KeyCode::Tab),
+pad_select_held), local.lobby_state == 2) && !hide_hud;` (~lines
+8375-8378) and toggles with `if
+help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
+hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
+gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
+`None`, keeping keyboard behavior identical; the menu/F10 hide gates,
+`scoreboard_visible`, `help_overlay_text` (exact 5-line text) and gamepad
+menu/gameplay mappings are unchanged. Module header docs (~lines 60-72)
+updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
+(~line 15385: helper truth table, determinism, composition with
+`scoreboard_visible`: Select alone shows the scoreboard when live, not when
+not live, and neither held shows nothing) and
+`gamepad_start_toggles_help_overlay_request` (~line 15429: helper truth
+table, determinism, toggle simulation: Start opens help, no input leaves it
+open, help key closes it) added; existing scoreboard/help tests unchanged;
+1071 tests at merge (1069 baseline + 2).
 
 ### Test matrices and knobs
 
@@ -1683,8 +1725,8 @@ Working, in the current build:
   arrival pop/slide and exit slide/shrink/font/transform/visibility logic
   stay unchanged; the own-kill
   counter resyncs across match resets, so a multi-kill match never
-  suppresses the next match's kill confirmations), lobby roster, a Tab-held
-  scoreboard overlay (alive count, zone radius, next zone-shrink countdown
+  suppresses the next match's kill confirmations), lobby roster, a Tab- or
+  gamepad-Select-held (#1118) scoreboard overlay (alive count, zone radius, next zone-shrink countdown
   as NEXT mm:ss, local kills and per-player health/OUT rows; the alive local
   `YOU` row reads `YOU  HP h/max  SH s/max  KILLS n` with health, shield,
   max health and max shield rounded and sanitized, dead players stay
@@ -2081,7 +2123,7 @@ Working, in the current build:
   and the hold, eased quarters, re-anchor continuity and NaN safety.
   Health damage also kicks
   the camera hit flinch beside them (shield-only damage does not flinch);
-  the help overlay (H) lists the Tab scoreboard
+  the help overlay (H key or gamepad Start, #1118) lists the Tab scoreboard
   and F10: HUD, F11: fullscreen and F12: screenshot, and adds a fifth
   `gfx:` line listing the F2-F8 graphics/audio hotkeys (quality, AA, CAS,
   wireframe, fog, mute, audio debug); F10 hides and restores the entire HUD (panels, feed,
@@ -5152,6 +5194,28 @@ Working, in the current build:
   empty gamepad queries keep the keyboard label and visibility/alpha pulse
   are unchanged. Test `resume_hint_text_switches_for_gamepad` (~line 26905)
   added (existing tests unchanged; 1069 tests at merge: 1068 baseline + 1).
+- Gamepad scoreboard and help controls (#1118): `crates/client/src/hud.rs`
+  adds documented public pure `scoreboard_view_held(tab_held, pad_select_held)
+  -> bool` (~line 3197) returning `tab_held || pad_select_held` (keyboard
+  Tab or gamepad Select held; OR, never cancels) feeding the unchanged
+  `scoreboard_visible` live-match rule, and `help_toggle_requested(key_help,
+  pad_start) -> bool` (~line 3301) returning `key_help || pad_start`
+  (rebindable help key or gamepad Start just-pressed; OR). `update_hud`
+  (~lines 8365-8394) reads the first gamepad once
+  (`pad.is_some_and(|p| p.pressed(GamepadButton::Select))` /
+  `pad.is_some_and(|p| p.just_pressed(GamepadButton::Start))`), computes
+  `show_board = scoreboard_visible(scoreboard_view_held(keys.pressed(KeyCode::Tab),
+  pad_select_held), local.lobby_state == 2) && !hide_hud` (~lines
+  8375-8378), and flips `hud.help_visible` when
+  `help_toggle_requested(keys.just_pressed(bindings.help), pad_start)`
+  (~lines 8392-8394). Missing gamepad entity yields `None`, keeping keyboard
+  behavior identical; menu/F10 hide gates, `scoreboard_visible`,
+  `help_overlay_text` (exact 5-line text) and gamepad menu/gameplay mappings
+  are unchanged; module header docs (~lines 60-72) updated. Tests
+  `gamepad_scoreboard_select_held_truth_table_and_visible` (~line 15385)
+  and `gamepad_start_toggles_help_overlay_request` (~line 15429) added
+  (existing scoreboard/help tests unchanged; 1071 tests at merge: 1069
+  baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
