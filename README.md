@@ -68,7 +68,7 @@ positions hash. Two runs with the same seed print the same hash.
 | Right mouse or `F` | grapple (hold) |
 | Left mouse | fire |
 | `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128 and an in-flight reload timer is cancelled on death since #1132) |
-| `F1` | netcode debug overlay |
+| `F1` | netcode debug overlay (gameplay only — ignored while any menu screen is open since #1149) |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
 | `F5` / `F6` | wireframe / fog |
 | `F7` | mute toggle |
@@ -123,7 +123,12 @@ menu_open) == (!menu_open && help_toggle_requested(key_help, pad_start))`
 (~line 3361), so H or gamepad Start pressed while any menu screen is open
 no longer invisibly flips `hud.help_visible`; existing visibility is
 preserved while the menu is open and restored as-is on close. See the
-#1145 entry below.
+#1145 entry below. Since #1149 the rebindable debug key toggle (default F1)
+is gated the same way: `update_hud` uses `debug_toggle_in_game(key_debug,
+menu_open) == (!menu_open && key_debug)` (~line 3380), so pressing the
+debug key while any menu screen is open no longer invisibly flips
+`hud.debug_visible`; existing visibility is preserved across menu
+open/close. See the #1149 entry below.
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -1023,6 +1028,41 @@ Music 0.25 +1 -> 0.35 with "35%" readout, Master 1.0 +1 wraps to 0.0) and
 App with `AudioSettings`, Sfx 0.5 -> 0.6 -> 0.7 -> 0.6 with live bus and
 persisted matching, other buses/fields unchanged, disk reload); existing
 tests unchanged; 1095 tests at merge (1092 baseline + 3).
+
+Debug overlay toggle gated to gameplay (#1149): exact analogue of the
+#1145 help overlay fix. `update_hud` toggled the debug overlay on the raw
+`if keys.just_pressed(bindings.debug) { hud.debug_visible =
+!hud.debug_visible; }` edge even while a menu screen was open, but the
+debug overlay is hidden by the menu gate while any menu is open, so
+pressing the debug key (default F1, rebindable) in a menu invisibly flipped
+`hud.debug_visible`; closing the menu then unexpectedly revealed (or failed
+to reveal) the debug overlay. `crates/client/src/hud.rs` adds documented
+public pure `debug_toggle_in_game(key_debug: bool, menu_open: bool) ->
+bool` (~lines 3366-3382, right after `help_toggle_in_game` ~line 3365):
+returns `!menu_open && key_debug`; any open menu suppresses the toggle
+completely, and during gameplay it matches the raw key edge exactly (pure,
+deterministic). Runtime wiring in `update_hud` (~line 8497): `if
+debug_toggle_in_game(keys.just_pressed(bindings.debug), menu_open) {
+hud.debug_visible = !hud.debug_visible; }`, with `menu_open` computed at
+~lines 8465-8467 as `menu.as_deref().is_some_and(|m| m.screen !=
+crate::menu::MenuScreen::Hidden)`. While a menu is open the existing
+`debug_visible` is preserved (hidden by the menu gate, restored as-is when
+the menu closes) with no hidden state flip; the `debug_visible: true`
+default (~line 1630), debug overlay contents, F10 `hud_hidden` toggle and
+help toggle are unchanged. Module header docs (~lines 61-67) and the
+debug-overlay spawn comment (~lines 8198-8200) updated to note the
+gameplay-only/menu-gated toggle. Test
+`debug_toggle_blocked_while_menu_open` (~line 15662, right after existing
+`help_toggle_blocked_while_menu_open` ~line 15591: truth table
+`(false,false)=false`, `(true,true)=false`, `(false,true)=false`,
+`(true,false)=true`; exhaustive gameplay parity
+`debug_toggle_in_game(key, false) == key` and menu suppression;
+determinism; runtime-mirroring state simulation from both the true default
+and a previously hidden false where menu-open presses (one and two) leave
+state unchanged, the old ungated toggle contrast flips, a gameplay press
+flips, a menu-open press preserves visibility and the close plus gameplay
+press flips back) added; existing tests unchanged; 1096 tests at merge
+(1095 baseline + 1; rebased onto dfee5ad).
 
 ### Test matrices and knobs
 
