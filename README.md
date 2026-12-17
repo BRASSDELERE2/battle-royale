@@ -84,12 +84,17 @@ captures the pointer automatically, and pressing gamepad South (A) in
 gameplay recaptures it after `Esc` (holding a stick or button never
 recaptures; only an explicit click or South/A press does). While the cursor
 is unlocked during a live match, with the
-local player alive and the HUD shown, a `CLICK TO CAPTURE MOUSE` HUD hint
-appears; while visible its warm amber `[1.0, 0.88, 0.45]` colour gently
-breathes its alpha between 0.65 and 1.0 at 3.0 rad/s (non-finite time rests
-at full opacity), and it stays hidden when the cursor is captured, the
-player is dead, the match is not live, a menu is open, or the F10 HUD
-toggle is off (visibility rules unchanged).
+local player alive and the HUD shown, a capture HUD hint appears: keyboard/
+mouse-only setups see `CLICK TO CAPTURE MOUSE`, while a connected
+controller (#1116) sees `CLICK OR PRESS A TO CAPTURE MOUSE` via
+`resume_hint_text` (11 chars longer, single-line deterministic; `update_resume_hint`
+reads `Query<&Gamepad>` and only rewrites the `Text` when the label actually
+changes, so steady-state frames do no string allocation, and an empty query
+keeps the keyboard label). While visible its warm amber `[1.0, 0.88, 0.45]`
+colour gently breathes its alpha between 0.65 and 1.0 at 3.0 rad/s
+(non-finite time rests at full opacity), and it stays hidden when the
+cursor is captured, the player is dead, the match is not live, a menu is
+open, or the F10 HUD toggle is off (visibility rules unchanged).
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -380,6 +385,34 @@ combined, determinism) and `pointer_capture_south_recapture_only_in_gameplay`
 locked, false in menus where South is menu confirm, transition capture
 true, no trigger false, composed transition/Esc/hold/South sequence) added;
 existing tests unchanged; 1068 tests at merge (1066 baseline + 2).
+
+Gamepad recapture hint in the resume prompt (#1116): #1114 added automatic
+pointer capture with a controller connected and gamepad South (A) recapture
+after `Esc`, but the cursor-unlocked HUD resume hint still always said
+`CLICK TO CAPTURE MOUSE`. `crates/client/src/hud.rs` adds documented public
+pure `resume_hint_text(gamepad_connected: bool) -> &'static str` (~line
+3255, right after the unchanged `resume_hint_color`): returns
+`"CLICK OR PRESS A TO CAPTURE MOUSE"` when `gamepad_connected` is true and
+the exact original `"CLICK TO CAPTURE MOUSE"` when false. The gamepad
+variant only splices in `" OR PRESS A"` (+11 chars); left click still
+relocks the cursor, gamepad South (A) recaptures too, and both labels are
+single-line deterministic ASCII. Runtime `update_resume_hint` (~lines
+9514-9545) adds a read-only `gamepads: Query<&Gamepad>` parameter and
+widens the `ResumeHint` query to `(&mut Visibility, &mut TextColor, &mut
+Text)`, computes `let label =
+resume_hint_text(gamepads.iter().next().is_some());` (~line 9533), and
+inside the per-hint loop keeps the visibility and colour writes unchanged
+while writing `**text = label.to_string()` only when `**text != label` (no
+steady-state string allocation). An empty `Query<&Gamepad>`
+(keyboard/mouse-only setups and headless/test apps without gamepad
+entities) keeps `CLICK TO CAPTURE MOUSE`. The visibility rule
+(`resume_hint_visible`), alpha pulse (`resume_hint_alpha` /
+`resume_hint_color`) and spawn text are unchanged. Module header docs
+(~lines 650-663), the `update_resume_hint` doc comment (~lines 9498-9513)
+and the `spawn_hud` comment (~lines 8127-8132) updated. Test
+`resume_hint_text_switches_for_gamepad` (~line 26905: exact labels,
+`PRESS A`, single-line, deterministic, length delta 11, printable ASCII)
+added; existing tests unchanged; 1069 tests at merge (1068 baseline + 1).
 
 ### Test matrices and knobs
 
@@ -5105,6 +5138,20 @@ Working, in the current build:
   `pointer_capture_requested_truth_table_and_guards` (~line 11915) and
   `pointer_capture_south_recapture_only_in_gameplay` (~line 11958) added
   (existing tests unchanged; 1068 tests at merge: 1066 baseline + 2).
+- Gamepad recapture hint in the resume prompt (#1116):
+  `crates/client/src/hud.rs` adds documented public pure
+  `resume_hint_text(gamepad_connected: bool) -> &'static str` (~line 3255)
+  returning `"CLICK TO CAPTURE MOUSE"` without a controller and
+  `"CLICK OR PRESS A TO CAPTURE MOUSE"` with one (+11 chars:
+  `" OR PRESS A"`); both single-line deterministic ASCII, and left click
+  still relocks while gamepad South (A) recaptures too. `update_resume_hint`
+  (~lines 9514-9545) now takes `gamepads: Query<&Gamepad>` plus `&mut Text`
+  on the `ResumeHint` query, picks the label via
+  `resume_hint_text(gamepads.iter().next().is_some())` (~line 9533), and
+  only rewrites the text when it differs (no steady-state allocation);
+  empty gamepad queries keep the keyboard label and visibility/alpha pulse
+  are unchanged. Test `resume_hint_text_switches_for_gamepad` (~line 26905)
+  added (existing tests unchanged; 1069 tests at merge: 1068 baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
