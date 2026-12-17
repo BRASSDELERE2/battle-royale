@@ -470,11 +470,18 @@ pub const POST_SATURATION: f32 = 1.10;
 /// CAS sharpening strength tied to render scale: upscaling blur grows as
 /// scale drops, so compensation should too. 0.70 -> 0.72 (strong),
 /// 0.85 -> 0.36 (moderate), 1.00 -> 0.0 (off: no upscale blur to undo,
-/// and CAS extraction also skips strength 0). Only applies when the user
-/// enables CAS (F4, default off — see `QualitySettings::cas_enabled`), so
-/// Low's default frame cost is unchanged.
+/// and CAS extraction also skips strength 0). Non-finite scales (`NaN`,
+/// positive or negative infinity) return exactly 0.0 (safe no-sharpening
+/// fallback matching `cas_strength_for_render_scale_eased`); finite scales
+/// clamp to `0.5..=1.0` and map linearly, bounded to `0.0..=0.85`. Only
+/// applies when the user enables CAS (F4, default off — see
+/// `QualitySettings::cas_enabled`), so Low's default frame cost is
+/// unchanged.
 #[allow(dead_code)] // legacy linear CAS strength curve kept for compatibility and tests; runtime uses cas_strength_for_render_scale_eased
 pub fn cas_strength_for_render_scale(render_scale: f32) -> f32 {
+    if !render_scale.is_finite() {
+        return 0.0;
+    }
     ((1.0 - render_scale.clamp(0.5, 1.0)) * 2.4).clamp(0.0, 0.85)
 }
 
@@ -3861,6 +3868,98 @@ mod tests {
         assert_eq!(EXPOSURE_EV100, 9.7);
         assert_eq!(EXPOSURE_EV100, Exposure::EV100_BLENDER);
         assert!(POST_SATURATION > 1.0 && POST_SATURATION <= 1.15);
+    }
+
+    #[test]
+    fn cas_strength_legacy_guards_non_finite_scales() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let strength = cas_strength_for_render_scale(bad);
+            assert_eq!(
+                strength, 0.0,
+                "non-finite scale {bad} must return exactly 0.0"
+            );
+            assert!(strength.is_finite(), "non-finite result for {bad}");
+            assert_eq!(
+                strength.to_bits(),
+                cas_strength_for_render_scale(bad).to_bits(),
+                "non-deterministic result for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn cas_strength_legacy_preserves_finite_curve_values() {
+        let cases = [
+            (0.70_f32, 0.72_f32),
+            (0.85, 0.36),
+            (1.0, 0.0),
+            (2.0, 0.0),
+            (0.1, 0.85),
+            (0.5, 0.85),
+            (0.95, 0.12),
+            (0.75, 0.60),
+        ];
+        for (scale, expected) in cases {
+            let strength = cas_strength_for_render_scale(scale);
+            assert!(
+                (strength - expected).abs() < 1e-6,
+                "scale {scale}: got {strength}, expected {expected}"
+            );
+            assert!(strength.is_finite(), "non-finite result at {scale}");
+            assert!(
+                (0.0..=0.85).contains(&strength),
+                "out of range at {scale}: {strength}"
+            );
+            assert_eq!(
+                strength.to_bits(),
+                cas_strength_for_render_scale(scale).to_bits(),
+                "non-deterministic result at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn cas_strength_legacy_matches_eased_endpoints_and_stays_bounded() {
+        for scale in [
+            0.4_f32, 0.5, 0.6, 0.645833, 0.7, 0.75, 0.85, 0.9, 0.95, 0.99, 1.0, 1.1, 2.0,
+        ] {
+            let legacy = cas_strength_for_render_scale(scale);
+            let eased = cas_strength_for_render_scale_eased(scale);
+            assert!(legacy.is_finite(), "legacy non-finite at {scale}");
+            assert!(eased.is_finite(), "eased non-finite at {scale}");
+            assert!(
+                (0.0..=0.85).contains(&legacy),
+                "legacy out of range at {scale}: {legacy}"
+            );
+            assert!(
+                (0.0..=0.85).contains(&eased),
+                "eased out of range at {scale}: {eased}"
+            );
+            if scale == 0.5 || scale >= 1.0 {
+                assert!(
+                    (legacy - eased).abs() < 1e-6,
+                    "endpoint parity at {scale}: {legacy} vs {eased}"
+                );
+            }
+            assert_eq!(
+                legacy.to_bits(),
+                cas_strength_for_render_scale(scale).to_bits(),
+                "non-deterministic legacy result at {scale}"
+            );
+            assert_eq!(
+                eased.to_bits(),
+                cas_strength_for_render_scale_eased(scale).to_bits(),
+                "non-deterministic eased result at {scale}"
+            );
+        }
+        let legacy085 = cas_strength_for_render_scale(0.85);
+        let eased085 = cas_strength_for_render_scale_eased(0.85);
+        assert!((legacy085 - 0.36).abs() < 1e-6, "legacy 0.85 = {legacy085}");
+        assert!(
+            eased085.is_finite() && (0.0..=0.85).contains(&eased085),
+            "eased 0.85 out of range: {eased085}"
+        );
+        assert!((eased085 - 0.328).abs() < 1e-3, "eased 0.85 = {eased085}");
     }
 
     #[test]
