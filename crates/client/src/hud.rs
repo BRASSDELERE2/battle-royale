@@ -3464,6 +3464,19 @@ pub fn hud_toggle_in_game(key_f10: bool, menu_open: bool) -> bool {
     !menu_open && key_f10
 }
 
+/// Whether an in-game overlay text row should be rebuilt this frame:
+/// `visible` gates all work so hidden overlays build nothing,
+/// `refresh` marks the periodic refresh tick, and `just_opened` marks the
+/// frame the overlay toggled from hidden to visible. Returns true only while
+/// visible and either on the periodic tick or immediately on the opening
+/// frame, so pressing the debug or help key between refresh ticks updates
+/// the row text in the same frame instead of leaving stale text such as the
+/// spawn placeholder visible for up to one refresh interval. Pure and
+/// deterministic.
+pub fn overlay_text_refresh_due(visible: bool, refresh: bool, just_opened: bool) -> bool {
+    visible && (refresh || just_opened)
+}
+
 /// Finite, non-negative display value: NaN, infinities and negatives
 /// collapse to `0.0` so formatting never yields `NaN`/`inf`/`-`.
 fn safe_nonneg(v: f32) -> f32 {
@@ -8814,16 +8827,20 @@ fn update_hud(
     // Debug overlay toggled by the rebindable debug key (default F1) only
     // during gameplay: gated to no open menu via `debug_toggle_in_game`, so
     // pressing it while a menu is open does not flip `hud.debug_visible`.
-    if debug_toggle_in_game(keys.just_pressed(bindings.debug), menu_open) {
+    let debug_toggled = debug_toggle_in_game(keys.just_pressed(bindings.debug), menu_open);
+    if debug_toggled {
         hud.debug_visible = !hud.debug_visible;
     }
+    let debug_opened = debug_toggled && hud.debug_visible;
     // Help overlay toggled by the rebindable help key or gamepad Start
     // just-pressed only during gameplay: gated to no open menu via
     // `help_toggle_in_game`, so pressing H or Start while a menu is open
     // does not flip `hud.help_visible`.
-    if help_toggle_in_game(keys.just_pressed(bindings.help), pad_start, menu_open) {
+    let help_toggled = help_toggle_in_game(keys.just_pressed(bindings.help), pad_start, menu_open);
+    if help_toggled {
         hud.help_visible = !hud.help_visible;
     }
+    let help_opened = help_toggled && hud.help_visible;
     hud.frames += 1;
     hud.acc += dt;
     if hud.acc >= 0.5 {
@@ -9499,45 +9516,57 @@ fn update_hud(
         )
     });
     let frame_ms = if hud.fps > 0.0 { 1000.0 / hud.fps } else { 0.0 };
-    let debug_line: Option<String> = refresh.then(|| {
-        let mut s = format!(
-        "{:.0} FPS {:.2} ms\nping {:.0} ms  loss~{:.0}%\npending {}\nrecon {:.3} m  {:.1}/s corr\n{:.1} KB/s\nseq {} ack {} srv {}\ntoken: balance only from failed purchase (protocol has no balance field)",
-        hud.fps,
-        frame_ms,
-        net.ping_ms,
-        net.loss_est_pct,
-        local.pending.len(),
-        local.last_recon_error_m,
-        local.corrections_per_sec,
-        net.bandwidth_kb_s,
-        local.seq,
-        local.acked_seq,
-        net.server_addr,
-        );
-        if let Some(q) = quality.as_deref() {
-            s.push('\n');
-            s.push_str(&debug_gfx_line(
-                crate::render::preset_name(q.preset),
-                q.aa_mode.name(),
-                q.cas_enabled,
-                q.render_scale,
-                q.fog_density_idx,
-            ));
-        }
-        if let Some(line) = debug_audio_status(
-            audio.as_deref().map(|a| a.muted),
-            audio_stats.as_deref().map(|s| s.debug_gizmos),
-        ) {
-            s.push('\n');
-            s.push_str(&line);
-        }
-        s
-    });
-    let help_line: Option<String> = if hud.help_visible && refresh {
-        Some(help_overlay_text(&bindings))
+    // Debug and help overlay text is only built while visible, on the ~0.1 s
+    // refresh tick (or the frame it opens). Hidden => no work; opening
+    // refreshes immediately so the spawn placeholder is never shown.
+    let debug_line: Option<String> = if overlay_text_refresh_due(
+        hud.debug_visible,
+        refresh,
+        debug_opened,
+    ) {
+        Some({
+            let mut s = format!(
+                "{:.0} FPS {:.2} ms\nping {:.0} ms  loss~{:.0}%\npending {}\nrecon {:.3} m  {:.1}/s corr\n{:.1} KB/s\nseq {} ack {} srv {}\ntoken: balance only from failed purchase (protocol has no balance field)",
+                hud.fps,
+                frame_ms,
+                net.ping_ms,
+                net.loss_est_pct,
+                local.pending.len(),
+                local.last_recon_error_m,
+                local.corrections_per_sec,
+                net.bandwidth_kb_s,
+                local.seq,
+                local.acked_seq,
+                net.server_addr,
+            );
+            if let Some(q) = quality.as_deref() {
+                s.push('\n');
+                s.push_str(&debug_gfx_line(
+                    crate::render::preset_name(q.preset),
+                    q.aa_mode.name(),
+                    q.cas_enabled,
+                    q.render_scale,
+                    q.fog_density_idx,
+                ));
+            }
+            if let Some(line) = debug_audio_status(
+                audio.as_deref().map(|a| a.muted),
+                audio_stats.as_deref().map(|s| s.debug_gizmos),
+            ) {
+                s.push('\n');
+                s.push_str(&line);
+            }
+            s
+        })
     } else {
         None
     };
+    let help_line: Option<String> =
+        if overlay_text_refresh_due(hud.help_visible, refresh, help_opened) {
+            Some(help_overlay_text(&bindings))
+        } else {
+            None
+        };
     let remote_alive = remotes.health.values().filter(|h| **h > 0).count();
     let alive = alive_count(remote_alive, local.state.alive);
     // Scoreboard text is only built while the overlay is visible, on the
@@ -10575,6 +10604,31 @@ mod tests {
         assert!((zone_remaining(95.0, 90.0) - 85.0).abs() < 1e-6);
         assert_eq!(zone_remaining(10.0, 0.0), 0.0);
         assert_eq!(zone_remaining(-5.0, 90.0), 90.0);
+    }
+
+    #[test]
+    fn overlay_text_refresh_due_ticks_while_visible() {
+        assert!(overlay_text_refresh_due(true, true, false));
+        assert!(!overlay_text_refresh_due(true, false, false));
+    }
+
+    #[test]
+    fn overlay_text_refresh_due_opens_immediately_between_ticks() {
+        assert!(overlay_text_refresh_due(true, false, true));
+        assert!(overlay_text_refresh_due(true, true, true));
+        // Deterministic across repeated calls.
+        for _ in 0..3 {
+            assert!(overlay_text_refresh_due(true, false, true));
+            assert!(!overlay_text_refresh_due(true, false, false));
+        }
+    }
+
+    #[test]
+    fn overlay_text_refresh_due_never_builds_when_hidden() {
+        assert!(!overlay_text_refresh_due(false, true, false));
+        assert!(!overlay_text_refresh_due(false, false, true));
+        assert!(!overlay_text_refresh_due(false, true, true));
+        assert!(!overlay_text_refresh_due(false, false, false));
     }
 
     #[test]
