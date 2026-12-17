@@ -1472,6 +1472,47 @@ added (3):
 (~line 2445) and `mote_tempo_eased_runtime_stays_in_legacy_bounds` (~line
 2547); 1115 tests at merge (1112 baseline + 3; rebased onto 72b7fd6).
 
+Eased loot highlight breathing pulse (#1170): `crates/client/src/loot_visual.rs`
+graphics polish: the highlighted floor-loot slot's runtime breathing (hover
+lift, crate scale and marker-beam scale) previously used the raw per-weapon
+sine (`loot_highlight_pulse_for` and the `_for` wrappers), so crests/troughs
+turned sharply — the same easing pattern as the eased ambient mote twinkle
+(#1168) and zone-wall pulses (#1165). Runtime now uses cubic-smoothstep-eased
+display curves `e = w*w*(3 - 2*w)` on the clamped normalized raw phase
+`w = (0.5 + 0.5 * r).clamp(0, 1)` with
+`r = sin(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id))`,
+giving zero slope at crest and trough and faster shoulders while matching the
+legacy pulse at crests, troughs and zero crossings. New documented public
+pure helpers right after `loot_highlight_beam_scale_for` (~lines 688-743):
+`loot_highlight_pulse_for_eased(weapon_id, t)` (~lines 688-707): non-finite
+`t` -> 0.0; else `(2 * e - 1) * LOOT_HIGHLIGHT_PULSE_AMP *
+loot_highlight_amp_scale(weapon_id)`, bounded
+`+-(LOOT_HIGHLIGHT_PULSE_AMP * amp_scale)`, matching legacy at crest/trough/
+crossings, zero slope at extremes, periodic, finite, deterministic.
+`loot_highlight_lift_for_eased(weapon_id, highlighted, t)` (~lines 709-720):
+non-highlighted -> 0.0; else `LOOT_HIGHLIGHT_LIFT_M * (1 + pulse_eased /
+(LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)))`, bounded
+`0..=2*LOOT_HIGHLIGHT_LIFT_M`; non-finite `t` -> static
+`LOOT_HIGHLIGHT_LIFT_M`. `loot_highlight_scale_for_eased(weapon_id,
+highlighted, t)` (~lines 722-731): non-highlighted -> 1.0; else
+`loot_highlight_scale(true) * (1 + pulse_eased)`; non-finite `t` -> static
+highlighted scale. `loot_highlight_beam_scale_for_eased(weapon_id, highlighted,
+t)` (~lines 733-743): non-highlighted -> `Vec3::ONE`; else
+`loot_highlight_beam_scale(true) * (1 + pulse_eased)`; non-finite `t` ->
+static highlighted beam scale. Runtime wiring `update_loot_visuals` (~lines
+889, 903, 927): uses `loot_highlight_lift_for_eased`,
+`loot_highlight_scale_for_eased` and `loot_highlight_beam_scale_for_eased`;
+beam keeps the composition `loot_highlight_beam_scale_for_eased *
+loot_beam_weapon_scale * Vec3::splat(loot_beam_shimmer_for(...))` so beacon
+shimmer, position/float, wobble, spin and visibility are unchanged. Module
+header and runtime comments updated; legacy `loot_highlight_*_for`,
+`loot_beam_scale_for` and weapon-agnostic raw helpers are unchanged and marked
+`#[allow(dead_code)]` where runtime no longer calls them. Tests added (3):
+`loot_highlight_pulse_for_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 2835), `loot_highlight_lift_scale_beam_eased_bounds_and_guards`
+(~line 2936) and `loot_highlight_eased_parity_and_shimmer_unchanged` (~line
+3131); 1118 tests at merge (1115 baseline + 3; rebased onto 5b33201).
+
 ### Test matrices and knobs
 
 ```sh
@@ -4784,8 +4825,10 @@ Working, in the current build:
   half-amplitude, 0..0.08 m, same sine phase as the scale pulse, peaking
   at the top of the breath) while non-highlighted crates and beams keep
   zero lift and the beam still ignores the crate's walk bob; the highlighted
-  crate and its marker beam now breathe per weapon via
-  `loot_highlight_pulse_for`, which scales the pulse rate by
+  crate and its marker beam breathe per weapon via the
+  cubic-smoothstep-eased `loot_highlight_pulse_for_eased` (since #1170; zero
+  slope at crest and trough, matching the legacy raw `loot_highlight_pulse_for`
+  at crests/troughs/crossings), which scales the pulse rate by
   `loot_highlight_rate_scale` (sniper 0.7, lmg 0.85, shotgun 0.9, smg 1.3,
   rifle/unknown/empty 1.0) and the amplitude by `loot_highlight_amp_scale`
   (sniper 1.25, shotgun 1.15, lmg 1.1, smg 0.8, rifle/unknown/empty 1.0),
@@ -4794,15 +4837,20 @@ Working, in the current build:
   slower and deeper while the SMG breathes quicker and shallower;
   weapon-aware crate scale `loot_highlight_scale_for`, hover lift
   `loot_highlight_lift_for` and beam scale `loot_highlight_beam_scale_for`
-  (combined with `loot_beam_weapon_scale` in `loot_beam_scale_for`) are
-  wired to `item.weapon_id` in `update_loot_visuals`, while
+  (combined with `loot_beam_weapon_scale` in `loot_beam_scale_for`) define the
+  per-weapon curves, with `update_loot_visuals` since #1170 wiring their eased
+  counterparts `loot_highlight_lift_for_eased`,
+  `loot_highlight_scale_for_eased` and `loot_highlight_beam_scale_for_eased`
+  to `item.weapon_id` (legacy `loot_highlight_*_for` helpers unchanged for
+  compatibility and tests), while
   rifle/unknown/empty ids reproduce the original non-weapon helpers
   (`loot_highlight_pulse`, `loot_highlight_lift`, `loot_highlight_scale_at`,
   `loot_highlight_beam_scale_at`) exactly, non-highlighted slots stay at
   scale 1.0 with zero lift and unit highlight beam, non-finite time yields
   the static bases (`LOOT_HIGHLIGHT_LIFT_M`, `LOOT_HIGHLIGHT_SCALE`,
-  `LOOT_HIGHLIGHT_BEAM_SCALE`) and the old non-weapon helpers keep their
-  semantics; every visible loot beacon also carries a gentle per-slot
+  `LOOT_HIGHLIGHT_BEAM_SCALE`), and the old non-weapon helpers keep their
+  semantics; every visible loot beacon also
+  carries a gentle per-slot
   shimmer via `loot_beam_shimmer(t, phase)` = `1.0 + 0.06 * sin(t * 2.6 +
   phase)` (`LOOT_BEAM_SHIMMER_AMP = 0.06`,
   `LOOT_BEAM_SHIMMER_RATE_RAD_PER_S = 2.6`), returning exactly 1.0 for
@@ -4814,7 +4862,10 @@ Working, in the current build:
   `LOOT_BEAM_SHIMMER_RATE_SCALE_MAX = 1.3`) through
   `loot_beam_shimmer_for(weapon_id, t, phase)` =
   `loot_beam_shimmer(t * rate_scale, phase)`, wired in `update_loot_visuals`
-  as `loot_beam_scale_for(...) * Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase))`
+  as `loot_highlight_beam_scale_for_eased(&item.weapon_id, highlighted, t) *
+  loot_beam_weapon_scale(&item.weapon_id) *
+  Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase))` (was
+  `loot_beam_scale_for(...)` before #1170; shimmer composition unchanged)
   with the per-slot `phase = slot_index * 0.9` so neighbouring beacons shimmer
   out of step and heavy beacons shimmer a little slower while the SMG's
   quicker; rifle/unknown/empty ids reproduce `loot_beam_shimmer(t, phase)`
