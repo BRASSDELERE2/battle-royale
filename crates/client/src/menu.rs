@@ -102,16 +102,20 @@
 //! downward, while the wordmark's text colour also breathes gently from a
 //! calm silver-white trough (`WORDMARK_TINT_BASE_RGB`) to a pure white
 //! crest (`WORDMARK_TINT_CREST_RGB`) at `WORDMARK_BREATH_RAD_PER_S` (1.4
-//! rad/s, ~4.5 s per cycle) via the pure guarded `wordmark_tint(t)` /
-//! `wordmark_color(t)` helpers (non-finite time falls back to the base
-//! tint; `t = 0` sits at the midpoint 0.95, 0.95, 0.96), written to the
-//! wordmark `TextColor` per frame in `pulse_wordmark` only when it changed;
-//! in sync with that tint breath the wordmark also gently breathes its
-//! scale via the pure guarded `wordmark_breath_scale(t)` helper (`1.0 +
-//! WORDMARK_BREATH_SCALE_AMP * sin(t * WORDMARK_BREATH_RAD_PER_S)`,
-//! `WORDMARK_BREATH_SCALE_AMP = 0.025`, so 0.975 at the trough to 1.025 at
-//! the crest, non-finite time falls back to 1.0 exactly, periodic with
-//! `TAU / 1.4` ~4.5 s, positive, finite, deterministic), written to the
+//! rad/s, ~4.5 s per cycle) via the pure guarded cubic-smoothstep-eased
+//! `wordmark_tint_eased(t)` / `wordmark_color_eased(t)` helpers (zero slope
+//! at the crest and trough, faster shoulders; non-finite time falls back to
+//! the base tint; `t = 0` sits at the midpoint 0.95, 0.95, 0.96), written to
+//! the wordmark `TextColor` per frame in `pulse_wordmark` only when it
+//! changed; the legacy raw `wordmark_tint` / `wordmark_color` helpers stay
+//! unchanged for compatibility and tests; in sync with that tint breath the
+//! wordmark also gently breathes its scale via the pure guarded
+//! cubic-smoothstep-eased `wordmark_breath_scale_eased(t)` helper (`1.0 +
+//! WORDMARK_BREATH_SCALE_AMP * (2 * e - 1)` with the smoothstep-eased phase
+//! weight `e`, `WORDMARK_BREATH_SCALE_AMP = 0.025`, so 0.975 at the trough to
+//! 1.025 at the crest, non-finite time falls back to 1.0 exactly, periodic
+//! with `TAU / 1.4` ~4.5 s, positive, finite, deterministic; legacy raw
+//! `wordmark_breath_scale` unchanged for compatibility/tests), written to the
 //! wordmark `UiTransform.scale` in `pulse_wordmark` only when it changed;
 //! translation and rotation stay untouched; the main-menu footer controls
 //! hint text (`footer_hint_text`) also
@@ -119,27 +123,34 @@
 //! (`FOOTER_HINT_TINT_BASE_RGB`, 0.65, 0.65, 0.68) to a brighter, slightly
 //! cooler grey crest (`FOOTER_HINT_TINT_CREST_RGB`, 0.82, 0.84, 0.90) at
 //! `FOOTER_HINT_BREATH_RAD_PER_S` (1.75 rad/s, ~3.6 s per cycle, distinct
-//! from the wordmark's 1.4 rad/s) via the pure guarded `footer_hint_tint(t)`
-//! / `footer_hint_color(t)` helpers (non-finite time falls back to the base
-//! tint; `t = 0` sits at the midpoint 0.735, 0.745, 0.79), written to the
+//! from the wordmark's 1.4 rad/s) via the pure guarded cubic-smoothstep-eased
+//! `footer_hint_tint_eased(t)` / `footer_hint_color_eased(t)` helpers
+//! (non-finite time falls back to the base tint; `t = 0` sits at the midpoint
+//! 0.735, 0.745, 0.79; legacy raw `footer_hint_tint` / `footer_hint_color`
+//! unchanged for compatibility/tests), written to the
 //! hint `TextColor` per frame in `pulse_footer_hint` only when it changed;
 //! in sync with that tint breath the hint also gently bobs upward via the
-//! pure guarded `footer_hint_bob_px(t)` helper
-//! (`FOOTER_HINT_BOB_PX * (0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S))`,
+//! pure guarded cubic-smoothstep-eased `footer_hint_bob_px_eased(t)` helper
+//! (`FOOTER_HINT_BOB_PX * e` with the smoothstep-eased phase weight `e`,
 //! `FOOTER_HINT_BOB_PX = 1.5`, 0..=1.5 px: 0 at the tint trough cresting to
 //! 1.5 px at the tint crest, non-finite time -> 0.0 exactly, periodic with
-//! `TAU / 1.75` ~3.6 s, finite and deterministic), written to the hint
-//! `UiTransform.translation = Val2::new(Val::Px(0.0), Val::Px(-bob))`
+//! `TAU / 1.75` ~3.6 s, finite and deterministic; legacy raw
+//! `footer_hint_bob_px` unchanged for compatibility/tests), written to the
+//! hint `UiTransform.translation = Val2::new(Val::Px(0.0), Val::Px(-bob))`
 //! (negative Y = upward on screen) in `pulse_footer_hint` only when changed;
 //! translation x, scale and rotation stay at rest and the tint breath is
 //! unchanged; the full-screen dark warm overlay behind the menu content
 //! (`MenuBackdropOverlay`) also breathes its alpha around
 //! `MENU_BACKDROP_ALPHA_BASE` (0.40) by plus/minus `MENU_BACKDROP_BREATH_AMP`
 //! (0.05) at `MENU_BACKDROP_BREATH_RAD_PER_S` (0.9 rad/s, ~6.98 s per cycle,
-//! `TAU / 0.9`) via the pure guarded `menu_backdrop_alpha(t)` /
-//! `menu_backdrop_color(t)` helpers (non-finite time falls back to base alpha
-//! 0.40 exactly; alpha bounded 0.35..=0.45, always positive, periodic and
-//! deterministic; RGB fixed at `[0.03, 0.02, 0.015]`), written to the overlay
+//! `TAU / 0.9`) via the pure guarded cubic-smoothstep-eased
+//! `menu_backdrop_alpha_eased(t)` / `menu_backdrop_color_eased(t)` helpers
+//! (zero slope at the alpha crest and trough, faster shoulders; non-finite
+//! time falls back to base alpha 0.40 exactly; alpha bounded 0.35..=0.45,
+//! always positive, periodic and deterministic; RGB fixed at
+//! `[0.03, 0.02, 0.015]`; legacy raw `menu_backdrop_alpha` /
+//! `menu_backdrop_color` unchanged for compatibility/tests and still used by
+//! the static spawn colour), written to the overlay
 //! `BackgroundColor` per frame in `breathe_menu_backdrop` only when it
 //! changed,
 //! stone-bevel buttons (2px black border, light top/dark bottom bevel
@@ -1673,8 +1684,10 @@ pub const WORDMARK_BREATH_RAD_PER_S: f32 = 1.4;
 /// Fractional scale-breath amplitude of the main-menu wordmark: its
 /// `UiTransform.scale` oscillates between `1.0 - WORDMARK_BREATH_SCALE_AMP`
 /// (0.975) and `1.0 + WORDMARK_BREATH_SCALE_AMP` (1.025) at
-/// [`WORDMARK_BREATH_RAD_PER_S`] in sync with its colour breath via
-/// [`wordmark_breath_scale`], so the title swells slightly as it brightens.
+/// [`WORDMARK_BREATH_RAD_PER_S`] in sync with its colour breath via the
+/// cubic-smoothstep-eased [`wordmark_breath_scale_eased`] runtime helper
+/// (legacy raw [`wordmark_breath_scale`] unchanged), so the title swells
+/// slightly as it brightens with zero slope at the crest and trough.
 pub const WORDMARK_BREATH_SCALE_AMP: f32 = 0.025;
 /// sRGB colour of the main-menu footer controls hint at the trough of its
 /// slow colour breath: the classic muted grey (matches the spawn colour).
@@ -1688,20 +1701,26 @@ pub const FOOTER_HINT_TINT_CREST_RGB: [f32; 3] = [0.82, 0.84, 0.90];
 /// 1.4 rad/s so the two texts do not breathe in lockstep).
 pub const FOOTER_HINT_BREATH_RAD_PER_S: f32 = 1.75;
 /// Peak upward bob distance (HUD px) of the main-menu footer controls hint:
-/// in sync with its tint breath via [`footer_hint_bob_px`], the hint sits at
-/// rest (0 px) at the tint trough and lifts up to this many pixels at the
-/// tint crest, so it floats gently as it brightens.
+/// in sync with its tint breath via the cubic-smoothstep-eased
+/// [`footer_hint_bob_px_eased`] runtime helper (legacy raw
+/// [`footer_hint_bob_px`] unchanged), the hint sits at rest (0 px) at the
+/// tint trough and lifts up to this many pixels at the tint crest, so it
+/// floats gently as it brightens with zero slope at both extremes.
 pub const FOOTER_HINT_BOB_PX: f32 = 1.5;
 /// Base sRGB channels of the full-screen dark warm menu backdrop overlay
 /// behind the menu content (`MenuBackdropOverlay`): near-black with a
-/// faint warm brown cast. Alpha is layered by [`menu_backdrop_color`].
+/// faint warm brown cast. Alpha is layered by [`menu_backdrop_color`] /
+/// [`menu_backdrop_color_eased`].
 pub const MENU_BACKDROP_RGB: [f32; 3] = [0.03, 0.02, 0.015];
 /// Base alpha of the menu backdrop overlay (0.40) around which the gentle
-/// breathing pulse oscillates, via [`menu_backdrop_alpha`].
+/// breathing pulse oscillates, via the cubic-smoothstep-eased
+/// [`menu_backdrop_alpha_eased`] runtime helper (legacy raw
+/// [`menu_backdrop_alpha`] unchanged).
 pub const MENU_BACKDROP_ALPHA_BASE: f32 = 0.40;
 /// Half-amplitude of the menu backdrop overlay alpha breath: alpha swings
 /// between `0.40 - 0.05` (0.35) at the trough and `0.40 + 0.05` (0.45) at
-/// the crest via [`menu_backdrop_alpha`], so the overlay never hides.
+/// the crest via [`menu_backdrop_alpha_eased`] (legacy raw
+/// [`menu_backdrop_alpha`] unchanged), so the overlay never hides.
 pub const MENU_BACKDROP_BREATH_AMP: f32 = 0.05;
 /// Angular rate (radians per second) of the menu backdrop overlay alpha
 /// breath: ~6.98 s per cycle at 0.9 rad/s (`TAU / 0.9`).
@@ -2494,6 +2513,7 @@ pub fn splash_pulse_bob_px_eased(t: f32) -> f32 {
 /// t = 0 at the midpoint (0.95, 0.95, 0.96). Always opaque, finite, each
 /// channel bounded between base and crest, periodic with
 /// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return WORDMARK_TINT_BASE_RGB;
@@ -2509,6 +2529,7 @@ pub fn wordmark_tint(t: f32) -> [f32; 3] {
 /// Opaque sRGB [`Color`] of the main-menu wordmark at time `t` seconds:
 /// wraps [`wordmark_tint`]`(t)` in `Color::srgb`. Non-finite `t` returns the
 /// base trough tint colour. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_color(t: f32) -> Color {
     let c = wordmark_tint(t);
     Color::srgb(c[0], c[1], c[2])
@@ -2522,6 +2543,7 @@ pub fn wordmark_color(t: f32) -> Color {
 /// Always finite and positive, bounded `[1.0 - WORDMARK_BREATH_SCALE_AMP,
 /// 1.0 + WORDMARK_BREATH_SCALE_AMP]` (0.975..=1.025), periodic with
 /// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_breath_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -2537,6 +2559,7 @@ pub fn wordmark_breath_scale(t: f32) -> f32 {
 /// brighter cool grey with t = 0 at the midpoint (0.735, 0.745, 0.79).
 /// Always opaque, finite, each channel bounded between base and crest,
 /// periodic with `TAU / FOOTER_HINT_BREATH_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return FOOTER_HINT_TINT_BASE_RGB;
@@ -2555,6 +2578,7 @@ pub fn footer_hint_tint(t: f32) -> [f32; 3] {
 /// Opaque sRGB [`Color`] of the main-menu footer controls hint at time `t`
 /// seconds: wraps [`footer_hint_tint`]`(t)` in `Color::srgb`. Non-finite `t`
 /// returns the base trough tint colour. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_color(t: f32) -> Color {
     let c = footer_hint_tint(t);
     Color::srgb(c[0], c[1], c[2])
@@ -2570,6 +2594,7 @@ pub fn footer_hint_color(t: f32) -> Color {
 /// crest. Always finite, bounded `0.0..=FOOTER_HINT_BOB_PX`, non-negative,
 /// periodic with `TAU / FOOTER_HINT_BREATH_RAD_PER_S` (~3.6 s),
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_bob_px(t: f32) -> f32 {
     if !t.is_finite() {
         return 0.0;
@@ -2601,6 +2626,151 @@ pub fn menu_backdrop_color(t: f32) -> Color {
         MENU_BACKDROP_RGB[1],
         MENU_BACKDROP_RGB[2],
         menu_backdrop_alpha(t),
+    )
+}
+
+/// Cubic smoothstep of a weight already clamped to `0.0..=1.0`: maps the raw
+/// sine breath `w` through `w * w * (3.0 - 2.0 * w)` so the display curve has
+/// zero slope at the crest and trough and moves faster through the shoulders.
+/// Pure.
+fn smoothstep01(w: f32) -> f32 {
+    w * w * (3.0 - 2.0 * w)
+}
+
+/// Cubic-smoothstep-eased sRGB tint of the main-menu wordmark at time `t`
+/// seconds: non-finite `t` returns the base trough tint
+/// [`WORDMARK_TINT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
+/// WORDMARK_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the cubic
+/// smoothstep `e = w * w * (3.0 - 2.0 * w)` and each channel interpolates
+/// linearly from base (e = 0, trough) to crest (e = 1, crest). Has zero slope
+/// at the crest and trough and moves faster through the shoulders than the
+/// legacy raw [`wordmark_tint`], while matching it at the crest, trough and
+/// zero crossings (t = 0 sits at the midpoint 0.95, 0.95, 0.96). Always
+/// opaque, finite, each channel bounded between base and crest, deterministic.
+/// Pure.
+pub fn wordmark_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return WORDMARK_TINT_BASE_RGB;
+    }
+    let w = (0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    [
+        WORDMARK_TINT_BASE_RGB[0] + (WORDMARK_TINT_CREST_RGB[0] - WORDMARK_TINT_BASE_RGB[0]) * e,
+        WORDMARK_TINT_BASE_RGB[1] + (WORDMARK_TINT_CREST_RGB[1] - WORDMARK_TINT_BASE_RGB[1]) * e,
+        WORDMARK_TINT_BASE_RGB[2] + (WORDMARK_TINT_CREST_RGB[2] - WORDMARK_TINT_BASE_RGB[2]) * e,
+    ]
+}
+
+/// Opaque sRGB [`Color`] of the smoothstep-eased main-menu wordmark tint at
+/// time `t` seconds: wraps [`wordmark_tint_eased`]`(t)` in `Color::srgb`.
+/// Non-finite `t` returns the base trough tint colour. Pure.
+pub fn wordmark_color_eased(t: f32) -> Color {
+    let c = wordmark_tint_eased(t);
+    Color::srgb(c[0], c[1], c[2])
+}
+
+/// Cubic-smoothstep-eased scale multiplier for the main-menu wordmark at time
+/// `t` seconds: non-finite `t` returns 1.0 (resting scale); otherwise the
+/// formula is `1.0 + WORDMARK_BREATH_SCALE_AMP * (2.0 * e - 1.0)` with the
+/// smoothstep-eased weight `e` from [`wordmark_tint_eased`], bounded
+/// `0.975..=1.025` (trough at 0.975, crest at 1.025). Has zero slope at the
+/// crest and trough and moves faster through the shoulders than the legacy raw
+/// [`wordmark_breath_scale`], while matching it at the crest, trough and zero
+/// crossings (1.0 at t = 0). Always finite and positive, deterministic. Pure.
+pub fn wordmark_breath_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    1.0 + WORDMARK_BREATH_SCALE_AMP * (2.0 * e - 1.0)
+}
+
+/// Cubic-smoothstep-eased sRGB tint of the main-menu footer controls hint at
+/// time `t` seconds: non-finite `t` returns the base trough tint
+/// [`FOOTER_HINT_TINT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
+/// FOOTER_HINT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the cubic
+/// smoothstep `e = w * w * (3.0 - 2.0 * w)` and each channel interpolates
+/// linearly from base (e = 0, trough) to crest (e = 1, crest). Has zero slope
+/// at the crest and trough and moves faster through the shoulders than the
+/// legacy raw [`footer_hint_tint`], while matching it at the crest, trough and
+/// zero crossings (t = 0 sits at the midpoint 0.735, 0.745, 0.79). Always
+/// opaque, finite, each channel bounded between base and crest, deterministic.
+/// Pure.
+pub fn footer_hint_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return FOOTER_HINT_TINT_BASE_RGB;
+    }
+    let w = (0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    [
+        FOOTER_HINT_TINT_BASE_RGB[0]
+            + (FOOTER_HINT_TINT_CREST_RGB[0] - FOOTER_HINT_TINT_BASE_RGB[0]) * e,
+        FOOTER_HINT_TINT_BASE_RGB[1]
+            + (FOOTER_HINT_TINT_CREST_RGB[1] - FOOTER_HINT_TINT_BASE_RGB[1]) * e,
+        FOOTER_HINT_TINT_BASE_RGB[2]
+            + (FOOTER_HINT_TINT_CREST_RGB[2] - FOOTER_HINT_TINT_BASE_RGB[2]) * e,
+    ]
+}
+
+/// Opaque sRGB [`Color`] of the smoothstep-eased main-menu footer controls
+/// hint tint at time `t` seconds: wraps [`footer_hint_tint_eased`]`(t)` in
+/// `Color::srgb`. Non-finite `t` returns the base trough tint colour. Pure.
+pub fn footer_hint_color_eased(t: f32) -> Color {
+    let c = footer_hint_tint_eased(t);
+    Color::srgb(c[0], c[1], c[2])
+}
+
+/// Cubic-smoothstep-eased upward bob offset (HUD px, positive = upward; the
+/// runtime applies it as `-bob` on `UiTransform.translation` y because
+/// negative Y is upward on screen) of the main-menu footer controls hint at
+/// time `t` seconds: non-finite `t` returns 0.0 (rest); otherwise `w = (0.5 +
+/// 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped
+/// through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and the result
+/// is `FOOTER_HINT_BOB_PX * e`, rising from 0 px at the trough to 1.5 px at
+/// the crest with zero slope at both extremes, faster through the shoulders,
+/// and matching the legacy raw [`footer_hint_bob_px`] at the crest, trough and
+/// zero crossings (0.75 px at t = 0). Always finite, bounded
+/// `0.0..=FOOTER_HINT_BOB_PX`, non-negative, deterministic. Pure.
+pub fn footer_hint_bob_px_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let w = (0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    FOOTER_HINT_BOB_PX * e
+}
+
+/// Cubic-smoothstep-eased alpha of the full-screen menu backdrop overlay at
+/// time `t` seconds: non-finite `t` returns `MENU_BACKDROP_ALPHA_BASE` (0.40)
+/// exactly; otherwise `w = (0.5 + 0.5 * sin(t *
+/// MENU_BACKDROP_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and the result is
+/// `MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (2.0 * e - 1.0)`,
+/// bounded `0.35..=0.45`, always positive. Has zero slope at the crest and
+/// trough and moves faster through the shoulders than the legacy raw
+/// [`menu_backdrop_alpha`], while matching it at the crest (0.45), trough
+/// (0.35) and zero crossings (0.40 at t = 0). Finite, deterministic. Pure.
+pub fn menu_backdrop_alpha_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return MENU_BACKDROP_ALPHA_BASE;
+    }
+    let w = (0.5 + 0.5 * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (2.0 * e - 1.0)
+}
+
+/// Full `BackgroundColor` for the smoothstep-eased menu backdrop overlay at
+/// time `t` seconds: the fixed sRGB channels `MENU_BACKDROP_RGB` with alpha
+/// [`menu_backdrop_alpha_eased`]`(t)` (non-finite `t` gives base alpha 0.40
+/// exactly). RGB channels always keep the original `(0.03, 0.02, 0.015)`;
+/// alpha bounded `[0.35, 0.45]`; finite and deterministic. Pure.
+pub fn menu_backdrop_color_eased(t: f32) -> Color {
+    Color::srgba(
+        MENU_BACKDROP_RGB[0],
+        MENU_BACKDROP_RGB[1],
+        MENU_BACKDROP_RGB[2],
+        menu_backdrop_alpha_eased(t),
     )
 }
 
@@ -2638,18 +2808,21 @@ fn pulse_splash(
 }
 
 /// Gently breathe the main-menu wordmark: its colour between the
-/// silver-white trough and pure white crest via [`wordmark_color`] and its
-/// scale between `1.0 - WORDMARK_BREATH_SCALE_AMP` and `1.0 +
-/// WORDMARK_BREATH_SCALE_AMP` via [`wordmark_breath_scale`], both at the
-/// current elapsed time in sync. Writes `TextColor` and `UiTransform.scale`
-/// only when they changed; translation/rotation and layout stay untouched.
+/// silver-white trough and pure white crest via [`wordmark_color_eased`] and
+/// its scale between `1.0 - WORDMARK_BREATH_SCALE_AMP` and `1.0 +
+/// WORDMARK_BREATH_SCALE_AMP` via [`wordmark_breath_scale_eased`], both at the
+/// current elapsed time in sync, with zero slope at the crest and trough and
+/// faster shoulders from the cubic smoothstep easing. The legacy raw
+/// [`wordmark_color`] / [`wordmark_breath_scale`] helpers stay unchanged for
+/// compatibility and tests. Writes `TextColor` and `UiTransform.scale` only
+/// when they changed; translation/rotation and layout stay untouched.
 fn pulse_wordmark(
     time: Res<Time>,
     mut q: Query<(&mut TextColor, &mut UiTransform), With<WordmarkText>>,
 ) {
     let t = time.elapsed_secs();
-    let want = wordmark_color(t);
-    let scale = Vec2::splat(wordmark_breath_scale(t));
+    let want = wordmark_color_eased(t);
+    let scale = Vec2::splat(wordmark_breath_scale_eased(t));
     for (mut color, mut tr) in q.iter_mut() {
         if color.0 != want {
             color.0 = want;
@@ -2662,18 +2835,22 @@ fn pulse_wordmark(
 
 /// Gently breathe the main-menu footer controls hint: its colour between
 /// the muted grey trough and brighter cool grey crest via
-/// [`footer_hint_color`] and its gentle bob between 0 px at the trough and
-/// `FOOTER_HINT_BOB_PX` upward at the crest via [`footer_hint_bob_px`], both
-/// at the current elapsed time in sync. Writes `TextColor` and
-/// `UiTransform.translation` (as `-bob` on y, negative = upward on screen)
-/// only when they changed; scale, rotation and layout stay untouched.
+/// [`footer_hint_color_eased`] and its gentle bob between 0 px at the trough
+/// and `FOOTER_HINT_BOB_PX` upward at the crest via
+/// [`footer_hint_bob_px_eased`], both at the current elapsed time in sync,
+/// with zero slope at the crest and trough and faster shoulders from the
+/// cubic smoothstep easing. The legacy raw [`footer_hint_color`] /
+/// [`footer_hint_bob_px`] helpers stay unchanged for compatibility and tests.
+/// Writes `TextColor` and `UiTransform.translation` (as `-bob` on y, negative
+/// = upward on screen) only when they changed; scale, rotation and layout stay
+/// untouched.
 fn pulse_footer_hint(
     time: Res<Time>,
     mut q: Query<(&mut TextColor, &mut UiTransform), With<FooterHintText>>,
 ) {
     let t = time.elapsed_secs();
-    let want = footer_hint_color(t);
-    let bob = footer_hint_bob_px(t);
+    let want = footer_hint_color_eased(t);
+    let bob = footer_hint_bob_px_eased(t);
     let target = Val2::new(Val::Px(0.0), Val::Px(-bob));
     for (mut color, mut tr) in q.iter_mut() {
         if color.0 != want {
@@ -2686,14 +2863,18 @@ fn pulse_footer_hint(
 }
 
 /// Gently breathe the full-screen dark menu backdrop overlay's alpha via
-/// [`menu_backdrop_color`] at the current elapsed time, writing
-/// `BackgroundColor` only when it actually changed. RGB stays fixed warm
-/// near-black; menu content, dirt backdrop and all other UI stay untouched.
+/// [`menu_backdrop_color_eased`] at the current elapsed time, with zero slope
+/// at the alpha crest and trough and faster shoulders from the cubic
+/// smoothstep easing. The legacy raw [`menu_backdrop_color`] helper stays
+/// unchanged for compatibility and tests (and still supplies the static spawn
+/// colour). Writes `BackgroundColor` only when it actually changed. RGB stays
+/// fixed warm near-black; menu content, dirt backdrop and all other UI stay
+/// untouched.
 fn breathe_menu_backdrop(
     time: Res<Time>,
     mut overlays: Query<&mut BackgroundColor, With<MenuBackdropOverlay>>,
 ) {
-    let want = menu_backdrop_color(time.elapsed_secs());
+    let want = menu_backdrop_color_eased(time.elapsed_secs());
     for mut bg in &mut overlays {
         if bg.0 != want {
             bg.0 = want;
@@ -7169,6 +7350,538 @@ mod tests {
             assert_eq!(first.blue.to_bits(), second.blue.to_bits(), "t={t} blue");
             assert_eq!(first.alpha.to_bits(), second.alpha.to_bits(), "t={t} alpha");
         }
+    }
+
+    #[test]
+    fn wordmark_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let base = WORDMARK_TINT_BASE_RGB;
+        let crest = WORDMARK_TINT_CREST_RGB;
+        let amp = WORDMARK_BREATH_SCALE_AMP;
+        let rate = WORDMARK_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crossing_t = PI / rate;
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased_tint = wordmark_tint_eased(t);
+            let legacy_tint = wordmark_tint(t);
+            let eased_color = wordmark_color_eased(t).to_srgba();
+            let legacy_color = wordmark_color(t).to_srgba();
+            for ch in 0..3 {
+                assert!(
+                    (eased_tint[ch] - legacy_tint[ch]).abs() < 1e-6,
+                    "tint t={t} ch {ch}: eased {} vs legacy {}",
+                    eased_tint[ch],
+                    legacy_tint[ch]
+                );
+            }
+            assert!(
+                (eased_color.red - legacy_color.red).abs() < 1e-6,
+                "t={t} red: eased {} vs legacy {}",
+                eased_color.red,
+                legacy_color.red
+            );
+            assert!(
+                (eased_color.green - legacy_color.green).abs() < 1e-6,
+                "t={t} green: eased {} vs legacy {}",
+                eased_color.green,
+                legacy_color.green
+            );
+            assert!(
+                (eased_color.blue - legacy_color.blue).abs() < 1e-6,
+                "t={t} blue: eased {} vs legacy {}",
+                eased_color.blue,
+                legacy_color.blue
+            );
+            let eased_scale = wordmark_breath_scale_eased(t);
+            let legacy_scale = wordmark_breath_scale(t);
+            assert!(
+                (eased_scale - legacy_scale).abs() < 1e-6,
+                "scale t={t}: eased {eased_scale} vs legacy {legacy_scale}"
+            );
+        }
+
+        // Exact anchors: crest pure white at 1.025, trough base at 0.975,
+        // crossings at midpoint tint and scale 1.0.
+        let crest_tint = wordmark_tint_eased(crest_t);
+        let trough_tint = wordmark_tint_eased(trough_t);
+        for ch in 0..3 {
+            assert!(
+                (crest_tint[ch] - crest[ch]).abs() < 1e-5,
+                "crest tint ch {ch}: {} vs {}",
+                crest_tint[ch],
+                crest[ch]
+            );
+            assert!(
+                (trough_tint[ch] - base[ch]).abs() < 1e-5,
+                "trough tint ch {ch}: {} vs {}",
+                trough_tint[ch],
+                base[ch]
+            );
+            assert!(
+                (wordmark_tint_eased(0.0)[ch] - [0.95_f32, 0.95, 0.96][ch]).abs() < 1e-5,
+                "t=0 midpoint ch {ch}: {}",
+                wordmark_tint_eased(0.0)[ch]
+            );
+            assert!(
+                (wordmark_tint_eased(crossing_t)[ch] - [0.95_f32, 0.95, 0.96][ch]).abs() < 1e-5,
+                "crossing midpoint ch {ch}: {}",
+                wordmark_tint_eased(crossing_t)[ch]
+            );
+        }
+        assert!(
+            (wordmark_breath_scale_eased(crest_t) - 1.025).abs() < 1e-5,
+            "crest scale {}",
+            wordmark_breath_scale_eased(crest_t)
+        );
+        assert!(
+            (wordmark_breath_scale_eased(crest_t) - (1.0 + amp)).abs() < 1e-6,
+            "crest scale vs amp"
+        );
+        assert!(
+            (wordmark_breath_scale_eased(trough_t) - 0.975).abs() < 1e-5,
+            "trough scale {}",
+            wordmark_breath_scale_eased(trough_t)
+        );
+        assert!(
+            (wordmark_breath_scale_eased(trough_t) - (1.0 - amp)).abs() < 1e-6,
+            "trough scale vs amp"
+        );
+        assert!(
+            (wordmark_breath_scale_eased(crossing_t) - 1.0).abs() < 1e-6,
+            "crossing scale {}",
+            wordmark_breath_scale_eased(crossing_t)
+        );
+
+        // Smoothstep shoulders: upper eased tint/scale >= legacy, lower <=.
+        let upper_t = FRAC_PI_4 / rate;
+        let upper_tint = wordmark_tint_eased(upper_t);
+        let upper_tint_legacy = wordmark_tint(upper_t);
+        for ch in 0..3 {
+            assert!(
+                upper_tint[ch] >= upper_tint_legacy[ch] - 1e-6,
+                "upper tint ch {ch}: {} < legacy {}",
+                upper_tint[ch],
+                upper_tint_legacy[ch]
+            );
+        }
+        assert!(
+            wordmark_breath_scale_eased(upper_t) > wordmark_breath_scale(upper_t),
+            "upper scale not eased above legacy"
+        );
+        let lower_t = -FRAC_PI_4 / rate;
+        let lower_tint = wordmark_tint_eased(lower_t);
+        let lower_tint_legacy = wordmark_tint(lower_t);
+        for ch in 0..3 {
+            assert!(
+                lower_tint[ch] <= lower_tint_legacy[ch] + 1e-6,
+                "lower tint ch {ch}: {} > legacy {}",
+                lower_tint[ch],
+                lower_tint_legacy[ch]
+            );
+        }
+        assert!(
+            wordmark_breath_scale_eased(lower_t) < wordmark_breath_scale(lower_t),
+            "lower scale not eased below legacy"
+        );
+
+        // Non-finite time falls back to exact base tint, base colour and 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = wordmark_tint_eased(bad);
+            let color = wordmark_color_eased(bad).to_srgba();
+            for ch in 0..3 {
+                assert_eq!(tint[ch], base[ch], "tint fallback t={bad} ch {ch}");
+            }
+            assert_eq!(color.red, base[0], "color fallback t={bad} red");
+            assert_eq!(color.green, base[1], "color fallback t={bad} green");
+            assert_eq!(color.blue, base[2], "color fallback t={bad} blue");
+            assert_eq!(
+                wordmark_breath_scale_eased(bad),
+                1.0,
+                "scale fallback t={bad}"
+            );
+        }
+
+        // Sweep: finite, bounded, colour matches eased tint, deterministic.
+        for i in 0..=150 {
+            let t = i as f32;
+            let tint = wordmark_tint_eased(t);
+            let tint_again = wordmark_tint_eased(t);
+            let color = wordmark_color_eased(t).to_srgba();
+            for ch in 0..3 {
+                let lo = base[ch].min(crest[ch]) - 1e-5;
+                let hi = base[ch].max(crest[ch]) + 1e-5;
+                assert!(tint[ch].is_finite(), "non-finite tint at t={t} ch {ch}");
+                assert!(
+                    (lo..=hi).contains(&tint[ch]),
+                    "tint out of bounds t={t} ch {ch}: {}",
+                    tint[ch]
+                );
+                assert_eq!(tint[ch].to_bits(), tint_again[ch].to_bits());
+            }
+            let rgb = [color.red, color.green, color.blue];
+            for ch in 0..3 {
+                assert!(
+                    (rgb[ch] - tint[ch]).abs() < 1e-5,
+                    "color vs tint t={t} ch {ch}: {} vs {}",
+                    rgb[ch],
+                    tint[ch]
+                );
+            }
+            assert!((color.alpha - 1.0).abs() < 1e-6, "alpha t={t}");
+            let scale = wordmark_breath_scale_eased(t);
+            let scale_again = wordmark_breath_scale_eased(t);
+            assert!(scale.is_finite(), "non-finite scale at t={t}");
+            assert!(
+                (0.975 - 1e-5..=1.025 + 1e-5).contains(&scale),
+                "scale out of bounds at t={t}: {scale}"
+            );
+            assert_eq!(scale.to_bits(), scale_again.to_bits());
+        }
+    }
+
+    #[test]
+    fn footer_hint_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let base = FOOTER_HINT_TINT_BASE_RGB;
+        let crest = FOOTER_HINT_TINT_CREST_RGB;
+        let bob_amp = FOOTER_HINT_BOB_PX;
+        let rate = FOOTER_HINT_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crossing_t = PI / rate;
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased_tint = footer_hint_tint_eased(t);
+            let legacy_tint = footer_hint_tint(t);
+            let eased_color = footer_hint_color_eased(t).to_srgba();
+            let legacy_color = footer_hint_color(t).to_srgba();
+            for ch in 0..3 {
+                assert!(
+                    (eased_tint[ch] - legacy_tint[ch]).abs() < 1e-6,
+                    "tint t={t} ch {ch}: eased {} vs legacy {}",
+                    eased_tint[ch],
+                    legacy_tint[ch]
+                );
+            }
+            assert!(
+                (eased_color.red - legacy_color.red).abs() < 1e-6,
+                "t={t} red: eased {} vs legacy {}",
+                eased_color.red,
+                legacy_color.red
+            );
+            assert!(
+                (eased_color.green - legacy_color.green).abs() < 1e-6,
+                "t={t} green: eased {} vs legacy {}",
+                eased_color.green,
+                legacy_color.green
+            );
+            assert!(
+                (eased_color.blue - legacy_color.blue).abs() < 1e-6,
+                "t={t} blue: eased {} vs legacy {}",
+                eased_color.blue,
+                legacy_color.blue
+            );
+            let eased_bob = footer_hint_bob_px_eased(t);
+            let legacy_bob = footer_hint_bob_px(t);
+            assert!(
+                (eased_bob - legacy_bob).abs() < 1e-6,
+                "bob t={t}: eased {eased_bob} vs legacy {legacy_bob}"
+            );
+        }
+
+        // Exact anchors: crest cool grey at 1.5 px, trough muted grey at
+        // 0 px, crossings at midpoint tint and 0.75 px.
+        let crest_tint = footer_hint_tint_eased(crest_t);
+        let trough_tint = footer_hint_tint_eased(trough_t);
+        for ch in 0..3 {
+            assert!(
+                (crest_tint[ch] - crest[ch]).abs() < 1e-5,
+                "crest tint ch {ch}: {} vs {}",
+                crest_tint[ch],
+                crest[ch]
+            );
+            assert!(
+                (trough_tint[ch] - base[ch]).abs() < 1e-5,
+                "trough tint ch {ch}: {} vs {}",
+                trough_tint[ch],
+                base[ch]
+            );
+            assert!(
+                (footer_hint_tint_eased(0.0)[ch] - [0.735_f32, 0.745, 0.79][ch]).abs() < 1e-5,
+                "t=0 midpoint ch {ch}: {}",
+                footer_hint_tint_eased(0.0)[ch]
+            );
+            assert!(
+                (footer_hint_tint_eased(crossing_t)[ch] - [0.735_f32, 0.745, 0.79][ch]).abs()
+                    < 1e-5,
+                "crossing midpoint ch {ch}: {}",
+                footer_hint_tint_eased(crossing_t)[ch]
+            );
+        }
+        assert!(
+            (footer_hint_bob_px_eased(crest_t) - 1.5).abs() < 1e-5,
+            "crest bob {}",
+            footer_hint_bob_px_eased(crest_t)
+        );
+        assert!(
+            (footer_hint_bob_px_eased(crest_t) - bob_amp).abs() < 1e-6,
+            "crest bob vs amp"
+        );
+        assert!(
+            footer_hint_bob_px_eased(trough_t).abs() < 1e-6,
+            "trough bob {}",
+            footer_hint_bob_px_eased(trough_t)
+        );
+        assert!(
+            (footer_hint_bob_px_eased(crossing_t) - 0.75).abs() < 1e-6,
+            "crossing bob {}",
+            footer_hint_bob_px_eased(crossing_t)
+        );
+
+        // Smoothstep shoulders: upper eased tint/bob >= legacy, lower <=.
+        let upper_t = FRAC_PI_4 / rate;
+        let upper_tint = footer_hint_tint_eased(upper_t);
+        let upper_tint_legacy = footer_hint_tint(upper_t);
+        for ch in 0..3 {
+            assert!(
+                upper_tint[ch] >= upper_tint_legacy[ch] - 1e-6,
+                "upper tint ch {ch}: {} < legacy {}",
+                upper_tint[ch],
+                upper_tint_legacy[ch]
+            );
+        }
+        assert!(
+            footer_hint_bob_px_eased(upper_t) > footer_hint_bob_px(upper_t),
+            "upper bob not eased above legacy"
+        );
+        let lower_t = -FRAC_PI_4 / rate;
+        let lower_tint = footer_hint_tint_eased(lower_t);
+        let lower_tint_legacy = footer_hint_tint(lower_t);
+        for ch in 0..3 {
+            assert!(
+                lower_tint[ch] <= lower_tint_legacy[ch] + 1e-6,
+                "lower tint ch {ch}: {} > legacy {}",
+                lower_tint[ch],
+                lower_tint_legacy[ch]
+            );
+        }
+        assert!(
+            footer_hint_bob_px_eased(lower_t) < footer_hint_bob_px(lower_t),
+            "lower bob not eased below legacy"
+        );
+
+        // Non-finite time falls back to exact base tint, base colour and 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = footer_hint_tint_eased(bad);
+            let color = footer_hint_color_eased(bad).to_srgba();
+            for ch in 0..3 {
+                assert_eq!(tint[ch], base[ch], "tint fallback t={bad} ch {ch}");
+            }
+            assert_eq!(color.red, base[0], "color fallback t={bad} red");
+            assert_eq!(color.green, base[1], "color fallback t={bad} green");
+            assert_eq!(color.blue, base[2], "color fallback t={bad} blue");
+            assert_eq!(footer_hint_bob_px_eased(bad), 0.0, "bob fallback t={bad}");
+        }
+
+        // Sweep: finite, bounded, colour matches eased tint, deterministic.
+        for i in 0..=150 {
+            let t = i as f32;
+            let tint = footer_hint_tint_eased(t);
+            let tint_again = footer_hint_tint_eased(t);
+            let color = footer_hint_color_eased(t).to_srgba();
+            for ch in 0..3 {
+                let lo = base[ch].min(crest[ch]) - 1e-5;
+                let hi = base[ch].max(crest[ch]) + 1e-5;
+                assert!(tint[ch].is_finite(), "non-finite tint at t={t} ch {ch}");
+                assert!(
+                    (lo..=hi).contains(&tint[ch]),
+                    "tint out of bounds t={t} ch {ch}: {}",
+                    tint[ch]
+                );
+                assert_eq!(tint[ch].to_bits(), tint_again[ch].to_bits());
+            }
+            let rgb = [color.red, color.green, color.blue];
+            for ch in 0..3 {
+                assert!(
+                    (rgb[ch] - tint[ch]).abs() < 1e-5,
+                    "color vs tint t={t} ch {ch}: {} vs {}",
+                    rgb[ch],
+                    tint[ch]
+                );
+            }
+            assert!((color.alpha - 1.0).abs() < 1e-6, "alpha t={t}");
+            let bob = footer_hint_bob_px_eased(t);
+            let bob_again = footer_hint_bob_px_eased(t);
+            assert!(bob.is_finite(), "non-finite bob at t={t}");
+            assert!(
+                (-1e-6..=bob_amp + 1e-5).contains(&bob),
+                "bob out of bounds at t={t}: {bob}"
+            );
+            assert_eq!(bob.to_bits(), bob_again.to_bits());
+        }
+    }
+
+    #[test]
+    fn menu_backdrop_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let rgb = MENU_BACKDROP_RGB;
+        let base = MENU_BACKDROP_ALPHA_BASE;
+        let amp = MENU_BACKDROP_BREATH_AMP;
+        let rate = MENU_BACKDROP_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let crossing_t = PI / rate;
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased_alpha = menu_backdrop_alpha_eased(t);
+            let legacy_alpha = menu_backdrop_alpha(t);
+            assert!(
+                (eased_alpha - legacy_alpha).abs() < 1e-6,
+                "alpha t={t}: eased {eased_alpha} vs legacy {legacy_alpha}"
+            );
+            let eased_color = menu_backdrop_color_eased(t).to_srgba();
+            let legacy_color = menu_backdrop_color(t).to_srgba();
+            assert!(
+                (eased_color.alpha - legacy_color.alpha).abs() < 1e-6,
+                "color alpha t={t}: eased {} vs legacy {}",
+                eased_color.alpha,
+                legacy_color.alpha
+            );
+            assert!(
+                (eased_color.alpha - eased_alpha).abs() < 1e-6,
+                "color vs alpha t={t}: {} vs {}",
+                eased_color.alpha,
+                eased_alpha
+            );
+        }
+
+        // Exact anchors: crest 0.45, trough 0.35, t=0/crossing 0.40.
+        assert!(
+            (menu_backdrop_alpha_eased(crest_t) - 0.45).abs() < 1e-5,
+            "crest alpha {}",
+            menu_backdrop_alpha_eased(crest_t)
+        );
+        assert!(
+            (menu_backdrop_alpha_eased(crest_t) - (base + amp)).abs() < 1e-6,
+            "crest alpha vs base+amp"
+        );
+        assert!(
+            (menu_backdrop_alpha_eased(trough_t) - 0.35).abs() < 1e-5,
+            "trough alpha {}",
+            menu_backdrop_alpha_eased(trough_t)
+        );
+        assert!(
+            (menu_backdrop_alpha_eased(trough_t) - (base - amp)).abs() < 1e-6,
+            "trough alpha vs base-amp"
+        );
+        assert!(
+            (menu_backdrop_alpha_eased(0.0) - 0.40).abs() < 1e-6,
+            "t=0 alpha {}",
+            menu_backdrop_alpha_eased(0.0)
+        );
+        assert!(
+            (menu_backdrop_alpha_eased(crossing_t) - 0.40).abs() < 1e-6,
+            "crossing alpha {}",
+            menu_backdrop_alpha_eased(crossing_t)
+        );
+
+        // Fixed RGB channels survive the eased wrapper, alpha stays layered.
+        for t in [0.0_f32, 0.31, crest_t, trough_t, crossing_t] {
+            let color = menu_backdrop_color_eased(t).to_srgba();
+            assert!((color.red - rgb[0]).abs() < 1e-6, "t={t} red {}", color.red);
+            assert!(
+                (color.green - rgb[1]).abs() < 1e-6,
+                "t={t} green {}",
+                color.green
+            );
+            assert!(
+                (color.blue - rgb[2]).abs() < 1e-6,
+                "t={t} blue {}",
+                color.blue
+            );
+            assert!(
+                (color.alpha - menu_backdrop_alpha_eased(t)).abs() < 1e-6,
+                "t={t} alpha {} vs {}",
+                color.alpha,
+                menu_backdrop_alpha_eased(t)
+            );
+        }
+
+        // Smoothstep shoulders: upper eased alpha above legacy and bounded,
+        // lower eased alpha below legacy and bounded.
+        let upper_t = FRAC_PI_4 / rate;
+        let upper_eased = menu_backdrop_alpha_eased(upper_t);
+        let upper_legacy = menu_backdrop_alpha(upper_t);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper shoulder t={upper_t}: eased {upper_eased} not above legacy {upper_legacy}"
+        );
+        assert!(
+            upper_eased <= 0.45 + 1e-5,
+            "upper shoulder out of bounds: {upper_eased}"
+        );
+        let lower_t = -FRAC_PI_4 / rate;
+        let lower_eased = menu_backdrop_alpha_eased(lower_t);
+        let lower_legacy = menu_backdrop_alpha(lower_t);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower shoulder t={lower_t}: eased {lower_eased} not below legacy {lower_legacy}"
+        );
+        assert!(
+            lower_eased >= 0.35 - 1e-5,
+            "lower shoulder out of bounds: {lower_eased}"
+        );
+
+        // Non-finite time falls back to exact base alpha 0.40 and base RGB.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                menu_backdrop_alpha_eased(bad),
+                base,
+                "alpha fallback t={bad}"
+            );
+            let color = menu_backdrop_color_eased(bad).to_srgba();
+            assert_eq!(color.red, rgb[0], "color fallback t={bad} red");
+            assert_eq!(color.green, rgb[1], "color fallback t={bad} green");
+            assert_eq!(color.blue, rgb[2], "color fallback t={bad} blue");
+            assert_eq!(color.alpha, base, "color fallback t={bad} alpha");
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        for i in 0..=200 {
+            let t = i as f32;
+            let got = menu_backdrop_alpha_eased(t);
+            let again = menu_backdrop_alpha_eased(t);
+            assert!(got.is_finite(), "non-finite alpha at t={t}");
+            assert!(
+                (0.35 - 1e-5..=0.45 + 1e-5).contains(&got),
+                "alpha out of bounds at t={t}: {got}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic t={t}");
+        }
+
+        // Spawn parity: the static spawn colour equals the eased colour at
+        // t = 0 (both sit at base alpha 0.40).
+        let spawn = menu_backdrop_color(0.0).to_srgba();
+        let eased = menu_backdrop_color_eased(0.0).to_srgba();
+        assert!(
+            (spawn.alpha - 0.40).abs() < 1e-6,
+            "spawn alpha {}",
+            spawn.alpha
+        );
+        assert!(
+            (eased.alpha - 0.40).abs() < 1e-6,
+            "eased alpha {}",
+            eased.alpha
+        );
+        assert_eq!(spawn.red.to_bits(), eased.red.to_bits(), "spawn red");
+        assert_eq!(spawn.green.to_bits(), eased.green.to_bits(), "spawn green");
+        assert_eq!(spawn.blue.to_bits(), eased.blue.to_bits(), "spawn blue");
+        assert_eq!(spawn.alpha.to_bits(), eased.alpha.to_bits(), "spawn alpha");
     }
 
     #[test]
