@@ -1505,6 +1505,34 @@ fn scaled_count(base: u32, density: f32) -> u32 {
     ((base as f32 * density).round() as u32).max(1)
 }
 
+/// Maximum simulation step (seconds) for a single frame of VFX updates.
+/// Positive finite frame deltas are capped here so a long hitch cannot step
+/// particles, decals, or hit-pops far past their lifetimes in one jump.
+pub const VFX_MAX_DT_S: f32 = 0.05;
+
+/// Sanitize a raw frame delta (seconds) for the VFX simulation.
+///
+/// Rules:
+/// - A finite, strictly positive `raw_dt` is capped at [`VFX_MAX_DT_S`].
+/// - Anything else (NaN, either infinity, zero, negative zero, or any
+///   negative value) yields exactly `0.0`, pausing VFX simulation for the
+///   frame.
+///
+/// Non-finite and non-positive deltas must map to zero instead of going
+/// through `f32::min`: Rust's `f32::min` ignores NaN and returns the other
+/// operand, so a NaN delta would silently become the full [`VFX_MAX_DT_S`]
+/// cap, while a negative delta passes through unchanged, aging particles
+/// backwards and growing velocities via a negative drag exponent. A zero step
+/// keeps every per-frame update neutral: ages add zero, drag multiplies by
+/// `exp(0) == 1`, positions do not move, and timers hold their state.
+pub fn vfx_frame_dt(raw_dt: f32) -> f32 {
+    if raw_dt.is_finite() && raw_dt > 0.0 {
+        raw_dt.min(VFX_MAX_DT_S)
+    } else {
+        0.0
+    }
+}
+
 /// Vertical speed (m/s, negative = falling) at which a landing starts to
 /// raise dust. Walk-off step-downs land around 2 m/s (the audio `LandSoft`
 /// threshold) and puffs on every stair would read as noise; -4 m/s sits
@@ -2847,7 +2875,7 @@ fn update_vfx(
     mut mesh_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let dt = time.delta_secs().min(0.05);
+    let dt = vfx_frame_dt(time.delta_secs());
     state.frame = state.frame.wrapping_add(1);
     // Recolor the shared muzzle-flash materials in place when the equipped
     // weapon changes (one string compare per frame; alloc only on change).
@@ -3920,6 +3948,109 @@ mod tests {
             landing_dust_scale_eased(-7.3).to_bits(),
             landing_dust_scale_eased(-7.3).to_bits()
         );
+    }
+
+    #[test]
+    fn vfx_frame_dt_clamps_positive_finite_delta() {
+        assert_eq!(VFX_MAX_DT_S, 0.05);
+        for raw in [0.001_f32, 1.0 / 60.0, 0.049, 0.05] {
+            assert_eq!(
+                vfx_frame_dt(raw).to_bits(),
+                raw.to_bits(),
+                "raw {raw} must pass through unchanged"
+            );
+        }
+        for raw in [0.0501_f32, 0.1, 1.0, 100.0, f32::MAX] {
+            assert_eq!(
+                vfx_frame_dt(raw).to_bits(),
+                VFX_MAX_DT_S.to_bits(),
+                "raw {raw} must clamp to VFX_MAX_DT_S"
+            );
+        }
+        // Deterministic.
+        for raw in [0.001_f32, 0.02, 0.05, 0.2, 10.0] {
+            assert_eq!(
+                vfx_frame_dt(raw).to_bits(),
+                vfx_frame_dt(raw).to_bits(),
+                "raw {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn vfx_frame_dt_zeros_non_finite_and_non_positive() {
+        for raw in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+            -0.0001,
+            -1.0 / 60.0,
+            -1.0,
+            -1e30,
+        ] {
+            assert_eq!(
+                vfx_frame_dt(raw).to_bits(),
+                0.0_f32.to_bits(),
+                "raw {raw} must yield a zero step"
+            );
+        }
+        // NaN in particular must never turn into the 0.05 cap.
+        assert_ne!(
+            vfx_frame_dt(f32::NAN).to_bits(),
+            VFX_MAX_DT_S.to_bits(),
+            "NaN must not fall through to the cap"
+        );
+        // Deterministic.
+        for raw in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.5] {
+            assert_eq!(
+                vfx_frame_dt(raw).to_bits(),
+                vfx_frame_dt(raw).to_bits(),
+                "raw {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn vfx_frame_dt_keeps_particle_age_and_velocity_bounded() {
+        let drag = 1.5_f32;
+        for raw in [f32::NAN, f32::NEG_INFINITY, -0.5, 0.0] {
+            let dt = vfx_frame_dt(raw);
+            assert_eq!(dt.to_bits(), 0.0_f32.to_bits(), "raw {raw}");
+            let age = 0.1_f32;
+            let vel = 2.0_f32;
+            assert_eq!((age + dt).to_bits(), age.to_bits(), "raw {raw}");
+            assert_eq!(
+                (vel * (-drag * dt).exp()).to_bits(),
+                vel.to_bits(),
+                "raw {raw}"
+            );
+        }
+        // A large positive delta is capped, so the step stays bounded.
+        let dt = vfx_frame_dt(0.1);
+        assert_eq!(dt.to_bits(), VFX_MAX_DT_S.to_bits());
+        let age = 0.1_f32;
+        let vel = 2.0_f32;
+        let stepped_age = age + dt;
+        assert!(
+            (stepped_age - 0.15).abs() < 1e-6,
+            "stepped age {stepped_age} should be 0.15"
+        );
+        let dragged = vel * (-drag * dt).exp();
+        assert!(dragged < vel && dragged.is_finite(), "dragged {dragged}");
+        // Repeated nominal frames keep age finite and non-decreasing.
+        let mut age = 0.1_f32;
+        for _ in 0..120 {
+            let prev = age;
+            let dt = vfx_frame_dt(1.0 / 60.0);
+            age += dt;
+            assert!(age.is_finite());
+            assert!(age >= prev);
+        }
+        // Deterministic.
+        let repeated = vfx_frame_dt(0.1).to_bits();
+        assert_eq!(repeated, vfx_frame_dt(0.1).to_bits());
     }
 
     #[test]
