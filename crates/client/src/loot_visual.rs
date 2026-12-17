@@ -102,6 +102,13 @@
 //! can pick up rocks noticeably livelier while every other slot stays at
 //! 1.0x; the per-weapon wobble scale composes underneath and spin, bob,
 //! scale, lift and beam behaviour are unchanged.
+//!
+//! Stable animation phase: every crate's bob, wobble and spin and every
+//! beacon's float and shimmer are driven by [`loot_anim_phase`]`(loot_id)`
+//! (spaced by [`LOOT_PHASE_STEP`] radians), derived from the item's stable
+//! server-assigned `loot_id` rather than its mutable pool slot index, so
+//! picking up or despawning one item never re-phases the remaining crates or
+//! beacons.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -827,6 +834,35 @@ fn setup_loot_visuals(
     assets.beam_materials = beam_mats;
 }
 
+/// Per-item animation phase step in radians, matching the original slot-index
+/// spacing (`slot_index * 0.9`) so the first few fresh items (`loot_id`
+/// 0, 1, 2, ...) keep the same spacing as before.
+pub const LOOT_PHASE_STEP: f32 = 0.9;
+
+/// Stable animation phase (radians, always finite and wrapped into
+/// `[0.0, TAU)`) for the loot item with the server-assigned `loot_id`.
+///
+/// The crate bob, two-axis wobble, Y spin, beacon float and beacon shimmer
+/// all take this phase instead of the pooled slot index, so a crate and its
+/// beam keep their phase for their whole lifetime. Previously
+/// `update_loot_visuals` used `slot_index as f32 * 0.9`; picking up or
+/// despawning any item shifts the items after it down one slot in
+/// `local.loot_items`, which made every remaining crate/beam after the
+/// removed one jump to the previous slot's animation phase. Deriving the
+/// phase from the stable id removes that re-phasing while keeping the
+/// legacy spacing for fresh ids (0, 1, 2, ...). Large ids wrap cleanly via
+/// f64 modulo so the result stays bounded and precise. Pure and
+/// deterministic.
+pub fn loot_anim_phase(loot_id: u32) -> f32 {
+    let raw = loot_id as f64 * LOOT_PHASE_STEP as f64;
+    let wrapped = (raw % std::f64::consts::TAU) as f32 % std::f32::consts::TAU;
+    if wrapped.is_finite() {
+        wrapped.abs()
+    } else {
+        0.0
+    }
+}
+
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)
 fn update_loot_visuals(
     time: Res<Time>,
@@ -878,7 +914,11 @@ fn update_loot_visuals(
     let paired = crates.iter_mut().zip(beams.iter_mut());
     for (i, ((mut tf, mut vis, mut mat), (mut btf, mut bvis, mut bmat))) in paired.enumerate() {
         if let Some(item) = items.get(i) {
-            let phase = i as f32 * 0.9;
+            // Animation phase is keyed on the item's stable server-assigned
+            // `loot_id`, not the pool slot `i`, so pickups/despawns that
+            // reindex `local.loot_items` never re-phase the remaining
+            // crates/beacons.
+            let phase = loot_anim_phase(item.loot_id);
             let anchor = loot_world_pos(item.pos_cm);
             let highlighted = nearest == Some(i);
             // The highlighted slot's crate, lift and beam breathe together at
@@ -1250,6 +1290,153 @@ mod tests {
         assert_eq!(loot_spin_y(0.0, 0.25), 0.25);
         assert_eq!(loot_spin_y(f32::NAN, 0.25), 0.0);
         assert_eq!(loot_spin_y(1.0, f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn loot_anim_phase_is_bounded_deterministic_and_matches_legacy_spacing() {
+        let tau = std::f32::consts::TAU;
+        assert_eq!(loot_anim_phase(0), 0.0);
+        let expected_small = [0.9_f32, 1.8, 2.7, 3.6, 4.5, 5.4];
+        for (idx, expected) in expected_small.iter().enumerate() {
+            let got = loot_anim_phase(idx as u32 + 1);
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "loot_id {} phase {got} != {expected}",
+                idx + 1
+            );
+        }
+        // Wraps once past TAU: 7 * 0.9 = 6.3 -> 6.3 % TAU ~= 0.0168, and
+        // 8 * 0.9 = 7.2 -> 7.2 % TAU ~= 0.9168.
+        let wrapped_seven = loot_anim_phase(7);
+        let expected_seven = 6.3_f32 % tau;
+        assert!(
+            (wrapped_seven - expected_seven).abs() < 1e-5,
+            "loot_id 7 phase {wrapped_seven} != {expected_seven}"
+        );
+        assert!(
+            wrapped_seven < tau,
+            "wrapped phase {wrapped_seven} must be < TAU"
+        );
+        let wrapped = loot_anim_phase(8);
+        let expected_wrapped = 7.2_f32 % tau;
+        assert!(
+            (wrapped - expected_wrapped).abs() < 1e-5,
+            "loot_id 8 phase {wrapped} != {expected_wrapped}"
+        );
+        assert!(wrapped < tau, "wrapped phase {wrapped} must be < TAU");
+        // Every id in a wide sweep is finite and bounded in [0, TAU).
+        for id in 0..=1000_u32 {
+            let p = loot_anim_phase(id);
+            assert!(p.is_finite(), "loot_id {id} phase {p} not finite");
+            assert!(
+                (0.0..tau).contains(&p),
+                "loot_id {id} phase {p} outside [0, TAU)"
+            );
+            // Determinism: repeated calls return the same bits.
+            assert_eq!(p.to_bits(), loot_anim_phase(id).to_bits());
+        }
+        // The largest possible id stays finite and bounded.
+        let max_phase = loot_anim_phase(u32::MAX);
+        assert!(max_phase.is_finite(), "u32::MAX phase not finite");
+        assert!(
+            (0.0..tau).contains(&max_phase),
+            "u32::MAX phase {max_phase} outside [0, TAU)"
+        );
+        assert_eq!(max_phase.to_bits(), loot_anim_phase(u32::MAX).to_bits());
+    }
+
+    #[test]
+    fn loot_anim_phase_keeps_remaining_items_stable_after_pickup() {
+        let mut items = vec![10_u32, 20, 30];
+        let before: Vec<f32> = items.iter().map(|id| loot_anim_phase(*id)).collect();
+
+        // Pick up the first item: later items shift down one slot index.
+        let mut after_first = items.clone();
+        after_first.retain(|id| *id != items[0]);
+        assert_eq!(after_first, vec![20, 30]);
+        let phases_first: Vec<f32> = after_first.iter().map(|id| loot_anim_phase(*id)).collect();
+        assert_eq!(phases_first, vec![before[1], before[2]]);
+        // The legacy slot-index phase would have popped both remaining
+        // crates/beams to the phases of the previous slots (0.0 and 0.9).
+        assert!(before[1].abs() > 1e-6);
+        assert!((before[2] - 0.9).abs() > 1e-6);
+        assert!((loot_anim_phase(20) - 0.0_f32 * 0.9).abs() > 1e-6);
+        assert!((loot_anim_phase(30) - 1.0_f32 * 0.9).abs() > 1e-6);
+
+        // Pick up the middle item: item 30 keeps its phase at its new slot.
+        let mut after_middle = items.clone();
+        after_middle.retain(|id| *id != 20);
+        assert_eq!(after_middle, vec![10, 30]);
+        let phases_middle: Vec<f32> = after_middle.iter().map(|id| loot_anim_phase(*id)).collect();
+        assert_eq!(phases_middle, vec![before[0], before[2]]);
+
+        // Pick up the last item: the remaining phases are unchanged.
+        items.retain(|id| *id != 30);
+        let phases_last: Vec<f32> = items.iter().map(|id| loot_anim_phase(*id)).collect();
+        assert_eq!(phases_last, vec![before[0], before[1]]);
+
+        // Empty list yields no phases.
+        let mut empty = after_middle;
+        empty.clear();
+        assert!(empty.iter().map(|id| loot_anim_phase(*id)).next().is_none());
+
+        // Determinism across repeated simulations.
+        let repeat: Vec<f32> = [20_u32, 30].iter().map(|id| loot_anim_phase(*id)).collect();
+        assert_eq!(repeat, phases_first);
+    }
+
+    #[test]
+    fn loot_stable_phase_preserves_animation_offsets_for_reordered_items() {
+        let ids = [1_u32, 3, 7, 12];
+        let times = [0.0_f32, 0.37, 1.9, 4.2];
+        for id in ids {
+            let stable = loot_anim_phase(id);
+            let mut legacy_differs = false;
+            // The same item sitting at slot indices 0, 1, or 2 of the items
+            // list (simulated by padding with preceding items) must produce
+            // identical animation offsets because the phase comes from the id.
+            let lists: [Vec<u32>; 3] = [vec![id], vec![99, id], vec![99, 98, id]];
+            for list in &lists {
+                let (slot, item_id) = list
+                    .iter()
+                    .enumerate()
+                    .find(|(_, other)| **other == id)
+                    .map(|(slot, other)| (slot, *other))
+                    .expect("item present in simulated list");
+                let phase = loot_anim_phase(item_id);
+                let legacy_phase = slot as f32 * 0.9;
+                if (legacy_phase - stable).abs() > 1e-6 {
+                    legacy_differs = true;
+                }
+                for t in times {
+                    let bob = loot_bob(t, phase);
+                    let (tilt_x, tilt_z) = loot_wobble(t, phase);
+                    let spin = loot_spin_y(t, phase);
+                    let float = loot_beam_float(t, phase);
+                    assert!(bob.is_finite() && tilt_x.is_finite() && tilt_z.is_finite());
+                    assert!(spin.is_finite() && float.is_finite());
+                    // Stable phase == phase derived from the id regardless of
+                    // which slot the item currently occupies.
+                    assert_eq!(phase.to_bits(), stable.to_bits());
+                    assert_eq!(bob, loot_bob(t, stable));
+                    assert_eq!((tilt_x, tilt_z), loot_wobble(t, stable));
+                    assert_eq!(spin, loot_spin_y(t, stable));
+                    assert_eq!(float, loot_beam_float(t, stable));
+                    // Determinism.
+                    assert_eq!(bob, loot_bob(t, phase));
+                    assert_eq!((tilt_x, tilt_z), loot_wobble(t, phase));
+                    assert_eq!(spin, loot_spin_y(t, phase));
+                    assert_eq!(float, loot_beam_float(t, phase));
+                }
+            }
+            // The old slot-index phase differs from the stable phase for
+            // moved items, documenting the pop this fix removes.
+            assert!(
+                legacy_differs,
+                "loot_id {id}: legacy slot phase unexpectedly equals stable phase everywhere"
+            );
+            assert!(stable > 0.0 && stable < std::f32::consts::TAU);
+        }
     }
 
     #[test]
