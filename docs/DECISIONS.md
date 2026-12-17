@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1124)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1126)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9302,6 +9302,25 @@
   help; line 6 starts `gfx: F2 quality`; no `\r`; deterministic repeated
   equality; custom bindings keep lines 4/5 identical with gfx final) added;
   1074 tests at merge (1073 baseline + 1).
+- **Controls screen pointer line gamepad lock note (#1126)**: `menu.rs`
+  usability/discoverability gap: #1114/#1116 added automatic pointer capture
+  with a controller connected and gamepad South (A) recapture after Esc (the
+  resume hint now reads `CLICK OR PRESS A TO CAPTURE MOUSE` with a
+  controller), but the Controls screen still said only `Mouse: click to
+  lock / Esc to unlock`. `controls_lines` (~lines 215-238) keeps the same 19
+  lines in the same order, changing only line ~232 from `Mouse: click to
+  lock / Esc to unlock` to `Mouse: click to lock / Esc to unlock  |
+  Gamepad: A locks` (two spaces around `|`; other 18 lines unchanged). The
+  doc comment (~lines 202-214) notes the pointer line also mentions gamepad
+  A locks and recaptures the pointer, keeping all existing notes. The
+  Controls panel renders the joined lines in the auto-sized `panel_node()`;
+  no layout or gameplay change. Existing controls tests pass unchanged; test
+  `controls_lines_document_pointer_capture_line` (~line 4578: exact line
+  once and tokens `Mouse: click to lock`/`Esc to unlock`/`Gamepad: A
+  locks`, placed after `Help: ` and before `Gamepad: LeftStick`,
+  single-line no `\n`/`\r`, deterministic repeated equality, custom keyboard
+  `KeyBindings` keep the exact line and line count) added; 1075 tests at
+  merge (1074 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
