@@ -237,6 +237,8 @@ fn main() {
 /// `BR_BENCH_SECONDS=20` — collect frame-time samples for N seconds, print
 /// avg/p50/p95/max + FPS to stderr, then exit. Used by docs/PERF.md
 /// low-end simulation runs (`taskset -c 0,1`, 720p window).
+/// The value must be a finite positive number of seconds; non-finite, zero,
+/// or negative values silently disable the bench (see [`parse_bench_seconds`]).
 #[derive(Resource)]
 struct BenchState {
     deadline_s: f32,
@@ -244,16 +246,32 @@ struct BenchState {
     samples_ms: Vec<f32>,
 }
 
-fn install_bench(app: &mut App) {
-    let Ok(secs) = std::env::var("BR_BENCH_SECONDS") else {
-        return;
-    };
-    let Ok(secs) = secs.parse::<f32>() else {
-        return;
-    };
-    if secs <= 0.0 {
-        return;
+/// Parse the `BR_BENCH_SECONDS` duration (in seconds) into a usable bench
+/// deadline.
+///
+/// Leading and trailing whitespace is trimmed before parsing. Only finite
+/// positive values are accepted. `NaN` and `+/-inf` (including overflowing
+/// literals such as `1e999`, which parse to `inf`) must be rejected because a
+/// non-finite `deadline_s` is never reached by the finite accumulated elapsed
+/// time in `bench_tick`, which would hang the bench run forever instead of
+/// auto-exiting and printing stats. Empty, malformed, zero, and negative
+/// inputs also return `None` so the bench is silently disabled.
+pub fn parse_bench_seconds(raw: &str) -> Option<f32> {
+    let secs = raw.trim().parse::<f32>().ok()?;
+    if secs.is_finite() && secs > 0.0 {
+        Some(secs)
+    } else {
+        None
     }
+}
+
+fn install_bench(app: &mut App) {
+    let Ok(raw) = std::env::var("BR_BENCH_SECONDS") else {
+        return;
+    };
+    let Some(secs) = parse_bench_seconds(&raw) else {
+        return;
+    };
     eprintln!("[bench] running {secs}s, collecting frame times...");
     app.insert_resource(BenchState {
         deadline_s: secs,
@@ -290,5 +308,94 @@ fn bench_tick(time: Res<Time>, mut bench: ResMut<BenchState>, mut exit: MessageW
             eprintln!("[bench] no samples collected");
         }
         exit.write(AppExit::Success);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bench_seconds_accepts_positive_finite() {
+        assert_eq!(parse_bench_seconds("20"), Some(20.0));
+        assert_eq!(parse_bench_seconds("0.5"), Some(0.5));
+        assert_eq!(parse_bench_seconds("1e3"), Some(1000.0));
+        assert_eq!(parse_bench_seconds(" 5 "), Some(5.0));
+        assert_eq!(parse_bench_seconds("0.0001"), Some(0.0001_f32));
+        assert_eq!(parse_bench_seconds("150.0"), Some(150.0));
+        // Deterministic: repeated calls return the same value.
+        for raw in ["20", "0.5", "1e3", " 5 ", "0.0001", "150.0"] {
+            assert_eq!(parse_bench_seconds(raw), parse_bench_seconds(raw));
+        }
+    }
+
+    #[test]
+    fn parse_bench_seconds_rejects_invalid_nonpositive_and_nonfinite() {
+        for raw in [
+            "",
+            " ",
+            "abc",
+            "0",
+            "0.0",
+            "-0.0",
+            "-1",
+            "-250.5",
+            "NaN",
+            "nan",
+            "NAN",
+            "inf",
+            "+inf",
+            "-inf",
+            "infinity",
+            "Infinity",
+            "-infinity",
+            "1e999",
+            "-1e999",
+        ] {
+            assert_eq!(parse_bench_seconds(raw), None, "raw = {raw:?}");
+            assert_eq!(parse_bench_seconds(raw), None, "raw = {raw:?}");
+        }
+    }
+
+    #[test]
+    fn parse_bench_seconds_results_always_finite_positive() {
+        let valid = ["20", "0.5", "1e3", " 5 ", "0.0001", "150.0", "0.25", "7"];
+        let invalid = [
+            "",
+            " ",
+            "abc",
+            "0",
+            "0.0",
+            "-0.0",
+            "-1",
+            "-250.5",
+            "NaN",
+            "nan",
+            "NAN",
+            "inf",
+            "+inf",
+            "-inf",
+            "infinity",
+            "Infinity",
+            "-infinity",
+            "1e999",
+            "-1e999",
+        ];
+        for raw in valid.iter().chain(invalid.iter()) {
+            if let Some(v) = parse_bench_seconds(raw) {
+                assert!(v.is_finite(), "raw = {raw:?} produced non-finite {v}");
+                assert!(v > 0.0, "raw = {raw:?} produced non-positive {v}");
+            } else {
+                assert!(invalid.contains(raw), "valid raw = {raw:?} was rejected");
+            }
+        }
+        for raw in valid {
+            let expected: f32 = raw.trim().parse().expect("valid decimal");
+            assert!(expected.is_finite() && expected > 0.0);
+            assert_eq!(parse_bench_seconds(raw), Some(expected), "raw = {raw:?}");
+        }
+        // The original inputs that hung the bench runner.
+        assert_eq!(parse_bench_seconds("NaN"), None);
+        assert_eq!(parse_bench_seconds("inf"), None);
     }
 }
