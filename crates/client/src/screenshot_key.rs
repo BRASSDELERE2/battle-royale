@@ -162,6 +162,58 @@ pub fn screenshot_toast_line(file_name: &str) -> String {
     format!("Screenshot saved: {file_name}")
 }
 
+/// Build the failure line shown in the screenshot toast when a capture cannot
+/// be prepared, e.g. `" disk full "` becomes `"Screenshot failed: disk full"`.
+/// Trims surrounding whitespace from `reason`; an empty trimmed reason yields
+/// the bare `"Screenshot failed"` line. Deterministic, adds no newlines.
+pub fn screenshot_error_line(reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        "Screenshot failed".to_string()
+    } else {
+        format!("Screenshot failed: {trimmed}")
+    }
+}
+
+/// Outcome of planning an F12 screenshot press once directory preparation has
+/// been attempted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenshotArm {
+    /// Directory preparation succeeded: queue a capture to `file_name` and
+    /// advance the screenshot counter to `next`.
+    Capture {
+        /// Proposed capture file name, e.g. `shot_0001.png`.
+        file_name: String,
+        /// Counter value after this capture, saturating at `u32::MAX`.
+        next: u32,
+    },
+    /// Directory preparation failed: queue no capture, leave the counter
+    /// unchanged, and arm the toast with `toast_line`.
+    Refused {
+        /// Error line to show in the screenshot toast.
+        toast_line: String,
+    },
+}
+
+/// Decide how an F12 screenshot press should proceed for `next_index` given
+/// the result of directory preparation. When `dir_error` is `None` the press
+/// plans a [`ScreenshotArm::Capture`] with `file_name` from
+/// [`screenshot_file_name`]`(next_index)` and `next` as
+/// `next_index.saturating_add(1)`; when it is `Some(err)` the press plans a
+/// [`ScreenshotArm::Refused`] carrying [`screenshot_error_line`]`(err)` and
+/// leaves the counter untouched. Pure and deterministic.
+pub fn screenshot_arm_plan(next_index: u32, dir_error: Option<&str>) -> ScreenshotArm {
+    match dir_error {
+        None => ScreenshotArm::Capture {
+            file_name: screenshot_file_name(next_index),
+            next: next_index.saturating_add(1),
+        },
+        Some(err) => ScreenshotArm::Refused {
+            toast_line: screenshot_error_line(err),
+        },
+    }
+}
+
 /// Opacity of the screenshot toast for the remaining `timer` seconds (as a
 /// value in `[0.0, 1.0]`). Non-finite or non-positive timers yield `0.0`.
 /// While `timer` is at or above [`SCREENSHOT_TOAST_FADE_S`] the toast is fully
@@ -577,7 +629,9 @@ fn spawn_screenshot_toast(mut commands: Commands) {
 /// Update: on F12, allocate the next numbered file under [`SCREENSHOT_DIR`]
 /// and queue a primary-window capture to it. Runs on every screen and only
 /// on the press edge (`just_pressed`), so holding F12 takes one shot. Also
-/// arms the confirmation toast with the new file name.
+/// arms the confirmation toast with the new file name. If creating
+/// [`SCREENSHOT_DIR`] fails, leaves the counter unchanged, queues no capture,
+/// and arms an explicit failure toast instead.
 fn screenshot_hotkey(
     keys: Res<ButtonInput<KeyCode>>,
     mut counter: ResMut<ScreenshotCounter>,
@@ -588,11 +642,18 @@ fn screenshot_hotkey(
         return;
     }
     let dir = std::path::Path::new(SCREENSHOT_DIR);
-    let _ = std::fs::create_dir_all(dir);
-    let name = screenshot_file_name(counter.next);
-    counter.next = counter.next.saturating_add(1);
-    let toast_line = screenshot_toast_line(&name);
-    let path = dir.join(name);
+    let dir_error = std::fs::create_dir_all(dir).err().map(|e| e.to_string());
+    let (file_name, next) = match screenshot_arm_plan(counter.next, dir_error.as_deref()) {
+        ScreenshotArm::Capture { file_name, next } => (file_name, next),
+        ScreenshotArm::Refused { toast_line } => {
+            toast.text = toast_line;
+            toast.timer = SCREENSHOT_TOAST_S;
+            return;
+        }
+    };
+    counter.next = next;
+    let toast_line = screenshot_toast_line(&file_name);
+    let path = dir.join(&file_name);
     eprintln!("screenshot: {}", path.display());
     commands
         .spawn(Screenshot::primary_window())
@@ -767,6 +828,87 @@ mod tests {
     #[test]
     fn round_trip_file_name_to_next_index() {
         assert_eq!(next_index_from_names(&[screenshot_file_name(7)]), 8);
+    }
+
+    #[test]
+    fn screenshot_error_line_formats_reason_and_guards_empty() {
+        assert_eq!(screenshot_error_line(""), "Screenshot failed");
+        assert_eq!(screenshot_error_line("   "), "Screenshot failed");
+        assert_eq!(screenshot_error_line("\t\n"), "Screenshot failed");
+        assert_eq!(
+            screenshot_error_line("Access is denied."),
+            "Screenshot failed: Access is denied."
+        );
+        assert_eq!(
+            screenshot_error_line("  disk full  "),
+            "Screenshot failed: disk full"
+        );
+        // Deterministic repeat and no added newline characters.
+        for reason in ["", "   ", "Access is denied.", "  disk full  "] {
+            let first = screenshot_error_line(reason);
+            let second = screenshot_error_line(reason);
+            assert_eq!(first, second);
+            assert!(!first.contains('\n') && !first.contains('\r'));
+        }
+    }
+
+    #[test]
+    fn screenshot_arm_plan_captures_and_saturates_index() {
+        assert_eq!(
+            screenshot_arm_plan(1, None),
+            ScreenshotArm::Capture {
+                file_name: "shot_0001.png".to_string(),
+                next: 2,
+            }
+        );
+        assert_eq!(
+            screenshot_arm_plan(9999, None),
+            ScreenshotArm::Capture {
+                file_name: "shot_9999.png".to_string(),
+                next: 10000,
+            }
+        );
+        match screenshot_arm_plan(u32::MAX, None) {
+            ScreenshotArm::Capture { file_name, next } => {
+                assert_eq!(file_name, screenshot_file_name(u32::MAX));
+                assert_eq!(next, u32::MAX);
+            }
+            other => panic!("expected capture at u32::MAX, got {other:?}"),
+        }
+        assert_eq!(screenshot_arm_plan(1, None), screenshot_arm_plan(1, None));
+        assert_eq!(
+            screenshot_arm_plan(u32::MAX, None),
+            screenshot_arm_plan(u32::MAX, None)
+        );
+    }
+
+    #[test]
+    fn screenshot_arm_plan_refuses_on_dir_error_without_advancing() {
+        assert_eq!(
+            screenshot_arm_plan(1, Some("permission denied")),
+            ScreenshotArm::Refused {
+                toast_line: "Screenshot failed: permission denied".to_string(),
+            }
+        );
+        assert_eq!(
+            screenshot_arm_plan(1, Some("")),
+            ScreenshotArm::Refused {
+                toast_line: "Screenshot failed".to_string(),
+            }
+        );
+        // Error plans are independent of the next index.
+        assert_eq!(
+            screenshot_arm_plan(1, Some("permission denied")),
+            screenshot_arm_plan(9999, Some("permission denied"))
+        );
+        assert_eq!(
+            screenshot_arm_plan(1, Some("")),
+            screenshot_arm_plan(9999, Some(""))
+        );
+        assert_eq!(
+            screenshot_arm_plan(1, Some("permission denied")),
+            screenshot_arm_plan(1, Some("permission denied"))
+        );
     }
 
     #[test]
