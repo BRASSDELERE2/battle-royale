@@ -75,22 +75,29 @@
 //! world camera is owned by game.rs, so no panorama pan here), huge
 //! shadowed wordmark, angled pulsing yellow splash picked per open and
 //! re-rolled on every return to the main menu (`next_splash` /
-//! `reroll_splash_on_main_open`), whose sine-pulse scale comes from the
-//! pure guarded `splash_pulse_scale` helper with public
-//! `SPLASH_PULSE_AMP` / `SPLASH_PULSE_RAD_PER_S` constants (non-finite
-//! time falls back to rest scale 1.0); its colour now also breathes in
+//! `reroll_splash_on_main_open`), whose pulse scale comes from the pure
+//! guarded cubic-smoothstep-eased `splash_pulse_scale_eased` helper (wired
+//! into `pulse_splash`) with public `SPLASH_PULSE_AMP` /
+//! `SPLASH_PULSE_RAD_PER_S` constants (non-finite time falls back to rest
+//! scale 1.0); the legacy raw `splash_pulse_scale` helper stays unchanged for
+//! compatibility and tests; its colour now also breathes in
 //! sync from classic splash yellow (`SPLASH_TINT_BASE_RGB`) at the scale
 //! trough to a paler, brighter sunlit gold (`SPLASH_TINT_CREST_RGB`) at
-//! the crest via the pure `splash_pulse_tint` helper (non-finite time
-//! falls back to the base tint); its -14 degree tilt also sways gently
-//! in sync with the same sine phase via the pure
-//! `splash_pulse_rotation_deg` helper and the `SPLASH_BASE_ROT_DEG` /
+//! the crest via the pure smoothstep-eased `splash_pulse_tint_eased` helper
+//! (non-finite time falls back to the base tint; legacy raw
+//! `splash_pulse_tint` unchanged for compatibility/tests); its -14 degree
+//! tilt also sways gently in sync with the same eased phase via the pure
+//! `splash_pulse_rotation_deg_eased` helper and the `SPLASH_BASE_ROT_DEG` /
 //! `SPLASH_ROT_AMP_DEG` constants (upright at the crest, flatter at the
-//! trough; non-finite time falls back to the resting -14 degree tilt); in
-//! sync with the same sine phase the splash also floats gently up and down
-//! via the pure `splash_pulse_bob_px` helper and the `SPLASH_BOB_AMP_PX`
+//! trough; non-finite time falls back to the resting -14 degree tilt; legacy
+//! raw `splash_pulse_rotation_deg` unchanged for compatibility/tests); in
+//! sync with the same eased phase the splash also floats gently up and down
+//! via the pure `splash_pulse_bob_px_eased` helper and the `SPLASH_BOB_AMP_PX`
 //! constant (2 px up at the pulse crest, 2 px down at the trough, 0 at zero
-//! crossings; non-finite time falls back to rest 0 px), written to the
+//! crossings; non-finite time falls back to rest 0 px; legacy raw
+//! `splash_pulse_bob_px` unchanged for compatibility/tests; the easing weight
+//! comes from the pure guarded `splash_breath_weight_eased` helper, a cubic
+//! smoothstep with zero slope at crest/trough and faster shoulders), written to the
 //! splash `UiTransform.translation` y as `-bob` since screen Y grows
 //! downward, while the wordmark's text colour also breathes gently from a
 //! calm silver-white trough (`WORDMARK_TINT_BASE_RGB`) to a pure white
@@ -1622,10 +1629,13 @@ const SPLASH_YELLOW: Color = Color::srgb(
 );
 /// Fractional scale swing of the main-menu splash pulse around 1.0: the
 /// splash wobbles between `1.0 - SPLASH_PULSE_AMP` and
-/// `1.0 + SPLASH_PULSE_AMP` via [`splash_pulse_scale`].
+/// `1.0 + SPLASH_PULSE_AMP` via [`splash_pulse_scale_eased`] at runtime (and
+/// via the legacy raw [`splash_pulse_scale`] helper kept for compatibility
+/// and tests).
 pub const SPLASH_PULSE_AMP: f32 = 0.09;
 /// Angular rate of the main-menu splash pulse in radians per second, fed
-/// into the sine by [`splash_pulse_scale`].
+/// into the sine by [`splash_pulse_scale_eased`] / [`splash_breath_weight_eased`]
+/// at runtime (and by the legacy raw [`splash_pulse_scale`] helper).
 pub const SPLASH_PULSE_RAD_PER_S: f32 = 6.0;
 /// sRGB colour of the main-menu splash text at the trough of its pulse
 /// (the classic splash yellow).
@@ -1638,16 +1648,16 @@ pub const SPLASH_TINT_CREST_RGB: [f32; 3] = [1.0, 1.0, 0.55];
 /// the right like a classic splash.
 pub const SPLASH_BASE_ROT_DEG: f32 = -14.0;
 /// Amplitude (degrees) of the splash rotation sway around
-/// [`SPLASH_BASE_ROT_DEG`], synced to the same sine phase as
-/// [`splash_pulse_scale`] and [`splash_pulse_tint`]: the splash leans 2.5
-/// degrees further upright at the crest and 2.5 degrees flatter at the
-/// trough.
+/// [`SPLASH_BASE_ROT_DEG`], synced to the same eased pulse phase as
+/// [`splash_pulse_scale_eased`] and [`splash_pulse_tint_eased`]: the splash
+/// leans 2.5 degrees further upright at the crest and 2.5 degrees flatter at
+/// the trough.
 pub const SPLASH_ROT_AMP_DEG: f32 = 2.5;
 /// Vertical float amplitude (HUD px, positive = up on screen) of the
-/// main-menu splash text, synced to the same sine phase as
-/// [`splash_pulse_scale`], [`splash_pulse_tint`] and
-/// [`splash_pulse_rotation_deg`]: the splash floats 2 px up at the pulse
-/// crest and 2 px down at the trough via [`splash_pulse_bob_px`].
+/// main-menu splash text, synced to the same eased pulse phase as
+/// [`splash_pulse_scale_eased`], [`splash_pulse_tint_eased`] and
+/// [`splash_pulse_rotation_deg_eased`]: the splash floats 2 px up at the
+/// pulse crest and 2 px down at the trough via [`splash_pulse_bob_px_eased`].
 pub const SPLASH_BOB_AMP_PX: f32 = 2.0;
 /// sRGB colour of the main-menu wordmark at the trough of its slow colour
 /// breath: a calm silver-white with a faintly cool cast.
@@ -2336,6 +2346,7 @@ fn reroll_splash_on_main_open(
 /// [`SPLASH_PULSE_RAD_PER_S`]. Non-finite `t` returns 1.0 (rest scale, no
 /// NaN in the UI transform). Always finite, bounded `1.0 - AMP ..= 1.0 +
 /// AMP`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_scale_eased
 pub fn splash_pulse_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -2351,6 +2362,7 @@ pub fn splash_pulse_scale(t: f32) -> f32 {
 /// [`SPLASH_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t` returns the
 /// base tint. Always finite, every channel bounded between base and
 /// crest, deterministic. Pure.
+#[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_tint_eased
 pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return SPLASH_TINT_BASE_RGB;
@@ -2370,6 +2382,7 @@ pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
 /// flatter at the trough). Non-finite `t` returns the resting
 /// [`SPLASH_BASE_ROT_DEG`]. Bounded `-16.5..=-11.5`, finite and
 /// deterministic. Pure.
+#[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_rotation_deg_eased
 pub fn splash_pulse_rotation_deg(t: f32) -> f32 {
     if !t.is_finite() {
         return SPLASH_BASE_ROT_DEG;
@@ -2384,11 +2397,93 @@ pub fn splash_pulse_rotation_deg(t: f32) -> f32 {
 /// (rest). Bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX` (2 px),
 /// periodic with `TAU / SPLASH_PULSE_RAD_PER_S`, finite and deterministic.
 /// Pure.
+#[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_bob_px_eased
 pub fn splash_pulse_bob_px(t: f32) -> f32 {
     if !t.is_finite() {
         return 0.0;
     }
     SPLASH_BOB_AMP_PX * (t * SPLASH_PULSE_RAD_PER_S).sin()
+}
+
+/// Cubic-smoothstep-eased breath weight of the main-menu splash pulse at
+/// time `t` seconds: non-finite `t` returns 0.5 (midpoint fallback, matching
+/// eased scale 1.0, zero rotation bob and neutral tint); otherwise the raw
+/// sine weight `w = (0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)).clamp(0.0,
+/// 1.0)` is mapped through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`,
+/// so the curve has zero slope at the crest and trough and moves faster
+/// through the shoulders than the raw sine. Equals the raw weight at the
+/// crest, trough and zero crossings, bounded `0.0..=1.0`, deterministic.
+/// Pure.
+pub fn splash_breath_weight_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.5;
+    }
+    let w = (0.5 + 0.5 * (t * SPLASH_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
+}
+
+/// Smoothstep-eased scale of the main-menu splash text at time `t` seconds:
+/// non-finite `t` returns 1.0 (rest scale); otherwise the formula is `1.0 +
+/// SPLASH_PULSE_AMP * (2.0 * splash_breath_weight_eased(t) - 1.0)`, bounded
+/// between `1.0 - SPLASH_PULSE_AMP` and `1.0 + SPLASH_PULSE_AMP` (0.91..=1.09).
+/// Matches the legacy [`splash_pulse_scale`] at the pulse crest, trough and
+/// zero crossings, with zero slope at the crest/trough and a faster, stronger
+/// shoulder on the upper half of the pulse. Always finite, deterministic.
+/// Pure.
+pub fn splash_pulse_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + SPLASH_PULSE_AMP * (2.0 * splash_breath_weight_eased(t) - 1.0)
+}
+
+/// Smoothstep-eased sRGB colour of the main-menu splash text at time `t`
+/// seconds: non-finite `t` returns [`SPLASH_TINT_BASE_RGB`]; otherwise each
+/// channel interpolates from [`SPLASH_TINT_BASE_RGB`] (neutral, weight 0) to
+/// [`SPLASH_TINT_CREST_RGB`] (crest, weight 1) using
+/// `s = splash_breath_weight_eased(t)`. Matches the legacy [`splash_pulse_tint`]
+/// at the crest, trough and zero crossings; every channel bounded between
+/// base and crest, always finite, deterministic. Pure.
+pub fn splash_pulse_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SPLASH_TINT_BASE_RGB;
+    }
+    let s = splash_breath_weight_eased(t);
+    [
+        SPLASH_TINT_BASE_RGB[0] + (SPLASH_TINT_CREST_RGB[0] - SPLASH_TINT_BASE_RGB[0]) * s,
+        SPLASH_TINT_BASE_RGB[1] + (SPLASH_TINT_CREST_RGB[1] - SPLASH_TINT_BASE_RGB[1]) * s,
+        SPLASH_TINT_BASE_RGB[2] + (SPLASH_TINT_CREST_RGB[2] - SPLASH_TINT_BASE_RGB[2]) * s,
+    ]
+}
+
+/// Smoothstep-eased rotation (degrees) of the main-menu splash text at time
+/// `t` seconds: non-finite `t` returns [`SPLASH_BASE_ROT_DEG`]; otherwise
+/// `SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (2.0 *
+/// splash_breath_weight_eased(t) - 1.0)`, so the tilt sways in phase with the
+/// eased scale and tint pulse (upright -11.5 degrees at the crest, flatter
+/// -16.5 degrees at the trough). Matches the legacy
+/// [`splash_pulse_rotation_deg`] at the crest, trough and zero crossings;
+/// bounded `-16.5..=-11.5`, finite, deterministic. Pure.
+pub fn splash_pulse_rotation_deg_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return SPLASH_BASE_ROT_DEG;
+    }
+    SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (2.0 * splash_breath_weight_eased(t) - 1.0)
+}
+
+/// Smoothstep-eased vertical bob (HUD px, positive = up on screen) of the
+/// main-menu splash text at time `t` seconds: non-finite `t` returns `0.0`;
+/// otherwise `SPLASH_BOB_AMP_PX * (2.0 * splash_breath_weight_eased(t) -
+/// 1.0)`, so the splash floats up +2 px at the eased crest and down -2 px at
+/// the trough, in phase with the eased scale, tint and rotation. Matches the
+/// legacy [`splash_pulse_bob_px`] at the crest, trough and zero crossings;
+/// bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX`, finite, deterministic.
+/// Pure.
+pub fn splash_pulse_bob_px_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    SPLASH_BOB_AMP_PX * (2.0 * splash_breath_weight_eased(t) - 1.0)
 }
 
 /// sRGB tint of the main-menu wordmark at time `t` seconds: non-finite `t`
@@ -2510,24 +2605,27 @@ pub fn menu_backdrop_color(t: f32) -> Color {
 }
 
 /// Pulse the splash scale (classic wobble), rotation sway, vertical bob and
-/// tint while the menu is up, driven by the pure guarded
-/// [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
-/// [`splash_pulse_bob_px`] and [`splash_pulse_tint`] helpers and the
-/// `SPLASH_PULSE_*` / `SPLASH_BASE_ROT_DEG` / `SPLASH_ROT_AMP_DEG` /
-/// `SPLASH_BOB_AMP_PX` / `SPLASH_TINT_*` constants (same sine phase, so the
-/// scale crest is also the most upright tilt, the highest float and the
-/// brightest tint). The bob is written to `UiTransform.translation` y as
-/// `-bob` because screen Y grows downward. Writes the `TextColor` only when
-/// it changed.
+/// tint while the menu is up, driven by the pure guarded cubic-smoothstep-eased
+/// [`splash_pulse_scale_eased`], [`splash_pulse_rotation_deg_eased`],
+/// [`splash_pulse_bob_px_eased`] and [`splash_pulse_tint_eased`] helpers and
+/// the `SPLASH_PULSE_*` / `SPLASH_BASE_ROT_DEG` / `SPLASH_ROT_AMP_DEG` /
+/// `SPLASH_BOB_AMP_PX` / `SPLASH_TINT_*` constants (same phase, so the scale
+/// crest is also the most upright tilt, the highest float and the brightest
+/// tint, with zero slope at the crest and trough and faster shoulders). The
+/// legacy raw [`splash_pulse_scale`], [`splash_pulse_rotation_deg`],
+/// [`splash_pulse_bob_px`] and [`splash_pulse_tint`] helpers stay unchanged
+/// for compatibility and tests. The bob is written to
+/// `UiTransform.translation` y as `-bob` because screen Y grows downward.
+/// Writes the `TextColor` only when it changed.
 fn pulse_splash(
     time: Res<Time>,
     mut q: Query<(&mut UiTransform, &mut TextColor), With<SplashText>>,
 ) {
     let t = time.elapsed_secs();
-    let scale = splash_pulse_scale(t);
-    let rot_deg = splash_pulse_rotation_deg(t);
-    let bob = splash_pulse_bob_px(t);
-    let tint = splash_pulse_tint(t);
+    let scale = splash_pulse_scale_eased(t);
+    let rot_deg = splash_pulse_rotation_deg_eased(t);
+    let bob = splash_pulse_bob_px_eased(t);
+    let tint = splash_pulse_tint_eased(t);
     let want = Color::srgb(tint[0], tint[1], tint[2]);
     for (mut tr, mut color) in q.iter_mut() {
         tr.scale = Vec2::splat(scale);
@@ -5981,6 +6079,331 @@ mod tests {
                 splash_pulse_rotation_deg(t).to_bits(),
                 "tilt not deterministic at t={t}"
             );
+        }
+    }
+
+    #[test]
+    fn splash_pulse_eased_scale_matches_legacy_at_peaks_and_guards_non_finite() {
+        let amp = SPLASH_PULSE_AMP;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        let min_scale = 1.0 - amp;
+        let max_scale = 1.0 + amp;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing_t = std::f32::consts::PI / rate;
+
+        // Eased scale equals the legacy raw scale at crest, trough and both
+        // zero crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased = splash_pulse_scale_eased(t);
+            let legacy = splash_pulse_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "peak/crossing t={t}: eased {eased} vs legacy {legacy}"
+            );
+        }
+
+        // Exact crest, trough and crossing anchors.
+        let crest = splash_pulse_scale_eased(crest_t);
+        assert!((crest - max_scale).abs() < 1e-5, "crest {crest}");
+        let trough = splash_pulse_scale_eased(trough_t);
+        assert!((trough - min_scale).abs() < 1e-5, "trough {trough}");
+        assert!((splash_pulse_scale_eased(0.0) - 1.0).abs() < 1e-6);
+        assert!((splash_pulse_scale_eased(crossing_t) - 1.0).abs() < 1e-5);
+
+        // Smoothstep shoulders: faster through the upper shoulder (eased >
+        // legacy) and lower shoulder (eased < legacy), still in bounds.
+        let upper_t = std::f32::consts::FRAC_PI_4 / rate;
+        let upper_eased = splash_pulse_scale_eased(upper_t);
+        let upper_legacy = splash_pulse_scale(upper_t);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper shoulder t={upper_t}: eased {upper_eased} not above legacy {upper_legacy}"
+        );
+        assert!(
+            upper_eased <= max_scale + 1e-5,
+            "upper shoulder out of bounds: {upper_eased}"
+        );
+        let lower_t = -std::f32::consts::FRAC_PI_4 / rate;
+        let lower_eased = splash_pulse_scale_eased(lower_t);
+        let lower_legacy = splash_pulse_scale(lower_t);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower shoulder t={lower_t}: eased {lower_eased} not below legacy {lower_legacy}"
+        );
+        assert!(
+            lower_eased >= min_scale - 1e-5,
+            "lower shoulder out of bounds: {lower_eased}"
+        );
+
+        // Non-finite time falls back to the exact midpoint weight and rest
+        // scale 1.0 (no NaN).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                splash_breath_weight_eased(bad),
+                0.5,
+                "weight fallback t={bad}"
+            );
+            assert_eq!(splash_pulse_scale_eased(bad), 1.0, "scale fallback t={bad}");
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        for i in 0..=100 {
+            let t = i as f32;
+            let got = splash_pulse_scale_eased(t);
+            let again = splash_pulse_scale_eased(t);
+            let weight = splash_breath_weight_eased(t);
+            assert!(got.is_finite(), "non-finite scale at t={t}");
+            assert!(weight.is_finite(), "non-finite weight at t={t}");
+            assert!(
+                (0.0..=1.0).contains(&weight),
+                "weight out of bounds at t={t}: {weight}"
+            );
+            assert!(
+                (min_scale - 1e-5..=max_scale + 1e-5).contains(&got),
+                "scale out of bounds at t={t}: {got}"
+            );
+            assert_eq!(got.to_bits(), again.to_bits(), "not deterministic t={t}");
+        }
+    }
+
+    #[test]
+    fn splash_pulse_eased_tint_rotation_bob_parity_and_bounds() {
+        let base_tint = SPLASH_TINT_BASE_RGB;
+        let crest_tint = SPLASH_TINT_CREST_RGB;
+        let rot_base = SPLASH_BASE_ROT_DEG;
+        let rot_amp = SPLASH_ROT_AMP_DEG;
+        let bob_amp = SPLASH_BOB_AMP_PX;
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing_t = std::f32::consts::PI / rate;
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased_tint = splash_pulse_tint_eased(t);
+            let legacy_tint = splash_pulse_tint(t);
+            for ch in 0..3 {
+                assert!(
+                    (eased_tint[ch] - legacy_tint[ch]).abs() < 1e-6,
+                    "tint t={t} ch {ch}: eased {} vs legacy {}",
+                    eased_tint[ch],
+                    legacy_tint[ch]
+                );
+            }
+            let eased_rot = splash_pulse_rotation_deg_eased(t);
+            let legacy_rot = splash_pulse_rotation_deg(t);
+            assert!(
+                (eased_rot - legacy_rot).abs() < 1e-6,
+                "rot t={t}: eased {eased_rot} vs legacy {legacy_rot}"
+            );
+            let eased_bob = splash_pulse_bob_px_eased(t);
+            let legacy_bob = splash_pulse_bob_px(t);
+            assert!(
+                (eased_bob - legacy_bob).abs() < 1e-6,
+                "bob t={t}: eased {eased_bob} vs legacy {legacy_bob}"
+            );
+        }
+
+        // Anchors: crest tint, upright tilt -11.5, +2 px float; trough base
+        // tint, flatter -16.5, -2 px; crossings at midpoint/rest.
+        let crest_tint_got = splash_pulse_tint_eased(crest_t);
+        for ch in 0..3 {
+            assert!(
+                (crest_tint_got[ch] - crest_tint[ch]).abs() < 1e-5,
+                "crest tint ch {ch}: {} vs {}",
+                crest_tint_got[ch],
+                crest_tint[ch]
+            );
+        }
+        let trough_tint_got = splash_pulse_tint_eased(trough_t);
+        for ch in 0..3 {
+            assert!(
+                (trough_tint_got[ch] - base_tint[ch]).abs() < 1e-5,
+                "trough tint ch {ch}: {} vs {}",
+                trough_tint_got[ch],
+                base_tint[ch]
+            );
+        }
+        assert!((splash_pulse_rotation_deg_eased(crest_t) - -11.5).abs() < 1e-5);
+        assert!((splash_pulse_rotation_deg_eased(trough_t) - -16.5).abs() < 1e-5);
+        assert!((splash_pulse_rotation_deg_eased(0.0) - rot_base).abs() < 1e-5);
+        assert!((splash_pulse_rotation_deg_eased(crossing_t) - rot_base).abs() < 1e-5);
+        assert!((splash_pulse_bob_px_eased(crest_t) - bob_amp).abs() < 1e-5);
+        assert!((splash_pulse_bob_px_eased(trough_t) - (-bob_amp)).abs() < 1e-5);
+        assert!(splash_pulse_bob_px_eased(0.0).abs() < 1e-6);
+        assert!(splash_pulse_bob_px_eased(crossing_t).abs() < 1e-5);
+
+        // Smoothstep shoulders: upper eased tint/rot/bob >= legacy; lower <=.
+        let upper_t = std::f32::consts::FRAC_PI_4 / rate;
+        let upper_tint = splash_pulse_tint_eased(upper_t);
+        let upper_tint_legacy = splash_pulse_tint(upper_t);
+        for ch in 0..3 {
+            assert!(
+                upper_tint[ch] >= upper_tint_legacy[ch] - 1e-6,
+                "upper tint ch {ch}: {} < legacy {}",
+                upper_tint[ch],
+                upper_tint_legacy[ch]
+            );
+        }
+        assert!(
+            splash_pulse_rotation_deg_eased(upper_t) > splash_pulse_rotation_deg(upper_t),
+            "upper rotation not eased above legacy"
+        );
+        assert!(
+            splash_pulse_bob_px_eased(upper_t) > splash_pulse_bob_px(upper_t),
+            "upper bob not eased above legacy"
+        );
+        let lower_t = -std::f32::consts::FRAC_PI_4 / rate;
+        let lower_tint = splash_pulse_tint_eased(lower_t);
+        let lower_tint_legacy = splash_pulse_tint(lower_t);
+        for ch in 0..3 {
+            assert!(
+                lower_tint[ch] <= lower_tint_legacy[ch] + 1e-6,
+                "lower tint ch {ch}: {} > legacy {}",
+                lower_tint[ch],
+                lower_tint_legacy[ch]
+            );
+        }
+        assert!(
+            splash_pulse_rotation_deg_eased(lower_t) < splash_pulse_rotation_deg(lower_t),
+            "lower rotation not eased below legacy"
+        );
+        assert!(
+            splash_pulse_bob_px_eased(lower_t) < splash_pulse_bob_px(lower_t),
+            "lower bob not eased below legacy"
+        );
+
+        // Non-finite time falls back to exact base tint / base tilt / zero bob.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let tint = splash_pulse_tint_eased(bad);
+            for ch in 0..3 {
+                assert_eq!(tint[ch], base_tint[ch], "tint fallback t={bad} ch {ch}");
+            }
+            assert_eq!(
+                splash_pulse_rotation_deg_eased(bad),
+                rot_base,
+                "rot fallback t={bad}"
+            );
+            assert_eq!(splash_pulse_bob_px_eased(bad), 0.0, "bob fallback t={bad}");
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        let rot_lo = rot_base - rot_amp - 1e-4;
+        let rot_hi = rot_base + rot_amp + 1e-4;
+        for i in 0..=100 {
+            let t = i as f32;
+            let tint = splash_pulse_tint_eased(t);
+            let tint_again = splash_pulse_tint_eased(t);
+            for ch in 0..3 {
+                let lo = base_tint[ch].min(crest_tint[ch]) - 1e-5;
+                let hi = base_tint[ch].max(crest_tint[ch]) + 1e-5;
+                assert!(tint[ch].is_finite(), "non-finite tint at t={t} ch {ch}");
+                assert!(
+                    (lo..=hi).contains(&tint[ch]),
+                    "tint out of bounds t={t} ch {ch}: {}",
+                    tint[ch]
+                );
+                assert_eq!(tint[ch].to_bits(), tint_again[ch].to_bits());
+            }
+            let rot = splash_pulse_rotation_deg_eased(t);
+            let rot_again = splash_pulse_rotation_deg_eased(t);
+            assert!(rot.is_finite(), "non-finite rot at t={t}");
+            assert!(
+                (rot_lo..=rot_hi).contains(&rot),
+                "rot out of bounds t={t}: {rot}"
+            );
+            assert_eq!(rot.to_bits(), rot_again.to_bits());
+            let bob = splash_pulse_bob_px_eased(t);
+            let bob_again = splash_pulse_bob_px_eased(t);
+            assert!(bob.is_finite(), "non-finite bob at t={t}");
+            assert!(
+                (-bob_amp - 1e-5..=bob_amp + 1e-5).contains(&bob),
+                "bob out of bounds t={t}: {bob}"
+            );
+            assert_eq!(bob.to_bits(), bob_again.to_bits());
+        }
+
+        // Wordmark/footer/backdrop helpers remain untouched and sane.
+        assert!(wordmark_tint(0.0).iter().all(|c| c.is_finite()));
+        assert!(wordmark_breath_scale(0.0).is_finite());
+        assert!(footer_hint_tint(0.0).iter().all(|c| c.is_finite()));
+        assert!(menu_backdrop_alpha(0.0).is_finite());
+    }
+
+    #[test]
+    fn splash_pulse_eased_runtime_consistency_and_in_phase_crests() {
+        let rate = SPLASH_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let amp = SPLASH_PULSE_AMP;
+        let rot_base = SPLASH_BASE_ROT_DEG;
+        let rot_amp = SPLASH_ROT_AMP_DEG;
+        let bob_amp = SPLASH_BOB_AMP_PX;
+
+        // Crest: largest scale, most upright tilt, highest float, crest tint.
+        assert!((splash_pulse_scale_eased(crest_t) - (1.0 + amp)).abs() < 1e-5);
+        assert!((splash_pulse_rotation_deg_eased(crest_t) - (rot_base + rot_amp)).abs() < 1e-5);
+        assert!((splash_pulse_bob_px_eased(crest_t) - bob_amp).abs() < 1e-5);
+        let crest_tint = splash_pulse_tint_eased(crest_t);
+        for ch in 0..3 {
+            assert!((crest_tint[ch] - SPLASH_TINT_CREST_RGB[ch]).abs() < 1e-5);
+        }
+
+        // Trough: smallest scale, flattest tilt, lowest float, base tint.
+        assert!((splash_pulse_scale_eased(trough_t) - (1.0 - amp)).abs() < 1e-5);
+        assert!((splash_pulse_rotation_deg_eased(trough_t) - (rot_base - rot_amp)).abs() < 1e-5);
+        assert!((splash_pulse_bob_px_eased(trough_t) - (-bob_amp)).abs() < 1e-5);
+        let trough_tint = splash_pulse_tint_eased(trough_t);
+        for ch in 0..3 {
+            assert!((trough_tint[ch] - SPLASH_TINT_BASE_RGB[ch]).abs() < 1e-5);
+        }
+
+        // Legacy helpers still return their legacy crest/trough values.
+        assert!((splash_pulse_scale(crest_t) - (1.0 + amp)).abs() < 1e-4);
+        assert!((splash_pulse_scale(trough_t) - (1.0 - amp)).abs() < 1e-4);
+        assert!((splash_pulse_rotation_deg(crest_t) - -11.5).abs() < 1e-4);
+        assert!((splash_pulse_rotation_deg(trough_t) - -16.5).abs() < 1e-4);
+        assert!((splash_pulse_bob_px(crest_t) - bob_amp).abs() < 1e-4);
+        assert!((splash_pulse_bob_px(trough_t) - (-bob_amp)).abs() < 1e-4);
+
+        // Sweep: all four eased channels rise and fall in phase around the
+        // shared midpoint, and stay deterministic.
+        let half_rot = rot_base;
+        let mid_tint = [
+            (SPLASH_TINT_BASE_RGB[0] + SPLASH_TINT_CREST_RGB[0]) * 0.5,
+            (SPLASH_TINT_BASE_RGB[1] + SPLASH_TINT_CREST_RGB[1]) * 0.5,
+            (SPLASH_TINT_BASE_RGB[2] + SPLASH_TINT_CREST_RGB[2]) * 0.5,
+        ];
+        for i in 0..=100 {
+            let t = i as f32;
+            let weight = splash_breath_weight_eased(t);
+            let scale = splash_pulse_scale_eased(t);
+            let rot = splash_pulse_rotation_deg_eased(t);
+            let bob = splash_pulse_bob_px_eased(t);
+            let tint = splash_pulse_tint_eased(t);
+
+            // Determinism across all four channels.
+            assert_eq!(scale.to_bits(), splash_pulse_scale_eased(t).to_bits());
+            assert_eq!(rot.to_bits(), splash_pulse_rotation_deg_eased(t).to_bits());
+            assert_eq!(bob.to_bits(), splash_pulse_bob_px_eased(t).to_bits());
+            assert_eq!(
+                tint.map(f32::to_bits),
+                splash_pulse_tint_eased(t).map(f32::to_bits)
+            );
+
+            // Phase sync via the shared eased weight.
+            if weight > 0.5 + 1e-4 {
+                assert!(scale > 1.0, "rising t={t}: scale {scale}");
+                assert!(rot > half_rot, "rising t={t}: rot {rot}");
+                assert!(bob > 0.0, "rising t={t}: bob {bob}");
+                assert!(tint[2] > mid_tint[2], "rising t={t}: blue {}", tint[2]);
+            } else if weight < 0.5 - 1e-4 {
+                assert!(scale < 1.0, "falling t={t}: scale {scale}");
+                assert!(rot < half_rot, "falling t={t}: rot {rot}");
+                assert!(bob < 0.0, "falling t={t}: bob {bob}");
+                assert!(tint[2] < mid_tint[2], "falling t={t}: blue {}", tint[2]);
+            }
         }
     }
 
