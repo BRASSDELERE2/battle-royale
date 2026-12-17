@@ -35,10 +35,18 @@
 //! selection changes in [`menu_keyboard`] play the same tick when the
 //! selected row actually changes (wraps included; silent on single-row
 //! screens, screen-change resets and non-navigation inputs).
-//! Enter/Space/ArrowLeft/ArrowRight or gamepad South/D-pad Left/Right
-//! activations play the classic `UiClick` just like pointer clicks
-//! whenever they resolve to a real [`MenuAction`] (at most once per frame);
-//! Esc/East/Back shortcuts stay silent.
+//! On Settings, keyboard ArrowLeft/ArrowRight only adjust value rows 0..=12
+//! (guarded by [`menu_arrow_row_allowed`], which delegates the Settings row
+//! check to [`gamepad_adjust_row_allowed`]): Reset (row 13) and Back (row
+//! 14) never fire from a stray arrow and require Enter/Space confirm (Back
+//! also accepts Esc). On Main, Credits and Controls the arrow keys keep
+//! their existing row-activation shortcuts. Gamepad D-pad Left/Right keeps
+//! its stricter Settings-only rule ([`gamepad_adjust_row_allowed`] /
+//! [`gamepad_adjust_allowed`]) and never activates a row or triggers Back
+//! on Main, Credits or Controls. Enter/Space/ArrowLeft/ArrowRight or gamepad
+//! South/D-pad Left/Right activations play the classic `UiClick` just like
+//! pointer clicks whenever they resolve to a real [`MenuAction`] (at most
+//! once per frame); Esc/East/Back shortcuts stay silent.
 //!
 //! Settings persistence: [`PersistedSettings`] (RON, via the workspace
 //! `ron`/`serde` deps - no new crates) is loaded in [`install`] *before*
@@ -942,10 +950,29 @@ pub fn gamepad_adjust_allowed(screen: MenuScreen) -> bool {
 /// defaults) and 14 (Back) -- and any row index 13 or above -- never fire
 /// from D-pad Left/Right: Reset requires explicit A/South confirm and Back
 /// requires A/South confirm or B/Esc. Non-Settings screens always return
-/// false. Keyboard ArrowLeft/ArrowRight behavior is unchanged. Pure and
-/// deterministic.
+/// false. Keyboard ArrowLeft/ArrowRight uses its own guard,
+/// [`menu_arrow_row_allowed`]. Pure and deterministic.
 pub fn gamepad_adjust_row_allowed(screen: MenuScreen, row: usize) -> bool {
     gamepad_adjust_allowed(screen) && row <= 12
+}
+
+/// Whether keyboard ArrowLeft/ArrowRight may adjust (or activate) `row` on
+/// `screen`. On Settings only value rows 0..=12 (Quality, AA, Scale,
+/// Resolution, Fullscreen toggle, Master, Music, Sfx, Sensitivity, Fov, Fx
+/// density, UI volume, Ambience volume) respond to the arrow keys: rows 13
+/// (Reset to defaults) and 14 (Back) -- and any row index 13 or above -- are
+/// skipped, so a stray arrow can never wipe every setting or leave the
+/// screen. Reset requires explicit Enter/Space confirm and Back requires
+/// Enter/Space confirm or Esc. Main, Credits and Controls keep their
+/// existing arrow activation on every row (documented Enter/Space/arrow
+/// activation shortcuts), and Hidden always returns false. The gamepad
+/// D-pad keeps its stricter Settings-only rule via
+/// [`gamepad_adjust_row_allowed`]. Pure and deterministic.
+pub fn menu_arrow_row_allowed(screen: MenuScreen, row: usize) -> bool {
+    matches!(
+        screen,
+        MenuScreen::Main | MenuScreen::Credits | MenuScreen::Controls
+    ) || gamepad_adjust_row_allowed(screen, row)
 }
 
 /// Selection after a signed navigation step wrapped within `count` rows.
@@ -961,7 +988,12 @@ pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> us
 
 /// Menu navigation for keyboard and gamepad while any menu screen is up.
 /// Keyboard: ArrowUp/ArrowDown move the selection, Enter/Space activate,
-/// ArrowLeft/ArrowRight adjust (or activate on the main menu), Esc backs
+/// ArrowLeft/ArrowRight adjust Settings value rows 0..=12 only via
+/// [`menu_arrow_row_allowed`] (which delegates the Settings row check to
+/// [`gamepad_adjust_row_allowed`]), so keyboard arrows never fire Reset
+/// (row 13) or Back (row 14) — Reset requires Enter/Space confirm and Back
+/// requires Enter/Space confirm or Esc; on Main, Credits and Controls the
+/// arrow keys keep their existing row activation on every row. Esc backs
 /// out of non-Main screens. Gamepad: D-pad Up/Down moves the selection and
 /// is combined with the keyboard arrows through [`menu_gamepad_nav_delta`]
 /// / [`menu_selection_after_nav`]; D-pad Left/Right adjusts Settings value
@@ -970,8 +1002,7 @@ pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> us
 /// Reset (row 13) or Back (row 14) from Left/Right — those require explicit
 /// A/South confirm (or B/Esc for Back) — and never activates or backs out of
 /// Main, Credits or Controls; South (A) activates and East (B) backs out of
-/// non-Main screens. Keyboard ArrowLeft/ArrowRight still adjust Settings
-/// and activate Main rows. Hover/click audio semantics are shared: selection
+/// non-Main screens. Hover/click audio semantics are shared: selection
 /// changes play one soft `UiHover` tick, actions that resolve to a real
 /// [`MenuAction`] play one `UiClick` per frame, and Back/up-down stay
 /// silent/ticks-only.
@@ -1034,22 +1065,27 @@ fn menu_keyboard(
         }
         pending.0 = action;
     }
-    if keys.just_pressed(KeyCode::ArrowRight) {
+    // Keyboard ArrowLeft/ArrowRight adjust Settings value rows 0..=12 only
+    // via menu_arrow_row_allowed: Reset (row 13) and Back (row 14) require
+    // explicit Enter/Space confirm (Back also accepts Esc). On Main, Credits
+    // and Controls the arrow keys keep their existing row activation.
+    if keys.just_pressed(KeyCode::ArrowRight) && menu_arrow_row_allowed(menu.screen, menu.selected)
+    {
         let action = action_for(menu.screen, menu.selected, 1);
         if action.is_some() {
             clicked = true;
         }
         pending.0 = action;
     }
-    if keys.just_pressed(KeyCode::ArrowLeft) {
+    if keys.just_pressed(KeyCode::ArrowLeft) && menu_arrow_row_allowed(menu.screen, menu.selected) {
         let action = action_for(menu.screen, menu.selected, -1);
         if action.is_some() {
             clicked = true;
         }
         pending.0 = action;
     }
-    // D-pad Left/Right only adjusts Settings value rows 0..=10; it must
-    // never fire Reset (row 11) or Back (row 12), and on Main, Credits and
+    // D-pad Left/Right only adjusts Settings value rows 0..=12; it must
+    // never fire Reset (row 13) or Back (row 14), and on Main, Credits and
     // Controls it must not activate a row or trigger Back.
     let pad_adj = menu_gamepad_adjust(pad_left, pad_right);
     if pad_adj != 0 && gamepad_adjust_row_allowed(menu.screen, menu.selected) {
@@ -7589,6 +7625,69 @@ mod tests {
     }
 
     #[test]
+    fn menu_arrow_row_allowed_guards_settings_reset_and_back() {
+        // Settings value rows 0..=12 respond to keyboard ArrowLeft/ArrowRight.
+        for row in 0..=12usize {
+            assert!(
+                menu_arrow_row_allowed(MenuScreen::Settings, row),
+                "Settings row {row} should allow keyboard arrow adjust"
+            );
+        }
+        // Reset (13), Back (14) and any row >= 13 never fire from arrows.
+        for row in [13usize, 14, 15, usize::MAX] {
+            assert!(
+                !menu_arrow_row_allowed(MenuScreen::Settings, row),
+                "Settings row {row} must not allow keyboard arrow adjust"
+            );
+        }
+        // Main, Credits and Controls keep keyboard arrow activation on every
+        // real row; Hidden rejects every row.
+        for screen in [MenuScreen::Main, MenuScreen::Credits, MenuScreen::Controls] {
+            for row in 0..=14usize {
+                assert!(
+                    menu_arrow_row_allowed(screen, row),
+                    "{screen:?} row {row} should allow keyboard arrow activation"
+                );
+            }
+        }
+        for row in 0..=14usize {
+            assert!(
+                !menu_arrow_row_allowed(MenuScreen::Hidden, row),
+                "Hidden row {row} must not allow keyboard arrow activation"
+            );
+        }
+        // Deterministic: repeated calls agree.
+        for screen in [
+            MenuScreen::Main,
+            MenuScreen::Settings,
+            MenuScreen::Credits,
+            MenuScreen::Controls,
+            MenuScreen::Hidden,
+        ] {
+            for row in [0usize, 4, 9, 10, 11, 12, 13, 14, 15, usize::MAX] {
+                assert_eq!(
+                    menu_arrow_row_allowed(screen, row),
+                    menu_arrow_row_allowed(screen, row)
+                );
+            }
+        }
+        // Composition with the gamepad row guard: Settings Reset (13) and
+        // Back (14) are false for both, Settings UI volume (11) and Ambience
+        // volume (12) are true for both, and Main row 0 still activates via
+        // keyboard arrows while D-pad Left/Right stays off.
+        for row in [13usize, 14] {
+            assert!(!menu_arrow_row_allowed(MenuScreen::Settings, row));
+            assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, row));
+        }
+        for row in [11usize, 12] {
+            assert!(menu_arrow_row_allowed(MenuScreen::Settings, row));
+            assert!(gamepad_adjust_row_allowed(MenuScreen::Settings, row));
+        }
+        assert!(menu_arrow_row_allowed(MenuScreen::Main, 0));
+        assert!(!gamepad_adjust_row_allowed(MenuScreen::Main, 0));
+    }
+
+    #[test]
     fn menu_keyboard_activation_plays_ui_click() {
         use crate::audio::{AudioEventQueue, SfxEvent};
         let pending = |app: &App| app.world().resource::<PendingAction>().0;
@@ -7693,6 +7792,138 @@ mod tests {
         );
         app.update();
         assert_eq!(pending(&app), Some(MenuAction::Quality(-1)));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+    }
+
+    #[test]
+    fn menu_keyboard_arrows_skip_settings_reset_and_back_rows() {
+        use crate::audio::{AudioEventQueue, SfxEvent};
+        let pending = |app: &App| app.world().resource::<PendingAction>().0;
+        let take_events = |app: &mut App| -> Vec<SfxEvent> {
+            app.world_mut()
+                .resource_mut::<AudioEventQueue>()
+                .take_all()
+                .into_iter()
+                .map(|c| c.event)
+                .collect()
+        };
+        let assert_events = |app: &mut App, want: &[SfxEvent]| {
+            assert_eq!(take_events(app), want);
+        };
+
+        // Settings row 13 (Reset to defaults) never fires from ArrowRight or
+        // ArrowLeft: no pending action, no UiClick, nothing queued.
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowLeft] {
+            let mut app = keyboard_tick_app(MenuScreen::Settings, MenuScreen::Settings, 13, &[key]);
+            app.update();
+            assert_eq!(pending(&app), None, "Reset row + {key:?}");
+            assert_events(&mut app, &[]);
+        }
+
+        // Settings row 14 (Back) never fires from ArrowRight or ArrowLeft.
+        for key in [KeyCode::ArrowRight, KeyCode::ArrowLeft] {
+            let mut app = keyboard_tick_app(MenuScreen::Settings, MenuScreen::Settings, 14, &[key]);
+            app.update();
+            assert_eq!(pending(&app), None, "Back row + {key:?}");
+            assert_events(&mut app, &[]);
+        }
+
+        // New volume rows 11 (UI) and 12 (Ambience) still adjust via
+        // keyboard arrows.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            11,
+            &[KeyCode::ArrowRight],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Volume(VolumeKind::Ui, 1)));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            12,
+            &[KeyCode::ArrowLeft],
+        );
+        app.update();
+        assert_eq!(
+            pending(&app),
+            Some(MenuAction::Volume(VolumeKind::Ambience, -1))
+        );
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        // Explicit confirm still works on Reset (row 13) and Back (row 14).
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            13,
+            &[KeyCode::Enter],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::ResetDefaults));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            14,
+            &[KeyCode::Enter],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            14,
+            &[KeyCode::Space],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Settings,
+            MenuScreen::Settings,
+            13,
+            &[KeyCode::Escape],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[]);
+
+        // Non-Settings parity: Main, Credits and Controls arrows still
+        // activate their rows and play one UiClick.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Main,
+            MenuScreen::Main,
+            0,
+            &[KeyCode::ArrowRight],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Play));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowLeft],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+        assert_events(&mut app, &[SfxEvent::UiClick]);
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Controls,
+            MenuScreen::Controls,
+            0,
+            &[KeyCode::ArrowRight],
+        );
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
         assert_events(&mut app, &[SfxEvent::UiClick]);
     }
 
