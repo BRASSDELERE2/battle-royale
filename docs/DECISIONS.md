@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1168)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1170)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10054,6 +10054,39 @@
   `mote_size_and_tint_tempo_eased_match_legacy_at_peaks_and_guard_bounds`
   (~line 2445) and `mote_tempo_eased_runtime_stays_in_legacy_bounds` (~line
   2547); 1115 tests at merge (1112 baseline + 3; rebased onto 72b7fd6).
+- **Loot highlight breathing pulse eased (#1170)**: `loot_visual.rs` graphics
+  polish: the highlighted floor-loot slot's runtime breathing (hover lift,
+  crate scale, marker-beam scale) previously used the raw per-weapon sine
+  (`loot_highlight_pulse_for` and `_for` wrappers), so crests/troughs turned
+  sharply; runtime now maps the clamped raw normalized phase
+  `w = (0.5 + 0.5 * sin(t * LOOT_HIGHLIGHT_PULSE_RATE * rate_scale)).clamp(0, 1)`
+  through the cubic smoothstep `e = w*w*(3 - 2w)` and re-centres to
+  `pulse_eased = (2e - 1) * LOOT_HIGHLIGHT_PULSE_AMP * amp_scale`, giving zero
+  slope at crest and trough and faster shoulders while matching the legacy
+  pulse at crest/trough/crossings. Adds documented public pure helpers right
+  after `loot_highlight_beam_scale_for` (~lines 688-743):
+  `loot_highlight_pulse_for_eased(weapon_id, t)` (~line 699; non-finite ->
+  0.0, bounded `+-(AMP * amp_scale)`, periodic, finite, deterministic),
+  `loot_highlight_lift_for_eased(weapon_id, highlighted, t)` (~line 714;
+  non-highlighted -> 0.0, else `LOOT_HIGHLIGHT_LIFT_M * (1 + pulse_eased /
+  (AMP * amp_scale))`, bounded `0..=2*LOOT_HIGHLIGHT_LIFT_M`, non-finite ->
+  static `LOOT_HIGHLIGHT_LIFT_M`), `loot_highlight_scale_for_eased` (~line
+  726; non-highlighted -> 1.0, else `loot_highlight_scale(true) * (1 +
+  pulse_eased)`, non-finite -> static highlighted base) and
+  `loot_highlight_beam_scale_for_eased` (~line 738; non-highlighted ->
+  `Vec3::ONE`, else `loot_highlight_beam_scale(true) * (1 + pulse_eased)`,
+  non-finite -> static highlighted base). `update_loot_visuals` (~lines 889,
+  903, 927) wires the eased lift/scale/beam helpers; beam keeps
+  `loot_highlight_beam_scale_for_eased * loot_beam_weapon_scale *
+  Vec3::splat(loot_beam_shimmer_for(...))` so shimmer, beam
+  position/float, wobble, spin and visibility stay unchanged. Module header and
+  runtime comments updated; legacy `loot_highlight_*_for`,
+  `loot_beam_scale_for` and weapon-agnostic raw helpers unchanged (now
+  `#[allow(dead_code)]` where runtime no longer calls them). Tests added (3):
+  `loot_highlight_pulse_for_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 2835), `loot_highlight_lift_scale_beam_eased_bounds_and_guards`
+  (~line 2936) and `loot_highlight_eased_parity_and_shimmer_unchanged` (~line
+  3131); 1118 tests at merge (1115 baseline + 3; rebased onto 5b33201).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
