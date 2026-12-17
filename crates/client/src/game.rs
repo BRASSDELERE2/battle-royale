@@ -2853,6 +2853,32 @@ pub fn cycle_weapon_index(len: usize, cur: usize, dir: i32) -> Option<usize> {
     (next != cur).then_some(next)
 }
 
+/// Count unique client inputs ever sent for the HUD network stats.
+///
+/// Input batches repeat the last few unacked inputs for loss redundancy,
+/// so counting batch entries over-reports transmissions. At a batch send,
+/// `local_seq` has already been incremented for the current tick and equals
+/// the number of unique inputs created so far, all of which have been sent
+/// in a batch. Taking `max` with the previous count keeps the total
+/// monotonic and guards against wrapping or stale lower values.
+pub fn unique_sent_inputs(prev: u64, local_seq: u32) -> u64 {
+    prev.max(local_seq as u64)
+}
+
+/// Estimate the percentage of unique sent inputs not yet acknowledged.
+///
+/// Compares unique inputs sent against the server's highest acked sequence
+/// (`acked_seq_high + 1` unique inputs acked). Returns `0.0` when nothing
+/// has been sent, and otherwise clamps to the finite range `0.0..=100.0`
+/// so redundant retransmissions cannot inflate the HUD loss estimate.
+pub fn loss_est_pct(sent_inputs: u64, acked_seq_high: u32) -> f32 {
+    if sent_inputs == 0 {
+        return 0.0;
+    }
+    let unacked = sent_inputs.saturating_sub(acked_seq_high as u64 + 1);
+    (unacked as f32 / sent_inputs as f32 * 100.0).clamp(0.0, 100.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Optimistic local equip shared by the 1/2/3 slot keys, Q (previous)
 /// and the mouse-wheel cycle: remember the outgoing weapon as
@@ -3492,7 +3518,8 @@ fn fixed_tick(
     // InputBatch every 2 ticks (30 Hz) carrying last 3 unacked inputs.
     if seq.is_multiple_of(2) {
         let inputs = local.pending.last_unacked(local.acked_seq);
-        net.sent_inputs += inputs.len() as u64;
+        // Count unique inputs created so far, not redundant retransmissions.
+        net.sent_inputs = unique_sent_inputs(net.sent_inputs, local.seq);
         net.send(&ClientMsg::InputBatch { inputs });
     }
 }
@@ -4021,16 +4048,9 @@ fn net_stats_tick(time: Res<Time>, mut net: ResMut<NetClient>, mut local: ResMut
         net.bandwidth_kb_s = (net.bytes_in_window + net.bytes_out_window) as f32 / 1024.0 / w;
         net.bytes_in_window = 0;
         net.bytes_out_window = 0;
-        // Crude honest estimate: share of all inputs ever sent that are
+        // Crude honest estimate: share of unique inputs ever sent that are
         // not yet acked. Labelled "loss est" in HUD, not a true loss rate.
-        net.loss_est_pct = if net.sent_inputs > 0 {
-            let unacked = net
-                .sent_inputs
-                .saturating_sub(net.acked_seq_high as u64 + 1);
-            (unacked as f32 / net.sent_inputs as f32 * 100.0).clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
+        net.loss_est_pct = loss_est_pct(net.sent_inputs, net.acked_seq_high);
         local.corrections_per_sec = local.corrections_window as f32 / w;
         local.corrections_window = 0;
         net.window_timer = 0.0;
@@ -8328,6 +8348,131 @@ mod tests {
             };
             assert_eq!(run(id), run(id), "id {id:?}");
         }
+    }
+
+    #[test]
+    fn unique_sent_inputs_counts_each_input_once_without_redundancy() {
+        // First batch after the first input increments the count once.
+        let sent = unique_sent_inputs(0, 1);
+        assert_eq!(sent, 1);
+        // Repeated redundancy batches with the same local.seq do not inflate.
+        assert_eq!(unique_sent_inputs(sent, 1), 1);
+        assert_eq!(unique_sent_inputs(unique_sent_inputs(sent, 1), 1), 1);
+        // Advancing local.seq counts new unique inputs.
+        let sent = unique_sent_inputs(sent, 3);
+        assert_eq!(sent, 3);
+        // A stale or lower local.seq never moves the count backwards.
+        assert_eq!(unique_sent_inputs(sent, 2), 3);
+        assert_eq!(unique_sent_inputs(sent, 0), 3);
+        // Saturating boundary: the count never overflows or shrinks.
+        assert_eq!(unique_sent_inputs(u64::MAX, u32::MAX), u64::MAX);
+        assert_eq!(unique_sent_inputs(u64::MAX, 0), u64::MAX);
+        assert_eq!(unique_sent_inputs(u64::MAX - 1, u32::MAX), u64::MAX - 1);
+    }
+
+    #[test]
+    fn loss_est_pct_matches_unique_formula_and_bounds() {
+        assert_eq!(loss_est_pct(0, 0), 0.0);
+        assert_eq!(loss_est_pct(0, u32::MAX), 0.0);
+        // All unique inputs acked: acked_seq_high 99 covers seqs 0..=99.
+        assert_eq!(loss_est_pct(100, 99), 0.0);
+        // Only seq 0 acked: 99 of 100 unique inputs remain unacked.
+        let pct = loss_est_pct(100, 0);
+        assert!((pct - 99.0).abs() < 1e-4, "pct {pct}");
+        // Acked through seq 49: 50 of 100 remain unacked.
+        assert_eq!(loss_est_pct(100, 49), 50.0);
+        // Acked past everything sent saturates unacked to zero.
+        assert_eq!(loss_est_pct(5, 10), 0.0);
+        assert_eq!(loss_est_pct(5, u32::MAX), 0.0);
+        // Extreme inputs stay finite and inside the 0..=100 bounds.
+        for (sent, acked) in [
+            (1u64, 0u32),
+            (1, u32::MAX),
+            (u64::MAX, 0),
+            (u64::MAX, u32::MAX),
+            (u64::MAX / 2, 7),
+        ] {
+            let pct = loss_est_pct(sent, acked);
+            assert!(pct.is_finite(), "sent {sent} acked {acked} pct {pct}");
+            assert!(
+                (0.0..=100.0).contains(&pct),
+                "sent {sent} acked {acked} pct {pct}"
+            );
+        }
+        // Formula detail: sent 1 with acked 0 means acked_seq_high + 1 == 1.
+        assert_eq!(loss_est_pct(1, 0), 0.0);
+    }
+
+    #[test]
+    fn loss_est_pct_does_not_climb_under_redundant_batches() {
+        // Simulate fixed_tick: seq is pre-increment local.seq, local.seq is
+        // seq + 1, and batches go out on even pre-increment seqs (every 2nd
+        // fixed tick). Ack latency is ~4 inputs: acked = local_seq - 5, so
+        // each redundancy batch carries 3 repeated unacked inputs.
+        let mut sent = 0u64;
+        let mut old_inflated_sent = 0u64;
+        let mut last_local_seq = 0u32;
+        for tick in 0u32..60 {
+            let seq = tick;
+            let local_seq = seq + 1;
+            last_local_seq = local_seq;
+            if seq.is_multiple_of(2) {
+                let acked = local_seq.saturating_sub(5);
+                // Number of unacked pending entries in the batch (last 3).
+                let unacked_pending = local_seq.saturating_sub(1).saturating_sub(acked);
+                old_inflated_sent += unacked_pending.min(3) as u64;
+                sent = unique_sent_inputs(sent, local_seq);
+                let pct = loss_est_pct(sent, acked);
+                assert!(pct.is_finite());
+                assert!((0.0..=100.0).contains(&pct));
+                // After warm-up the unique estimate settles below 10%,
+                // never near the old inflated ~33% plateau.
+                if local_seq >= 45 {
+                    assert!(
+                        pct < 10.0,
+                        "tick {tick} local_seq {local_seq} sent {sent} acked {acked} pct {pct}"
+                    );
+                }
+            }
+        }
+        assert_eq!(last_local_seq, 60);
+        // Final batch was at tick 58 (local.seq 59); 59 unique inputs sent.
+        assert_eq!(sent, 59);
+        let acked = 59u32.saturating_sub(5);
+        assert_eq!(acked, 54);
+        // The old counter added every redundancy entry, inflating the loss
+        // estimate well past the unique-input estimate.
+        let old_pct = loss_est_pct(old_inflated_sent, acked);
+        let new_pct = loss_est_pct(sent, acked);
+        assert_eq!(sent, 59);
+        assert!(
+            old_pct > 25.0,
+            "old inflated pct {old_pct} sent {old_inflated_sent} acked {acked}"
+        );
+        assert!(
+            new_pct < 10.0,
+            "unique pct {new_pct} sent {sent} acked {acked}"
+        );
+        assert!(new_pct < old_pct);
+
+        // With acks stalled at 0 the unique estimate rises toward 100%.
+        let mut stalled_sent = 0u64;
+        let mut prev_pct = 0.0f32;
+        for tick in 0u32..60 {
+            if tick.is_multiple_of(2) {
+                stalled_sent = unique_sent_inputs(stalled_sent, tick + 1);
+                let pct = loss_est_pct(stalled_sent, 0);
+                assert!(pct >= prev_pct - 1e-4, "pct {pct} prev {prev_pct}");
+                prev_pct = pct;
+            }
+        }
+        assert_eq!(stalled_sent, 59);
+        assert!(
+            prev_pct > 95.0,
+            "stalled ack pct {prev_pct} sent {stalled_sent}"
+        );
+        let pct10 = loss_est_pct(10, 0);
+        assert!((pct10 - 90.0).abs() < 1e-4, "pct10 {pct10}");
     }
 
     #[test]
