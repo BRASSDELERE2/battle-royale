@@ -817,6 +817,8 @@ enum VolumeKind {
     Master,
     Music,
     Sfx,
+    Ui,
+    Ambience,
 }
 
 impl VolumeKind {
@@ -825,6 +827,8 @@ impl VolumeKind {
             Self::Master => AudioBus::Master,
             Self::Music => AudioBus::Music,
             Self::Sfx => AudioBus::Sfx,
+            Self::Ui => AudioBus::Ui,
+            Self::Ambience => AudioBus::Ambience,
         }
     }
 }
@@ -859,9 +863,9 @@ fn row_count(screen: MenuScreen) -> usize {
         // Play, Settings, Credits, Controls, Quit
         MenuScreen::Main => 5,
         // Quality, AA, Scale, Resolution, Fullscreen, Master, Music,
-        // Sfx, Sensitivity, Field of view, Effects density,
-        // Reset to defaults, Back
-        MenuScreen::Settings => 13,
+        // Sfx, Sensitivity, Field of view, Effects density, UI volume,
+        // Ambience volume, Reset to defaults, Back
+        MenuScreen::Settings => 15,
         MenuScreen::Credits => 1,
         MenuScreen::Controls => 1,
         MenuScreen::Hidden => 0,
@@ -892,8 +896,10 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
             8 => Some(MenuAction::Sensitivity(dir)),
             9 => Some(MenuAction::Fov(dir)),
             10 => Some(MenuAction::FxDensity(dir)),
-            11 => Some(MenuAction::ResetDefaults),
-            12 => Some(MenuAction::Back),
+            11 => Some(MenuAction::Volume(VolumeKind::Ui, dir)),
+            12 => Some(MenuAction::Volume(VolumeKind::Ambience, dir)),
+            13 => Some(MenuAction::ResetDefaults),
+            14 => Some(MenuAction::Back),
             _ => None,
         },
         MenuScreen::Credits => match idx {
@@ -930,15 +936,16 @@ pub fn gamepad_adjust_allowed(screen: MenuScreen) -> bool {
 }
 
 /// Whether gamepad D-pad Left/Right may adjust `row` on `screen`. Settings
-/// rows 0..=10 are value rows (Quality, AA, Scale, Resolution, Fullscreen
-/// toggle, Master, Music, Sfx, Sensitivity, Fov, Fx density) and respond to
-/// D-pad Left/Right. Rows 11 (Reset to defaults) and 12 (Back) -- and any
-/// row index 11 or above -- never fire from D-pad Left/Right: Reset requires
-/// explicit A/South confirm and Back requires A/South confirm or B/Esc.
-/// Non-Settings screens always return false. Keyboard ArrowLeft/ArrowRight
-/// behavior is unchanged. Pure and deterministic.
+/// rows 0..=12 are value rows (Quality, AA, Scale, Resolution, Fullscreen
+/// toggle, Master, Music, Sfx, Sensitivity, Fov, Fx density, UI volume,
+/// Ambience volume) and respond to D-pad Left/Right. Rows 13 (Reset to
+/// defaults) and 14 (Back) -- and any row index 13 or above -- never fire
+/// from D-pad Left/Right: Reset requires explicit A/South confirm and Back
+/// requires A/South confirm or B/Esc. Non-Settings screens always return
+/// false. Keyboard ArrowLeft/ArrowRight behavior is unchanged. Pure and
+/// deterministic.
 pub fn gamepad_adjust_row_allowed(screen: MenuScreen, row: usize) -> bool {
-    gamepad_adjust_allowed(screen) && row <= 10
+    gamepad_adjust_allowed(screen) && row <= 12
 }
 
 /// Selection after a signed navigation step wrapped within `count` rows.
@@ -958,9 +965,9 @@ pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> us
 /// out of non-Main screens. Gamepad: D-pad Up/Down moves the selection and
 /// is combined with the keyboard arrows through [`menu_gamepad_nav_delta`]
 /// / [`menu_selection_after_nav`]; D-pad Left/Right adjusts Settings value
-/// rows 0..=10 only (guarded by [`gamepad_adjust_row_allowed`] /
+/// rows 0..=12 only (guarded by [`gamepad_adjust_row_allowed`] /
 /// [`gamepad_adjust_allowed`]) via [`menu_gamepad_adjust`], never fires
-/// Reset (row 11) or Back (row 12) from Left/Right — those require explicit
+/// Reset (row 13) or Back (row 14) from Left/Right — those require explicit
 /// A/South confirm (or B/Esc for Back) — and never activates or backs out of
 /// Main, Credits or Controls; South (A) activates and East (B) backs out of
 /// non-Main screens. Keyboard ArrowLeft/ArrowRight still adjust Settings
@@ -1209,6 +1216,8 @@ fn handle_menu_action(
                     VolumeKind::Master => user.persisted.master = next,
                     VolumeKind::Music => user.persisted.music = next,
                     VolumeKind::Sfx => user.persisted.sfx = next,
+                    VolumeKind::Ui => user.persisted.ui = next,
+                    VolumeKind::Ambience => user.persisted.ambience = next,
                 }
             }
             changed = true;
@@ -1501,6 +1510,8 @@ enum SettingKind {
     Sensitivity,
     Fov,
     FxDensity,
+    Ui,
+    Ambience,
     ResetDefaults,
 }
 
@@ -2073,6 +2084,8 @@ fn menu_button_sized(
 
 /// Settings row: label on the left, value button on the right. The
 /// value label is refreshed every frame by `update_menu_texts`.
+/// Compact 32px row / 30px button height keeps the 15-row Settings panel
+/// within 720p alongside the heading, summary, hint and Back button.
 #[allow(clippy::too_many_arguments)]
 fn setting_row(
     commands: &mut Commands,
@@ -2086,7 +2099,7 @@ fn setting_row(
         .spawn((
             Node {
                 width: Val::Px(540.0),
-                height: Val::Px(36.0),
+                height: Val::Px(32.0),
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::SpaceBetween,
@@ -2106,7 +2119,7 @@ fn setting_row(
         idx,
         false,
         230.0,
-        34.0,
+        30.0,
         Color::WHITE,
     );
     observe_action(commands, btn, action);
@@ -2771,15 +2784,16 @@ fn spawn_menu(
     // QualitySettings is a pub resource in render.rs, so these rows
     // cycle the same fields the F2/F3 keys drive (render::handle_keys);
     // every change persists via handle_menu_action.
-    // Compact panel: 13 rows (12 setting rows + Back) must fit 720p
-    // with the heading and summary.
+    // Compact panel: 15 rows (14 setting rows + Back) must fit 720p
+    // with the heading, summary and hint; 4px gap + 32px rows keeps the
+    // whole panel comfortably inside 720px.
     let settings_panel = commands
         .spawn((
             Node {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: Val::Px(7.0),
+                row_gap: Val::Px(4.0),
                 ..default()
             },
             SettingsPanel,
@@ -2896,9 +2910,25 @@ fn spawn_menu(
     setting_row(
         &mut commands,
         settings_panel,
+        "UI volume",
+        SettingKind::Ui,
+        11,
+        MenuAction::Volume(VolumeKind::Ui, 1),
+    );
+    setting_row(
+        &mut commands,
+        settings_panel,
+        "Ambience volume",
+        SettingKind::Ambience,
+        12,
+        MenuAction::Volume(VolumeKind::Ambience, 1),
+    );
+    setting_row(
+        &mut commands,
+        settings_panel,
         "Reset to defaults",
         SettingKind::ResetDefaults,
-        11,
+        13,
         MenuAction::ResetDefaults,
     );
     label(
@@ -2916,7 +2946,7 @@ fn spawn_menu(
         settings_panel,
         "Back",
         MenuScreen::Settings,
-        12,
+        14,
         false,
     );
     observe_action(&mut commands, settings_back, MenuAction::Back);
@@ -3260,6 +3290,14 @@ fn setting_value_text(
         SettingKind::Sfx => format!(
             "{}%",
             (audio.map(|a| a.sfx).unwrap_or(p.sfx) * 100.0).round() as i32
+        ),
+        SettingKind::Ui => format!(
+            "{}%",
+            (audio.map(|a| a.ui).unwrap_or(p.ui) * 100.0).round() as i32
+        ),
+        SettingKind::Ambience => format!(
+            "{}%",
+            (audio.map(|a| a.ambience).unwrap_or(p.ambience) * 100.0).round() as i32
         ),
         SettingKind::Sensitivity => format!("x{:.2}", p.mouse_sensitivity),
         SettingKind::Fov => format!("{:.0} deg", p.world_fov_deg),
@@ -3690,17 +3728,26 @@ mod tests {
             app.world().resource::<UserSettings>().persisted.vfx_density,
             FxDensityChoice::Auto
         );
-        // Row 10 is the Effects density row; Reset to defaults and Back follow.
+        // Row 10 is the Effects density row; UI volume, Ambience volume,
+        // Reset to defaults and Back follow.
         assert_eq!(
             action_for(MenuScreen::Settings, 10, 1),
             Some(MenuAction::FxDensity(1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 11, 1),
-            Some(MenuAction::ResetDefaults)
+            Some(MenuAction::Volume(VolumeKind::Ui, 1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 12, 1),
+            Some(MenuAction::Volume(VolumeKind::Ambience, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 13, 1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 14, 1),
             Some(MenuAction::Back)
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -4079,7 +4126,7 @@ mod tests {
     #[test]
     fn action_map_covers_every_row() {
         assert_eq!(row_count(MenuScreen::Main), 5);
-        assert_eq!(row_count(MenuScreen::Settings), 13);
+        assert_eq!(row_count(MenuScreen::Settings), 15);
         assert_eq!(row_count(MenuScreen::Credits), 1);
         assert_eq!(row_count(MenuScreen::Controls), 1);
         assert_eq!(action_for(MenuScreen::Main, 0, 1), Some(MenuAction::Play));
@@ -4142,22 +4189,158 @@ mod tests {
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 11, 1),
-            Some(MenuAction::ResetDefaults)
+            Some(MenuAction::Volume(VolumeKind::Ui, 1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 11, -1),
-            Some(MenuAction::ResetDefaults)
+            Some(MenuAction::Volume(VolumeKind::Ui, -1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 12, 1),
-            Some(MenuAction::Back)
+            Some(MenuAction::Volume(VolumeKind::Ambience, 1))
         );
         assert_eq!(
             action_for(MenuScreen::Settings, 12, -1),
+            Some(MenuAction::Volume(VolumeKind::Ambience, -1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 13, 1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 13, -1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 14, 1),
             Some(MenuAction::Back)
         );
-        assert_eq!(action_for(MenuScreen::Settings, 13, 1), None);
-        assert_eq!(action_for(MenuScreen::Settings, 13, -1), None);
+        assert_eq!(
+            action_for(MenuScreen::Settings, 14, -1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(action_for(MenuScreen::Settings, 15, 1), None);
+        assert_eq!(action_for(MenuScreen::Settings, 15, -1), None);
+    }
+
+    #[test]
+    fn settings_rows_include_ui_and_ambience_volumes() {
+        assert_eq!(row_count(MenuScreen::Settings), 15);
+        // New volume rows at 11 (UI) and 12 (Ambience).
+        assert_eq!(
+            action_for(MenuScreen::Settings, 11, 1),
+            Some(MenuAction::Volume(VolumeKind::Ui, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 11, -1),
+            Some(MenuAction::Volume(VolumeKind::Ui, -1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 12, 1),
+            Some(MenuAction::Volume(VolumeKind::Ambience, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 12, -1),
+            Some(MenuAction::Volume(VolumeKind::Ambience, -1))
+        );
+        // Reset to defaults moved to 13, Back to 14.
+        assert_eq!(
+            action_for(MenuScreen::Settings, 13, 1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 13, -1),
+            Some(MenuAction::ResetDefaults)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 14, 1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 14, -1),
+            Some(MenuAction::Back)
+        );
+        assert_eq!(action_for(MenuScreen::Settings, 15, 1), None);
+        assert_eq!(action_for(MenuScreen::Settings, 15, -1), None);
+        // Rows 0..=10 keep their original mappings.
+        assert_eq!(
+            action_for(MenuScreen::Settings, 5, 1),
+            Some(MenuAction::Volume(VolumeKind::Master, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 6, 1),
+            Some(MenuAction::Volume(VolumeKind::Music, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 7, 1),
+            Some(MenuAction::Volume(VolumeKind::Sfx, 1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 8, 1),
+            Some(MenuAction::Sensitivity(1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 9, 1),
+            Some(MenuAction::Fov(1))
+        );
+        assert_eq!(
+            action_for(MenuScreen::Settings, 10, 1),
+            Some(MenuAction::FxDensity(1))
+        );
+    }
+
+    #[test]
+    fn volume_kind_buses_cover_all_audio_buses() {
+        assert_eq!(VolumeKind::Master.bus(), AudioBus::Master);
+        assert_eq!(VolumeKind::Music.bus(), AudioBus::Music);
+        assert_eq!(VolumeKind::Sfx.bus(), AudioBus::Sfx);
+        assert_eq!(VolumeKind::Ui.bus(), AudioBus::Ui);
+        assert_eq!(VolumeKind::Ambience.bus(), AudioBus::Ambience);
+    }
+
+    #[test]
+    fn setting_value_text_formats_ui_and_ambience() {
+        // Persisted defaults (0.8 UI, 0.35 ambience) without live audio.
+        assert_eq!(setting_value_text(SettingKind::Ui, None, None, None), "80%");
+        assert_eq!(
+            setting_value_text(SettingKind::Ambience, None, None, None),
+            "35%"
+        );
+        // Persisted overrides when no live AudioSettings resource is present.
+        let p = PersistedSettings {
+            ui: 0.5,
+            ambience: 0.4,
+            ..Default::default()
+        };
+        assert_eq!(
+            setting_value_text(SettingKind::Ui, Some(&p), None, None),
+            "50%"
+        );
+        assert_eq!(
+            setting_value_text(SettingKind::Ambience, Some(&p), None, None),
+            "40%"
+        );
+        // Live AudioSettings wins over persisted values.
+        let mut a = AudioSettings::default();
+        a.set_bus_volume(AudioBus::Ui, 0.2);
+        a.set_bus_volume(AudioBus::Ambience, 0.6);
+        assert_eq!(
+            setting_value_text(SettingKind::Ui, Some(&p), None, Some(&a)),
+            "20%"
+        );
+        assert_eq!(
+            setting_value_text(SettingKind::Ambience, Some(&p), None, Some(&a)),
+            "60%"
+        );
+        // Deterministic: repeated calls agree.
+        assert_eq!(
+            setting_value_text(SettingKind::Ui, Some(&p), None, Some(&a)),
+            setting_value_text(SettingKind::Ui, Some(&p), None, Some(&a))
+        );
+        assert_eq!(
+            setting_value_text(SettingKind::Ambience, Some(&p), None, Some(&a)),
+            setting_value_text(SettingKind::Ambience, Some(&p), None, Some(&a))
+        );
     }
 
     #[test]
@@ -7112,15 +7295,15 @@ mod tests {
 
     #[test]
     fn gamepad_adjust_row_allowed_only_value_rows() {
-        // Settings value rows 0..=10 respond to D-pad Left/Right.
-        for row in 0..=10usize {
+        // Settings value rows 0..=12 respond to D-pad Left/Right.
+        for row in 0..=12usize {
             assert!(
                 gamepad_adjust_row_allowed(MenuScreen::Settings, row),
                 "Settings row {row} should allow D-pad adjust"
             );
         }
-        // Reset (11), Back (12) and any row >= 11 never adjust via D-pad.
-        for row in [11usize, 12, 13, usize::MAX] {
+        // Reset (13), Back (14) and any row >= 13 never adjust via D-pad.
+        for row in [13usize, 14, 15, usize::MAX] {
             assert!(
                 !gamepad_adjust_row_allowed(MenuScreen::Settings, row),
                 "Settings row {row} must not allow D-pad adjust"
@@ -7133,7 +7316,7 @@ mod tests {
             MenuScreen::Controls,
             MenuScreen::Hidden,
         ] {
-            for row in 0..=12usize {
+            for row in 0..=14usize {
                 assert!(
                     !gamepad_adjust_row_allowed(screen, row),
                     "{screen:?} row {row} must not allow D-pad adjust"
@@ -7148,18 +7331,21 @@ mod tests {
             MenuScreen::Controls,
             MenuScreen::Hidden,
         ] {
-            for row in [0usize, 4, 9, 10, 11, 12, 13, usize::MAX] {
+            for row in [0usize, 4, 9, 10, 11, 12, 13, 14, 15, usize::MAX] {
                 assert_eq!(
                     gamepad_adjust_row_allowed(screen, row),
                     gamepad_adjust_row_allowed(screen, row)
                 );
             }
         }
-        // Composed with the D-pad adjust delta: D-pad Right on the Reset and
-        // Back rows is skipped, while Fov (row 9) still adjusts.
+        // Composed with the D-pad adjust delta: UI volume (row 11) and
+        // Ambience volume (row 12) adjust, D-pad Right on the Reset (row 13)
+        // and Back (row 14) rows is skipped, while Fov (row 9) still adjusts.
         assert_eq!(menu_gamepad_adjust(false, true), 1);
-        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 11));
-        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 12));
+        assert!(gamepad_adjust_row_allowed(MenuScreen::Settings, 11));
+        assert!(gamepad_adjust_row_allowed(MenuScreen::Settings, 12));
+        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 13));
+        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 14));
         assert!(gamepad_adjust_row_allowed(MenuScreen::Settings, 9));
         assert!(gamepad_adjust_allowed(MenuScreen::Settings));
     }
