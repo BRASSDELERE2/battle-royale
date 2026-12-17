@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1155)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1157)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9288,7 +9288,9 @@
   byte-identical to before, and two new fixed gamepad lines sit immediately
   before the final gfx line, after line 3: line 4 `pad: LeftStick move
   RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X
-  reload  Y pick up` (two spaces between items) and line 5 `pad: D-pad
+  reload  Y pick up` (two spaces between items; the gamepad labels were
+  later corrected to `RT fire  LT grapple  LB sprint` in #1157) and line
+  5 `pad: D-pad
   Left/Right cycle weapons  Select scoreboard  Start help`. The gfx line
   stays final (line 6) so existing `ends_with` semantics hold. Doc comment
   (~lines 3278-3287) and module header help-overlay docs (~lines 61-68)
@@ -9835,6 +9837,31 @@
   Credits/Controls row 0 arrow Back with `UiClick`); existing tests
   unchanged; 1100 tests at merge (1098 baseline + 2; rebased onto
   b34450e).
+- **Help overlay gamepad button labels corrected (#1157)**: `hud.rs` bug
+  fix: line 4 of `help_overlay_text` (~lines 3338-3353, format string
+  ~line 3340) said `RB fire  LB grapple  LT sprint`, but `fixed_tick` in
+  `game.rs` (~lines 3101-3106) samples `RightTrigger` (RT) for fire,
+  `LeftTrigger` (LT) for grapple and `LeftTrigger2` (LB, the left bumper)
+  for sprint (Bevy/gilrs mapping: analog triggers LeftTrigger/RightTrigger,
+  bumpers LeftTrigger2/RightTrigger2). Controller players following the
+  overlay pressed RB (unbound), LB (actually sprint) and LT (actually
+  grapple). Line 4 now reads `pad: LeftStick move  RightStick look  RT
+  fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up`;
+  the rest of line 4, lines 0-3, 5 and 6, double spacing and the 7-line
+  layout are byte-identical, and no `game.rs` bindings changed. Doc
+  comment (~lines 3323-3337, noting the Bevy/gilrs mapping ~lines
+  3331-3333) and module header (~lines 74-76) updated. Existing tests
+  `help_overlay_text_lists_gamepad_controls` (~line 23333) and
+  `help_overlay_text_mentions_gamepad_pointer_lock` (~line 23480) updated
+  minimally to the corrected labels; new test
+  `help_overlay_text_gamepad_labels_match_bindings` (~line 23402: exact
+  corrected line 4, `RT fire`/`LT grapple`/`LB sprint` present, old and
+  swapped labels `RB fire`/`LB grapple`/`LT sprint`/`RB grapple`/`RT
+  grapple`/`LT fire` absent, strictly increasing token order, unchanged
+  lines 5-6, no `\r`, 7 lines, custom-bindings parity, determinism)
+  added; 1101 tests at merge (1100 baseline + 1; rebased onto 6637421).
+  The Controls screen line in `menu.rs` still read `RB fire (tap) / LB
+  grapple / LT sprint` at this merge (separate PR pending).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

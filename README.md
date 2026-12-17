@@ -66,7 +66,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `Shift` | sprint |
 | `C` | slide |
 | Right mouse or `F` | grapple (hold) |
-| Left mouse / gamepad RT (RB) | fire (automatic weapons also fire while held since #1151; semi-auto fires on press only) |
+| Left mouse / gamepad RT | fire (automatic weapons also fire while held since #1151; semi-auto fires on press only) |
 | `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128 and an in-flight reload timer is cancelled on death since #1132) |
 | `F1` | netcode debug overlay (gameplay only — ignored while any menu screen is open since #1149) |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
@@ -113,12 +113,15 @@ now reads `Mouse: click to lock / Esc to unlock  |  Gamepad: A locks`
 overlay itself now lists the controller bindings too (#1124): the 7-line
 `help_overlay_text` keeps lines 0-3 (keyboard/mouse and utility keys) and
 the final `gfx:` line unchanged and inserts two fixed gamepad lines
-immediately before `gfx:`: `pad: LeftStick move  RightStick look  RB fire
-  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up` and `pad:
-D-pad Left/Right cycle weapons  Select scoreboard  Start help`. The fixed
-`RB fire` label is unchanged; since #1151 holding gamepad RT also sustains
-automatic fire for automatic weapons (semi-auto still fires only on press;
-see the #1151 entry below). Since
+immediately before `gfx:`: `pad: LeftStick move  RightStick look  RT fire
+  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up` and `pad:
+D-pad Left/Right cycle weapons  Select scoreboard  Start help`. Since
+#1157 the gamepad labels match the actual `game.rs` bindings
+(`RightTrigger`=RT fire, `LeftTrigger`=LT grapple, `LeftTrigger2`=LB
+sprint; the line previously mislabeled them `RB fire  LB grapple  LT
+sprint`; see the #1157 entry below), and since #1151 holding gamepad RT
+also sustains automatic fire for automatic weapons (semi-auto still fires
+only on press; see the #1151 entry below). Since
 #1139 its pointer line starts `click: lock mouse (or pad A)  Esc:
 unlock`, so controller players see that gamepad South (A) also
 locks/recaptures the pointer; the rest of line 3 and lines 0-2/4-6 are
@@ -568,8 +571,10 @@ debug` line are byte-identical to before (line 3's prefix later gains the
 `(or pad A)` pointer hint in #1139); two new fixed gamepad lines sit
 immediately before the final gfx line, after line 3: line 4 `pad:
 LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump
-  B slide  X reload  Y pick up` and line 5 `pad: D-pad Left/Right cycle
-weapons  Select scoreboard  Start help`. Two spaces separate items; the
+  B slide  X reload  Y pick up` (gamepad labels later corrected to `RT
+fire  LT grapple  LB sprint` in #1157; see the #1157 entry below) and
+line 5 `pad: D-pad Left/Right cycle weapons  Select scoreboard  Start
+help`. Two spaces separate items; the
 gfx line stays final (line 6) so existing `ends_with` semantics hold. The
 doc comment (~lines 3278-3287) and module header help-overlay docs (~lines
 61-68) updated for the 7-line layout/two fixed gamepad lines;
@@ -1200,6 +1205,34 @@ Enter/Space on Back 14 -> Back, all with `UiClick`; Escape on Reset 13 ->
 silent Back; Main row 0 ArrowRight -> Play, Credits/Controls row 0 arrow
 -> Back with `UiClick`). Existing tests unchanged; 1100 tests at merge
 (1098 baseline + 2; rebased onto b34450e).
+
+Help overlay gamepad button labels corrected (#1157): `crates/client/src/hud.rs`
+bug fix: line 4 of `help_overlay_text` (~lines 3338-3353, format string
+~line 3340) listed `RB fire  LB grapple  LT sprint`, but `fixed_tick` in
+`game.rs` (~lines 3101-3106) samples `RightTrigger` (RT) for fire,
+`LeftTrigger` (LT) for grapple and `LeftTrigger2` (LB, the left bumper)
+for sprint under the Bevy/gilrs mapping (analog triggers `LeftTrigger`/
+`RightTrigger`, bumpers `LeftTrigger2`/`RightTrigger2`). Controller
+players following the overlay pressed RB (unbound), LB (actually sprint)
+and LT (actually grapple). Line 4 now reads `pad: LeftStick move
+RightStick look  RT fire  LT grapple  LB sprint  A jump  B slide  X
+reload  Y pick up` (was `... RB fire  LB grapple  LT sprint ...`); the
+rest of line 4, lines 0-3, line 5, line 6, double spacing and the 7-line
+layout are byte-identical, and no bindings in `game.rs` changed. Doc
+comment above `help_overlay_text` (~lines 3323-3337, now noting the
+Bevy/gilrs mapping RightTrigger=RT, LeftTrigger=LT, LeftTrigger2=LB
+~lines 3331-3333) and module header (~lines 74-76) updated. Existing tests
+`help_overlay_text_lists_gamepad_controls` (~line 23333) and
+`help_overlay_text_mentions_gamepad_pointer_lock` (~line 23480) updated
+minimally to the corrected line-4 strings/tokens. New test
+`help_overlay_text_gamepad_labels_match_bindings` (~line 23402: exact
+corrected line 4; `RT fire`/`LT grapple`/`LB sprint` present; mislabeled
+`RB fire`/`LB grapple`/`LT sprint`/`RB grapple`/`RT grapple`/`LT fire`
+absent; strictly increasing token order; exact line 5 and `gfx:` line 6;
+no `\r`; 7 lines; custom-bindings parity; determinism) added; 1101 tests
+at merge (1100 baseline + 1; rebased onto 6637421). At this merge the
+Controls screen gamepad line in `menu.rs` still read `RB fire (tap) / LB
+grapple / LT sprint` (separate PR pending; #1157 did not change it).
 
 ### Test matrices and knobs
 
@@ -6081,8 +6114,10 @@ Working, in the current build:
   lines (was 5); lines 0-3 and the final gfx line are byte-identical to
   before, with two new fixed gamepad lines inserted immediately before the
   final gfx line: line 4 `pad: LeftStick move  RightStick look  RB fire  LB
-  grapple  LT sprint  A jump  B slide  X reload  Y pick up` and line 5
-  `pad: D-pad Left/Right cycle weapons  Select scoreboard  Start help`
+  grapple  LT sprint  A jump  B slide  X reload  Y pick up` (gamepad
+  labels later corrected to `RT fire  LT grapple  LB sprint` in #1157)
+  and line 5 `pad: D-pad Left/Right cycle weapons  Select scoreboard
+  Start help`
   (two spaces between items; gfx stays final at line 6 so existing
   `ends_with` semantics hold). Doc comment (~lines 3278-3287) and module
   header help-overlay docs (~lines 61-68) updated for the 7-line layout/two
