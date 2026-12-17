@@ -5772,6 +5772,23 @@ pub fn reload_completed_edge(
         && (!reloading.is_finite() || reloading <= 0.0)
 }
 
+/// True only when the weapon observed on the previous frame
+/// (`prev_weapon`) is the same non-empty weapon id as `current_weapon`,
+/// so a reload-complete flash cannot fire for a weapon switch that
+/// cancelled the previous weapon's local reload prediction. `None` or an
+/// empty id on either side yields `false`. Pure and deterministic.
+pub fn reload_completion_weapon_matches(prev_weapon: Option<&str>, current_weapon: &str) -> bool {
+    prev_weapon == Some(current_weapon) && !current_weapon.is_empty()
+}
+
+/// Gate for arming the reload-complete bar flash: true only when the
+/// reload-complete edge fired (`completed_edge`) and the weapon id is
+/// unchanged since the previous frame (`same_weapon`). Pure and
+/// deterministic.
+pub fn reload_completion_flash_due(completed_edge: bool, same_weapon: bool) -> bool {
+    completed_edge && same_weapon
+}
+
 /// Opacity in `0.0..=1.0` of the reload-complete bar flash for the remaining
 /// `timer` seconds: non-finite or `<= 0.0` yields `0.0`, otherwise
 /// `(timer / RELOAD_COMPLETE_FLASH_S).clamp(0.0, 1.0)` (full at the start,
@@ -10067,6 +10084,7 @@ fn update_reload_bar(
     local: Option<Res<LocalPlayer>>,
     menu: Option<Res<crate::menu::MenuState>>,
     mut hud: Option<ResMut<HudState>>,
+    mut reload_weapon: Local<Option<String>>,
     mut roots: Query<&mut Visibility, (With<ReloadBarRoot>, Without<ReloadBarFill>)>,
     mut fills: ReloadBarFillQuery,
 ) {
@@ -10087,9 +10105,13 @@ fn update_reload_bar(
     let visible = reload_bar_visible(live, alive, reloading, reload_s, menu_open, hud_hidden);
     let dt = time.delta_secs();
     let mut flash_timer = 0.0;
+    let prev_weapon_same = reload_completion_weapon_matches(reload_weapon.as_deref(), weapon_id);
     if let Some(h) = hud.as_deref_mut() {
         let prev_visible = h.reload_was_visible;
-        if reload_completed_edge(prev_visible, live, alive, reloading, menu_open, hud_hidden) {
+        if reload_completion_flash_due(
+            reload_completed_edge(prev_visible, live, alive, reloading, menu_open, hud_hidden),
+            prev_weapon_same,
+        ) {
             h.reload_flash_timer = reload_flash_duration_for(weapon_id);
         }
         if dt.is_finite() && dt > 0.0 {
@@ -10099,6 +10121,9 @@ fn update_reload_bar(
         }
         h.reload_was_visible = visible;
         flash_timer = h.reload_flash_timer;
+    }
+    if reload_weapon.as_deref() != Some(weapon_id) {
+        *reload_weapon = Some(weapon_id.to_string());
     }
     let flash = reload_flash_alpha_for_eased(flash_timer, weapon_id);
     let show = visible || flash > 0.0;
@@ -10835,6 +10860,76 @@ mod tests {
             low_health_pulse_rate_rad_per_s(deterministic_hp).to_bits(),
             "nondeterministic rate at hp={deterministic_hp}"
         );
+    }
+
+    #[test]
+    fn reload_completion_weapon_matches_only_same_nonempty_weapon() {
+        assert!(reload_completion_weapon_matches(Some("rifle"), "rifle"));
+        assert!(!reload_completion_weapon_matches(Some("rifle"), "sniper"));
+        assert!(!reload_completion_weapon_matches(None, "rifle"));
+        assert!(!reload_completion_weapon_matches(Some(""), ""));
+        assert!(!reload_completion_weapon_matches(Some(""), "rifle"));
+        // Deterministic.
+        for _ in 0..3 {
+            assert!(reload_completion_weapon_matches(Some("rifle"), "rifle"));
+            assert!(!reload_completion_weapon_matches(Some("rifle"), "sniper"));
+            assert!(!reload_completion_weapon_matches(None, "rifle"));
+            assert!(!reload_completion_weapon_matches(Some(""), ""));
+            assert!(!reload_completion_weapon_matches(Some(""), "rifle"));
+        }
+    }
+
+    #[test]
+    fn reload_completion_flash_due_requires_edge_and_same_weapon() {
+        assert!(reload_completion_flash_due(true, true));
+        assert!(!reload_completion_flash_due(true, false));
+        assert!(!reload_completion_flash_due(false, true));
+        assert!(!reload_completion_flash_due(false, false));
+    }
+
+    #[test]
+    fn reload_completion_flash_due_suppresses_weapon_switch_cancel() {
+        // Natural completion: the bar was visible on the previous frame and the
+        // local reload timer reached zero on the same live, alive, shown frame.
+        let natural_edge = reload_completed_edge(true, true, true, 0.0, false, false);
+        assert!(natural_edge);
+        let same_weapon = reload_completion_weapon_matches(Some("rifle"), "rifle");
+        assert!(same_weapon);
+        assert!(reload_completion_flash_due(natural_edge, same_weapon));
+
+        // Weapon switch mid-reload cancels local.reloading to 0.0 on a new
+        // weapon: the edge still fires but the weapon id changed, so no flash.
+        let switched_weapon = reload_completion_weapon_matches(Some("rifle"), "sniper");
+        assert!(!switched_weapon);
+        assert!(!reload_completion_flash_due(natural_edge, switched_weapon));
+
+        // Menu-open / dead / HUD-hidden edges stay false even on the same weapon.
+        for (live, alive, menu_open, hud_hidden) in [
+            (true, true, true, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, false, true),
+        ] {
+            let edge = reload_completed_edge(true, live, alive, 0.0, menu_open, hud_hidden);
+            assert!(!edge);
+            assert!(!reload_completion_flash_due(edge, same_weapon));
+        }
+
+        // Deterministic.
+        for _ in 0..3 {
+            assert!(reload_completion_flash_due(
+                reload_completed_edge(true, true, true, 0.0, false, false),
+                true
+            ));
+            assert!(!reload_completion_flash_due(
+                reload_completed_edge(true, true, true, 0.04, false, false),
+                true
+            ));
+            assert!(!reload_completion_flash_due(
+                reload_completed_edge(true, true, true, 0.0, false, false),
+                false
+            ));
+        }
     }
 
     #[test]
