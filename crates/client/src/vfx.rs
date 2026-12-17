@@ -428,10 +428,15 @@ pub fn decal_size(jitter01: f32) -> f32 {
     DECAL_SIZE_M * (0.85 + 0.30 * j)
 }
 
-/// Next round-robin scorch decal slot: `(next + 1) % DECAL_POOL`. Wraps
-/// from the last slot back to 0 so the fixed pool is recycled forever.
+/// Next round-robin scorch decal slot, computed with overflow-free modular
+/// arithmetic as `(next % DECAL_POOL + 1) % DECAL_POOL`.
+///
+/// Reduces `next` modulo `DECAL_POOL` before adding one, so wrapping works
+/// for every `usize` including `usize::MAX` without an intermediate
+/// `next + 1` overflow or panic. The cycle still advances one slot at a time
+/// and wraps from the last slot back to 0, recycling the fixed pool forever.
 pub fn decal_next_slot(next: usize) -> usize {
-    (next + 1) % DECAL_POOL
+    (next % DECAL_POOL + 1) % DECAL_POOL
 }
 
 /// Scale multiplier over a scorch decal's life: 1.0 up to `DECAL_HOLD_S`,
@@ -6490,6 +6495,82 @@ mod tests {
         }
         assert_eq!(slot, 0);
         assert_eq!(decal_next_slot(0), 1);
+    }
+
+    #[test]
+    fn decal_next_slot_extreme_usize_indices_do_not_overflow() {
+        const {
+            assert!(DECAL_POOL > 0);
+        }
+        for next in [
+            usize::MAX,
+            usize::MAX - 1,
+            usize::MAX - 2,
+            usize::MAX / 2,
+            usize::MAX / 3,
+        ] {
+            let slot = decal_next_slot(next);
+            assert!(slot < DECAL_POOL, "slot {slot} out of pool for {next}");
+            assert_eq!(slot, (next % DECAL_POOL + 1) % DECAL_POOL);
+            assert_eq!(
+                decal_next_slot(next),
+                slot,
+                "slot for {next} must be deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn decal_next_slot_matches_modular_formula_for_arbitrary_values() {
+        for next in [
+            0usize,
+            1,
+            2,
+            DECAL_POOL - 1,
+            DECAL_POOL,
+            DECAL_POOL + 1,
+            2 * DECAL_POOL - 1,
+            2 * DECAL_POOL,
+            1000,
+            123_456_789,
+            usize::MAX / 2,
+        ] {
+            let slot = decal_next_slot(next);
+            assert_eq!(slot, (next % DECAL_POOL + 1) % DECAL_POOL);
+            if next < usize::MAX {
+                assert_eq!(slot, (next + 1) % DECAL_POOL);
+            }
+            assert_eq!(
+                decal_next_slot(next),
+                slot,
+                "slot for {next} must be deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn decal_next_slot_cycle_visits_every_slot_and_wraps_cleanly() {
+        let mut seen = Vec::with_capacity(DECAL_POOL);
+        let mut slot = 0;
+        for _ in 0..DECAL_POOL {
+            slot = decal_next_slot(slot);
+            assert!(slot < DECAL_POOL, "slot {slot} out of pool");
+            seen.push(slot);
+        }
+        assert_eq!(slot, 0);
+        let expected: Vec<usize> = (1..DECAL_POOL).chain(std::iter::once(0)).collect();
+        assert_eq!(seen, expected);
+        assert_eq!(decal_next_slot(DECAL_POOL - 1), 0);
+        assert_eq!(decal_next_slot(DECAL_POOL), 1);
+
+        // Repeating the cycle reproduces the exact same deterministic order.
+        let mut repeated = Vec::with_capacity(DECAL_POOL);
+        let mut slot = 0;
+        for _ in 0..DECAL_POOL {
+            slot = decal_next_slot(slot);
+            repeated.push(slot);
+        }
+        assert_eq!(repeated, seen);
     }
 
     #[test]
