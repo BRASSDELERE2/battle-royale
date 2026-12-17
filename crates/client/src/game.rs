@@ -1127,7 +1127,8 @@ impl Default for CameraState {
 /// and consumed once per fixed tick by `fixed_tick`, where a non-zero
 /// value steps the owned-weapon cycle by one slot. Positive = scroll up
 /// (next weapon), negative = scroll down (previous weapon). Clamped to
-/// +/-8 while accumulating so a runaway scroll burst cannot overflow.
+/// +/-[`WHEEL_PENDING_CLAMP`] while accumulating via
+/// [`accumulate_wheel_notches`] so a runaway scroll burst cannot overflow.
 #[derive(Resource, Default)]
 pub struct WeaponScroll {
     pub pending: i32,
@@ -2836,6 +2837,25 @@ pub fn wheel_notches(delta_y: f32, line_unit: bool) -> i32 {
     } else {
         (delta_y / WHEEL_PIXELS_PER_NOTCH).trunc() as i32
     }
+}
+
+/// Maximum magnitude of pending mouse-wheel notches accumulated in
+/// [`WeaponScroll::pending`] between fixed ticks.
+pub const WHEEL_PENDING_CLAMP: i32 = 8;
+
+/// Accumulate `steps` wheel notches onto `pending`, returning the new
+/// pending count.
+///
+/// Adds with [`i32::saturating_add`] so extreme steps such as `i32::MAX` or
+/// `i32::MIN` produced by huge finite scroll deltas cannot overflow `i32`
+/// (no panic in debug builds, no wrap in release builds). The saturated sum
+/// is then clamped to the inclusive range `-WHEEL_PENDING_CLAMP..=WHEEL_PENDING_CLAMP`
+/// (that is, `-8..=8`), preserving the previous behavior for normal notch
+/// steps while bounding the accumulation budget. Pure and deterministic.
+pub fn accumulate_wheel_notches(pending: i32, steps: i32) -> i32 {
+    pending
+        .saturating_add(steps)
+        .clamp(-WHEEL_PENDING_CLAMP, WHEEL_PENDING_CLAMP)
 }
 
 /// Step `cur` through `len` owned weapon slots by one slot in the
@@ -6260,7 +6280,7 @@ fn camera_input(
     for ev in wheel.read() {
         if cam.locked && menu.screen == MenuScreen::Hidden {
             let steps = wheel_notches(ev.y, matches!(ev.unit, MouseScrollUnit::Line));
-            scroll.pending = (scroll.pending + steps).clamp(-8, 8);
+            scroll.pending = accumulate_wheel_notches(scroll.pending, steps);
         }
     }
     // Gamepad right stick: gated exactly like mouse look and the mouse
@@ -12419,6 +12439,72 @@ mod tests {
         // The documented pixels-per-notch threshold is consistent with
         // the pixel cases above.
         assert_eq!(WHEEL_PIXELS_PER_NOTCH, 40.0);
+    }
+
+    #[test]
+    fn accumulate_wheel_notches_clamps_to_budget() {
+        assert_eq!(WHEEL_PENDING_CLAMP, 8);
+        assert_eq!(accumulate_wheel_notches(0, 1), 1);
+        assert_eq!(accumulate_wheel_notches(3, 2), 5);
+        assert_eq!(accumulate_wheel_notches(5, 5), 8);
+        assert_eq!(accumulate_wheel_notches(8, 1), 8);
+        assert_eq!(accumulate_wheel_notches(-5, -5), -8);
+        assert_eq!(accumulate_wheel_notches(-8, -1), -8);
+        assert_eq!(accumulate_wheel_notches(3, -1), 2);
+        assert_eq!(accumulate_wheel_notches(0, 0), 0);
+        // Deterministic on repeat.
+        for _ in 0..2 {
+            assert_eq!(accumulate_wheel_notches(5, 5), 8);
+            assert_eq!(accumulate_wheel_notches(-5, -5), -8);
+            assert_eq!(accumulate_wheel_notches(3, -1), 2);
+        }
+    }
+
+    #[test]
+    fn accumulate_wheel_notches_saturates_extreme_steps_without_overflow() {
+        assert_eq!(accumulate_wheel_notches(8, i32::MAX), 8);
+        assert_eq!(accumulate_wheel_notches(-8, i32::MIN), -8);
+        assert_eq!(accumulate_wheel_notches(i32::MAX, 1), 8);
+        assert_eq!(accumulate_wheel_notches(i32::MIN, -1), -8);
+        assert_eq!(accumulate_wheel_notches(0, i32::MAX), 8);
+        assert_eq!(accumulate_wheel_notches(0, i32::MIN), -8);
+        assert_eq!(accumulate_wheel_notches(1, i32::MAX), 8);
+        assert_eq!(accumulate_wheel_notches(-1, i32::MIN), -8);
+        assert_eq!(accumulate_wheel_notches(i32::MAX, i32::MAX), 8);
+        assert_eq!(accumulate_wheel_notches(i32::MIN, i32::MIN), -8);
+        // Deterministic on repeat.
+        for _ in 0..2 {
+            assert_eq!(accumulate_wheel_notches(8, i32::MAX), 8);
+            assert_eq!(accumulate_wheel_notches(-8, i32::MIN), -8);
+            assert_eq!(accumulate_wheel_notches(i32::MAX, i32::MAX), 8);
+            assert_eq!(accumulate_wheel_notches(i32::MIN, i32::MIN), -8);
+        }
+    }
+
+    #[test]
+    fn wheel_notches_large_finite_deltas_accumulate_safely() {
+        for delta in [1.0e20_f32, f32::MAX, -1.0e20, -f32::MAX] {
+            for line_unit in [true, false] {
+                for _ in 0..2 {
+                    let steps = wheel_notches(delta, line_unit);
+                    assert!(steps != 0);
+                    let from_pos = accumulate_wheel_notches(8, steps);
+                    let from_neg = accumulate_wheel_notches(-8, steps);
+                    let from_zero = accumulate_wheel_notches(0, steps);
+                    if delta > 0.0 {
+                        assert_eq!(from_pos, 8);
+                        assert_eq!(from_neg, 8);
+                        assert_eq!(from_zero.abs(), WHEEL_PENDING_CLAMP);
+                        assert_eq!(from_zero, WHEEL_PENDING_CLAMP);
+                    } else {
+                        assert_eq!(from_pos, -8);
+                        assert_eq!(from_neg, -8);
+                        assert_eq!(from_zero.abs(), WHEEL_PENDING_CLAMP);
+                        assert_eq!(from_zero, -WHEEL_PENDING_CLAMP);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
