@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1172)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1174)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10114,6 +10114,35 @@
   (~line 1195), `grapple_anchor_marker_scale_eased_parity_bounds_and_non_finite`
   (~line 1468) and `grapple_marker_pulse_eased_runtime_composes_with_eased_pop`
   (~line 1547); 1121 tests at merge (1118 baseline + 3; rebased onto b3702c6).
+- **Main-menu splash pulse eased (#1174)**: `menu.rs` graphics polish: the
+  splash text's runtime idle pulse group (scale, tint, rotation tilt,
+  vertical bob) previously fed raw sine helpers into `pulse_splash`; runtime
+  now maps clamped normalized phase `w = (0.5 + 0.5 * sin(t *
+  SPLASH_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` through cubic smoothstep `e =
+  w*w*(3 - 2w)` and re-centres `2*e - 1`, giving zero slope at crest/trough
+  and faster shoulders while matching legacy at crest/trough/crossings.
+  Adds documented public pure helpers right after `splash_pulse_bob_px`
+  (~lines 2408-2487): `splash_breath_weight_eased(t)` (~line 2417;
+  non-finite -> 0.5, else `e`, bounded 0..=1),
+  `splash_pulse_scale_eased(t)` (~line 2433; non-finite -> 1.0, else
+  `1.0 + SPLASH_PULSE_AMP * (2e - 1)`, bounded 0.91..=1.09),
+  `splash_pulse_tint_eased(t)` (~line 2447; non-finite ->
+  `SPLASH_TINT_BASE_RGB`, else base->crest lerp with `s =
+  splash_breath_weight_eased(t)`), `splash_pulse_rotation_deg_eased(t)`
+  (~line 2467; non-finite -> `SPLASH_BASE_ROT_DEG` -14.0, else `BASE +
+  SPLASH_ROT_AMP_DEG * (2e - 1)`, bounded -16.5..=-11.5) and
+  `splash_pulse_bob_px_eased(t)` (~line 2482; non-finite -> 0.0, else
+  `SPLASH_BOB_AMP_PX * (2e - 1)`, bounded -2..=2). `pulse_splash` (~lines
+  2625-2628) wires the four eased helpers; transforms, `-bob` Y sign and
+  `TextColor` change-gating unchanged. Module header, constant docs and
+  `pulse_splash` doc updated; legacy raw splash helpers unchanged (now
+  `#[allow(dead_code)] // legacy raw splash helpers kept for compatibility
+  and tests; runtime uses ..._eased`); wordmark/footer-hint/backdrop systems
+  and helpers untouched. Tests added (3):
+  `splash_pulse_eased_scale_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 6086), `splash_pulse_eased_tint_rotation_bob_parity_and_bounds`
+  (~line 6171) and `splash_pulse_eased_runtime_consistency_and_in_phase_crests`
+  (~line 6335); 1124 tests at merge (1121 baseline + 3; rebased onto 25ca1f1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
