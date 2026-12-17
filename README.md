@@ -182,6 +182,65 @@ tests `controls_lines_lists_every_binding`,
 `controls_lines_document_wheel_and_graphics_hotkeys` pass unchanged;
 1057 tests at merge (1056 baseline + 1).
 
+Gamepad menu navigation (#1108): controller players could already move,
+look, fire and use gameplay actions in-match, but the main
+menu/Settings/Credits/Controls screens ignored the controller because
+`menu_keyboard` in `crates/client/src/menu.rs` only handled keyboard keys.
+Gamepad input is now wired into the same navigation/activation path via
+three documented public pure helpers right after `action_for` (~lines
+906-928): `menu_gamepad_nav_delta(up, down) -> i32` = `down as i32 - up
+as i32` (Up = -1, Down = +1; neither or both = 0, opposites cancel in the
+same frame), `menu_gamepad_adjust(left, right) -> i32` = `right as i32 -
+left as i32` (Left = -1, Right = +1; neither or both = 0), and
+`menu_selection_after_nav(selected, count, delta) -> usize`: `count == 0`
+returns 0, else `(selected as i64 + delta as i64).rem_euclid(count as
+i64) as usize`, so up from row 0 wraps to the last row and down from the
+last row wraps to 0 (values: `(2, 5, 0) -> 2`, `(0, 5, -1) -> 4`, `(4,
+5, 1) -> 0`, `(0, 5, 7) -> 2`, `(3, 5, -9) -> 4`, `(1, 5, -11) -> 0`,
+empty count -> 0; deterministic and pure). `menu_keyboard` (~lines
+930-1025) now takes `gamepads: Query<&Gamepad>` (Bevy 0.20.1; headless/
+test Apps without a gamepad entity simply see `None`) and samples
+per-frame `just_pressed` edges: DPadUp -> `pad_up`, DPadDown -> `pad_down`,
+DPadLeft -> `pad_left`, DPadRight -> `pad_right`, South (Xbox A) ->
+`pad_confirm`, East (Xbox B) -> `pad_back`. Selection combines keyboard
+and pad: `nav_up = ArrowUp || pad_up`, `nav_down = ArrowDown || pad_down`,
+`menu.selected = menu_selection_after_nav(menu.selected, count,
+menu_gamepad_nav_delta(nav_up, nav_down))`; D-pad Up/Down moves the
+selection with wrap and the hover tick is unchanged
+(`menu_nav_tick_needed(before, menu.selected)` -> one `UiHover` on
+selection change). Back: `(Escape || pad_back) && menu.screen !=
+MenuScreen::Main` sets `pending.0 = Some(MenuAction::Back)` and returns,
+so East/B backs out of non-Main screens (no-op on Main, like Escape).
+Confirm: `Enter || Space || pad_confirm` runs `action_for(screen,
+selected, 1)` into `pending.0` and counts as `clicked` when the action is
+`Some`, so South/A activates like Enter across Main Play/Settings/Credits/
+Controls/Quit, Settings value +1 and Back rows. Adjust: the keyboard
+ArrowRight/ArrowLeft blocks are unchanged; then `pad_adj =
+menu_gamepad_adjust(pad_left, pad_right)`; when non-zero it also resolves
+`action_for(screen, selected, pad_adj)` into `pending.0` and sets
+`clicked` when `Some`, so D-pad Left/Right adjusts value rows by -1/+1
+(both cancel) with at most one `UiClick` per frame via the shared
+`clicked` flag. Hover/click audio semantics are shared and unchanged:
+one `UiHover` on selection change, one `UiClick` per frame only when an
+activation resolves to a real `MenuAction`, and Back/up-down stay
+silent/ticks-only as before. The Controls screen gained its 18th line
+(see #1103 notes above): `controls_lines` (~lines 212-236) inserts
+`Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back`
+(~line 232) immediately after the `Gamepad actions:` line and before
+`In-game keys:`; its doc comment (~lines 202-211) mentions gamepad menu
+navigation, and all existing lines/tests are unchanged. Module header and
+`menu_keyboard` docs (~lines 930-940) list the keyboard+gamepad mapping.
+Tests `menu_gamepad_nav_helpers_wrap_and_cancel` (~line 6787: nav/adjust
+truth tables, wrap/empty count/negative/large deltas, composed example,
+determinism) and `controls_lines_document_gamepad_menu_navigation`
+(~line 4435: exact line/tokens, ordering after `Gamepad actions:` and
+before `In-game keys:`, custom keyboard bindings leave the fixed line
+unchanged, determinism) added; existing tests (`keyboard_tick_app`,
+`menu_keyboard_nav_ticks_on_selection_change`,
+`menu_keyboard_activation_plays_ui_click`,
+`menu_nav_tick_needed_only_when_selection_changes`, controls_lines tests)
+pass unchanged; 1063 tests at merge (1061 baseline + 2).
+
 ### Test matrices and knobs
 
 ```sh
@@ -442,7 +501,9 @@ Working, in the current build:
   (sticks move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide)
   and the fixed gamepad actions line (`Gamepad actions: X reload / Y pick
   up / D-pad Left/Right cycle weapons`, right after the gamepad mapping
-  entry; 17 lines total in the auto-sized panel), and the
+  entry) plus the gamepad menus line (`Gamepad menus: D-pad navigate /
+  Left-Right adjust / A select / B back`, right after it; 18 lines total
+  in the auto-sized panel), and the
   main-menu footer hint line
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
@@ -843,7 +904,11 @@ Working, in the current build:
   the selected row changes, and keyboard Enter/Space/ArrowLeft/ArrowRight
   activations play the same `UiClick` as pointer clicks (once per frame,
   only when they resolve to a real action; Esc/Back stays silent, and
-  single-row screens and screen-change resets stay quiet). In-match HUD:
+  single-row screens and screen-change resets stay quiet). Gamepad menu
+  navigation (#1108) shares the identical path: D-pad Up/Down moves the
+  selection with wrap, D-pad Left/Right adjusts value rows, South (A)
+  activates and East (B) backs out of non-Main screens, with the same
+  hover/click audio semantics. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
   magazine is low, and the low-ammo subline appends `R: RELOAD` while
@@ -4753,6 +4818,48 @@ Working, in the current build:
   19292) and `loot_pickup_prompt_hint_matches_catalog_weapons` (~line
   19353) added (existing pickup prompt tests pass unchanged; 1061 tests
   at merge: 1059 baseline + 2).
+- Gamepad menu navigation (#1108): `crates/client/src/menu.rs` fixes the
+  gap where controller players could play in-match but could not navigate
+  the main menu/Settings/Credits/Controls screens without mouse/keyboard
+  (`menu_keyboard` only handled keyboard keys). Three documented public
+  pure helpers right after `action_for` (~lines 906-928):
+  `menu_gamepad_nav_delta(up, down) -> i32` = `down as i32 - up as i32`
+  (Up = -1, Down = +1, neither or both = 0), `menu_gamepad_adjust(left,
+  right) -> i32` = `right as i32 - left as i32` (Left = -1, Right = +1,
+  neither or both = 0), and `menu_selection_after_nav(selected, count,
+  delta) -> usize`: `count == 0` -> 0, else `(selected as i64 + delta as
+  i64).rem_euclid(count as i64) as usize` wrapping within rows (values:
+  `(2, 5, 0) -> 2`, `(0, 5, -1) -> 4`, `(4, 5, 1) -> 0`, `(0, 5, 7) -> 2`,
+  `(3, 5, -9) -> 4`, `(1, 5, -11) -> 0`; deterministic). `menu_keyboard`
+  (~lines 930-1025) now takes `gamepads: Query<&Gamepad>` (headless/test
+  Apps without a gamepad entity see `None`) and samples per-frame
+  `just_pressed` edges: DPadUp/DPadDown/DPadLeft/DPadRight, South (A) ->
+  `pad_confirm`, East (B) -> `pad_back`. Selection combines keyboard and
+  pad (`nav_up = ArrowUp || pad_up`, `nav_down = ArrowDown || pad_down`,
+  `menu_selection_after_nav(menu.selected, count,
+  menu_gamepad_nav_delta(nav_up, nav_down))`; hover tick unchanged via
+  `menu_nav_tick_needed` -> one `UiHover`); Back is `(Escape || pad_back)
+  && menu.screen != MenuScreen::Main` -> `MenuAction::Back` (East/B backs
+  out of non-Main screens, no-op on Main like Escape); Confirm is `Enter
+  || Space || pad_confirm` -> `action_for(screen, selected, 1)` (South/A
+  activates like Enter, including Main Play/Settings/Credits/Controls/
+  Quit, Settings value +1 and Back rows); Adjust keeps the keyboard
+  ArrowRight/ArrowLeft blocks unchanged and adds `pad_adj =
+  menu_gamepad_adjust(pad_left, pad_right)`, when non-zero feeding
+  `action_for(screen, selected, pad_adj)` into `pending.0` (D-pad
+  Left/Right adjusts value rows -1/+1, both cancel), with at most one
+  `UiClick` per frame through the shared `clicked` flag; Back and up/down
+  stay silent/ticks-only. Controls screen: `controls_lines` (~lines
+  212-236) now returns 18 lines, adding `Gamepad menus: D-pad navigate /
+  Left-Right adjust / A select / B back` (~line 232) immediately after
+  `Gamepad actions:` and before `In-game keys:`; doc comment (~lines
+  202-211) mentions gamepad menu navigation, all other lines unchanged.
+  Module header and `menu_keyboard` docs (~lines 930-940) updated with
+  the keyboard+gamepad mapping. Tests
+  `menu_gamepad_nav_helpers_wrap_and_cancel` (~line 6787) and
+  `controls_lines_document_gamepad_menu_navigation` (~line 4435) added
+  (existing tests pass unchanged; 1063 tests at merge: 1061 baseline +
+  2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
