@@ -987,6 +987,43 @@ gameplay H closes) added; existing
 `gamepad_start_toggles_help_overlay_request` unchanged; 1092 tests at
 merge (1091 baseline + 1).
 
+Volume persistence without audio resource (#1147): `crates/client/src/menu.rs`
+bug fix: `MenuAction::Volume(kind, dir)` (~lines 1239-1254) previously
+updated the live audio bus and `user.persisted.<bus>` only inside
+`if let Some(a) = audio`; when the optional `AudioSettings` resource was
+absent (headless, disabled audio or failed audio init) pressing a volume
+row was a complete no-op on persisted settings yet still set
+`changed = true` and saved the unchanged value (the Settings readout
+falls back to persisted values when audio is absent, so rows never
+moved). Two new private pure helpers right after `cycle_volume`
+(~lines 1080-1084) map each `VolumeKind` to its `PersistedSettings`
+field: `fn volume_setting(p: &PersistedSettings, kind: VolumeKind) -> f32`
+(~lines 1090-1098: Master -> `p.master`, Music -> `p.music`, Sfx ->
+`p.sfx`, Ui -> `p.ui`, Ambience -> `p.ambience`) and
+`fn set_volume_setting(p: &mut PersistedSettings, kind: VolumeKind,
+v: f32)` (~lines 1104-1112: matching assignment; stores `v` verbatim,
+`PersistedSettings::sanitize` handles range/NaN cleanup on save). The
+arm now reads `cur` from the live `a.bus_volume(kind.bus())` when audio
+is present, else from `volume_setting(&user.persisted, kind)`, computes
+`next = cycle_volume(cur, dir)`, always writes persisted via
+`set_volume_setting(&mut user.persisted, kind, next)`, and if audio is
+present also calls `a.set_bus_volume(kind.bus(), next)`, then sets
+`changed = true`. Volume rows therefore always step and save, and live
+bus + persisted stay in lockstep when audio exists (behavior with audio
+present is unchanged: normal flow persisted == audio bus). `cycle_volume`,
+`setting_value_text`, `action_for`, the Settings layout and other arms
+are unchanged. Tests added: `volume_setting_helpers_cover_all_kinds`
+(~line 4157: defaults master 1.0/music 0.25/sfx 1.0/ui 0.8/ambience 0.35,
+per-kind isolation, round-trip, verbatim NaN and 1.5, deterministic
+reads), `volume_action_persists_without_audio_resource` (~line 4210:
+headless no-audio App, all five kinds with dir -1 give 0.9/0.15/0.9/0.7/
+0.25 with per-kind isolation, disk reload, `PendingAction` consumed,
+Music 0.25 +1 -> 0.35 with "35%" readout, Master 1.0 +1 wraps to 0.0) and
+`volume_action_updates_audio_and_persisted_together` (~line 4305: headless
+App with `AudioSettings`, Sfx 0.5 -> 0.6 -> 0.7 -> 0.6 with live bus and
+persisted matching, other buses/fields unchanged, disk reload); existing
+tests unchanged; 1095 tests at merge (1092 baseline + 3).
+
 ### Test matrices and knobs
 
 ```sh
@@ -1212,7 +1249,10 @@ Working, in the current build:
   and a Quit row at index 4 that exits the app cleanly) with persistent
   settings (quality/AA/
   render scale/resolution/fullscreen/volumes (Master, Music, Sfx, and UI
-  and Ambience rows since #1140)/sensitivity, field of view
+  and Ambience rows since #1140; since #1147 every volume row steps and
+  saves even when the optional `AudioSettings` resource is absent,
+  falling back to the persisted value, and updates live bus + persisted
+  together when audio is present)/sensitivity, field of view
   (60-110 deg, the world-camera base the sprint kick adds to), effects
   density (Auto/50%/75%/100% particle multiplier over the quality preset),
   plus a Reset to defaults row, `settings.ron`). The Settings header hint
