@@ -255,7 +255,15 @@ impl LodBand {
 /// Boundaries are inclusive at the low edge of each band:
 /// `d < a` → Near, `a <= d < b` → Mid, `b <= d < c` → Far,
 /// `d >= c` → [`LodBand::Beyond`].
+/// A non-finite `distance_m` (NaN or positive/negative infinity) falls
+/// back to [`LodBand::Near`], the closest full-detail band, so bad
+/// camera data can never force far/hidden (decimated or culled)
+/// [`LodBand::Beyond`] behavior. Valid boundaries and finite-distance
+/// results are unchanged.
 pub fn lod_for_distance(distance_m: f32, lod_distances_m: [f32; 3]) -> LodBand {
+    if !distance_m.is_finite() {
+        return LodBand::Near;
+    }
     let [a, b, c] = lod_distances_m;
     if distance_m < a {
         LodBand::Near
@@ -1232,6 +1240,89 @@ mod tests {
         // Beyond range is the empty visibility range [far, far).
         assert_eq!(LodBand::Beyond.range_m(d), (150.0, 150.0));
         assert_eq!(LodBand::Near.range_m(d), (0.0, 50.0));
+    }
+
+    #[test]
+    fn lod_for_distance_non_finite_falls_back_to_near() {
+        let d = [50.0f32, 100.0, 150.0];
+        let cfg = ChunkStreamConfig::default();
+        for _repeat in 0..2 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    lod_for_distance(bad, d),
+                    LodBand::Near,
+                    "free predicate at non-finite {bad:?}"
+                );
+                assert_eq!(
+                    cfg.lod_for_distance(bad),
+                    LodBand::Near,
+                    "config method at non-finite {bad:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lod_for_distance_finite_edges_and_negative_unchanged() {
+        let d = [50.0, 100.0, 150.0];
+        let cases = [
+            (-1.0, LodBand::Near),
+            (0.0, LodBand::Near),
+            (49.999, LodBand::Near),
+            (50.0, LodBand::Mid),
+            (99.999, LodBand::Mid),
+            (100.0, LodBand::Far),
+            (149.999, LodBand::Far),
+            (150.0, LodBand::Beyond),
+            (1.0e9, LodBand::Beyond),
+            (f32::MAX, LodBand::Beyond),
+        ];
+        for _repeat in 0..2 {
+            for &(distance, expected) in &cases {
+                assert_eq!(
+                    lod_for_distance(distance, d),
+                    expected,
+                    "finite distance {distance:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lod_for_distance_band_ranges_agree_at_method_and_edges() {
+        let d = [50.0, 100.0, 150.0];
+        let cfg = ChunkStreamConfig::default();
+        let representatives = [
+            (LodBand::Near, 25.0),
+            (LodBand::Mid, 75.0),
+            (LodBand::Far, 125.0),
+            (LodBand::Beyond, 200.0),
+        ];
+        for _repeat in 0..2 {
+            for &(band, distance) in &representatives {
+                let (lo, hi) = band.range_m(d);
+                if band == LodBand::Beyond {
+                    assert_eq!((lo, hi), (150.0, 150.0));
+                    assert!(distance >= hi, "{distance:?} beyond empty range");
+                } else {
+                    assert!(
+                        distance >= lo && distance < hi,
+                        "{distance:?} inside {band:?} range"
+                    );
+                }
+                assert_eq!(lod_for_distance(distance, d), band);
+                assert_eq!(cfg.lod_for_distance(distance), band);
+                assert_eq!(
+                    cfg.lod_for_distance(distance),
+                    lod_for_distance(distance, d)
+                );
+                // The low edge of each band belongs to that band.
+                assert_eq!(lod_for_distance(lo, d), band);
+                assert_eq!(cfg.lod_for_distance(lo), band);
+            }
+            assert_eq!(lod_for_distance(f32::NAN, d), LodBand::Near);
+            assert_eq!(cfg.lod_for_distance(f32::NAN), LodBand::Near);
+        }
     }
 
     #[test]
