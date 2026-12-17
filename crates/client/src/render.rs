@@ -83,8 +83,12 @@
 //! temporal upscaling, CMAA2 and frame generation are NOT implemented —
 //! built-in SMAA/TAA/FXAA/CAS only. Render scale uses
 //! `MainPassResolutionOverride` with the TAA resolve as the temporal
-//! upscaler (see `apply_preset_side_effects`). TAA history reset is
-//! internal to Bevy (`TemporalAntiAliasing::reset`, auto-cleared).
+//! upscaler (see `apply_preset_side_effects`). The override size and FSR1
+//! scale are recomputed whenever the primary-window physical size changes
+//! (resolution change, fullscreen toggle, OS resize) as well as on preset
+//! or render-scale changes; non-finite scales fall back to native rendering
+//! and logs report the actual target size. TAA history reset is internal to
+//! Bevy (`TemporalAntiAliasing::reset`, auto-cleared).
 //!
 //! Post (graphics #4, applied in `apply_quality_to_cameras`): plan rule
 //! Low/Medium = no optional post FX, High = Bloom only (HDR-thresholded,
@@ -497,6 +501,56 @@ pub fn cas_strength_for_render_scale_eased(render_scale: f32) -> f32 {
     let raw = ((1.0 - s) * 2.4).clamp(0.0, 0.85);
     let w = (raw / 0.85).clamp(0.0, 1.0);
     0.85 * w * w * (3.0 - 2.0 * w)
+}
+
+/// Effective render scale used by the main-pass resolution override and the
+/// FSR1 easing pass. Non-finite values (`NaN`, infinities) fall back to
+/// exactly `1.0` (native rendering) instead of propagating NaN into the
+/// override size or FSR1 scale; finite values clamp to the supported
+/// downscale range `0.5..=1.0` (matching the FSR1 scale clamp). Pure and
+/// deterministic.
+pub fn effective_render_scale(render_scale: f32) -> f32 {
+    if !render_scale.is_finite() {
+        return 1.0;
+    }
+    render_scale.clamp(0.5, 1.0)
+}
+
+/// Main-pass render target size for a physical window size at `render_scale`.
+/// Returns `None` when the effective scale is at/above 0.999 (native
+/// rendering: the `MainPassResolutionOverride` must be removed), which also
+/// covers non-finite scales via [`effective_render_scale`]. Otherwise returns
+/// the downscaled pixel size using the historical truncating-cast formula
+/// `max(1, floor(physical * effective_scale))`, so it is pure, deterministic,
+/// finite, and never zero-sized.
+pub fn main_pass_override_size(physical: UVec2, render_scale: f32) -> Option<UVec2> {
+    let s = effective_render_scale(render_scale);
+    if s >= 0.999 {
+        return None;
+    }
+    Some(UVec2::new(
+        ((physical.x as f32 * s) as u32).max(1),
+        ((physical.y as f32 * s) as u32).max(1),
+    ))
+}
+
+/// Whether `apply_preset_side_effects` must recompute anything this frame.
+/// True when the preset changed, when the render scale changed (same
+/// `f32::EPSILON` tolerance as before), or when the primary-window physical
+/// size changed (resolution switch, fullscreen toggle, or OS window resize)
+/// so the main-pass override pixels are never left stale. Pure and
+/// deterministic.
+pub fn render_scale_side_effects_needed(
+    applied_preset: Option<QualityPreset>,
+    applied_render_scale: f32,
+    applied_window_size: Option<UVec2>,
+    preset: QualityPreset,
+    render_scale: f32,
+    physical: UVec2,
+) -> bool {
+    applied_preset != Some(preset)
+        || (applied_render_scale - render_scale).abs() > f32::EPSILON
+        || applied_window_size != Some(physical)
 }
 
 pub fn next_preset(p: QualityPreset) -> QualityPreset {
@@ -1415,6 +1469,9 @@ pub struct QualitySettings {
     /// Last preset whose side effects (shadows/window) were applied.
     pub applied_preset: Option<QualityPreset>,
     pub applied_render_scale: f32,
+    /// Last primary-window physical size the main-pass resolution override
+    /// was computed for.
+    pub applied_window_size: Option<UVec2>,
 }
 
 impl Default for QualitySettings {
@@ -1432,6 +1489,7 @@ impl Default for QualitySettings {
             adapter_probe_frames: 0,
             applied_preset: None,
             applied_render_scale: -1.0,
+            applied_window_size: None,
         }
     }
 }
@@ -2656,17 +2714,23 @@ fn handle_keys(
     }
 }
 
-/// Side effects that only run when the preset / render scale changes:
-/// directional shadow map size (dynamic `DirectionalLightShadowMap`
-/// resource), cascade distances, window render-scale fallback, and
-/// (indirectly) camera far plane via `apply_quality_to_cameras`.
+/// Side effects that run when the preset / render scale / primary-window
+/// physical size changes: directional shadow map size (dynamic
+/// `DirectionalLightShadowMap` resource), cascade distances, window
+/// render-scale fallback, and (indirectly) camera far plane via
+/// `apply_quality_to_cameras`.
 ///
 /// Render scale: `MainPassResolutionOverride` renders the main pass at
 /// `window_physical * render_scale`; the TAA resolve (or the final
 /// composite blit for non-temporal modes) upscales into the full-size
 /// destination. Low preset therefore gets temporal upscaling at 0.70x
 /// without shrinking the window. FSR-style spatial upscaling would slot
-/// into the same override (see docs/FSR_SPIKE.md).
+/// into the same override (see docs/FSR_SPIKE.md). The override size and
+/// FSR1 scale are recomputed whenever the primary-window physical size
+/// changes (resolution change, fullscreen toggle, OS resize) as well as on
+/// preset/render-scale changes, so the effective scale never goes stale.
+/// Non-finite render scales fall back to native rendering, and the info log
+/// reports the actual target (native size when no override is applied).
 #[allow(clippy::too_many_arguments)] // Bevy system params (ECS-injected; grouping needs a SystemParam refactor)
 fn apply_preset_side_effects(
     mut settings: ResMut<QualitySettings>,
@@ -2678,10 +2742,23 @@ fn apply_preset_side_effects(
     mut cameras: Query<(Entity, &Camera), With<Camera3d>>,
     mut fsr1s: Query<&mut crate::fsr1::Fsr1Easu>,
 ) {
+    let physical = windows
+        .iter()
+        .next()
+        .map(|w| w.resolution.physical_size())
+        .unwrap_or(UVec2::new(1280, 720));
     let preset_changed = settings.applied_preset != Some(settings.preset);
     let scale_changed =
         (settings.applied_render_scale - settings.render_scale).abs() > f32::EPSILON;
-    if !preset_changed && !scale_changed {
+    let window_size_changed = settings.applied_window_size != Some(physical);
+    if !render_scale_side_effects_needed(
+        settings.applied_preset,
+        settings.applied_render_scale,
+        settings.applied_window_size,
+        settings.preset,
+        settings.render_scale,
+        physical,
+    ) {
         return;
     }
     let table = settings.table();
@@ -2732,50 +2809,51 @@ fn apply_preset_side_effects(
         );
     }
 
-    if scale_changed {
-        // Undo the old window-shrink fallback if it was ever applied.
-        for mut window in windows.iter_mut() {
-            window.resolution.set_scale_factor_override(None);
+    if scale_changed || window_size_changed {
+        if scale_changed {
+            // Undo the old window-shrink fallback if it was ever applied.
+            for mut window in windows.iter_mut() {
+                window.resolution.set_scale_factor_override(None);
+            }
         }
-        let physical = windows
-            .iter()
-            .next()
-            .map(|w| w.resolution.physical_size())
-            .unwrap_or(UVec2::new(1280, 720));
         for (entity, _camera) in cameras.iter_mut() {
-            if settings.render_scale >= 0.999 {
-                commands
-                    .entity(entity)
-                    .remove::<MainPassResolutionOverride>();
-            } else {
-                let scaled = UVec2::new(
-                    ((physical.x as f32 * settings.render_scale) as u32).max(1),
-                    ((physical.y as f32 * settings.render_scale) as u32).max(1),
-                );
-                commands
-                    .entity(entity)
-                    .insert(MainPassResolutionOverride(scaled));
+            match main_pass_override_size(physical, settings.render_scale) {
+                Some(scaled) => {
+                    commands
+                        .entity(entity)
+                        .insert(MainPassResolutionOverride(scaled));
+                }
+                None => {
+                    commands
+                        .entity(entity)
+                        .remove::<MainPassResolutionOverride>();
+                }
             }
         }
         for mut f in fsr1s.iter_mut() {
-            f.scale = settings.render_scale.clamp(0.5, 1.0);
+            f.scale = effective_render_scale(settings.render_scale);
         }
-        info!(
-            "render scale -> {:.2} via MainPassResolutionOverride ({}x{} -> {}x{}); upscaled by {} resolve",
-            settings.render_scale,
-            physical.x,
-            physical.y,
-            (physical.x as f32 * settings.render_scale) as u32,
-            (physical.y as f32 * settings.render_scale) as u32,
-            match settings.aa_mode {
-                AaMode::Taa => "TAA temporal",
-                _ => "composite blit (non-temporal AA; TAA recommended below 1.0x)",
-            }
-        );
+        if scale_changed {
+            let target =
+                main_pass_override_size(physical, settings.render_scale).unwrap_or(physical);
+            info!(
+                "render scale -> {:.2} via MainPassResolutionOverride ({}x{} -> {}x{}); upscaled by {} resolve",
+                settings.render_scale,
+                physical.x,
+                physical.y,
+                target.x,
+                target.y,
+                match settings.aa_mode {
+                    AaMode::Taa => "TAA temporal",
+                    _ => "composite blit (non-temporal AA; TAA recommended below 1.0x)",
+                }
+            );
+        }
     }
 
     settings.applied_preset = Some(settings.preset);
     settings.applied_render_scale = settings.render_scale;
+    settings.applied_window_size = Some(physical);
 }
 
 /// Slow breathing daylight tints: writes only the sun and ambient sky-fill
@@ -2950,7 +3028,7 @@ fn apply_quality_to_cameras(
                 AaMode::Off => {}
                 AaMode::Fsr1 => {
                     ent.insert(crate::fsr1::Fsr1Easu {
-                        scale: settings.render_scale.clamp(0.5, 1.0),
+                        scale: effective_render_scale(settings.render_scale),
                     });
                 }
                 AaMode::Smaa => {
@@ -3852,6 +3930,315 @@ mod tests {
         let b = cas_strength_for_render_scale_eased(0.83);
         assert_eq!(a.to_bits(), b.to_bits());
         assert_eq!(a.to_bits(), a.to_bits());
+    }
+
+    #[test]
+    fn main_pass_override_size_scales_downscale_and_guards_non_finite() {
+        // Exact binary scales.
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1280, 720), 0.5),
+            Some(UVec2::new(640, 360))
+        );
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1280, 720), 0.75),
+            Some(UVec2::new(960, 540))
+        );
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1920, 1080), 0.5),
+            Some(UVec2::new(960, 540))
+        );
+        // Out-of-range finite scales clamp to the 0.5..=1.0 downscale window.
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1920, 1080), 0.25),
+            Some(UVec2::new(960, 540))
+        );
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1920, 1080), -1.0),
+            Some(UVec2::new(960, 540))
+        );
+        // 0.70 keeps the historical truncating-cast formula.
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1280, 720), 0.70),
+            Some(UVec2::new(
+                (1280.0_f32 * 0.70) as u32,
+                (720.0_f32 * 0.70) as u32
+            ))
+        );
+        // Native / supersample / non-finite scales fall back to no override.
+        for scale in [
+            0.999f32,
+            1.0,
+            1.25,
+            2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                main_pass_override_size(UVec2::new(1280, 720), scale),
+                None,
+                "scale {scale}"
+            );
+        }
+        // Tiny windows never produce a zero-sized target.
+        assert_eq!(
+            main_pass_override_size(UVec2::new(1, 1), 0.5),
+            Some(UVec2::new(1, 1))
+        );
+        // Effective scale guard.
+        assert_eq!(effective_render_scale(f32::NAN), 1.0);
+        assert_eq!(effective_render_scale(f32::INFINITY), 1.0);
+        assert_eq!(effective_render_scale(f32::NEG_INFINITY), 1.0);
+        assert_eq!(effective_render_scale(0.2), 0.5);
+        assert_eq!(effective_render_scale(1.25), 1.0);
+        assert_eq!(effective_render_scale(0.70), 0.70);
+        // Determinism.
+        let a = main_pass_override_size(UVec2::new(1600, 900), 0.70);
+        let b = main_pass_override_size(UVec2::new(1600, 900), 0.70);
+        assert_eq!(a, b);
+        assert_eq!(effective_render_scale(0.70), effective_render_scale(0.70));
+    }
+
+    #[test]
+    fn render_scale_side_effects_needed_tracks_preset_scale_and_window_size() {
+        let size = UVec2::new(1280, 720);
+        // Unchanged state: nothing to do.
+        assert!(!render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.85,
+            size,
+        ));
+        // Preset change or unresolved preset.
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Low,
+            0.85,
+            size,
+        ));
+        assert!(render_scale_side_effects_needed(
+            None,
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.85,
+            size,
+        ));
+        // Render-scale change uses the same EPSILON tolerance as before.
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.70,
+            size,
+        ));
+        assert!(!render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.85 + 1e-8,
+            size,
+        ));
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.85 + 1e-4,
+            size,
+        ));
+        // Primary-window physical size change or unresolved size.
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            Some(size),
+            QualityPreset::Medium,
+            0.85,
+            UVec2::new(1920, 1080),
+        ));
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Medium),
+            0.85,
+            None,
+            QualityPreset::Medium,
+            0.85,
+            size,
+        ));
+        // Determinism.
+        let a = render_scale_side_effects_needed(
+            Some(QualityPreset::Low),
+            0.70,
+            Some(size),
+            QualityPreset::Low,
+            0.70,
+            UVec2::new(1920, 1080),
+        );
+        let b = render_scale_side_effects_needed(
+            Some(QualityPreset::Low),
+            0.70,
+            Some(size),
+            QualityPreset::Low,
+            0.70,
+            UVec2::new(1920, 1080),
+        );
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn main_pass_override_tracks_window_resize_and_resolution_switch() {
+        let size720 = UVec2::new(1280, 720);
+        let size1080 = UVec2::new(1920, 1080);
+        let size1440 = UVec2::new(2560, 1440);
+        let scale_070 = 0.70f32;
+
+        // Initial frame: Low preset at 0.70x, nothing applied yet.
+        let mut applied_preset = None;
+        let mut applied_scale = -1.0f32;
+        let mut applied_size: Option<UVec2> = None;
+        assert!(render_scale_side_effects_needed(
+            applied_preset,
+            applied_scale,
+            applied_size,
+            QualityPreset::Low,
+            scale_070,
+            size720,
+        ));
+        let first_override = main_pass_override_size(size720, scale_070);
+        assert_eq!(
+            first_override,
+            Some(UVec2::new(
+                (1280.0_f32 * scale_070) as u32,
+                (720.0_f32 * scale_070) as u32
+            ))
+        );
+        applied_preset = Some(QualityPreset::Low);
+        applied_scale = scale_070;
+        applied_size = Some(size720);
+        // Same frame state afterwards: no work.
+        assert!(!render_scale_side_effects_needed(
+            applied_preset,
+            applied_scale,
+            applied_size,
+            QualityPreset::Low,
+            scale_070,
+            size720,
+        ));
+
+        // Settings resolution switch with identical preset and scale.
+        assert!(render_scale_side_effects_needed(
+            applied_preset,
+            applied_scale,
+            applied_size,
+            QualityPreset::Low,
+            scale_070,
+            size1080,
+        ));
+        let override_1080 = main_pass_override_size(size1080, scale_070);
+        assert_eq!(
+            override_1080,
+            Some(UVec2::new(
+                (1920.0_f32 * scale_070) as u32,
+                (1080.0_f32 * scale_070) as u32
+            ))
+        );
+        assert!(override_1080.unwrap().x > first_override.unwrap().x);
+        assert!(override_1080.unwrap().y > first_override.unwrap().y);
+
+        // Mark applied for 1080p.
+        applied_size = Some(size1080);
+        assert!(!render_scale_side_effects_needed(
+            applied_preset,
+            applied_scale,
+            applied_size,
+            QualityPreset::Low,
+            scale_070,
+            size1080,
+        ));
+
+        // Switch again to 1440p.
+        assert!(render_scale_side_effects_needed(
+            applied_preset,
+            applied_scale,
+            applied_size,
+            QualityPreset::Low,
+            scale_070,
+            size1440,
+        ));
+        assert_eq!(
+            main_pass_override_size(size1440, scale_070),
+            Some(UVec2::new(
+                (2560.0_f32 * scale_070) as u32,
+                (1440.0_f32 * scale_070) as u32
+            ))
+        );
+
+        // Fullscreen toggle changing physical size at native scale 1.0 keeps
+        // the override removed but still needs a refresh.
+        let native_size_1440 = Some(size1440);
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::High),
+            1.0,
+            native_size_1440,
+            QualityPreset::High,
+            1.0,
+            size1080,
+        ));
+        assert_eq!(main_pass_override_size(size1440, 1.0), None);
+        assert_eq!(main_pass_override_size(size1080, 1.0), None);
+
+        // Switching down to scale 1.0 removes the override.
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Low),
+            0.70,
+            Some(size1440),
+            QualityPreset::Low,
+            1.0,
+            size1440,
+        ));
+        assert_eq!(main_pass_override_size(size1440, 1.0), None);
+
+        // A pure resize at scale 1.0 still needs a refresh and stays native.
+        assert!(render_scale_side_effects_needed(
+            Some(QualityPreset::Low),
+            1.0,
+            Some(size1440),
+            QualityPreset::Low,
+            1.0,
+            size1080,
+        ));
+        assert_eq!(main_pass_override_size(size1080, 1.0), None);
+
+        // Determinism across the sequence.
+        for physical in [size720, size1080, size1440] {
+            assert_eq!(
+                main_pass_override_size(physical, scale_070),
+                main_pass_override_size(physical, scale_070)
+            );
+            assert_eq!(
+                render_scale_side_effects_needed(
+                    Some(QualityPreset::Low),
+                    scale_070,
+                    Some(size720),
+                    QualityPreset::Low,
+                    scale_070,
+                    physical,
+                ),
+                render_scale_side_effects_needed(
+                    Some(QualityPreset::Low),
+                    scale_070,
+                    Some(size720),
+                    QualityPreset::Low,
+                    scale_070,
+                    physical,
+                )
+            );
+        }
     }
 
     #[test]
