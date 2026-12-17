@@ -2602,13 +2602,29 @@ pub fn lobby_countdown_started(prev_state: u8, new_state: u8) -> bool {
     prev_state != 1 && new_state == 1
 }
 
-/// True when the equipped weapon id actually changes, used by `net_recv`
-/// to play `SfxEvent::Equip` only for authoritative switches that differ
-/// from the locally predicted weapon (optimistic local switches already
-/// played the cue and updated `local.weapon.id`, so the confirming
-/// `WeaponState` does not double-play).
+/// True when the equipped weapon id actually changes. Composed by
+/// [`equip_audio_cue`] so `net_recv` plays `SfxEvent::Equip` only for alive
+/// authoritative switches that differ from the locally predicted weapon
+/// (optimistic local switches already played the cue and updated
+/// `local.weapon.id`, so the confirming `WeaponState` does not double-play).
 pub fn weapon_equip_changed(prev_id: &str, new_id: &str) -> bool {
     prev_id != new_id
+}
+
+/// True only when the local player is alive and the authoritative equipped
+/// weapon id differs from the locally predicted id, used by `net_recv` to
+/// decide whether a `WeaponState` sync should emit `SfxEvent::Equip`.
+///
+/// Dead players never emit the equip cue on authoritative syncs (e.g. a
+/// respawn loadout reset that swaps the inventory back to the default rifle
+/// while `local.weapon.id` is still the weapon held at death). The
+/// authoritative inventory is always applied unconditionally via
+/// `local.apply_weapon_state`, so only the audio cue is suppressed. Alive
+/// behavior is exactly [`weapon_equip_changed`] (optimistic local switches
+/// already played the cue and updated `local.weapon.id`, so the confirming
+/// `WeaponState` does not double-play). Pure and deterministic.
+pub fn equip_audio_cue(prev_id: &str, new_id: &str, alive: bool) -> bool {
+    alive && weapon_equip_changed(prev_id, new_id)
 }
 
 /// True on the transition into `wanted` from any other movement state, used
@@ -3898,7 +3914,10 @@ fn net_recv(
                     slots,
                 } => {
                     // Authoritative inventory: overrides optimistic switch.
-                    let equip_changed = weapon_equip_changed(&local.weapon.id, &equipped);
+                    // Dead-state syncs update inventory silently (no Equip
+                    // cue while dead); alive syncs play the cue as before.
+                    let equip_changed =
+                        equip_audio_cue(&local.weapon.id, &equipped, local.state.alive);
                     local.apply_weapon_state(&equipped, &previous, &slots);
                     if equip_changed {
                         audio_q.push_event(SfxEvent::Equip);
@@ -13603,6 +13622,58 @@ mod tests {
         assert!(weapon_equip_changed("", "rifle"));
         assert!(weapon_equip_changed("rifle", ""));
         assert!(!weapon_equip_changed("", ""));
+    }
+
+    #[test]
+    fn equip_audio_cue_suppresses_dead_authoritative_equips() {
+        let pairs = [
+            ("rifle", "shotgun", true),
+            ("rifle", "rifle", false),
+            ("", "rifle", true),
+            ("rifle", "", true),
+            ("", "", false),
+        ];
+        for &(prev, next, changed) in &pairs {
+            // Alive: exact parity with weapon_equip_changed.
+            assert_eq!(equip_audio_cue(prev, next, true), changed);
+            assert_eq!(
+                equip_audio_cue(prev, next, true),
+                weapon_equip_changed(prev, next)
+            );
+            // Dead: never emits the equip cue, even on changed ids.
+            assert!(!equip_audio_cue(prev, next, false));
+            // Deterministic: repeated calls agree for both alive values.
+            for alive in [true, false] {
+                let first = equip_audio_cue(prev, next, alive);
+                for _ in 0..10 {
+                    assert_eq!(equip_audio_cue(prev, next, alive), first);
+                }
+            }
+        }
+        // Explicit changed-id dead cases, including the death-weapon reset.
+        assert!(!equip_audio_cue("rifle", "shotgun", false));
+        assert!(!equip_audio_cue("sniper", "rifle", false));
+    }
+
+    #[test]
+    fn dead_weapon_state_sync_is_silent_but_alive_sync_emits() {
+        // Simulate the net_recv WeaponState arm audio gate: the inventory
+        // application via apply_weapon_state is separate and unconditional,
+        // only the Equip cue decision goes through equip_audio_cue.
+        // Death held a sniper; a dead-state sync resets to the rifle: silent.
+        assert!(!equip_audio_cue("sniper", "rifle", false));
+        // Respawn sync of the same ids after local.weapon.id already updated
+        // to the rifle: alive but unchanged, still silent.
+        assert!(!equip_audio_cue("rifle", "rifle", true));
+        // Alive authoritative switch to a different weapon emits the cue.
+        assert!(equip_audio_cue("rifle", "shotgun", true));
+        // Alive and dead same-weapon syncs are silent.
+        assert!(!equip_audio_cue("rifle", "rifle", true));
+        assert!(!equip_audio_cue("rifle", "rifle", false));
+        // Multiple dead ticks with changing equipped ids all stay silent.
+        for next in ["rifle", "shotgun", "sniper", "smg", ""] {
+            assert!(!equip_audio_cue("sniper", next, false));
+        }
     }
 
     #[test]
