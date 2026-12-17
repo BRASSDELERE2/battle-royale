@@ -4847,21 +4847,35 @@ pub fn viewmodel_bob_weight_eased(speed: f32) -> f32 {
     s * s * (3.0 - 2.0 * s)
 }
 
+/// Guarded walk-bob phase: `Some(phase)` when `phase` is finite and its
+/// magnitude stays below half `f32::MAX`, so `phase * 2.0` cannot overflow;
+/// otherwise `None` (non-finite or overflow-equivalent extreme finite phase,
+/// treated as rest exactly like a non-finite phase). Pure and deterministic.
+fn guarded_bob_phase(bob_phase: f32) -> Option<f32> {
+    if bob_phase.is_finite() && bob_phase.abs() < f32::MAX * 0.5 {
+        Some(bob_phase)
+    } else {
+        None
+    }
+}
+
 /// Horizontal and vertical viewmodel walk-bob offsets `(bob_x, bob_y)` in
 /// metres for `bob_phase`, horizontal `speed` (m/s) and `weapon_id`:
 /// `amt = (speed / 7.0).clamp(0.0, 1.0)` (non-finite speed -> 0.0),
 /// `scale = viewmodel_bob_scale(weapon_id)`,
 /// `bob_x = sin(bob_phase) * 0.008 * amt * scale`,
 /// `bob_y = sin(bob_phase * 2.0) * 0.012 * amt * scale`.
-/// Non-finite `bob_phase` yields `(0.0, 0.0)`. Always finite and bounded
+/// Non-finite `bob_phase` yields `(0.0, 0.0)`, and extreme finite phases whose
+/// doubled phase would overflow also fall back to rest `(0.0, 0.0)` exactly
+/// like non-finite phases (never NaN). Always finite and bounded
 /// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`). Legacy linear speed
 /// curve kept unchanged for compatibility and tests; runtime uses
 /// [`viewmodel_bob_offsets_eased`]. Pure.
 #[allow(dead_code)] // legacy linear viewmodel bob curve kept for compatibility and tests; runtime uses viewmodel_bob_offsets_eased
 pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f32, f32) {
-    if !bob_phase.is_finite() {
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
         return (0.0, 0.0);
-    }
+    };
     let speed = if speed.is_finite() {
         speed.max(0.0)
     } else {
@@ -4870,14 +4884,16 @@ pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f3
     let amt = (speed / 7.0).clamp(0.0, 1.0);
     let scale = viewmodel_bob_scale(weapon_id);
     (
-        bob_phase.sin() * 0.008 * amt * scale,
-        (bob_phase * 2.0).sin() * 0.012 * amt * scale,
+        phase.sin() * 0.008 * amt * scale,
+        (phase * 2.0).sin() * 0.012 * amt * scale,
     )
 }
 
 /// Horizontal and vertical viewmodel walk-bob offsets `(bob_x, bob_y)` in
 /// metres using the cubic smoothstep speed response: same guards and phase as
-/// [`viewmodel_bob_offsets`] (non-finite `bob_phase` yields `(0.0, 0.0)`),
+/// [`viewmodel_bob_offsets`] (non-finite `bob_phase` and extreme finite phases
+/// whose doubled phase would overflow both yield `(0.0, 0.0)` exactly like
+/// rest, never NaN),
 /// `amt = viewmodel_bob_weight_eased(speed)`, `scale = viewmodel_bob_scale(weapon_id)`,
 /// `bob_x = sin(bob_phase) * 0.008 * amt * scale`,
 /// `bob_y = sin(bob_phase * 2.0) * 0.012 * amt * scale`. Matches the legacy
@@ -4888,14 +4904,14 @@ pub fn viewmodel_bob_offsets(bob_phase: f32, speed: f32, weapon_id: &str) -> (f3
 /// (`|bob_x| <= 0.008 * 1.5`, `|bob_y| <= 0.012 * 1.5`); pure and
 /// deterministic.
 pub fn viewmodel_bob_offsets_eased(bob_phase: f32, speed: f32, weapon_id: &str) -> (f32, f32) {
-    if !bob_phase.is_finite() {
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
         return (0.0, 0.0);
-    }
+    };
     let amt = viewmodel_bob_weight_eased(speed);
     let scale = viewmodel_bob_scale(weapon_id);
     (
-        bob_phase.sin() * 0.008 * amt * scale,
-        (bob_phase * 2.0).sin() * 0.012 * amt * scale,
+        phase.sin() * 0.008 * amt * scale,
+        (phase * 2.0).sin() * 0.012 * amt * scale,
     )
 }
 
@@ -5079,42 +5095,42 @@ pub fn camera_bob_weight_eased(speed: f32, sprint_speed: f32) -> f32 {
 /// Vertical eye-bob offset in metres for the shared first-person camera:
 /// `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * (speed / sprint_speed).clamp(0, 1)`
 /// while alive, exactly 0.0 when not alive, at zero/negative speed, or for
-/// non-finite inputs or non-positive sprint_speed. Phase matches the
+/// non-finite inputs or non-positive sprint_speed. Extreme finite phases whose
+/// doubled phase would overflow also fall back to rest `0.0` exactly like
+/// non-finite phases (never NaN). Phase matches the
 /// viewmodel's vertical bob (`bob_phase * 2.0`) so head and weapon ride
 /// together; bounded `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`. Legacy linear
 /// speed scaling kept unchanged for compatibility and tests.
 #[allow(dead_code)] // legacy linear camera bob curve kept for compatibility and tests; runtime uses camera_bob_offset_eased
 pub fn camera_bob_offset(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
-    if !alive
-        || !bob_phase.is_finite()
-        || !speed.is_finite()
-        || !sprint_speed.is_finite()
-        || sprint_speed <= 0.0
-    {
+    if !alive || !speed.is_finite() || !sprint_speed.is_finite() || sprint_speed <= 0.0 {
         return 0.0;
     }
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
+        return 0.0;
+    };
     let amt = (speed.max(0.0) / sprint_speed).clamp(0.0, 1.0);
-    (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * amt
+    (phase * 2.0).sin() * CAMERA_BOB_AMP_M * amt
 }
 
 /// Vertical eye-bob offset in metres for the shared first-person camera with
 /// the cubic smoothstep speed response: same guards and phase as
 /// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
-/// non-positive sprint_speed yield exactly `0.0`), then
+/// non-positive sprint_speed yield exactly `0.0`, and extreme finite phases
+/// whose doubled phase would overflow also fall back to rest `0.0` exactly
+/// like non-finite phases, never NaN), then
 /// `(bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)`.
 /// Zero slope in speed at rest and at full sprint (`0.5` weight at half
 /// sprint, `0.15625` at quarter, `0.84375` at three-quarter), bounded
 /// `[-CAMERA_BOB_AMP_M, +CAMERA_BOB_AMP_M]`; pure and deterministic.
 pub fn camera_bob_offset_eased(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
-    if !alive
-        || !bob_phase.is_finite()
-        || !speed.is_finite()
-        || !sprint_speed.is_finite()
-        || sprint_speed <= 0.0
-    {
+    if !alive || !speed.is_finite() || !sprint_speed.is_finite() || sprint_speed <= 0.0 {
         return 0.0;
     }
-    (bob_phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
+        return 0.0;
+    };
+    (phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
 }
 
 /// Maximum side-to-side lateral eye sway (metres) of the walk bob at full
@@ -5140,7 +5156,9 @@ pub const CAMERA_BOB_ROLL_RAD: f32 = 0.004;
 /// Lateral eye-sway offset in metres for the shared first-person camera with
 /// the cubic smoothstep speed response: same guards and phase as
 /// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
-/// non-positive sprint_speed yield exactly `0.0`), then
+/// non-positive sprint_speed yield exactly `0.0`, and extreme finite phases
+/// whose doubled phase would overflow also fall back to rest `0.0` exactly
+/// like non-finite phases, never NaN), then
 /// `bob_phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_bob_weight_eased(speed, sprint_speed)`.
 /// Runs at the step frequency (half the vertical bob's `sin(2 * bob_phase)`
 /// rate), so the sway and the gentle roll from [`camera_bob_roll_rad`] peak
@@ -5155,21 +5173,21 @@ pub fn camera_bob_lateral_offset(
     sprint_speed: f32,
     alive: bool,
 ) -> f32 {
-    if !alive
-        || !bob_phase.is_finite()
-        || !speed.is_finite()
-        || !sprint_speed.is_finite()
-        || sprint_speed <= 0.0
-    {
+    if !alive || !speed.is_finite() || !sprint_speed.is_finite() || sprint_speed <= 0.0 {
         return 0.0;
     }
-    bob_phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
+        return 0.0;
+    };
+    phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_bob_weight_eased(speed, sprint_speed)
 }
 
 /// Gentle camera roll offset in radians for the shared first-person camera
 /// with the cubic smoothstep speed response: same guards and phase as
 /// [`camera_bob_offset`] (not alive, non-finite phase/speed/sprint_speed, or
-/// non-positive sprint_speed yield exactly `0.0`), then
+/// non-positive sprint_speed yield exactly `0.0`, and extreme finite phases
+/// whose doubled phase would overflow also fall back to rest `0.0` exactly
+/// like non-finite phases, never NaN), then
 /// `bob_phase.sin() * CAMERA_BOB_ROLL_RAD * camera_bob_weight_eased(speed, sprint_speed)`.
 /// Runs at the step frequency (half the vertical bob's `sin(2 * bob_phase)`
 /// rate) so the mild side-to-side cant peaks together with the lateral sway
@@ -5178,15 +5196,13 @@ pub fn camera_bob_lateral_offset(
 /// three-quarter), bounded `[-CAMERA_BOB_ROLL_RAD, +CAMERA_BOB_ROLL_RAD]`;
 /// pure and deterministic.
 pub fn camera_bob_roll_rad(bob_phase: f32, speed: f32, sprint_speed: f32, alive: bool) -> f32 {
-    if !alive
-        || !bob_phase.is_finite()
-        || !speed.is_finite()
-        || !sprint_speed.is_finite()
-        || sprint_speed <= 0.0
-    {
+    if !alive || !speed.is_finite() || !sprint_speed.is_finite() || sprint_speed <= 0.0 {
         return 0.0;
     }
-    bob_phase.sin() * CAMERA_BOB_ROLL_RAD * camera_bob_weight_eased(speed, sprint_speed)
+    let Some(phase) = guarded_bob_phase(bob_phase) else {
+        return 0.0;
+    };
+    phase.sin() * CAMERA_BOB_ROLL_RAD * camera_bob_weight_eased(speed, sprint_speed)
 }
 
 // ---------------------------------------------------------------------------
@@ -17066,6 +17082,174 @@ mod tests {
         let second = viewmodel_bob_offsets_eased(0.73, 2.5, "smg");
         assert_eq!(first.0.to_bits(), second.0.to_bits());
         assert_eq!(first.1.to_bits(), second.1.to_bits());
+    }
+
+    #[test]
+    fn viewmodel_bob_helpers_guard_extreme_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            for weapon in ["rifle", "smg", "sniper"] {
+                for speed in [3.5f32, 7.0] {
+                    let offsets = viewmodel_bob_offsets(bad, speed, weapon);
+                    let eased = viewmodel_bob_offsets_eased(bad, speed, weapon);
+                    assert_eq!(
+                        offsets,
+                        (0.0, 0.0),
+                        "legacy {weapon} {speed} {bad}: {offsets:?}"
+                    );
+                    assert_eq!(eased, (0.0, 0.0), "eased {weapon} {speed} {bad}: {eased:?}");
+                    // Extreme finite phases match the non-finite fallback exactly.
+                    assert_eq!(offsets, viewmodel_bob_offsets(f32::NAN, speed, weapon));
+                    assert_eq!(eased, viewmodel_bob_offsets_eased(f32::NAN, speed, weapon));
+                    // Deterministic repeat.
+                    assert_eq!(offsets, viewmodel_bob_offsets(bad, speed, weapon));
+                    assert_eq!(eased, viewmodel_bob_offsets_eased(bad, speed, weapon));
+                }
+            }
+        }
+        for phase in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(viewmodel_bob_offsets(phase, 7.0, "smg"), (0.0, 0.0));
+            assert_eq!(viewmodel_bob_offsets_eased(phase, 7.0, "smg"), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn camera_bob_helpers_guard_extreme_finite_phase_overflow() {
+        let speed = 10.0;
+        let sprint = 10.0;
+        let alive = true;
+        for bad in [f32::MAX, f32::MIN] {
+            let vertical = camera_bob_offset(bad, speed, sprint, alive);
+            let vertical_eased = camera_bob_offset_eased(bad, speed, sprint, alive);
+            let lateral = camera_bob_lateral_offset(bad, speed, sprint, alive);
+            let roll = camera_bob_roll_rad(bad, speed, sprint, alive);
+            assert_eq!(vertical, 0.0, "legacy vertical {bad}: {vertical}");
+            assert_eq!(
+                vertical_eased, 0.0,
+                "eased vertical {bad}: {vertical_eased}"
+            );
+            assert_eq!(lateral, 0.0, "lateral {bad}: {lateral}");
+            assert_eq!(roll, 0.0, "roll {bad}: {roll}");
+            // Extreme finite phases match the non-finite phase fallbacks exactly.
+            assert_eq!(vertical, camera_bob_offset(f32::NAN, speed, sprint, alive));
+            assert_eq!(
+                vertical_eased,
+                camera_bob_offset_eased(f32::NAN, speed, sprint, alive)
+            );
+            assert_eq!(
+                lateral,
+                camera_bob_lateral_offset(f32::NAN, speed, sprint, alive)
+            );
+            assert_eq!(roll, camera_bob_roll_rad(f32::NAN, speed, sprint, alive));
+            // Dead players remain at rest.
+            assert_eq!(camera_bob_offset(bad, speed, sprint, false), 0.0);
+            assert_eq!(camera_bob_offset_eased(bad, speed, sprint, false), 0.0);
+            assert_eq!(camera_bob_lateral_offset(bad, speed, sprint, false), 0.0);
+            assert_eq!(camera_bob_roll_rad(bad, speed, sprint, false), 0.0);
+            // Deterministic repeat.
+            assert_eq!(vertical, camera_bob_offset(bad, speed, sprint, alive));
+            assert_eq!(
+                vertical_eased,
+                camera_bob_offset_eased(bad, speed, sprint, alive)
+            );
+            assert_eq!(
+                lateral,
+                camera_bob_lateral_offset(bad, speed, sprint, alive)
+            );
+            assert_eq!(roll, camera_bob_roll_rad(bad, speed, sprint, alive));
+        }
+    }
+
+    #[test]
+    fn bob_helpers_preserve_normal_finite_phase_values() {
+        let phase = 0.73f32;
+
+        let legacy = viewmodel_bob_offsets(phase, 3.5, "smg");
+        let expected_legacy = (
+            phase.sin() * 0.008 * 0.5 * 1.15,
+            (phase * 2.0).sin() * 0.012 * 0.5 * 1.15,
+        );
+        assert!(
+            legacy.0.is_finite()
+                && legacy.1.is_finite()
+                && (legacy.0 - expected_legacy.0).abs() < 1e-6
+                && (legacy.1 - expected_legacy.1).abs() < 1e-6,
+            "legacy {legacy:?} vs {expected_legacy:?}"
+        );
+        assert_eq!(
+            legacy.0.to_bits(),
+            viewmodel_bob_offsets(phase, 3.5, "smg").0.to_bits()
+        );
+        assert_eq!(
+            legacy.1.to_bits(),
+            viewmodel_bob_offsets(phase, 3.5, "smg").1.to_bits()
+        );
+
+        let eased = viewmodel_bob_offsets_eased(phase, 3.5, "smg");
+        let eased_weight = viewmodel_bob_weight_eased(3.5);
+        let expected_eased = (
+            phase.sin() * 0.008 * eased_weight * 1.15,
+            (phase * 2.0).sin() * 0.012 * eased_weight * 1.15,
+        );
+        assert!(
+            eased.0.is_finite()
+                && eased.1.is_finite()
+                && (eased.0 - expected_eased.0).abs() < 1e-6
+                && (eased.1 - expected_eased.1).abs() < 1e-6,
+            "eased {eased:?} vs {expected_eased:?}"
+        );
+        assert_eq!(
+            eased.0.to_bits(),
+            viewmodel_bob_offsets_eased(phase, 3.5, "smg").0.to_bits()
+        );
+        assert_eq!(
+            eased.1.to_bits(),
+            viewmodel_bob_offsets_eased(phase, 3.5, "smg").1.to_bits()
+        );
+
+        let camera_weight = camera_bob_weight_eased(5.0, 10.0);
+        let vertical = camera_bob_offset(phase, 5.0, 10.0, true);
+        let expected_vertical = (phase * 2.0).sin() * CAMERA_BOB_AMP_M * 0.5;
+        assert!(
+            vertical.is_finite() && (vertical - expected_vertical).abs() < 1e-6,
+            "vertical {vertical} vs {expected_vertical}"
+        );
+        assert_eq!(
+            vertical.to_bits(),
+            camera_bob_offset(phase, 5.0, 10.0, true).to_bits()
+        );
+
+        let vertical_eased = camera_bob_offset_eased(phase, 5.0, 10.0, true);
+        let expected_vertical_eased = (phase * 2.0).sin() * CAMERA_BOB_AMP_M * camera_weight;
+        assert!(
+            vertical_eased.is_finite() && (vertical_eased - expected_vertical_eased).abs() < 1e-6,
+            "vertical_eased {vertical_eased} vs {expected_vertical_eased}"
+        );
+        assert_eq!(
+            vertical_eased.to_bits(),
+            camera_bob_offset_eased(phase, 5.0, 10.0, true).to_bits()
+        );
+
+        let lateral = camera_bob_lateral_offset(phase, 5.0, 10.0, true);
+        let expected_lateral = phase.sin() * CAMERA_BOB_LATERAL_AMP_M * camera_weight;
+        assert!(
+            lateral.is_finite() && (lateral - expected_lateral).abs() < 1e-6,
+            "lateral {lateral} vs {expected_lateral}"
+        );
+        assert_eq!(
+            lateral.to_bits(),
+            camera_bob_lateral_offset(phase, 5.0, 10.0, true).to_bits()
+        );
+
+        let roll = camera_bob_roll_rad(phase, 5.0, 10.0, true);
+        let expected_roll = phase.sin() * CAMERA_BOB_ROLL_RAD * camera_weight;
+        assert!(
+            roll.is_finite() && (roll - expected_roll).abs() < 1e-6,
+            "roll {roll} vs {expected_roll}"
+        );
+        assert_eq!(
+            roll.to_bits(),
+            camera_bob_roll_rad(phase, 5.0, 10.0, true).to_bits()
+        );
     }
 
     #[test]
