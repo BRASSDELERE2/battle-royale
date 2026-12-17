@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1166)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1168)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10021,6 +10021,39 @@
   `dead_weapon_state_sync_is_silent_but_alive_sync_emits` (~line 13659);
   1109 tests at merge on base 761a828 (1107 + 2); main 430a01a carries
   #1165 (+3) + #1166 (+2) = 1112 tests expected.
+- **Ambient mote twinkle breath eased (#1168)**: `ambient_fx.rs` graphics
+  polish: the runtime mote twinkle previously used raw sine tempo shapes
+  (`mote_twinkle_tempo`, `mote_size_scale_tempo`, `mote_tint_tempo`), so
+  crests/troughs turned sharply; runtime now maps the clamped raw normalized
+  phase `s = (0.5 + 0.5 * sin(t * rate + phase)).clamp(0, 1)` through the
+  cubic smoothstep `e = s*s*(3 - 2s)` for zero slope at crest and trough and
+  a faster upper shoulder, matching the legacy curves at crest/trough/
+  crossings. Adds private `mote_twinkle_phase_tempo(index, t)` (~line 591:
+  `phase = hash_unit(index, 0x54_00) * TAU`, `rate = MOTE_TWINKLE_RATE *
+  mote_twinkle_rate_scale(index)`) and documented public pure
+  `mote_twinkle_tempo_eased(index, t)` (~line 610: non-finite -> 1.0, else
+  `MOTE_TWINKLE_MIN + (1 - MOTE_TWINKLE_MIN) * e`, bounded [0.65, 1.0],
+  periodic `TAU / rate`), `mote_size_scale_tempo_eased(index, t)` (~line 628:
+  non-finite -> 1.0, else `MOTE_SIZE_TWINKLE_MIN + (1 -
+  MOTE_SIZE_TWINKLE_MIN) * e`, bounded [0.8, 1.0], matches legacy at crest
+  1.0, trough `MOTE_SIZE_TWINKLE_MIN`, crossings 0.9) and
+  `mote_tint_tempo_eased(index, t)` (~line 646: non-finite -> base
+  `mote_color(index)` tint, else `cool_k = MOTE_TINT_COOL_PULL * (1 - e)`,
+  `warm_k = MOTE_TINT_WARM_PULL * e`, channels `base + (cool - base) *
+  cool_k + (warm - base) * warm_k`, finite 0..=1). `update_motes` (~lines
+  884-892) wires `*alpha = a * mote_twinkle_tempo_eased(index, t);`,
+  `*size = mote_size_scale_tempo_eased(index, t);` and tints
+  `std::array::from_fn(|index| mote_tint_tempo_eased(index, t))`;
+  positions/drift/sway/gust/wrap/fade and mesh loops unchanged. Module
+  header and `update_motes`/helper docs updated; legacy raw tempo helpers
+  `mote_twinkle_tempo`, `mote_size_scale_tempo` and `mote_tint_tempo`
+  unchanged (now `#[allow(dead_code)] // legacy raw tempo helpers kept for
+  compatibility and tests`), base-tempo helpers unchanged. Tests added (3):
+  `mote_twinkle_tempo_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 2347),
+  `mote_size_and_tint_tempo_eased_match_legacy_at_peaks_and_guard_bounds`
+  (~line 2445) and `mote_tempo_eased_runtime_stays_in_legacy_bounds` (~line
+  2547); 1115 tests at merge (1112 baseline + 3; rebased onto 72b7fd6).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

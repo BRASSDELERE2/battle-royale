@@ -1430,6 +1430,48 @@ unchanged and its test `weapon_equip_changed_edges` unchanged; docs on
 1109 tests at merge on its base 761a828 (1107 baseline + 2); main 430a01a
 now carries #1165 (+3) + #1166 (+2) = 1112 tests expected.
 
+Eased ambient mote twinkle breath (#1168): `crates/client/src/ambient_fx.rs`
+graphics polish: the floating ambient motes' runtime twinkle previously used
+raw sine shapes (`mote_twinkle_tempo`, `mote_size_scale_tempo`,
+`mote_tint_tempo`) so crests/troughs turned sharply — the same easing pattern
+as the eased sun-disc pulse (#1163) and zone-wall alpha pulses (#1165).
+Runtime now uses cubic-smoothstep-eased display curves
+`e = s*s*(3 - 2s)` on the raw normalized twinkle phase
+`s = (0.5 + 0.5 * sin(t * rate + phase)).clamp(0, 1)`, giving zero slope at
+crest and trough and a faster upper shoulder while matching the legacy
+curves at crests, troughs and crossings (`s` = 1, 0, 0.5). New private
+`fn mote_twinkle_phase_tempo(index: usize, t: f32) -> f32` (~lines 585-595):
+phase `hash_unit(index, 0x54_00) * TAU`, rate `MOTE_TWINKLE_RATE *
+mote_twinkle_rate_scale(index)`. New documented pure public helpers right
+after it: `mote_twinkle_tempo_eased(index, t)` (~lines 597-616): non-finite
+`t` -> 1.0; else `e = smoothstep01(s)`, returns
+`MOTE_TWINKLE_MIN + (1 - MOTE_TWINKLE_MIN) * e`, bounded [0.65, 1.0],
+periodic `TAU / rate`, matching legacy `mote_twinkle_tempo` at
+crest/trough/crossings. `mote_size_scale_tempo_eased(index, t)` (~lines
+618-634): non-finite `t` -> 1.0; else
+`MOTE_SIZE_TWINKLE_MIN + (1 - MOTE_SIZE_TWINKLE_MIN) * e`, bounded
+[0.8, 1.0], matching legacy `mote_size_scale_tempo` at crest 1.0, trough
+`MOTE_SIZE_TWINKLE_MIN` and crossings 0.9. `mote_tint_tempo_eased(index, t)
+-> [f32; 3]` (~lines 636-659): non-finite `t` -> `mote_color(index)` base
+tint; else `cool_k = MOTE_TINT_COOL_PULL * (1 - e)`, `warm_k =
+MOTE_TINT_WARM_PULL * e`, channels
+`base + (cool - base) * cool_k + (warm - base) * warm_k`, each finite
+0..=1, matching legacy `mote_tint_tempo` at crests/troughs/crossings.
+Runtime wiring `update_motes` (~lines 884-892):
+`*alpha = a * mote_twinkle_tempo_eased(index, t);`,
+`*size = mote_size_scale_tempo_eased(index, t);` and tints
+`std::array::from_fn(|index| mote_tint_tempo_eased(index, t))`; positions,
+drift/sway/gust/wrap/fade and the mesh loops stay untouched. Module header,
+`update_motes` docs and helper docs updated; legacy raw tempo helpers
+`mote_twinkle_tempo`, `mote_size_scale_tempo` and `mote_tint_tempo`
+unchanged (now `#[allow(dead_code)] // legacy raw tempo helpers kept for
+compatibility and tests`), and legacy base-tempo helpers unchanged. Tests
+added (3):
+`mote_twinkle_tempo_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 2347), `mote_size_and_tint_tempo_eased_match_legacy_at_peaks_and_guard_bounds`
+(~line 2445) and `mote_tempo_eased_runtime_stays_in_legacy_bounds` (~line
+2547); 1115 tests at merge (1112 baseline + 3; rebased onto 72b7fd6).
+
 ### Test matrices and knobs
 
 ```sh
@@ -4826,7 +4868,9 @@ Working, in the current build:
   branch stay unchanged, and drifting warm dust motes
   around the camera in live matches (one merged additive mesh rewritten
   per frame, twinkling gently between 65% and 100% opacity at 1.7 rad/s
-  with a fixed per-index phase, each mote's cube edge also twinkling in
+  with a fixed per-index phase, cubic-smoothstep-eased since #1168 so the
+  breath has zero slope at its crest and trough, each mote's cube edge also
+  twinkling in
   step with its alpha from 80% of its edge at the twinkle trough to 100%
   at the crest via `mote_size_scale` / `MOTE_SIZE_TWINKLE_MIN = 0.8`
   (non-finite time rests at full size), each mote also layering a gentle
@@ -4886,10 +4930,14 @@ Working, in the current build:
   `mote_tint_at` from the tempo twinkle (non-finite `t` returns the exact
   base `mote_color(index)` tint, channels stay 0..=1), so alpha, cube size
   and colour breathe in step at each mote's own tempo; `update_motes` now
-  uses `mote_twinkle_tempo` for alpha, `mote_size_scale_tempo` for size and
-  `mote_tint_tempo` for tints, while the legacy base-tempo `mote_twinkle`,
-  `mote_size_scale` and `mote_tint_at` stay unchanged for compatibility and
-  tests (now `#[allow(dead_code)]`), and legacy drift/position helpers and
+  uses the cubic-smoothstep-eased `mote_twinkle_tempo_eased` for alpha
+  (`e = s*s*(3 - 2s)` on the clamped raw phase `s`, zero slope at crest and
+  trough), `mote_size_scale_tempo_eased` for size and `mote_tint_tempo_eased`
+  for tints (#1168), while the raw tempo helpers `mote_twinkle_tempo`,
+  `mote_size_scale_tempo` and `mote_tint_tempo` and the legacy base-tempo
+  `mote_twinkle`, `mote_size_scale` and `mote_tint_at` stay unchanged for
+  compatibility and tests (now `#[allow(dead_code)]`), and legacy
+  drift/position helpers and
   the pooled mesh build stay unchanged, and each mote now also sways at its
   own deterministic tempo: pure `mote_sway_rate_scale(index)` hashes the
   index (SplitMix64 `hash_unit` with salt `0x53_57_41_59`) into
