@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1137)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1140)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1014,7 +1014,9 @@
   written before the FOV and effects density rows parse with the new
   fields at their defaults; `describe()` logs include
   `fov=NNdeg fx=...`. Settings now has 13 rows: rows 11 is "Reset to
-  defaults" (#419) and Back is the last row at index 12. Reset restores
+  defaults" (#419) and Back is the last row at index 12 (15 rows since
+  #1140, which inserts UI volume at 11 and Ambience volume at 12 before
+  Reset at 13 and Back at 14). Reset restores
   `PersistedSettings::default()`, applies live audio/window settings,
   frees the quality probe (`adapter_resolved = false`,
   `RuntimeSync.snapshot = None`, `settle_pending = true`) so Auto/AA
@@ -1439,7 +1441,8 @@
   keeping the F2/F3/F4/F6/F10/F11 tokens; other controls tests unchanged.
 - **HUD help overlay graphics/audio line (#558)**: `help_overlay_text` in
   `hud.rs` now returns five lines (seven since #1124, which adds two fixed
-  gamepad lines before the still-final gfx line); the appended fifth line is exactly
+  gamepad lines before the still-final gfx line; line 3's pointer prefix
+  notes `(or pad A)` since #1139); the appended fifth line is exactly
   `gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio
   debug` (double spaces between entries, matching the utility-key line).
   The existing four lines, rebindable placeholders and the
@@ -9225,7 +9228,8 @@
   gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
   `None`, so keyboard behavior is identical; the menu/F10 hide gates,
   `scoreboard_visible`, `help_overlay_text` (exact 5-line text at #1118; now
-  7 lines since #1124) and gamepad menu/gameplay mappings are unchanged.
+  7 lines since #1124, pointer line notes `(or pad A)` since #1139) and
+  gamepad menu/gameplay mappings are unchanged.
   Module header docs (~lines 60-72)
   updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
   (~line 15385: helper truth table, determinism, composition with
@@ -9492,7 +9496,68 @@
   non-Settings rows 0..=12 false, determinism, composition with
   `menu_gamepad_adjust(false, true) == 1` skipping Reset/Back while Fov
   row 9 allowed, `gamepad_adjust_allowed(Settings)` true) added (existing
-  tests unchanged); 1084 tests at merge (1083 baseline + 1).
+  tests unchanged); 1084 tests at merge (1083 baseline + 1). The `row <=
+  10` threshold is later widened to `row <= 12` by #1140 (new UI/Ambience
+  volume rows at 11/12, Reset/Back moved to 13/14).
+- **Gamepad pointer-lock hint in the help overlay (#1139)**: `hud.rs`
+  usability/discoverability gap: gamepad South (A) locks/recaptures the
+  pointer (#1114/#1116), the Controls pointer line notes it (#1126) and
+  the resume hint says `CLICK OR PRESS A TO CAPTURE MOUSE` (#1116), but
+  help overlay line 3 still said only `click: lock mouse  Esc: unlock`
+  despite the two fixed gamepad lines added in #1124. `help_overlay_text`
+  (~lines 3318-3333, doc comment ~lines 3304-3316) keeps the 7-line layout
+  and changes only line 3's prefix to `click: lock mouse (or pad A)  Esc:
+  unlock`; the rest of line 3 (rebindable debug/help, F10 HUD, F11
+  fullscreen, F12 screenshot), lines 0-2, fixed gamepad lines 4-5 and the
+  final gfx line 6 are byte-identical. Module header help-overlay docs
+  (~lines 61-72) updated; `help_toggle_requested`, `update_hud`, overlay
+  spawn node and gameplay unchanged. Existing tests
+  `help_text_mentions_fullscreen_key` (~line 22937) and
+  `help_overlay_text_lists_gamepad_controls` (~line 22999) pass unchanged;
+  test `help_overlay_text_mentions_gamepad_pointer_lock` (~line 23068:
+  7 lines, exact pointer substring, ordered line-3 tokens, no `\r`, exact
+  lines 4-6, determinism, custom bindings keep `(or pad A)` and `F2: help`)
+  added; 1085 tests at merge (1084 baseline + 1).
+- **Settings UI and Ambience volume rows (#1140)**: `menu.rs` usability
+  gap: `PersistedSettings`/`AudioSettings` already persisted and applied
+  `ui` (default 0.8) and `ambience` (default 0.35) via
+  `AudioBus::Ui`/`AudioBus::Ambience`, but the Settings screen had no
+  rows to adjust them. `VolumeKind` (~line 816) gains `Ui` and `Ambience`
+  mapping to `AudioBus::Ui`/`AudioBus::Ambience` (~lines 830-831);
+  `row_count(Settings)` 13 -> 15 (~line 868); `action_for` (~lines
+  877-908) keeps rows 0..=10 unchanged, row 11 -> `MenuAction::Volume(
+  VolumeKind::Ui, dir)`, row 12 -> `MenuAction::Volume(VolumeKind::
+  Ambience, dir)`, row 13 -> `ResetDefaults`, row 14 -> `Back`.
+  `handle_menu_action` (~lines 1210-1222) persists `user.persisted.ui` /
+  `user.persisted.ambience` alongside the live bus write; `SettingKind`
+  (~line 1501) gains `Ui`/`Ambience`, and `setting_value_text` (~lines
+  3294-3301) formats `{}%` from live `AudioSettings` or persisted values.
+  `spawn_menu` (~lines 2909-2951) spawns `UI volume` (row 11,
+  `SettingKind::Ui`) and `Ambience volume` (row 12,
+  `SettingKind::Ambience`) and moves Reset to defaults to 13 and Back to
+  14; the 15-row Settings panel is compacted to fit 720p (settings panel
+  `row_gap` 7 -> 4 px ~line 2796, `setting_row` height 36 -> 32 px
+  ~line 2102, inner button height 34 -> 30 px ~line 2122, doc comment
+  updated). `gamepad_adjust_row_allowed` (~line 947) threshold `row <=
+  10` -> `row <= 12` (~line 948), so rows 0..=12 (including the new
+  volume rows) adjust via D-pad Left/Right while Reset (13) and Back (14)
+  stay blocked and require explicit A/South (or B/Esc for Back); doc
+  comments on `gamepad_adjust_row_allowed` and `menu_keyboard` updated
+  for rows 0..=12. Existing tests updated intentionally:
+  `fx_density_action_handler_cycles_and_saves` (~line 3700),
+  `action_map_covers_every_row` (~line 4127) and
+  `gamepad_adjust_row_allowed_only_value_rows` (~line 7297: Settings
+  0..=12 true; 13/14/15/`usize::MAX` false; non-Settings rows 0..=14
+  false; composition allows 11/12 and Fov 9, skips 13/14). New tests
+  `settings_rows_include_ui_and_ambience_volumes` (~line 4227: row_count
+  15; row 11 Ui +/-1, row 12 Ambience +/-1, 13 Reset, 14 Back, 15 None;
+  rows 5..=10 original mappings),
+  `volume_kind_buses_cover_all_audio_buses` (~line 4293: all five
+  VolumeKind buses match AudioBus::Master/Music/Sfx/Ui/Ambience) and
+  `setting_value_text_formats_ui_and_ambience` (~line 4302: persisted
+  defaults 80%/35%, persisted overrides 50%/40%, live AudioSettings
+  20%/60% wins, deterministic) added; 1088 tests at merge (1085 baseline
+  + 3).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
