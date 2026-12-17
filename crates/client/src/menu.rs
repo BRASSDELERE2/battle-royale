@@ -212,14 +212,18 @@ pub enum MenuScreen {
 /// actually reads, including the fixed in-game graphics/screenshot
 /// hotkeys (F2 quality, F3 AA, F4 CAS, F5 wireframe, F6 fog, F7 mute,
 /// F8 audio debug, F10 HUD, F11 fullscreen, F12 screenshot) and the
-/// fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
-/// pickup, D-pad Left/Right weapon cycle), plus the fixed gamepad menu
+/// fixed gamepad gameplay actions matching `game.rs` (RT fire, LT grapple,
+/// LB sprint, X reload, Y loot pickup, D-pad Left/Right weapon cycle), plus
+/// the fixed gamepad menu
 /// navigation line (D-pad navigate, Left/Right adjust, A select, B back)
 /// and the fixed gamepad utility actions line matching the HUD in `hud.rs`
 /// (hold Select for the scoreboard, press Start to toggle the help
 /// overlay). The mouse pointer line also notes that gamepad A locks and
-/// recaptures the pointer. Fixed-order, deterministic, one entry
-/// per display line (never empty); read-only (no rebinding UI yet).
+/// recaptures the pointer. Gamepad labels follow the Bevy/gilrs button
+/// names used in `game.rs`: RightTrigger is RT (fire), LeftTrigger is LT
+/// (grapple) and LeftTrigger2 is LB (sprint). Fixed-order, deterministic,
+/// one entry per display line (never empty); read-only (no rebinding UI
+/// yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     vec![
         format!(
@@ -238,7 +242,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Debug: {:?}", b.debug),
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock  |  Gamepad: A locks".to_string(),
-        "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
+        "Gamepad: LeftStick move / RightStick look / RT fire / LT grapple / LB sprint / A jump / B slide".to_string(),
         "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons".to_string(),
         "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back".to_string(),
         "Gamepad info: Select: scoreboard / Start: help".to_string(),
@@ -4671,9 +4675,9 @@ mod tests {
             "Gamepad",
             "LeftStick",
             "RightStick",
-            "RB fire",
-            "LB grapple",
-            "LT sprint",
+            "RT fire",
+            "LT grapple",
+            "LB sprint",
             "A jump",
             "B slide",
         ] {
@@ -4879,9 +4883,75 @@ mod tests {
         let joined = lines.join("\n");
         assert!(
             joined.contains(
-                "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide"
+                "Gamepad: LeftStick move / RightStick look / RT fire / LT grapple / LB sprint / A jump / B slide"
             ),
             "missing gamepad mapping in:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn controls_lines_gamepad_labels_match_bindings() {
+        const MAPPING: &str = "Gamepad: LeftStick move / RightStick look / RT fire / LT grapple / LB sprint / A jump / B slide";
+        let lines = controls_lines(&KeyBindings::default());
+        assert_eq!(lines.len(), 19);
+        let mapping_line = lines
+            .iter()
+            .find(|l| l.starts_with("Gamepad: LeftStick move"))
+            .expect("Gamepad LeftStick mapping line present");
+        assert_eq!(mapping_line, MAPPING);
+        let joined = lines.join("\n");
+        for token in ["RT fire", "LT grapple", "LB sprint"] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        for stale in ["RB fire", "LB grapple", "LT sprint", "(tap)"] {
+            assert!(
+                !joined.contains(stale),
+                "stale gamepad label {stale} still present in:\n{joined}"
+            );
+        }
+        let tokens = [
+            "LeftStick move",
+            "RightStick look",
+            "RT fire",
+            "LT grapple",
+            "LB sprint",
+            "A jump",
+            "B slide",
+        ];
+        let mut prev = None;
+        for token in tokens {
+            let idx = mapping_line
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token} in: {mapping_line}"));
+            if let Some(prev_idx) = prev {
+                assert!(
+                    prev_idx < idx,
+                    "{token} out of order in gamepad mapping: {mapping_line}"
+                );
+            }
+            prev = Some(idx);
+        }
+        for line in [
+            "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons",
+            "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back",
+            "Gamepad info: Select: scoreboard / Start: help",
+        ] {
+            assert!(
+                lines.iter().any(|l| l == line),
+                "missing adjacent gamepad line {line:?} in: {lines:?}"
+            );
+        }
+        let custom = KeyBindings {
+            jump: KeyCode::KeyJ,
+            help: KeyCode::F2,
+            ..Default::default()
+        };
+        let custom_lines = controls_lines(&custom);
+        assert_eq!(custom_lines, controls_lines(&custom), "deterministic");
+        assert_eq!(custom_lines.len(), 19);
+        assert!(
+            custom_lines.iter().any(|l| l == MAPPING),
+            "custom bindings must not alter fixed gamepad mapping line: {custom_lines:?}"
         );
     }
 
