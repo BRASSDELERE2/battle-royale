@@ -363,6 +363,16 @@
 //! exactly; pitch stays clamped to +/-1.45 and yaw still goes through
 //! `wrap_yaw`.
 //!
+//! Pointer capture for controller play: [`pointer_capture_requested`] gates
+//! pointer lock on the menu being hidden and the cursor being unlocked, and
+//! requests it for an in-game mouse left click (existing behavior), for the
+//! one-frame menu-to-hidden transition while a gamepad is connected
+//! (controller-only Play activation captures automatically without a mouse
+//! click), or for a gamepad South/A confirm press in gameplay (recaptures
+//! after Escape freed the cursor). Some menus never capture because the
+//! cursor must stay clickable; after Escape unlock, holding a stick or button
+//! does not auto-relock, only an explicit South/A press or mouse click does.
+//!
 //! Gamepad gameplay actions: alongside the sticks, triggers and face
 //! buttons in `fixed_tick`, a connected controller can reload with West
 //! (X on Xbox) through [`reload_input_pressed`] (suppressed while any menu
@@ -2368,6 +2378,29 @@ pub const GAMEPAD_LOOK_RAD_PER_S: f32 = 2.4;
 /// mouse-wheel gates in `camera_input`.
 pub fn gamepad_look_allowed(cursor_locked: bool, menu_hidden: bool) -> bool {
     cursor_locked && menu_hidden
+}
+
+/// Whether this frame should engage pointer lock (grab the cursor and hide it)
+/// so first-person camera input becomes active. Pointer lock only engages while
+/// the menu is hidden (`menu_hidden`) and the cursor is currently unlocked
+/// (`!cursor_locked`); with either condition unmet the result is always
+/// `false`. Given that gate, capture is requested by any one of:
+/// `mouse_left_click` (the existing in-game left-click behavior),
+/// `entered_gameplay_with_pad` (the one-frame edge where the menu transitions
+/// from a screen to hidden while a gamepad is connected, so controller-only
+/// Play activation locks the pointer without a mouse click), or `pad_confirm`
+/// (a gamepad South/A press edge in gameplay, letting a controller recapture
+/// after Escape freed the cursor). A stick/button hold alone never requests
+/// capture, so Escape stays effective until an explicit confirm or click.
+/// Pure and deterministic.
+pub fn pointer_capture_requested(
+    menu_hidden: bool,
+    cursor_locked: bool,
+    mouse_left_click: bool,
+    entered_gameplay_with_pad: bool,
+    pad_confirm: bool,
+) -> bool {
+    menu_hidden && !cursor_locked && (mouse_left_click || entered_gameplay_with_pad || pad_confirm)
 }
 
 /// Signed `(dyaw, dpitch)` in radians for one frame of already-deadzoned
@@ -6001,24 +6034,40 @@ fn camera_input(
     gamepads: Query<&Gamepad>,
     mut cam: ResMut<CameraState>,
     menu: Res<MenuState>,
+    // Tracks whether the menu was hidden on the previous run of this system,
+    // so entering gameplay with a controller connected can be detected as a
+    // one-frame transition edge.
+    mut menu_was_hidden: Local<bool>,
     // Settings mouse-sensitivity multiplier (menu.rs, persisted);
     // absent/invalid falls back to 1.0 == historical behaviour.
     user_settings: Option<Res<crate::menu::UserSettings>>,
 ) {
     let dt = time.delta_secs();
+    let menu_hidden = menu.screen == MenuScreen::Hidden;
+    let pad = gamepads.iter().next();
+    let pad_connected = pad.is_some();
+    let pad_confirm = pad.is_some_and(|p| p.just_pressed(GamepadButton::South));
+    let entered_gameplay_with_pad = menu_hidden && !*menu_was_hidden && pad_connected;
+    *menu_was_hidden = menu_hidden;
     for (mut cursor, _win) in windows.iter_mut() {
         if keys.just_pressed(KeyCode::Escape) && cam.locked {
             cam.locked = false;
             cursor.grab_mode = CursorGrabMode::None;
             cursor.visible = true;
-        } else if mouse.just_pressed(MouseButton::Left)
-            && !cam.locked
-            && menu.screen == MenuScreen::Hidden
-        {
+        } else if pointer_capture_requested(
+            menu_hidden,
+            cam.locked,
+            mouse.just_pressed(MouseButton::Left),
+            entered_gameplay_with_pad,
+            pad_confirm,
+        ) {
             // Pointer lock engages only with the menu hidden (menu.rs
             // keeps the cursor free while any screen is up to make the
-            // buttons clickable). So the Play click itself does not lock;
-            // the next left click in-game does.
+            // buttons clickable). Existing mouse click in-game still
+            // captures; with a controller connected, entering gameplay
+            // from a menu or pressing South (A) in-game also captures so
+            // look and fire work without a mouse. Escape unlock is not
+            // auto-overridden by stick/button holds (South/A is an edge).
             cam.locked = true;
             // Bevy 0.20 Window cursor API: CursorOptions.grab_mode on the
             // primary window entity (Locked; X11 falls back to Confined).
@@ -11860,6 +11909,104 @@ mod tests {
         assert!(!gamepad_look_allowed(true, false));
         assert!(!gamepad_look_allowed(false, true));
         assert!(!gamepad_look_allowed(false, false));
+    }
+
+    #[test]
+    fn pointer_capture_requested_truth_table_and_guards() {
+        let trigger_cases = [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ];
+        // Menus never capture, regardless of any trigger combination.
+        for (mouse, entered, confirm) in trigger_cases {
+            assert!(!pointer_capture_requested(
+                false, false, mouse, entered, confirm
+            ));
+            assert!(!pointer_capture_requested(
+                false, true, mouse, entered, confirm
+            ));
+        }
+        // An already-locked cursor is never re-captured.
+        for (mouse, entered, confirm) in trigger_cases {
+            assert!(!pointer_capture_requested(
+                true, true, mouse, entered, confirm
+            ));
+        }
+        // Hidden menu, unlocked cursor: each trigger alone requests capture,
+        // and no trigger does not.
+        assert!(!pointer_capture_requested(true, false, false, false, false));
+        assert!(pointer_capture_requested(true, false, true, false, false));
+        assert!(pointer_capture_requested(true, false, false, true, false));
+        assert!(pointer_capture_requested(true, false, false, false, true));
+        assert!(pointer_capture_requested(true, false, true, false, true));
+        assert!(pointer_capture_requested(true, false, true, true, true));
+        // Pure and deterministic: repeated calls agree.
+        let first = pointer_capture_requested(true, false, true, false, false);
+        assert_eq!(
+            first,
+            pointer_capture_requested(true, false, true, false, false)
+        );
+    }
+
+    #[test]
+    fn pointer_capture_south_recapture_only_in_gameplay() {
+        // South/A recaptures in gameplay after Escape freed the cursor.
+        assert!(pointer_capture_requested(true, false, false, false, true));
+        // Already locked: no-op.
+        assert!(!pointer_capture_requested(true, true, false, false, true));
+        // Menus never capture; South/A there is menu confirm.
+        assert!(!pointer_capture_requested(false, false, false, false, true));
+        // Entering gameplay with a controller connected captures once.
+        assert!(pointer_capture_requested(true, false, false, true, false));
+        // No trigger (e.g. after Escape with only a stick held) stays free.
+        assert!(!pointer_capture_requested(true, false, false, false, false));
+        // Composed frame sequence: transition in, Escape unlock, hold, South.
+        let mut locked = false;
+        let mut menu_was_hidden = false;
+        let menu_hidden = true;
+        let entered_gameplay_with_pad = menu_hidden && !menu_was_hidden;
+        menu_was_hidden = menu_hidden;
+        assert!(pointer_capture_requested(
+            menu_hidden,
+            locked,
+            false,
+            entered_gameplay_with_pad,
+            false,
+        ));
+        locked = true;
+        // While already locked, even a South/A edge is a no-op.
+        let entered_gameplay_with_pad = menu_hidden && !menu_was_hidden;
+        assert!(!pointer_capture_requested(
+            menu_hidden,
+            locked,
+            false,
+            entered_gameplay_with_pad,
+            true,
+        ));
+        // Escape frees the cursor; a held stick alone does not relock.
+        locked = false;
+        let entered_gameplay_with_pad = menu_hidden && !menu_was_hidden;
+        assert!(!pointer_capture_requested(
+            menu_hidden,
+            locked,
+            false,
+            entered_gameplay_with_pad,
+            false,
+        ));
+        // South/A confirm edge recaptures.
+        assert!(pointer_capture_requested(
+            menu_hidden,
+            locked,
+            false,
+            entered_gameplay_with_pad,
+            true,
+        ));
     }
 
     #[test]
