@@ -98,35 +98,46 @@
 //! preset for screenshot/bench captures, `BR_AA=` still overrides AA.
 //!
 //! Breathing daylight (graphics polish): the runtime sun and ambient sky-fill
-//! tints drift slowly through pure guarded helpers [`sun_color_at`] and
-//! [`ambient_color_at`] (rates [`SUN_LIGHT_BREATH_RAD_PER_S`] ~17 s and
+//! tints drift slowly through pure guarded smoothstep-eased helpers
+//! [`sun_color_at_eased`] and [`ambient_color_at_eased`] (rates
+//! [`SUN_LIGHT_BREATH_RAD_PER_S`] ~17 s and
 //! [`AMBIENT_LIGHT_BREATH_RAD_PER_S`] ~23 s, incommensurate so warmth drifts
-//! against the sky fill). Amplitudes are subtle and the midpoint of each
-//! cool/warm pair equals the legacy static tint ([`sun_color`] /
-//! [`ambient_color`]); non-finite time falls back to the base tint. The
-//! `breathe_daylight` Update system writes only the colours every frame
-//! (after `apply_preset_side_effects`), never illuminance, shadows,
-//! brightness, or transforms. Zero preset dependence (identical on
-//! Low/Medium/High so F2 does not pop) and negligible frame cost; the sky
-//! dome keeps its startup-baked static base tint.
+//! against the sky fill); the legacy raw [`sun_color_at`] /
+//! [`ambient_color_at`] helpers stay unchanged for compatibility/tests. The
+//! cubic smoothstep gives zero slope at the warm/cool extremes and faster
+//! movement through the shoulders while matching legacy at crest/trough/zero
+//! crossings. Amplitudes are subtle and the midpoint of each cool/warm pair
+//! equals the legacy static tint ([`sun_color`] / [`ambient_color`]);
+//! non-finite time falls back to the base tint. The `breathe_daylight` Update
+//! system writes only the colours every frame (after
+//! `apply_preset_side_effects`), never illuminance, shadows, brightness, or
+//! transforms. Zero preset dependence (identical on Low/Medium/High so F2
+//! does not pop) and negligible frame cost; the sky dome keeps its
+//! startup-baked static base tint.
 //!
 //! Breathing fog span (graphics polish): the linear distance-fog range drifts
-//! slowly through pure guarded helpers [`fog_breath_scale`] and
-//! [`fog_breath_span`] at [`FOG_BREATH_RAD_PER_S`] (~20 s period, distinct
-//! from the daylight sun/ambient rates), scaling both endpoints together by
-//! a subtle plus/minus [`FOG_BREATH_AMP`] (1.5%) around the base span so the
-//! fog gently clears and pulls in. Non-finite time, start, or end falls back
-//! to the sanitised base span. Synced to the same tempo, [`fog_color_at`]
-//! breathes a subtle haze tint between [`FOG_TINT_COOL_RGB`] (trough: denser
-//! and cooler/bluer) and [`FOG_TINT_WARM_RGB`] (crest: clearer and slightly
-//! warmer); the midpoint of the two equals the legacy static base fog colour
-//! (0.72, 0.80, 0.90), and non-finite time falls back to that base tint. The
-//! `breathe_fog` Update system overlays both the linear fog span and the
-//! synced subtle fog tint every frame (after `apply_quality_to_cameras`),
-//! writing only the linear falloff span and fog colour while leaving all
-//! other camera/fog settings untouched and leaving non-linear falloffs
-//! unchanged. Zero preset dependence (F6 base spans come from
-//! `QualitySettings::fog_falloff` and are never modified by the breath).
+//! slowly through pure guarded smoothstep-eased helpers
+//! [`fog_breath_scale_eased`] and [`fog_breath_span_eased`] at
+//! [`FOG_BREATH_RAD_PER_S`] (~20 s period, distinct from the daylight
+//! sun/ambient rates), scaling both endpoints together by a subtle plus/minus
+//! [`FOG_BREATH_AMP`] (1.5%) around the base span so the fog gently clears
+//! and pulls in; the legacy raw [`fog_breath_scale`] / [`fog_breath_span`]
+//! helpers stay unchanged for compatibility/tests. The cubic smoothstep gives
+//! zero slope at the clear/dense extremes and faster movement through the
+//! shoulders while matching legacy at crest/trough/zero crossings. Non-finite
+//! time, start, or end falls back to the sanitised base span. Synced to the
+//! same tempo, [`fog_color_at_eased`] breathes a subtle haze tint between
+//! [`FOG_TINT_COOL_RGB`] (trough: denser and cooler/bluer) and
+//! [`FOG_TINT_WARM_RGB`] (crest: clearer and slightly warmer); the legacy raw
+//! [`fog_color_at`] stays unchanged for compatibility/tests. The midpoint of
+//! the two equals the legacy static base fog colour (0.72, 0.80, 0.90), and
+//! non-finite time falls back to that base tint. The `breathe_fog` Update
+//! system overlays both the linear fog span and the synced subtle fog tint
+//! every frame (after `apply_quality_to_cameras`), writing only the linear
+//! falloff span and fog colour while leaving all other camera/fog settings
+//! untouched and leaving non-linear falloffs unchanged. Zero preset dependence
+//! (F6 base spans come from `QualitySettings::fog_falloff` and are never
+//! modified by the breath).
 
 use std::sync::Arc;
 
@@ -508,16 +519,22 @@ pub fn preset_name(p: QualityPreset) -> &'static str {
 /// far plane), 2 = denser (pulled in). Per-preset spans live in
 /// `shared::config::PresetTable` (`fog_start_m`/`fog_end_m`). These base
 /// spans are unchanged by the subtle breathing overlay applied per frame by
-/// `breathe_fog` via [`fog_breath_span`], and the synced tint breath
-/// ([`fog_color_at`]) never alters them either.
+/// `breathe_fog` via the eased [`fog_breath_span_eased`] (legacy raw
+/// [`fog_breath_span`] unchanged), and the synced tint breath (eased
+/// [`fog_color_at_eased`], legacy raw [`fog_color_at`] unchanged) never
+/// alters them either.
 pub const FOG_CYCLE_LEN: usize = 3;
 
 /// Angular rate of the slow breathing fog in radians per second; the shared
-/// tempo drives both the span scale and the synced haze tint breath. The span
-/// breath uses `k = 1 + FOG_BREATH_AMP * sin(t * FOG_BREATH_RAD_PER_S)` and
-/// the tint breath uses `s = 0.5 + 0.5 * sin(t * FOG_BREATH_RAD_PER_S)`,
-/// giving one full cycle roughly every 20.3 seconds (distinct from the
-/// daylight sun/ambient rates so the atmosphere drifts independently).
+/// tempo drives both the span scale and the synced haze tint breath. The
+/// legacy raw span breath uses `k = 1 + FOG_BREATH_AMP * sin(t *
+/// FOG_BREATH_RAD_PER_S)` and the raw tint breath uses
+/// `s = 0.5 + 0.5 * sin(t * FOG_BREATH_RAD_PER_S)`, giving one full cycle
+/// roughly every 20.3 seconds (distinct from the daylight sun/ambient rates
+/// so the atmosphere drifts independently). Runtime `breathe_fog` uses the
+/// cubic-smoothstep-eased helpers built on the same tempo (zero slope at
+/// crest/trough); the legacy raw helpers stay unchanged for
+/// compatibility/tests.
 pub const FOG_BREATH_RAD_PER_S: f32 = 0.31;
 
 /// Fractional amplitude of the breathing fog span: the linear fog range
@@ -534,10 +551,13 @@ pub const FOG_TINT_COOL_RGB: [f32; 3] = [0.70, 0.79, 0.92];
 pub const FOG_TINT_WARM_RGB: [f32; 3] = [0.74, 0.81, 0.88];
 
 /// Breathing scale factor for the linear fog span at elapsed time `t`.
-/// Non-finite `t` returns exactly `1.0` (no breath, base span); otherwise
+/// Legacy raw helper kept unchanged for compatibility/tests; runtime
+/// `breathe_fog` uses [`fog_breath_scale_eased`]. Non-finite `t` returns
+/// exactly `1.0` (no breath, base span); otherwise
 /// `1.0 + FOG_BREATH_AMP * (t * FOG_BREATH_RAD_PER_S).sin()`, bounded in
 /// `[1 - FOG_BREATH_AMP, 1 + FOG_BREATH_AMP]` and periodic with period
 /// `TAU / FOG_BREATH_RAD_PER_S` (~20.3 s).
+#[allow(dead_code)] // legacy raw fog atmosphere helper kept for compatibility and tests; runtime uses fog_breath_scale_eased
 pub fn fog_breath_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -546,12 +566,14 @@ pub fn fog_breath_scale(t: f32) -> f32 {
 }
 
 /// Breathing linear fog span derived from `(start, end)` at elapsed time `t`.
-/// The base span is sanitised first: non-finite or negative `start` clamps to
-/// `0.0`, non-finite or below-start `end` clamps to the sanitised start, so
-/// the output is always finite, non-negative, and ordered `start <= end`.
-/// Both endpoints then scale together by [`fog_breath_scale`]`(t)`, keeping
-/// their ratio and ordering; non-finite `t` returns the sanitised base span
-/// unchanged.
+/// Legacy raw helper kept unchanged for compatibility/tests; runtime
+/// `breathe_fog` uses [`fog_breath_span_eased`]. The base span is sanitised
+/// first: non-finite or negative `start` clamps to `0.0`, non-finite or
+/// below-start `end` clamps to the sanitised start, so the output is always
+/// finite, non-negative, and ordered `start <= end`. Both endpoints then
+/// scale together by [`fog_breath_scale`]`(t)`, keeping their ratio and
+/// ordering; non-finite `t` returns the sanitised base span unchanged.
+#[allow(dead_code)] // legacy raw fog atmosphere helper kept for compatibility and tests; runtime uses fog_breath_span_eased
 pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
     let base_start = if start.is_finite() {
         start.max(0.0)
@@ -576,7 +598,10 @@ pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
 /// channel, which equals the legacy static base fog colour (0.72, 0.80,
 /// 0.90); non-finite `t` returns that same static base tint exactly. Periodic
 /// with period `TAU / FOG_BREATH_RAD_PER_S` (~20.3 s), bounded per channel
-/// between cool and warm, finite and deterministic.
+/// between cool and warm, finite and deterministic. Legacy raw helper kept
+/// unchanged for compatibility/tests; runtime `breathe_fog` uses
+/// [`fog_color_at_eased`].
+#[allow(dead_code)] // legacy raw fog atmosphere helper kept for compatibility and tests; runtime uses fog_color_at_eased
 pub fn fog_color_at(t: f32) -> Color {
     if !t.is_finite() {
         return Color::srgb(
@@ -590,6 +615,84 @@ pub fn fog_color_at(t: f32) -> Color {
         FOG_TINT_COOL_RGB[0] + (FOG_TINT_WARM_RGB[0] - FOG_TINT_COOL_RGB[0]) * s,
         FOG_TINT_COOL_RGB[1] + (FOG_TINT_WARM_RGB[1] - FOG_TINT_COOL_RGB[1]) * s,
         FOG_TINT_COOL_RGB[2] + (FOG_TINT_WARM_RGB[2] - FOG_TINT_COOL_RGB[2]) * s,
+    )
+}
+
+/// Eased (cubic smoothstep) variant of [`fog_breath_scale`] driving the live
+/// fog span breath in `breathe_fog`: non-finite `t` returns exactly `1.0`;
+/// otherwise the raw sine `r = sin(t * FOG_BREATH_RAD_PER_S)` is mapped to
+/// `w = (0.5 + 0.5 * r).clamp(0.0, 1.0)`, smoothstepped as
+/// `e = w * w * (3.0 - 2.0 * w)`, and returned as
+/// `1.0 + FOG_BREATH_AMP * (2.0 * e - 1.0)`. Bounded in
+/// `[1 - FOG_BREATH_AMP, 1 + FOG_BREATH_AMP]`, periodic with period
+/// `TAU / FOG_BREATH_RAD_PER_S` (~20.3 s), finite and deterministic. Matches
+/// the legacy raw [`fog_breath_scale`] at the crest, trough, and zero
+/// crossings, but flattens with zero slope at both extremes (dwelling at the
+/// clear/dense ends) and moves faster through the shoulders in between. The
+/// legacy raw helper stays unchanged for compatibility/tests.
+pub fn fog_breath_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let r = (t * FOG_BREATH_RAD_PER_S).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + FOG_BREATH_AMP * (2.0 * e - 1.0)
+}
+
+/// Eased (cubic smoothstep) variant of [`fog_breath_span`] used by the live
+/// `breathe_fog` system. The base span is sanitised exactly like the legacy
+/// helper (non-finite or negative `start` clamps to `0.0`, non-finite or
+/// below-start `end` clamps to the sanitised start, so output is always
+/// finite, non-negative, and ordered `start <= end`), then both endpoints
+/// scale together by [`fog_breath_scale_eased`]`(t)`, preserving their ratio
+/// and ordering. Non-finite `t` returns the sanitised base span unchanged
+/// (the eased scale is exactly `1.0`). Matches the legacy raw
+/// [`fog_breath_span`] at crest, trough, and crossings while easing smoothly
+/// into and out of the extremes. Pure and deterministic.
+pub fn fog_breath_span_eased(start: f32, end: f32, t: f32) -> (f32, f32) {
+    let base_start = if start.is_finite() {
+        start.max(0.0)
+    } else {
+        0.0
+    };
+    let base_end = if end.is_finite() {
+        end.max(base_start)
+    } else {
+        base_start
+    };
+    let k = fog_breath_scale_eased(t);
+    (base_start * k, base_end * k)
+}
+
+/// Eased (cubic smoothstep) variant of [`fog_color_at`] driving the live fog
+/// haze-tint breath in `breathe_fog`. Non-finite `t` returns the static base
+/// midpoint colour `(cool + warm) * 0.5` per channel (0.72, 0.80, 0.90)
+/// exactly, matching the legacy fallback; otherwise the breathing weight
+/// `w = (0.5 + 0.5 * sin(t * FOG_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is
+/// smoothstepped as `e = w * w * (3.0 - 2.0 * w)` and each sRGB channel is
+/// lerped from [`FOG_TINT_COOL_RGB`] (`e = 0`) to [`FOG_TINT_WARM_RGB`]
+/// (`e = 1`). At `t = 0` the weight is `e = 0.5`, the unchanged midpoint.
+/// Matches the legacy raw [`fog_color_at`] at crest, trough, and crossings
+/// while flattening with zero slope at both ends of the breath so the tint
+/// dwells at cool/warm and sweeps faster through the shoulders. Bounded per
+/// channel between cool and warm, opaque, periodic with period
+/// `TAU / FOG_BREATH_RAD_PER_S`, finite and deterministic. Pure. The legacy
+/// raw helper stays unchanged for compatibility/tests.
+pub fn fog_color_at_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            (FOG_TINT_COOL_RGB[0] + FOG_TINT_WARM_RGB[0]) * 0.5,
+            (FOG_TINT_COOL_RGB[1] + FOG_TINT_WARM_RGB[1]) * 0.5,
+            (FOG_TINT_COOL_RGB[2] + FOG_TINT_WARM_RGB[2]) * 0.5,
+        );
+    }
+    let w = (0.5 + 0.5 * (t * FOG_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    Color::srgb(
+        FOG_TINT_COOL_RGB[0] + (FOG_TINT_WARM_RGB[0] - FOG_TINT_COOL_RGB[0]) * e,
+        FOG_TINT_COOL_RGB[1] + (FOG_TINT_WARM_RGB[1] - FOG_TINT_COOL_RGB[1]) * e,
+        FOG_TINT_COOL_RGB[2] + (FOG_TINT_WARM_RGB[2] - FOG_TINT_COOL_RGB[2]) * e,
     )
 }
 
@@ -1162,12 +1265,16 @@ pub const SUN_POSITION: Vec3 = Vec3::new(21.7, 25.7, 21.7);
 /// Direct daylight (`bevy_light::light_consts::lux::AMBIENT_DAYLIGHT`).
 pub const SUN_ILLUMINANCE_LUX: f32 = 10_000.0;
 /// Warm-white sun tint (slightly warm so shaded/ambient side stays cool).
-/// Static base tint used by sky setup/tests; runtime lights use
-/// [`sun_color_at`] via the `breathe_daylight` system.
+/// Static base tint used by sky setup/tests; runtime lights use the
+/// smoothstep-eased [`sun_color_at_eased`] via the `breathe_daylight` system
+/// (legacy raw [`sun_color_at`] unchanged for compatibility/tests).
 pub fn sun_color() -> Color {
     Color::srgb(1.0, 0.95, 0.87)
 }
-/// Angular rate of the slow sun-tint breath (~17 s period).
+/// Angular rate of the slow sun-tint breath (~17 s period). Runtime
+/// `breathe_daylight` uses the cubic-smoothstep-eased helper
+/// [`sun_color_at_eased`] on this tempo; legacy raw [`sun_color_at`] stays
+/// unchanged for compatibility/tests.
 pub const SUN_LIGHT_BREATH_RAD_PER_S: f32 = 0.37;
 /// Cool trough of the sun-tint breath (sRGB).
 pub const SUN_LIGHT_COOL_RGB: [f32; 3] = [1.0, 0.96, 0.90];
@@ -1179,7 +1286,10 @@ pub const SUN_LIGHT_WARM_RGB: [f32; 3] = [1.0, 0.94, 0.84];
 /// `0.5 + 0.5 * sin(t * SUN_LIGHT_BREATH_RAD_PER_S)`. At `t = 0` this is the
 /// [`sun_color`] midpoint; non-finite `t` returns `sun_color()` exactly.
 /// Periodic with period `TAU / SUN_LIGHT_BREATH_RAD_PER_S`, bounded per
-/// channel between cool and warm, finite and deterministic.
+/// channel between cool and warm, finite and deterministic. Legacy raw helper
+/// kept unchanged for compatibility/tests; runtime `breathe_daylight` uses
+/// [`sun_color_at_eased`].
+#[allow(dead_code)] // legacy raw daylight atmosphere helper kept for compatibility and tests; runtime uses sun_color_at_eased
 pub fn sun_color_at(t: f32) -> Color {
     if !t.is_finite() {
         return sun_color();
@@ -1196,13 +1306,17 @@ pub fn sun_color_at(t: f32) -> Color {
 /// preset (ambient light is free; there is no budget reason to starve Low).
 pub const AMBIENT_BRIGHTNESS: f32 = 850.0;
 /// Static base ambient sky-fill tint used by sky setup/tests; runtime
-/// ambient light uses [`ambient_color_at`] via the `breathe_daylight` system.
+/// ambient light uses the smoothstep-eased [`ambient_color_at_eased`] via the
+/// `breathe_daylight` system (legacy raw [`ambient_color_at`] unchanged for
+/// compatibility/tests).
 pub fn ambient_color() -> Color {
     Color::srgb(0.60, 0.72, 0.95)
 }
 /// Angular rate of the slow ambient sky-fill breath (~23 s period,
 /// incommensurate with the sun rate so dawn/dusk warmth drifts against the
-/// sky fill).
+/// sky fill). Runtime `breathe_daylight` uses the cubic-smoothstep-eased
+/// helper [`ambient_color_at_eased`] on this tempo; legacy raw
+/// [`ambient_color_at`] stays unchanged for compatibility/tests.
 pub const AMBIENT_LIGHT_BREATH_RAD_PER_S: f32 = 0.27;
 /// Cool trough of the ambient sky-fill breath (sRGB).
 pub const AMBIENT_LIGHT_COOL_RGB: [f32; 3] = [0.58, 0.70, 0.96];
@@ -1216,6 +1330,9 @@ pub const AMBIENT_LIGHT_WARM_RGB: [f32; 3] = [0.62, 0.74, 0.94];
 /// the [`ambient_color`] midpoint; non-finite `t` returns `ambient_color()`
 /// exactly. Periodic with period `TAU / AMBIENT_LIGHT_BREATH_RAD_PER_S`,
 /// bounded per channel between cool and warm, finite and deterministic.
+/// Legacy raw helper kept unchanged for compatibility/tests; runtime
+/// `breathe_daylight` uses [`ambient_color_at_eased`].
+#[allow(dead_code)] // legacy raw daylight atmosphere helper kept for compatibility and tests; runtime uses ambient_color_at_eased
 pub fn ambient_color_at(t: f32) -> Color {
     if !t.is_finite() {
         return ambient_color();
@@ -1225,6 +1342,55 @@ pub fn ambient_color_at(t: f32) -> Color {
         AMBIENT_LIGHT_COOL_RGB[0] + (AMBIENT_LIGHT_WARM_RGB[0] - AMBIENT_LIGHT_COOL_RGB[0]) * s,
         AMBIENT_LIGHT_COOL_RGB[1] + (AMBIENT_LIGHT_WARM_RGB[1] - AMBIENT_LIGHT_COOL_RGB[1]) * s,
         AMBIENT_LIGHT_COOL_RGB[2] + (AMBIENT_LIGHT_WARM_RGB[2] - AMBIENT_LIGHT_COOL_RGB[2]) * s,
+    )
+}
+/// Eased (cubic smoothstep) variant of [`sun_color_at`] driving the live sun
+/// tint breath in `breathe_daylight`. Non-finite `t` returns [`sun_color`]
+/// exactly; otherwise the raw weight
+/// `w = (0.5 + 0.5 * sin(t * SUN_LIGHT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is
+/// smoothstepped as `e = w * w * (3.0 - 2.0 * w)` and each sRGB channel is
+/// lerped from [`SUN_LIGHT_COOL_RGB`] (`e = 0`) to [`SUN_LIGHT_WARM_RGB`]
+/// (`e = 1`). At `t = 0` the weight is `e = 0.5`, the unchanged [`sun_color`]
+/// midpoint. Matches the legacy raw [`sun_color_at`] at crest, trough, and
+/// zero crossings while flattening with zero slope at both extremes, periodic
+/// with period `TAU / SUN_LIGHT_BREATH_RAD_PER_S`, bounded per channel
+/// between cool and warm, finite and deterministic. Pure. The legacy raw
+/// helper stays unchanged for compatibility/tests.
+pub fn sun_color_at_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return sun_color();
+    }
+    let w = (0.5 + 0.5 * (t * SUN_LIGHT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    Color::srgb(
+        SUN_LIGHT_COOL_RGB[0] + (SUN_LIGHT_WARM_RGB[0] - SUN_LIGHT_COOL_RGB[0]) * e,
+        SUN_LIGHT_COOL_RGB[1] + (SUN_LIGHT_WARM_RGB[1] - SUN_LIGHT_COOL_RGB[1]) * e,
+        SUN_LIGHT_COOL_RGB[2] + (SUN_LIGHT_WARM_RGB[2] - SUN_LIGHT_COOL_RGB[2]) * e,
+    )
+}
+/// Eased (cubic smoothstep) variant of [`ambient_color_at`] driving the live
+/// ambient sky-fill tint breath in `breathe_daylight`. Non-finite `t` returns
+/// [`ambient_color`] exactly; otherwise the raw weight
+/// `w = (0.5 + 0.5 * sin(t * AMBIENT_LIGHT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is smoothstepped as `e = w * w * (3.0 - 2.0 * w)` and each sRGB channel is
+/// lerped from [`AMBIENT_LIGHT_COOL_RGB`] (`e = 0`) to
+/// [`AMBIENT_LIGHT_WARM_RGB`] (`e = 1`). At `t = 0` the weight is `e = 0.5`,
+/// the unchanged [`ambient_color`] midpoint. Matches the legacy raw
+/// [`ambient_color_at`] at crest, trough, and zero crossings while flattening
+/// with zero slope at both extremes, periodic with period
+/// `TAU / AMBIENT_LIGHT_BREATH_RAD_PER_S`, bounded per channel between cool
+/// and warm, finite and deterministic. Pure. The legacy raw helper stays
+/// unchanged for compatibility/tests.
+pub fn ambient_color_at_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return ambient_color();
+    }
+    let w = (0.5 + 0.5 * (t * AMBIENT_LIGHT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    Color::srgb(
+        AMBIENT_LIGHT_COOL_RGB[0] + (AMBIENT_LIGHT_WARM_RGB[0] - AMBIENT_LIGHT_COOL_RGB[0]) * e,
+        AMBIENT_LIGHT_COOL_RGB[1] + (AMBIENT_LIGHT_WARM_RGB[1] - AMBIENT_LIGHT_COOL_RGB[1]) * e,
+        AMBIENT_LIGHT_COOL_RGB[2] + (AMBIENT_LIGHT_WARM_RGB[2] - AMBIENT_LIGHT_COOL_RGB[2]) * e,
     )
 }
 /// Explicit exposure for every preset: EV100 9.7 = Bevy's calibrated
@@ -2613,37 +2779,40 @@ fn apply_preset_side_effects(
 }
 
 /// Slow breathing daylight tints: writes only the sun and ambient sky-fill
-/// colours from [`sun_color_at`] / [`ambient_color_at`] at elapsed time every
-/// frame (after `apply_preset_side_effects`). Illuminance, shadows,
-/// ambient brightness, and light transforms are untouched; zero preset
-/// dependence so F2 does not pop.
+/// colours from the smoothstep-eased [`sun_color_at_eased`] /
+/// [`ambient_color_at_eased`] helpers at elapsed time every frame (after
+/// `apply_preset_side_effects`); the legacy raw [`sun_color_at`] /
+/// [`ambient_color_at`] stay unchanged for compatibility/tests. Illuminance,
+/// shadows, ambient brightness, and light transforms are untouched; zero
+/// preset dependence so F2 does not pop.
 fn breathe_daylight(
     time: Res<Time>,
     mut lights: Query<&mut DirectionalLight>,
     mut ambient: Option<ResMut<GlobalAmbientLight>>,
 ) {
     let t = time.elapsed_secs();
-    let sun = sun_color_at(t);
+    let sun = sun_color_at_eased(t);
     for mut light in &mut lights {
         light.color = sun;
     }
     if let Some(a) = ambient.as_deref_mut() {
-        a.color = ambient_color_at(t);
+        a.color = ambient_color_at_eased(t);
     }
 }
 
 /// Slow breathing fog: overlays both the linear span breath
-/// ([`fog_breath_span`]) and the synced subtle haze-tint breath
-/// ([`fog_color_at`]) on every camera's [`DistanceFog`] at elapsed time every
-/// frame (after `apply_quality_to_cameras`, which resets the base fog). Only
-/// the linear falloff span and the fog colour are written; all other
-/// camera/fog settings are untouched, and non-linear base falloffs are left
-/// unchanged.
+/// ([`fog_breath_span_eased`]) and the synced subtle haze-tint breath
+/// ([`fog_color_at_eased`]) on every camera's [`DistanceFog`] at elapsed time
+/// every frame (after `apply_quality_to_cameras`, which resets the base fog);
+/// the legacy raw [`fog_breath_span`] / [`fog_color_at`] helpers stay
+/// unchanged for compatibility/tests. Only the linear falloff span and the
+/// fog colour are written; all other camera/fog settings are untouched, and
+/// non-linear base falloffs are left unchanged.
 fn breathe_fog(time: Res<Time>, settings: Res<QualitySettings>, mut fogs: Query<&mut DistanceFog>) {
     let t = time.elapsed_secs();
     if let FogFalloff::Linear { start, end } = settings.fog_falloff() {
-        let (s, e) = fog_breath_span(start, end, t);
-        let color = fog_color_at(t);
+        let (s, e) = fog_breath_span_eased(start, end, t);
+        let color = fog_color_at_eased(t);
         for mut fog in &mut fogs {
             fog.falloff = FogFalloff::Linear { start: s, end: e };
             fog.color = color;
@@ -3353,6 +3522,193 @@ mod tests {
     }
 
     #[test]
+    fn fog_breath_eased_scale_and_span_match_legacy_at_peaks_and_guard_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        let amp = FOG_BREATH_AMP;
+        let rate = FOG_BREATH_RAD_PER_S;
+        let crest = FRAC_PI_2 / rate;
+        let trough = 3.0 * FRAC_PI_2 / rate;
+        let crossing = PI / rate;
+        // Zero crossings and the crest/trough match the legacy raw curve.
+        for t in [0.0, crossing] {
+            assert!(
+                (fog_breath_scale_eased(t) - 1.0).abs() < 1e-6,
+                "eased crossing t={t}"
+            );
+        }
+        assert!((fog_breath_scale_eased(crest) - (1.0 + amp)).abs() < 1e-6);
+        assert!((fog_breath_scale_eased(trough) - (1.0 - amp)).abs() < 1e-6);
+        for t in [crest, trough, 0.0, crossing] {
+            assert!(
+                (fog_breath_scale_eased(t) - fog_breath_scale(t)).abs() < 1e-6,
+                "scale parity t={t}"
+            );
+        }
+        // Smoothstep shoulders move faster than the raw sine.
+        let upper = FRAC_PI_2 / 2.0 / rate;
+        let lower = -upper;
+        let upper_eased = fog_breath_scale_eased(upper);
+        let upper_legacy = fog_breath_scale(upper);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper shoulder {upper_eased} vs {upper_legacy}"
+        );
+        assert!(upper_eased <= 1.0 + amp + 1e-6);
+        let lower_eased = fog_breath_scale_eased(lower);
+        let lower_legacy = fog_breath_scale(lower);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower shoulder {lower_eased} vs {lower_legacy}"
+        );
+        assert!(lower_eased >= 1.0 - amp - 1e-6);
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fog_breath_scale_eased(bad_t), 1.0, "bad t={bad_t}");
+        }
+        let period = TAU / rate;
+        assert!(
+            (fog_breath_scale_eased(1.3 + period) - fog_breath_scale_eased(1.3)).abs() < 1e-5,
+            "eased scale periodic"
+        );
+        // Span parity at peaks/crossings, sanitised base for non-finite t.
+        let bases: [(f32, f32); 4] = [(20.0, 80.0), (0.0, 50.0), (-5.0, 10.0), (50.0, 10.0)];
+        let sanitised: [(f32, f32); 4] = [(20.0, 80.0), (0.0, 50.0), (0.0, 10.0), (50.0, 50.0)];
+        for (idx, (s, e)) in bases.iter().enumerate() {
+            for t in [crest, trough, 0.0, crossing] {
+                let (es, ee) = fog_breath_span_eased(*s, *e, t);
+                let (ls, le) = fog_breath_span(*s, *e, t);
+                assert!((es - ls).abs() < 1e-5, "span start parity {es} vs {ls}");
+                assert!((ee - le).abs() < 1e-5, "span end parity {ee} vs {le}");
+            }
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    fog_breath_span_eased(*s, *e, bad_t),
+                    sanitised[idx],
+                    "non-finite t={bad_t} base={s},{e}"
+                );
+            }
+            let (ue_s, ue_e) = fog_breath_span_eased(*s, *e, upper);
+            let (ul_s, ul_e) = fog_breath_span(*s, *e, upper);
+            assert!(ue_e > ul_e, "eased shoulder end {ue_e} vs {ul_e}");
+            assert!(ue_s >= ul_s - 1e-6);
+            let (bs, be) = sanitised[idx];
+            for i in 0..=1000 {
+                let t = i as f32 * 0.1;
+                let (a, b) = fog_breath_span_eased(*s, *e, t);
+                let (c, d) = fog_breath_span_eased(*s, *e, t);
+                assert!(a.is_finite() && b.is_finite(), "finite at t={t}");
+                assert!(a >= 0.0 && b >= 0.0, "non-negative at t={t}");
+                assert!(a <= b, "ordered at t={t}: {a} <= {b}");
+                assert!(
+                    a >= bs * (1.0 - amp) - 1e-3 && a <= bs * (1.0 + amp) + 1e-3,
+                    "start bounded at t={t}: {a}"
+                );
+                assert!(
+                    b >= be * (1.0 - amp) - 1e-3 && b <= be * (1.0 + amp) + 1e-3,
+                    "end bounded at t={t}: {b}"
+                );
+                if bs > 0.0 && be > 0.0 {
+                    let ratio_out = b / a;
+                    let ratio_base = be / bs;
+                    assert!(
+                        (ratio_out - ratio_base).abs() < 1e-3,
+                        "ratio at t={t}: {ratio_out} vs {ratio_base}"
+                    );
+                }
+                assert_eq!(a.to_bits(), c.to_bits());
+                assert_eq!(b.to_bits(), d.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn fog_color_at_eased_parity_bounds_and_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        let cool = FOG_TINT_COOL_RGB;
+        let warm = FOG_TINT_WARM_RGB;
+        let rate = FOG_BREATH_RAD_PER_S;
+        let base = [0.72f32, 0.80, 0.90];
+        let crest = FRAC_PI_2 / rate;
+        let trough = 3.0 * FRAC_PI_2 / rate;
+        let crossing = PI / rate;
+        for t in [crest, trough, 0.0, crossing] {
+            let e = ch(fog_color_at_eased(t));
+            let l = ch(fog_color_at(t));
+            for i in 0..3 {
+                assert!(
+                    (e[i] - l[i]).abs() < 1e-5,
+                    "fog eased parity t={t} ch={i}: {} vs {}",
+                    e[i],
+                    l[i]
+                );
+            }
+        }
+        let zero = ch(fog_color_at_eased(0.0));
+        let crest_c = ch(fog_color_at_eased(crest));
+        let trough_c = ch(fog_color_at_eased(trough));
+        for i in 0..3 {
+            assert!((zero[i] - base[i]).abs() < 1e-6, "t=0 ch={i}");
+            assert!((crest_c[i] - warm[i]).abs() < 1e-6, "crest ch={i}");
+            assert!((trough_c[i] - cool[i]).abs() < 1e-6, "trough ch={i}");
+        }
+        let upper = FRAC_PI_2 / 2.0 / rate;
+        let lower = -upper;
+        let ue = ch(fog_color_at_eased(upper));
+        let ul = ch(fog_color_at(upper));
+        let le = ch(fog_color_at_eased(lower));
+        let ll = ch(fog_color_at(lower));
+        for i in 0..3 {
+            // Each shoulder channel sits between the legacy raw value and the
+            // endpoint it moves toward (fog blue runs opposite red/green).
+            if warm[i] >= cool[i] {
+                assert!(ue[i] >= ul[i] - 1e-6 && ue[i] <= warm[i] + 1e-6);
+                assert!(le[i] <= ll[i] + 1e-6 && le[i] >= cool[i] - 1e-6);
+            } else {
+                assert!(ue[i] <= ul[i] + 1e-6 && ue[i] >= warm[i] - 1e-6);
+                assert!(le[i] >= ll[i] - 1e-6 && le[i] <= cool[i] + 1e-6);
+            }
+        }
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = ch(fog_color_at_eased(bad_t));
+            let srgba = fog_color_at_eased(bad_t).to_srgba();
+            for i in 0..3 {
+                assert!(
+                    (got[i] - base[i]).abs() < 1e-6,
+                    "non-finite t={bad_t} ch={i}: {} vs {}",
+                    got[i],
+                    base[i]
+                );
+            }
+            assert!((srgba.alpha - 1.0).abs() < 1e-6);
+        }
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let c = ch(fog_color_at_eased(t));
+            let again = ch(fog_color_at_eased(t));
+            let srgba = fog_color_at_eased(t).to_srgba();
+            for k in 0..3 {
+                let lo = cool[k].min(warm[k]);
+                let hi = cool[k].max(warm[k]);
+                assert!(c[k].is_finite(), "finite t={t} ch={k}");
+                assert!(
+                    (lo - 1e-5..=hi + 1e-5).contains(&c[k]),
+                    "bounded t={t} ch={k}: {} not in {lo}..={hi}",
+                    c[k]
+                );
+            }
+            assert!(c[0] < c[1] && c[1] < c[2], "ordering t={t}: {c:?}");
+            assert!((srgba.alpha - 1.0).abs() < 1e-6);
+            assert_eq!(c, again, "deterministic t={t}");
+        }
+    }
+
+    #[test]
     fn post_fx_gated_to_high_preset() {
         // Plan post-FX rule: Low/Medium get no optional post FX.
         assert!(bloom_for_preset(QualityPreset::Low).is_none());
@@ -3827,6 +4183,116 @@ mod tests {
                 amb_21[k]
             );
         }
+    }
+
+    #[test]
+    fn daylight_colors_eased_match_legacy_at_peaks_and_guard_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        fn ch(c: Color) -> [f32; 3] {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        }
+
+        fn check(
+            name: &str,
+            rate: f32,
+            cool: [f32; 3],
+            warm: [f32; 3],
+            eased: fn(f32) -> Color,
+            legacy: fn(f32) -> Color,
+            base: [f32; 3],
+        ) {
+            let crest = FRAC_PI_2 / rate;
+            let trough = 3.0 * FRAC_PI_2 / rate;
+            let crossing = PI / rate;
+            for t in [crest, trough, 0.0, crossing] {
+                let e = ch(eased(t));
+                let l = ch(legacy(t));
+                for i in 0..3 {
+                    assert!(
+                        (e[i] - l[i]).abs() < 1e-5,
+                        "{name} parity t={t} ch={i}: {} vs {}",
+                        e[i],
+                        l[i]
+                    );
+                }
+            }
+            let zero = ch(eased(0.0));
+            let crest_c = ch(eased(crest));
+            let trough_c = ch(eased(trough));
+            for i in 0..3 {
+                assert!((zero[i] - base[i]).abs() < 1e-6, "{name} t=0 ch={i}");
+                assert!((crest_c[i] - warm[i]).abs() < 1e-6, "{name} crest ch={i}");
+                assert!((trough_c[i] - cool[i]).abs() < 1e-6, "{name} trough ch={i}");
+            }
+            let upper = FRAC_PI_2 / 2.0 / rate;
+            let lower = -upper;
+            let ue = ch(eased(upper));
+            let ul = ch(legacy(upper));
+            let le = ch(eased(lower));
+            let ll = ch(legacy(lower));
+            for i in 0..3 {
+                // Shoulder weight moves toward the crest/trough endpoint ahead
+                // of the raw sine; channels whose warm value is lower run the
+                // opposite direction (sun blue, ambient blue).
+                if warm[i] >= cool[i] {
+                    assert!(ue[i] >= ul[i] - 1e-6 && ue[i] <= warm[i] + 1e-6);
+                    assert!(le[i] <= ll[i] + 1e-6 && le[i] >= cool[i] - 1e-6);
+                } else {
+                    assert!(ue[i] <= ul[i] + 1e-6 && ue[i] >= warm[i] - 1e-6);
+                    assert!(le[i] >= ll[i] - 1e-6 && le[i] <= cool[i] + 1e-6);
+                }
+            }
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = ch(eased(bad_t));
+                for i in 0..3 {
+                    assert!(
+                        (got[i] - base[i]).abs() < 1e-6,
+                        "{name} bad t={bad_t} ch={i}: {} vs {}",
+                        got[i],
+                        base[i]
+                    );
+                }
+            }
+            for i in 0..=1500 {
+                let t = i as f32 * 0.1;
+                let c = ch(eased(t));
+                let again = ch(eased(t));
+                let srgba = eased(t).to_srgba();
+                for k in 0..3 {
+                    let lo = cool[k].min(warm[k]);
+                    let hi = cool[k].max(warm[k]);
+                    assert!(c[k].is_finite(), "{name} finite t={t} ch={k}");
+                    assert!(
+                        (lo - 1e-5..=hi + 1e-5).contains(&c[k]),
+                        "{name} bounded t={t} ch={k}: {} not in {lo}..={hi}",
+                        c[k]
+                    );
+                }
+                assert!((srgba.alpha - 1.0).abs() < 1e-6);
+                assert_eq!(c, again, "{name} deterministic t={t}");
+            }
+        }
+
+        check(
+            "sun",
+            SUN_LIGHT_BREATH_RAD_PER_S,
+            SUN_LIGHT_COOL_RGB,
+            SUN_LIGHT_WARM_RGB,
+            sun_color_at_eased,
+            sun_color_at,
+            ch(sun_color()),
+        );
+        check(
+            "ambient",
+            AMBIENT_LIGHT_BREATH_RAD_PER_S,
+            AMBIENT_LIGHT_COOL_RGB,
+            AMBIENT_LIGHT_WARM_RGB,
+            ambient_color_at_eased,
+            ambient_color_at,
+            ch(ambient_color()),
+        );
     }
 
     #[test]
