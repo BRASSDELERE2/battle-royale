@@ -209,7 +209,8 @@ pub enum MenuScreen {
 /// navigation line (D-pad navigate, Left/Right adjust, A select, B back)
 /// and the fixed gamepad utility actions line matching the HUD in `hud.rs`
 /// (hold Select for the scoreboard, press Start to toggle the help
-/// overlay). Fixed-order, deterministic, one entry
+/// overlay). The mouse pointer line also notes that gamepad A locks and
+/// recaptures the pointer. Fixed-order, deterministic, one entry
 /// per display line (never empty); read-only (no rebinding UI yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     vec![
@@ -228,7 +229,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         "Scoreboard: hold Tab".to_string(),
         format!("Debug: {:?}", b.debug),
         format!("Help: {:?}", b.help),
-        "Mouse: click to lock / Esc to unlock".to_string(),
+        "Mouse: click to lock / Esc to unlock  |  Gamepad: A locks".to_string(),
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
         "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons".to_string(),
         "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back".to_string(),
@@ -4565,6 +4566,78 @@ mod tests {
         assert!(
             custom_lines.iter().any(|l| l == LINE),
             "custom bindings must not alter fixed gamepad info line: {custom_lines:?}"
+        );
+        assert_eq!(
+            custom_lines.len(),
+            lines.len(),
+            "custom bindings must not change line count"
+        );
+    }
+
+    #[test]
+    fn controls_lines_document_pointer_capture_line() {
+        const LINE: &str = "Mouse: click to lock / Esc to unlock  |  Gamepad: A locks";
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        for token in ["Mouse: click to lock", "Esc to unlock", "Gamepad: A locks"] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        assert!(
+            lines.iter().any(|l| l == LINE),
+            "missing exact pointer capture line in:\n{joined}"
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.as_str() == LINE).count(),
+            1,
+            "pointer capture line must appear once: {lines:?}"
+        );
+        let pointer_idx = lines
+            .iter()
+            .position(|l| l == LINE)
+            .expect("pointer capture line present");
+        let help_idx = lines
+            .iter()
+            .position(|l| l.starts_with("Help: "))
+            .expect("Help line present");
+        let gamepad_idx = lines
+            .iter()
+            .position(|l| l.starts_with("Gamepad: LeftStick"))
+            .expect("Gamepad LeftStick line present");
+        assert!(
+            pointer_idx > help_idx,
+            "pointer capture line must follow Help line: {lines:?}"
+        );
+        assert!(
+            pointer_idx < gamepad_idx,
+            "pointer capture line must precede Gamepad LeftStick line: {lines:?}"
+        );
+        let pointer_line = &lines[pointer_idx];
+        assert!(
+            !pointer_line.contains('\n') && !pointer_line.contains('\r'),
+            "pointer capture line must be a single line: {pointer_line:?}"
+        );
+        assert_eq!(
+            lines,
+            controls_lines(&KeyBindings::default()),
+            "deterministic"
+        );
+        let custom = KeyBindings {
+            forward: KeyCode::KeyI,
+            back: KeyCode::KeyK,
+            left: KeyCode::KeyJ,
+            right: KeyCode::KeyL,
+            jump: KeyCode::KeyU,
+            slide: KeyCode::KeyO,
+            sprint: KeyCode::ShiftLeft,
+            grapple_alt: KeyCode::KeyG,
+            reload: KeyCode::KeyR,
+            debug: KeyCode::F1,
+            help: KeyCode::KeyH,
+        };
+        let custom_lines = controls_lines(&custom);
+        assert!(
+            custom_lines.iter().any(|l| l == LINE),
+            "custom bindings must not alter fixed pointer capture line: {custom_lines:?}"
         );
         assert_eq!(
             custom_lines.len(),
