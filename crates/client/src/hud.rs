@@ -174,8 +174,9 @@
 //!   (rifle 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s),
 //!   shared by the `_for` colour helpers so the ammo counter, subline, weapon
 //!   slot strip and ammo-panel bar all pulse in sync at the weapon's rate.
-//!   At runtime `update_hud` also multiplies the phase time of the low-ammo
-//!   colour calls (ammo-panel bar, subline and weapon slot strip) by
+//!   At runtime `update_hud` also multiplies the phase time of all four
+//!   low-ammo colour calls (big central ammo counter digits, ammo-panel bar,
+//!   subline and weapon slot strip) by
 //!   [`ammo_pulse_urgency_scale`]`(ammo, mag_size)`, a tempo multiplier that
 //!   is 1.0 at the low-band threshold and rises through a cubic smoothstep
 //!   to [`AMMO_LOW_PULSE_URGENT_SCALE`] (1.5x) as ammo approaches zero, so
@@ -1261,15 +1262,18 @@ pub const AMMO_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// carries the runtime urgency tempo multiplier from
 /// [`ammo_pulse_urgency_scale`] (1.0 at the low-band threshold rising to
 /// [`AMMO_LOW_PULSE_URGENT_SCALE`] near empty), which multiplies the phase
-/// time of the per-weapon low-ammo colour calls; the pure colour helpers
-/// themselves still take raw `t`.
+/// time of the four low-ammo colour calls in `update_hud` (big central ammo
+/// counter digits, ammo-panel bar, subline and weapon slot strip); the pure
+/// colour helpers themselves still take raw `t`.
 pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// Maximum runtime tempo scale applied to the low-ammo pulse phase near an
 /// empty magazine: 1.0 at the low-band threshold rising to 1.5x at zero
 /// ammo, so the pulse is 50% faster when almost empty. Applied by
 /// [`ammo_pulse_urgency_scale`] as a multiplier on the phase time in the
-/// runtime `update_hud` low-ammo colour calls; it multiplies the per-weapon
-/// base pulse rate there only and never inside the pure colour helpers.
+/// runtime `update_hud` low-ammo colour calls (big central ammo counter
+/// digits, ammo-panel bar, subline and weapon slot strip); it multiplies the
+/// per-weapon base pulse rate there only and never inside the pure colour
+/// helpers.
 pub const AMMO_LOW_PULSE_URGENT_SCALE: f32 = 1.5;
 /// Vignette palette. Health damage and the low-HP pulse stay red
 /// (`vignette_alpha`, up to 0.35 on a fresh hit); the low-HP pulse warms
@@ -5461,8 +5465,9 @@ pub fn low_ammo_pulse_rate_for(weapon_id: &str) -> f32 {
 /// threshold to [`AMMO_LOW_PULSE_URGENT_SCALE`] (1.5) at zero ammo:
 /// `1.0 + (AMMO_LOW_PULSE_URGENT_SCALE - 1.0) * s`. `update_hud` multiplies
 /// it into the phase time passed to the per-weapon low-ammo colour helpers,
-/// accelerating the ammo panel bar, subline and weapon slot strip pulses
-/// near empty while leaving the pure helpers' raw-`t` behavior unchanged.
+/// accelerating the big central ammo counter digits, ammo panel bar, subline
+/// and weapon slot strip pulses near empty while leaving the pure helpers'
+/// raw-`t` behavior unchanged.
 /// Always finite, bounded [1.0, 1.5], continuous at the threshold and
 /// non-increasing as ammo rises toward it. Pure.
 pub fn ammo_pulse_urgency_scale(ammo: u32, mag_size: u32) -> f32 {
@@ -8895,10 +8900,10 @@ fn update_hud(
     let low_ammo = local.weapon.mag_size > 0 && local.ammo <= (local.weapon.mag_size / 4).max(1);
     // Runtime urgency tempo multiplier for the low-ammo pulse: 1.0 at the
     // low-band threshold rising to AMMO_LOW_PULSE_URGENT_SCALE (1.5x) near an
-    // empty magazine. Multiplied into the phase time of the three low-ammo
-    // colour calls below (ammo panel bar, subline, weapon slot strip); the
-    // per-weapon rate scale is unchanged and the pure colour helpers still
-    // take raw t.
+    // empty magazine. Multiplied into the phase time of all four low-ammo
+    // colour calls below (big central ammo counter digits, ammo panel bar,
+    // subline, weapon slot strip); the per-weapon rate scale is unchanged and
+    // the pure colour helpers still take raw t.
     let ammo_t = t * ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);
     // Health fill breathes warm red to brighter red-orange while a damage
     // flash is fresh (eased display weight hp_flash above
@@ -9287,13 +9292,16 @@ fn update_hud(
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the
             // per-weapon low-ammo pulse animates smoothly while the digits
-            // stay cached.
+            // stay cached; its tempo accelerates near empty via
+            // ammo_t = t * ammo_pulse_urgency_scale (matching the ammo panel
+            // bar, subline and weapon slot strip), while reloading and
+            // healthy branches ignore phase time.
             if let Some(mut c) = color {
                 c.0 = ammo_color_for(
                     local.reloading > 0.0,
                     low_ammo,
                     local.state.alive,
-                    t,
+                    ammo_t,
                     &local.weapon.id,
                 );
             }
@@ -28723,6 +28731,76 @@ mod tests {
                 0.0, 1.6, true, true, 0.0, ammo_time, "rifle"
             )),
             rgba(bar_urg)
+        );
+    }
+
+    #[test]
+    fn ammo_urgency_accelerates_big_ammo_counter_phase() {
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        };
+        let diff = |a: Color, b: Color| {
+            let a = rgba(a);
+            let b = rgba(b);
+            (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+        };
+        // Base rifle crest time: sin(7 * t) = 1 for raw t.
+        let t = std::f32::consts::PI / 2.0 / AMMO_PULSE_RAD_PER_S;
+        let scale0 = ammo_pulse_urgency_scale(0, 30);
+        assert!((scale0 - AMMO_LOW_PULSE_URGENT_SCALE).abs() <= 1e-6);
+        let ammo_time = t * scale0;
+        assert!(
+            ammo_time.to_bits() != t.to_bits(),
+            "empty-mag phase time should advance past raw t"
+        );
+        // Empty magazine (0 of 30): phase advances past the raw-t crest, so
+        // the big central counter's low pulse colour differs noticeably.
+        let raw = ammo_color_for(false, true, true, t, "rifle");
+        let urg = ammo_color_for(false, true, true, ammo_time, "rifle");
+        assert!(diff(raw, urg) > 1e-3, "big counter diff={}", diff(raw, urg));
+        // Threshold ammo (7 of 30): scale 1.0, so the phase time is raw t
+        // bit-for-bit and colours equal the base raw-t calls.
+        assert_eq!(ammo_pulse_urgency_scale(7, 30), 1.0);
+        let thresh_time = t * ammo_pulse_urgency_scale(7, 30);
+        assert_eq!(thresh_time.to_bits(), t.to_bits());
+        assert_eq!(
+            rgba(ammo_color_for(false, true, true, thresh_time, "rifle")),
+            rgba(ammo_color_for(false, true, true, t, "rifle"))
+        );
+        // Healthy / not-low and reloading branches ignore the phase time.
+        assert_eq!(
+            rgba(ammo_color_for(false, false, true, ammo_time, "rifle")),
+            rgba(ammo_color_for(false, false, true, t, "rifle"))
+        );
+        assert_eq!(
+            rgba(ammo_color_for(true, true, true, ammo_time, "rifle")),
+            rgba(ammo_color_for(true, true, true, t, "rifle"))
+        );
+        // Deterministic repeated colour.
+        assert_eq!(
+            rgba(ammo_color_for(false, true, true, ammo_time, "rifle")),
+            rgba(urg)
+        );
+        // Per-weapon sanity: the urgency-warped phase advances the pulse for
+        // non-rifle weapon rates too (sniper 0.8x, smg 1.3x), using each
+        // weapon's own crest time.
+        let t_sniper = std::f32::consts::PI / 2.0 / low_ammo_pulse_rate_for("sniper");
+        let sniper_time = t_sniper * scale0;
+        assert!(sniper_time.to_bits() != t_sniper.to_bits());
+        let sniper_raw = ammo_color_for(false, true, true, t_sniper, "sniper");
+        let sniper_urg = ammo_color_for(false, true, true, sniper_time, "sniper");
+        assert!(
+            diff(sniper_raw, sniper_urg) > 1e-3,
+            "sniper big counter diff={}",
+            diff(sniper_raw, sniper_urg)
+        );
+        let smg_raw = ammo_color_for(false, true, true, t, "smg");
+        let smg_urg = ammo_color_for(false, true, true, ammo_time, "smg");
+        assert!(
+            diff(smg_raw, smg_urg) > 1e-3,
+            "smg big counter diff={}",
+            diff(smg_raw, smg_urg)
         );
     }
 
