@@ -3415,15 +3415,19 @@ fn fixed_tick(
                 }
             }
         } else {
-            // No Welcome yet: still check every buffer.
+            // No Welcome yet: still check every buffer, but route each
+            // candidate through `remote_hit_along` so the fallback enforces
+            // the same weapon-range and nearest-hit occlusion guards as the
+            // Welcome branch above instead of accepting out-of-range or
+            // wall-occluded remotes.
             for buf in remotes.buffers.values() {
                 let Some(p) = buf.sample_at(render_t, INTERP_DELAY_S) else {
                     continue;
                 };
                 let center = p + Vec3::new(0.0, 0.9, 0.0);
-                let along = (center - origin).dot(dir);
-                if along > 0.0 && (center - (origin + dir * along)).length() < 0.55 {
-                    end = origin + dir * along;
+                if let Some(hit) = remote_hit_along(origin, dir, center, local.weapon.range_m, end)
+                {
+                    end = hit;
                     remote_hit = true;
                 }
             }
@@ -6187,6 +6191,46 @@ pub fn muzzle_smoke_pos(origin: Vec3, casing_off: Vec3, aim_dir: Vec3) -> Vec3 {
     origin + casing_off + dir * MUZZLE_SMOKE_FORWARD_M
 }
 
+/// Guarded per-target hit test for a shot against a remote player center
+/// `center` along the aim ray from `origin` in direction `dir`.
+/// Returns the point on the ray closest to `center` only when the target
+/// lies strictly ahead of the origin and strictly inside `range`, its
+/// perpendicular distance to the ray is under the 0.55 m hit radius, and it
+/// is not behind closer world geometry represented by `current_end` (the
+/// distance to `center` must be less than the distance to `current_end` plus
+/// 0.55 m). Any non-finite input returns `None`; a non-finite `range` never
+/// admits a hit. Mirrors the range and nearest-hit occlusion conditions used
+/// by the Welcome branch of the firing block. Pure and deterministic.
+pub fn remote_hit_along(
+    origin: Vec3,
+    dir: Vec3,
+    center: Vec3,
+    range: f32,
+    current_end: Vec3,
+) -> Option<Vec3> {
+    if !origin.is_finite()
+        || !dir.is_finite()
+        || !center.is_finite()
+        || !range.is_finite()
+        || !current_end.is_finite()
+    {
+        return None;
+    }
+    let to_c = center - origin;
+    let along = to_c.dot(dir);
+    if along <= 0.0 || along >= range {
+        return None;
+    }
+    let closest = origin + dir * along;
+    if (center - closest).length() < 0.55
+        && origin.distance(center) < origin.distance(current_end) + 0.55
+    {
+        Some(closest)
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn camera_input(
     time: Res<Time>,
@@ -7686,6 +7730,90 @@ mod tests {
         let remotes = RemotePlayers::default();
         assert!(remotes.shield.is_empty());
         assert!(remotes.health.is_empty());
+    }
+
+    #[test]
+    fn remote_hit_along_accepts_clear_in_range_target() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::X;
+        let center = Vec3::new(10.0, 0.0, 0.0);
+        let far_end = Vec3::new(30.0, 0.0, 0.0);
+        assert_eq!(
+            remote_hit_along(origin, dir, center, 20.0, far_end),
+            Some(Vec3::new(10.0, 0.0, 0.0))
+        );
+        // A target slightly closer than current world geometry also wins
+        // under the 0.55 m tolerance (nearest-hit semantics).
+        let near_end = Vec3::new(9.8, 0.0, 0.0);
+        assert_eq!(
+            remote_hit_along(origin, dir, center, 20.0, near_end),
+            Some(Vec3::new(10.0, 0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn remote_hit_along_rejects_out_of_range_and_occluded_targets() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::X;
+        let center = Vec3::new(10.0, 0.0, 0.0);
+        let far_end = Vec3::new(30.0, 0.0, 0.0);
+        // Beyond weapon range.
+        assert_eq!(remote_hit_along(origin, dir, center, 9.5, far_end), None);
+        // A closer world hit occludes the remote player.
+        let wall_end = Vec3::new(5.0, 0.0, 0.0);
+        assert_eq!(remote_hit_along(origin, dir, center, 20.0, wall_end), None);
+        // Off-axis beyond the lateral hit radius.
+        let wide = Vec3::new(10.0, 0.56, 0.0);
+        assert_eq!(remote_hit_along(origin, dir, wide, 20.0, far_end), None);
+    }
+
+    #[test]
+    fn remote_hit_along_guards_non_finite_and_boundaries() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::X;
+        let center = Vec3::new(10.0, 0.0, 0.0);
+        let far_end = Vec3::new(30.0, 0.0, 0.0);
+        // Non-finite inputs never produce a hit.
+        let nan = f32::NAN;
+        assert_eq!(
+            remote_hit_along(Vec3::new(nan, 0.0, 0.0), dir, center, 20.0, far_end),
+            None
+        );
+        assert_eq!(
+            remote_hit_along(origin, Vec3::new(nan, 0.0, 0.0), center, 20.0, far_end),
+            None
+        );
+        assert_eq!(
+            remote_hit_along(origin, dir, Vec3::new(nan, 0.0, 0.0), 20.0, far_end),
+            None
+        );
+        assert_eq!(remote_hit_along(origin, dir, center, nan, far_end), None);
+        assert_eq!(
+            remote_hit_along(origin, dir, center, f32::INFINITY, far_end),
+            None
+        );
+        assert_eq!(
+            remote_hit_along(origin, dir, center, 20.0, Vec3::new(nan, 0.0, 0.0)),
+            None
+        );
+        // Exactly at max range is excluded; one tick inside is accepted.
+        assert_eq!(remote_hit_along(origin, dir, center, 10.0, far_end), None);
+        assert_eq!(
+            remote_hit_along(origin, dir, center, 10.01, far_end),
+            Some(Vec3::new(10.0, 0.0, 0.0))
+        );
+        // At or behind the origin is excluded.
+        assert_eq!(remote_hit_along(origin, dir, origin, 20.0, far_end), None);
+        let behind = Vec3::new(-1.0, 0.0, 0.0);
+        assert_eq!(remote_hit_along(origin, dir, behind, 20.0, far_end), None);
+        // Lateral hit radius is strict: 0.54 m hits, exactly 0.55 m misses.
+        let inner = Vec3::new(10.0, 0.54, 0.0);
+        assert_eq!(
+            remote_hit_along(origin, dir, inner, 20.0, far_end),
+            Some(Vec3::new(10.0, 0.0, 0.0))
+        );
+        let edge = Vec3::new(10.0, 0.55, 0.0);
+        assert_eq!(remote_hit_along(origin, dir, edge, 20.0, far_end), None);
     }
 
     #[test]
