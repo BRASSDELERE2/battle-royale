@@ -44,10 +44,16 @@
 //! [`MOTE_TWINKLE_RATE_SCALE_MIN`, `MOTE_TWINKLE_RATE_SCALE_MAX`]
 //! (0.75x..=1.3x of [`MOTE_TWINKLE_RATE`], i.e. ~1.275..=2.21 rad/s) from
 //! [`mote_twinkle_rate_scale`]`(index)`, so neighbouring motes shimmer at
-//! slightly different tempos as well as phases. The live path uses
-//! [`mote_twinkle_tempo`], [`mote_size_scale_tempo`] and [`mote_tint_tempo`]
-//! to keep alpha, cube size and warm/cool tint in step per mote, at that
-//! mote's own tempo; the legacy base-tempo helpers ([`mote_twinkle`],
+//! slightly different tempos as well as phases. The live path uses the
+//! smoothstep-eased [`mote_twinkle_tempo_eased`],
+//! [`mote_size_scale_tempo_eased`] and [`mote_tint_tempo_eased`] to keep
+//! alpha, cube size and warm/cool tint in step per mote, at that mote's own
+//! tempo, with a cubic smoothstep over the raw normalized twinkle phase so
+//! the curve has zero slope at the crest and trough (motes linger gently at
+//! their dimmest and brightest breaths, with a faster upper shoulder) while
+//! still matching the raw crest, trough and midpoint values. The raw tempo
+//! helpers ([`mote_twinkle_tempo`], [`mote_size_scale_tempo`],
+//! [`mote_tint_tempo`]) and the legacy base-tempo helpers ([`mote_twinkle`],
 //! [`mote_size_scale`], [`mote_tint_at`]) are unchanged for compatibility and
 //! tests.
 //!
@@ -521,6 +527,7 @@ pub fn mote_twinkle_rate_scale(index: usize) -> f32 {
 /// with the same per-index phase `hash_unit(index, 0x54_00) * TAU`. Non-finite
 /// `t` returns 1.0 (no shimmer; full base alpha). Periodic with per-mote
 /// period `TAU / (MOTE_TWINKLE_RATE * scale)`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy raw tempo helpers kept for compatibility and tests
 pub fn mote_twinkle_tempo(index: usize, t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -537,6 +544,7 @@ pub fn mote_twinkle_tempo(index: usize, t: f32) -> f32 {
 /// [`mote_size_scale`] but in step with the per-mote tempo twinkle so dimmer
 /// motes shrink and brighten at their own pace. Non-finite `t` returns 1.0.
 /// Always finite, in `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw tempo helpers kept for compatibility and tests
 pub fn mote_size_scale_tempo(index: usize, t: f32) -> f32 {
     let w = mote_twinkle_tempo(index, t);
     let span = 1.0 - MOTE_TWINKLE_MIN;
@@ -553,6 +561,7 @@ pub fn mote_size_scale_tempo(index: usize, t: f32) -> f32 {
 /// the mote's own twinkle tempo. Non-finite `t` returns the base tint
 /// exactly. Always finite, every channel in 0.0..=1.0. Pure and
 /// deterministic.
+#[allow(dead_code)] // legacy raw tempo helpers kept for compatibility and tests
 pub fn mote_tint_tempo(index: usize, t: f32) -> [f32; 3] {
     let base = mote_color(index);
     if !t.is_finite() {
@@ -566,6 +575,82 @@ pub fn mote_tint_tempo(index: usize, t: f32) -> [f32; 3] {
     let s = ((w - MOTE_TWINKLE_MIN) / span).clamp(0.0, 1.0);
     let cool_k = MOTE_TINT_COOL_PULL * (1.0 - s);
     let warm_k = MOTE_TINT_WARM_PULL * s;
+    [
+        base[0] + (MOTE_COOL_RGB[0] - base[0]) * cool_k + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
+        base[1] + (MOTE_COOL_RGB[1] - base[1]) * cool_k + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
+        base[2] + (MOTE_COOL_RGB[2] - base[2]) * cool_k + (MOTE_WARM_RGB[2] - base[2]) * warm_k,
+    ]
+}
+
+/// Raw normalized twinkle phase in `[0, 1]` for mote `index` at finite time
+/// `t`: `0.5 + 0.5 * sin(t * rate + phase)` clamped to `[0, 1]`, where
+/// `phase = hash_unit(index, 0x54_00) * TAU` and
+/// `rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index)`. Shared by the
+/// smoothstep-eased tempo helpers so their eased curves stay in lockstep with
+/// the legacy raw tempo helpers.
+fn mote_twinkle_phase_tempo(index: usize, t: f32) -> f32 {
+    let phase = hash_unit(index, 0x54_00) * std::f32::consts::TAU;
+    let rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index);
+    (0.5 + 0.5 * (t * rate + phase).sin()).clamp(0.0, 1.0)
+}
+
+/// Smoothstep-eased per-mote tempo twinkle factor in
+/// `[MOTE_TWINKLE_MIN, 1.0]` at time `t` (seconds), used by the live runtime.
+/// Identical to [`mote_twinkle_tempo`] except the raw normalized sine phase
+/// `s = 0.5 + 0.5 * sin(t * rate + phase)` is passed through the cubic
+/// smoothstep `e = s * s * (3.0 - 2.0 * s)` before mapping onto
+/// `MOTE_TWINKLE_MIN + (1.0 - MOTE_TWINKLE_MIN) * e`. That keeps the crest
+/// and trough values unchanged while flattening the curve to zero slope at
+/// both turning points and quickening the upper shoulder, so motes linger
+/// softly at their dimmest and brightest breaths instead of snapping through
+/// them. Non-finite `t` returns 1.0 (rest full alpha, matching
+/// [`mote_twinkle_tempo`]). Periodic with per-mote period `TAU / rate`,
+/// bounded, finite, deterministic. Pure. The legacy
+/// [`mote_twinkle_tempo`] stays unchanged for compatibility and tests.
+pub fn mote_twinkle_tempo_eased(index: usize, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let e = smoothstep01(mote_twinkle_phase_tempo(index, t));
+    MOTE_TWINKLE_MIN + (1.0 - MOTE_TWINKLE_MIN) * e
+}
+
+/// Smoothstep-eased per-mote tempo cube-edge scale at time `t`, used by the
+/// live runtime: maps the eased normalized phase
+/// `e = smoothstep(s)` of [`mote_twinkle_tempo_eased`] linearly from
+/// [`MOTE_TWINKLE_MIN`] to 1.0 onto `[MOTE_SIZE_TWINKLE_MIN, 1.0]`.
+/// Non-finite `t` returns 1.0 (rest full size, matching
+/// [`mote_size_scale_tempo`]). Agrees with [`mote_size_scale_tempo`] at the
+/// crest (1.0), trough (`MOTE_SIZE_TWINKLE_MIN`) and midpoint crossings (0.9)
+/// but eases into and out of both extremes with zero slope. Always finite,
+/// bounded in `[MOTE_SIZE_TWINKLE_MIN, 1.0]`, deterministic. Pure. The legacy
+/// [`mote_size_scale_tempo`] stays unchanged for compatibility and tests.
+pub fn mote_size_scale_tempo_eased(index: usize, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let e = smoothstep01(mote_twinkle_phase_tempo(index, t));
+    MOTE_SIZE_TWINKLE_MIN + (1.0 - MOTE_SIZE_TWINKLE_MIN) * e
+}
+
+/// Smoothstep-eased per-mote tempo colour at time `t`, used by the live
+/// runtime: the fixed [`mote_color`]`(index)` base tint with the same
+/// warm/cool breath as [`mote_tint_tempo`], but driven by the eased normalized
+/// phase `e = smoothstep(s)` so the tint settles gently at the twinkle crest
+/// and trough. Non-finite `t` returns the base tint exactly. Channels are
+/// `base + (cool - base) * MOTE_TINT_COOL_PULL * (1 - e) + (warm - base) *
+/// MOTE_TINT_WARM_PULL * e`, each always finite in `0.0..=1.0`. Pure and
+/// deterministic. Agrees with [`mote_tint_tempo`] at crests, troughs and
+/// crossings; the legacy [`mote_tint_tempo`] stays unchanged for compatibility
+/// and tests.
+pub fn mote_tint_tempo_eased(index: usize, t: f32) -> [f32; 3] {
+    let base = mote_color(index);
+    if !t.is_finite() {
+        return base;
+    }
+    let e = smoothstep01(mote_twinkle_phase_tempo(index, t));
+    let cool_k = MOTE_TINT_COOL_PULL * (1.0 - e);
+    let warm_k = MOTE_TINT_WARM_PULL * e;
     [
         base[0] + (MOTE_COOL_RGB[0] - base[0]) * cool_k + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
         base[1] + (MOTE_COOL_RGB[1] - base[1]) * cool_k + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
@@ -740,20 +825,23 @@ fn spawn_motes(
 
 /// Update system: while a live match is running, rewrite the merged mesh's
 /// world-space corner positions and per-vertex colours so the cloud drifts
-/// with the camera. Each mote's RGB is its breathing colour temperature from
-/// [`mote_tint_tempo`] (the fixed [`mote_color`] base tint pulled gently
-/// toward [`MOTE_COOL_RGB`] at the twinkle trough and [`MOTE_WARM_RGB`] at the
-/// crest, precomputed once per frame), and its alpha is the distance fade
-/// multiplied by its tempo-aware per-mote twinkle ([`mote_twinkle_tempo`]:
-/// 0.65..=1.0 opacity at `MOTE_TWINKLE_RATE` scaled per index by
-/// [`mote_twinkle_rate_scale`] in
+/// with the camera. Each mote's RGB is its smoothstep-eased breathing colour
+/// temperature from [`mote_tint_tempo_eased`] (the fixed [`mote_color`] base
+/// tint pulled gently toward [`MOTE_COOL_RGB`] at the twinkle trough and
+/// [`MOTE_WARM_RGB`] at the crest, precomputed once per frame), and its alpha
+/// is the distance fade multiplied by its smoothstep-eased tempo-aware
+/// per-mote twinkle ([`mote_twinkle_tempo_eased`]: 0.65..=1.0 opacity at
+/// `MOTE_TWINKLE_RATE` scaled per index by [`mote_twinkle_rate_scale`] in
 /// `[MOTE_TWINKLE_RATE_SCALE_MIN, MOTE_TWINKLE_RATE_SCALE_MAX]` (~1.275..=2.21
-/// rad/s) with a fixed per-index phase). In step with that alpha and tint
-/// breath, each cube's half-edge is scaled by [`mote_size_scale_tempo`]
-/// (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a dimmer mote is also a slightly
-/// smaller, cooler speck shimmering at its own tempo. Hidden in the
-/// lobby/countdown/match-over, before the game resources exist, and before
-/// the world camera spawns.
+/// rad/s) with a fixed per-index phase, then passed through a cubic
+/// smoothstep so the breath eases into and out of its crest and trough). In
+/// step with that alpha and tint breath, each cube's half-edge is scaled by
+/// [`mote_size_scale_tempo_eased`] (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a
+/// dimmer mote is also a slightly smaller, cooler speck shimmering at its own
+/// tempo. The legacy raw tempo helpers [`mote_twinkle_tempo`],
+/// [`mote_size_scale_tempo`] and [`mote_tint_tempo`] remain unchanged for
+/// compatibility and tests. Hidden in the lobby/countdown/match-over, before
+/// the game resources exist, and before the world camera spawns.
 ///
 /// `Option<Res<LocalPlayer>>` and an empty camera query are handled without
 /// panicking so bare test Apps can install the module. Attribute shape
@@ -795,12 +883,13 @@ fn update_motes(
     {
         let (pos, a) = mote_position_tempo(index, camera, t);
         *centre = pos;
-        *alpha = a * mote_twinkle_tempo(index, t);
-        *size = mote_size_scale_tempo(index, t);
+        *alpha = a * mote_twinkle_tempo_eased(index, t);
+        *size = mote_size_scale_tempo_eased(index, t);
     }
 
     let base_half = MOTE_SIZE_M * 0.5;
-    let tints: [[f32; 3]; MOTE_COUNT] = std::array::from_fn(|index| mote_tint_tempo(index, t));
+    let tints: [[f32; 3]; MOTE_COUNT] =
+        std::array::from_fn(|index| mote_tint_tempo_eased(index, t));
     for (mesh3d, mut vis) in &mut motes {
         *vis = Visibility::Inherited;
         let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
@@ -2252,5 +2341,293 @@ mod tests {
                 .any(|i| (mote_twinkle_tempo(i, 0.7) - mote_twinkle(i, 0.7)).abs() > 1e-3),
             "tempo twinkle matches the base twinkle for every mote at t=0.7"
         );
+    }
+
+    #[test]
+    fn mote_twinkle_tempo_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let min = MOTE_TWINKLE_MIN;
+        let span = 1.0 - MOTE_TWINKLE_MIN;
+        let midpoint = min + span * 0.5;
+        let shoulder_t =
+            |phase: f32, rate: f32, k: f32| ((2.0f32 * 0.85 - 1.0).asin() + TAU * k - phase) / rate;
+        for index in [0usize, 1, 7, MOTE_COUNT - 1] {
+            let rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index);
+            let phase = hash_unit(index, 0x54_00) * TAU;
+            for k in [0.0f32, 1.0] {
+                let crest_t = (FRAC_PI_2 + TAU * k - phase) / rate;
+                let trough_t = (3.0 * FRAC_PI_2 + TAU * k - phase) / rate;
+                let cross_t = (std::f32::consts::PI + TAU * k - phase) / rate;
+
+                let crest = mote_twinkle_tempo_eased(index, crest_t);
+                let legacy_crest = mote_twinkle_tempo(index, crest_t);
+                assert!(
+                    (crest - legacy_crest).abs() < 1e-5,
+                    "mote {index} k={k} eased crest {crest} != legacy {legacy_crest}"
+                );
+                assert!(
+                    (crest - 1.0).abs() < 1e-5,
+                    "mote {index} k={k} eased crest {crest} should be 1.0"
+                );
+
+                let trough = mote_twinkle_tempo_eased(index, trough_t);
+                let legacy_trough = mote_twinkle_tempo(index, trough_t);
+                assert!(
+                    (trough - legacy_trough).abs() < 1e-5,
+                    "mote {index} k={k} eased trough {trough} != legacy {legacy_trough}"
+                );
+                assert!(
+                    (trough - min).abs() < 1e-5,
+                    "mote {index} k={k} eased trough {trough} should be {min}"
+                );
+
+                let crossing = mote_twinkle_tempo_eased(index, cross_t);
+                let legacy_crossing = mote_twinkle_tempo(index, cross_t);
+                assert!(
+                    (crossing - legacy_crossing).abs() < 1e-5,
+                    "mote {index} k={k} eased crossing {crossing} != legacy {legacy_crossing}"
+                );
+                assert!(
+                    (crossing - midpoint).abs() < 1e-5,
+                    "mote {index} k={k} eased crossing {crossing} should be {midpoint}"
+                );
+
+                let shoulder_t = shoulder_t(phase, rate, k);
+                let shoulder = mote_twinkle_tempo_eased(index, shoulder_t);
+                let legacy_shoulder = mote_twinkle_tempo(index, shoulder_t);
+                assert!(
+                    shoulder > legacy_shoulder,
+                    "mote {index} k={k} eased shoulder {shoulder} should exceed legacy {legacy_shoulder}"
+                );
+                assert!(
+                    shoulder <= 1.0 + 1e-5,
+                    "mote {index} k={k} eased shoulder {shoulder} exceeds 1.0"
+                );
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    mote_twinkle_tempo_eased(index, bad),
+                    1.0,
+                    "mote {index} eased twinkle on non-finite t should rest at 1.0"
+                );
+            }
+            for step in 0..=800 {
+                let t = 80.0 * step as f32 / 800.0;
+                let w = mote_twinkle_tempo_eased(index, t);
+                assert!(
+                    w.is_finite(),
+                    "mote {index} eased twinkle at t={t} not finite"
+                );
+                assert!(
+                    (min - 1e-5..=1.0 + 1e-5).contains(&w),
+                    "mote {index} eased twinkle {w} out of bounds at t={t}"
+                );
+                assert_eq!(
+                    w.to_bits(),
+                    mote_twinkle_tempo_eased(index, t).to_bits(),
+                    "mote {index} eased twinkle at t={t} not deterministic"
+                );
+            }
+        }
+        for index in 0..MOTE_COUNT {
+            for step in 0..=160 {
+                let t = 80.0 * step as f32 / 160.0;
+                let w = mote_twinkle_tempo_eased(index, t);
+                assert!(
+                    (min - 1e-5..=1.0 + 1e-5).contains(&w),
+                    "mote {index} eased twinkle {w} out of bounds at t={t}"
+                );
+                assert_eq!(w.to_bits(), mote_twinkle_tempo_eased(index, t).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn mote_size_and_tint_tempo_eased_match_legacy_at_peaks_and_guard_bounds() {
+        let size_min = MOTE_SIZE_TWINKLE_MIN;
+        let size_mid = size_min + (1.0 - size_min) * 0.5;
+        for index in [0usize, 7] {
+            let rate = MOTE_TWINKLE_RATE * mote_twinkle_rate_scale(index);
+            let phase = hash_unit(index, 0x54_00) * TAU;
+            for k in [0.0f32, 1.0] {
+                let crest_t = (FRAC_PI_2 + TAU * k - phase) / rate;
+                let trough_t = (3.0 * FRAC_PI_2 + TAU * k - phase) / rate;
+                let cross_t = (std::f32::consts::PI + TAU * k - phase) / rate;
+
+                for (label, t, expected_size) in [
+                    ("crest", crest_t, 1.0),
+                    ("trough", trough_t, size_min),
+                    ("crossing", cross_t, size_mid),
+                ] {
+                    let size = mote_size_scale_tempo_eased(index, t);
+                    let legacy_size = mote_size_scale_tempo(index, t);
+                    assert!(
+                        (size - legacy_size).abs() < 1e-5,
+                        "mote {index} {label} k={k} eased size {size} != legacy {legacy_size}"
+                    );
+                    assert!(
+                        (size - expected_size).abs() < 1e-5,
+                        "mote {index} {label} k={k} eased size {size} should be {expected_size}"
+                    );
+
+                    let tint = mote_tint_tempo_eased(index, t);
+                    let legacy_tint = mote_tint_tempo(index, t);
+                    for ch in 0..3 {
+                        assert!(
+                            (tint[ch] - legacy_tint[ch]).abs() < 1e-5,
+                            "mote {index} {label} k={k} ch {ch} eased tint {} != legacy {}",
+                            tint[ch],
+                            legacy_tint[ch]
+                        );
+                    }
+                }
+
+                let shoulder_t = (0.7f32.asin() + TAU * k - phase) / rate;
+                let eased_shoulder = mote_size_scale_tempo_eased(index, shoulder_t);
+                let legacy_shoulder = mote_size_scale_tempo(index, shoulder_t);
+                assert!(
+                    eased_shoulder > legacy_shoulder,
+                    "mote {index} k={k} eased shoulder size {eased_shoulder} should exceed legacy {legacy_shoulder}"
+                );
+            }
+
+            let base = mote_color(index);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    mote_size_scale_tempo_eased(index, bad),
+                    1.0,
+                    "mote {index} eased size on non-finite t should rest at 1.0"
+                );
+                assert_eq!(
+                    mote_tint_tempo_eased(index, bad),
+                    base,
+                    "mote {index} eased tint on non-finite t should equal base tint"
+                );
+            }
+        }
+
+        for index in 0..MOTE_COUNT {
+            for step in 0..=160 {
+                let t = 80.0 * step as f32 / 160.0;
+                let size = mote_size_scale_tempo_eased(index, t);
+                assert!(
+                    size.is_finite(),
+                    "mote {index} eased size at t={t} not finite"
+                );
+                assert!(
+                    (size_min - 1e-5..=1.0 + 1e-5).contains(&size),
+                    "mote {index} eased size {size} out of bounds at t={t}"
+                );
+                assert_eq!(
+                    size.to_bits(),
+                    mote_size_scale_tempo_eased(index, t).to_bits(),
+                    "mote {index} eased size at t={t} not deterministic"
+                );
+                let tint = mote_tint_tempo_eased(index, t);
+                let tint_again = mote_tint_tempo_eased(index, t);
+                for (ch, value) in tint.iter().enumerate() {
+                    assert!(
+                        value.is_finite(),
+                        "mote {index} eased tint ch {ch} at t={t} not finite"
+                    );
+                    assert!(
+                        (-1e-6..=1.0 + 1e-6).contains(value),
+                        "mote {index} eased tint ch {ch} {value} out of bounds at t={t}"
+                    );
+                    assert_eq!(
+                        value.to_bits(),
+                        tint_again[ch].to_bits(),
+                        "mote {index} eased tint ch {ch} at t={t} not deterministic"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mote_tempo_eased_runtime_stays_in_legacy_bounds() {
+        let min = MOTE_TWINKLE_MIN;
+        let size_min = MOTE_SIZE_TWINKLE_MIN;
+        for index in 0..MOTE_COUNT {
+            let phase = hash_unit(index, 0x54_00) * TAU;
+            let raw_s = (0.5 + 0.5 * phase.sin()).clamp(0.0, 1.0);
+            let e = raw_s * raw_s * (3.0 - 2.0 * raw_s);
+            let expected_twinkle = min + (1.0 - min) * e;
+            let expected_size = size_min + (1.0 - size_min) * e;
+            let base = mote_color(index);
+            let cool_k = MOTE_TINT_COOL_PULL * (1.0 - e);
+            let warm_k = MOTE_TINT_WARM_PULL * e;
+            let expected_tint = [
+                base[0]
+                    + (MOTE_COOL_RGB[0] - base[0]) * cool_k
+                    + (MOTE_WARM_RGB[0] - base[0]) * warm_k,
+                base[1]
+                    + (MOTE_COOL_RGB[1] - base[1]) * cool_k
+                    + (MOTE_WARM_RGB[1] - base[1]) * warm_k,
+                base[2]
+                    + (MOTE_COOL_RGB[2] - base[2]) * cool_k
+                    + (MOTE_WARM_RGB[2] - base[2]) * warm_k,
+            ];
+            assert!(
+                (mote_twinkle_tempo_eased(index, 0.0) - expected_twinkle).abs() < 1e-6,
+                "mote {index} eased twinkle at t=0 {} != expected {expected_twinkle}",
+                mote_twinkle_tempo_eased(index, 0.0)
+            );
+            assert!(
+                (mote_size_scale_tempo_eased(index, 0.0) - expected_size).abs() < 1e-6,
+                "mote {index} eased size at t=0 {} != expected {expected_size}",
+                mote_size_scale_tempo_eased(index, 0.0)
+            );
+            let tint0 = mote_tint_tempo_eased(index, 0.0);
+            for ch in 0..3 {
+                assert!(
+                    (tint0[ch] - expected_tint[ch]).abs() < 1e-6,
+                    "mote {index} eased tint ch {ch} at t=0 {} != expected {}",
+                    tint0[ch],
+                    expected_tint[ch]
+                );
+            }
+
+            for step in 0..=400 {
+                let t = 120.0 * step as f32 / 400.0;
+                let eased = mote_twinkle_tempo_eased(index, t);
+                let eased_size = mote_size_scale_tempo_eased(index, t);
+                let eased_tint = mote_tint_tempo_eased(index, t);
+                assert!(
+                    (min - 1e-5..=1.0 + 1e-5).contains(&eased),
+                    "mote {index} eased twinkle {eased} out of bounds at t={t}"
+                );
+                assert!(
+                    eased >= min,
+                    "mote {index} eased twinkle {eased} below floor {min} at t={t}"
+                );
+                assert!(
+                    (size_min - 1e-5..=1.0 + 1e-5).contains(&eased_size),
+                    "mote {index} eased size {eased_size} out of bounds at t={t}"
+                );
+                for (ch, value) in eased_tint.iter().enumerate() {
+                    assert!(
+                        value.is_finite() && (-1e-6..=1.0 + 1e-6).contains(value),
+                        "mote {index} eased tint ch {ch} {value} out of bounds at t={t}"
+                    );
+                }
+                let legacy = mote_twinkle_tempo(index, t);
+                let legacy_size = mote_size_scale_tempo(index, t);
+                let legacy_tint = mote_tint_tempo(index, t);
+                assert!(
+                    (min - 1e-5..=1.0 + 1e-5).contains(&legacy),
+                    "mote {index} legacy twinkle {legacy} out of bounds at t={t}"
+                );
+                assert!(
+                    (size_min - 1e-5..=1.0 + 1e-5).contains(&legacy_size),
+                    "mote {index} legacy size {legacy_size} out of bounds at t={t}"
+                );
+                for (ch, value) in legacy_tint.iter().enumerate() {
+                    assert!(
+                        value.is_finite() && (-1e-6..=1.0 + 1e-6).contains(value),
+                        "mote {index} legacy tint ch {ch} {value} out of bounds at t={t}"
+                    );
+                }
+            }
+        }
     }
 }
