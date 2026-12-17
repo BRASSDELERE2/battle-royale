@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1132)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1135)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9404,6 +9404,71 @@
   1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt 0.5 -> 0.0 ammo
   30; dead mid-reload clears 1.0 -> 0.0; deterministic) added (existing
   tests unchanged); 1080 tests at merge (1078 baseline + 2).
+- **Low-ammo pulse urgency (#1134)**: `hud.rs` completes the urgent
+  warning pulse family (low-health vignette #1097, health bar/readout
+  #1101, LowHealth audio cadence #1093, low-shield bar #1110): the
+  low-ammo warning pulse rate previously stayed fixed per weapon across
+  the low band (quarter-magazine threshold down to empty); it now
+  accelerates up to 1.5x as ammo approaches zero while per-weapon base
+  rates and pure raw-`t` helper behavior stay unchanged. Adds public
+  `AMMO_LOW_PULSE_URGENT_SCALE: f32 = 1.5` (~line 1270, right after the
+  unchanged `AMMO_PULSE_RAD_PER_S = 7.0`; max runtime tempo scale near
+  an empty magazine, 1.0 at the low-band threshold rising to 1.5x at
+  zero ammo) and documented public pure
+  `ammo_pulse_urgency_scale(ammo: u32, mag_size: u32) -> f32` (~line
+  5461, right after `low_ammo_pulse_rate_for`): `mag_size == 0` returns
+  1.0; `low = (mag_size / 4).max(1)` (same threshold as runtime
+  `low_ammo`); `ammo > low` returns 1.0; else `d = 1.0 - (ammo as f32 /
+  low as f32).clamp(0.0, 1.0)`, cubic smoothstep `s = d * d * (3.0 -
+  2.0 * d)` and returns `1.0 + (AMMO_LOW_PULSE_URGENT_SCALE - 1.0) * s`
+  (`1.0 + 0.5 * s`). Values: mag 0 -> 1.0; mag 8 (low 2): ammo 0 -> 1.5,
+  1 -> 1.25, 2 -> 1.0, 3..=8/100 -> 1.0; mag 4 (low 1): 0 -> 1.5,
+  1+ -> 1.0; mag 1: 0 -> 1.5, 1 -> 1.0; mag 30 (low 7): 7 -> 1.0,
+  0 -> 1.5, 5 -> 1.0 + 0.5 * s (~1.0991), 8 -> 1.0, 1 in (1.4, 1.5);
+  bounded 1.0..=1.5, non-increasing as ammo rises toward the threshold,
+  continuous at the threshold, finite, deterministic and pure. Runtime
+  wiring in `update_hud` (~lines 8888-8895) computes `let ammo_t = t *
+  ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);` right
+  after `low_ammo` and passes `ammo_t` instead of raw `t` to the three
+  low-ammo colour calls: `ammo_bar_color_for_eased` (~line 8918,
+  ammo-panel bar fill), `ammo_sub_color_for` (~line 9322, ammo subline)
+  and `weapon_slots_color_for` (~line 9355, weapon slot strip). The
+  reload branch ignores `t`; healthy/not-low colours unchanged; the big
+  ammo counter, interact prompt, crosshair, health, shield, vignette and
+  fonts keep raw `t`; per-weapon pulse rate scales stay inside the
+  colour helpers; the pure colour helpers (`ammo_bar_low_color_for`,
+  `ammo_bar_color_for_eased`, `ammo_sub_color_for`,
+  `weapon_slots_color_for`, `ammo_color_for` and base helpers) keep
+  their raw-`t` behavior unchanged. Module docs, `AMMO_PULSE_RAD_PER_S` /
+  `AMMO_LOW_PULSE_URGENT_SCALE` docs and `update_hud` comments updated.
+  Tests `ammo_pulse_urgency_scale_guards_and_values` (~line 28480: all
+  value cases/thresholds/bounds/monotonic sweep/determinism) and
+  `ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28540:
+  urgency-scaled phase changes the ammo subline/weapon slots/ammo bar
+  colours at low ammo vs raw `t`, while threshold/healthy parity holds)
+  added (existing tests unchanged); 1082 tests at merge (1080 baseline +
+  2).
+- **Gamepad D-pad adjust guard (#1135)**: `menu.rs` bug fix: #1108's
+  gamepad menu path ran `action_for(screen, selected, pad_adj)` on any
+  screen when D-pad Left/Right was pressed, so on Main D-pad Left/Right
+  activated the selected row (could start a match or quit) and on
+  Credits/Controls it triggered Back. Adds documented public pure
+  `gamepad_adjust_allowed(screen: MenuScreen) -> bool` (~lines 924-930,
+  right after `menu_gamepad_adjust` and before `menu_selection_after_nav`):
+  returns `screen == MenuScreen::Settings` (true only for Settings; false
+  for Main, Credits, Controls and Hidden), deterministic. `menu_keyboard`
+  (~lines 1030-1039) gates the pad adjust block with `if pad_adj != 0 &&
+  gamepad_adjust_allowed(menu.screen) { ... }` (comment updated), so
+  D-pad Left/Right only adjusts Settings value rows and never activates
+  Main rows or triggers Back on other screens; D-pad Up/Down navigation,
+  South (A) confirm/activation on every screen, East (B) back on non-Main
+  screens and keyboard ArrowLeft/ArrowRight behavior (activate Main rows,
+  adjust Settings) are unchanged; `menu_keyboard` docs (~lines 943-956)
+  updated. Test `gamepad_adjust_allowed_only_on_settings` (~line 7039:
+  only Settings true across all five screens, determinism,
+  Main/Credits/Controls reject the nonzero adjust delta, Settings D-pad
+  Left -1 allowed, both pressed cancels and neither stays 0) added
+  (existing tests unchanged); 1083 tests at merge (1082 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
