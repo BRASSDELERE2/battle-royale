@@ -1219,6 +1219,42 @@ pub fn stride_interval_s(speed: f32, sprint: bool) -> f32 {
     }
 }
 
+/// Horizontal displacement (metres) in a single update above which movement is
+/// treated as a teleport, respawn, or interpolation snap rather than walking.
+/// Such a frame re-anchors the scheduler without emitting a footstep or
+/// banking the travelled distance. Clearly larger than normal per-frame
+/// movement (and than the 2 m test stride steps).
+pub const FOOTSTEP_TELEPORT_RESET_M: f32 = 6.0;
+
+/// Accumulates horizontal distance into a stride cycle. Returns `(emit,
+/// remainder)`: `emit` is true when at least one stride was crossed (at most
+/// one cue per call, regardless of distance) and `remainder` is always in
+/// `[0.0, stride)`, so excess distance never leaves a multi-stride backlog.
+/// Non-finite inputs or a non-positive/non-finite stride return
+/// `(false, 0.0)`.
+fn accumulate_footstep_distance(
+    dist_since_step: f32,
+    horiz_delta: f32,
+    stride: f32,
+) -> (bool, f32) {
+    if !dist_since_step.is_finite()
+        || !horiz_delta.is_finite()
+        || !stride.is_finite()
+        || stride <= 0.0
+    {
+        return (false, 0.0);
+    }
+    let total = dist_since_step + horiz_delta;
+    if !total.is_finite() {
+        return (false, 0.0);
+    }
+    if total >= stride {
+        (true, total.rem_euclid(stride))
+    } else {
+        (false, total)
+    }
+}
+
 /// Derives remote-player footsteps locally from replicated movement state
 /// (plan AUDIO network rules: never sent as packets). Feed it the
 /// interpolated remote player each frame; it emits a cue when a stride
@@ -1261,14 +1297,31 @@ impl FootstepScheduler {
         sprint: bool,
         seq_tick: u64,
     ) -> Option<AudioCue> {
+        // Poisoned (non-finite) state can never schedule or recover on its
+        // own, so wipe it and let the next finite frame re-anchor.
+        if !pos.is_finite() || !vel.is_finite() {
+            *self = Self::default();
+            return None;
+        }
         let Some(prev) = self.last_pos else {
             self.last_pos = Some(pos);
             self.was_grounded = grounded;
             return None;
         };
         let delta = pos - prev;
-        self.last_pos = Some(pos);
+        if !delta.is_finite() {
+            *self = Self::default();
+            return None;
+        }
         let horiz_delta = Vec3::new(delta.x, 0.0, delta.z).length();
+        self.last_pos = Some(pos);
+        // Teleport / respawn / interpolation snap: re-anchor without emitting
+        // and drop any banked distance so later frames do not burst.
+        if !horiz_delta.is_finite() || horiz_delta > FOOTSTEP_TELEPORT_RESET_M {
+            self.dist_since_step = 0.0;
+            self.was_grounded = grounded;
+            return None;
+        }
         let speed = Vec3::new(vel.x, 0.0, vel.z).length();
         // Landing frame: restart the stride cycle from the contact point.
         if grounded && !self.was_grounded {
@@ -1281,10 +1334,11 @@ impl FootstepScheduler {
             }
             return None;
         }
-        self.dist_since_step += horiz_delta;
         let stride = stride_len_m(sprint);
-        if self.dist_since_step >= stride {
-            self.dist_since_step -= stride;
+        let (emit, remainder) =
+            accumulate_footstep_distance(self.dist_since_step, horiz_delta, stride);
+        self.dist_since_step = remainder;
+        if emit {
             return Some(
                 AudioCue::at(footstep(surface, sprint), pos)
                     .with_velocity(vel)
@@ -2945,6 +2999,196 @@ mod tests {
             assert_eq!(states[0], states[1]);
         }
         assert_eq!(states[0], states[1]);
+    }
+
+    #[test]
+    fn footstep_scheduler_teleport_resets_without_spam() {
+        let vel = Vec3::new(4.0, 0.0, 0.0);
+        let mut sched = FootstepScheduler::new();
+        // Anchor, then bank 1.5 m (just under the 1.6 m walk stride).
+        assert!(
+            sched
+                .update(Vec3::ZERO, vel, true, Surface::Stone, false, 0)
+                .is_none()
+        );
+        assert!(
+            sched
+                .update(
+                    Vec3::new(1.5, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Stone,
+                    false,
+                    1
+                )
+                .is_none()
+        );
+        // Teleport across the map: no cue, banked distance wiped.
+        let teleport = Vec3::new(120.0, 0.0, 0.0);
+        assert!(
+            sched
+                .update(teleport, vel, true, Surface::Stone, false, 2)
+                .is_none()
+        );
+        // Zero movement after the teleport: no residual burst.
+        assert!(
+            sched
+                .update(teleport, vel, true, Surface::Stone, false, 3)
+                .is_none()
+        );
+        // Normal 1 m frames resume at walk stride 1.6 without leftover from
+        // the pre-teleport bank: emits on frames 2, 4 and 5.
+        let mut emits = Vec::new();
+        for i in 0..6 {
+            let pos = teleport + Vec3::new(i as f32 + 1.0, 0.0, 0.0);
+            if sched
+                .update(pos, vel, true, Surface::Stone, false, 4 + i as u64)
+                .is_some()
+            {
+                emits.push(i);
+            }
+        }
+        assert_eq!(emits, vec![1, 3, 4], "emits {emits:?}");
+    }
+
+    #[test]
+    fn footstep_scheduler_non_finite_resets_and_recovers() {
+        let vel = Vec3::new(4.0, 0.0, 0.0);
+        let mut sched = FootstepScheduler::new();
+        assert!(
+            sched
+                .update(Vec3::ZERO, vel, true, Surface::Grass, false, 0)
+                .is_none()
+        );
+        assert!(
+            sched
+                .update(
+                    Vec3::new(1.0, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    1
+                )
+                .is_none()
+        );
+        // NaN position resets the scheduler and emits nothing.
+        assert!(
+            sched
+                .update(
+                    Vec3::new(f32::NAN, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    2
+                )
+                .is_none()
+        );
+        // First finite frame re-anchors without emitting.
+        assert!(
+            sched
+                .update(
+                    Vec3::new(5.0, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    3
+                )
+                .is_none()
+        );
+        // Then a 2 m frame crosses the 1.6 m walk stride as usual.
+        assert!(
+            sched
+                .update(
+                    Vec3::new(7.0, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    4
+                )
+                .is_some()
+        );
+        // Infinite velocity also resets cleanly.
+        assert!(
+            sched
+                .update(
+                    Vec3::new(8.0, 0.0, 0.0),
+                    Vec3::new(f32::INFINITY, 0.0, 0.0),
+                    true,
+                    Surface::Grass,
+                    false,
+                    5
+                )
+                .is_none()
+        );
+        assert!(
+            sched
+                .update(
+                    Vec3::new(8.0, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    6
+                )
+                .is_none()
+        );
+        assert!(
+            sched
+                .update(
+                    Vec3::new(10.0, 0.0, 0.0),
+                    vel,
+                    true,
+                    Surface::Grass,
+                    false,
+                    7
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn footstep_scheduler_remainder_stays_bounded() {
+        let vel = Vec3::new(4.0, 0.0, 0.0);
+        let mut sched = FootstepScheduler::new();
+        assert!(
+            sched
+                .update(Vec3::ZERO, vel, true, Surface::Dirt, false, 0)
+                .is_none()
+        );
+        // One large sub-threshold step (5 m, over three walk strides) emits
+        // once and leaves only 5 mod 1.6 = 0.2 m banked, not a backlog.
+        assert!(
+            sched
+                .update(Vec3::new(5.0, 0.0, 0.0), vel, true, Surface::Dirt, false, 1)
+                .is_some()
+        );
+        assert!(
+            sched
+                .update(Vec3::new(6.0, 0.0, 0.0), vel, true, Surface::Dirt, false, 2)
+                .is_none()
+        );
+        assert!(
+            sched
+                .update(Vec3::new(7.0, 0.0, 0.0), vel, true, Surface::Dirt, false, 3)
+                .is_some()
+        );
+        // Pure helper contract: bounded remainder, single emit flag, guarded.
+        let (emit, rem) = accumulate_footstep_distance(0.0, 5.0, 1.6);
+        assert!(emit);
+        assert!((rem - 0.2).abs() < 1e-4, "rem {rem}");
+        assert!(rem < 1.6);
+        let (emit, rem) = accumulate_footstep_distance(1.0, 0.5, 1.6);
+        assert!(!emit);
+        assert!((rem - 1.5).abs() < 1e-6, "rem {rem}");
+        assert_eq!(
+            accumulate_footstep_distance(f32::NAN, 1.0, 1.6),
+            (false, 0.0)
+        );
+        assert_eq!(accumulate_footstep_distance(0.0, 1.0, 0.0), (false, 0.0));
     }
 
     #[test]
