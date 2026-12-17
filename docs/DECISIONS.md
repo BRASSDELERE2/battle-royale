@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1147)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1149)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9698,6 +9698,39 @@
   bus and persisted match, other buses/fields unchanged, disk reload)
   added (existing tests unchanged); 1095 tests at merge (1092 baseline
   + 3).
+- **Debug overlay toggle gated to gameplay (#1149)**: `hud.rs` bug fix,
+  exact analogue of #1145: `update_hud` toggled `hud.debug_visible` on the
+  raw `if keys.just_pressed(bindings.debug)` edge even while a menu screen
+  was open. The debug overlay is hidden by the menu gate while any menu is
+  open, so pressing the debug key (default F1, rebindable) in a menu
+  invisibly flipped `debug_visible`, and closing the menu then unexpectedly
+  revealed (or failed to reveal) the debug overlay. Adds documented public
+  pure `debug_toggle_in_game(key_debug: bool, menu_open: bool) -> bool`
+  (~lines 3366-3382, right after `help_toggle_in_game` ~line 3365): returns
+  `!menu_open && key_debug`, so any open menu suppresses the toggle
+  completely while gameplay matches the raw key edge exactly; pure and
+  deterministic. `update_hud` (~line 8497) now wires `if
+  debug_toggle_in_game(keys.just_pressed(bindings.debug), menu_open) {
+  hud.debug_visible = !hud.debug_visible; }`, with `menu_open` computed at
+  ~lines 8465-8467 as `menu.as_deref().is_some_and(|m| m.screen !=
+  crate::menu::MenuScreen::Hidden)`. While a menu is open the existing
+  `debug_visible` is preserved (hidden by the menu gate, restored as-is on
+  close) with no hidden state flip; the `debug_visible: true` default
+  (~line 1630), debug overlay contents, F10 `hud_hidden` toggle and help
+  toggle are unchanged. Module header docs (~lines 61-67) and debug-overlay
+  spawn comment (~lines 8198-8200) updated to note the gameplay-only/
+  menu-gated toggle. Test `debug_toggle_blocked_while_menu_open` (~line
+  15662, right after existing `help_toggle_blocked_while_menu_open`
+  ~line 15591: truth table `(false,false)=false`, `(true,true)=false`,
+  `(false,true)=false`, `(true,false)=true`; exhaustive gameplay parity
+  `debug_toggle_in_game(key, false) == key` and menu suppression;
+  determinism; runtime-mirroring state simulation mirroring `if
+  debug_toggle_in_game(..) { hud.debug_visible = !.. }` from both the true
+  default and a previously hidden false, where menu-open presses (one and
+  two) leave state unchanged, the old ungated toggle contrast flips, a
+  gameplay press flips, a menu-open press preserves visibility and close
+  plus gameplay press flips back) added; existing tests unchanged; 1096
+  tests at merge (1095 baseline + 1; rebased onto dfee5ad).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
