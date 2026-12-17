@@ -102,6 +102,15 @@
 //! can pick up rocks noticeably livelier while every other slot stays at
 //! 1.0x; the per-weapon wobble scale composes underneath and spin, bob,
 //! scale, lift and beam behaviour are unchanged.
+//!
+//! Live-match visibility gate: stale floor-loot crates and marker beacons
+//! from a previous match are hidden outside a live match. The pool only
+//! renders and highlights items when the local player's `lobby_state` is 2
+//! (live) via [`loot_visual_live_visible`], [`loot_visible_items`] and
+//! [`loot_visual_items`](lobby_state, items); in the lobby (0), countdown
+//! (1), match-over (3), any unknown state, or without a local player every
+//! pooled slot takes the hidden branch, so leftover `loot_items` from before
+//! `MatchEnd` never draw during the intermission or the next countdown.
 
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -452,6 +461,35 @@ pub fn nearest_in_range(
         }
     }
     best.map(|(index, _)| index)
+}
+
+/// Whether floor-loot crate and beacon visuals should be visible for the
+/// local player's `lobby_state`: `true` only for a live match (`lobby_state
+/// == 2`). Lobby/waiting (0), countdown (1), match-over (3) and any unknown
+/// state return `false`, mirroring the live-match gating used by the ambient
+/// motes, nameplates and grapple markers. Pure and deterministic.
+pub fn loot_visual_live_visible(lobby_state: u8) -> bool {
+    lobby_state == 2
+}
+
+/// The slice of floor-loot items the crate/beam pool should render: the full
+/// `items` slice in original order when `live` is true, otherwise an empty
+/// slice. Pure, allocation-free, and never mutates or reorders `items`.
+pub fn loot_visible_items(live: bool, items: &[LootItem]) -> &[LootItem] {
+    if live { items } else { &[] }
+}
+
+/// The floor-loot items the pool renders for a given `lobby_state`: composes
+/// [`loot_visual_live_visible`] with [`loot_visible_items`]. The server's
+/// `MatchEnd` event does not clear `LocalPlayer::loot_items` (it is replaced
+/// only when the next match's `LootSpawn` arrives), so without this gate the
+/// previous match's crates and beacon beams would stay drawn (and the nearest
+/// one still highlighted) during the lobby/countdown after clicking Play
+/// again. `update_loot_visuals` uses this to choose which `loot_items` slice
+/// the fixed pool renders, and the highlight scan uses the same visible slice
+/// so no hidden stale crate can be highlighted. Pure and deterministic.
+pub fn loot_visual_items(lobby_state: u8, items: &[LootItem]) -> &[LootItem] {
+    loot_visible_items(loot_visual_live_visible(lobby_state), items)
 }
 
 /// Uniform crate scale for a slot: [`LOOT_HIGHLIGHT_SCALE`] when highlighted,
@@ -827,6 +865,12 @@ fn setup_loot_visuals(
     assets.beam_materials = beam_mats;
 }
 
+/// Drive the fixed crate/beam pool from the visible floor-loot slice only.
+/// Outside a live match (`lobby_state != 2`: lobby, countdown, match-over,
+/// unknown state, or no local player) [`loot_visual_items`] yields an empty
+/// slice, so every pool slot takes the hidden branch below and stale loot
+/// from a previous match never renders between matches; the highlight scan
+/// uses the same visible slice.
 #[allow(clippy::type_complexity)] // Bevy system Query tuple (ECS-injected params)
 fn update_loot_visuals(
     time: Res<Time>,
@@ -853,19 +897,22 @@ fn update_loot_visuals(
         return; // Startup has not run yet (bare test apps).
     }
     let t = time.elapsed_secs();
+    // Stale-loot gate: only a live match (lobby_state == 2) exposes the
+    // loot_items slice, otherwise it is empty and every slot hides below.
     let items: &[LootItem] = local
         .as_deref()
-        .map(|l| l.loot_items.as_slice())
+        .map(|l| loot_visual_items(l.lobby_state, &l.loot_items))
         .unwrap_or(&[]);
-    // Highlight the nearest crate inside pickup range. The distance is
+    // Highlight the nearest visible crate inside pickup range. The distance is
     // `local.state.pos.distance(loot_world_pos(item.pos_cm))` against
     // `LOOT_PICKUP_RANGE_M` — exactly the rule the pickup prompt in game.rs
-    // uses — so the scaled crate is the one `[E]` would pick up. The iterator
-    // form allocates nothing; slot index == item index because the pool is
-    // filled in item order.
+    // uses — so the scaled crate is the one `[E]` would pick up. Scan the
+    // live-gated `items` slice so a hidden stale crate outside a live match
+    // can never be highlighted. The iterator form allocates nothing; slot
+    // index == item index because the pool is filled in item order.
     let nearest = local.as_deref().and_then(|l| {
         nearest_in_range(
-            l.loot_items
+            items
                 .iter()
                 .enumerate()
                 .map(|(i, item)| (i, l.state.pos.distance(loot_world_pos(item.pos_cm)))),
@@ -1364,6 +1411,162 @@ mod tests {
             nearest_in_range(entries.into_iter(), f32::NEG_INFINITY),
             None
         );
+    }
+
+    fn test_loot_item(loot_id: u32, weapon_id: &str, pos_cm: [i32; 3], ammo_left: u32) -> LootItem {
+        LootItem {
+            loot_id,
+            weapon_id: weapon_id.into(),
+            pos_cm,
+            ammo_left,
+        }
+    }
+
+    #[test]
+    fn loot_visual_live_visible_only_during_live_match() {
+        for state in [0u8, 1, 2, 3, 4, 255] {
+            assert_eq!(loot_visual_live_visible(state), state == 2);
+        }
+        assert!(loot_visual_live_visible(2));
+        for state in [0u8, 1, 3, 4, 255] {
+            assert!(!loot_visual_live_visible(state));
+            assert_eq!(
+                loot_visual_live_visible(state),
+                loot_visual_live_visible(state)
+            );
+        }
+        assert_eq!(loot_visual_live_visible(2), loot_visual_live_visible(2));
+    }
+
+    #[test]
+    fn loot_visible_items_returns_slice_only_when_live() {
+        let items = vec![
+            test_loot_item(7, "rifle", [100, 0, 200], 30),
+            test_loot_item(9, "smg", [0, 0, 0], 12),
+        ];
+        let original = items.clone();
+        let live = loot_visible_items(true, &items);
+        assert_eq!(live.len(), 2);
+        assert_eq!(live, items.as_slice());
+        assert_eq!(live[0].loot_id, 7);
+        assert_eq!(live[1].loot_id, 9);
+        let hidden = loot_visible_items(false, &items);
+        assert!(hidden.is_empty());
+        let empty: Vec<LootItem> = Vec::new();
+        assert!(loot_visible_items(true, &empty).is_empty());
+        assert!(loot_visible_items(false, &empty).is_empty());
+        assert_eq!(loot_visual_items(2, &items), items.as_slice());
+        assert_eq!(loot_visual_items(2, &items).len(), 2);
+        for state in [0u8, 1, 3, 255] {
+            assert!(loot_visual_items(state, &items).is_empty());
+            assert!(loot_visual_items(state, &empty).is_empty());
+        }
+        // Input slice is never mutated or reordered by the helpers.
+        assert_eq!(items, original);
+        // Determinism.
+        assert_eq!(
+            loot_visible_items(true, &items),
+            loot_visible_items(true, &items)
+        );
+        for state in [0u8, 1, 2, 3, 255] {
+            assert_eq!(
+                loot_visual_items(state, &items),
+                loot_visual_items(state, &items)
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // pinning the pickup range keeps the test anchors inside it
+    fn loot_visuals_hide_stale_items_when_not_live_and_highlight_uses_visible_slice() {
+        // Stale loot left over after MatchEnd: the live slice is empty in
+        // lobby/countdown/match-over, so no slot renders and nothing is
+        // highlighted; in a live match both slots render and the highlight
+        // follows the visible slot indices.
+        let raw = [
+            test_loot_item(1, "rifle", [100, 0, 0], 30),
+            test_loot_item(2, "smg", [200, 0, 0], 12),
+        ];
+        let visible_slots = |state: u8| -> Vec<usize> {
+            loot_visual_items(state, &raw)
+                .iter()
+                .enumerate()
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let highlight = |state: u8, view: Vec3| -> Option<usize> {
+            let visible = loot_visual_items(state, &raw);
+            nearest_in_range(
+                visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (i, view.distance(loot_world_pos(item.pos_cm)))),
+                LOOT_PICKUP_RANGE_M,
+            )
+        };
+        // Range is 3.0 m; the anchors sit at 1 m and 2 m from the origin.
+        assert!(LOOT_PICKUP_RANGE_M > 2.0);
+
+        // Match ended: stale raw items still present, nothing rendered.
+        assert!(visible_slots(3).is_empty());
+        assert_eq!(highlight(3, Vec3::ZERO), None);
+        // Countdown and lobby after clicking Play again.
+        assert!(visible_slots(1).is_empty());
+        assert_eq!(highlight(1, Vec3::ZERO), None);
+        assert!(visible_slots(0).is_empty());
+        assert_eq!(highlight(0, Vec3::ZERO), None);
+        assert!(visible_slots(255).is_empty());
+        assert_eq!(highlight(255, Vec3::ZERO), None);
+
+        // Live match: both slots visible; the player at the origin is 1 m
+        // from slot 0 and 2 m from slot 1.
+        assert_eq!(visible_slots(2), vec![0, 1]);
+        assert_eq!(highlight(2, Vec3::ZERO), Some(0));
+        // Closer to slot 1 (slot 0 is 2 m away, slot 1 is 1 m away).
+        assert_eq!(highlight(2, Vec3::new(2.0, 0.0, 0.0)), Some(1));
+
+        // Swapped distances: closer item at slot 1, farther at slot 0.
+        let swapped = [
+            test_loot_item(1, "rifle", [200, 0, 0], 30),
+            test_loot_item(2, "smg", [100, 0, 0], 12),
+        ];
+        let swapped_highlight = |state: u8, view: Vec3| -> Option<usize> {
+            let visible = loot_visual_items(state, &swapped);
+            nearest_in_range(
+                visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (i, view.distance(loot_world_pos(item.pos_cm)))),
+                LOOT_PICKUP_RANGE_M,
+            )
+        };
+        assert_eq!(swapped_highlight(2, Vec3::ZERO), Some(1));
+        // Standing on slot 0 (2 m out): slot 0 is 0 m away, slot 1 is 1 m.
+        assert_eq!(swapped_highlight(2, Vec3::new(2.0, 0.0, 0.0)), Some(0));
+        assert_eq!(swapped_highlight(3, Vec3::ZERO), None);
+        // Ties keep the first visible slot (strict less-than scan).
+        let tied = [
+            test_loot_item(1, "rifle", [0, 0, 100], 30),
+            test_loot_item(2, "smg", [0, 0, -100], 12),
+        ];
+        let tied_highlight = |state: u8| -> Option<usize> {
+            let visible = loot_visual_items(state, &tied);
+            nearest_in_range(
+                visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (i, Vec3::ZERO.distance(loot_world_pos(item.pos_cm)))),
+                LOOT_PICKUP_RANGE_M,
+            )
+        };
+        assert_eq!(tied_highlight(2), Some(0));
+        assert_eq!(tied_highlight(1), None);
+
+        // Determinism repeated equality.
+        for state in [0u8, 1, 2, 3, 255] {
+            assert_eq!(visible_slots(state), visible_slots(state));
+            assert_eq!(highlight(state, Vec3::ZERO), highlight(state, Vec3::ZERO));
+        }
     }
 
     #[test]
