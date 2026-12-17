@@ -29,9 +29,13 @@
 //! Look: a small unit-scale octahedron (6 vertices, 8 triangles, outward
 //! winding) with a warm gold additive, unlit, double-sided material that is
 //! excluded from fog (`fog_enabled: false`) so the glow stays crisp at range.
-//! It pulses in size via [`grapple_aim_marker_scale`] at
-//! [`GRAPPLE_AIM_PULSE_RATE`] with amplitude [`GRAPPLE_AIM_PULSE_AMP`] and
-//! slowly spins about Y for readability. In sync with that scale pulse, the
+//! It pulses in size at runtime via the cubic smoothstep-eased
+//! [`grapple_aim_marker_scale_eased`] at [`GRAPPLE_AIM_PULSE_RATE`] with
+//! amplitude [`GRAPPLE_AIM_PULSE_AMP`] (zero slope at the crest and trough,
+//! matching the legacy raw sine [`grapple_aim_marker_scale`] at the peaks and
+//! zero crossings; the legacy helper stays unchanged for compatibility and
+//! tests) and slowly spins about Y for readability. In sync with that scale
+//! pulse, the
 //! additive base and emissive colours breathe from warm gold toward a
 //! brighter warm-white peak via [`grapple_aim_glow`] (both driven by the same
 //! sine phase), so the marker shimmers more readably against grappleable
@@ -81,8 +85,11 @@
 //! z-fights the anchor surface. To read distinctly from the warm-gold aim
 //! marker and the warm-orange rope, it uses a cool cyan/ice-blue glow
 //! ([`grapple_anchor_glow`]) with a slower, calmer size pulse
-//! ([`grapple_anchor_marker_scale`], larger at rest via
-//! [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y. When it
+//! ([`grapple_anchor_marker_scale_eased`] at runtime, a cubic smoothstep-eased
+//! curve with zero slope at the crest and trough, matching the legacy raw sine
+//! [`grapple_anchor_marker_scale`] at the peaks and zero crossings while the
+//! legacy helper stays unchanged for compatibility and tests; larger at rest
+//! via [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]) and a slow reverse spin about Y. When it
 //! first appears for a new anchor it pops in larger (1.35x via
 //! [`grapple_anchor_attach_pop_eased`]) and settles quadratically
 //! (`1.0 + AMP * (1 - t)^2`) back to rest over
@@ -283,11 +290,40 @@ pub fn grapple_aim_visible(lobby_state: u8, alive: bool, marker: Option<Vec3>) -
 /// Marker uniform scale at time `t` seconds: a sine pulse around
 /// [`GRAPPLE_AIM_MARKER_SIZE_M`] with amplitude [`GRAPPLE_AIM_PULSE_AMP`] at
 /// [`GRAPPLE_AIM_PULSE_RATE`]. Non-finite `t` returns the base size.
+#[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests; runtime uses grapple_aim_marker_scale_eased
 pub fn grapple_aim_marker_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_AIM_MARKER_SIZE_M;
     }
     GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP * (t * GRAPPLE_AIM_PULSE_RATE).sin())
+}
+
+/// Eased marker uniform scale at time `t` seconds, used by
+/// `update_grapple_aim` for the runtime idle breathing pulse: non-finite `t`
+/// returns [`GRAPPLE_AIM_MARKER_SIZE_M`] exactly; otherwise
+/// `r = sin(t * GRAPPLE_AIM_PULSE_RATE)`, `w = (0.5 + 0.5 * r).clamp(0.0,
+/// 1.0)`, cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, signed eased
+/// `s_e = 2.0 * e - 1.0`, returning `GRAPPLE_AIM_MARKER_SIZE_M * (1.0 +
+/// GRAPPLE_AIM_PULSE_AMP * s_e)`. Smoothstep easing flattens the sine
+/// shoulders so the pulse settles into the crest and trough with zero slope
+/// (zero first derivative at both extremes) while matching the legacy raw
+/// sine helper [`grapple_aim_marker_scale`] at the crest (`r = 1` ->
+/// `SIZE * (1 + AMP)`), trough (`r = -1` -> `SIZE * (1 - AMP)`) and zero
+/// crossings (`r = 0` -> `SIZE`); the upper shoulder is pulled toward the
+/// crest and the lower shoulder toward the trough. The legacy raw helper
+/// stays unchanged for compatibility and tests while the runtime uses this
+/// eased one. Always finite and positive, bounded `SIZE * (1 - AMP)..=SIZE *
+/// (1 + AMP)` (about 0.0902..=0.1298), periodic with period `TAU /
+/// GRAPPLE_AIM_PULSE_RATE`, deterministic. Pure.
+pub fn grapple_aim_marker_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return GRAPPLE_AIM_MARKER_SIZE_M;
+    }
+    let r = (t * GRAPPLE_AIM_PULSE_RATE).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let s_e = 2.0 * e - 1.0;
+    GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP * s_e)
 }
 
 /// Appearance scale factor for the grapple aim marker at `age` seconds
@@ -464,12 +500,41 @@ pub fn grapple_anchor_visible(
 /// around [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] with amplitude
 /// [`GRAPPLE_ANCHOR_PULSE_AMP`] at [`GRAPPLE_ANCHOR_PULSE_RATE`].
 /// Non-finite `t` returns the base size. Always finite and positive.
+#[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests; runtime uses grapple_anchor_marker_scale_eased
 pub fn grapple_anchor_marker_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_ANCHOR_MARKER_SIZE_M;
     }
     GRAPPLE_ANCHOR_MARKER_SIZE_M
         * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin())
+}
+
+/// Eased attached-anchor marker uniform scale at time `t` seconds, used by
+/// `update_grapple_anchor` for the runtime idle breathing pulse: non-finite
+/// `t` returns [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] exactly; otherwise
+/// `r = sin(t * GRAPPLE_ANCHOR_PULSE_RATE)`, `w = (0.5 + 0.5 * r).clamp(0.0,
+/// 1.0)`, cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, signed eased
+/// `s_e = 2.0 * e - 1.0`, returning `GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 +
+/// GRAPPLE_ANCHOR_PULSE_AMP * s_e)`. Smoothstep easing flattens the sine
+/// shoulders so the pulse settles into the crest and trough with zero slope
+/// (zero first derivative at both extremes) while matching the legacy raw
+/// sine helper [`grapple_anchor_marker_scale`] at the crest (`r = 1` ->
+/// `SIZE * (1 + AMP)`), trough (`r = -1` -> `SIZE * (1 - AMP)`) and zero
+/// crossings (`r = 0` -> `SIZE`); the upper shoulder is pulled toward the
+/// crest and the lower shoulder toward the trough. The legacy raw helper
+/// stays unchanged for compatibility and tests while the runtime uses this
+/// eased one. Always finite and positive, bounded `SIZE * (1 - AMP)..=SIZE *
+/// (1 + AMP)` (0.132..=0.168), periodic with period `TAU /
+/// GRAPPLE_ANCHOR_PULSE_RATE`, deterministic. Pure.
+pub fn grapple_anchor_marker_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return GRAPPLE_ANCHOR_MARKER_SIZE_M;
+    }
+    let r = (t * GRAPPLE_ANCHOR_PULSE_RATE).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let s_e = 2.0 * e - 1.0;
+    GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * s_e)
 }
 
 /// Fresh-attach scale factor for the attached-anchor marker at `age`
@@ -775,9 +840,12 @@ pub fn spawn_grapple_aim_marker(
 /// anchor for the current aim, or hide it when there is no valid target.
 /// The marker only shows during a live match with an alive local player and a
 /// finite aim anchor ([`grapple_aim_visible`]), so it stays hidden in the
-/// lobby, countdown and ended states. In sync with the scale pulse it spins
-/// about Y and pulses its material glow ([`grapple_aim_glow`]) from warm gold
-/// toward a brighter warm-white peak. On the first frame the marker appears
+/// lobby, countdown and ended states. The idle breathing scale pulse uses the
+/// cubic smoothstep-eased [`grapple_aim_marker_scale_eased`] (zero slope at
+/// crest and trough; the legacy raw sine [`grapple_aim_marker_scale`] stays
+/// unchanged for compatibility and tests). In sync with the scale pulse it
+/// spins about Y and pulses its material glow ([`grapple_aim_glow`]) from warm
+/// gold toward a brighter warm-white peak. On the first frame the marker appears
 /// for a new aim anchor it also plays a one-shot appearance scale pop: the
 /// scale is multiplied by [`grapple_aim_appear_pop_eased`], starting at 1.30x
 /// and settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
@@ -837,7 +905,7 @@ pub fn update_grapple_aim(
         for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE + spin_boost);
-            tf.scale = Vec3::splat(grapple_aim_marker_scale(t) * pop);
+            tf.scale = Vec3::splat(grapple_aim_marker_scale_eased(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
@@ -905,8 +973,11 @@ pub fn spawn_grapple_anchor_marker(
 /// ([`grapple_anchor_visible`]), or hide it otherwise. The marker sits at
 /// [`grapple_aim_marker_pos`] lifted toward the camera eye by
 /// [`GRAPPLE_AIM_OFFSET_M`] so it never z-fights the anchor surface, spins
-/// slowly in reverse about Y, and pulses its scale ([`grapple_anchor_marker_scale`])
-/// and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
+/// slowly in reverse about Y, and pulses its scale
+/// ([`grapple_anchor_marker_scale_eased`], the cubic smoothstep-eased idle
+/// breathing pulse with zero slope at crest and trough; the legacy raw sine
+/// [`grapple_anchor_marker_scale`] stays unchanged for compatibility and
+/// tests) and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
 /// frame for a new anchor) it also plays a one-shot scale pop: the scale is
 /// multiplied by [`grapple_anchor_attach_pop_eased`], starting at 1.35x and
 /// settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
@@ -971,7 +1042,7 @@ pub fn update_grapple_anchor(
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost)
                 * Quat::from_rotation_x(wobble_x)
                 * Quat::from_rotation_z(wobble_z);
-            tf.scale = Vec3::splat(grapple_anchor_marker_scale(t) * pop);
+            tf.scale = Vec3::splat(grapple_anchor_marker_scale_eased(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
                 && let Some(mut mat) = mats.get_mut(&mat_handle.0)
@@ -1118,6 +1189,79 @@ mod tests {
             grapple_aim_marker_scale(1.234),
             grapple_aim_marker_scale(1.234)
         );
+    }
+
+    #[test]
+    fn grapple_aim_marker_scale_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let size = GRAPPLE_AIM_MARKER_SIZE_M;
+        let amp = GRAPPLE_AIM_PULSE_AMP;
+        let rate = GRAPPLE_AIM_PULSE_RATE;
+        let lo = size * (1.0 - amp);
+        let hi = size * (1.0 + amp);
+        let t_crest = FRAC_PI_2 / rate;
+        let t_trough = 1.5 * PI / rate;
+        let t_cross = PI / rate;
+        let t_zero = 0.0f32;
+
+        // Parity with the legacy raw pulse at crest, trough, crossing and zero.
+        for t in [t_crest, t_trough, t_cross, t_zero] {
+            let eased = grapple_aim_marker_scale_eased(t);
+            let legacy = grapple_aim_marker_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased {eased} vs legacy {legacy}"
+            );
+        }
+        let crest = grapple_aim_marker_scale_eased(t_crest);
+        assert!((crest - hi).abs() < 1e-5, "crest {crest} vs {hi}");
+        let trough = grapple_aim_marker_scale_eased(t_trough);
+        assert!((trough - lo).abs() < 1e-5, "trough {trough} vs {lo}");
+        for t in [t_cross, t_zero] {
+            let mid = grapple_aim_marker_scale_eased(t);
+            assert!((mid - size).abs() < 1e-6, "t={t} mid {mid} vs {size}");
+        }
+
+        // Upper shoulder (sin ~ +0.707): smoothstep pulls toward the crest.
+        let t_up = PI / 4.0 / rate;
+        let up_eased = grapple_aim_marker_scale_eased(t_up);
+        let up_legacy = grapple_aim_marker_scale(t_up);
+        assert!(
+            up_eased > up_legacy,
+            "upper shoulder eased {up_eased} not above legacy {up_legacy}"
+        );
+        assert!(up_eased <= hi + 1e-6, "upper shoulder {up_eased} vs {hi}");
+        // Lower shoulder (sin ~ -0.707): smoothstep pulls toward the trough.
+        let t_down = -PI / 4.0 / rate;
+        let down_eased = grapple_aim_marker_scale_eased(t_down);
+        let down_legacy = grapple_aim_marker_scale(t_down);
+        assert!(
+            down_eased < down_legacy,
+            "lower shoulder eased {down_eased} not below legacy {down_legacy}"
+        );
+        assert!(
+            down_eased >= lo - 1e-6,
+            "lower shoulder {down_eased} vs {lo}"
+        );
+
+        // Non-finite time returns the base marker size exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_aim_marker_scale_eased(bad),
+                GRAPPLE_AIM_MARKER_SIZE_M
+            );
+        }
+
+        // Sweep: finite, positive, bounded, deterministic.
+        for i in 0..=100 {
+            let t = i as f32;
+            let s = grapple_aim_marker_scale_eased(t);
+            assert!(s.is_finite() && s > 0.0, "bad scale {s} at t={t}");
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "scale {s} out of bounds at t={t}"
+            );
+            assert_eq!(s, grapple_aim_marker_scale_eased(t));
+        }
     }
 
     #[test]
@@ -1318,6 +1462,157 @@ mod tests {
             grapple_anchor_marker_scale(1.234),
             grapple_anchor_marker_scale(1.234)
         );
+    }
+
+    #[test]
+    fn grapple_anchor_marker_scale_eased_parity_bounds_and_non_finite() {
+        let size = GRAPPLE_ANCHOR_MARKER_SIZE_M;
+        let amp = GRAPPLE_ANCHOR_PULSE_AMP;
+        let rate = GRAPPLE_ANCHOR_PULSE_RATE;
+        let lo = size * (1.0 - amp);
+        let hi = size * (1.0 + amp);
+        assert!((lo - 0.132).abs() < 1e-6, "lo {lo}");
+        assert!((hi - 0.168).abs() < 1e-6, "hi {hi}");
+        let t_crest = FRAC_PI_2 / rate;
+        let t_trough = 1.5 * PI / rate;
+        let t_cross = PI / rate;
+        let t_zero = 0.0f32;
+
+        // Parity with the legacy raw pulse at crest, trough, crossing and zero.
+        for t in [t_crest, t_trough, t_cross, t_zero] {
+            let eased = grapple_anchor_marker_scale_eased(t);
+            let legacy = grapple_anchor_marker_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t} eased {eased} vs legacy {legacy}"
+            );
+        }
+        let crest = grapple_anchor_marker_scale_eased(t_crest);
+        assert!((crest - hi).abs() < 1e-5, "crest {crest} vs {hi}");
+        let trough = grapple_anchor_marker_scale_eased(t_trough);
+        assert!((trough - lo).abs() < 1e-5, "trough {trough} vs {lo}");
+        for t in [t_cross, t_zero] {
+            let mid = grapple_anchor_marker_scale_eased(t);
+            assert!((mid - size).abs() < 1e-6, "t={t} mid {mid} vs {size}");
+        }
+
+        // Upper shoulder (sin ~ +0.707): smoothstep pulls toward the crest.
+        let t_up = PI / 4.0 / rate;
+        let up_eased = grapple_anchor_marker_scale_eased(t_up);
+        let up_legacy = grapple_anchor_marker_scale(t_up);
+        assert!(
+            up_eased > up_legacy,
+            "upper shoulder eased {up_eased} not above legacy {up_legacy}"
+        );
+        assert!(up_eased <= hi + 1e-6, "upper shoulder {up_eased} vs {hi}");
+        // Lower shoulder (sin ~ -0.707): smoothstep pulls toward the trough.
+        let t_down = -PI / 4.0 / rate;
+        let down_eased = grapple_anchor_marker_scale_eased(t_down);
+        let down_legacy = grapple_anchor_marker_scale(t_down);
+        assert!(
+            down_eased < down_legacy,
+            "lower shoulder eased {down_eased} not below legacy {down_legacy}"
+        );
+        assert!(
+            down_eased >= lo - 1e-6,
+            "lower shoulder {down_eased} vs {lo}"
+        );
+
+        // Non-finite time returns the base marker size exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_anchor_marker_scale_eased(bad),
+                GRAPPLE_ANCHOR_MARKER_SIZE_M
+            );
+        }
+
+        // Sweep: finite, positive, within [0.132, 0.168], deterministic.
+        for i in 0..=150 {
+            let t = i as f32;
+            let s = grapple_anchor_marker_scale_eased(t);
+            assert!(s.is_finite() && s > 0.0, "bad scale {s} at t={t}");
+            assert!(
+                (0.132 - 1e-6..=0.168 + 1e-6).contains(&s),
+                "scale {s} out of bounds at t={t}"
+            );
+            assert!(
+                s >= lo - 1e-6 && s <= hi + 1e-6,
+                "scale {s} out of bounds at t={t}"
+            );
+            assert_eq!(s, grapple_anchor_marker_scale_eased(t));
+        }
+    }
+
+    #[test]
+    fn grapple_marker_pulse_eased_runtime_composes_with_eased_pop() {
+        // Aim marker: eased breathing pulse times the fresh-appear pop.
+        let aim_lo = GRAPPLE_AIM_MARKER_SIZE_M * (1.0 - GRAPPLE_AIM_PULSE_AMP);
+        let aim_hi = GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP);
+        let aim_pop_peak = GRAPPLE_AIM_APPEAR_POP_AMP;
+        let aim_pop = grapple_aim_appear_pop_eased(0.0);
+        assert!(
+            (aim_pop - (1.0 + aim_pop_peak)).abs() < 1e-6,
+            "aim pop {aim_pop}"
+        );
+        let aim_pop_settled = grapple_aim_appear_pop_eased(GRAPPLE_AIM_APPEAR_POP_S);
+        assert_eq!(aim_pop_settled, 1.0);
+        for i in 0..=80 {
+            let t = i as f32;
+            let scale = grapple_aim_marker_scale_eased(t);
+            let fresh = scale * aim_pop;
+            assert!(fresh.is_finite(), "non-finite fresh aim scale at t={t}");
+            assert!(
+                fresh >= aim_lo - 1e-6 && fresh <= aim_hi * (1.0 + aim_pop_peak) + 1e-6,
+                "fresh aim scale {fresh} out of bounds at t={t}"
+            );
+            // Settled pop is exactly 1.0, so the product equals the eased
+            // scale bit-for-bit.
+            assert_eq!(scale * aim_pop_settled, scale, "settled aim at t={t}");
+            assert_eq!(
+                fresh,
+                grapple_aim_marker_scale_eased(t) * aim_pop,
+                "aim determinism at t={t}"
+            );
+        }
+
+        // Anchor marker: eased breathing pulse times the fresh-attach pop.
+        let anchor_lo = GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 - GRAPPLE_ANCHOR_PULSE_AMP);
+        let anchor_hi = GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP);
+        let anchor_pop_peak = GRAPPLE_ANCHOR_ATTACH_POP_AMP;
+        let anchor_pop = grapple_anchor_attach_pop_eased(0.0);
+        assert!(
+            (anchor_pop - (1.0 + anchor_pop_peak)).abs() < 1e-6,
+            "anchor pop {anchor_pop}"
+        );
+        let anchor_pop_settled = grapple_anchor_attach_pop_eased(GRAPPLE_ANCHOR_ATTACH_POP_S);
+        assert_eq!(anchor_pop_settled, 1.0);
+        for i in 0..=80 {
+            let t = i as f32;
+            let scale = grapple_anchor_marker_scale_eased(t);
+            let fresh = scale * anchor_pop;
+            assert!(fresh.is_finite(), "non-finite fresh anchor scale at t={t}");
+            assert!(
+                fresh >= anchor_lo - 1e-6 && fresh <= anchor_hi * (1.0 + anchor_pop_peak) + 1e-6,
+                "fresh anchor scale {fresh} out of bounds at t={t}"
+            );
+            assert_eq!(scale * anchor_pop_settled, scale, "settled anchor at t={t}");
+            assert_eq!(
+                fresh,
+                grapple_anchor_marker_scale_eased(t) * anchor_pop,
+                "anchor determinism at t={t}"
+            );
+        }
+
+        // Legacy scale helpers still return legacy crest/trough values at the
+        // peak times.
+        let aim_crest_t = FRAC_PI_2 / GRAPPLE_AIM_PULSE_RATE;
+        assert!((grapple_aim_marker_scale(aim_crest_t) - aim_hi).abs() < 1e-5);
+        let aim_trough_t = 1.5 * PI / GRAPPLE_AIM_PULSE_RATE;
+        assert!((grapple_aim_marker_scale(aim_trough_t) - aim_lo).abs() < 1e-5);
+        let anchor_crest_t = FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE;
+        assert!((grapple_anchor_marker_scale(anchor_crest_t) - anchor_hi).abs() < 1e-5);
+        let anchor_trough_t = 1.5 * PI / GRAPPLE_ANCHOR_PULSE_RATE;
+        assert!((grapple_anchor_marker_scale(anchor_trough_t) - anchor_lo).abs() < 1e-5);
     }
 
     #[test]
