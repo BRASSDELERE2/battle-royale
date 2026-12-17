@@ -675,7 +675,8 @@ impl PersistedSettings {
 
 /// Pure path resolution (unit-testable without touching env):
 /// explicit override > `$XDG_CONFIG_HOME/battle-royale/` >
-/// `$HOME/.config/battle-royale/` > `./settings.ron`.
+/// `$HOME/.config/battle-royale/` (on Windows, `%USERPROFILE%\.config\battle-royale\settings.ron`
+/// via [`settings_home_dir`]) > `./settings.ron`.
 pub fn settings_path_from(
     explicit: Option<String>,
     xdg_config_home: Option<String>,
@@ -702,11 +703,35 @@ pub fn settings_path_from(
     PathBuf::from("settings.ron")
 }
 
+/// Resolve the home directory used for settings: prefer a non-empty
+/// `HOME`, else fall back to a non-empty `USERPROFILE` (the usual home
+/// variable on Windows), else `None`. Pure so tests need not mutate the
+/// process environment.
+fn settings_home_dir(home: Option<String>, userprofile: Option<String>) -> Option<String> {
+    if let Some(h) = home
+        && !h.is_empty()
+    {
+        return Some(h);
+    }
+    if let Some(u) = userprofile
+        && !u.is_empty()
+    {
+        return Some(u);
+    }
+    None
+}
+
+/// Resolve the settings file path from the process environment:
+/// `BR_SETTINGS_PATH` > `XDG_CONFIG_HOME` > `HOME`/`USERPROFILE` >
+/// `./settings.ron`.
 pub fn settings_path() -> PathBuf {
     settings_path_from(
         std::env::var("BR_SETTINGS_PATH").ok(),
         std::env::var("XDG_CONFIG_HOME").ok(),
-        std::env::var("HOME").ok(),
+        settings_home_dir(
+            std::env::var("HOME").ok(),
+            std::env::var("USERPROFILE").ok(),
+        ),
     )
 }
 
@@ -3924,6 +3949,57 @@ mod tests {
         assert_eq!((s.res_w, s.res_h), (1280, 720));
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.world_fov_deg, 75.0);
+    }
+
+    #[test]
+    fn settings_home_dir_prefers_home_over_userprofile() {
+        assert_eq!(
+            settings_home_dir(Some("/home/u".into()), Some("C:/Users/u".into())),
+            Some("/home/u".into())
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                settings_home_dir(Some("/h".into()), Some("C:/Users/u".into())),
+                Some("/h".into())
+            );
+        }
+    }
+
+    #[test]
+    fn settings_home_dir_falls_back_to_userprofile_when_home_missing_or_empty() {
+        assert_eq!(
+            settings_home_dir(None, Some("C:/Users/u".into())),
+            Some("C:/Users/u".into())
+        );
+        assert_eq!(
+            settings_home_dir(Some("".into()), Some("C:/Users/u".into())),
+            Some("C:/Users/u".into())
+        );
+        assert_eq!(settings_home_dir(None, None), None);
+        assert_eq!(settings_home_dir(Some("".into()), Some("".into())), None);
+        assert_eq!(settings_home_dir(Some("".into()), None), None);
+        assert_eq!(settings_home_dir(None, Some("".into())), None);
+    }
+
+    #[test]
+    fn userprofile_fallback_composes_with_settings_path_from() {
+        let home = settings_home_dir(None, Some("C:/Users/u".into()));
+        assert_eq!(home, Some("C:/Users/u".into()));
+        assert_eq!(
+            settings_path_from(None, None, home.clone()),
+            PathBuf::from("C:/Users/u")
+                .join(".config")
+                .join("battle-royale")
+                .join("settings.ron")
+        );
+        assert_eq!(
+            settings_path_from(Some("/tmp/x.ron".into()), None, home.clone()),
+            PathBuf::from("/tmp/x.ron")
+        );
+        assert_eq!(
+            settings_path_from(None, Some("/xdg".into()), home),
+            PathBuf::from("/xdg/battle-royale/settings.ron")
+        );
     }
 
     #[test]
