@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1128)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1130)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9347,6 +9347,30 @@
   `manual_reload_allowed_guards_truth_table` (~line 11869) and
   `manual_reload_dead_guard_blocks_prediction` (~line 11892) added
   (existing tests unchanged); 1077 tests at merge (1075 baseline + 2).
+- **Main-menu footer gamepad nav hints (#1130)**: `menu.rs` usability gap:
+  gamepad menu navigation (#1108/#1120) worked across the main menu,
+  Settings, Credits and Controls screens, but the main-menu footer hint
+  listed only keyboard navigation plus F11/F12. `footer_hint_text(protocol:
+  u16) -> String` (~lines 253-257) still returns one single line and now
+  appends `| Pad: D-pad navigate | A select | B back` after `F12
+  screenshot`: `protocol v{protocol} | Up/Down navigate | Left/Right adjust
+  | Enter select | Esc back | F11 fullscreen | F12 screenshot | Pad: D-pad
+  navigate | A select | B back`. Existing keyboard segments and order are
+  unchanged; always single-line and deterministic. Doc comment (~lines
+  249-252) updated to describe the compact gamepad navigation segment
+  (D-pad navigate/adjust, A select, B back). `controls_lines`,
+  `settings_hotkeys_hint`, other menu behavior and the `spawn_menu` call
+  `&footer_hint_text(shared::PROTOCOL_VERSION)` (~line 2597) are
+  unchanged. Existing test
+  `footer_hint_text_includes_navigation_and_screenshot` (~line 4651)
+  updated minimally: added tokens `Pad: D-pad navigate`, `A select`, `B
+  back` and new exact-string expectation (~line 4676); existing
+  determinism/single-line/token/order checks kept. New test
+  `footer_hint_text_mentions_gamepad_nav` (~line 4681: protocol prefix
+  `protocol v42 | Up/Down navigate` first, gamepad segment appears exactly
+  once and after `F12 screenshot`, tokens `D-pad navigate`/`A select`/`B
+  back`, no CR/LF, determinism, `ends_with("Pad: D-pad navigate | A select
+  | B back")`) added; 1078 tests at merge (1077 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

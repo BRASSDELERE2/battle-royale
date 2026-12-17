@@ -595,6 +595,34 @@ allowed with a partial magazine, full magazine false, open menu false,
 running reload 0.5 false, deterministic) added; existing tests unchanged;
 1077 tests at merge (1075 baseline + 2).
 
+Main-menu footer gamepad nav hints (#1130): gamepad menu navigation
+(#1108/#1120) worked on the main menu, Settings, Credits and Controls
+screens, but the main-menu footer hint (`footer_hint_text`) still listed
+only keyboard navigation plus F11/F12, so controller players got no hint
+that the pad works in menus. `crates/client/src/menu.rs` now returns the
+same single line with one compact gamepad segment appended at the end,
+after `F12 screenshot`: `protocol v{protocol} | Up/Down navigate |
+Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12
+screenshot | Pad: D-pad navigate | A select | B back`. All existing
+keyboard segments and their order are unchanged, the hint stays
+single-line (no CR/LF) and deterministic, and the new segment appears
+exactly once at the end. The doc comment above `footer_hint_text`
+(~lines 249-252) now describes the compact gamepad navigation segment
+(D-pad navigate/adjust, A select, B back) and the single-line
+deterministic guarantee. `controls_lines`, `settings_hotkeys_hint` and
+all other menu behavior are untouched; `spawn_menu` still renders
+`&footer_hint_text(shared::PROTOCOL_VERSION)` (~line 2597). Existing test
+`footer_hint_text_includes_navigation_and_screenshot` (~line 4651)
+updated minimally to include tokens `Pad: D-pad navigate`, `A select` and
+`B back` and the new exact full string (~line 4676), keeping its
+determinism/single-line/token/order checks; new test
+`footer_hint_text_mentions_gamepad_nav` (~line 4681) checks the protocol
+prefix (`protocol v42 | Up/Down navigate` first), that the gamepad
+segment appears exactly once and after `F12 screenshot`, the tokens
+`D-pad navigate`, `A select`, `B back`, no CR/LF, determinism and
+`ends_with("Pad: D-pad navigate | A select | B back")`; 1078 tests at
+merge (1077 baseline + 1).
+
 ### Test matrices and knobs
 
 ```sh
@@ -862,7 +890,9 @@ Working, in the current build:
   Select for the scoreboard, press Start to toggle help; 19 lines total in
   the auto-sized panel), and the
   main-menu footer hint line
-  lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
+  lists F11 fullscreen and F12 screenshot too and since #1130 ends with the
+  compact gamepad navigation segment `Pad: D-pad navigate | A select | B
+  back` after the keyboard hints; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
   git-ignored) and shows a brief bottom-centre `Screenshot saved:
   shot_NNNN.png` toast for 1.4 s, fading out over its final 0.4 s. Its fade
