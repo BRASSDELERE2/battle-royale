@@ -171,6 +171,13 @@
 //!   (rifle 7.0 rad/s; sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s),
 //!   shared by the `_for` colour helpers so the ammo counter, subline, weapon
 //!   slot strip and ammo-panel bar all pulse in sync at the weapon's rate.
+//!   At runtime `update_hud` also multiplies the phase time of the low-ammo
+//!   colour calls (ammo-panel bar, subline and weapon slot strip) by
+//!   [`ammo_pulse_urgency_scale`]`(ammo, mag_size)`, a tempo multiplier that
+//!   is 1.0 at the low-band threshold and rises through a cubic smoothstep
+//!   to [`AMMO_LOW_PULSE_URGENT_SCALE`] (1.5x) as ammo approaches zero, so
+//!   the warning pulse quickens near an empty magazine; the per-weapon rate
+//!   scale is unchanged and the pure colour helpers still take raw `t`.
 //!   While the floor-loot interact prompt is present on the ammo subline
 //!   (`local.interact_prompt` non-empty) the subline colour switches to a
 //!   gentle breathing pulse between [`INTERACT_PROMPT_BASE_RGB`] (cool pale
@@ -203,7 +210,9 @@
 //!   also syncs with the ammo state ([`weapon_slots_color`] /
 //!   [`weapon_slots_color_for`]): amber [`AMMO_RELOAD_COLOR`] while
 //!   reloading, the red-orange low-ammo pulse at the equipped weapon's
-//!   per-weapon rate while alive and not reloading, and the resting
+//!   per-weapon rate while alive and not reloading (tempo accelerated toward
+//!   [`AMMO_LOW_PULSE_URGENT_SCALE`] near empty via
+//!   [`ammo_pulse_urgency_scale`] in `update_hud`), and the resting
 //!   steel-blue [`WEAPON_SLOTS_COLOR`] otherwise (including dead players).
 //! - Grapple: the bottom-right grapple status line ([`grapple_hud_line`])
 //!   shows `GRAPPLE REJECTED`, `GRAPPLE ATTACHED`, `GRAPPLE CD {s}s`, or
@@ -726,7 +735,9 @@
 //!   pulses in sync with the big ammo counter (same per-weapon phase/rate
 //!   from [`low_ammo_pulse_rate_for`], base [`AMMO_PULSE_RAD_PER_S`];
 //!   rifle 7.0 rad/s, sniper 5.6, shotgun 5.95, lmg 6.3, smg 9.1 rad/s,
-//!   [`AMMO_BAR_LOW_COLOR`] to [`AMMO_BAR_LOW_PULSE_COLOR`] via
+//!   multiplied at runtime by [`ammo_pulse_urgency_scale`] from 1.0 at the
+//!   low-band threshold up to [`AMMO_LOW_PULSE_URGENT_SCALE`] (1.5x) near
+//!   empty, [`AMMO_BAR_LOW_COLOR`] to [`AMMO_BAR_LOW_PULSE_COLOR`] via
 //!   [`ammo_bar_low_color_for`]) and otherwise sits at the idle grey-blue
 //!   [`AMMO_BAR_IDLE_COLOR`].
 //! - Damage direction indicator: intentionally absent. `HitConfirm`
@@ -1243,8 +1254,20 @@ pub const AMMO_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.48, 0.36);
 /// This is the rifle/unknown/empty rate; the runtime pulse rate is scaled per
 /// equipped weapon by [`low_ammo_pulse_rate_scale`] /
 /// [`low_ammo_pulse_rate_for`] (sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3,
-/// rifle and unknown/empty ids 1.0).
+/// rifle and unknown/empty ids 1.0). In `update_hud` the pulse phase also
+/// carries the runtime urgency tempo multiplier from
+/// [`ammo_pulse_urgency_scale`] (1.0 at the low-band threshold rising to
+/// [`AMMO_LOW_PULSE_URGENT_SCALE`] near empty), which multiplies the phase
+/// time of the per-weapon low-ammo colour calls; the pure colour helpers
+/// themselves still take raw `t`.
 pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
+/// Maximum runtime tempo scale applied to the low-ammo pulse phase near an
+/// empty magazine: 1.0 at the low-band threshold rising to 1.5x at zero
+/// ammo, so the pulse is 50% faster when almost empty. Applied by
+/// [`ammo_pulse_urgency_scale`] as a multiplier on the phase time in the
+/// runtime `update_hud` low-ammo colour calls; it multiplies the per-weapon
+/// base pulse rate there only and never inside the pure colour helpers.
+pub const AMMO_LOW_PULSE_URGENT_SCALE: f32 = 1.5;
 /// Vignette palette. Health damage and the low-HP pulse stay red
 /// (`vignette_alpha`, up to 0.35 on a fresh hit); the low-HP pulse warms
 /// its tint from [`VIGNETTE_RED_RGB`] toward [`VIGNETTE_LOW_PULSE_RGB`] at
@@ -5423,6 +5446,31 @@ pub fn low_ammo_pulse_rate_for(weapon_id: &str) -> f32 {
     AMMO_PULSE_RAD_PER_S * low_ammo_pulse_rate_scale(weapon_id)
 }
 
+/// Runtime urgency tempo multiplier for the low-ammo warning pulse.
+/// `mag_size == 0` or `ammo` above the low-band threshold
+/// `(mag_size / 4).max(1)` gives 1.0. At or below the threshold the urgency
+/// depth `d = 1.0 - (ammo / low)` is eased through a cubic smoothstep
+/// `s = d * d * (3.0 - 2.0 * d)` and the scale rises from 1.0 at the
+/// threshold to [`AMMO_LOW_PULSE_URGENT_SCALE`] (1.5) at zero ammo:
+/// `1.0 + (AMMO_LOW_PULSE_URGENT_SCALE - 1.0) * s`. `update_hud` multiplies
+/// it into the phase time passed to the per-weapon low-ammo colour helpers,
+/// accelerating the ammo panel bar, subline and weapon slot strip pulses
+/// near empty while leaving the pure helpers' raw-`t` behavior unchanged.
+/// Always finite, bounded [1.0, 1.5], continuous at the threshold and
+/// non-increasing as ammo rises toward it. Pure.
+pub fn ammo_pulse_urgency_scale(ammo: u32, mag_size: u32) -> f32 {
+    if mag_size == 0 {
+        return 1.0;
+    }
+    let low = (mag_size / 4).max(1);
+    if ammo > low {
+        return 1.0;
+    }
+    let d = 1.0 - (ammo as f32 / low as f32).clamp(0.0, 1.0);
+    let s = d * d * (3.0 - 2.0 * d);
+    1.0 + (AMMO_LOW_PULSE_URGENT_SCALE - 1.0) * s
+}
+
 /// Low-ammo pulse colour for the ammo-panel bar at time `t` seconds for
 /// `weapon_id`: delegates exactly to [`ammo_bar_low_color`] when
 /// `low_ammo_pulse_rate_scale(weapon_id) == 1.0`; otherwise the same
@@ -8838,6 +8886,13 @@ fn update_hud(
     };
     let vig_color = Color::srgba(vig[0], vig[1], vig[2], vig[3]);
     let low_ammo = local.weapon.mag_size > 0 && local.ammo <= (local.weapon.mag_size / 4).max(1);
+    // Runtime urgency tempo multiplier for the low-ammo pulse: 1.0 at the
+    // low-band threshold rising to AMMO_LOW_PULSE_URGENT_SCALE (1.5x) near an
+    // empty magazine. Multiplied into the phase time of the three low-ammo
+    // colour calls below (ammo panel bar, subline, weapon slot strip); the
+    // per-weapon rate scale is unchanged and the pure colour helpers still
+    // take raw t.
+    let ammo_t = t * ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);
     // Health fill breathes warm red to brighter red-orange while a damage
     // flash is fresh (eased display weight hp_flash above
     // HEALTH_FLASH_TINT_MIN, so a raw flash of 0.1 settles early), and
@@ -8857,14 +8912,16 @@ fn update_hud(
     let shield_color = shield_fill_color_urgent_at(sh_frac, sh_flash, t);
     // The ammo-panel bar fill heats up along the cubic smoothstep-eased
     // reload colour ramp while reloading (zero slope at empty/full progress),
-    // synced with the crosshair reload bar.
+    // synced with the crosshair reload bar. When low on ammo it pulses at the
+    // per-weapon rate with the runtime urgency tempo multiplier
+    // (ammo_pulse_urgency_scale, 1.0 at the threshold -> 1.5x near empty).
     let reload_color = ammo_bar_color_for_eased(
         local.reloading,
         local.weapon.reload_s,
         low_ammo,
         local.state.alive,
         reload_frac,
-        t,
+        ammo_t,
         &local.weapon.id,
     );
     for (mut node, mut bg, hp, ghost, sh, sh_ghost, rl, vig_piece) in fills.iter_mut() {
@@ -9254,8 +9311,10 @@ fn update_hud(
                 **text = s.clone();
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
-            // amber, the per-weapon low-ammo pulse and the interact-prompt
-            // breathing pulse animate smoothly while the subline stays cached.
+            // amber, the per-weapon low-ammo pulse (tempo accelerated near
+            // empty via ammo_t = t * ammo_pulse_urgency_scale) and the
+            // interact-prompt breathing pulse animate smoothly while the
+            // subline stays cached.
             if let Some(mut c) = color {
                 c.0 = if !local.interact_prompt.is_empty() {
                     interact_prompt_color(t)
@@ -9264,7 +9323,7 @@ fn update_hud(
                         local.reloading > 0.0,
                         low_ammo,
                         local.state.alive,
-                        t,
+                        ammo_t,
                         &local.weapon.id,
                     )
                 };
@@ -9289,14 +9348,15 @@ fn update_hud(
                 }
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
-            // amber and the per-weapon low-ammo pulse animate smoothly while
-            // the strip stays cached.
+            // amber and the per-weapon low-ammo pulse (tempo accelerated near
+            // empty via ammo_t = t * ammo_pulse_urgency_scale) animate
+            // smoothly while the strip stays cached.
             if let Some(mut c) = color {
                 c.0 = weapon_slots_color_for(
                     local.reloading > 0.0,
                     low_ammo,
                     local.state.alive,
-                    t,
+                    ammo_t,
                     &local.weapon.id,
                 );
             }
@@ -28414,6 +28474,180 @@ mod tests {
                 "id={id:?} rate={rate} want={want}"
             );
         }
+    }
+
+    #[test]
+    fn ammo_pulse_urgency_scale_guards_and_values() {
+        let urgent = AMMO_LOW_PULSE_URGENT_SCALE;
+        assert!(
+            (urgent - 1.5).abs() <= 1e-6,
+            "AMMO_LOW_PULSE_URGENT_SCALE={urgent}"
+        );
+        // Empty magazine definition (mag_size == 0) never accelerates.
+        for ammo in [0u32, 5, 100] {
+            assert_eq!(ammo_pulse_urgency_scale(ammo, 0), 1.0, "ammo={ammo}");
+        }
+        // mag 8 -> low = 2: ammo 2 (threshold) is 1.0, ammo 1 -> 1.25,
+        // ammo 0 -> urgent (1.5).
+        assert!((ammo_pulse_urgency_scale(0, 8) - urgent).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(1, 8) - 1.25).abs() <= 1e-5);
+        assert!((ammo_pulse_urgency_scale(2, 8) - 1.0).abs() <= 1e-6);
+        for ammo in [3u32, 8, 100] {
+            assert_eq!(ammo_pulse_urgency_scale(ammo, 8), 1.0, "ammo={ammo}");
+        }
+        // mag 4 -> low = 1: ammo 0 -> 1.5, ammo 1 (threshold) -> 1.0.
+        assert!((ammo_pulse_urgency_scale(0, 4) - 1.5).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(1, 4) - 1.0).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(2, 4) - 1.0).abs() <= 1e-6);
+        // mag 1 -> low = 1: ammo 0 -> 1.5, ammo 1 (threshold) -> 1.0.
+        assert!((ammo_pulse_urgency_scale(0, 1) - 1.5).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(1, 1) - 1.0).abs() <= 1e-6);
+        // mag 30 -> low = 7.
+        assert!((ammo_pulse_urgency_scale(7, 30) - 1.0).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(0, 30) - 1.5).abs() <= 1e-6);
+        assert!((ammo_pulse_urgency_scale(8, 30) - 1.0).abs() <= 1e-6);
+        let d = 1.0 - 5.0 / 7.0;
+        let s = d * d * (3.0 - 2.0 * d);
+        let want5 = 1.0 + 0.5 * s;
+        assert!(
+            (ammo_pulse_urgency_scale(5, 30) - want5).abs() <= 1e-5,
+            "ammo 5 got={} want={want5}",
+            ammo_pulse_urgency_scale(5, 30)
+        );
+        let one = ammo_pulse_urgency_scale(1, 30);
+        assert!(one > 1.4 && one <= urgent + 1e-6, "ammo 1={one}");
+        // Sweep mag 30 ammo 0..=12: finite, bounded, non-increasing as ammo
+        // rises toward the threshold (iterate downward: v >= prev).
+        let mut prev = 0.0f32;
+        for ammo in (0u32..=12).rev() {
+            let v = ammo_pulse_urgency_scale(ammo, 30);
+            assert!(v.is_finite(), "ammo={ammo} v={v}");
+            assert!(
+                (1.0 - 1e-5..=urgent + 1e-5).contains(&v),
+                "ammo={ammo} v={v}"
+            );
+            assert!(v >= prev - 1e-6, "ammo={ammo} v={v} prev={prev}");
+            prev = v;
+        }
+        // Deterministic pure result.
+        assert_eq!(
+            ammo_pulse_urgency_scale(5, 30).to_bits(),
+            ammo_pulse_urgency_scale(5, 30).to_bits()
+        );
+    }
+
+    #[test]
+    fn ammo_pulse_urgency_accelerates_low_ammo_phase() {
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        };
+        let diff = |a: Color, b: Color| {
+            let a = rgba(a);
+            let b = rgba(b);
+            (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
+        };
+        // Base rifle crest time: sin(7 * t) = 1 for raw t.
+        let t = std::f32::consts::PI / 2.0 / AMMO_PULSE_RAD_PER_S;
+        let scale0 = ammo_pulse_urgency_scale(0, 30);
+        assert!((scale0 - AMMO_LOW_PULSE_URGENT_SCALE).abs() <= 1e-6);
+        let ammo_time = t * scale0;
+        assert!(
+            ammo_time.to_bits() != t.to_bits(),
+            "empty-mag phase time should advance past raw t"
+        );
+        // Empty magazine: phase advances past the raw-t crest, so the low
+        // pulse colours differ noticeably for subline, slot strip and bar.
+        let sub_raw = ammo_sub_color_for(false, true, true, t, "rifle");
+        let sub_urg = ammo_sub_color_for(false, true, true, ammo_time, "rifle");
+        assert!(
+            diff(sub_raw, sub_urg) > 1e-3,
+            "sub diff={}",
+            diff(sub_raw, sub_urg)
+        );
+        let slots_raw = weapon_slots_color_for(false, true, true, t, "rifle");
+        let slots_urg = weapon_slots_color_for(false, true, true, ammo_time, "rifle");
+        assert!(
+            diff(slots_raw, slots_urg) > 1e-3,
+            "slots diff={}",
+            diff(slots_raw, slots_urg)
+        );
+        let bar_raw = ammo_bar_color_for_eased(0.0, 1.6, true, true, 0.0, t, "rifle");
+        let bar_urg = ammo_bar_color_for_eased(0.0, 1.6, true, true, 0.0, ammo_time, "rifle");
+        assert!(
+            diff(bar_raw, bar_urg) > 1e-3,
+            "bar diff={}",
+            diff(bar_raw, bar_urg)
+        );
+        // Threshold ammo (7 of 30): scale 1.0, so the phase time is raw t
+        // bit-for-bit and colours equal the base raw-t calls.
+        assert_eq!(ammo_pulse_urgency_scale(7, 30), 1.0);
+        let thresh_time = t * ammo_pulse_urgency_scale(7, 30);
+        assert_eq!(thresh_time.to_bits(), t.to_bits());
+        assert_eq!(
+            rgba(ammo_sub_color_for(false, true, true, thresh_time, "rifle")),
+            rgba(ammo_sub_color_for(false, true, true, t, "rifle"))
+        );
+        assert_eq!(
+            rgba(weapon_slots_color_for(
+                false,
+                true,
+                true,
+                thresh_time,
+                "rifle"
+            )),
+            rgba(weapon_slots_color_for(false, true, true, t, "rifle"))
+        );
+        assert_eq!(
+            rgba(ammo_bar_color_for_eased(
+                0.0,
+                1.6,
+                true,
+                true,
+                0.0,
+                thresh_time,
+                "rifle"
+            )),
+            rgba(ammo_bar_color_for_eased(
+                0.0, 1.6, true, true, 0.0, t, "rifle"
+            ))
+        );
+        // Healthy / not-low branches ignore the phase time.
+        assert_eq!(
+            rgba(ammo_sub_color_for(false, false, true, ammo_time, "rifle")),
+            rgba(ammo_sub_color_for(false, false, true, t, "rifle"))
+        );
+        assert_eq!(
+            rgba(weapon_slots_color_for(
+                false, false, true, ammo_time, "rifle"
+            )),
+            rgba(weapon_slots_color_for(false, false, true, t, "rifle"))
+        );
+        assert_eq!(
+            rgba(ammo_bar_color_for_eased(
+                0.0, 1.6, false, true, 0.0, ammo_time, "rifle"
+            )),
+            rgba(ammo_bar_color_for_eased(
+                0.0, 1.6, false, true, 0.0, t, "rifle"
+            ))
+        );
+        // Deterministic repeated colours.
+        assert_eq!(
+            rgba(ammo_sub_color_for(false, true, true, ammo_time, "rifle")),
+            rgba(sub_urg)
+        );
+        assert_eq!(
+            rgba(weapon_slots_color_for(
+                false, true, true, ammo_time, "rifle"
+            )),
+            rgba(slots_urg)
+        );
+        assert_eq!(
+            rgba(ammo_bar_color_for_eased(
+                0.0, 1.6, true, true, 0.0, ammo_time, "rifle"
+            )),
+            rgba(bar_urg)
+        );
     }
 
     #[test]
