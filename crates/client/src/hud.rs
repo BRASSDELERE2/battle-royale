@@ -71,8 +71,9 @@
 //! pointer line notes `click: lock mouse (or pad A)  Esc: unlock`, so mouse
 //! click and gamepad South (A) both lock/recapture the pointer while Esc
 //! unlocks it — two fixed gamepad lines next — LeftStick move / RightStick
-//! look / RB fire / LB grapple / LT sprint / A jump / B slide / X reload /
-//! Y pick up, then
+//! look / RT fire / LT grapple / LB sprint / A jump / B slide / X reload /
+//! Y pick up (labels follow the Bevy/gilrs mapping: RightTrigger is RT,
+//! LeftTrigger is LT, LeftTrigger2 is LB), then
 //! D-pad Left/Right cycle weapons / Select scoreboard / Start help — and
 //! closes with the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus the F10 clean-screenshot HUD toggle
@@ -3327,15 +3328,16 @@ pub fn resume_hint_text(gamepad_connected: bool) -> &'static str {
 /// locks/recaptures the pointer while Esc unlocks it, followed by the
 /// rebindable debug/help keys and the fixed utility keys `F10: HUD  F11:
 /// fullscreen  F12: screenshot` in that order. Lines 4-5 are the fixed
-/// gamepad controls: `pad: LeftStick move  RightStick look  RB fire  LB
-/// grapple  LT sprint  A jump  B slide  X reload  Y pick up`, then `pad:
-/// D-pad Left/Right cycle weapons  Select
-/// scoreboard  Start help`. The final line (line 6) lists the graphics/audio
+/// gamepad controls (labels match the Bevy/gilrs mapping RightTrigger=RT,
+/// LeftTrigger=LT, LeftTrigger2=LB): `pad: LeftStick move  RightStick look
+/// RT fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up`,
+/// then `pad: D-pad Left/Right cycle weapons  Select scoreboard  Start
+/// help`. The final line (line 6) lists the graphics/audio
 /// hotkeys `F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8
 /// audio debug` in that order. Pure.
 pub fn help_overlay_text(bindings: &KeyBindings) -> String {
     format!(
-        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse (or pad A)  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\npad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up\npad: D-pad Left/Right cycle weapons  Select scoreboard  Start help\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
+        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse (or pad A)  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\npad: LeftStick move  RightStick look  RT fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up\npad: D-pad Left/Right cycle weapons  Select scoreboard  Start help\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
         bindings.forward,
         bindings.back,
         bindings.left,
@@ -23335,7 +23337,7 @@ mod tests {
         // Two fixed gamepad lines sit immediately before the final gfx line.
         assert_eq!(
             lines[4],
-            "pad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up"
+            "pad: LeftStick move  RightStick look  RT fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up"
         );
         assert_eq!(
             lines[5],
@@ -23344,9 +23346,9 @@ mod tests {
         let pad_move_tokens = [
             "LeftStick move",
             "RightStick look",
-            "RB fire",
-            "LB grapple",
-            "LT sprint",
+            "RT fire",
+            "LT grapple",
+            "LB sprint",
             "A jump",
             "B slide",
             "X reload",
@@ -23397,6 +23399,84 @@ mod tests {
     }
 
     #[test]
+    fn help_overlay_text_gamepad_labels_match_bindings() {
+        let text = help_overlay_text(&KeyBindings::default());
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 7, "help overlay lines: {lines:?}");
+        // Line 4 labels must match the actual gamepad bindings in game.rs:
+        // RightTrigger (RT) fires, LeftTrigger (LT) grapples, and
+        // LeftTrigger2 (LB, the left bumper) sprints.
+        assert_eq!(
+            lines[4],
+            "pad: LeftStick move  RightStick look  RT fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up"
+        );
+        for token in ["RT fire", "LT grapple", "LB sprint"] {
+            assert!(
+                lines[4].contains(token),
+                "missing gamepad label {token:?} in {:?}",
+                lines[4]
+            );
+        }
+        for wrong in [
+            "RB fire",
+            "LB grapple",
+            "LT sprint",
+            "RB grapple",
+            "RT grapple",
+            "LT fire",
+        ] {
+            assert!(
+                !lines[4].contains(wrong),
+                "mislabeled gamepad control {wrong:?} in {:?}",
+                lines[4]
+            );
+        }
+        let ordered_tokens = [
+            "LeftStick move",
+            "RightStick look",
+            "RT fire",
+            "LT grapple",
+            "LB sprint",
+            "A jump",
+            "B slide",
+            "X reload",
+            "Y pick up",
+        ];
+        let mut prev_index: Option<usize> = None;
+        for token in ordered_tokens {
+            let index = lines[4]
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token:?} in {:?}", lines[4]));
+            if let Some(prev) = prev_index {
+                assert!(index > prev, "{token:?} out of order in {:?}", lines[4]);
+            }
+            prev_index = Some(index);
+        }
+        assert_eq!(
+            lines[5],
+            "pad: D-pad Left/Right cycle weapons  Select scoreboard  Start help"
+        );
+        assert!(lines[6].starts_with("gfx: F2 quality"));
+        assert!(!text.contains('\r'));
+        // Deterministic across repeated calls.
+        assert_eq!(text, help_overlay_text(&KeyBindings::default()));
+        // Custom bindings keep the corrected fixed gamepad line on line 4.
+        let custom = KeyBindings {
+            jump: KeyCode::KeyJ,
+            help: KeyCode::F2,
+            ..Default::default()
+        };
+        let custom_text = help_overlay_text(&custom);
+        let custom_lines: Vec<&str> = custom_text.split('\n').collect();
+        assert_eq!(custom_lines.len(), 7);
+        assert_eq!(custom_lines[4], lines[4]);
+        assert_eq!(custom_lines[5], lines[5]);
+        assert!(custom_lines[6].starts_with("gfx: F2 quality"));
+        assert!(!custom_text.contains('\r'));
+        assert_eq!(custom_text, help_overlay_text(&custom));
+    }
+
+    #[test]
     fn help_overlay_text_mentions_gamepad_pointer_lock() {
         let text = help_overlay_text(&KeyBindings::default());
         let lines: Vec<&str> = text.split('\n').collect();
@@ -23433,7 +23513,7 @@ mod tests {
         // The fixed gamepad lines and final gfx line stay byte-identical.
         assert_eq!(
             lines[4],
-            "pad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up"
+            "pad: LeftStick move  RightStick look  RT fire  LT grapple  LB sprint  A jump  B slide  X reload  Y pick up"
         );
         assert_eq!(
             lines[5],
