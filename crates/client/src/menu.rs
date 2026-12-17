@@ -206,8 +206,10 @@ pub enum MenuScreen {
 /// F8 audio debug, F10 HUD, F11 fullscreen, F12 screenshot) and the
 /// fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
 /// pickup, D-pad Left/Right weapon cycle), plus the fixed gamepad menu
-/// navigation line (D-pad navigate, Left/Right adjust, A select, B back).
-/// Fixed-order, deterministic, one entry
+/// navigation line (D-pad navigate, Left/Right adjust, A select, B back)
+/// and the fixed gamepad utility actions line matching the HUD in `hud.rs`
+/// (hold Select for the scoreboard, press Start to toggle the help
+/// overlay). Fixed-order, deterministic, one entry
 /// per display line (never empty); read-only (no rebinding UI yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     vec![
@@ -230,6 +232,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
         "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons".to_string(),
         "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back".to_string(),
+        "Gamepad info: Select: scoreboard / Start: help".to_string(),
         "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
@@ -4493,6 +4496,80 @@ mod tests {
             lines.iter().filter(|l| l.as_str() == LINE).count(),
             1,
             "gamepad menus line must appear once: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn controls_lines_document_gamepad_info_line() {
+        const LINE: &str = "Gamepad info: Select: scoreboard / Start: help";
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        for token in ["Gamepad info:", "Select: scoreboard", "Start: help"] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        assert!(
+            lines.iter().any(|l| l == LINE),
+            "missing exact gamepad info line in:\n{joined}"
+        );
+        let menus_idx = lines
+            .iter()
+            .position(|l| l.starts_with("Gamepad menus: "))
+            .expect("Gamepad menus line present");
+        let info_idx = lines
+            .iter()
+            .position(|l| l == LINE)
+            .expect("Gamepad info line present");
+        let in_game_idx = lines
+            .iter()
+            .position(|l| l.starts_with("In-game keys: "))
+            .expect("In-game keys line present");
+        assert_eq!(
+            info_idx,
+            menus_idx + 1,
+            "gamepad info line must immediately follow gamepad menus: {lines:?}"
+        );
+        assert_eq!(
+            info_idx + 1,
+            in_game_idx,
+            "gamepad info line must immediately precede In-game keys: {lines:?}"
+        );
+        assert_eq!(
+            lines,
+            controls_lines(&KeyBindings::default()),
+            "deterministic"
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.as_str() == LINE).count(),
+            1,
+            "gamepad info line must appear once: {lines:?}"
+        );
+        let info_line = &lines[info_idx];
+        assert!(
+            !info_line.contains('\n') && !info_line.contains('\r'),
+            "gamepad info line must be a single line: {info_line:?}"
+        );
+        let custom = KeyBindings {
+            forward: KeyCode::KeyI,
+            back: KeyCode::KeyK,
+            left: KeyCode::KeyJ,
+            right: KeyCode::KeyL,
+            jump: KeyCode::KeyU,
+            slide: KeyCode::KeyO,
+            sprint: KeyCode::ShiftLeft,
+            grapple_alt: KeyCode::KeyG,
+            reload: KeyCode::KeyR,
+            debug: KeyCode::F1,
+            help: KeyCode::KeyH,
+        };
+        let custom_lines = controls_lines(&custom);
+        assert!(
+            custom_lines.iter().any(|l| l == LINE),
+            "custom bindings must not alter fixed gamepad info line: {custom_lines:?}"
+        );
+        assert_eq!(
+            custom_lines.len(),
+            lines.len(),
+            "custom bindings must not change line count"
         );
     }
 
