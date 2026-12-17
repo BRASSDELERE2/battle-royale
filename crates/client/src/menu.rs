@@ -1135,10 +1135,36 @@ fn quality_snapshot(q: &QualitySettings) -> (QualityPreset, AaMode, u32) {
     (q.preset, q.aa_mode, q.render_scale.to_bits())
 }
 
+/// Step a linear 0..1 volume by `dir` in 10-percent increments.
+///
+/// Values are snapped to whole percentages before stepping so off-grid
+/// defaults (such as 25% music or 35% ambience) step cleanly down to 0
+/// instead of wrapping to 100. Stepping past 100 wraps to 0, stepping
+/// below 0 wraps to 100, and the final result is clamped to 0..1.
+/// Non-finite inputs are treated as 0; `dir == 0` returns the rounded,
+/// clamped current value without wrapping.
 fn cycle_volume(current: f32, dir: i32) -> f32 {
-    let pct = (current * 100.0).round() as i32;
-    let next = ((pct + dir * 10).rem_euclid(110)) as f32 / 100.0;
-    next.clamp(0.0, 1.0)
+    let cur = if current.is_finite() {
+        current.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct = (cur * 100.0).round() as i32;
+    if dir == 0 {
+        return (pct as f32 / 100.0).clamp(0.0, 1.0);
+    }
+    let next = if dir > 0 {
+        if pct >= 100 {
+            0
+        } else {
+            (pct + dir * 10).min(100)
+        }
+    } else if pct <= 0 {
+        100
+    } else {
+        (pct + dir * 10).max(0)
+    };
+    (next as f32 / 100.0).clamp(0.0, 1.0)
 }
 
 /// Read the persisted linear 0..1 volume field for `kind` from `p`.
@@ -3879,6 +3905,63 @@ mod tests {
         assert!(m.lobby_status_line().starts_with("Match live"));
         m.lobby_state = 3;
         assert!(m.lobby_status_line().starts_with("Match ended"));
+    }
+
+    #[test]
+    fn volume_cycle_off_grid_left_steps_down_to_zero_without_jumping() {
+        let mut v = 0.25;
+        for expected in [0.15, 0.05, 0.0] {
+            let next = cycle_volume(v, -1);
+            assert_ne!(next, 1.0, "stepping left from {v} must not jump to 100%");
+            assert_eq!(next, expected);
+            v = next;
+        }
+        // Wrapping to 100 only happens once we are already at 0.
+        assert_eq!(cycle_volume(v, -1), 1.0);
+
+        let mut v = 0.35;
+        for expected in [0.25, 0.15, 0.05, 0.0] {
+            let next = cycle_volume(v, -1);
+            assert_ne!(next, 1.0, "stepping left from {v} must not jump to 100%");
+            assert_eq!(next, expected);
+            v = next;
+        }
+        assert_eq!(cycle_volume(v, -1), 1.0);
+    }
+
+    #[test]
+    fn volume_cycle_boundaries_wrap_and_clamp_correctly() {
+        assert_eq!(cycle_volume(1.0, 1), 0.0);
+        assert_eq!(cycle_volume(0.0, -1), 1.0);
+        assert_eq!(cycle_volume(0.95, 1), 1.0);
+        assert_eq!(cycle_volume(0.05, -1), 0.0);
+        assert_eq!(cycle_volume(0.05, 1), 0.15);
+        assert_eq!(cycle_volume(0.95, -1), 0.85);
+        assert_eq!(cycle_volume(0.9, -1), 0.8);
+        assert_eq!(cycle_volume(0.5, 1), 0.6);
+    }
+
+    #[test]
+    fn volume_cycle_preserves_existing_steps_and_guards_bad_inputs() {
+        assert_eq!(cycle_volume(0.25, 1), 0.35);
+        assert_eq!(cycle_volume(0.25, -1), 0.15);
+        // dir 0 rounds and clamps without wrapping.
+        assert_eq!(cycle_volume(0.333, 0), 0.33);
+        assert_eq!(cycle_volume(2.0, 0), 1.0);
+        assert_eq!(cycle_volume(-1.0, 0), 0.0);
+        // Non-finite currents sanitize to 0 before stepping.
+        assert_eq!(cycle_volume(f32::NAN, 1), 0.1);
+        assert_eq!(cycle_volume(f32::NAN, -1), 1.0);
+        assert_eq!(cycle_volume(f32::INFINITY, 1), 0.1);
+        assert_eq!(cycle_volume(f32::INFINITY, -1), 1.0);
+        assert_eq!(cycle_volume(f32::NEG_INFINITY, 1), 0.1);
+        assert_eq!(cycle_volume(f32::NEG_INFINITY, -1), 1.0);
+        // Deterministic for repeated calls.
+        for cur in [0.0f32, 0.05, 0.25, 0.35, 0.95, 1.0] {
+            for dir in [-1, 0, 1] {
+                assert_eq!(cycle_volume(cur, dir), cycle_volume(cur, dir));
+            }
+        }
     }
 
     #[test]
