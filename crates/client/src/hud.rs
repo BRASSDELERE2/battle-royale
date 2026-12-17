@@ -573,26 +573,33 @@
 //!   alpha/colour helpers [`death_fade_alpha`] / [`death_color`] /
 //!   [`death_text_color_at`] stay unchanged for compatibility and tests,
 //!   while runtime uses the eased smoothstep [`death_fade_alpha_eased`] /
-//!   [`death_color_eased`] / [`death_text_color_at_eased`] helpers;
+//!   [`death_color_eased`] / [`death_text_color_at_breath_eased`] helpers
+//!   (the earlier raw-phase [`death_text_color_at_eased`] and
+//!   [`death_text_breath_scale`] helpers stay unchanged for compatibility
+//!   and tests);
 //!   `HudState.death_fade_timer` tracks dead-time and resets when alive.
 //!   After (and during) the fade-in the label's colour is refreshed every
-//!   frame via the pure guarded [`death_text_color_at_eased`]`(elapsed, t)`
+//!   frame via the pure guarded [`death_text_color_at_breath_eased`]`(elapsed, t)`
 //!   helper (same breathing phase, tint and alpha factor as the legacy
-//!   [`death_text_color_at`], applied to the eased base colour):
-//!   `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 trough, 1
-//!   crest; 3.2 rad/s, ~1.96 s cycle), each sRGB channel of
+//!   [`death_text_color_at`], applied to the eased base colour through a
+//!   cubic smoothstep of the breathing weight):
+//!   `w = (0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+//!   (0 trough, 1 crest; 3.2 rad/s, ~1.96 s cycle), shaped by the cubic
+//!   smoothstep `e = w * w * (3.0 - 2.0 * w)` (zero slope at crest and
+//!   trough, faster shoulders), each sRGB channel of
 //!   `death_color_eased(elapsed)` is pulled toward [`DEATH_TEXT_TINT_CREST_RGB`]
-//!   (hot orange-red `[1.0, 0.52, 0.42]`) by `DEATH_TEXT_BREATH_PULL * s`
+//!   (hot orange-red `[1.0, 0.52, 0.42]`) by `DEATH_TEXT_BREATH_PULL * e`
 //!   (0.35 at crest), and the eased fade-envelope alpha is multiplied by
-//!   `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * s`
+//!   `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * e`
 //!   (84%..100% of the fade alpha); non-finite `elapsed` or `t` returns the
 //!   unchanged `death_color_eased(elapsed)` exactly; bounded between base and
 //!   crest per channel, alpha in 0..=fade alpha, periodic and deterministic. In sync
 //!   with that pulse the label's `UiTransform.scale` also breathes via the
-//!   pure guarded [`death_text_breath_scale`]`(t)` helper:
-//!   `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`
+//!   pure guarded [`death_text_breath_scale_eased`]`(t)` helper:
+//!   `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * (2.0 * e - 1.0)`
 //!   (`DEATH_TEXT_BREATH_SCALE_AMP = 0.02`, oscillating 0.98..=1.02, crest-
-//!   aligned with the warm tint and full fade alpha); non-finite `t` returns
+//!   aligned with the warm tint and full fade alpha, zero slope at both
+//!   extremes); non-finite `t` returns
 //!   1.0 exactly; positive, finite, bounded and deterministic, periodic with
 //!   `TAU / 3.2` (~1.96 s), written to `UiTransform.scale` only when changed;
 //!   translation slide, font pop/visibility/alive reset unchanged.
@@ -733,15 +740,19 @@
 //!   amber a little longer near the start and settles more gently into the
 //!   bright pale gold near completion. While the
 //!   reload bar is visible the fill's RGB also gently breathes via the pure
-//!   guarded [`reload_bar_breath_scale`] helper (`s = 0.5 + 0.5 * sin(t *
-//!   RELOAD_BAR_BREATH_RAD_PER_S)`, scale `1.0 - RELOAD_BAR_BREATH_AMP * (1.0
-//!   - s)` -> 0.90x at the pulse trough and 1.0x at the crest, non-finite time
-//!   -> 1.0), applied per RGB channel by [`reload_bar_live_color_eased`] (alpha
-//!   preserved, base [`reload_bar_fill_color_eased`] unchanged) and wired into
-//!   `update_reload_bar`'s non-flash branch, so the bar shimmers softly while
-//!   the reload runs and the completion-flash colour branch stays untouched.
-//!   The legacy linear helpers [`reload_bar_fill_color`] /
-//!   [`reload_bar_live_color`] remain unchanged for compatibility and tests.
+//!   guarded [`reload_bar_breath_scale_eased`] helper
+//!   (`w = (0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`,
+//!   cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, scale
+//!   `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - e)` -> 0.90x at the pulse trough
+//!   and 1.0x at the crest with zero slope at both extremes, non-finite time
+//!   -> 1.0), applied per RGB channel by [`reload_bar_live_color_breath_eased`]
+//!   (alpha preserved, base [`reload_bar_fill_color_eased`] unchanged) and
+//!   wired into `update_reload_bar`'s non-flash branch, so the bar shimmers
+//!   softly while the reload runs and the completion-flash colour branch
+//!   stays untouched. The legacy linear helpers [`reload_bar_fill_color`] /
+//!   [`reload_bar_live_color`] remain unchanged for compatibility and tests,
+//!   as do the earlier raw-phase [`reload_bar_breath_scale`] /
+//!   [`reload_bar_live_color_eased`] helpers.
 //!   When a visible reload finishes, the bar flashes full in
 //!   [`RELOAD_BAR_DONE_COLOR`] for a per-weapon flash window
 //!   ([`reload_flash_duration_scale`] / [`reload_flash_duration_for`]) and
@@ -1463,7 +1474,8 @@ pub const RELOAD_BAR_DONE_COLOR: Color = Color::srgba(1.0, 0.95, 0.72, 1.0);
 const RELOAD_BAR_BACKDROP_COLOR: Color = Color::srgba(0.04, 0.05, 0.07, 0.55);
 /// Fractional dip of the reload progress bar fill's gentle breathing
 /// brightness while a reload is in progress: the fill RGB is multiplied per
-/// channel by `reload_bar_breath_scale(t)` between `1.0 - AMP` (0.90x) at
+/// channel by the runtime `reload_bar_breath_scale_eased(t)` (and the legacy
+/// raw `reload_bar_breath_scale(t)`) between `1.0 - AMP` (0.90x) at
 /// the pulse trough and 1.0x at the crest, so the warm fill softly dims and
 /// brightens while it fills without ever pushing a channel above 1.0.
 pub const RELOAD_BAR_BREATH_AMP: f32 = 0.10;
@@ -4314,13 +4326,14 @@ pub const DEATH_SLIDE_PX: f32 = 10.0;
 /// Crest sRGB tint of the pooled death-screen `YOU DIED` label at the top of
 /// its breathing pulse: a brighter hot orange-red, interpolated from
 /// [`DEATH_TEXT_RGB`] (trough) by [`DEATH_TEXT_BREATH_PULL`] through the
-/// runtime [`death_text_color_at_eased`] (and the legacy
-/// [`death_text_color_at`]).
+/// runtime [`death_text_color_at_breath_eased`] (plus the earlier eased
+/// [`death_text_color_at_eased`] and legacy [`death_text_color_at`]).
 pub const DEATH_TEXT_TINT_CREST_RGB: [f32; 3] = [1.0, 0.52, 0.42];
 /// Fractional pull of each sRGB channel of [`death_color_eased`] (and the
 /// legacy [`death_color`]) toward [`DEATH_TEXT_TINT_CREST_RGB`] at the
 /// breathing crest (35%); 0 at the trough, synchronized with the
-/// [`death_text_color_at_eased`] / [`death_text_color_at`] alpha breath.
+/// [`death_text_color_at_breath_eased`] alpha breath (and the earlier
+/// [`death_text_color_at_eased`] / [`death_text_color_at`]).
 pub const DEATH_TEXT_BREATH_PULL: f32 = 0.35;
 /// Minimum alpha factor of the death-screen label's breathing envelope:
 /// the label's alpha oscillates between this fraction (0.84) and 100% of
@@ -4333,7 +4346,8 @@ pub const DEATH_TEXT_BREATH_RAD_PER_S: f32 = 3.2;
 /// its `UiTransform.scale` oscillates between `1.0 -
 /// DEATH_TEXT_BREATH_SCALE_AMP` (0.98) and `1.0 + DEATH_TEXT_BREATH_SCALE_AMP`
 /// (1.02) at [`DEATH_TEXT_BREATH_RAD_PER_S`] in sync with its tint/alpha pulse
-/// via [`death_text_breath_scale`], so the label swells slightly at each
+/// via the runtime [`death_text_breath_scale_eased`] (and the legacy raw
+/// [`death_text_breath_scale`]), so the label swells slightly at each
 /// breath crest.
 pub const DEATH_TEXT_BREATH_SCALE_AMP: f32 = 0.02;
 
@@ -4435,8 +4449,10 @@ pub fn death_text_color_at(elapsed: f32, t: f32) -> Color {
 }
 
 /// Eased breathing colour of the death-screen `YOU DIED` label at dead-time
-/// `elapsed` seconds and wall-clock time `t` seconds, used by runtime
-/// `update_hud`: non-finite `elapsed` or `t` returns the unchanged
+/// `elapsed` seconds and wall-clock time `t` seconds (raw-sine phase, kept
+/// for compatibility and tests; runtime uses
+/// [`death_text_color_at_breath_eased`]): non-finite `elapsed` or `t`
+/// returns the unchanged
 /// [`death_color_eased`]`(elapsed)` exactly (no pulse). Otherwise
 /// `s = 0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)` (0 at the breath
 /// trough, 1 at the crest), `k = DEATH_TEXT_BREATH_PULL * s`, each sRGB
@@ -4452,6 +4468,7 @@ pub fn death_text_color_at(elapsed: f32, t: f32) -> Color {
 /// alpha differs. Always finite, every channel bounded between base and
 /// crest, alpha in `[base_alpha * DEATH_TEXT_BREATH_MIN_ALPHA, base_alpha]`,
 /// periodic with `TAU / DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw-phase eased death text colour kept for compatibility and tests; runtime uses death_text_color_at_breath_eased
 pub fn death_text_color_at_eased(elapsed: f32, t: f32) -> Color {
     if !elapsed.is_finite() || !t.is_finite() {
         return death_color_eased(elapsed);
@@ -4468,8 +4485,46 @@ pub fn death_text_color_at_eased(elapsed: f32, t: f32) -> Color {
     )
 }
 
+/// Smoothstep-eased breathing colour of the death-screen `YOU DIED` label at
+/// dead-time `elapsed` seconds and wall-clock time `t` seconds, used by the
+/// runtime `update_hud`: non-finite `elapsed` or `t` returns the unchanged
+/// [`death_color_eased`]`(elapsed)` exactly (no pulse, same fallback as the
+/// earlier [`death_text_color_at_eased`]). Otherwise
+/// `w = (0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+/// (0 at the breath trough, 1 at the crest) is shaped by the cubic
+/// smoothstep `e = w * w * (3.0 - 2.0 * w)` (zero slope at crest and trough,
+/// faster shoulders), `k = DEATH_TEXT_BREATH_PULL * e`, each sRGB channel of
+/// [`death_color_eased`]`(elapsed)` is lerped `base + (crest - base) * k`
+/// toward [`DEATH_TEXT_TINT_CREST_RGB`], and the alpha is the eased
+/// [`death_fade_alpha_eased`] envelope multiplied by the breathing factor
+/// `DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * e`
+/// (84%..=100% of the eased fade alpha). Matches the earlier
+/// [`death_text_color_at_eased`] at crest, trough and both zero crossings
+/// (`e = w` there) and moves faster through the shoulders between them.
+/// Always finite, every channel bounded between base and crest, alpha in
+/// `[base_alpha * DEATH_TEXT_BREATH_MIN_ALPHA, base_alpha]`, periodic with
+/// `TAU / DEATH_TEXT_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn death_text_color_at_breath_eased(elapsed: f32, t: f32) -> Color {
+    if !elapsed.is_finite() || !t.is_finite() {
+        return death_color_eased(elapsed);
+    }
+    let base = death_color_eased(elapsed).to_srgba();
+    let w = (0.5 + 0.5 * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = DEATH_TEXT_BREATH_PULL * e;
+    let breath = DEATH_TEXT_BREATH_MIN_ALPHA + (1.0 - DEATH_TEXT_BREATH_MIN_ALPHA) * e;
+    Color::srgba(
+        base.red + (DEATH_TEXT_TINT_CREST_RGB[0] - base.red) * k,
+        base.green + (DEATH_TEXT_TINT_CREST_RGB[1] - base.green) * k,
+        base.blue + (DEATH_TEXT_TINT_CREST_RGB[2] - base.blue) * k,
+        base.alpha * breath,
+    )
+}
+
 /// Scale multiplier for the death-screen `YOU DIED` label's gentle breath at
-/// time `t` seconds: non-finite `t` returns 1.0 (resting scale); otherwise
+/// time `t` seconds (raw-sine phase, kept for compatibility and tests;
+/// runtime uses [`death_text_breath_scale_eased`]): non-finite `t` returns
+/// 1.0 (resting scale); otherwise
 /// `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)`,
 /// oscillating between 0.98 (trough, in step with the base death-red tint and
 /// 84% fade alpha) and 1.02 (crest, in step with the warm tint crest and full
@@ -4477,11 +4532,34 @@ pub fn death_text_color_at_eased(elapsed: f32, t: f32) -> Color {
 /// DEATH_TEXT_BREATH_SCALE_AMP, 1.0 + DEATH_TEXT_BREATH_SCALE_AMP]`
 /// (0.98..=1.02), periodic with `TAU / DEATH_TEXT_BREATH_RAD_PER_S`, exactly
 /// 1.0 for non-finite `t`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw HUD breath helper kept for compatibility and tests; runtime uses death_text_breath_scale_eased
 pub fn death_text_breath_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
     1.0 + DEATH_TEXT_BREATH_SCALE_AMP * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin()
+}
+
+/// Smoothstep-eased scale multiplier for the death-screen `YOU DIED` label's
+/// gentle breath at time `t` seconds, used by the runtime `update_hud`:
+/// non-finite `t` returns 1.0 (resting scale); otherwise
+/// `w = (0.5 + 0.5 * sin(t * DEATH_TEXT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+/// and the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` shape the scale to
+/// `1.0 + DEATH_TEXT_BREATH_SCALE_AMP * (2.0 * e - 1.0)`, oscillating between
+/// 0.98 (trough) and 1.02 (crest) with zero slope at both extremes and
+/// faster shoulders, in sync with the eased tint/alpha breath. Matches the
+/// earlier [`death_text_breath_scale`] at crest, trough and zero crossings
+/// (`t = 0` -> 1.0). Always finite and positive, bounded
+/// `[1.0 - DEATH_TEXT_BREATH_SCALE_AMP, 1.0 + DEATH_TEXT_BREATH_SCALE_AMP]`
+/// (0.98..=1.02), periodic with `TAU / DEATH_TEXT_BREATH_RAD_PER_S`,
+/// deterministic. Pure.
+pub fn death_text_breath_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * DEATH_TEXT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + DEATH_TEXT_BREATH_SCALE_AMP * (2.0 * e - 1.0)
 }
 
 /// Font size (px) for the centre death screen at `elapsed` seconds after
@@ -5471,19 +5549,43 @@ pub fn reload_bar_fill_color_eased(progress: f32) -> Color {
 }
 
 /// Breathing brightness multiplier for the reload progress bar fill at time
-/// `t` seconds: non-finite `t` returns 1.0 (full base fill, no dimming);
-/// otherwise `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and the
+/// `t` seconds (raw-sine phase, kept for compatibility and tests; runtime
+/// uses [`reload_bar_breath_scale_eased`]): non-finite `t` returns 1.0 (full
+/// base fill, no dimming); otherwise
+/// `s = 0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)` and the
 /// result is `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)`, breathing between
 /// `1.0 - AMP` (0.90x) at the pulse trough and exactly 1.0 at the crest,
 /// with t = 0 at the midpoint (0.95x). Always finite, positive, bounded in
 /// `[1.0 - RELOAD_BAR_BREATH_AMP, 1.0]`, periodic with
 /// `TAU / RELOAD_BAR_BREATH_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw HUD breath helper kept for compatibility and tests; runtime uses reload_bar_breath_scale_eased
 pub fn reload_bar_breath_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
     let s = 0.5 + 0.5 * (t * RELOAD_BAR_BREATH_RAD_PER_S).sin();
     1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - s)
+}
+
+/// Smoothstep-eased breathing brightness multiplier for the reload progress
+/// bar fill at time `t` seconds, used by the runtime `update_reload_bar`:
+/// non-finite `t` returns 1.0 (full base fill, no dimming); otherwise
+/// `w = (0.5 + 0.5 * sin(t * RELOAD_BAR_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+/// and the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` shape the result
+/// to `1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - e)`, breathing between `1.0 -
+/// AMP` (0.90x) at the pulse trough and exactly 1.0 at the crest, with t = 0
+/// at the midpoint (0.95x) and zero slope at both extremes (faster
+/// shoulders). Matches the earlier [`reload_bar_breath_scale`] at crest,
+/// trough and zero crossings. Always finite, positive, bounded in
+/// `[1.0 - RELOAD_BAR_BREATH_AMP, 1.0]`, periodic with
+/// `TAU / RELOAD_BAR_BREATH_RAD_PER_S`, deterministic. Pure.
+pub fn reload_bar_breath_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * RELOAD_BAR_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 - RELOAD_BAR_BREATH_AMP * (1.0 - e)
 }
 
 /// Legacy linear live fill colour for the reload progress bar at `progress`
@@ -5502,18 +5604,36 @@ pub fn reload_bar_live_color(progress: f32, t: f32) -> Color {
 }
 
 /// Eased live fill colour for the reload progress bar at `progress` and
-/// time `t` seconds: the [`reload_bar_fill_color_eased`]`(progress)` sRGB
-/// colour with each RGB channel multiplied by the unchanged
-/// [`reload_bar_breath_scale`]`(t)` and alpha preserved, so the runtime bar
-/// breathes gently in brightness while its fill ramps along the cubic
-/// smoothstep curve. Non-finite `t` returns the eased base fill colour
-/// exactly (no dimming); RGB channels stay in 0.0..=1.0, always finite and
-/// deterministic. Pure. Runtime helper wired into `update_reload_bar`; the
-/// legacy linear [`reload_bar_live_color`] remains unchanged for
-/// compatibility and tests.
+/// time `t` seconds (raw-sine breath phase, kept for compatibility and
+/// tests; runtime uses [`reload_bar_live_color_breath_eased`]): the
+/// [`reload_bar_fill_color_eased`]`(progress)` sRGB colour with each RGB
+/// channel multiplied by the earlier [`reload_bar_breath_scale`]`(t)` and
+/// alpha preserved, so the runtime bar breathes gently in brightness while
+/// its fill ramps along the cubic smoothstep curve. Non-finite `t` returns
+/// the eased base fill colour exactly (no dimming); RGB channels stay in
+/// 0.0..=1.0, always finite and deterministic. Pure. The legacy linear
+/// [`reload_bar_live_color`] remains unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy eased reload-bar colour kept for compatibility and tests; runtime uses reload_bar_live_color_breath_eased
 pub fn reload_bar_live_color_eased(progress: f32, t: f32) -> Color {
     let base = reload_bar_fill_color_eased(progress).to_srgba();
     let m = reload_bar_breath_scale(t);
+    Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)
+}
+
+/// Smoothstep-eased live fill colour for the reload progress bar at
+/// `progress` and time `t` seconds, used by the runtime `update_reload_bar`:
+/// the [`reload_bar_fill_color_eased`]`(progress)` sRGB colour with each RGB
+/// channel multiplied by [`reload_bar_breath_scale_eased`]`(t)` and alpha
+/// preserved, so the runtime bar breathes gently in brightness with zero
+/// slope at the pulse extremes while its fill ramps along the cubic
+/// smoothstep curve. Non-finite `t` returns the eased base fill colour
+/// exactly (no dimming); RGB channels stay in 0.0..=1.0, always finite and
+/// deterministic. Pure. The earlier [`reload_bar_live_color_eased`] /
+/// [`reload_bar_breath_scale`] and legacy linear [`reload_bar_live_color`]
+/// helpers remain unchanged for compatibility and tests.
+pub fn reload_bar_live_color_breath_eased(progress: f32, t: f32) -> Color {
+    let base = reload_bar_fill_color_eased(progress).to_srgba();
+    let m = reload_bar_breath_scale_eased(t);
     Color::srgba(base.red * m, base.green * m, base.blue * m, base.alpha)
 }
 
@@ -9885,9 +10005,12 @@ fn update_hud(
             // after death with a cubic smoothstep (zero velocity at death and
             // at full opacity), with a gentle synchronized tint/alpha
             // breathing pulse layered on the eased fade envelope for the
-            // whole death screen.
+            // whole death screen. The breath weight itself is cubic
+            // smoothstep-eased (death_text_color_at_breath_eased: zero slope
+            // at crest and trough, faster shoulders); the earlier raw-phase
+            // death_text_color_at_eased stays for compatibility and tests.
             if let Some(mut c) = color {
-                c.0 = death_text_color_at_eased(hud.death_fade_timer, t);
+                c.0 = death_text_color_at_breath_eased(hud.death_fade_timer, t);
             }
             // Start-punch size pop: peaks at death and settles back to the base
             // size over the death fade-in window on the eased quadratic runtime
@@ -9904,15 +10027,18 @@ fn update_hud(
             // grows downward), settling quadratically up to rest over the same
             // pop window via death_slide_px_eased (the legacy linear
             // death_slide_px helper stays unchanged for compatibility and
-            // tests), while the scale breathes in sync with the tint/alpha
-            // pulse (largest at the crest, smallest at the trough).
+            // tests), while the scale breathes smoothly in sync with the
+            // tint/alpha pulse via death_text_breath_scale_eased (largest at
+            // the crest, smallest at the trough, zero slope at both extremes;
+            // legacy raw death_text_breath_scale stays for compatibility and
+            // tests).
             if let Some(mut tr) = tr {
                 let slide = death_slide_px_eased(hud.death_fade_timer);
                 let target = Val2::new(Val::Px(0.0), Val::Px(slide));
                 if tr.translation != target {
                     tr.translation = target;
                 }
-                let scale = Vec2::splat(death_text_breath_scale(t));
+                let scale = Vec2::splat(death_text_breath_scale_eased(t));
                 if tr.scale != scale {
                     tr.scale = scale;
                 }
@@ -10047,8 +10173,10 @@ type ReloadBarFillQuery<'w, 's> = Query<
 /// fill colour ramped from [`RELOAD_BAR_COLOR`] toward
 /// [`RELOAD_BAR_DONE_COLOR`] on the cubic smoothstep runtime curve
 /// [`reload_bar_fill_color_eased`] as progress approaches 1, with its RGB
-/// gently breathing in brightness via [`reload_bar_live_color_eased`] /
-/// [`reload_bar_breath_scale`] while visible.
+/// gently breathing in brightness via [`reload_bar_live_color_breath_eased`]
+/// / [`reload_bar_breath_scale_eased`] while visible (the earlier raw-phase
+/// [`reload_bar_live_color_eased`] / [`reload_bar_breath_scale`] stay for
+/// compatibility and tests).
 /// When a visible reload finishes ([`reload_completed_edge`])
 /// the bar flashes full at 100% in [`RELOAD_BAR_DONE_COLOR`] for a
 /// per-weapon window ([`reload_flash_duration_for`], base
@@ -10125,14 +10253,15 @@ fn update_reload_bar(
         node.width = Val::Percent(pct);
         // Visible reload frames heat the fill up toward bright pale gold on
         // the cubic-smoothstep-eased fill colour ramp (zero slope at empty
-        // and full reload progress) and gently breathe its brightness;
-        // flash-only frames show the done colour at 100% with its alpha eased
-        // out via the cubic smoothstep runtime curve; fully hidden frames
-        // reset progress to 0.0 (warm start amber).
+        // and full reload progress) and gently breathe its brightness on the
+        // cubic-smoothstep-eased breath curve (zero slope at crest and
+        // trough, faster shoulders); flash-only frames show the done colour
+        // at 100% with its alpha eased out via the cubic smoothstep runtime
+        // curve; fully hidden frames reset progress to 0.0 (warm start amber).
         bg.0 = if !visible && flash > 0.0 {
             reload_flash_color_for_eased(flash_timer, weapon_id)
         } else {
-            reload_bar_live_color_eased(progress, time.elapsed_secs())
+            reload_bar_live_color_breath_eased(progress, time.elapsed_secs())
         };
     }
 }
@@ -20369,6 +20498,257 @@ mod tests {
     }
 
     #[test]
+    fn death_text_breath_scale_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        let amp = DEATH_TEXT_BREATH_SCALE_AMP;
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let cross_t = PI / rate;
+
+        // Crest, trough and both zero crossings match the legacy raw helper.
+        for (t, label) in [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "zero crossing"),
+            (cross_t, "pi crossing"),
+        ] {
+            let eased = death_text_breath_scale_eased(t);
+            let legacy = death_text_breath_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "{label} t={t} eased={eased} legacy={legacy}"
+            );
+        }
+        assert!(
+            (death_text_breath_scale_eased(crest_t) - (1.0 + amp)).abs() < 1e-5,
+            "crest={}",
+            death_text_breath_scale_eased(crest_t)
+        );
+        assert!(
+            (death_text_breath_scale_eased(trough_t) - (1.0 - amp)).abs() < 1e-5,
+            "trough={}",
+            death_text_breath_scale_eased(trough_t)
+        );
+        assert!(
+            (death_text_breath_scale_eased(0.0) - 1.0).abs() < 1e-6,
+            "zero={}",
+            death_text_breath_scale_eased(0.0)
+        );
+
+        // Upper shoulder: smoothstep moves further toward the crest than the
+        // linear ramp, never past it.
+        let upper_t = 0.25 * PI / rate;
+        let upper = death_text_breath_scale_eased(upper_t);
+        let upper_legacy = death_text_breath_scale(upper_t);
+        assert!(
+            upper > upper_legacy && upper <= 1.0 + amp + 1e-6,
+            "upper={upper} legacy={upper_legacy} crest={}",
+            1.0 + amp
+        );
+
+        // Lower shoulder: smoothstep stays closer to the trough than legacy.
+        let lower_t = -0.25 * PI / rate;
+        let lower = death_text_breath_scale_eased(lower_t);
+        let lower_legacy = death_text_breath_scale(lower_t);
+        assert!(
+            lower < lower_legacy && lower >= 1.0 - amp - 1e-6,
+            "lower={lower} legacy={lower_legacy} trough={}",
+            1.0 - amp
+        );
+
+        // Non-finite times rest at exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(death_text_breath_scale_eased(bad), 1.0, "bad={bad}");
+        }
+
+        // Sweep t in 0..=100: finite, bounded, periodic, deterministic.
+        let period = TAU / rate;
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let got = death_text_breath_scale_eased(t);
+            assert!(got.is_finite(), "t={t} got={got}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&got),
+                "t={t} got={got}"
+            );
+            assert_eq!(got.to_bits(), death_text_breath_scale_eased(t).to_bits());
+        }
+        for t in [0.0f32, 0.31, 0.77, 1.5] {
+            let a = death_text_breath_scale_eased(t);
+            let b = death_text_breath_scale_eased(t + period);
+            assert!((a - b).abs() < 1e-4, "t={t} a={a} b={b} period={period}");
+        }
+    }
+
+    #[test]
+    fn death_text_color_breath_eased_matches_eased_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: [f32; 4], want: [f32; 4], tol: f32, what: &str| {
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!(
+                    (*g - *w).abs() <= tol,
+                    "{what}: got {got:?}, want {want:?} (tol {tol})"
+                );
+            }
+        };
+
+        let rate = DEATH_TEXT_BREATH_RAD_PER_S;
+        let fade_s = DEATH_FADE_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let cross_t = PI / rate;
+        let upper_t = 0.25 * PI / rate;
+        let lower_t = -0.25 * PI / rate;
+        let crest = DEATH_TEXT_TINT_CREST_RGB;
+        let min_a = DEATH_TEXT_BREATH_MIN_ALPHA;
+
+        // Crest, trough and both zero crossings match the existing eased
+        // helper per sRGBA channel (the smoothstep weight equals the raw
+        // weight there).
+        for elapsed in [fade_s * 0.3, fade_s, 0.0] {
+            for (t, label) in [
+                (crest_t, "crest"),
+                (trough_t, "trough"),
+                (0.0, "zero crossing"),
+                (cross_t, "pi crossing"),
+            ] {
+                assert_close(
+                    rgba(death_text_color_at_breath_eased(elapsed, t)),
+                    rgba(death_text_color_at_eased(elapsed, t)),
+                    1e-5,
+                    &format!("elapsed={elapsed} {label}"),
+                );
+            }
+        }
+
+        // Upper shoulder: smoothstep pulls further toward the warm crest and
+        // full fade alpha than the raw-sine eased helper, never past them.
+        // Lower shoulder: smoothstep stays closer to the base tint and the
+        // minimum alpha, never below them.
+        for elapsed in [fade_s * 0.3, fade_s, 0.0] {
+            let base = rgba(death_color_eased(elapsed));
+            let upper = rgba(death_text_color_at_breath_eased(elapsed, upper_t));
+            let upper_legacy = rgba(death_text_color_at_eased(elapsed, upper_t));
+            for c in 0..3 {
+                assert!(
+                    upper[c] >= upper_legacy[c] - 1e-6 && upper[c] <= crest[c] + 1e-6,
+                    "elapsed={elapsed} upper channel {c} eased {} legacy {} crest {}",
+                    upper[c],
+                    upper_legacy[c],
+                    crest[c]
+                );
+            }
+            assert!(
+                upper[3] >= upper_legacy[3] - 1e-6 && upper[3] <= base[3] + 1e-6,
+                "elapsed={elapsed} upper alpha eased {} legacy {} base {}",
+                upper[3],
+                upper_legacy[3],
+                base[3]
+            );
+
+            let lower = rgba(death_text_color_at_breath_eased(elapsed, lower_t));
+            let lower_legacy = rgba(death_text_color_at_eased(elapsed, lower_t));
+            for c in 0..3 {
+                assert!(
+                    lower[c] <= lower_legacy[c] + 1e-6 && lower[c] >= base[c] - 1e-6,
+                    "elapsed={elapsed} lower channel {c} eased {} legacy {} base {}",
+                    lower[c],
+                    lower_legacy[c],
+                    base[c]
+                );
+            }
+            assert!(
+                lower[3] <= lower_legacy[3] + 1e-6 && lower[3] >= base[3] * min_a - 1e-5,
+                "elapsed={elapsed} lower alpha eased {} legacy {} base*min {}",
+                lower[3],
+                lower_legacy[3],
+                base[3] * min_a
+            );
+        }
+
+        // Non-finite time for finite elapsed returns death_color_eased
+        // exactly; non-finite elapsed falls back through death_color_eased
+        // exactly too.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for elapsed in [fade_s * 0.3, fade_s, 0.0] {
+                assert_eq!(
+                    death_text_color_at_breath_eased(elapsed, bad),
+                    death_color_eased(elapsed),
+                    "elapsed={elapsed} bad_t={bad}"
+                );
+            }
+            assert_eq!(
+                death_text_color_at_breath_eased(bad, 0.3),
+                death_color_eased(bad),
+                "bad_elapsed={bad}"
+            );
+            assert_eq!(
+                death_text_color_at_breath_eased(bad, bad),
+                death_color_eased(bad),
+                "bad_elapsed={bad} bad_t={bad}"
+            );
+        }
+
+        // Sweep elapsed in [0.0, 0.2, DEATH_FADE_S] and t in 0..=100:
+        // finite, bounded between base and crest per channel, alpha in
+        // [base_alpha * MIN_ALPHA, base_alpha], deterministic.
+        for elapsed in [0.0f32, 0.2, fade_s] {
+            let base = rgba(death_color_eased(elapsed));
+            let lo_a = base[3] * min_a - 1e-5;
+            let hi_a = base[3] + 1e-5;
+            for i in 0..=1000 {
+                let t = i as f32 * 0.1;
+                let a = death_text_color_at_breath_eased(elapsed, t);
+                let b = death_text_color_at_breath_eased(elapsed, t);
+                assert_eq!(a, b, "non-deterministic elapsed={elapsed} t={t}");
+                let got = rgba(a);
+                for c in 0..3 {
+                    assert!(
+                        got[c].is_finite(),
+                        "elapsed={elapsed} t={t} channel {c} got={}",
+                        got[c]
+                    );
+                    let lo = base[c].min(crest[c]) - 1e-5;
+                    let hi = base[c].max(crest[c]) + 1e-5;
+                    assert!(
+                        (lo..=hi).contains(&got[c]),
+                        "elapsed={elapsed} t={t} channel {c} = {} outside {lo}..={hi}",
+                        got[c]
+                    );
+                }
+                assert!(
+                    got[3].is_finite() && (lo_a..=hi_a).contains(&got[3]),
+                    "elapsed={elapsed} t={t} alpha {} outside {lo_a}..={hi_a}",
+                    got[3]
+                );
+            }
+        }
+
+        // Periodic with TAU / rate.
+        let period = TAU / rate;
+        let a = death_text_color_at_breath_eased(fade_s, 0.31).to_srgba();
+        let b = death_text_color_at_breath_eased(fade_s, 0.31 + period).to_srgba();
+        for (got, want, name) in [
+            (a.red, b.red, "red"),
+            (a.green, b.green, "green"),
+            (a.blue, b.blue, "blue"),
+            (a.alpha, b.alpha, "alpha"),
+        ] {
+            assert!(
+                (got - want).abs() < 1e-4,
+                "period {name} got={got} want={want}"
+            );
+        }
+    }
+
+    #[test]
     fn death_font_size_pops_and_decays() {
         let base = DEATH_BASE_FONT_PX;
         let amp = DEATH_POP_SCALE_AMP;
@@ -29487,6 +29867,178 @@ mod tests {
             (a.red, a.green, a.blue, a.alpha),
             (b.red, b.green, b.blue, b.alpha)
         );
+    }
+
+    #[test]
+    fn reload_bar_breath_eased_and_live_color_match_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        let amp = RELOAD_BAR_BREATH_AMP;
+        let rate = RELOAD_BAR_BREATH_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let cross_t = PI / rate;
+        let upper_t = 0.25 * PI / rate;
+        let lower_t = -0.25 * PI / rate;
+
+        // Crest, trough and both zero crossings match the legacy raw helper.
+        for (t, label) in [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "zero crossing"),
+            (cross_t, "pi crossing"),
+        ] {
+            let eased = reload_bar_breath_scale_eased(t);
+            let legacy = reload_bar_breath_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "{label} t={t} eased={eased} legacy={legacy}"
+            );
+        }
+        assert!(
+            (reload_bar_breath_scale_eased(crest_t) - 1.0).abs() < 1e-5,
+            "crest={}",
+            reload_bar_breath_scale_eased(crest_t)
+        );
+        assert!(
+            (reload_bar_breath_scale_eased(trough_t) - (1.0 - amp)).abs() < 1e-5,
+            "trough={}",
+            reload_bar_breath_scale_eased(trough_t)
+        );
+        assert!(
+            (reload_bar_breath_scale_eased(0.0) - (1.0 - amp * 0.5)).abs() < 1e-5,
+            "mid={}",
+            reload_bar_breath_scale_eased(0.0)
+        );
+
+        // Upper shoulder eases further toward full brightness than legacy.
+        let upper = reload_bar_breath_scale_eased(upper_t);
+        let upper_legacy = reload_bar_breath_scale(upper_t);
+        assert!(
+            upper > upper_legacy && upper <= 1.0 + 1e-6,
+            "upper={upper} legacy={upper_legacy}"
+        );
+        // Lower shoulder stays closer to the trough than legacy.
+        let lower = reload_bar_breath_scale_eased(lower_t);
+        let lower_legacy = reload_bar_breath_scale(lower_t);
+        assert!(
+            lower < lower_legacy && lower >= 1.0 - amp - 1e-6,
+            "lower={lower} legacy={lower_legacy} trough={}",
+            1.0 - amp
+        );
+
+        // Non-finite time -> exactly 1.0 (no dimming).
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_bar_breath_scale_eased(bad), 1.0, "t={bad}");
+        }
+
+        // Sweep t in 0..=100: finite, bounded, periodic, deterministic.
+        let period = TAU / rate;
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let got = reload_bar_breath_scale_eased(t);
+            assert!(got.is_finite() && got > 0.0, "t={t} got={got}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + 1e-6).contains(&got),
+                "t={t} got={got}"
+            );
+            assert_eq!(got.to_bits(), reload_bar_breath_scale_eased(t).to_bits());
+        }
+        for t in [0.0f32, 0.31, 0.77, 1.5] {
+            let a = reload_bar_breath_scale_eased(t);
+            let b = reload_bar_breath_scale_eased(t + period);
+            assert!((a - b).abs() < 1e-4, "t={t} a={a} b={b} period={period}");
+        }
+
+        // Live colour: eased fill ramp multiplied per RGB channel by the
+        // eased breath, alpha preserved, bounded 0..=1; matches the earlier
+        // eased live colour at crest, trough and crossings; non-finite time
+        // returns the eased base fill colour exactly.
+        for progress in [0.0f32, 0.25, 0.5, 1.0, 1.5, f32::NAN] {
+            let base = reload_bar_fill_color_eased(progress).to_srgba();
+            for t in [0.0f32, 0.31, crest_t, trough_t, upper_t, lower_t] {
+                let live = reload_bar_live_color_breath_eased(progress, t).to_srgba();
+                let m = reload_bar_breath_scale_eased(t);
+                for (ch, want, name) in [
+                    (live.red, base.red * m, "red"),
+                    (live.green, base.green * m, "green"),
+                    (live.blue, base.blue * m, "blue"),
+                ] {
+                    assert!(
+                        (ch - want).abs() < 1e-5,
+                        "progress={progress} t={t} {name}={ch} want={want}"
+                    );
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0 + 1e-6).contains(&ch),
+                        "progress={progress} t={t} {name}={ch}"
+                    );
+                }
+                assert!(
+                    (live.alpha - base.alpha).abs() < 1e-6,
+                    "progress={progress} t={t} alpha={} base={}",
+                    live.alpha,
+                    base.alpha
+                );
+            }
+            for t in [crest_t, trough_t, 0.0, cross_t] {
+                assert!(
+                    ammo_srgba_close(
+                        reload_bar_live_color_breath_eased(progress, t),
+                        reload_bar_live_color_eased(progress, t),
+                        1e-5
+                    ),
+                    "progress={progress} t={t}"
+                );
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let live = reload_bar_live_color_breath_eased(progress, bad).to_srgba();
+                for (ch, want, name) in [
+                    (live.red, base.red, "red"),
+                    (live.green, base.green, "green"),
+                    (live.blue, base.blue, "blue"),
+                    (live.alpha, base.alpha, "alpha"),
+                ] {
+                    assert!(
+                        ch.is_finite() && (ch - want).abs() < 1e-6,
+                        "progress={progress} t={bad} {name}={ch} want={want}"
+                    );
+                }
+                assert!(
+                    ammo_srgba_close(
+                        reload_bar_live_color_breath_eased(progress, bad),
+                        reload_bar_fill_color_eased(progress),
+                        1e-6
+                    ),
+                    "progress={progress} t={bad}"
+                );
+            }
+
+            // Sweep t in 0..=100: finite channels in 0..=1, alpha preserved,
+            // deterministic.
+            for i in 0..=1000 {
+                let t = i as f32 * 0.1;
+                let a = reload_bar_live_color_breath_eased(progress, t);
+                let b = reload_bar_live_color_breath_eased(progress, t);
+                assert_eq!(a, b, "non-deterministic progress={progress} t={t}");
+                let live = a.to_srgba();
+                for (ch, name) in [
+                    (live.red, "red"),
+                    (live.green, "green"),
+                    (live.blue, "blue"),
+                ] {
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0 + 1e-6).contains(&ch),
+                        "progress={progress} t={t} {name}={ch}"
+                    );
+                }
+                assert!(
+                    live.alpha.is_finite() && (live.alpha - base.alpha).abs() < 1e-6,
+                    "progress={progress} t={t} alpha={} base={}",
+                    live.alpha,
+                    base.alpha
+                );
+            }
+        }
     }
 
     #[test]
