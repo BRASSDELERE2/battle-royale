@@ -24,18 +24,21 @@
 //! click re-locks via `game.rs::camera_input`, which is gated on
 //! `screen == Hidden`.
 //!
-//! Navigation: mouse (click/hover) plus keyboard - ↑/↓ (or ←/→ on a
-//! settings row) moves the selection, Enter/Space activates, Esc goes
+//! Navigation: mouse (click/hover) plus keyboard and gamepad - ↑/↓ (or ←/→
+//! on a settings row) moves the selection, Enter/Space activates, Esc goes
+//! back. On a controller the D-pad Up/Down moves the selection, D-pad
+//! Left/Right adjusts a settings row, South (A) activates and East (B) goes
 //! back. The selected row is gold-highlighted by `style_menu_buttons`;
-//! mouse and keyboard both funnel into [`MenuAction`] so there is one
-//! apply+save path ([`handle_menu_action`]). Pointer hover plays the soft
-//! `SfxEvent::UiHover` tick, and ArrowUp/ArrowDown selection changes in
-//! [`menu_keyboard`] play the same tick when the selected row actually
-//! changes (wraps included; silent on single-row screens, screen-change
-//! resets and non-navigation keys). Enter/Space/ArrowLeft/ArrowRight
-//! keyboard activations play the classic `UiClick` just like pointer
-//! clicks whenever they resolve to a real [`MenuAction`] (at most once
-//! per frame); Esc/Back shortcuts stay silent.
+//! mouse, keyboard and gamepad all funnel into [`MenuAction`] so there is
+//! one apply+save path ([`handle_menu_action`]). Pointer hover plays the
+//! soft `SfxEvent::UiHover` tick, and ArrowUp/ArrowDown (or D-pad Up/Down)
+//! selection changes in [`menu_keyboard`] play the same tick when the
+//! selected row actually changes (wraps included; silent on single-row
+//! screens, screen-change resets and non-navigation inputs).
+//! Enter/Space/ArrowLeft/ArrowRight or gamepad South/D-pad Left/Right
+//! activations play the classic `UiClick` just like pointer clicks
+//! whenever they resolve to a real [`MenuAction`] (at most once per frame);
+//! Esc/East/Back shortcuts stay silent.
 //!
 //! Settings persistence: [`PersistedSettings`] (RON, via the workspace
 //! `ron`/`serde` deps - no new crates) is loaded in [`install`] *before*
@@ -169,6 +172,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image as BevyImage, ImageAddressMode, ImageSampler};
+use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -201,8 +205,9 @@ pub enum MenuScreen {
 /// hotkeys (F2 quality, F3 AA, F4 CAS, F5 wireframe, F6 fog, F7 mute,
 /// F8 audio debug, F10 HUD, F11 fullscreen, F12 screenshot) and the
 /// fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
-/// pickup, D-pad Left/Right weapon cycle). Fixed-order,
-/// deterministic, one entry
+/// pickup, D-pad Left/Right weapon cycle), plus the fixed gamepad menu
+/// navigation line (D-pad navigate, Left/Right adjust, A select, B back).
+/// Fixed-order, deterministic, one entry
 /// per display line (never empty); read-only (no rebinding UI yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
     vec![
@@ -224,6 +229,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         "Mouse: click to lock / Esc to unlock".to_string(),
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
         "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons".to_string(),
+        "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back".to_string(),
         "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
@@ -897,8 +903,44 @@ fn action_for(screen: MenuScreen, idx: usize, dir: i32) -> Option<MenuAction> {
     }
 }
 
+/// Signed row step for menu navigation from the up/down inputs (keyboard
+/// arrows or gamepad D-pad): Up = -1, Down = +1; neither or both = 0
+/// (opposite inputs cancel in the same frame).
+pub fn menu_gamepad_nav_delta(up: bool, down: bool) -> i32 {
+    down as i32 - up as i32
+}
+
+/// Signed value-row adjust direction from the left/right inputs (keyboard
+/// arrows or gamepad D-pad): Left = -1, Right = +1; neither or both = 0.
+pub fn menu_gamepad_adjust(left: bool, right: bool) -> i32 {
+    right as i32 - left as i32
+}
+
+/// Selection after a signed navigation step wrapped within `count` rows.
+/// Empty screens (`count == 0`) always return 0; otherwise the result is
+/// `(selected + delta).rem_euclid(count)`, so stepping up from row 0 wraps
+/// to the last row and stepping down from the last row wraps to 0.
+pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    (selected as i64 + delta as i64).rem_euclid(count as i64) as usize
+}
+
+/// Menu navigation for keyboard and gamepad while any menu screen is up.
+/// Keyboard: ArrowUp/ArrowDown move the selection, Enter/Space activate,
+/// ArrowLeft/ArrowRight adjust (or activate on the main menu), Esc backs
+/// out of non-Main screens. Gamepad: D-pad Up/Down moves the selection and
+/// is combined with the keyboard arrows through [`menu_gamepad_nav_delta`]
+/// / [`menu_selection_after_nav`]; D-pad Left/Right adjusts settings rows
+/// via [`menu_gamepad_adjust`], South (A) activates and East (B) backs out
+/// of non-Main screens. Hover/click audio semantics are shared: selection
+/// changes play one soft `UiHover` tick, actions that resolve to a real
+/// [`MenuAction`] play one `UiClick` per frame, and Back/up-down stay
+/// silent/ticks-only.
 fn menu_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
     mut menu: ResMut<MenuState>,
     mut pending: ResMut<PendingAction>,
     mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>,
@@ -914,32 +956,41 @@ fn menu_keyboard(
     if count == 0 {
         return;
     }
+    // Headless/test Apps without a gamepad entity simply see None.
+    let pad = gamepads.iter().next();
+    let pad_up = pad.is_some_and(|p| p.just_pressed(GamepadButton::DPadUp));
+    let pad_down = pad.is_some_and(|p| p.just_pressed(GamepadButton::DPadDown));
+    let pad_left = pad.is_some_and(|p| p.just_pressed(GamepadButton::DPadLeft));
+    let pad_right = pad.is_some_and(|p| p.just_pressed(GamepadButton::DPadRight));
+    let pad_confirm = pad.is_some_and(|p| p.just_pressed(GamepadButton::South));
+    let pad_back = pad.is_some_and(|p| p.just_pressed(GamepadButton::East));
     // Recorded after the screen-change reset so the reset itself is
-    // silent; ArrowUp/ArrowDown play the soft UiHover tick only when they
-    // actually move the selection (e.g. not on single-row screens, and
-    // not when both arrows net out).
+    // silent; ArrowUp/ArrowDown and D-pad Up/Down play the soft UiHover
+    // tick only when they actually move the selection (e.g. not on
+    // single-row screens, and not when opposite inputs cancel out).
     let before = menu.selected;
-    if keys.just_pressed(KeyCode::ArrowUp) {
-        menu.selected = (menu.selected + count - 1) % count;
-    }
-    if keys.just_pressed(KeyCode::ArrowDown) {
-        menu.selected = (menu.selected + 1) % count;
-    }
+    let nav_up = keys.just_pressed(KeyCode::ArrowUp) || pad_up;
+    let nav_down = keys.just_pressed(KeyCode::ArrowDown) || pad_down;
+    menu.selected = menu_selection_after_nav(
+        menu.selected,
+        count,
+        menu_gamepad_nav_delta(nav_up, nav_down),
+    );
     if menu_nav_tick_needed(before, menu.selected)
         && let Some(q) = audio_q.as_mut()
     {
         q.push_event(crate::audio::SfxEvent::UiHover);
     }
-    if keys.just_pressed(KeyCode::Escape) && menu.screen != MenuScreen::Main {
+    if (keys.just_pressed(KeyCode::Escape) || pad_back) && menu.screen != MenuScreen::Main {
         pending.0 = Some(MenuAction::Back);
         return;
     }
-    // Keyboard activations play the classic UiClick like pointer clicks,
-    // but only when they resolve to a real action and at most once per
-    // frame (even if several activation keys fire together). Esc/Back and
-    // ArrowUp/ArrowDown stay silent/ticks-only.
+    // Keyboard/gamepad activations play the classic UiClick like pointer
+    // clicks, but only when they resolve to a real action and at most once
+    // per frame (even if several activation inputs fire together).
+    // Esc/East/Back and up/down navigation stay silent/ticks-only.
     let mut clicked = false;
-    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) || pad_confirm {
         let action = action_for(menu.screen, menu.selected, 1);
         if action.is_some() {
             clicked = true;
@@ -955,6 +1006,14 @@ fn menu_keyboard(
     }
     if keys.just_pressed(KeyCode::ArrowLeft) {
         let action = action_for(menu.screen, menu.selected, -1);
+        if action.is_some() {
+            clicked = true;
+        }
+        pending.0 = action;
+    }
+    let pad_adj = menu_gamepad_adjust(pad_left, pad_right);
+    if pad_adj != 0 {
+        let action = action_for(menu.screen, menu.selected, pad_adj);
         if action.is_some() {
             clicked = true;
         }
@@ -4373,6 +4432,71 @@ mod tests {
     }
 
     #[test]
+    fn controls_lines_document_gamepad_menu_navigation() {
+        const LINE: &str = "Gamepad menus: D-pad navigate / Left-Right adjust / A select / B back";
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        for token in [
+            "Gamepad menus:",
+            "D-pad navigate",
+            "Left-Right adjust",
+            "A select",
+            "B back",
+        ] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        assert!(
+            lines.iter().any(|l| l == LINE),
+            "missing exact gamepad menu navigation line in:\n{joined}"
+        );
+        let actions_idx = lines
+            .iter()
+            .position(|l| l.starts_with("Gamepad actions:"))
+            .expect("Gamepad actions line present");
+        let menus_idx = lines
+            .iter()
+            .position(|l| l == LINE)
+            .expect("Gamepad menus line present");
+        let in_game_idx = lines
+            .iter()
+            .position(|l| l.starts_with("In-game keys:"))
+            .expect("In-game keys line present");
+        assert_eq!(
+            menus_idx,
+            actions_idx + 1,
+            "gamepad menus line must immediately follow gamepad actions: {lines:?}"
+        );
+        assert!(
+            menus_idx < in_game_idx,
+            "gamepad menus line must precede In-game keys: {lines:?}"
+        );
+        let custom = KeyBindings {
+            forward: KeyCode::KeyI,
+            back: KeyCode::KeyK,
+            left: KeyCode::KeyJ,
+            right: KeyCode::KeyL,
+            jump: KeyCode::KeyU,
+            slide: KeyCode::KeyO,
+            sprint: KeyCode::ShiftLeft,
+            grapple_alt: KeyCode::KeyG,
+            reload: KeyCode::KeyR,
+            debug: KeyCode::F1,
+            help: KeyCode::KeyH,
+        };
+        let custom_lines = controls_lines(&custom);
+        assert_eq!(custom_lines, controls_lines(&custom), "deterministic");
+        assert!(
+            custom_lines.iter().any(|l| l == LINE),
+            "custom bindings must not alter fixed gamepad menus line: {custom_lines:?}"
+        );
+        assert_eq!(
+            lines.iter().filter(|l| l.as_str() == LINE).count(),
+            1,
+            "gamepad menus line must appear once: {lines:?}"
+        );
+    }
+
+    #[test]
     fn footer_hint_text_includes_navigation_and_screenshot() {
         for (protocol, version_token) in [(1u16, "protocol v1"), (300u16, "protocol v300")] {
             let hint = footer_hint_text(protocol);
@@ -6657,6 +6781,60 @@ mod tests {
             );
             assert_eq!(menu_nav_tick_needed(before, after), before != after);
         }
+    }
+
+    #[test]
+    fn menu_gamepad_nav_helpers_wrap_and_cancel() {
+        // D-pad Up/Down -> signed row step; neither or both cancel.
+        assert_eq!(menu_gamepad_nav_delta(false, false), 0);
+        assert_eq!(menu_gamepad_nav_delta(true, false), -1);
+        assert_eq!(menu_gamepad_nav_delta(false, true), 1);
+        assert_eq!(menu_gamepad_nav_delta(true, true), 0);
+        // D-pad Left/Right -> signed adjust direction; neither or both cancel.
+        assert_eq!(menu_gamepad_adjust(false, false), 0);
+        assert_eq!(menu_gamepad_adjust(true, false), -1);
+        assert_eq!(menu_gamepad_adjust(false, true), 1);
+        assert_eq!(menu_gamepad_adjust(true, true), 0);
+        // Empty screens always resolve to 0 regardless of selection/delta.
+        for (selected, delta) in [(0usize, 0i32), (3, 1), (0, -5)] {
+            assert_eq!(menu_selection_after_nav(selected, 0, delta), 0);
+        }
+        // Wrap within 5 rows.
+        assert_eq!(menu_selection_after_nav(2, 5, 0), 2);
+        assert_eq!(menu_selection_after_nav(0, 5, -1), 4);
+        assert_eq!(menu_selection_after_nav(4, 5, 1), 0);
+        assert_eq!(menu_selection_after_nav(0, 5, 7), 2);
+        assert_eq!(menu_selection_after_nav(3, 5, -9), 4);
+        assert_eq!(menu_selection_after_nav(1, 5, -11), 0);
+        // Deterministic: repeated calls agree.
+        for (selected, count, delta) in [
+            (0usize, 0usize, 0i32),
+            (3, 0, 1),
+            (0, 0, -5),
+            (2, 5, 0),
+            (0, 5, -1),
+            (4, 5, 1),
+            (0, 5, 7),
+            (3, 5, -9),
+            (1, 5, -11),
+        ] {
+            assert_eq!(
+                menu_selection_after_nav(selected, count, delta),
+                menu_selection_after_nav(selected, count, delta)
+            );
+        }
+        // Composed with the nav delta: Up wraps 0 -> 4, Down returns 4 -> 0.
+        let up = menu_selection_after_nav(0, 5, menu_gamepad_nav_delta(true, false));
+        assert_eq!(up, 4);
+        assert_eq!(
+            menu_selection_after_nav(up, 5, menu_gamepad_nav_delta(false, true)),
+            0
+        );
+        // Canceled inputs leave the selection unchanged.
+        assert_eq!(
+            menu_selection_after_nav(2, 5, menu_gamepad_nav_delta(true, true)),
+            2
+        );
     }
 
     #[test]
