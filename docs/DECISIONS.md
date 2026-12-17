@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1145)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1147)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9662,6 +9662,42 @@
   false, gameplay Start opens, menu-open Start preserves open state and
   gameplay H closes) added; existing `gamepad_start_toggles_help_overlay_
   request` unchanged; 1092 tests at merge (1091 baseline + 1).
+- **Volume persistence without audio resource (#1147)**: `menu.rs` bug fix:
+  `MenuAction::Volume(kind, dir)` (~lines 1239-1254) updated the live audio
+  bus and `user.persisted.<bus>` only inside `if let Some(a) = audio`, so
+  when the optional `AudioSettings` resource was absent (headless, disabled
+  audio or failed audio init) pressing a volume row was a no-op on
+  persisted settings yet still set `changed = true` and saved the unchanged
+  value (the Settings readout falls back to persisted values without
+  audio, so rows never moved). Adds two private pure helpers right after
+  `cycle_volume` (~lines 1080-1084): `fn volume_setting(p:
+  &PersistedSettings, kind: VolumeKind) -> f32` (~lines 1090-1098: Master
+  -> `p.master`, Music -> `p.music`, Sfx -> `p.sfx`, Ui -> `p.ui`,
+  Ambience -> `p.ambience`) and `fn set_volume_setting(p: &mut
+  PersistedSettings, kind: VolumeKind, v: f32)` (~lines 1104-1112:
+  matching assignment, stores `v` verbatim and lets
+  `PersistedSettings::sanitize` handle range/NaN on save). The arm now
+  reads `cur` from live `a.bus_volume(kind.bus())` when audio is present
+  else `volume_setting(&user.persisted, kind)`, computes `next =
+  cycle_volume(cur, dir)`, always writes persisted via
+  `set_volume_setting(&mut user.persisted, kind, next)`, and when audio is
+  present also calls `a.set_bus_volume(kind.bus(), next)`, then sets
+  `changed = true`. Volume rows always step and save, with live bus and
+  persisted in lockstep when audio exists; behavior with audio present is
+  unchanged (normal flow persisted == audio bus). `cycle_volume`,
+  `setting_value_text`, `action_for`, the Settings layout and other arms
+  are unchanged. Tests `volume_setting_helpers_cover_all_kinds` (~line
+  4157: defaults master 1.0/music 0.25/sfx 1.0/ui 0.8/ambience 0.35,
+  per-kind isolation, round-trip, verbatim NaN and 1.5, deterministic
+  reads), `volume_action_persists_without_audio_resource` (~line 4210:
+  headless no-audio App, all five kinds dir -1 give 0.9/0.15/0.9/0.7/0.25
+  with isolation, disk reload, `PendingAction` consumed, Music 0.25 +1 ->
+  0.35 and "35%" readout, Master 1.0 +1 wraps to 0.0) and
+  `volume_action_updates_audio_and_persisted_together` (~line 4305:
+  headless App with `AudioSettings`, Sfx 0.5 -> 0.6 -> 0.7 -> 0.6, live
+  bus and persisted match, other buses/fields unchanged, disk reload)
+  added (existing tests unchanged); 1095 tests at merge (1092 baseline
+  + 3).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
