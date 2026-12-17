@@ -39,18 +39,25 @@
 //! LMG next, shotgun slightly wider than the rifle baseline, and SMG the
 //! shortest and narrowest, so beacon silhouette reads at a distance. Every
 //! visible beacon's scale is multiplied by the pure guarded per-weapon helpers
-//! [`loot_beam_shimmer_rate_scale`] and [`loot_beam_shimmer_for`](weapon_id, t,
-//! phase) where `phase = slot_index * 0.9`, a gentle +/- [`LOOT_BEAM_SHIMMER_AMP`]
-//! (6%) sine at [`LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`] (2.6 rad/s) so
-//! neighbouring beacons shimmer out of phase. Each weapon class scales the
-//! shimmer tempo: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/
-//! empty 1.0, so heavy beacons shimmer a little slower and the SMG's quicker
-//! while rifle/unknown/empty ids reproduce [`loot_beam_shimmer`] exactly;
+//! [`loot_beam_shimmer_rate_scale`] and
+//! [`loot_beam_shimmer_for_eased`](weapon_id, t, phase) where `phase =
+//! slot_index * 0.9`, a gentle +/- [`LOOT_BEAM_SHIMMER_AMP`] (6%) shimmer at
+//! [`LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`] (2.6 rad/s) so neighbouring beacons
+//! shimmer out of phase. The runtime shimmer is the cubic smoothstep-eased
+//! curve [`loot_beam_shimmer_eased`] driven per weapon via
+//! [`loot_beam_shimmer_for_eased`], which flattens the shimmer's slope at
+//! crest/trough while rising faster through the shoulders and matches the raw
+//! sine at crest, trough and crossings. Each weapon class scales the shimmer
+//! tempo: sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0,
+//! so heavy beacons shimmer a little slower and the SMG's quicker while
+//! rifle/unknown/empty ids reproduce [`loot_beam_shimmer_eased`] exactly;
 //! non-finite time/phase still leaves the scale at 1.0 and the multiplier
-//! stays bounded 0.94x..=1.06x. The shimmer is uniform across X/Y/Z and layers
-//! on top of the per-weapon base beacon scale and the highlighted-slot
-//! highlight breathing, while beam position/height centring, crate transforms
-//! and highlight pulse helpers stay unchanged. On top of its steady centre and
+//! stays bounded 0.94x..=1.06x. The legacy raw shimmer helpers
+//! [`loot_beam_shimmer`] and [`loot_beam_shimmer_for`] stay unchanged for
+//! compatibility and tests. The shimmer is uniform across X/Y/Z and layers on
+//! top of the per-weapon base beacon scale and the highlighted-slot highlight
+//! breathing, while beam position/height centring, crate transforms and
+//! highlight pulse helpers stay unchanged. On top of its steady centre and
 //! any highlighted lift, every visible beacon also drifts gently up and down
 //! around that placement via the pure guarded helper [`loot_beam_float`]`(t,
 //! phase)` and its per-weapon form [`loot_beam_float_for`]`(t, phase,
@@ -558,7 +565,10 @@ pub fn loot_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
 /// LOOT_BEAM_SHIMMER_AMP * (t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase).sin()`.
 /// Bounded `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]`
 /// (0.94..=1.06), positive, periodic with period `TAU /
-/// LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`, finite and deterministic. Pure.
+/// LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`, finite and deterministic. Pure. Legacy
+/// raw helper kept unchanged for compatibility and tests; runtime uses
+/// [`loot_beam_shimmer_eased`].
+#[allow(dead_code)] // legacy raw loot shimmer helper kept for compatibility and tests
 pub fn loot_beam_shimmer(t: f32, phase: f32) -> f32 {
     if !t.is_finite() || !phase.is_finite() {
         return 1.0;
@@ -591,9 +601,52 @@ pub fn loot_beam_shimmer_rate_scale(weapon_id: &str) -> f32 {
 /// unknown/empty ids (rate 1.0) reproduce [`loot_beam_shimmer`]`(t, phase)`
 /// exactly. Non-finite `t` or `phase` returns 1.0, the multiplier stays
 /// bounded `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]`
-/// (0.94..=1.06), positive, finite and deterministic. Pure.
+/// (0.94..=1.06), positive, finite and deterministic. Pure. Legacy raw helper
+/// kept unchanged for compatibility and tests; runtime uses
+/// [`loot_beam_shimmer_for_eased`].
+#[allow(dead_code)] // legacy raw loot shimmer helper kept for compatibility and tests
 pub fn loot_beam_shimmer_for(weapon_id: &str, t: f32, phase: f32) -> f32 {
     loot_beam_shimmer(t * loot_beam_shimmer_rate_scale(weapon_id), phase)
+}
+
+/// Cubic-smoothstep-eased per-slot shimmer multiplier for a loot beacon's
+/// scale at time `t` seconds and slot `phase` (radians): non-finite `t` or
+/// `phase` returns exactly 1.0. Otherwise the raw sine
+/// `r = sin(t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase)` is normalized to
+/// `w = 0.5 + 0.5 * r` clamped to `0..=1`, mapped through the cubic
+/// smoothstep `e = w * w * (3 - 2 * w)`, and re-centred to
+/// `1.0 + LOOT_BEAM_SHIMMER_AMP * (2 * e - 1)`. Bounded
+/// `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]`
+/// (0.94..=1.06), positive, periodic with period `TAU /
+/// LOOT_BEAM_SHIMMER_RATE_RAD_PER_S`, matches the legacy raw
+/// [`loot_beam_shimmer`] at crest (1.06), trough (0.94) and zero crossings
+/// (1.0) with the same phase offset, has zero slope at crest and trough with
+/// faster shoulders, and is finite and deterministic. Pure. Runtime uses this
+/// eased helper; the legacy raw helpers stay unchanged for compatibility and
+/// tests.
+pub fn loot_beam_shimmer_eased(t: f32, phase: f32) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 1.0;
+    }
+    let angle = t * LOOT_BEAM_SHIMMER_RATE_RAD_PER_S + phase;
+    let w = (0.5 + 0.5 * angle.sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + LOOT_BEAM_SHIMMER_AMP * (2.0 * e - 1.0)
+}
+
+/// Per-weapon cubic-smoothstep-eased loot beacon shimmer multiplier at time
+/// `t` seconds and slot `phase` (radians): [`loot_beam_shimmer_eased`]
+/// evaluated at `t * loot_beam_shimmer_rate_scale(weapon_id)` so each weapon
+/// class scales the shimmer tempo while keeping the same per-slot phase
+/// offset; rifle and unknown/empty ids (rate 1.0) reproduce
+/// [`loot_beam_shimmer_eased`]`(t, phase)` exactly. Non-finite `t` or `phase`
+/// returns exactly 1.0, the multiplier stays bounded
+/// `[1.0 - LOOT_BEAM_SHIMMER_AMP, 1.0 + LOOT_BEAM_SHIMMER_AMP]` (0.94..=1.06),
+/// positive, finite and deterministic. Pure. Runtime uses this eased helper;
+/// the legacy raw [`loot_beam_shimmer_for`] stays unchanged for compatibility
+/// and tests.
+pub fn loot_beam_shimmer_for_eased(weapon_id: &str, t: f32, phase: f32) -> f32 {
+    loot_beam_shimmer_eased(t * loot_beam_shimmer_rate_scale(weapon_id), phase)
 }
 
 /// Per-weapon rate multiplier for the highlighted-loot breath: sniper
@@ -921,12 +974,13 @@ fn update_loot_visuals(
             // per-weapon base beacon scale and the eased highlighted-slot
             // breathing (`loot_highlight_beam_scale_for_eased` composed with
             // `loot_beam_weapon_scale`, matching legacy `loot_beam_scale_for`
-            // semantics apart from the eased breath), with each weapon class's
-            // own shimmer tempo via `loot_beam_shimmer_for` (heavy beacons
-            // slower, SMG quicker).
+            // semantics apart from the eased breath), with the cubic
+            // smoothstep-eased shimmer (`loot_beam_shimmer_for_eased`, zero
+            // slope at crest/trough and faster shoulders) at each weapon
+            // class's own shimmer tempo (heavy beacons slower, SMG quicker).
             btf.scale = loot_highlight_beam_scale_for_eased(&item.weapon_id, highlighted, t)
                 * loot_beam_weapon_scale(&item.weapon_id)
-                * Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase));
+                * Vec3::splat(loot_beam_shimmer_for_eased(&item.weapon_id, t, phase));
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
             if let Some(handle) = assets.materials.get(idx)
@@ -3182,6 +3236,315 @@ mod tests {
                         loot_beam_shimmer_for(id, t, phase),
                         "{id}: shimmer not deterministic"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+        let amp = LOOT_BEAM_SHIMMER_AMP;
+        let rate = LOOT_BEAM_SHIMMER_RATE_RAD_PER_S;
+        // Phase 0 and a non-zero slot phase share the same peak/crossing
+        // parity once the time is shifted by `-phase / rate`.
+        for phase in [0.0f32, 0.9] {
+            let t_crest = (PI / 2.0 - phase) / rate;
+            let t_trough = (3.0 * PI / 2.0 - phase) / rate;
+            let t_cross0 = (TAU - phase) / rate;
+            let t_cross_pi = (PI - phase) / rate;
+            let crest = loot_beam_shimmer_eased(t_crest, phase);
+            let trough = loot_beam_shimmer_eased(t_trough, phase);
+            let cross0 = loot_beam_shimmer_eased(t_cross0, phase);
+            let cross_pi = loot_beam_shimmer_eased(t_cross_pi, phase);
+            assert!(
+                (crest - loot_beam_shimmer(t_crest, phase)).abs() < 1e-6,
+                "phase={phase}: eased crest {crest} != legacy {}",
+                loot_beam_shimmer(t_crest, phase)
+            );
+            assert!(
+                (crest - (1.0 + amp)).abs() < 1e-6,
+                "phase={phase}: eased crest {crest} != {}",
+                1.0 + amp
+            );
+            assert!(
+                (trough - loot_beam_shimmer(t_trough, phase)).abs() < 1e-6,
+                "phase={phase}: eased trough {trough} != legacy {}",
+                loot_beam_shimmer(t_trough, phase)
+            );
+            assert!(
+                (trough - (1.0 - amp)).abs() < 1e-6,
+                "phase={phase}: eased trough {trough} != {}",
+                1.0 - amp
+            );
+            for (t_cross, cross) in [(t_cross0, cross0), (t_cross_pi, cross_pi)] {
+                assert!(
+                    (cross - loot_beam_shimmer(t_cross, phase)).abs() < 1e-6,
+                    "phase={phase}: eased crossing {cross} != legacy {}",
+                    loot_beam_shimmer(t_cross, phase)
+                );
+                assert!(
+                    (cross - 1.0).abs() < 1e-6,
+                    "phase={phase}: eased crossing {cross} != 1.0"
+                );
+            }
+            // Upper shoulder: faster rise makes the eased shimmer exceed the
+            // raw sine while staying within the 1.06 crest bound.
+            let t_upper = (PI / 4.0 - phase + TAU) / rate;
+            let eased_upper = loot_beam_shimmer_eased(t_upper, phase);
+            let raw_upper = loot_beam_shimmer(t_upper, phase);
+            assert!(
+                eased_upper > raw_upper && eased_upper <= 1.0 + amp,
+                "phase={phase}: eased upper {eased_upper} not in ({raw_upper}, {}]",
+                1.0 + amp
+            );
+            // Lower shoulder: faster fall makes the eased shimmer drop below
+            // the raw sine while staying within the 0.94 trough bound.
+            let t_lower = (7.0 * PI / 4.0 - phase) / rate;
+            let eased_lower = loot_beam_shimmer_eased(t_lower, phase);
+            let raw_lower = loot_beam_shimmer(t_lower, phase);
+            assert!(
+                eased_lower < raw_lower && eased_lower >= 1.0 - amp,
+                "phase={phase}: eased lower {eased_lower} not in [{}, {raw_lower})",
+                1.0 - amp
+            );
+        }
+        // Non-finite time or phase falls back to exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(loot_beam_shimmer_eased(bad, 0.5), 1.0);
+            assert_eq!(loot_beam_shimmer_eased(0.5, bad), 1.0);
+            assert_eq!(loot_beam_shimmer_eased(bad, bad), 1.0);
+        }
+        // Sweep 0..=100 across slot phases: bounded, finite and deterministic.
+        for phase in [0.0f32, 0.9, 2.0] {
+            for step in 0..=100 {
+                let t = step as f32;
+                let s = loot_beam_shimmer_eased(t, phase);
+                assert!(s.is_finite() && s > 0.0, "t={t} phase={phase} -> {s}");
+                assert!(
+                    s >= 1.0 - amp - 1e-6 && s <= 1.0 + amp + 1e-6,
+                    "t={t} phase={phase} -> {s} out of bounds"
+                );
+                assert_eq!(
+                    s,
+                    loot_beam_shimmer_eased(t, phase),
+                    "t={t} phase={phase}: not deterministic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_for_eased_scales_per_weapon_and_guards_non_finite() {
+        use std::f32::consts::PI;
+        let amp = LOOT_BEAM_SHIMMER_AMP;
+        let rate_base = LOOT_BEAM_SHIMMER_RATE_RAD_PER_S;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", ""];
+        for id in ids {
+            let rate = rate_base * loot_beam_shimmer_rate_scale(id);
+            let t_crest = PI / 2.0 / rate;
+            let t_trough = 3.0 * PI / 2.0 / rate;
+            let t_cross = PI / rate;
+            let crest = loot_beam_shimmer_for_eased(id, t_crest, 0.0);
+            let trough = loot_beam_shimmer_for_eased(id, t_trough, 0.0);
+            let cross = loot_beam_shimmer_for_eased(id, t_cross, 0.0);
+            let cross0 = loot_beam_shimmer_for_eased(id, 0.0, 0.0);
+            // Eased shimmer matches the legacy raw helper at crest, trough and
+            // crossings, with the expected 1.06 / 0.94 / 1.0 values.
+            assert!(
+                (crest - loot_beam_shimmer_for(id, t_crest, 0.0)).abs() < 1e-6,
+                "{id}: eased crest {crest} != legacy {}",
+                loot_beam_shimmer_for(id, t_crest, 0.0)
+            );
+            assert!(
+                (crest - (1.0 + amp)).abs() < 1e-6,
+                "{id}: eased crest {crest} != {}",
+                1.0 + amp
+            );
+            assert!(
+                (trough - loot_beam_shimmer_for(id, t_trough, 0.0)).abs() < 1e-6,
+                "{id}: eased trough {trough} != legacy {}",
+                loot_beam_shimmer_for(id, t_trough, 0.0)
+            );
+            assert!(
+                (trough - (1.0 - amp)).abs() < 1e-6,
+                "{id}: eased trough {trough} != {}",
+                1.0 - amp
+            );
+            for (t_at, cross) in [(t_cross, cross), (0.0, cross0)] {
+                assert!(
+                    (cross - loot_beam_shimmer_for(id, t_at, 0.0)).abs() < 1e-6,
+                    "{id}: eased crossing {cross} != legacy {}",
+                    loot_beam_shimmer_for(id, t_at, 0.0)
+                );
+                assert!(
+                    (cross - 1.0).abs() < 1e-6,
+                    "{id}: eased crossing {cross} != 1.0"
+                );
+            }
+            // Upper shoulder: eased shimmer rises faster than the raw sine
+            // while staying within the 1.06 bound.
+            let t_upper = PI / 4.0 / rate;
+            let eased_upper = loot_beam_shimmer_for_eased(id, t_upper, 0.0);
+            let raw_upper = loot_beam_shimmer_for(id, t_upper, 0.0);
+            assert!(
+                eased_upper > raw_upper && eased_upper <= 1.0 + amp,
+                "{id}: eased upper {eased_upper} not in ({raw_upper}, {}]",
+                1.0 + amp
+            );
+            // Lower shoulder: eased shimmer falls faster than the raw sine
+            // while staying within the 0.94 bound.
+            let t_lower = 7.0 * PI / 4.0 / rate;
+            let eased_lower = loot_beam_shimmer_for_eased(id, t_lower, 0.0);
+            let raw_lower = loot_beam_shimmer_for(id, t_lower, 0.0);
+            assert!(
+                eased_lower < raw_lower && eased_lower >= 1.0 - amp,
+                "{id}: eased lower {eased_lower} not in [{}, {raw_lower})",
+                1.0 - amp
+            );
+            // Rifle and unknown/empty ids (rate 1.0) reproduce the baseline
+            // eased shimmer exactly.
+            if matches!(id, "rifle" | "") {
+                for t in [0.0f32, 0.3, 1.7, 4.2] {
+                    for phase in [0.0f32, 0.9, 2.0] {
+                        assert_eq!(
+                            loot_beam_shimmer_for_eased(id, t, phase),
+                            loot_beam_shimmer_eased(t, phase),
+                            "{id} t={t} phase={phase}: baseline parity broken"
+                        );
+                    }
+                }
+            }
+            // Non-finite time or phase falls back to exactly 1.0.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_beam_shimmer_for_eased(id, bad, 0.0), 1.0);
+                assert_eq!(loot_beam_shimmer_for_eased(id, 0.5, bad), 1.0);
+                assert_eq!(loot_beam_shimmer_for_eased(id, bad, bad), 1.0);
+            }
+            // Sweep 0..=100 across slot phases: bounded, finite and
+            // deterministic.
+            for phase in [0.0f32, 0.9, 2.0] {
+                for step in 0..=100 {
+                    let t = step as f32;
+                    let s = loot_beam_shimmer_for_eased(id, t, phase);
+                    assert!(s.is_finite() && s > 0.0, "{id} t={t} phase={phase} -> {s}");
+                    assert!(
+                        s >= 1.0 - amp - 1e-6 && s <= 1.0 + amp + 1e-6,
+                        "{id} t={t} phase={phase} -> {s} out of bounds"
+                    );
+                    assert_eq!(
+                        s,
+                        loot_beam_shimmer_for_eased(id, t, phase),
+                        "{id}: not deterministic"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loot_beam_shimmer_eased_runtime_composition_matches_formula() {
+        let shimmer_amp = LOOT_BEAM_SHIMMER_AMP;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", ""];
+        let phases = [0.0f32, 0.9, 2.0];
+        let times = [0.0f32, 0.3, 0.55, 1.3, 2.6, 3.9];
+        for id in ids {
+            let weapon = loot_beam_weapon_scale(id);
+            for highlighted in [false, true] {
+                let highlight_base = loot_highlight_beam_scale(highlighted);
+                let base = highlight_base * weapon;
+                let highlight_amp = LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(id);
+                // The eased highlight breath stays within +/- its per-weapon
+                // amplitude and the eased shimmer within +/- shimmer_amp, so
+                // the composed runtime scale stays inside these envelopes.
+                let (lo_factor, hi_factor) = if highlighted {
+                    (
+                        (1.0 - highlight_amp) * (1.0 - shimmer_amp),
+                        (1.0 + highlight_amp) * (1.0 + shimmer_amp),
+                    )
+                } else {
+                    (1.0 - shimmer_amp, 1.0 + shimmer_amp)
+                };
+                for t in times {
+                    for phase in phases {
+                        let highlight = loot_highlight_beam_scale_for_eased(id, highlighted, t);
+                        let shimmer = loot_beam_shimmer_for_eased(id, t, phase);
+                        // Same composition as `update_loot_visuals`.
+                        let comp = highlight * weapon * Vec3::splat(shimmer);
+                        let want = Vec3::new(
+                            highlight.x * weapon.x * shimmer,
+                            highlight.y * weapon.y * shimmer,
+                            highlight.z * weapon.z * shimmer,
+                        );
+                        for (c, w, b) in [
+                            (comp.x, want.x, base.x),
+                            (comp.y, want.y, base.y),
+                            (comp.z, want.z, base.z),
+                        ] {
+                            assert!(
+                                c.is_finite() && c > 0.0,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: component {c} invalid"
+                            );
+                            assert!(
+                                (c - w).abs() < 1e-6,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: {c} != formula {w}"
+                            );
+                            assert!(
+                                c >= b * lo_factor - 1e-5 && c <= b * hi_factor + 1e-5,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: {c} outside [{}, {}]",
+                                b * lo_factor,
+                                b * hi_factor
+                            );
+                        }
+                        // Determinism of the composed runtime scale.
+                        let again = loot_highlight_beam_scale_for_eased(id, highlighted, t)
+                            * weapon
+                            * Vec3::splat(loot_beam_shimmer_for_eased(id, t, phase));
+                        assert_eq!(comp, again, "{id} t={t} phase={phase}: not deterministic");
+                        // Legacy raw shimmer helper still returns its raw
+                        // bounded sine values untouched.
+                        let legacy = loot_beam_shimmer_for(id, t, phase);
+                        let raw = loot_beam_shimmer(t * loot_beam_shimmer_rate_scale(id), phase);
+                        assert_eq!(
+                            legacy, raw,
+                            "{id} t={t} phase={phase}: legacy shimmer changed"
+                        );
+                        assert!(
+                            legacy.is_finite()
+                                && legacy >= 1.0 - shimmer_amp - 1e-6
+                                && legacy <= 1.0 + shimmer_amp + 1e-6,
+                            "{id} t={t} phase={phase}: legacy shimmer {legacy} out of bounds"
+                        );
+                    }
+                }
+                // Sweep 0..=100: every component finite, positive and bounded
+                // by the static base times the highlight and shimmer envelopes.
+                for phase in phases {
+                    for step in 0..=100 {
+                        let t = step as f32;
+                        let comp = loot_highlight_beam_scale_for_eased(id, highlighted, t)
+                            * weapon
+                            * Vec3::splat(loot_beam_shimmer_for_eased(id, t, phase));
+                        for (c, b) in [(comp.x, base.x), (comp.y, base.y), (comp.z, base.z)] {
+                            assert!(
+                                c.is_finite() && c > 0.0,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: component {c} invalid"
+                            );
+                            assert!(
+                                c >= b * lo_factor - 1e-5 && c <= b * hi_factor + 1e-5,
+                                "{id} highlighted={highlighted} t={t} phase={phase}: {c} outside [{}, {}]",
+                                b * lo_factor,
+                                b * hi_factor
+                            );
+                        }
+                        assert_eq!(
+                            comp,
+                            loot_highlight_beam_scale_for_eased(id, highlighted, t)
+                                * weapon
+                                * Vec3::splat(loot_beam_shimmer_for_eased(id, t, phase)),
+                            "{id} t={t}: not deterministic"
+                        );
+                    }
                 }
             }
         }
