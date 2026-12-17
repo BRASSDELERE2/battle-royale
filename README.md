@@ -2983,8 +2983,8 @@ Working, in the current build:
   `landing_dip_offset`, `viewmodel_landing_offset`, `land_dip_decay`,
   `land_dip_decay_for` and all other viewmodel offsets unchanged.
   Shadows actually cast (plan-exact cascades per preset),
-  per-preset linear fog whose span also drifts through the subtle breathing
-  overlay (see below), gradient sky dome with baked sun glow and an
+  per-preset linear fog whose span and haze tint both drift through the
+  subtle breathing overlay (see below), gradient sky dome with baked sun glow and an
   additive sun disc that gently pulses its scale by +-1.5% at 0.8 rad/s
   and in sync breathes a subtle warm tint on its material base colour
   (linear RGB neutral `[1.0, 1.0, 1.0]` at the trough to `[1.06, 1.0,
@@ -4190,7 +4190,43 @@ Working, in the current build:
   `apply_quality_to_cameras` updated; tests
   `fog_breath_scale_bounded_periodic_and_guards` and
   `fog_breath_span_scales_base_and_guards` added (existing fog tests pass
-  unchanged; 1040 tests at merge: 1038 baseline + 2).
+  unchanged; 1040 tests at merge: 1038 baseline + 2). The fog haze tint now
+  also breathes in sync with that span through documented public pure helper
+  `fog_color_at(t) -> Color` (right after `fog_breath_span`) and constants
+  `FOG_TINT_COOL_RGB = [0.70, 0.79, 0.92]` (trough: denser, cooler/bluer
+  haze) and `FOG_TINT_WARM_RGB = [0.74, 0.81, 0.88]` (crest: clearer,
+  slightly warmer haze) beside `FOG_BREATH_AMP`: their per-channel midpoint
+  `(cool + warm) * 0.5` is exactly `[0.72, 0.80, 0.90]`, matching the
+  legacy static base fog colour. `fog_color_at(t)` returns the static base
+  tint (per-channel midpoint) for non-finite `t`, else `s = 0.5 + 0.5 *
+  sin(t * FOG_BREATH_RAD_PER_S)` and per-channel sRGB lerp `cool[i] +
+  (warm[i] - cool[i]) * s` via `Color::srgb`: `t = 0` -> base midpoint
+  (0.72, 0.80, 0.90), crest `t = PI / (2.0 * 0.31)` -> warm (0.74, 0.81,
+  0.88), trough `t = 3.0 * PI / (2.0 * 0.31)` -> cool (0.70, 0.79, 0.92),
+  non-finite `[NAN, INFINITY, NEG_INFINITY]` -> static base colour; bounded
+  per channel between cool and warm (red < green < blue ordering
+  preserved), finite, deterministic, pure and periodic at the shared span
+  tempo `TAU / 0.31` (~20.27 s), so the crest is both clearer (span pushed
+  out 1.5%) and slightly warmer while the trough is denser (pulled in 1.5%)
+  and cooler. `breathe_fog` now computes `let color = fog_color_at(t);`
+  inside the `FogFalloff::Linear { start, end }` branch and each frame
+  writes both `fog.falloff = FogFalloff::Linear { start: s, end: e }` (via
+  `fog_breath_span`) and `fog.color = color` on every `DistanceFog`, still
+  registered as `breathe_fog.after(apply_quality_to_cameras)`; only the
+  linear falloff span and colour are written (all other camera/fog settings
+  untouched), non-linear base falloffs are left unchanged, the legacy
+  insertion colour `Color::srgb(0.72, 0.80, 0.90)` in
+  `apply_quality_to_cameras`, base `fog_falloff()` spans and the F6 cycle
+  are unchanged, and the breath has zero preset dependence. Module docs,
+  `FOG_BREATH_RAD_PER_S` / `FOG_CYCLE_LEN` docs, `breathe_fog` docs and the
+  comment near the `DistanceFog` insertion updated; tests
+  `fog_color_breath_bounded_periodic_and_guards` (midpoint vs base,
+  non-finite/t0/crest/trough guards, periodic wrap, 100-sample channel
+  bounds and determinism) and `fog_color_breath_midpoint_and_formula_match`
+  (exact sine formula channels at sample times, opaque alpha, t=0 base
+  parity, 200-sample 0..=1 positivity range and determinism) added
+  (existing fog/daylight/render tests pass unchanged; 1044 tests at merge:
+  1042 baseline + 2).
 - Audio: spatial manager (attenuation, voxel-DDA occlusion, voice caps
   with stealing, buses/ducking) on `bevy_seedling` 0.9, with playback
   wired to downloaded CC0/CC-BY sounds: footsteps, impacts, UI, hits,
