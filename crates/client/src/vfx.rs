@@ -1798,6 +1798,22 @@ pub fn hit_pop_spark_speed(killed: bool) -> f32 {
     if killed { 2.8 } else { 1.8 }
 }
 
+/// Resolve a hit-pop event position at emit time. Returns `Some(pos)` only
+/// when every component of `pos` is finite and `pos` is not `Vec3::ZERO`;
+/// otherwise returns `None` so the whole hit-pop effect (the diamond pop and
+/// its spark burst) is skipped. [`VfxQueue::hit_pop`] and
+/// [`VfxQueue::hit_pop_for`] queue `Vec3::ZERO` when `last_impact` is `None`,
+/// so zero is the missing-impact sentinel, while non-finite positions (NaN or
+/// +/-infinity) would otherwise poison pooled transforms and sparks. Valid
+/// positions pass through unchanged, including negative coordinates. Pure.
+pub fn hit_pop_effect_pos(pos: Vec3) -> Option<Vec3> {
+    if pos.is_finite() && pos != Vec3::ZERO {
+        Some(pos)
+    } else {
+        None
+    }
+}
+
 /// Lifetime of an ejected brass casing in seconds. Long enough to see it
 /// tumble out of view, short enough that the shared particle pool recycles
 /// it quickly under sustained fire.
@@ -3257,20 +3273,20 @@ fn emit_event(
             spin_scale,
         } => {
             let scale = sanitize_impact_scale(size_scale);
-            if pos != Vec3::ZERO {
+            if let Some(pos) = hit_pop_effect_pos(pos) {
                 fire_hit_pop(pool, pos, killed, scale, life_scale, spin_scale);
+                let sparks = scaled_count(hit_pop_spark_count_for(killed, scale), density);
+                emit_burst(
+                    pool,
+                    state,
+                    mesh_mats,
+                    pos,
+                    ParticleKind::Spark,
+                    sparks,
+                    hit_pop_spark_speed(killed) * scale,
+                    scale,
+                );
             }
-            let sparks = scaled_count(hit_pop_spark_count_for(killed, scale), density);
-            emit_burst(
-                pool,
-                state,
-                mesh_mats,
-                pos,
-                ParticleKind::Spark,
-                sparks,
-                hit_pop_spark_speed(killed) * scale,
-                scale,
-            );
         }
         VfxEvent::DeathPuff { pos } => {
             let chips = scaled_count(12, density);
@@ -3699,6 +3715,32 @@ mod tests {
         assert_eq!(landing_dust_count(f32::NAN), 0);
         assert_eq!(landing_dust_count(f32::INFINITY), 0);
         assert_eq!(landing_dust_count(f32::NEG_INFINITY), 0);
+    }
+
+    #[test]
+    fn hit_pop_effect_pos_passes_finite_nonzero_through() {
+        let pos = Vec3::new(1.5, 2.25, 3.75);
+        assert_eq!(hit_pop_effect_pos(pos), Some(pos));
+        let negative = Vec3::new(-4.5, -0.25, -100.0);
+        assert_eq!(hit_pop_effect_pos(negative), Some(negative));
+        let one_axis_zero = Vec3::new(0.0, -3.0, 0.0);
+        assert_eq!(hit_pop_effect_pos(one_axis_zero), Some(one_axis_zero));
+    }
+
+    #[test]
+    fn hit_pop_effect_pos_rejects_zero_sentinel() {
+        assert_eq!(hit_pop_effect_pos(Vec3::ZERO), None);
+        assert_eq!(hit_pop_effect_pos(Vec3::new(0.0, 0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn hit_pop_effect_pos_rejects_non_finite_components() {
+        let bad_values = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for bad in bad_values {
+            assert_eq!(hit_pop_effect_pos(Vec3::new(bad, 1.0, 1.65)), None);
+            assert_eq!(hit_pop_effect_pos(Vec3::new(1.0, bad, -1.65)), None);
+            assert_eq!(hit_pop_effect_pos(Vec3::new(1.0, -1.0, bad)), None);
+        }
     }
 
     #[test]
