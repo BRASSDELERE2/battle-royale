@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1126)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1128)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9321,6 +9321,32 @@
   single-line no `\n`/`\r`, deterministic repeated equality, custom keyboard
   `KeyBindings` keep the exact line and line count) added; 1075 tests at
   merge (1074 baseline + 1).
+- **Manual reload dead-state guard (#1128)**: `game.rs` gameplay bug: the
+  manual reload block in `fixed_tick` checked `reload_input_pressed`
+  (keyboard R / gamepad West, X on Xbox, with menu gating), `ammo <
+  mag_size` and `reloading <= 0.0`, but not `local.state.alive` (unlike
+  `should_auto_reload`), so a dead player pressing R or gamepad West could
+  start local `local.reloading` prediction, send a Reload request the
+  server rejects, and emit ReloadStart/ReloadEnd audio while dead. Adds
+  documented public pure `manual_reload_allowed(alive: bool, ammo: u32,
+  mag_size: u32, reloading: f32) -> bool` (~line 2481, right after
+  `should_auto_reload`) = `alive && ammo < mag_size && reloading <= 0.0`:
+  true only when alive, magazine not full and no reload running; dead
+  always false; positive or NaN `reloading` fails (`NaN <= 0.0` false);
+  zero/negative passes; ammo at or above `mag_size` fails (including a
+  zero-capacity magazine). Pure deterministic. `fixed_tick` (~lines
+  2823-2837) now gates the unchanged body (`local.reloading =
+  local.weapon.reload_s;` and the `ReliableClientEvent::Reload` send, once
+  per press) on `reload_input_pressed(keys.just_pressed(bindings.reload),
+  pad_reload, menu_open) && manual_reload_allowed(local.state.alive,
+  local.ammo, local.weapon.mag_size, local.reloading)`, folding the #1099
+  ammo-below-mag / not-reloading guards into the helper together with the
+  alive requirement; auto-reload, reload audio cues, pickup, weapon cycle
+  and the manual reload body are unchanged, and the module header plus
+  `fixed_tick` comments are updated. Tests
+  `manual_reload_allowed_guards_truth_table` (~line 11869) and
+  `manual_reload_dead_guard_blocks_prediction` (~line 11892) added
+  (existing tests unchanged); 1077 tests at merge (1075 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
