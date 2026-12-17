@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1163)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1166)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9969,6 +9969,58 @@
   2581), `sun_glare_warm_tint_at_eased_layers_flicker_and_warm_shift`
   (~line 2692) and `sun_pulse_eased_composed_scale_stays_in_bounds` (~line
   2756); 1107 tests at merge (1104 baseline + 3; rebased onto a88a8ee).
+- **Zone-wall alpha breathing pulses eased (#1165)**: `zone_fx.rs` graphics
+  polish: the wall alpha breathing previously used the raw sine pulses
+  (`wall_alpha_pulse` outside 0.65..=1.0 at `ZONE_WALL_PULSE_RAD_PER_S`
+  5.0, `wall_inside_pulse` inside 0.88..=1.0 at
+  `ZONE_WALL_INSIDE_RAD_PER_S` 0.9, linearly mixed by
+  `wall_shimmer_alpha_blend`); runtime now maps the clamped raw phase
+  `s = 0.5 + 0.5 * sin(t * rate)` through the cubic smoothstep
+  `e = s*s*(3 - 2s)` for zero slope at crest/trough and a faster upper
+  shoulder, matching the legacy curves at crest/trough/midpoint crossings.
+  Adds documented public pure `wall_alpha_pulse_eased(t, outside)` (~line
+  417: non-finite `t` or `!outside` -> 1.0, else bounded [0.65, 1.0],
+  periodic `TAU / 5.0`), `wall_inside_pulse_eased(t)` (~line 439:
+  non-finite -> 1.0, else bounded [0.88, 1.0], periodic `TAU / 0.9`) and
+  `wall_shimmer_alpha_blend_eased(t, blend)` (~line 461: same guards/blend
+  semantics as the legacy blend — non-finite `t` -> 1.0, non-finite
+  `blend` -> inside eased, clamp 0..=1, `b <= 0` inside eased, `b >= 1`
+  outside eased, linear interpolation between — bounded [0.65, 1.0]).
+  `update_zone_wall` (~line 926) wires
+  `wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)` for
+  runtime `alpha` (was `wall_shimmer_alpha_blend`);
+  `wall_base_color_flash_breath` already takes `alpha` and has no internal
+  pulse, so no eased tint helper was needed and tint/flash/height math is
+  unchanged. Module header, `wall_danger_blend_eased` and
+  `update_zone_wall` docs updated; legacy helpers and constants unchanged.
+  Tests added (3):
+  `wall_alpha_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 1517), `wall_inside_pulse_eased_bounds_and_guards` (~line 1568),
+  `wall_shimmer_alpha_blend_eased_blends_bounds_and_guards` (~line 1611);
+  1110 tests at merge (1107 baseline + 3; rebased onto 761a828).
+- **Dead-state equip cue suppressed (#1166)**: `game.rs` bug fix: the
+  `net_recv` `WeaponState` arm played `SfxEvent::Equip` on any authoritative
+  equipped-id difference from the locally predicted weapon even while the
+  local player was dead (e.g. a respawn loadout reset sending `WeaponState`
+  while dead played the equip cue click), the same dead-state audio family
+  as reload cues (#1128/#1132/#1143) and slide-end foley (#1161). Adds
+  documented public pure `equip_audio_cue(prev_id: &str, new_id: &str,
+  alive: bool) -> bool` (~lines 2614-2628, fn at ~line 2626 right after
+  `weapon_equip_changed`): returns `alive &&
+  weapon_equip_changed(prev_id, new_id)`; dead never emits, alive matches
+  `weapon_equip_changed` exactly. `net_recv` `WeaponState` arm (~lines
+  3911-3924) computes `let equip_changed = equip_audio_cue(&local.weapon.id,
+  &equipped, local.state.alive);` while `local.apply_weapon_state(...)`
+  still applies the authoritative inventory unconditionally, then
+  `if equip_changed { audio_q.push_event(SfxEvent::Equip); }`; comment and
+  docs on `weapon_equip_changed`/the arm updated. Optimistic equip cues in
+  `fixed_tick` were already gated by `can_interact = !menu_open && alive`;
+  alive syncs, `weapon_equip_changed` and its `weapon_equip_changed_edges`
+  test unchanged. Tests added (2):
+  `equip_audio_cue_suppresses_dead_authoritative_equips` (~line 13628) and
+  `dead_weapon_state_sync_is_silent_but_alive_sync_emits` (~line 13659);
+  1109 tests at merge on base 761a828 (1107 + 2); main 430a01a carries
+  #1165 (+3) + #1166 (+2) = 1112 tests expected.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
