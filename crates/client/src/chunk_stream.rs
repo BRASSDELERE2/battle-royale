@@ -817,11 +817,12 @@ fn spawn_managed_chunk(
     }
 }
 
-#[derive(Default)]
 struct StreamState {
-    /// Time since the last completed streaming pass. The first
-    /// run (0.0) is treated as overdue so the first Update pass
-    /// runs immediately, adopting upstream's Startup chunks.
+    /// Time since the last completed streaming pass. Starts at
+    /// `f32::MAX` (overdue) so the first Update pass runs immediately
+    /// and adopts upstream's Startup chunks; resets to `0.0` after
+    /// each completed pass, then accumulates `dt` until
+    /// `check_interval_s` elapses.
     elapsed_s: f32,
     /// Chunks that meshed empty at full resolution (air layers of
     /// the static grid); caching them avoids re-meshing air every
@@ -840,6 +841,71 @@ struct StreamState {
     /// to be refreshed on the next pass, even when its `LodBand`
     /// enum is unchanged (the band's metre range moved).
     last_config: Option<ChunkStreamConfig>,
+}
+
+impl Default for StreamState {
+    fn default() -> Self {
+        Self {
+            // Overdue sentinel: the first Update pass runs
+            // immediately to adopt upstream's Startup chunks.
+            elapsed_s: f32::MAX,
+            empty_chunks: HashSet::new(),
+            empty_decimated_chunks: HashSet::new(),
+            last_config: None,
+        }
+    }
+}
+
+/// Advance the chunk-streaming throttle clock by `dt` seconds.
+///
+/// Pure and deterministic: the streaming system previously overloaded
+/// `0.0` as both "just completed a pass" and "first run, overdue", so
+/// every completed pass immediately fired the overdue sentinel on the
+/// next frame and `stream_chunks` ran every frame. Overdue is now an
+/// explicit initial value (`f32::MAX`), and this helper guards the
+/// accumulation:
+/// - a non-finite `elapsed_s` (including `NaN` and infinities) is
+///   treated as overdue and normalized to exactly `f32::MAX`;
+/// - a non-finite or non-positive `dt` leaves `elapsed_s` unchanged
+///   (a zero-length or bogus frame never consumes the throttle);
+/// - otherwise `elapsed_s + dt` saturates to `f32::MAX` instead of
+///   overflowing to infinity.
+pub fn stream_throttle_elapsed(elapsed_s: f32, dt: f32) -> f32 {
+    if !elapsed_s.is_finite() {
+        return f32::MAX;
+    }
+    if !dt.is_finite() || dt <= 0.0 {
+        return elapsed_s;
+    }
+    let next = elapsed_s + dt;
+    if next.is_finite() { next } else { f32::MAX }
+}
+
+/// Whether a throttled chunk-streaming pass is due this frame.
+///
+/// Pure and deterministic. `elapsed_s` is the time accumulated since
+/// the last completed pass (or the `f32::MAX` overdue sentinel on the
+/// very first Update). Returns `true` when:
+/// - `elapsed_s` is non-finite (overdue); or
+/// - `check_interval_s` is non-finite or non-positive (a disabled or
+///   bogus interval never throttles); or
+/// - `elapsed_s >= check_interval_s`.
+///
+/// The old code checked `if elapsed_s == 0.0 { elapsed_s = f32::MAX }`
+/// at the top of `stream_chunks` and reset `elapsed_s = 0.0` after
+/// each completed pass. That sentinel collision re-armed "overdue" on
+/// the very next frame, so the streaming pass ran every frame instead
+/// of once per `check_interval_s` (0.25 s by default). With the
+/// explicit `f32::MAX` initial value, the first pass is still
+/// immediate and later passes only run once the interval elapses.
+pub fn stream_pass_due(elapsed_s: f32, check_interval_s: f32) -> bool {
+    if !elapsed_s.is_finite() {
+        return true;
+    }
+    if !check_interval_s.is_finite() || check_interval_s <= 0.0 {
+        return true;
+    }
+    elapsed_s >= check_interval_s
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -861,13 +927,12 @@ fn stream_chunks(
     // by `sync_config_from_preset`); fall back to the Low defaults
     // if `install` somehow has not run yet.
     let cfg = cfg.as_deref().cloned().unwrap_or_default();
-    if state.elapsed_s == 0.0 {
-        // First run (Local default 0.0): treat as overdue so
-        // upstream's Startup chunks are adopted immediately.
-        state.elapsed_s = f32::MAX;
-    }
-    state.elapsed_s += time.delta_secs();
-    if state.elapsed_s < cfg.check_interval_s {
+    // `StreamState::default()` starts `elapsed_s` at `f32::MAX`
+    // (overdue), so the first pass runs immediately; afterwards each
+    // completed pass resets it to `0.0` and this accumulates `dt`
+    // until `check_interval_s` elapses.
+    state.elapsed_s = stream_throttle_elapsed(state.elapsed_s, time.delta_secs());
+    if !stream_pass_due(state.elapsed_s, cfg.check_interval_s) {
         return;
     }
     // Resources/camera are required; if any is missing (e.g. this
@@ -2775,5 +2840,178 @@ mod tests {
             }
             previous = Some((entity, band));
         }
+    }
+
+    #[test]
+    fn stream_throttle_elapsed_advances_guards_and_saturates() {
+        let close = |a: f32, b: f32| (a - b).abs() <= 1e-6;
+        assert!(close(stream_throttle_elapsed(0.0, 0.1), 0.1));
+        assert!(close(stream_throttle_elapsed(0.1, 0.15), 0.25));
+        assert!(close(stream_throttle_elapsed(0.25, 0.05), 0.30));
+        assert_eq!(stream_throttle_elapsed(f32::MAX, 0.016), f32::MAX);
+
+        for dt in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                stream_throttle_elapsed(0.2, dt).to_bits(),
+                0.2_f32.to_bits(),
+                "dt {dt:?} must leave finite elapsed unchanged"
+            );
+        }
+        for elapsed in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                stream_throttle_elapsed(elapsed, 0.016),
+                f32::MAX,
+                "non-finite elapsed {elapsed:?} normalizes to overdue"
+            );
+            assert_eq!(stream_throttle_elapsed(elapsed, 0.0), f32::MAX);
+        }
+        let saturated = stream_throttle_elapsed(3.0e38, 3.0e38);
+        assert_eq!(saturated, f32::MAX);
+        assert!(saturated.is_finite());
+
+        let first = stream_throttle_elapsed(0.1, 0.016);
+        let second = stream_throttle_elapsed(0.1, 0.016);
+        assert_eq!(first.to_bits(), second.to_bits());
+        assert_eq!(
+            stream_throttle_elapsed(f32::NAN, 0.016).to_bits(),
+            f32::MAX.to_bits()
+        );
+    }
+
+    #[test]
+    fn stream_pass_due_first_pass_overdue_and_throttles_cadence() {
+        assert!(stream_pass_due(f32::MAX, 0.25));
+        assert!(!stream_pass_due(0.0, 0.25));
+        assert!(!stream_pass_due(0.2499, 0.25));
+        assert!(stream_pass_due(0.25, 0.25));
+        assert!(stream_pass_due(0.30, 0.25));
+        assert!(!stream_pass_due(0.49, 0.5));
+        assert!(stream_pass_due(0.5, 0.5));
+
+        // Degenerate intervals never throttle.
+        assert!(stream_pass_due(0.0, 0.0));
+        assert!(stream_pass_due(0.0, -0.25));
+        assert!(stream_pass_due(0.0, f32::NAN));
+        // Non-finite elapsed is always overdue.
+        assert!(stream_pass_due(f32::NAN, 0.25));
+        assert!(stream_pass_due(f32::INFINITY, 0.25));
+        assert!(stream_pass_due(f32::NEG_INFINITY, 0.25));
+
+        // 60 fps cadence: the initial overdue pass runs immediately,
+        // then one pass every 15 frames (15/60 = 0.25 s).
+        let interval = 0.25_f32;
+        let dt = 1.0_f32 / 60.0_f32;
+        let mut elapsed = f32::MAX;
+        let mut passes = 0_u32;
+        let mut due_frames: Vec<u32> = Vec::new();
+        elapsed = stream_throttle_elapsed(elapsed, 0.0);
+        assert!(stream_pass_due(elapsed, interval), "first frame overdue");
+        passes += 1;
+        elapsed = 0.0;
+        for frame in 1..=60 {
+            elapsed = stream_throttle_elapsed(elapsed, dt);
+            let due = stream_pass_due(elapsed, interval);
+            if frame < 15 {
+                assert!(!due, "frame {frame} must stay throttled");
+            }
+            if due {
+                passes += 1;
+                elapsed = 0.0;
+                due_frames.push(frame);
+            }
+            if frame == 15 {
+                assert_eq!(passes, 2, "initial pass plus the frame-15 pass");
+            }
+        }
+        assert_eq!(due_frames, vec![15, 30, 45, 60]);
+        assert_eq!(passes, 5, "1 initial pass plus 4 interval passes");
+
+        // Regression: the old `elapsed == 0.0` sentinel turned the
+        // frame right after a reset into an immediate overdue pass.
+        let mut old_elapsed = 0.0_f32;
+        if old_elapsed == 0.0 {
+            old_elapsed = f32::MAX;
+        }
+        old_elapsed += dt;
+        assert!(
+            old_elapsed >= interval,
+            "old sentinel made the frame after reset due immediately"
+        );
+        assert!(!stream_pass_due(0.0, interval));
+
+        assert_eq!(
+            stream_pass_due(0.25, interval),
+            stream_pass_due(0.25, interval)
+        );
+    }
+
+    #[test]
+    fn stream_chunks_throttles_passes_until_interval_elapses() {
+        use shared::config::QualityPreset;
+
+        let sorted_keys = |app: &mut App| -> Vec<(IVec3, LodBand)> {
+            let rows = managed_chunk_snapshots(app);
+            let mut keys: Vec<(IVec3, LodBand)> = rows.iter().map(|r| (r.coord, r.lod)).collect();
+            keys.sort_by_key(|(coord, _)| (coord.x, coord.y, coord.z));
+            keys
+        };
+
+        // Fresh app, zero elapsed time: the first pass is overdue
+        // (StreamState::default() uses f32::MAX) and spawns chunks
+        // around the camera immediately.
+        let (mut app, camera) = streaming_app(QualityPreset::Low, Vec3::ZERO);
+        assert_eq!(current_config(&mut app).check_interval_s, 0.25);
+        app.update();
+        let initial = {
+            let rows = managed_chunk_snapshots(&mut app);
+            assert!(!rows.is_empty(), "first 0 ms update must spawn chunks");
+            assert_chunk_present(&rows, IVec3::new(0, 0, 0));
+            sorted_keys(&mut app)
+        };
+
+        // Teleport 6 chunks along +X (6 * CHUNK_WORLD_SIZE m): a pass
+        // now would spawn chunks near the new camera position.
+        let shift_chunks = 6;
+        teleport_camera(
+            &mut app,
+            camera,
+            Vec3::new(shift_chunks as f32 * CHUNK_WORLD_SIZE, 0.0, 0.0),
+        );
+
+        // 2 x 50 ms = 0.10 s < 0.25 s: throttled, snapshot unchanged.
+        for step in 0..2 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(50));
+            app.update();
+            assert_eq!(
+                sorted_keys(&mut app),
+                initial,
+                "throttled frame {step} must not restream"
+            );
+        }
+
+        // +200 ms -> 0.30 s >= 0.25 s: the pass runs and adopts the
+        // new camera position.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(200));
+        app.update();
+        let rows = managed_chunk_snapshots(&mut app);
+        assert_ne!(
+            sorted_keys(&mut app),
+            initial,
+            "pass due after the interval must restream"
+        );
+        assert_chunk_present(&rows, IVec3::new(6, 0, 0));
+        assert_chunk_present(&rows, IVec3::new(25, 0, 0));
+
+        // A separate fresh app also spawns on its very first 0 ms update.
+        let (mut fresh, _fresh_cam) =
+            streaming_app(QualityPreset::Low, chunk_center_world(IVec3::new(2, 0, 1)));
+        fresh.update();
+        let fresh_rows = managed_chunk_snapshots(&mut fresh);
+        assert!(!fresh_rows.is_empty());
+        assert_chunk_present(&fresh_rows, IVec3::new(2, 0, 1));
     }
 }
