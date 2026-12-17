@@ -105,7 +105,9 @@ toggles the help overlay alongside the rebindable help key
 OR). Both feed the unchanged `scoreboard_visible` live-match rule and help
 overlay state. The Controls screen lists them (#1120) as `Gamepad info:
 Select: scoreboard / Start: help`, so controller players can discover the
-hold-Select scoreboard and Start help toggle in-game. The in-game help
+hold-Select scoreboard and Start help toggle in-game, and its pointer line
+now reads `Mouse: click to lock / Esc to unlock  |  Gamepad: A locks`
+(#1126, see below). The in-game help
 overlay itself now lists the controller bindings too (#1124): the 7-line
 `help_overlay_text` keeps lines 0-3 (keyboard/mouse and utility keys) and
 the final `gfx:` line unchanged and inserts two fixed gamepad lines
@@ -530,6 +532,32 @@ before Y pick up) and line 5 (D-pad Left/Right cycle weapons, Select
 scoreboard before Start help); line 6 starts `gfx: F2 quality`; no `\r`;
 deterministic repeated equality; custom bindings keep lines 4/5 identical
 with gfx final) added; 1074 tests at merge (1073 baseline + 1).
+
+Controls screen pointer line gamepad lock note (#1126): #1114/#1116 added
+automatic pointer capture with a controller connected and gamepad South
+(A) recapture after `Esc` (the cursor-unlocked resume hint now says
+`CLICK OR PRESS A TO CAPTURE MOUSE` with a controller), but the Controls
+screen still said only `Mouse: click to lock / Esc to unlock`.
+`controls_lines` in `crates/client/src/menu.rs` (~lines 215-238) now
+returns the same 19 lines in the same order, with line ~232 changed from
+`Mouse: click to lock / Esc to unlock` to `Mouse: click to lock / Esc to
+unlock  |  Gamepad: A locks` (two spaces around `|`; all other 18 lines
+and their order are unchanged). The doc comment above `controls_lines`
+(~lines 202-214) now notes that the mouse pointer line also mentions
+gamepad A locks and recaptures the pointer, keeping all existing notes
+(fixed in-game graphics/screenshot hotkeys, gamepad gameplay actions,
+gamepad menu navigation, fixed gamepad utility actions, fixed-order,
+deterministic, one-entry-per-line, read-only). The Controls panel still
+renders `controls_lines(&bindings).join("\n")` (~line 2994) inside the
+auto-sized `panel_node()`, so there is no layout change and no gameplay
+change. Existing controls tests pass unchanged; new test
+`controls_lines_document_pointer_capture_line` (~line 4578) checks the
+exact line appears once plus the tokens `Mouse: click to lock`,
+`Esc to unlock` and `Gamepad: A locks`, that the line sits after the
+`Help: ` line and before the `Gamepad: LeftStick` line, that it is
+single-line (no `\n` or `\r`), deterministic repeated equality, and that
+custom keyboard `KeyBindings` keep the exact fixed line and the same line
+count; 1075 tests at merge (1074 baseline + 1).
 
 ### Test matrices and knobs
 
