@@ -122,14 +122,18 @@
 //! ([`HIGH_CLOUD_GUST_AMP_M`], [`HIGH_CLOUD_GUST_RAD_PER_S`],
 //! 0.39..1.11 m/s), so the clouds subtly speed up and slow down while
 //! always drifting forward. Offsets are wrapped over the same 320 m span
-//! via [`cloud_drift_x`]; mesh data, breath/tint phases, wrap span and
+//! via the smoothstep-eased [`cloud_drift_x_eased`]; the legacy raw
+//! [`cloud_drift_x`] helper stays unchanged for compatibility and tests.
+//! Mesh data, breath/tint phases, wrap span and
 //! the elapsed-0 offset (-160 m) stay unchanged.
 //!
 //! Cloud float and depth sway: both layers also float gently up and down
-//! around their resting height (y = 2.0) via the pure guarded
-//! [`cloud_float_y`]`(t, amp, rate)` helper, which returns `amp * sin(t *
-//! rate)` (non-finite `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`,
-//! periodic `TAU / |rate|`). The low layer floats +/- [`LOW_CLOUD_FLOAT_AMP_M`]
+//! around their resting height (y = 2.0) via the pure guarded eased
+//! [`cloud_float_y_eased`]`(t, amp, rate)` helper, which shapes the raw
+//! `sin(t * rate)` harmonic through a signed cubic smoothstep (zero slope
+//! at crest and trough, faster sweep through the shoulders; non-finite
+//! `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`, periodic `TAU /
+//! |rate|`). The low layer floats +/- [`LOW_CLOUD_FLOAT_AMP_M`]
 //! (0.5 m) at [`LOW_CLOUD_FLOAT_RAD_PER_S`] (0.22 rad/s, ~28.6 s cycle)
 //! and the high layer +/- [`HIGH_CLOUD_FLOAT_AMP_M`] (0.85 m) at
 //! [`HIGH_CLOUD_FLOAT_RAD_PER_S`] (0.18 rad/s, ~34.9 s cycle), written in
@@ -137,16 +141,19 @@
 //! existing x drift/gust offsets, so the layers float out of step with
 //! each other and with the drift. The same [`drift_clouds`] pass also
 //! sways each layer's z gently around its spawn baseline (`centre.z`) via
-//! the pure guarded [`cloud_sway_z`]`(t, amp, rate)` helper, which returns
-//! `amp * cos(t * rate)` (non-finite `t`/`amp`/`rate` -> 0.0, bounded
-//! `[-|amp|, |amp|]`, periodic `TAU / |rate|`). The low layer sways +/-
+//! the pure guarded eased [`cloud_sway_z_eased`]`(t, amp, rate)` helper,
+//! the signed cubic-smoothstep shaping of `amp * cos(t * rate)` (non-finite
+//! `t`/`amp`/`rate` -> 0.0, bounded `[-|amp|, |amp|]`, periodic `TAU /
+//! |rate|`). The low layer sways +/-
 //! [`LOW_CLOUD_SWAY_AMP_M`] (0.35 m) at [`LOW_CLOUD_SWAY_RAD_PER_S`]
 //! (0.17 rad/s, ~37.0 s cycle) and the high layer +/- [`HIGH_CLOUD_SWAY_AMP_M`]
 //! (0.55 m) at [`HIGH_CLOUD_SWAY_RAD_PER_S`] (0.21 rad/s, ~29.9 s cycle),
 //! so z sway is out of step with each other, the y float (0.22/0.18 rad/s)
 //! and the drift; because cosine is quarter-cycle out of phase with the
-//! sine of [`cloud_float_y`], the layers trace a soft ellipse in y/z.
-//! Spawn transforms, breath/tints and wrap stay untouched.
+//! sine of [`cloud_float_y_eased`], the layers trace a soft ellipse in y/z.
+//! The legacy raw [`cloud_float_y`] and [`cloud_sway_z`] helpers stay
+//! unchanged for compatibility and tests. Spawn transforms, breath/tints
+//! and wrap stay untouched.
 //!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
 //! base colour is pulsed every frame by [`breathe_high_clouds`] using
@@ -1294,6 +1301,9 @@ pub fn build_high_cloud_mesh() -> Mesh {
 /// is `base_speed_mps + gust_amp_m * gust_rate_rad_per_s *
 /// cos(elapsed * gust_rate_rad_per_s)`, positive whenever `gust_amp_m *
 /// gust_rate_rad_per_s < base_speed_mps`). Finite and deterministic. Pure.
+/// Legacy raw helper kept unchanged for compatibility and tests; runtime
+/// clouds use [`cloud_drift_offset_eased`].
+#[allow(dead_code)] // legacy raw cloud drift helper kept for compatibility and tests; runtime uses cloud_drift_offset_eased
 pub fn cloud_drift_offset(
     elapsed: f32,
     base_speed_mps: f32,
@@ -1311,6 +1321,39 @@ pub fn cloud_drift_offset(
     e * base_speed_mps + gust_amp_m * (e * gust_rate_rad_per_s).sin()
 }
 
+/// Eased eastward cloud drift offset (m) before wrapping at `elapsed`
+/// seconds: the same linear drift at `base_speed_mps` but with the gust
+/// harmonic shaped through a signed cubic smoothstep. Non-finite `elapsed`
+/// or any non-finite parameter returns `0.0`; negative elapsed clamps to
+/// `0.0`. Otherwise `r = sin(e * gust_rate_rad_per_s)`, the raw weight `w =
+/// (0.5 + 0.5 * r).clamp(0.0, 1.0)` is mapped through `se = w * w * (3.0 -
+/// 2.0 * w)` and signed as `s = 2.0 * se - 1.0`, giving `e * base_speed_mps
+/// + gust_amp_m * s`. The easing has zero slope at the gust crest (`s = 1`)
+/// and trough (`s = -1`) and equals the raw harmonic at crest, trough and
+/// zero crossings, while sweeping faster through the mid-shoulder, so the
+/// gust subtly lingers at its extremes. Gust swing stays bounded by
+/// `+/-|gust_amp_m|`; finite and deterministic. Pure.
+pub fn cloud_drift_offset_eased(
+    elapsed: f32,
+    base_speed_mps: f32,
+    gust_amp_m: f32,
+    gust_rate_rad_per_s: f32,
+) -> f32 {
+    if !elapsed.is_finite()
+        || !base_speed_mps.is_finite()
+        || !gust_amp_m.is_finite()
+        || !gust_rate_rad_per_s.is_finite()
+    {
+        return 0.0;
+    }
+    let e = elapsed.max(0.0);
+    let r = (e * gust_rate_rad_per_s).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let se = w * w * (3.0 - 2.0 * w);
+    let s = 2.0 * se - 1.0;
+    e * base_speed_mps + gust_amp_m * s
+}
+
 /// Wrapped cloud layer X offset (m) around the arena centre at `elapsed`
 /// seconds: [`cloud_drift_offset`]`(elapsed, base_speed_mps, gust_amp_m,
 /// gust_rate_rad_per_s) % wrap_span_m - wrap_span_m * 0.5`, mapping into
@@ -1319,7 +1362,10 @@ pub fn cloud_drift_offset(
 /// or non-positive `wrap_span_m`, returns `0.0` (layer centred). At
 /// `elapsed == 0.0` with a positive span this returns exactly
 /// `-wrap_span_m * 0.5` (-160 m for the 320 m span), matching the
-/// pre-gust initial offset. Finite and deterministic. Pure.
+/// pre-gust initial offset. Finite and deterministic. Pure. Legacy raw
+/// helper kept unchanged for compatibility and tests; runtime clouds use
+/// [`cloud_drift_x_eased`].
+#[allow(dead_code)] // legacy raw wrapped cloud drift kept for compatibility and tests; runtime uses cloud_drift_x_eased
 pub fn cloud_drift_x(
     elapsed: f32,
     base_speed_mps: f32,
@@ -1340,17 +1386,71 @@ pub fn cloud_drift_x(
         - wrap_span_m * 0.5
 }
 
+/// Eased wrapped cloud layer X offset (m) around the arena centre at
+/// `elapsed` seconds: [`cloud_drift_offset_eased`]`(elapsed,
+/// base_speed_mps, gust_amp_m, gust_rate_rad_per_s) % wrap_span_m -
+/// wrap_span_m * 0.5`, the same wrap formula as the unchanged legacy
+/// [`cloud_drift_x`] but on the smoothstep-eased gust curve. Any non-finite
+/// input, or a non-finite or non-positive `wrap_span_m`, returns `0.0`
+/// (layer centred). Matches the legacy wrap at gust peaks and crossings,
+/// and at `elapsed == 0.0` with a positive span returns exactly
+/// `-wrap_span_m * 0.5` (-160 m for the 320 m span). Bounded in
+/// `[-wrap_span_m * 0.5, wrap_span_m * 0.5]`, finite and deterministic.
+/// Pure.
+pub fn cloud_drift_x_eased(
+    elapsed: f32,
+    base_speed_mps: f32,
+    gust_amp_m: f32,
+    gust_rate_rad_per_s: f32,
+    wrap_span_m: f32,
+) -> f32 {
+    if !elapsed.is_finite()
+        || !base_speed_mps.is_finite()
+        || !gust_amp_m.is_finite()
+        || !gust_rate_rad_per_s.is_finite()
+        || !wrap_span_m.is_finite()
+        || wrap_span_m <= 0.0
+    {
+        return 0.0;
+    }
+    cloud_drift_offset_eased(elapsed, base_speed_mps, gust_amp_m, gust_rate_rad_per_s) % wrap_span_m
+        - wrap_span_m * 0.5
+}
+
 /// Vertical cloud-layer float offset (metres) at time `t` seconds: non-finite
 /// `t`, `amp` or `rate` returns 0.0 (no float); otherwise `amp * sin(t *
 /// rate)`, so a layer rises to `+amp` at the crest and sinks to `-amp` at the
 /// trough around its resting height. Always finite, bounded `[-|amp|,
 /// |amp|]`, periodic with period `TAU / |rate|` (constant 0 when `rate` is
-/// 0), deterministic. Pure.
+/// 0), deterministic. Pure. Legacy raw helper kept unchanged for
+/// compatibility and tests; runtime clouds use [`cloud_float_y_eased`].
+#[allow(dead_code)] // legacy raw cloud float kept for compatibility and tests; runtime uses cloud_float_y_eased
 pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32 {
     if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
         return 0.0;
     }
     amp * (t * rate).sin()
+}
+
+/// Eased vertical cloud-layer float offset (metres) at time `t` seconds:
+/// non-finite `t`, `amp` or `rate` returns 0.0 (no float); otherwise the
+/// sine harmonic `r = sin(t * rate)` is shaped through the signed cubic
+/// smoothstep `w = (0.5 + 0.5 * r).clamp(0.0, 1.0)`, `s = 2.0 * (w * w *
+/// (3.0 - 2.0 * w)) - 1.0`, returning `amp * s`. The easing has zero slope
+/// at the crest and trough, equals the raw sine at crest, trough and zero
+/// crossings (so it matches the unchanged legacy [`cloud_float_y`] there),
+/// and sweeps faster through the shoulders for a softer float. Always
+/// finite, bounded `[-|amp|, |amp|]`, periodic with period `TAU / |rate|`
+/// (constant 0 when `rate` is 0), deterministic. Pure.
+pub fn cloud_float_y_eased(t: f32, amp: f32, rate: f32) -> f32 {
+    if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
+        return 0.0;
+    }
+    let r = (t * rate).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let se = w * w * (3.0 - 2.0 * w);
+    let s = 2.0 * se - 1.0;
+    amp * s
 }
 
 /// Horizontal depth (z) sway offset (metres) for a cloud layer at time `t`
@@ -1361,11 +1461,37 @@ pub fn cloud_float_y(t: f32, amp: f32, rate: f32) -> f32 {
 /// phase with [`cloud_float_y`]'s sine, y float and z sway trace a soft
 /// ellipse. Always finite, bounded `[-|amp|, |amp|]`, periodic with period
 /// `TAU / |rate|` (constant `amp` when `rate` is 0), deterministic. Pure.
+/// Legacy raw helper kept unchanged for compatibility and tests; runtime
+/// clouds use [`cloud_sway_z_eased`].
+#[allow(dead_code)] // legacy raw cloud sway kept for compatibility and tests; runtime uses cloud_sway_z_eased
 pub fn cloud_sway_z(t: f32, amp: f32, rate: f32) -> f32 {
     if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
         return 0.0;
     }
     amp * (t * rate).cos()
+}
+
+/// Eased horizontal depth (z) sway offset (metres) for a cloud layer at
+/// time `t` seconds: non-finite `t`, `amp` or `rate` returns 0.0 (no sway);
+/// otherwise the cosine harmonic `r = cos(t * rate)` is shaped through the
+/// signed cubic smoothstep `w = (0.5 + 0.5 * r).clamp(0.0, 1.0)`, `s = 2.0 *
+/// (w * w * (3.0 - 2.0 * w)) - 1.0`, returning `amp * s`. At `t = 0` the raw
+/// cosine is 1 so `s = 1` and sway starts at `+amp`; half a cycle later
+/// `s = -1` gives `-amp`; at the quarter-cycle crossings `s = 0`. Zero
+/// slope at crest and trough while matching the unchanged legacy
+/// [`cloud_sway_z`] at peaks and crossings; still quarter-cycle out of
+/// phase with [`cloud_float_y_eased`] so the layers trace a soft ellipse.
+/// Always finite, bounded `[-|amp|, |amp|]`, periodic with period `TAU /
+/// |rate|` (constant `amp` when `rate` is 0), deterministic. Pure.
+pub fn cloud_sway_z_eased(t: f32, amp: f32, rate: f32) -> f32 {
+    if !t.is_finite() || !amp.is_finite() || !rate.is_finite() {
+        return 0.0;
+    }
+    let r = (t * rate).cos();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let se = w * w * (3.0 - 2.0 * w);
+    let s = 2.0 * se - 1.0;
+    amp * s
 }
 
 /// Linear-HDR RGB tint multiplier for the gradient sky-dome material at
@@ -1400,27 +1526,32 @@ pub fn sky_dome_tint(t: f32) -> [f32; 3] {
 /// past each other and subtly speed up and slow down. Both layers'
 /// instantaneous speeds stay positive (0.2..0.6 m/s low, 0.39..1.11 m/s
 /// high), so neither stalls or reverses. The wrap formula is unchanged
-/// (`(linear drift + gust) % 320 - 160`) and computed via
-/// [`cloud_drift_x`], mapping the offset into -160..160 m around the
-/// grid centre; the wrap pop happens ~150 m away inside linear fog. Both
-/// layers also float gently up and down around their resting height
-/// (y = 2.0) via [`cloud_float_y`]: the low layer +/- 0.5 m at 0.22 rad/s
-/// ([`LOW_CLOUD_FLOAT_AMP_M`], [`LOW_CLOUD_FLOAT_RAD_PER_S`]) and the
-/// high layer +/- 0.85 m at 0.18 rad/s ([`HIGH_CLOUD_FLOAT_AMP_M`],
-/// [`HIGH_CLOUD_FLOAT_RAD_PER_S`]), written as `translation.y = 2.0 +
-/// float` alongside the x drift so the layers float out of step. The same
-/// pass also sways each layer gently in z around its spawn baseline
-/// (`centre.z`) via [`cloud_sway_z`], which returns `amp * cos(t * rate)`:
-/// the low layer +/- 0.35 m at 0.17 rad/s ([`LOW_CLOUD_SWAY_AMP_M`],
-/// [`LOW_CLOUD_SWAY_RAD_PER_S`]) and the high layer +/- 0.55 m at 0.21
-/// rad/s ([`HIGH_CLOUD_SWAY_AMP_M`], [`HIGH_CLOUD_SWAY_RAD_PER_S`]),
-/// written as `translation.z = centre_z + sway`. Because cosine is
-/// quarter-cycle out of phase with the sine of [`cloud_float_y`], the
-/// layers trace a soft ellipse in y/z while remaining out of step with
-/// each other, the y float and the x drift. Spawn transforms, breath/tints
-/// and wrap stay untouched. The marker
-/// components are distinct, so the two `&mut Transform` queries are
-/// disjoint.
+/// (`(linear drift + gust) % 320 - 160`) and computed via the
+/// cubic-smoothstep-eased [`cloud_drift_x_eased`], mapping the offset into
+/// -160..160 m around the grid centre; the wrap pop happens ~150 m away
+/// inside linear fog. The runtime gust uses the signed smoothstep-shaped
+/// harmonic (zero slope at crest and trough, faster sweep through the
+/// shoulders) while the legacy raw [`cloud_drift_x`] helper stays unchanged
+/// for compatibility and tests. Both layers also float gently up and down
+/// around their resting height (y = 2.0) via the eased [`cloud_float_y_eased`]:
+/// the low layer +/- 0.5 m at 0.22 rad/s ([`LOW_CLOUD_FLOAT_AMP_M`],
+/// [`LOW_CLOUD_FLOAT_RAD_PER_S`]) and the high layer +/- 0.85 m at 0.18
+/// rad/s ([`HIGH_CLOUD_FLOAT_AMP_M`], [`HIGH_CLOUD_FLOAT_RAD_PER_S`]),
+/// written as `translation.y = 2.0 + float` alongside the x drift so the
+/// layers float out of step. The same pass also sways each layer gently in
+/// z around its spawn baseline (`centre.z`) via [`cloud_sway_z_eased`], the
+/// smoothstep-eased form of `amp * cos(t * rate)`: the low layer +/- 0.35 m
+/// at 0.17 rad/s ([`LOW_CLOUD_SWAY_AMP_M`], [`LOW_CLOUD_SWAY_RAD_PER_S`])
+/// and the high layer +/- 0.55 m at 0.21 rad/s ([`HIGH_CLOUD_SWAY_AMP_M`],
+/// [`HIGH_CLOUD_SWAY_RAD_PER_S`]), written as `translation.z = centre_z +
+/// sway`. The legacy raw helpers [`cloud_drift_x`], [`cloud_float_y`] and
+/// [`cloud_sway_z`] remain unchanged for compatibility and tests. Because
+/// cosine is quarter-cycle out of phase
+/// with the sine of [`cloud_float_y_eased`], the layers trace a soft
+/// ellipse in y/z while remaining out of step with each other, the y float
+/// and the x drift. Spawn transforms, breath/tints and wrap stay untouched.
+/// The marker components are distinct, so the two `&mut Transform` queries
+/// are disjoint.
 fn drift_clouds(
     time: Res<Time>,
     grid: Option<Res<crate::render::WorldGrid>>,
@@ -1436,24 +1567,25 @@ fn drift_clouds(
         .map(|g| g.0.dims.z as f32 * shared::VOXEL_SIZE * 0.5)
         .unwrap_or(crate::render::ARENA_CENTER.z);
     let elapsed = time.elapsed_secs();
-    let low_offset = cloud_drift_x(
+    let low_offset = cloud_drift_x_eased(
         elapsed,
         LOW_CLOUD_DRIFT_MPS,
         LOW_CLOUD_GUST_AMP_M,
         LOW_CLOUD_GUST_RAD_PER_S,
         CLOUD_DRIFT_WRAP_SPAN_M,
     );
-    let high_offset = cloud_drift_x(
+    let high_offset = cloud_drift_x_eased(
         elapsed,
         HIGH_CLOUD_DRIFT_MPS,
         HIGH_CLOUD_GUST_AMP_M,
         HIGH_CLOUD_GUST_RAD_PER_S,
         CLOUD_DRIFT_WRAP_SPAN_M,
     );
-    let low_float = cloud_float_y(elapsed, LOW_CLOUD_FLOAT_AMP_M, LOW_CLOUD_FLOAT_RAD_PER_S);
-    let high_float = cloud_float_y(elapsed, HIGH_CLOUD_FLOAT_AMP_M, HIGH_CLOUD_FLOAT_RAD_PER_S);
-    let low_sway = cloud_sway_z(elapsed, LOW_CLOUD_SWAY_AMP_M, LOW_CLOUD_SWAY_RAD_PER_S);
-    let high_sway = cloud_sway_z(elapsed, HIGH_CLOUD_SWAY_AMP_M, HIGH_CLOUD_SWAY_RAD_PER_S);
+    let low_float = cloud_float_y_eased(elapsed, LOW_CLOUD_FLOAT_AMP_M, LOW_CLOUD_FLOAT_RAD_PER_S);
+    let high_float =
+        cloud_float_y_eased(elapsed, HIGH_CLOUD_FLOAT_AMP_M, HIGH_CLOUD_FLOAT_RAD_PER_S);
+    let low_sway = cloud_sway_z_eased(elapsed, LOW_CLOUD_SWAY_AMP_M, LOW_CLOUD_SWAY_RAD_PER_S);
+    let high_sway = cloud_sway_z_eased(elapsed, HIGH_CLOUD_SWAY_AMP_M, HIGH_CLOUD_SWAY_RAD_PER_S);
     for mut t in &mut low_clouds {
         t.translation.x = centre_x + low_offset;
         t.translation.y = 2.0 + low_float;
@@ -3707,5 +3839,382 @@ mod tests {
         let low_negative = cloud_sway_z(PI / low_rate, low_amp, low_rate);
         assert!(low_positive > 0.0);
         assert!(low_negative < 0.0);
+    }
+
+    #[test]
+    fn cloud_drift_eased_matches_legacy_at_gust_peaks_and_guards_non_finite() {
+        let low_base = LOW_CLOUD_DRIFT_MPS;
+        let low_amp = LOW_CLOUD_GUST_AMP_M;
+        let low_rate = LOW_CLOUD_GUST_RAD_PER_S;
+        let high_base = HIGH_CLOUD_DRIFT_MPS;
+        let high_amp = HIGH_CLOUD_GUST_AMP_M;
+        let high_rate = HIGH_CLOUD_GUST_RAD_PER_S;
+        let span = CLOUD_DRIFT_WRAP_SPAN_M;
+
+        for (base, amp, rate) in [
+            (low_base, low_amp, low_rate),
+            (high_base, high_amp, high_rate),
+        ] {
+            // Crest, trough and zero crossings of the gust match legacy.
+            for angle in [PI / 2.0, 3.0 * PI / 2.0, 0.0, PI] {
+                let t = angle / rate;
+                let eased = cloud_drift_offset_eased(t, base, amp, rate);
+                let legacy = cloud_drift_offset(t, base, amp, rate);
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "angle {angle}: eased {eased} vs legacy {legacy}"
+                );
+            }
+
+            // Upper shoulder: the eased gust leads the raw sine and stays
+            // within the linear drift plus gust amplitude.
+            let upper_t = (PI / 4.0) / rate;
+            let upper_eased = cloud_drift_offset_eased(upper_t, base, amp, rate);
+            let upper_legacy = cloud_drift_offset(upper_t, base, amp, rate);
+            let upper_linear = upper_t * base;
+            assert!(
+                upper_eased > upper_legacy,
+                "upper shoulder did not lead: eased {upper_eased} legacy {upper_legacy}"
+            );
+            assert!(
+                upper_eased <= upper_linear + amp + 1e-5,
+                "upper shoulder over amp: {upper_eased} vs {}",
+                upper_linear + amp
+            );
+
+            // Lower shoulder: the eased gust lags the raw sine (more negative)
+            // and stays above the linear drift minus gust amplitude.
+            let lower_t = (7.0 * PI / 4.0) / rate;
+            let lower_eased = cloud_drift_offset_eased(lower_t, base, amp, rate);
+            let lower_legacy = cloud_drift_offset(lower_t, base, amp, rate);
+            let lower_linear = lower_t * base;
+            assert!(
+                lower_eased < lower_legacy,
+                "lower shoulder did not lag: eased {lower_eased} legacy {lower_legacy}"
+            );
+            assert!(
+                lower_eased >= lower_linear - amp - 1e-5,
+                "lower shoulder under -amp: {lower_eased} vs {}",
+                lower_linear - amp
+            );
+
+            // Negative elapsed clamps to zero offset.
+            assert_eq!(cloud_drift_offset_eased(-3.0, base, amp, rate), 0.0);
+
+            // Sweep: bounded around the linear drift, finite, deterministic.
+            for i in 0..=200 {
+                let t = i as f32;
+                let a = cloud_drift_offset_eased(t, base, amp, rate);
+                let b = cloud_drift_offset_eased(t, base, amp, rate);
+                let linear = t * base;
+                assert!(a.is_finite(), "non-finite eased offset at t={t}");
+                assert!(
+                    (linear - amp - 1e-4..=linear + amp + 1e-4).contains(&a),
+                    "eased offset out of bounds at t={t}: {a} (linear {linear}, amp {amp})"
+                );
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "non-deterministic offset at t={t}"
+                );
+            }
+        }
+
+        // Non-finite elapsed or any non-finite parameter returns 0.0 exactly.
+        let good = [10.0f32, low_base, low_amp, low_rate];
+        for slot in 0..4 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good;
+                args[slot] = bad;
+                let got = cloud_drift_offset_eased(args[0], args[1], args[2], args[3]);
+                assert_eq!(got, 0.0, "slot {slot} with {bad} returned {got}");
+            }
+        }
+
+        // Wrapped eased drift matches legacy at peaks and crossings.
+        for (base, amp, rate) in [
+            (low_base, low_amp, low_rate),
+            (high_base, high_amp, high_rate),
+        ] {
+            for angle in [PI / 2.0, 3.0 * PI / 2.0, 0.0, PI] {
+                let t = angle / rate;
+                let eased = cloud_drift_x_eased(t, base, amp, rate, span);
+                let legacy = cloud_drift_x(t, base, amp, rate, span);
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "wrapped angle {angle}: eased {eased} vs legacy {legacy}"
+                );
+            }
+            let start = cloud_drift_x_eased(0.0, base, amp, rate, span);
+            assert!((start - (-160.0)).abs() < 1e-5, "start {start}");
+
+            for i in 0..=200 {
+                let t = i as f32;
+                let x = cloud_drift_x_eased(t, base, amp, rate, span);
+                let want = cloud_drift_offset_eased(t, base, amp, rate) % span - span * 0.5;
+                assert!(x.is_finite(), "non-finite wrapped drift at t={t}");
+                assert!(
+                    (x - want).abs() < 1e-5,
+                    "wrapped mismatch at t={t}: {x} vs {want}"
+                );
+                assert!(
+                    (-160.0 - 1e-4..=160.0 + 1e-4).contains(&x),
+                    "wrapped eased drift out of bounds at t={t}: {x}"
+                );
+                let again = cloud_drift_x_eased(t, base, amp, rate, span);
+                assert_eq!(x.to_bits(), again.to_bits(), "non-deterministic x at t={t}");
+            }
+        }
+
+        // Non-finite inputs and non-finite / non-positive spans return 0.0.
+        let good_x = [10.0f32, low_base, low_amp, low_rate, span];
+        for slot in 0..5 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good_x;
+                args[slot] = bad;
+                let got = cloud_drift_x_eased(args[0], args[1], args[2], args[3], args[4]);
+                assert_eq!(got, 0.0, "x slot {slot} with {bad} returned {got}");
+            }
+        }
+        for bad_span in [0.0f32, -320.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = cloud_drift_x_eased(10.0, low_base, low_amp, low_rate, bad_span);
+            assert_eq!(got, 0.0, "span {bad_span} returned {got}");
+        }
+    }
+
+    #[test]
+    fn cloud_float_and_sway_eased_match_legacy_at_peaks_and_guards_non_finite() {
+        let low_float_amp = LOW_CLOUD_FLOAT_AMP_M;
+        let low_float_rate = LOW_CLOUD_FLOAT_RAD_PER_S;
+        let high_float_amp = HIGH_CLOUD_FLOAT_AMP_M;
+        let high_float_rate = HIGH_CLOUD_FLOAT_RAD_PER_S;
+        let low_sway_amp = LOW_CLOUD_SWAY_AMP_M;
+        let low_sway_rate = LOW_CLOUD_SWAY_RAD_PER_S;
+        let high_sway_amp = HIGH_CLOUD_SWAY_AMP_M;
+        let high_sway_rate = HIGH_CLOUD_SWAY_RAD_PER_S;
+
+        // Float: peaks/troughs/crossings match legacy; shoulders are eased.
+        for (amp, rate) in [
+            (low_float_amp, low_float_rate),
+            (high_float_amp, high_float_rate),
+            (-low_float_amp, low_float_rate),
+            (low_float_amp, -low_float_rate),
+        ] {
+            let abs_amp = amp.abs();
+            for (angle, want) in [
+                (PI / 2.0f32, amp),
+                (3.0 * PI / 2.0, -amp),
+                (0.0, 0.0),
+                (PI, 0.0),
+            ] {
+                let t = angle / rate;
+                let eased = cloud_float_y_eased(t, amp, rate);
+                let legacy = cloud_float_y(t, amp, rate);
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "float angle {angle} (amp {amp}, rate {rate}): eased {eased} vs legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "float angle {angle}: eased {eased} vs want {want}"
+                );
+            }
+
+            let upper_t = (PI / 4.0) / rate;
+            let upper_eased = cloud_float_y_eased(upper_t, amp, rate);
+            let upper_legacy = cloud_float_y(upper_t, amp, rate);
+            let upper_mag = upper_eased / amp;
+            let upper_mag_legacy = upper_legacy / amp;
+            assert!(
+                upper_mag > upper_mag_legacy,
+                "float upper shoulder did not lead: eased {upper_eased} legacy {upper_legacy}"
+            );
+            assert!(upper_eased * amp.signum() <= abs_amp + 1e-5);
+
+            let lower_t = (7.0 * PI / 4.0) / rate;
+            let lower_eased = cloud_float_y_eased(lower_t, amp, rate);
+            let lower_legacy = cloud_float_y(lower_t, amp, rate);
+            let lower_mag = lower_eased / amp;
+            let lower_mag_legacy = lower_legacy / amp;
+            assert!(
+                lower_mag < lower_mag_legacy,
+                "float lower shoulder did not lag: eased {lower_eased} legacy {lower_legacy}"
+            );
+            assert!(lower_eased * amp.signum() >= -abs_amp - 1e-5);
+
+            for i in 0..101 {
+                let t = TAU * i as f32 / (100.0 * rate);
+                let a = cloud_float_y_eased(t, amp, rate);
+                let b = cloud_float_y_eased(t, amp, rate);
+                assert!(a.is_finite(), "non-finite eased float at t={t}");
+                assert!(
+                    (-abs_amp - 1e-5..=abs_amp + 1e-5).contains(&a),
+                    "eased float out of bounds at t={t}: {a} (amp {amp})"
+                );
+                assert_eq!(a.to_bits(), b.to_bits(), "non-deterministic float at t={t}");
+            }
+        }
+
+        // Float guards: any non-finite argument returns 0.0 exactly.
+        let good_float = [1.3f32, low_float_amp, low_float_rate];
+        for slot in 0..3 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good_float;
+                args[slot] = bad;
+                let got = cloud_float_y_eased(args[0], args[1], args[2]);
+                assert_eq!(got, 0.0, "float slot {slot} with {bad} returned {got}");
+            }
+        }
+
+        // Sway: t=0 crest +amp, half cycle -amp, quarter/three-quarter crossings 0.
+        for (amp, rate) in [
+            (low_sway_amp, low_sway_rate),
+            (high_sway_amp, high_sway_rate),
+        ] {
+            for (angle, want) in [
+                (0.0f32, amp),
+                (PI, -amp),
+                (PI / 2.0, 0.0),
+                (3.0 * PI / 2.0, 0.0),
+            ] {
+                let t = angle / rate;
+                let eased = cloud_sway_z_eased(t, amp, rate);
+                let legacy = cloud_sway_z(t, amp, rate);
+                assert!(
+                    (eased - legacy).abs() < 1e-5,
+                    "sway angle {angle}: eased {eased} vs legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "sway angle {angle}: eased {eased} vs want {want}"
+                );
+            }
+
+            // From crest toward the first zero crossing the eased magnitude
+            // leads the raw cosine; past the crossing it lags (more negative).
+            let upper_t = (PI / 4.0) / rate;
+            let upper_eased = cloud_sway_z_eased(upper_t, amp, rate);
+            let upper_legacy = cloud_sway_z(upper_t, amp, rate);
+            assert!(
+                upper_eased > upper_legacy,
+                "sway shoulder did not lead: eased {upper_eased} legacy {upper_legacy}"
+            );
+            assert!(upper_eased <= amp + 1e-5);
+            let lower_t = (3.0 * PI / 4.0) / rate;
+            let lower_eased = cloud_sway_z_eased(lower_t, amp, rate);
+            let lower_legacy = cloud_sway_z(lower_t, amp, rate);
+            assert!(
+                lower_eased < lower_legacy,
+                "sway lower shoulder did not lag: eased {lower_eased} legacy {lower_legacy}"
+            );
+            assert!(lower_eased >= -amp - 1e-5);
+
+            for i in 0..101 {
+                let t = TAU * i as f32 / (100.0 * rate);
+                let a = cloud_sway_z_eased(t, amp, rate);
+                let b = cloud_sway_z_eased(t, amp, rate);
+                assert!(a.is_finite(), "non-finite eased sway at t={t}");
+                assert!(
+                    (-amp - 1e-5..=amp + 1e-5).contains(&a),
+                    "eased sway out of bounds at t={t}: {a} (amp {amp})"
+                );
+                assert_eq!(a.to_bits(), b.to_bits(), "non-deterministic sway at t={t}");
+            }
+        }
+
+        // Sway guards: any non-finite argument returns 0.0 exactly.
+        let good_sway = [1.3f32, low_sway_amp, low_sway_rate];
+        for slot in 0..3 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut args = good_sway;
+                args[slot] = bad;
+                let got = cloud_sway_z_eased(args[0], args[1], args[2]);
+                assert_eq!(got, 0.0, "sway slot {slot} with {bad} returned {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_drift_clouds_eased_composition_stays_in_bounds() {
+        let centre_x = 100.0f32;
+        let centre_z = 100.0f32;
+        let span = CLOUD_DRIFT_WRAP_SPAN_M;
+        let layers = [
+            (
+                LOW_CLOUD_DRIFT_MPS,
+                LOW_CLOUD_GUST_AMP_M,
+                LOW_CLOUD_GUST_RAD_PER_S,
+                LOW_CLOUD_FLOAT_AMP_M,
+                LOW_CLOUD_FLOAT_RAD_PER_S,
+                LOW_CLOUD_SWAY_AMP_M,
+                LOW_CLOUD_SWAY_RAD_PER_S,
+            ),
+            (
+                HIGH_CLOUD_DRIFT_MPS,
+                HIGH_CLOUD_GUST_AMP_M,
+                HIGH_CLOUD_GUST_RAD_PER_S,
+                HIGH_CLOUD_FLOAT_AMP_M,
+                HIGH_CLOUD_FLOAT_RAD_PER_S,
+                HIGH_CLOUD_SWAY_AMP_M,
+                HIGH_CLOUD_SWAY_RAD_PER_S,
+            ),
+        ];
+
+        for (base, gust_amp, gust_rate, float_amp, float_rate, sway_amp, sway_rate) in layers {
+            // Elapsed 0: x at start (-160 from centre), y at rest 2.0, z at
+            // the +amp sway crest, matching legacy helpers at t = 0.
+            let offset0 = cloud_drift_x_eased(0.0, base, gust_amp, gust_rate, span);
+            let float0 = cloud_float_y_eased(0.0, float_amp, float_rate);
+            let sway0 = cloud_sway_z_eased(0.0, sway_amp, sway_rate);
+            let x0 = centre_x + offset0;
+            let y0 = 2.0 + float0;
+            let z0 = centre_z + sway0;
+            assert!((x0 - (centre_x - 160.0)).abs() < 1e-4, "x0 {x0}");
+            assert!((y0 - 2.0).abs() < 1e-5, "y0 {y0}");
+            assert!((z0 - (centre_z + sway_amp)).abs() < 1e-5, "z0 {z0}");
+            assert!((cloud_drift_x(0.0, base, gust_amp, gust_rate, span) - (-160.0)).abs() < 1e-4);
+            assert!(cloud_float_y(0.0, float_amp, float_rate).abs() < 1e-5);
+            assert!((cloud_sway_z(0.0, sway_amp, sway_rate) - sway_amp).abs() < 1e-5);
+
+            for elapsed in [0.0f32, 0.7, 5.0, 50.0] {
+                let offset = cloud_drift_x_eased(elapsed, base, gust_amp, gust_rate, span);
+                let float = cloud_float_y_eased(elapsed, float_amp, float_rate);
+                let sway = cloud_sway_z_eased(elapsed, sway_amp, sway_rate);
+                let x = centre_x + offset;
+                let y = 2.0 + float;
+                let z = centre_z + sway;
+                assert!(x.is_finite() && y.is_finite() && z.is_finite());
+                assert!(
+                    (centre_x - 160.0 - 1e-4..=centre_x + 160.0 + 1e-4).contains(&x),
+                    "x out of bounds at elapsed {elapsed}: {x}"
+                );
+                assert!(
+                    (2.0 - float_amp - 1e-5..=2.0 + float_amp + 1e-5).contains(&y),
+                    "y out of bounds at elapsed {elapsed}: {y}"
+                );
+                assert!(
+                    (centre_z - sway_amp - 1e-5..=centre_z + sway_amp + 1e-5).contains(&z),
+                    "z out of bounds at elapsed {elapsed}: {z}"
+                );
+                let x2 = centre_x + cloud_drift_x_eased(elapsed, base, gust_amp, gust_rate, span);
+                let y2 = 2.0 + cloud_float_y_eased(elapsed, float_amp, float_rate);
+                let z2 = centre_z + cloud_sway_z_eased(elapsed, sway_amp, sway_rate);
+                assert_eq!(x.to_bits(), x2.to_bits());
+                assert_eq!(y.to_bits(), y2.to_bits());
+                assert_eq!(z.to_bits(), z2.to_bits());
+            }
+
+            // Legacy helpers still return the raw harmonic at a crest.
+            let crest_t = (PI / 2.0) / gust_rate;
+            let legacy_crest_offset = cloud_drift_offset(crest_t, base, gust_amp, gust_rate);
+            assert!(
+                (legacy_crest_offset - (crest_t * base + gust_amp)).abs() < 1e-4,
+                "legacy crest offset {legacy_crest_offset}"
+            );
+            let float_crest_t = TAU / (4.0 * float_rate);
+            assert!((cloud_float_y(float_crest_t, float_amp, float_rate) - float_amp).abs() < 1e-5);
+            let sway_trough_t = PI / sway_rate;
+            assert!((cloud_sway_z(sway_trough_t, sway_amp, sway_rate) + sway_amp).abs() < 1e-4);
+        }
     }
 }
