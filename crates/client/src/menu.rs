@@ -2360,17 +2360,38 @@ fn reroll_splash_on_main_open(
     }
 }
 
+/// Guarded sine of `t * rate` for main-menu breath phases: `None` when `t`
+/// is non-finite, or when `t * rate` is non-finite or extreme finite
+/// (magnitude at/above half `f32::MAX`, where overflow-equivalent phase
+/// precision is meaningless; note the backdrop rate 0.9 cannot overflow at
+/// `f32::MAX` but still maps extreme timestamps to the neutral fallback).
+/// Otherwise `Some((t * rate).sin())`. Lets callers return their existing
+/// documented non-finite fallback. Pure and deterministic.
+fn guarded_menu_phase_sin(t: f32, rate: f32) -> Option<f32> {
+    if !t.is_finite() {
+        return None;
+    }
+    let phase = t * rate;
+    if phase.is_finite() && phase.abs() < f32::MAX * 0.5 {
+        Some(phase.sin())
+    } else {
+        None
+    }
+}
+
 /// Scale of the main-menu splash text at time `t` seconds: a sine pulse
 /// around 1.0 with amplitude [`SPLASH_PULSE_AMP`] at
-/// [`SPLASH_PULSE_RAD_PER_S`]. Non-finite `t` returns 1.0 (rest scale, no
-/// NaN in the UI transform). Always finite, bounded `1.0 - AMP ..= 1.0 +
-/// AMP`, deterministic. Pure.
+/// [`SPLASH_PULSE_RAD_PER_S`]. Non-finite `t`, or extreme finite `t` whose
+/// phase `t * SPLASH_PULSE_RAD_PER_S` overflows or is overflow-equivalent
+/// (magnitude at/above half `f32::MAX`), returns 1.0 (rest scale, no NaN in
+/// the UI transform). Always finite, bounded `1.0 - AMP ..= 1.0 + AMP`,
+/// deterministic. Pure.
 #[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_scale_eased
 pub fn splash_pulse_scale(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S) else {
         return 1.0;
-    }
-    1.0 + SPLASH_PULSE_AMP * (t * SPLASH_PULSE_RAD_PER_S).sin()
+    };
+    1.0 + SPLASH_PULSE_AMP * sin
 }
 
 /// sRGB colour of the main-menu splash text at time `t` seconds: a sine
@@ -2378,15 +2399,16 @@ pub fn splash_pulse_scale(t: f32) -> f32 {
 /// `s = 0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)` (same phase, so the
 /// scale crest and the brightest tint coincide), interpolating each
 /// channel from [`SPLASH_TINT_BASE_RGB`] (s = 0, trough) to
-/// [`SPLASH_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t` returns the
-/// base tint. Always finite, every channel bounded between base and
-/// crest, deterministic. Pure.
+/// [`SPLASH_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t`, or extreme
+/// finite `t` whose phase overflows or is overflow-equivalent, returns the
+/// base tint. Always finite, every channel bounded between base and crest,
+/// deterministic. Pure.
 #[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_tint_eased
 pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S) else {
         return SPLASH_TINT_BASE_RGB;
-    }
-    let s = 0.5 + 0.5 * (t * SPLASH_PULSE_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     [
         SPLASH_TINT_BASE_RGB[0] + (SPLASH_TINT_CREST_RGB[0] - SPLASH_TINT_BASE_RGB[0]) * s,
         SPLASH_TINT_BASE_RGB[1] + (SPLASH_TINT_CREST_RGB[1] - SPLASH_TINT_BASE_RGB[1]) * s,
@@ -2398,73 +2420,78 @@ pub fn splash_pulse_tint(t: f32) -> [f32; 3] {
 /// [`SPLASH_BASE_ROT_DEG`] plus
 /// `SPLASH_ROT_AMP_DEG * sin(t * SPLASH_PULSE_RAD_PER_S)`, so the tilt
 /// sways in phase with the scale and tint pulse (upright at the crest,
-/// flatter at the trough). Non-finite `t` returns the resting
+/// flatter at the trough). Non-finite `t`, or extreme finite `t` whose
+/// phase overflows or is overflow-equivalent, returns the resting
 /// [`SPLASH_BASE_ROT_DEG`]. Bounded `-16.5..=-11.5`, finite and
 /// deterministic. Pure.
 #[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_rotation_deg_eased
 pub fn splash_pulse_rotation_deg(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S) else {
         return SPLASH_BASE_ROT_DEG;
-    }
-    SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (t * SPLASH_PULSE_RAD_PER_S).sin()
+    };
+    SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * sin
 }
 
 /// Vertical bob (HUD px, positive = up on screen) of the main-menu splash
 /// text at time `t` seconds: `SPLASH_BOB_AMP_PX * sin(t *
 /// SPLASH_PULSE_RAD_PER_S)`, so the splash floats up in phase with the
-/// scale/tint crest and down at the trough. Non-finite `t` returns `0.0`
-/// (rest). Bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX` (2 px),
+/// scale/tint crest and down at the trough. Non-finite `t`, or extreme
+/// finite `t` whose phase overflows or is overflow-equivalent, returns
+/// `0.0` (rest). Bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX` (2 px),
 /// periodic with `TAU / SPLASH_PULSE_RAD_PER_S`, finite and deterministic.
 /// Pure.
 #[allow(dead_code)] // legacy raw splash helpers kept for compatibility and tests; runtime uses splash_pulse_bob_px_eased
 pub fn splash_pulse_bob_px(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S) else {
         return 0.0;
-    }
-    SPLASH_BOB_AMP_PX * (t * SPLASH_PULSE_RAD_PER_S).sin()
+    };
+    SPLASH_BOB_AMP_PX * sin
 }
 
 /// Cubic-smoothstep-eased breath weight of the main-menu splash pulse at
-/// time `t` seconds: non-finite `t` returns 0.5 (midpoint fallback, matching
-/// eased scale 1.0, zero rotation bob and neutral tint); otherwise the raw
-/// sine weight `w = (0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)).clamp(0.0,
-/// 1.0)` is mapped through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`,
-/// so the curve has zero slope at the crest and trough and moves faster
-/// through the shoulders than the raw sine. Equals the raw weight at the
-/// crest, trough and zero crossings, bounded `0.0..=1.0`, deterministic.
-/// Pure.
+/// time `t` seconds: non-finite `t`, or extreme finite `t` whose phase
+/// overflows or is overflow-equivalent, returns 0.5 (midpoint fallback,
+/// matching eased scale 1.0, zero rotation bob and neutral tint); otherwise
+/// the raw sine weight `w = (0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)).
+/// clamp(0.0, 1.0)` is mapped through the cubic smoothstep
+/// `e = w * w * (3.0 - 2.0 * w)`, so the curve has zero slope at the crest
+/// and trough and moves faster through the shoulders than the raw sine.
+/// Equals the raw weight at the crest, trough and zero crossings, bounded
+/// `0.0..=1.0`, deterministic. Pure.
 pub fn splash_breath_weight_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S) else {
         return 0.5;
-    }
-    let w = (0.5 + 0.5 * (t * SPLASH_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     w * w * (3.0 - 2.0 * w)
 }
 
 /// Smoothstep-eased scale of the main-menu splash text at time `t` seconds:
-/// non-finite `t` returns 1.0 (rest scale); otherwise the formula is `1.0 +
-/// SPLASH_PULSE_AMP * (2.0 * splash_breath_weight_eased(t) - 1.0)`, bounded
-/// between `1.0 - SPLASH_PULSE_AMP` and `1.0 + SPLASH_PULSE_AMP` (0.91..=1.09).
-/// Matches the legacy [`splash_pulse_scale`] at the pulse crest, trough and
-/// zero crossings, with zero slope at the crest/trough and a faster, stronger
-/// shoulder on the upper half of the pulse. Always finite, deterministic.
-/// Pure.
+/// non-finite `t`, or extreme finite `t` whose phase overflows or is
+/// overflow-equivalent, returns 1.0 (rest scale); otherwise the formula is
+/// `1.0 + SPLASH_PULSE_AMP * (2.0 * splash_breath_weight_eased(t) - 1.0)`,
+/// bounded between `1.0 - SPLASH_PULSE_AMP` and `1.0 + SPLASH_PULSE_AMP`
+/// (0.91..=1.09). Matches the legacy [`splash_pulse_scale`] at the pulse
+/// crest, trough and zero crossings, with zero slope at the crest/trough and
+/// a faster, stronger shoulder on the upper half of the pulse. Always finite,
+/// deterministic. Pure.
 pub fn splash_pulse_scale_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    if guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S).is_none() {
         return 1.0;
     }
     1.0 + SPLASH_PULSE_AMP * (2.0 * splash_breath_weight_eased(t) - 1.0)
 }
 
 /// Smoothstep-eased sRGB colour of the main-menu splash text at time `t`
-/// seconds: non-finite `t` returns [`SPLASH_TINT_BASE_RGB`]; otherwise each
+/// seconds: non-finite `t`, or extreme finite `t` whose phase overflows or
+/// is overflow-equivalent, returns [`SPLASH_TINT_BASE_RGB`]; otherwise each
 /// channel interpolates from [`SPLASH_TINT_BASE_RGB`] (neutral, weight 0) to
 /// [`SPLASH_TINT_CREST_RGB`] (crest, weight 1) using
 /// `s = splash_breath_weight_eased(t)`. Matches the legacy [`splash_pulse_tint`]
 /// at the crest, trough and zero crossings; every channel bounded between
 /// base and crest, always finite, deterministic. Pure.
 pub fn splash_pulse_tint_eased(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    if guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S).is_none() {
         return SPLASH_TINT_BASE_RGB;
     }
     let s = splash_breath_weight_eased(t);
@@ -2476,7 +2503,8 @@ pub fn splash_pulse_tint_eased(t: f32) -> [f32; 3] {
 }
 
 /// Smoothstep-eased rotation (degrees) of the main-menu splash text at time
-/// `t` seconds: non-finite `t` returns [`SPLASH_BASE_ROT_DEG`]; otherwise
+/// `t` seconds: non-finite `t`, or extreme finite `t` whose phase overflows
+/// or is overflow-equivalent, returns [`SPLASH_BASE_ROT_DEG`]; otherwise
 /// `SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (2.0 *
 /// splash_breath_weight_eased(t) - 1.0)`, so the tilt sways in phase with the
 /// eased scale and tint pulse (upright -11.5 degrees at the crest, flatter
@@ -2484,14 +2512,15 @@ pub fn splash_pulse_tint_eased(t: f32) -> [f32; 3] {
 /// [`splash_pulse_rotation_deg`] at the crest, trough and zero crossings;
 /// bounded `-16.5..=-11.5`, finite, deterministic. Pure.
 pub fn splash_pulse_rotation_deg_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    if guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S).is_none() {
         return SPLASH_BASE_ROT_DEG;
     }
     SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (2.0 * splash_breath_weight_eased(t) - 1.0)
 }
 
 /// Smoothstep-eased vertical bob (HUD px, positive = up on screen) of the
-/// main-menu splash text at time `t` seconds: non-finite `t` returns `0.0`;
+/// main-menu splash text at time `t` seconds: non-finite `t`, or extreme
+/// finite `t` whose phase overflows or is overflow-equivalent, returns `0.0`;
 /// otherwise `SPLASH_BOB_AMP_PX * (2.0 * splash_breath_weight_eased(t) -
 /// 1.0)`, so the splash floats up +2 px at the eased crest and down -2 px at
 /// the trough, in phase with the eased scale, tint and rotation. Matches the
@@ -2499,13 +2528,14 @@ pub fn splash_pulse_rotation_deg_eased(t: f32) -> f32 {
 /// bounded `-SPLASH_BOB_AMP_PX..=SPLASH_BOB_AMP_PX`, finite, deterministic.
 /// Pure.
 pub fn splash_pulse_bob_px_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    if guarded_menu_phase_sin(t, SPLASH_PULSE_RAD_PER_S).is_none() {
         return 0.0;
     }
     SPLASH_BOB_AMP_PX * (2.0 * splash_breath_weight_eased(t) - 1.0)
 }
 
-/// sRGB tint of the main-menu wordmark at time `t` seconds: non-finite `t`
+/// sRGB tint of the main-menu wordmark at time `t` seconds: non-finite `t`,
+/// or extreme finite `t` whose phase overflows or is overflow-equivalent,
 /// returns the base trough tint [`WORDMARK_TINT_BASE_RGB`]; otherwise
 /// `s = 0.5 + 0.5 * sin(t * WORDMARK_BREATH_RAD_PER_S)` and each channel
 /// interpolates linearly from base (s = 0, trough) to crest (s = 1, crest),
@@ -2515,10 +2545,10 @@ pub fn splash_pulse_bob_px_eased(t: f32) -> f32 {
 /// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_tint(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, WORDMARK_BREATH_RAD_PER_S) else {
         return WORDMARK_TINT_BASE_RGB;
-    }
-    let s = 0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     [
         WORDMARK_TINT_BASE_RGB[0] + (WORDMARK_TINT_CREST_RGB[0] - WORDMARK_TINT_BASE_RGB[0]) * s,
         WORDMARK_TINT_BASE_RGB[1] + (WORDMARK_TINT_CREST_RGB[1] - WORDMARK_TINT_BASE_RGB[1]) * s,
@@ -2527,8 +2557,8 @@ pub fn wordmark_tint(t: f32) -> [f32; 3] {
 }
 
 /// Opaque sRGB [`Color`] of the main-menu wordmark at time `t` seconds:
-/// wraps [`wordmark_tint`]`(t)` in `Color::srgb`. Non-finite `t` returns the
-/// base trough tint colour. Pure.
+/// wraps [`wordmark_tint`]`(t)` in `Color::srgb`. Non-finite or extreme
+/// finite `t` returns the base trough tint colour. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_color(t: f32) -> Color {
     let c = wordmark_tint(t);
@@ -2536,7 +2566,8 @@ pub fn wordmark_color(t: f32) -> Color {
 }
 
 /// Scale multiplier for the main-menu wordmark's gentle breath at time `t`
-/// seconds: non-finite `t` returns 1.0 (resting scale); otherwise `1.0 +
+/// seconds: non-finite `t`, or extreme finite `t` whose phase overflows or
+/// is overflow-equivalent, returns 1.0 (resting scale); otherwise `1.0 +
 /// WORDMARK_BREATH_SCALE_AMP * sin(t * WORDMARK_BREATH_RAD_PER_S)`,
 /// oscillating between 0.975 (trough, in step with the base silver-white
 /// tint) and 1.025 (crest, in step with the pure-white wordmark tint).
@@ -2545,26 +2576,28 @@ pub fn wordmark_color(t: f32) -> Color {
 /// `TAU / WORDMARK_BREATH_RAD_PER_S`, deterministic. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn wordmark_breath_scale(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, WORDMARK_BREATH_RAD_PER_S) else {
         return 1.0;
-    }
-    1.0 + WORDMARK_BREATH_SCALE_AMP * (t * WORDMARK_BREATH_RAD_PER_S).sin()
+    };
+    1.0 + WORDMARK_BREATH_SCALE_AMP * sin
 }
 
 /// sRGB tint of the main-menu footer controls hint at time `t` seconds:
-/// non-finite `t` returns the base trough tint [`FOOTER_HINT_TINT_BASE_RGB`];
-/// otherwise `s = 0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)` and
-/// each channel interpolates linearly from base (s = 0, trough) to crest
-/// (s = 1, crest), so the hint breathes gently between muted grey and a
-/// brighter cool grey with t = 0 at the midpoint (0.735, 0.745, 0.79).
-/// Always opaque, finite, each channel bounded between base and crest,
-/// periodic with `TAU / FOOTER_HINT_BREATH_RAD_PER_S`, deterministic. Pure.
+/// non-finite `t`, or extreme finite `t` whose phase overflows or is
+/// overflow-equivalent, returns the base trough tint
+/// [`FOOTER_HINT_TINT_BASE_RGB`]; otherwise
+/// `s = 0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)` and each channel
+/// interpolates linearly from base (s = 0, trough) to crest (s = 1, crest),
+/// so the hint breathes gently between muted grey and a brighter cool grey
+/// with t = 0 at the midpoint (0.735, 0.745, 0.79). Always opaque, finite,
+/// each channel bounded between base and crest, periodic with
+/// `TAU / FOOTER_HINT_BREATH_RAD_PER_S`, deterministic. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_tint(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, FOOTER_HINT_BREATH_RAD_PER_S) else {
         return FOOTER_HINT_TINT_BASE_RGB;
-    }
-    let s = 0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     [
         FOOTER_HINT_TINT_BASE_RGB[0]
             + (FOOTER_HINT_TINT_CREST_RGB[0] - FOOTER_HINT_TINT_BASE_RGB[0]) * s,
@@ -2576,8 +2609,8 @@ pub fn footer_hint_tint(t: f32) -> [f32; 3] {
 }
 
 /// Opaque sRGB [`Color`] of the main-menu footer controls hint at time `t`
-/// seconds: wraps [`footer_hint_tint`]`(t)` in `Color::srgb`. Non-finite `t`
-/// returns the base trough tint colour. Pure.
+/// seconds: wraps [`footer_hint_tint`]`(t)` in `Color::srgb`. Non-finite or
+/// extreme finite `t` returns the base trough tint colour. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_color(t: f32) -> Color {
     let c = footer_hint_tint(t);
@@ -2586,7 +2619,8 @@ pub fn footer_hint_color(t: f32) -> Color {
 
 /// Upward bob offset (HUD px, positive = upward; applied as `-bob` on
 /// `UiTransform.translation` y because negative Y is upward on screen) of
-/// the main-menu footer controls hint at time `t` seconds: non-finite `t`
+/// the main-menu footer controls hint at time `t` seconds: non-finite `t`,
+/// or extreme finite `t` whose phase overflows or is overflow-equivalent,
 /// returns 0.0 (rest); otherwise `s = 0.5 + 0.5 * sin(t *
 /// FOOTER_HINT_BREATH_RAD_PER_S)` (same phase as the tint breath, 0 at the
 /// trough, 1 at the crest) and returns `FOOTER_HINT_BOB_PX * s`, rising from
@@ -2596,30 +2630,33 @@ pub fn footer_hint_color(t: f32) -> Color {
 /// deterministic. Pure.
 #[allow(dead_code)] // legacy raw menu-breath helper kept for compatibility and tests
 pub fn footer_hint_bob_px(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, FOOTER_HINT_BREATH_RAD_PER_S) else {
         return 0.0;
-    }
-    let s = 0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     FOOTER_HINT_BOB_PX * s
 }
 
-/// Alpha of the full-screen menu backdrop overlay at time `t` seconds: non-finite `t`
-/// returns `MENU_BACKDROP_ALPHA_BASE` (0.40) exactly; otherwise
+/// Alpha of the full-screen menu backdrop overlay at time `t` seconds:
+/// non-finite `t`, or extreme finite `t` whose phase overflows or is
+/// overflow-equivalent, returns `MENU_BACKDROP_ALPHA_BASE` (0.40) exactly;
+/// otherwise
 /// `MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()`,
 /// a slow alpha breath bounded `[0.35, 0.45]`, always positive, periodic with period
 /// `TAU / MENU_BACKDROP_BREATH_RAD_PER_S` (~6.98 s), finite and deterministic. Pure.
 pub fn menu_backdrop_alpha(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, MENU_BACKDROP_BREATH_RAD_PER_S) else {
         return MENU_BACKDROP_ALPHA_BASE;
-    }
-    MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()
+    };
+    MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * sin
 }
 
 /// Full `BackgroundColor` for the menu backdrop overlay at time `t` seconds: the fixed
 /// sRGB channels `MENU_BACKDROP_RGB` with alpha [`menu_backdrop_alpha`]`(t)`
-/// (non-finite `t` gives base alpha 0.40 exactly). RGB channels always keep the
-/// original `(0.03, 0.02, 0.015)`; alpha bounded `[0.35, 0.45]`; periodic with
-/// `TAU / MENU_BACKDROP_BREATH_RAD_PER_S`; finite and deterministic. Pure.
+/// (non-finite or extreme finite `t` gives base alpha 0.40 exactly). RGB
+/// channels always keep the original `(0.03, 0.02, 0.015)`; alpha bounded
+/// `[0.35, 0.45]`; periodic with `TAU / MENU_BACKDROP_BREATH_RAD_PER_S`;
+/// finite and deterministic. Pure.
 pub fn menu_backdrop_color(t: f32) -> Color {
     Color::srgba(
         MENU_BACKDROP_RGB[0],
@@ -2638,7 +2675,8 @@ fn smoothstep01(w: f32) -> f32 {
 }
 
 /// Cubic-smoothstep-eased sRGB tint of the main-menu wordmark at time `t`
-/// seconds: non-finite `t` returns the base trough tint
+/// seconds: non-finite `t`, or extreme finite `t` whose phase overflows or
+/// is overflow-equivalent, returns the base trough tint
 /// [`WORDMARK_TINT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
 /// WORDMARK_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the cubic
 /// smoothstep `e = w * w * (3.0 - 2.0 * w)` and each channel interpolates
@@ -2649,10 +2687,10 @@ fn smoothstep01(w: f32) -> f32 {
 /// opaque, finite, each channel bounded between base and crest, deterministic.
 /// Pure.
 pub fn wordmark_tint_eased(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, WORDMARK_BREATH_RAD_PER_S) else {
         return WORDMARK_TINT_BASE_RGB;
-    }
-    let w = (0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = smoothstep01(w);
     [
         WORDMARK_TINT_BASE_RGB[0] + (WORDMARK_TINT_CREST_RGB[0] - WORDMARK_TINT_BASE_RGB[0]) * e,
@@ -2663,14 +2701,16 @@ pub fn wordmark_tint_eased(t: f32) -> [f32; 3] {
 
 /// Opaque sRGB [`Color`] of the smoothstep-eased main-menu wordmark tint at
 /// time `t` seconds: wraps [`wordmark_tint_eased`]`(t)` in `Color::srgb`.
-/// Non-finite `t` returns the base trough tint colour. Pure.
+/// Non-finite or extreme finite `t` returns the base trough tint colour.
+/// Pure.
 pub fn wordmark_color_eased(t: f32) -> Color {
     let c = wordmark_tint_eased(t);
     Color::srgb(c[0], c[1], c[2])
 }
 
 /// Cubic-smoothstep-eased scale multiplier for the main-menu wordmark at time
-/// `t` seconds: non-finite `t` returns 1.0 (resting scale); otherwise the
+/// `t` seconds: non-finite `t`, or extreme finite `t` whose phase overflows
+/// or is overflow-equivalent, returns 1.0 (resting scale); otherwise the
 /// formula is `1.0 + WORDMARK_BREATH_SCALE_AMP * (2.0 * e - 1.0)` with the
 /// smoothstep-eased weight `e` from [`wordmark_tint_eased`], bounded
 /// `0.975..=1.025` (trough at 0.975, crest at 1.025). Has zero slope at the
@@ -2678,16 +2718,17 @@ pub fn wordmark_color_eased(t: f32) -> Color {
 /// [`wordmark_breath_scale`], while matching it at the crest, trough and zero
 /// crossings (1.0 at t = 0). Always finite and positive, deterministic. Pure.
 pub fn wordmark_breath_scale_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, WORDMARK_BREATH_RAD_PER_S) else {
         return 1.0;
-    }
-    let w = (0.5 + 0.5 * (t * WORDMARK_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = smoothstep01(w);
     1.0 + WORDMARK_BREATH_SCALE_AMP * (2.0 * e - 1.0)
 }
 
 /// Cubic-smoothstep-eased sRGB tint of the main-menu footer controls hint at
-/// time `t` seconds: non-finite `t` returns the base trough tint
+/// time `t` seconds: non-finite `t`, or extreme finite `t` whose phase
+/// overflows or is overflow-equivalent, returns the base trough tint
 /// [`FOOTER_HINT_TINT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
 /// FOOTER_HINT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the cubic
 /// smoothstep `e = w * w * (3.0 - 2.0 * w)` and each channel interpolates
@@ -2698,10 +2739,10 @@ pub fn wordmark_breath_scale_eased(t: f32) -> f32 {
 /// opaque, finite, each channel bounded between base and crest, deterministic.
 /// Pure.
 pub fn footer_hint_tint_eased(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, FOOTER_HINT_BREATH_RAD_PER_S) else {
         return FOOTER_HINT_TINT_BASE_RGB;
-    }
-    let w = (0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = smoothstep01(w);
     [
         FOOTER_HINT_TINT_BASE_RGB[0]
@@ -2715,7 +2756,8 @@ pub fn footer_hint_tint_eased(t: f32) -> [f32; 3] {
 
 /// Opaque sRGB [`Color`] of the smoothstep-eased main-menu footer controls
 /// hint tint at time `t` seconds: wraps [`footer_hint_tint_eased`]`(t)` in
-/// `Color::srgb`. Non-finite `t` returns the base trough tint colour. Pure.
+/// `Color::srgb`. Non-finite or extreme finite `t` returns the base trough
+/// tint colour. Pure.
 pub fn footer_hint_color_eased(t: f32) -> Color {
     let c = footer_hint_tint_eased(t);
     Color::srgb(c[0], c[1], c[2])
@@ -2724,26 +2766,28 @@ pub fn footer_hint_color_eased(t: f32) -> Color {
 /// Cubic-smoothstep-eased upward bob offset (HUD px, positive = upward; the
 /// runtime applies it as `-bob` on `UiTransform.translation` y because
 /// negative Y is upward on screen) of the main-menu footer controls hint at
-/// time `t` seconds: non-finite `t` returns 0.0 (rest); otherwise `w = (0.5 +
-/// 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped
-/// through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and the result
-/// is `FOOTER_HINT_BOB_PX * e`, rising from 0 px at the trough to 1.5 px at
-/// the crest with zero slope at both extremes, faster through the shoulders,
-/// and matching the legacy raw [`footer_hint_bob_px`] at the crest, trough and
-/// zero crossings (0.75 px at t = 0). Always finite, bounded
+/// time `t` seconds: non-finite `t`, or extreme finite `t` whose phase
+/// overflows or is overflow-equivalent, returns 0.0 (rest); otherwise
+/// `w = (0.5 + 0.5 * sin(t * FOOTER_HINT_BREATH_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is mapped through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and
+/// the result is `FOOTER_HINT_BOB_PX * e`, rising from 0 px at the trough to
+/// 1.5 px at the crest with zero slope at both extremes, faster through the
+/// shoulders, and matching the legacy raw [`footer_hint_bob_px`] at the crest,
+/// trough and zero crossings (0.75 px at t = 0). Always finite, bounded
 /// `0.0..=FOOTER_HINT_BOB_PX`, non-negative, deterministic. Pure.
 pub fn footer_hint_bob_px_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, FOOTER_HINT_BREATH_RAD_PER_S) else {
         return 0.0;
-    }
-    let w = (0.5 + 0.5 * (t * FOOTER_HINT_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = smoothstep01(w);
     FOOTER_HINT_BOB_PX * e
 }
 
 /// Cubic-smoothstep-eased alpha of the full-screen menu backdrop overlay at
-/// time `t` seconds: non-finite `t` returns `MENU_BACKDROP_ALPHA_BASE` (0.40)
-/// exactly; otherwise `w = (0.5 + 0.5 * sin(t *
+/// time `t` seconds: non-finite `t`, or extreme finite `t` whose phase
+/// overflows or is overflow-equivalent, returns `MENU_BACKDROP_ALPHA_BASE`
+/// (0.40) exactly; otherwise `w = (0.5 + 0.5 * sin(t *
 /// MENU_BACKDROP_BREATH_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the
 /// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and the result is
 /// `MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (2.0 * e - 1.0)`,
@@ -2752,19 +2796,20 @@ pub fn footer_hint_bob_px_eased(t: f32) -> f32 {
 /// [`menu_backdrop_alpha`], while matching it at the crest (0.45), trough
 /// (0.35) and zero crossings (0.40 at t = 0). Finite, deterministic. Pure.
 pub fn menu_backdrop_alpha_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_menu_phase_sin(t, MENU_BACKDROP_BREATH_RAD_PER_S) else {
         return MENU_BACKDROP_ALPHA_BASE;
-    }
-    let w = (0.5 + 0.5 * (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = smoothstep01(w);
     MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (2.0 * e - 1.0)
 }
 
 /// Full `BackgroundColor` for the smoothstep-eased menu backdrop overlay at
 /// time `t` seconds: the fixed sRGB channels `MENU_BACKDROP_RGB` with alpha
-/// [`menu_backdrop_alpha_eased`]`(t)` (non-finite `t` gives base alpha 0.40
-/// exactly). RGB channels always keep the original `(0.03, 0.02, 0.015)`;
-/// alpha bounded `[0.35, 0.45]`; finite and deterministic. Pure.
+/// [`menu_backdrop_alpha_eased`]`(t)` (non-finite or extreme finite `t` gives
+/// base alpha 0.40 exactly). RGB channels always keep the original `(0.03,
+/// 0.02, 0.015)`; alpha bounded `[0.35, 0.45]`; finite and deterministic.
+/// Pure.
 pub fn menu_backdrop_color_eased(t: f32) -> Color {
     Color::srgba(
         MENU_BACKDROP_RGB[0],
@@ -6586,6 +6631,466 @@ mod tests {
                 assert!(tint[2] < mid_tint[2], "falling t={t}: blue {}", tint[2]);
             }
         }
+    }
+
+    #[test]
+    fn splash_and_wordmark_helpers_guard_finite_phase_overflow() {
+        let splash_base = SPLASH_TINT_BASE_RGB;
+        let wordmark_base = WORDMARK_TINT_BASE_RGB;
+        for bad in [f32::MAX, f32::MIN] {
+            let scale = splash_pulse_scale(bad);
+            let scale_eased = splash_pulse_scale_eased(bad);
+            let tint = splash_pulse_tint(bad);
+            let tint_eased = splash_pulse_tint_eased(bad);
+            let rot = splash_pulse_rotation_deg(bad);
+            let rot_eased = splash_pulse_rotation_deg_eased(bad);
+            let bob = splash_pulse_bob_px(bad);
+            let bob_eased = splash_pulse_bob_px_eased(bad);
+            let weight = splash_breath_weight_eased(bad);
+
+            assert_eq!(scale, 1.0, "splash scale bad={bad}");
+            assert_eq!(scale_eased, 1.0, "splash eased scale bad={bad}");
+            assert_eq!(tint, splash_base, "splash tint bad={bad}");
+            assert_eq!(tint_eased, splash_base, "splash eased tint bad={bad}");
+            assert_eq!(rot, SPLASH_BASE_ROT_DEG, "splash rot bad={bad}");
+            assert_eq!(rot_eased, SPLASH_BASE_ROT_DEG, "splash eased rot bad={bad}");
+            assert_eq!(bob, 0.0, "splash bob bad={bad}");
+            assert_eq!(bob_eased, 0.0, "splash eased bob bad={bad}");
+            assert_eq!(weight, 0.5, "splash weight bad={bad}");
+
+            assert!(scale.is_finite() && scale_eased.is_finite());
+            assert!(tint.iter().all(|v| v.is_finite()));
+            assert!(tint_eased.iter().all(|v| v.is_finite()));
+            assert!(rot.is_finite() && rot_eased.is_finite());
+            assert!(bob.is_finite() && bob_eased.is_finite());
+            assert!(weight.is_finite());
+
+            let w_tint = wordmark_tint(bad);
+            let w_tint_eased = wordmark_tint_eased(bad);
+            let w_scale = wordmark_breath_scale(bad);
+            let w_scale_eased = wordmark_breath_scale_eased(bad);
+            assert_eq!(w_tint, wordmark_base, "wordmark tint bad={bad}");
+            assert_eq!(w_tint_eased, wordmark_base, "wordmark eased tint bad={bad}");
+            assert_eq!(w_scale, 1.0, "wordmark scale bad={bad}");
+            assert_eq!(w_scale_eased, 1.0, "wordmark eased scale bad={bad}");
+            assert!(w_tint.iter().all(|v| v.is_finite()));
+            assert!(w_tint_eased.iter().all(|v| v.is_finite()));
+            assert!(w_scale.is_finite() && w_scale_eased.is_finite());
+
+            for color in [wordmark_color(bad), wordmark_color_eased(bad)] {
+                let s = rgba(color);
+                for ch in 0..3 {
+                    assert!(
+                        (s[ch] - wordmark_base[ch]).abs() < 1e-6,
+                        "wordmark color bad={bad} ch {ch}: {} vs {}",
+                        s[ch],
+                        wordmark_base[ch]
+                    );
+                    assert!(s[ch].is_finite(), "wordmark color bad={bad} ch {ch}");
+                }
+                assert!(
+                    (s[3] - 1.0).abs() < 1e-6,
+                    "wordmark alpha bad={bad}: {}",
+                    s[3]
+                );
+            }
+
+            // Deterministic repeat.
+            assert_eq!(scale.to_bits(), splash_pulse_scale(bad).to_bits());
+            assert_eq!(
+                scale_eased.to_bits(),
+                splash_pulse_scale_eased(bad).to_bits()
+            );
+            assert_eq!(
+                tint.map(f32::to_bits),
+                splash_pulse_tint(bad).map(f32::to_bits)
+            );
+            assert_eq!(
+                tint_eased.map(f32::to_bits),
+                splash_pulse_tint_eased(bad).map(f32::to_bits)
+            );
+            assert_eq!(rot.to_bits(), splash_pulse_rotation_deg(bad).to_bits());
+            assert_eq!(
+                rot_eased.to_bits(),
+                splash_pulse_rotation_deg_eased(bad).to_bits()
+            );
+            assert_eq!(bob.to_bits(), splash_pulse_bob_px(bad).to_bits());
+            assert_eq!(
+                bob_eased.to_bits(),
+                splash_pulse_bob_px_eased(bad).to_bits()
+            );
+            assert_eq!(weight.to_bits(), splash_breath_weight_eased(bad).to_bits());
+            assert_eq!(
+                w_tint.map(f32::to_bits),
+                wordmark_tint(bad).map(f32::to_bits)
+            );
+            assert_eq!(
+                w_tint_eased.map(f32::to_bits),
+                wordmark_tint_eased(bad).map(f32::to_bits)
+            );
+            assert_eq!(w_scale.to_bits(), wordmark_breath_scale(bad).to_bits());
+            assert_eq!(
+                w_scale_eased.to_bits(),
+                wordmark_breath_scale_eased(bad).to_bits()
+            );
+            assert_eq!(
+                rgba(wordmark_color(bad)).map(f32::to_bits),
+                rgba(wordmark_color(bad)).map(f32::to_bits)
+            );
+            assert_eq!(
+                rgba(wordmark_color_eased(bad)).map(f32::to_bits),
+                rgba(wordmark_color_eased(bad)).map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn footer_and_backdrop_helpers_guard_finite_phase_overflow() {
+        let footer_base = FOOTER_HINT_TINT_BASE_RGB;
+        let backdrop_rgb = MENU_BACKDROP_RGB;
+        let backdrop_base = MENU_BACKDROP_ALPHA_BASE;
+        for bad in [f32::MAX, f32::MIN] {
+            let f_tint = footer_hint_tint(bad);
+            let f_tint_eased = footer_hint_tint_eased(bad);
+            let f_bob = footer_hint_bob_px(bad);
+            let f_bob_eased = footer_hint_bob_px_eased(bad);
+            assert_eq!(f_tint, footer_base, "footer tint bad={bad}");
+            assert_eq!(f_tint_eased, footer_base, "footer eased tint bad={bad}");
+            assert_eq!(f_bob, 0.0, "footer bob bad={bad}");
+            assert_eq!(f_bob_eased, 0.0, "footer eased bob bad={bad}");
+            assert!(f_tint.iter().all(|v| v.is_finite()));
+            assert!(f_tint_eased.iter().all(|v| v.is_finite()));
+            assert!(f_bob.is_finite() && f_bob_eased.is_finite());
+
+            let footer_color = rgba(footer_hint_color(bad));
+            let footer_color_eased = rgba(footer_hint_color_eased(bad));
+            for s in [footer_color, footer_color_eased] {
+                for ch in 0..3 {
+                    assert!(
+                        (s[ch] - footer_base[ch]).abs() < 1e-6,
+                        "footer color bad={bad} ch {ch}: {} vs {}",
+                        s[ch],
+                        footer_base[ch]
+                    );
+                    assert!(s[ch].is_finite(), "footer color bad={bad} ch {ch}");
+                }
+                assert!(
+                    (s[3] - 1.0).abs() < 1e-6,
+                    "footer alpha bad={bad}: {}",
+                    s[3]
+                );
+            }
+
+            let b_alpha = menu_backdrop_alpha(bad);
+            let b_alpha_eased = menu_backdrop_alpha_eased(bad);
+            assert_eq!(b_alpha, backdrop_base, "backdrop alpha bad={bad}");
+            assert_eq!(
+                b_alpha_eased, backdrop_base,
+                "backdrop eased alpha bad={bad}"
+            );
+            assert!(b_alpha.is_finite() && b_alpha_eased.is_finite());
+
+            let b_color = rgba(menu_backdrop_color(bad));
+            let b_color_eased = rgba(menu_backdrop_color_eased(bad));
+            for s in [b_color, b_color_eased] {
+                for ch in 0..3 {
+                    assert!(
+                        (s[ch] - backdrop_rgb[ch]).abs() < 1e-6,
+                        "backdrop color bad={bad} ch {ch}: {} vs {}",
+                        s[ch],
+                        backdrop_rgb[ch]
+                    );
+                    assert!(s[ch].is_finite(), "backdrop color bad={bad} ch {ch}");
+                }
+                assert!(
+                    (s[3] - backdrop_base).abs() < 1e-6,
+                    "backdrop alpha bad={bad}: {}",
+                    s[3]
+                );
+                assert!(s[3].is_finite(), "backdrop alpha bad={bad}");
+            }
+
+            // Extreme finite timestamps match the NaN fallbacks exactly.
+            assert_eq!(f_tint, footer_hint_tint(f32::NAN));
+            assert_eq!(f_tint_eased, footer_hint_tint_eased(f32::NAN));
+            assert_eq!(f_bob, footer_hint_bob_px(f32::NAN));
+            assert_eq!(f_bob_eased, footer_hint_bob_px_eased(f32::NAN));
+            assert_eq!(footer_color, rgba(footer_hint_color(f32::NAN)));
+            assert_eq!(footer_color_eased, rgba(footer_hint_color_eased(f32::NAN)));
+            assert_eq!(b_alpha, menu_backdrop_alpha(f32::NAN));
+            assert_eq!(b_alpha_eased, menu_backdrop_alpha_eased(f32::NAN));
+            assert_eq!(b_color, rgba(menu_backdrop_color(f32::NAN)));
+            assert_eq!(b_color_eased, rgba(menu_backdrop_color_eased(f32::NAN)));
+
+            // Deterministic repeat.
+            assert_eq!(
+                f_tint.map(f32::to_bits),
+                footer_hint_tint(bad).map(f32::to_bits)
+            );
+            assert_eq!(
+                f_tint_eased.map(f32::to_bits),
+                footer_hint_tint_eased(bad).map(f32::to_bits)
+            );
+            assert_eq!(f_bob.to_bits(), footer_hint_bob_px(bad).to_bits());
+            assert_eq!(
+                f_bob_eased.to_bits(),
+                footer_hint_bob_px_eased(bad).to_bits()
+            );
+            assert_eq!(
+                footer_color.map(f32::to_bits),
+                rgba(footer_hint_color(bad)).map(f32::to_bits)
+            );
+            assert_eq!(
+                footer_color_eased.map(f32::to_bits),
+                rgba(footer_hint_color_eased(bad)).map(f32::to_bits)
+            );
+            assert_eq!(b_alpha.to_bits(), menu_backdrop_alpha(bad).to_bits());
+            assert_eq!(
+                b_alpha_eased.to_bits(),
+                menu_backdrop_alpha_eased(bad).to_bits()
+            );
+            assert_eq!(
+                b_color.map(f32::to_bits),
+                rgba(menu_backdrop_color(bad)).map(f32::to_bits)
+            );
+            assert_eq!(
+                b_color_eased.map(f32::to_bits),
+                rgba(menu_backdrop_color_eased(bad)).map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn menu_breath_helpers_preserve_normal_finite_values() {
+        let t = 0.37_f32;
+        let lerp3 = |base: [f32; 3], crest: [f32; 3], s: f32| -> [f32; 3] {
+            [
+                base[0] + (crest[0] - base[0]) * s,
+                base[1] + (crest[1] - base[1]) * s,
+                base[2] + (crest[2] - base[2]) * s,
+            ]
+        };
+        let near = |got: f32, want: f32, what: &str| {
+            assert!((got - want).abs() < 1e-6, "{what}: got {got}, want {want}");
+        };
+        let near3 = |got: [f32; 3], want: [f32; 3], what: &str| {
+            for ch in 0..3 {
+                assert!(
+                    (got[ch] - want[ch]).abs() < 1e-6,
+                    "{what} ch {ch}: got {}, want {}",
+                    got[ch],
+                    want[ch]
+                );
+            }
+        };
+
+        // Splash legacy formulas at a normal finite time.
+        let splash_sin = (t * SPLASH_PULSE_RAD_PER_S).sin();
+        near(
+            splash_pulse_scale(t),
+            1.0 + SPLASH_PULSE_AMP * splash_sin,
+            "splash scale",
+        );
+        let splash_s = 0.5 + 0.5 * splash_sin;
+        near3(
+            splash_pulse_tint(t),
+            lerp3(SPLASH_TINT_BASE_RGB, SPLASH_TINT_CREST_RGB, splash_s),
+            "splash tint",
+        );
+        near(
+            splash_pulse_rotation_deg(t),
+            SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * splash_sin,
+            "splash rotation",
+        );
+        near(
+            splash_pulse_bob_px(t),
+            SPLASH_BOB_AMP_PX * splash_sin,
+            "splash bob",
+        );
+
+        // Splash eased formulas.
+        let splash_weight = splash_breath_weight_eased(t);
+        near3(
+            splash_pulse_tint_eased(t),
+            lerp3(SPLASH_TINT_BASE_RGB, SPLASH_TINT_CREST_RGB, splash_weight),
+            "splash eased tint",
+        );
+        near(
+            splash_pulse_scale_eased(t),
+            1.0 + SPLASH_PULSE_AMP * (2.0 * splash_weight - 1.0),
+            "splash eased scale",
+        );
+        near(
+            splash_pulse_rotation_deg_eased(t),
+            SPLASH_BASE_ROT_DEG + SPLASH_ROT_AMP_DEG * (2.0 * splash_weight - 1.0),
+            "splash eased rotation",
+        );
+        near(
+            splash_pulse_bob_px_eased(t),
+            SPLASH_BOB_AMP_PX * (2.0 * splash_weight - 1.0),
+            "splash eased bob",
+        );
+
+        // Wordmark legacy and eased formulas.
+        let wordmark_sin = (t * WORDMARK_BREATH_RAD_PER_S).sin();
+        near3(
+            wordmark_tint(t),
+            lerp3(
+                WORDMARK_TINT_BASE_RGB,
+                WORDMARK_TINT_CREST_RGB,
+                0.5 + 0.5 * wordmark_sin,
+            ),
+            "wordmark tint",
+        );
+        near(
+            wordmark_breath_scale(t),
+            1.0 + WORDMARK_BREATH_SCALE_AMP * wordmark_sin,
+            "wordmark scale",
+        );
+        let wordmark_w = (0.5 + 0.5 * wordmark_sin).clamp(0.0, 1.0);
+        let wordmark_e = wordmark_w * wordmark_w * (3.0 - 2.0 * wordmark_w);
+        let eased_wordmark_tint = wordmark_tint_eased(t);
+        assert!(eased_wordmark_tint.iter().all(|v| v.is_finite()));
+        near3(
+            eased_wordmark_tint,
+            lerp3(WORDMARK_TINT_BASE_RGB, WORDMARK_TINT_CREST_RGB, wordmark_e),
+            "wordmark eased tint",
+        );
+        let eased_wordmark_scale = wordmark_breath_scale_eased(t);
+        assert!(eased_wordmark_scale.is_finite());
+        near(
+            eased_wordmark_scale,
+            1.0 + WORDMARK_BREATH_SCALE_AMP * (2.0 * wordmark_e - 1.0),
+            "wordmark eased scale",
+        );
+
+        // Footer legacy and eased formulas.
+        let footer_sin = (t * FOOTER_HINT_BREATH_RAD_PER_S).sin();
+        let footer_s = 0.5 + 0.5 * footer_sin;
+        near3(
+            footer_hint_tint(t),
+            lerp3(
+                FOOTER_HINT_TINT_BASE_RGB,
+                FOOTER_HINT_TINT_CREST_RGB,
+                footer_s,
+            ),
+            "footer tint",
+        );
+        near(
+            footer_hint_bob_px(t),
+            FOOTER_HINT_BOB_PX * footer_s,
+            "footer bob",
+        );
+        let footer_w = footer_s.clamp(0.0, 1.0);
+        let footer_e = footer_w * footer_w * (3.0 - 2.0 * footer_w);
+        let footer_tint_eased = footer_hint_tint_eased(t);
+        assert!(footer_tint_eased.iter().all(|v| v.is_finite()));
+        near3(
+            footer_tint_eased,
+            lerp3(
+                FOOTER_HINT_TINT_BASE_RGB,
+                FOOTER_HINT_TINT_CREST_RGB,
+                footer_e,
+            ),
+            "footer eased tint",
+        );
+        let footer_bob_eased = footer_hint_bob_px_eased(t);
+        assert!(footer_bob_eased.is_finite());
+        near(
+            footer_bob_eased,
+            FOOTER_HINT_BOB_PX * footer_e,
+            "footer eased bob",
+        );
+
+        // Backdrop legacy and eased formulas.
+        let backdrop_sin = (t * MENU_BACKDROP_BREATH_RAD_PER_S).sin();
+        let backdrop_alpha = menu_backdrop_alpha(t);
+        assert!(backdrop_alpha.is_finite());
+        near(
+            backdrop_alpha,
+            MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * backdrop_sin,
+            "backdrop alpha",
+        );
+        let backdrop_w = (0.5 + 0.5 * backdrop_sin).clamp(0.0, 1.0);
+        let backdrop_e = backdrop_w * backdrop_w * (3.0 - 2.0 * backdrop_w);
+        let backdrop_alpha_eased = menu_backdrop_alpha_eased(t);
+        assert!(backdrop_alpha_eased.is_finite());
+        near(
+            backdrop_alpha_eased,
+            MENU_BACKDROP_ALPHA_BASE + MENU_BACKDROP_BREATH_AMP * (2.0 * backdrop_e - 1.0),
+            "backdrop eased alpha",
+        );
+
+        // t = 0 still yields the documented midpoints and rest values.
+        assert_eq!(splash_pulse_scale(0.0), 1.0);
+        near3(
+            splash_pulse_tint(0.0),
+            lerp3(SPLASH_TINT_BASE_RGB, SPLASH_TINT_CREST_RGB, 0.5),
+            "splash tint at 0",
+        );
+        assert_eq!(splash_pulse_rotation_deg(0.0), SPLASH_BASE_ROT_DEG);
+        assert_eq!(splash_pulse_bob_px(0.0), 0.0);
+        assert_eq!(splash_breath_weight_eased(0.0), 0.5);
+        assert_eq!(splash_pulse_scale_eased(0.0), 1.0);
+        near3(
+            splash_pulse_tint_eased(0.0),
+            lerp3(SPLASH_TINT_BASE_RGB, SPLASH_TINT_CREST_RGB, 0.5),
+            "splash eased tint at 0",
+        );
+        assert_eq!(splash_pulse_rotation_deg_eased(0.0), SPLASH_BASE_ROT_DEG);
+        assert_eq!(splash_pulse_bob_px_eased(0.0), 0.0);
+        near3(
+            wordmark_tint(0.0),
+            lerp3(WORDMARK_TINT_BASE_RGB, WORDMARK_TINT_CREST_RGB, 0.5),
+            "wordmark tint at 0",
+        );
+        assert_eq!(wordmark_breath_scale(0.0), 1.0);
+        near3(
+            wordmark_tint_eased(0.0),
+            lerp3(WORDMARK_TINT_BASE_RGB, WORDMARK_TINT_CREST_RGB, 0.5),
+            "wordmark eased tint at 0",
+        );
+        assert_eq!(wordmark_breath_scale_eased(0.0), 1.0);
+        near3(
+            footer_hint_tint(0.0),
+            lerp3(FOOTER_HINT_TINT_BASE_RGB, FOOTER_HINT_TINT_CREST_RGB, 0.5),
+            "footer tint at 0",
+        );
+        near(footer_hint_bob_px(0.0), 0.75, "footer bob at 0");
+        near3(
+            footer_hint_tint_eased(0.0),
+            lerp3(FOOTER_HINT_TINT_BASE_RGB, FOOTER_HINT_TINT_CREST_RGB, 0.5),
+            "footer eased tint at 0",
+        );
+        near(footer_hint_bob_px_eased(0.0), 0.75, "footer eased bob at 0");
+        assert_eq!(menu_backdrop_alpha(0.0), MENU_BACKDROP_ALPHA_BASE);
+        assert_eq!(menu_backdrop_alpha_eased(0.0), MENU_BACKDROP_ALPHA_BASE);
+
+        // Deterministic repeat at a normal finite time.
+        assert_eq!(
+            splash_pulse_scale(t).to_bits(),
+            splash_pulse_scale(t).to_bits()
+        );
+        assert_eq!(
+            splash_pulse_tint(t).map(f32::to_bits),
+            splash_pulse_tint(t).map(f32::to_bits)
+        );
+        assert_eq!(
+            wordmark_tint_eased(t).map(f32::to_bits),
+            wordmark_tint_eased(t).map(f32::to_bits)
+        );
+        assert_eq!(
+            wordmark_breath_scale_eased(t).to_bits(),
+            wordmark_breath_scale_eased(t).to_bits()
+        );
+        assert_eq!(
+            footer_hint_tint_eased(t).map(f32::to_bits),
+            footer_hint_tint_eased(t).map(f32::to_bits)
+        );
+        assert_eq!(
+            menu_backdrop_alpha_eased(t).to_bits(),
+            menu_backdrop_alpha_eased(t).to_bits()
+        );
     }
 
     #[test]
