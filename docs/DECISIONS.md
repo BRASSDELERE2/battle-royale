@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1120)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1122)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9252,6 +9252,26 @@
   `In-game keys:`, deterministic, single-line, custom keyboard bindings
   leave it fixed and keep line count) added; 1072 tests at merge (1071
   baseline + 1).
+- **Distinct zone warning alert sound (#1122)**: `audio.rs` bug fix: after
+  #1105 excluded both critical alerts `SfxEvent::LowHealth` and
+  `SfxEvent::ZoneWarning` from variation (always neutral pitch 1.0, gain
+  0.0 dB, variant 0), both still mapped to `"sfx/bong_001.ogg"` in
+  `ProcessedCue::asset_path`, so the low-health warning and the
+  zone-shrink warning were literally indistinguishable by ear. `asset_path`
+  (~line 1356) now keeps `SfxEvent::LowHealth => "sfx/bong_001.ogg"`
+  unchanged and changes `SfxEvent::ZoneWarning => "sfx/error_001.ogg"`
+  (Kenney Interface Sounds error tone), with a comment (~lines 1438-1441)
+  explaining that both alerts skip variation so each needs its own asset
+  to stay distinguishable. `SfxEvent::PurchaseFail => n4("error")` is
+  unchanged (variant 0 still resolves to `"sfx/error_001.ogg"`; sharing
+  the generic error bank is fine), and priorities/groups/variation/loudness
+  are unchanged (LowHealth remains Critical, ZoneWarning High). Test
+  `alert_cues_use_distinct_assets` (~line 3299: LowHealth
+  `Some("sfx/bong_001.ogg")`, ZoneWarning `Some("sfx/error_001.ogg")`,
+  both `Some` and distinct, deterministic, variant-independent across
+  variants 0..=5 for both alerts, PurchaseFail still
+  `Some("sfx/error_001.ogg")`) added; existing audio tests pass unchanged;
+  1073 tests at merge (1072 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

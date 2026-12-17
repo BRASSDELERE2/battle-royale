@@ -4773,7 +4773,11 @@ Working, in the current build:
   dry-fire click on an empty or reloading trigger pull, reload start/end
   on the local timer edges, weapon equip on switches (optimistic local
   switch plus authoritative sync without double-playing), zone warning
-  when the zone shrinks, a countdown tick when the lobby enters
+  when the zone shrinks (a distinct Kenney interface error tone,
+  `sfx/error_001.ogg`, since #1122, while the low-health warning keeps
+  the `sfx/bong_001.ogg` bong; both skip variation per #1105 so they play
+  at neutral pitch/gain and variant 0 yet stay distinguishable by ear), a
+  countdown tick when the lobby enters
   countdown, victory/defeat stingers on match end, impacts, hitmarkers,
   grapple attach, death and purchases, a spatial loot-drop sound where a
   picked-up crate vanishes (local and remote) and a confirmation pluck
@@ -5041,7 +5045,9 @@ Working, in the current build:
   loops, `VictoryStinger`, `DefeatStinger` and `Countdown`, so the
   critical warning cues `SfxEvent::LowHealth` (repeated low-health bong,
   accelerating cadence from #1093) and `SfxEvent::ZoneWarning` (zone
-  shrink warning; both mapped to `sfx/bong_001.ogg`, ~lines 1438/1441)
+  shrink warning; both mapped to `sfx/bong_001.ogg` at the time, ~lines
+  1438/1441; #1122 later gives ZoneWarning its own `sfx/error_001.ogg`
+  while LowHealth keeps the bong)
   still took random pitch/gain jitter (±5% pitch / ±1 dB gain) and
   variant picks on each play, so repeated warnings could sound slightly
   different and harder to recognise. The match now also excludes
@@ -5275,6 +5281,27 @@ Working, in the current build:
   tokens, ordering after `Gamepad menus:` and before `In-game keys:`,
   deterministic, single-line, custom keyboard bindings leave it fixed and
   keep the same line count) added; 1072 tests at merge (1071 baseline + 1).
+- Distinct zone warning alert sound (#1122): `crates/client/src/audio.rs`
+  bug fix: #1105 excluded both critical alerts `SfxEvent::LowHealth` and
+  `SfxEvent::ZoneWarning` from variation (always neutral pitch 1.0, gain
+  0.0 dB, variant 0), but both still mapped to the same
+  `"sfx/bong_001.ogg"` in `ProcessedCue::asset_path`, so the low-health
+  warning and the zone-shrink warning were literally indistinguishable by
+  ear. `asset_path` (~line 1356) now keeps
+  `SfxEvent::LowHealth => "sfx/bong_001.ogg"` unchanged and changes
+  `SfxEvent::ZoneWarning => "sfx/error_001.ogg"` (Kenney Interface Sounds
+  error tone), with a comment (~lines 1438-1441) explaining that both
+  alerts skip variation so each needs its own asset to stay
+  distinguishable. `SfxEvent::PurchaseFail => n4("error")` is unchanged
+  (variant 0 still resolves to `"sfx/error_001.ogg"`; sharing the generic
+  error bank is fine), and priorities/groups/variation/loudness are
+  unchanged (LowHealth remains Critical, ZoneWarning High). Test
+  `alert_cues_use_distinct_assets` (~line 3299) added: LowHealth asset
+  `Some("sfx/bong_001.ogg")`, ZoneWarning asset
+  `Some("sfx/error_001.ogg")`, both `Some` and distinct, repeated lookups
+  deterministic, variant-independent across variants 0..=5 for both
+  alerts, and PurchaseFail still `Some("sfx/error_001.ogg")`. Existing
+  audio tests pass unchanged; 1073 tests at merge (1072 baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
