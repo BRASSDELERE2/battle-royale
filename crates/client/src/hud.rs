@@ -7865,6 +7865,31 @@ pub fn grapple_line_color_at_eased(phase: GrapplePhase, rejected_timer: f32, t: 
     grapple_ready_pulse_color_eased(t)
 }
 
+/// Remote player ids that transitioned from observed-alive to dead between
+/// two health snapshots.
+///
+/// A remote is reported only when it appears in `current` with health `0`
+/// and also has an entry in `prev` whose previous health was greater than
+/// `0`. A remote seen for the first time in `current` with health `0`
+/// (missing from `prev`, such as when joining a live match or when a remote
+/// reappears with a fresh id) is treated as already dead on first sighting
+/// and never produces an elimination line. Remotes already at `0` in `prev`,
+/// remotes missing from `current` (removed players), live survivors, and
+/// health rises are likewise ignored. The returned ids are sorted ascending
+/// for deterministic feed emission. Pure.
+pub fn remote_eliminations(
+    prev: &std::collections::HashMap<u16, u8>,
+    current: &std::collections::HashMap<u16, u8>,
+) -> Vec<u16> {
+    let mut died: Vec<u16> = current
+        .iter()
+        .filter(|(id, hp)| **hp == 0 && prev.get(id).is_some_and(|previous| *previous > 0))
+        .map(|(id, _)| *id)
+        .collect();
+    died.sort_unstable();
+    died
+}
+
 /// Kill-feed line for a local floor-loot pickup.
 ///
 /// `notice` is `LocalPlayer.pickup_notice` (bumped once per accepted local
@@ -8940,18 +8965,12 @@ fn update_hud(
     {
         // In-place prev-health sync (no per-frame clone): collect deaths
         // first, then update the map.
-        let mut died: Vec<u16> = Vec::new();
-        for (id, h) in remotes.health.iter() {
-            if *h == 0 && hud.prev_remote_health.get(id).copied().unwrap_or(1) > 0 {
-                died.push(*id);
-            }
-        }
+        let died = remote_eliminations(&hud.prev_remote_health, &remotes.health);
         for (id, h) in remotes.health.iter() {
             hud.prev_remote_health.insert(*id, *h);
         }
         hud.prev_remote_health
             .retain(|id, _| remotes.health.contains_key(id));
-        died.sort_unstable();
         for id in died {
             feed_push(
                 &mut hud.feed,
@@ -11660,6 +11679,49 @@ mod tests {
             pickup_feed_line(7, 3, "Rifle"),
             Some((7, "Picked up Rifle".to_string()))
         );
+    }
+
+    #[test]
+    fn remote_eliminations_require_previously_seen_alive() {
+        let prev: HashMap<u16, u8> = [(1, 50), (2, 0)].into_iter().collect();
+        let current: HashMap<u16, u8> = [(1, 0), (2, 0), (3, 0)].into_iter().collect();
+        // 1 died with a previously observed positive health; 2 was already
+        // dead; 3 is first-seen dead and must not feed a bogus elimination.
+        assert_eq!(remote_eliminations(&prev, &current), vec![1]);
+    }
+
+    #[test]
+    fn remote_eliminations_ignore_survivors_rises_and_removed_players() {
+        let prev: HashMap<u16, u8> = [(1, 50), (2, 10), (3, 5)].into_iter().collect();
+        let current: HashMap<u16, u8> = [(1, 60), (2, 10)].into_iter().collect();
+        // 1 rose, 2 stayed alive, 3 was removed from the snapshot: none die.
+        assert!(remote_eliminations(&prev, &current).is_empty());
+
+        // Any positive previous health counts as alive, even the minimum 1.
+        let prev: HashMap<u16, u8> = [(4, 1)].into_iter().collect();
+        let current: HashMap<u16, u8> = [(4, 0)].into_iter().collect();
+        assert_eq!(remote_eliminations(&prev, &current), vec![4]);
+    }
+
+    #[test]
+    fn remote_eliminations_sorted_deterministic_and_guarded() {
+        let prev: HashMap<u16, u8> = [(9, 100), (2, 1), (5, 0)].into_iter().collect();
+        let current: HashMap<u16, u8> = [(9, 0), (2, 0), (5, 0), (7, 0), (8, 1)]
+            .into_iter()
+            .collect();
+        // 2 and 9 died, returned in ascending id order regardless of hash
+        // iteration order; 5 was already dead, 7 is first-seen dead, 8 lives.
+        let got = remote_eliminations(&prev, &current);
+        assert_eq!(got, vec![2, 9]);
+        for _ in 0..8 {
+            assert_eq!(remote_eliminations(&prev, &current), got);
+        }
+
+        // Empty snapshots never report deaths.
+        let empty = HashMap::new();
+        assert!(remote_eliminations(&empty, &empty).is_empty());
+        assert!(remote_eliminations(&prev, &empty).is_empty());
+        assert!(remote_eliminations(&empty, &current).is_empty());
     }
 
     #[test]
