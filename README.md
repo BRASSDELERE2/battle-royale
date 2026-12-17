@@ -983,8 +983,8 @@ in-flight reload 1.0 cleared to 0.0 on the death tick emits `None`;
 `ReloadEnd`; alive cancel and alive natural completion still emit
 `Some(false)`; stale alive-to-dead edge suppressed) added; existing tests
 unchanged; 1091 tests at merge (1089 baseline + 2). The same dead-state
-audio gate was later applied to the slide-end cloth foley in #1161 below
-(see the #1161 entry).
+audio gate was later applied to the slide-end cloth foley in #1161 below and
+the authoritative equip cue in #1166 below (see those entries).
 
 Help overlay toggle gated to gameplay (#1145): #1118 made gamepad Start
 (just-pressed) toggle the in-game help overlay alongside the rebindable
@@ -1284,8 +1284,10 @@ predicted.move_state != MoveState::Sliding` was true and `fixed_tick`
 pushed `SfxEvent::SlideEnd` (cloth foley, `sfx/rpg_cloth{1..4}.ogg` per
 #472) while the player was dead — a dead-state audio cue analogous to the
 death-cancelled reload audio fixed in #1143 (and the timer cancel in
-#1132). Adds documented public pure `slide_end_cue(prev: MoveState, now:
-MoveState, alive: bool) -> bool` (~lines 2621-2635, function at ~line
+#1132), and in the same family as the authoritative equip-cue gate added
+later in #1166 below. Adds documented public pure
+`slide_end_cue(prev: MoveState, now: MoveState, alive: bool) -> bool`
+(~lines 2621-2635, function at ~line
 2633 right after `entered_move_state`): returns `alive && prev ==
 MoveState::Sliding && now != MoveState::Sliding`. Dead players never emit
 `SlideEnd` (Sliding -> Dead and every dead pair return false); alive
@@ -1361,7 +1363,72 @@ delta ~0; sweep positivity/r>=g>=b/determinism),
 `sun_pulse_eased_composed_scale_stays_in_bounds` (~line 2756: sweep bounds,
 t=0 equals 1.0, crest/trough parity with legacy composed, shoulder eased >
 legacy, determinism). 1107 tests at merge (1104 baseline + 3; rebased onto
-a88a8ee).
+a88a8ee). The same easing pattern was later applied to the zone-wall alpha
+breathing pulses in #1165 below (see the #1165 entry).
+
+Eased zone-wall alpha breathing pulses (#1165): `crates/client/src/zone_fx.rs`
+graphics polish: the zone-wall material alpha breathing previously used the
+raw sine pulses (`wall_alpha_pulse` outside 0.65..=1.0 at
+`ZONE_WALL_PULSE_RAD_PER_S` 5.0, `wall_inside_pulse` gentle inside breath
+0.88..=1.0 at `ZONE_WALL_INSIDE_RAD_PER_S` 0.9, linearly mixed by
+`wall_shimmer_alpha_blend` using the eased danger blend), so crest/trough
+had abrupt slope shoulders — the same pattern as the eased sun-disc pulse
+in #1163. Runtime now uses cubic-smoothstep-eased display curves
+`e = s*s*(3 - 2s)` on the raw normalized sine phase `s = 0.5 + 0.5 *
+sin(t * rate)` clamped 0..=1, giving zero slope at crest/trough and a
+faster upper shoulder while matching the legacy curves at crest, trough
+and midpoint crossings (`s` = 1, 0, 0.5). New documented pure public
+helpers right after `wall_shimmer_alpha_blend` (~line 382):
+`wall_alpha_pulse_eased(t, outside)` (~line 417): non-finite `t` or
+`!outside` -> 1.0; else eased outside pulse bounded [0.65, 1.0], periodic
+`TAU / 5.0`, finite, deterministic. `wall_inside_pulse_eased(t)` (~line
+439): non-finite `t` -> 1.0; else eased inside breath bounded [0.88, 1.0],
+periodic `TAU / 0.9`. `wall_shimmer_alpha_blend_eased(t, blend)` (~line
+461): same guards and blend semantics as legacy `wall_shimmer_alpha_blend`
+(non-finite `t` -> 1.0 for any blend; non-finite `blend` -> 0.0 inside
+eased breath; finite blend clamped 0..=1; `b <= 0` inside eased, `b >= 1`
+outside eased, linear interpolation between), bounded [0.65, 1.0]. Runtime
+wiring `update_zone_wall` (~line 926):
+`wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)` for runtime
+`alpha` (was `wall_shimmer_alpha_blend`); `wall_base_color_flash_breath`
+already takes `alpha` as an argument and has no internal pulse, so no
+eased tint helper was needed; tint, flash and height-breath math
+unchanged. Module header, `wall_danger_blend_eased` and `update_zone_wall`
+docs updated to note eased runtime pulses and the unchanged legacy raw
+helpers; legacy helper bodies/signatures and constants unchanged. Tests
+added (3):
+`wall_alpha_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 1517), `wall_inside_pulse_eased_bounds_and_guards` (~line 1568),
+`wall_shimmer_alpha_blend_eased_blends_bounds_and_guards` (~line 1611);
+1110 tests at merge (1107 baseline + 3; rebased onto 761a828).
+
+Dead-state equip cue suppressed (#1166): `crates/client/src/game.rs` bug
+fix: the `net_recv` `WeaponState` arm played `SfxEvent::Equip` whenever
+the authoritative equipped id differed from the locally predicted weapon
+(`weapon_equip_changed`), even while the local player was dead
+(`local.state.alive == false`) — e.g. a respawn loadout reset sending
+`WeaponState` while dead produced an equip click while dead, the same
+dead-state audio family as reload cues (#1128/#1132/#1143) and slide-end
+foley (#1161). Adds documented public pure
+`equip_audio_cue(prev_id: &str, new_id: &str, alive: bool) -> bool`
+(~lines 2614-2628, fn at ~line 2626 right after `weapon_equip_changed`):
+returns `alive && weapon_equip_changed(prev_id, new_id)`; dead players
+never emit the cue, alive behaviour is exactly `weapon_equip_changed`.
+Runtime wiring `net_recv` `WeaponState` arm (~lines 3911-3924):
+`let equip_changed = equip_audio_cue(&local.weapon.id, &equipped,
+local.state.alive);` before `local.apply_weapon_state(&equipped,
+&previous, &slots);`, which still applies the authoritative inventory
+unconditionally, then `if equip_changed {
+audio_q.push_event(SfxEvent::Equip); }` (was the raw
+`weapon_equip_changed` check); comment added. Optimistic equip cues in
+`fixed_tick` are already gated by `can_interact = !menu_open && alive`
+and alive authoritative syncs are unchanged; `weapon_equip_changed` is
+unchanged and its test `weapon_equip_changed_edges` unchanged; docs on
+`weapon_equip_changed` / the `WeaponState` arm updated. Tests added (2):
+`equip_audio_cue_suppresses_dead_authoritative_equips` (~line 13628),
+`dead_weapon_state_sync_is_silent_but_alive_sync_emits` (~line 13659);
+1109 tests at merge on its base 761a828 (1107 baseline + 2); main 430a01a
+now carries #1165 (+3) + #1166 (+2) = 1112 tests expected.
 
 ### Test matrices and knobs
 
@@ -4540,7 +4607,17 @@ Working, in the current build:
   `wall_shimmer_alpha_blend` using the same eased danger blend as the tint
   (out-of-range blend clamped, non-finite blend falling back to the inside
   breath, non-finite time constant 1.0), so tint and pulse transition
-  together when crossing the zone boundary;
+  together when crossing the zone boundary; since #1165 the runtime alpha
+  instead uses `wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)`
+  (~line 926), which linearly interpolates the cubic-smoothstep-eased
+  `wall_inside_pulse_eased(t)` and `wall_alpha_pulse_eased(t, true)` with
+  the same guards and blend semantics (non-finite `t` -> 1.0, non-finite
+  `blend` -> inside eased breath, clamp 0..=1, bounded [0.65, 1.0],
+  `e = s*s*(3 - 2s)` on the clamped raw sine phase `s`, zero slope at
+  crest/trough, matching the legacy pulses at crest/trough/midpoint
+  crossings), while the legacy raw `wall_shimmer_alpha_blend`,
+  `wall_alpha_pulse` and `wall_inside_pulse` helpers stay unchanged for
+  compatibility/tests;
   the raw danger blend in the `Local<f32>` state is still stepped linearly
   each frame via `wall_danger_blend_step` at `ZONE_WALL_DANGER_FADE_PER_S`
   (4.0/s, step timing and target unchanged), and `update_zone_wall` now
@@ -4555,14 +4632,17 @@ Working, in the current build:
   danger so the tint and pulse-strength crossfade eases in and out instead
   of stepping linearly; `update_zone_wall` computes
   `let danger = wall_danger_blend_eased(*blend);` right after the raw step
-  and passes `danger` to both `wall_shimmer_alpha_blend(time.elapsed_secs(),
-  danger)` and `wall_base_color_flash_breath(danger, alpha, flash,
-  time.elapsed_secs())`, so tint and pulse still transition together,
-  while hidden-wall handling, height breath, flash timers, transform writes
-  and material change checks are untouched and the legacy linear helpers
-  (`wall_danger_blend_step`, `wall_tint_rgb_blend`, `wall_tint_breath_scale`,
-  `wall_shimmer_alpha_blend`, `wall_base_color_flash_breath`, ...) keep
-  their bodies and signatures unchanged;
+  and passes `danger` to both
+  `wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)` (#1165,
+  was `wall_shimmer_alpha_blend`) and `wall_base_color_flash_breath(danger,
+  alpha, flash, time.elapsed_secs())`, so tint and pulse still transition
+  together, while hidden-wall handling, height breath, flash timers,
+  transform writes and material change checks are untouched and the legacy
+  linear helpers (`wall_danger_blend_step`, `wall_tint_rgb_blend`,
+  `wall_tint_breath_scale`, `wall_shimmer_alpha_blend`,
+  `wall_base_color_flash_breath`, ...) keep their bodies and signatures
+  unchanged (the legacy raw pulse helpers `wall_alpha_pulse` /
+  `wall_inside_pulse` also stay unchanged);
   while the wall is shown and the zone radius shrinks (a decrease beyond
   `ZONE_WALL_CLOSE_EPS_M = 1e-4` m between shown frames),
   `update_zone_wall` tops up a 0.6 s (`ZONE_WALL_CLOSE_FLASH_S`)
