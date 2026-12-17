@@ -274,7 +274,11 @@
 //! mode (`auto`/`semi` via [`fire_mode_label`]), reload seconds
 //! (sanitised via [`pickup_prompt_reload_s`]) and the weapon's headshot
 //! multiplier (`{hs:.1}x head`, sanitised via
-//! [`pickup_prompt_headshot_mult`]).
+//! [`pickup_prompt_headshot_mult`]). At runtime the HUD calls
+//! [`loot_pickup_prompt_hint`] instead, which swaps the leading `[E]` for
+//! `[E / Y]` while a gamepad is connected so controller players can discover
+//! the North (Y on Xbox) pickup button; keyboard-only players still see
+//! `[E]`.
 //!
 //! Muzzle flash: the single pooled muzzle `PointLight` takes its colour from
 //! [`muzzle_light_color`], its reach from [`muzzle_light_range`] and its peak
@@ -953,6 +957,24 @@ pub fn loot_pickup_prompt(def: &shared::data::WeaponDef) -> String {
         def.mag_size,
         fire_mode_label(def.automatic),
     )
+}
+
+/// HUD pickup prompt for a floor-loot weapon, adapted to the active input:
+/// when `gamepad_connected` is false this returns [`loot_pickup_prompt`]
+/// unchanged (`[E] Pick up ...`); when true the single leading `[E]` key
+/// prefix is replaced by `[E / Y]` (`[E / Y] Pick up ...`) so controller
+/// players can discover the gamepad North (Y on Xbox) pickup button. All
+/// guards and normalisation (trimmed name, id fallback, damage * pellets,
+/// reload and headshot sanitisation) are inherited from
+/// [`loot_pickup_prompt`]; output is always single-line deterministic ASCII
+/// text. Pure.
+pub fn loot_pickup_prompt_hint(def: &shared::data::WeaponDef, gamepad_connected: bool) -> String {
+    let prompt = loot_pickup_prompt(def);
+    if gamepad_connected {
+        prompt.replacen("[E]", "[E / Y]", 1)
+    } else {
+        prompt
+    }
 }
 
 /// Display name for a floor-loot weapon id: the matching [`weapon_catalog`]
@@ -2793,6 +2815,9 @@ fn fixed_tick(
     // WeaponState / LootPickupResult. The local equip below is an
     // optimistic prediction corrected by that reply; the prompt uses
     // the shared LOOT_PICKUP_RANGE_M so it agrees with the server gate.
+    // The prompt is built via `loot_pickup_prompt_hint`: it shows `[E]`
+    // when only keyboard/mouse is present and `[E / Y]` while a gamepad
+    // is connected, matching the E / North (Y) pickup binding below.
     {
         let mut nearest_loot: Option<(u32, String, f32)> = None;
         for item in &local.loot_items {
@@ -2807,10 +2832,13 @@ fn fixed_tick(
             }
         }
         let can_interact = !menu_open && local.state.alive;
+        // Show the gamepad pickup hint (`[E / Y]`) whenever a controller is
+        // connected; keyboard-only players keep the `[E]` prompt unchanged.
+        let pad_connected = gamepads.iter().next().is_some();
         local.interact_prompt = if can_interact {
             match &nearest_loot {
                 Some((_, wid, d)) if *d <= LOOT_PICKUP_RANGE_M => {
-                    loot_pickup_prompt(&local.weapon_def(wid))
+                    loot_pickup_prompt_hint(&local.weapon_def(wid), pad_connected)
                 }
                 _ => String::new(),
             }
@@ -19258,6 +19286,88 @@ mod tests {
         )));
         let rifle_hs = pickup_prompt_headshot_mult(rifle.headshot_mult);
         assert!(rifle_prompt.ends_with(&format!("s reload, {rifle_hs:.1}x head)")));
+    }
+
+    #[test]
+    fn loot_pickup_prompt_hint_shows_gamepad_y_only_when_connected() {
+        let gun = |id: &str, name: &str, damage: f32, pellets: u32, mag_size: u32| WeaponDef {
+            id: id.to_string(),
+            name: name.to_string(),
+            damage,
+            headshot_mult: 2.0,
+            fire_interval_s: 0.1,
+            mag_size,
+            reload_s: 1.5,
+            range_m: 100.0,
+            pellets,
+            automatic: true,
+        };
+        let g = gun("test", "Test Gun", 12.5, 2, 24);
+        let legacy = "[E] Pick up Test Gun (24 mag, 25 dmg, auto, 1.5s reload, 2.0x head)";
+        let with_pad = "[E / Y] Pick up Test Gun (24 mag, 25 dmg, auto, 1.5s reload, 2.0x head)";
+        assert_eq!(loot_pickup_prompt_hint(&g, false), legacy);
+        assert_eq!(loot_pickup_prompt_hint(&g, false), loot_pickup_prompt(&g));
+        assert_eq!(loot_pickup_prompt_hint(&g, true), with_pad);
+        assert_eq!(
+            loot_pickup_prompt_hint(&g, true),
+            loot_pickup_prompt(&g).replacen("[E]", "[E / Y]", 1)
+        );
+        assert!(loot_pickup_prompt_hint(&g, true).contains("Y"));
+        assert!(!loot_pickup_prompt_hint(&g, false).contains('Y'));
+        for connected in [false, true] {
+            let got = loot_pickup_prompt_hint(&g, connected);
+            assert!(!got.contains('\n') && !got.contains('\r'));
+            assert!(got.is_ascii(), "non-ascii prompt {got:?}");
+            assert_eq!(got, loot_pickup_prompt_hint(&g, connected));
+        }
+        // Non-finite / empty guard case inherits all sanitisation from
+        // `loot_pickup_prompt`.
+        let def = WeaponDef {
+            id: "fallback_id".to_string(),
+            name: String::new(),
+            damage: f32::NAN,
+            headshot_mult: f32::NAN,
+            fire_interval_s: 0.1,
+            mag_size: 12,
+            reload_s: -1.0,
+            range_m: 100.0,
+            pellets: 0,
+            automatic: false,
+        };
+        let base = loot_pickup_prompt(&def);
+        assert_eq!(loot_pickup_prompt_hint(&def, false), base);
+        assert_eq!(
+            loot_pickup_prompt_hint(&def, true),
+            base.replacen("[E]", "[E / Y]", 1)
+        );
+        assert!(loot_pickup_prompt_hint(&def, true).starts_with("[E / Y] Pick up fallback_id ("));
+        for connected in [false, true] {
+            let got = loot_pickup_prompt_hint(&def, connected);
+            assert!(!got.contains('\n') && !got.contains('\r'));
+            assert!(!got.contains("NaN") && !got.contains("inf"));
+            assert_eq!(got, loot_pickup_prompt_hint(&def, connected));
+        }
+    }
+
+    #[test]
+    fn loot_pickup_prompt_hint_matches_catalog_weapons() {
+        let catalog = weapon_catalog();
+        assert!(!catalog.is_empty());
+        for w in &catalog {
+            let base = loot_pickup_prompt(w);
+            let with_pad = base.replacen("[E]", "[E / Y]", 1);
+            let hint_off = loot_pickup_prompt_hint(w, false);
+            let hint_on = loot_pickup_prompt_hint(w, true);
+            assert_eq!(hint_off, base, "weapon {} false branch", w.id);
+            assert_eq!(hint_on, with_pad, "weapon {} true branch", w.id);
+            assert!(hint_on.starts_with("[E / Y] Pick up "), "{}", w.id);
+            assert!(hint_on.starts_with("[E / Y] "), "{}", w.id);
+            assert!(!hint_on.contains('\n') && !hint_on.contains('\r'));
+            assert_eq!(hint_on, loot_pickup_prompt_hint(w, true));
+            assert_eq!(hint_off, loot_pickup_prompt_hint(w, false));
+            assert_ne!(hint_on, hint_off);
+            assert_eq!(hint_on.len(), hint_off.len() + 4, "weapon {}", w.id);
+        }
     }
 
     #[test]
