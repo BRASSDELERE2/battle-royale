@@ -7896,9 +7896,10 @@ pub fn own_kill_feed_line(weapon_name: &str) -> String {
 /// How the local kill count changed since the HUD last observed it.
 /// `Resync` marks a downward jump (a `MatchStart` reset of `local.kills` to
 /// zero), which updates the tracked counter silently; `Kill` marks an
-/// increase, which updates the counter and pushes the own-kill feed line
-/// naming the equipped weapon via [`own_kill_feed_line`] (plain `You > kill
-/// confirmed` fallback for an empty or whitespace-only weapon name).
+/// increase, which updates the counter and pushes one own-kill feed line per
+/// kill (see [`kills_feed_count`]) naming the equipped weapon via
+/// [`own_kill_feed_line`] (plain `You > kill confirmed` fallback for an empty
+/// or whitespace-only weapon name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KillsDelta {
     None,
@@ -7917,6 +7918,16 @@ pub fn kills_delta(prev: u32, cur: u32) -> KillsDelta {
     } else {
         KillsDelta::None
     }
+}
+
+/// Number of own-kill feed rows to push for an increase from `prev` to `cur`.
+/// Returns `cur - prev` when `cur > prev`, and 0 for equal counts, decreases
+/// or resyncs (including a match reset from any count to zero). Mirrors
+/// [`kills_delta`]: positive exactly when `kills_delta(prev, cur)` is
+/// [`KillsDelta::Kill`], so a multi-kill jump between observed frames yields
+/// one row per confirmed kill instead of a single collapsed row.
+pub fn kills_feed_count(prev: u32, cur: u32) -> u32 {
+    cur.saturating_sub(prev)
 }
 
 fn feed_push(feed: &mut VecDeque<(FeedKind, String, f32)>, kind: FeedKind, msg: String) {
@@ -8915,17 +8926,23 @@ fn update_hud(
     }
     // `MatchStart` resets `local.kills` to 0 in game.rs, so a downward jump
     // resyncs `prev_kills` silently (no feed line) and the next match's first
-    // own kill feeds normally. The own-kill line names the equipped weapon
-    // (`You > {WEAPON} > kill confirmed`, plain fallback when unnamed).
+    // own kill feeds normally. A jump of more than one kill between observed
+    // frames (multi-kill shot or several events drained in one frame) pushes
+    // one own-kill row per confirmed kill via `kills_feed_count`, still capped
+    // at `FEED_MAX` by `feed_push`. The own-kill line names the equipped
+    // weapon (`You > {WEAPON} > kill confirmed`, plain fallback when unnamed).
     match kills_delta(hud.prev_kills, local.kills) {
         KillsDelta::Resync => hud.prev_kills = local.kills,
         KillsDelta::Kill => {
+            let count = kills_feed_count(hud.prev_kills, local.kills);
             hud.prev_kills = local.kills;
-            feed_push(
-                &mut hud.feed,
-                FeedKind::OwnKill,
-                own_kill_feed_line(&local.weapon.name),
-            );
+            for _ in 0..count {
+                feed_push(
+                    &mut hud.feed,
+                    FeedKind::OwnKill,
+                    own_kill_feed_line(&local.weapon.name),
+                );
+            }
         }
         KillsDelta::None => {}
     }
@@ -10299,6 +10316,86 @@ mod tests {
         assert_eq!(frac(-5.0, 100.0), 0.0);
         assert_eq!(frac(10.0, 0.0), 0.0);
         assert_eq!(frac(f32::NAN, 100.0), 0.0);
+    }
+
+    #[test]
+    fn kills_feed_count_matches_single_multi_and_boundary_jumps() {
+        assert_eq!(kills_feed_count(0, 1), 1);
+        assert_eq!(kills_feed_count(2, 5), 3);
+        assert_eq!(kills_feed_count(4, 4), 0);
+        assert_eq!(kills_feed_count(4, 0), 0);
+        assert_eq!(kills_feed_count(u32::MAX - 2, u32::MAX), 2);
+        assert_eq!(kills_feed_count(u32::MAX, 0), 0);
+        assert_eq!(kills_feed_count(0, u32::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn kills_feed_count_agrees_with_kills_delta_kill() {
+        let values = [0u32, 1, 2, 3, 7, 42, u32::MAX - 1, u32::MAX];
+        for &prev in &values {
+            for &cur in &values {
+                let is_kill = kills_delta(prev, cur) == KillsDelta::Kill;
+                let count = kills_feed_count(prev, cur);
+                assert_eq!(is_kill, count > 0, "prev={prev} cur={cur}");
+                if is_kill {
+                    assert_eq!(count, cur - prev, "prev={prev} cur={cur}");
+                } else {
+                    assert_eq!(count, 0, "prev={prev} cur={cur}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_kill_jump_pushes_one_feed_row_per_kill_and_caps() {
+        fn step(
+            feed: &mut VecDeque<(FeedKind, String, f32)>,
+            prev: &mut u32,
+            cur: u32,
+            weapon: &str,
+        ) {
+            match kills_delta(*prev, cur) {
+                KillsDelta::Resync => *prev = cur,
+                KillsDelta::Kill => {
+                    let count = kills_feed_count(*prev, cur);
+                    *prev = cur;
+                    for _ in 0..count {
+                        feed_push(feed, FeedKind::OwnKill, own_kill_feed_line(weapon));
+                    }
+                }
+                KillsDelta::None => {}
+            }
+        }
+
+        let mut feed = VecDeque::new();
+        feed_push(&mut feed, FeedKind::Pickup, "older pickup".to_string());
+        let mut prev = 1u32;
+        // Jump of 3 kills in one frame pushes 3 OwnKill rows above the old row.
+        step(&mut feed, &mut prev, 4, "Rifle");
+        assert_eq!(prev, 4);
+        assert_eq!(feed.len(), 4);
+        let rows: Vec<(FeedKind, &str)> = feed
+            .iter()
+            .map(|(kind, msg, _)| (*kind, msg.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (FeedKind::OwnKill, "You > RIFLE > kill confirmed"),
+                (FeedKind::OwnKill, "You > RIFLE > kill confirmed"),
+                (FeedKind::OwnKill, "You > RIFLE > kill confirmed"),
+                (FeedKind::Pickup, "older pickup"),
+            ]
+        );
+
+        // A larger second burst (6 kills) pushes 6 more rows; FEED_MAX caps the
+        // feed to the newest rows, dropping the older pickup and prior burst.
+        step(&mut feed, &mut prev, 10, "SMG");
+        assert_eq!(prev, 10);
+        assert_eq!(feed.len(), FEED_MAX);
+        assert!(feed.iter().all(|(kind, msg, _)| {
+            *kind == FeedKind::OwnKill && msg.as_str() == "You > SMG > kill confirmed"
+        }));
     }
 
     #[test]
