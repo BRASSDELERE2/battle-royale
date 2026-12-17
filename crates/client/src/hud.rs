@@ -60,9 +60,12 @@
 //! compatibility and tests), weapon equip toast, death
 //! screen, F1 debug, help overlay (toggled by the rebindable help key or
 //! gamepad Start just-pressed via [`help_toggle_requested`]; the seven-line
-//! overlay lists keyboard/mouse and utility keys on its first four lines, two
-//! fixed gamepad lines next — LeftStick move / RightStick look / RB fire /
-//! LB grapple / LT sprint / A jump / B slide / X reload / Y pick up, then
+//! overlay lists keyboard/mouse and utility keys on its first four lines — its
+//! pointer line notes `click: lock mouse (or pad A)  Esc: unlock`, so mouse
+//! click and gamepad South (A) both lock/recapture the pointer while Esc
+//! unlocks it — two fixed gamepad lines next — LeftStick move / RightStick
+//! look / RB fire / LB grapple / LT sprint / A jump / B slide / X reload /
+//! Y pick up, then
 //! D-pad Left/Right cycle weapons / Select scoreboard / Start help — and
 //! closes with the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
@@ -3300,17 +3303,21 @@ pub fn resume_hint_text(gamepad_connected: bool) -> &'static str {
 
 /// Text of the H toggled in-game help overlay (7 newline-separated lines),
 /// with the rebindable movement and action keys spliced in from `bindings`.
-/// Lines 0-3 hold the keyboard/mouse controls and fixed utility keys; the
-/// fixed utility-key line lists `F10: HUD  F11: fullscreen  F12: screenshot`
-/// in that order. Lines 4-5 are the fixed gamepad controls: `pad: LeftStick
-/// move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide
-/// X reload  Y pick up`, then `pad: D-pad Left/Right cycle weapons  Select
+/// Lines 0-3 hold the keyboard/mouse controls and fixed utility keys; line 3
+/// (the pointer/utility line) starts with `click: lock mouse (or pad A)  Esc:
+/// unlock` so controller players see that a mouse click or gamepad South (A)
+/// locks/recaptures the pointer while Esc unlocks it, followed by the
+/// rebindable debug/help keys and the fixed utility keys `F10: HUD  F11:
+/// fullscreen  F12: screenshot` in that order. Lines 4-5 are the fixed
+/// gamepad controls: `pad: LeftStick move  RightStick look  RB fire  LB
+/// grapple  LT sprint  A jump  B slide  X reload  Y pick up`, then `pad:
+/// D-pad Left/Right cycle weapons  Select
 /// scoreboard  Start help`. The final line (line 6) lists the graphics/audio
 /// hotkeys `F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8
 /// audio debug` in that order. Pure.
 pub fn help_overlay_text(bindings: &KeyBindings) -> String {
     format!(
-        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\npad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up\npad: D-pad Left/Right cycle weapons  Select scoreboard  Start help\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
+        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse (or pad A)  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\npad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up\npad: D-pad Left/Right cycle weapons  Select scoreboard  Start help\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
         bindings.forward,
         bindings.back,
         bindings.left,
@@ -23055,6 +23062,75 @@ mod tests {
         assert!(custom_text.ends_with(
             "gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug"
         ));
+    }
+
+    #[test]
+    fn help_overlay_text_mentions_gamepad_pointer_lock() {
+        let text = help_overlay_text(&KeyBindings::default());
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 7, "help overlay lines: {lines:?}");
+        // The pointer/utility line tells controller players that gamepad
+        // South (A) locks/recaptures the pointer alongside a mouse click,
+        // while Esc still unlocks it.
+        assert!(
+            lines[3].contains("click: lock mouse (or pad A)  Esc: unlock"),
+            "missing gamepad pointer-lock hint in {:?}",
+            lines[3]
+        );
+        assert!(lines[3].contains("pad A"));
+        let pointer_tokens = [
+            "click: lock mouse (or pad A)",
+            "Esc: unlock",
+            "F1: debug",
+            "H: help",
+            "F10: HUD",
+            "F11: fullscreen",
+            "F12: screenshot",
+        ];
+        let mut prev_index: Option<usize> = None;
+        for token in pointer_tokens {
+            let index = lines[3]
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token:?} in {:?}", lines[3]));
+            if let Some(prev) = prev_index {
+                assert!(index > prev, "{token:?} out of order in {:?}", lines[3]);
+            }
+            prev_index = Some(index);
+        }
+        assert!(!text.contains('\r'));
+        // The fixed gamepad lines and final gfx line stay byte-identical.
+        assert_eq!(
+            lines[4],
+            "pad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up"
+        );
+        assert_eq!(
+            lines[5],
+            "pad: D-pad Left/Right cycle weapons  Select scoreboard  Start help"
+        );
+        assert_eq!(
+            lines[6],
+            "gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug"
+        );
+        assert!(lines[6].starts_with("gfx: F2 quality"));
+        // Repeated calls are deterministic.
+        assert_eq!(text, help_overlay_text(&KeyBindings::default()));
+        // Custom bindings keep the fixed pointer hint and the seven-line
+        // layout with the gfx line last.
+        let custom = KeyBindings {
+            jump: KeyCode::KeyJ,
+            help: KeyCode::F2,
+            ..Default::default()
+        };
+        let custom_text = help_overlay_text(&custom);
+        let custom_lines: Vec<&str> = custom_text.split('\n').collect();
+        assert_eq!(custom_lines.len(), 7);
+        assert!(custom_lines[3].contains("click: lock mouse (or pad A)"));
+        assert!(custom_lines[3].contains("F2: help"));
+        assert_eq!(custom_lines[4], lines[4]);
+        assert_eq!(custom_lines[5], lines[5]);
+        assert!(custom_lines[6].starts_with("gfx: F2 quality"));
+        assert!(!custom_text.contains('\r'));
+        assert_eq!(custom_text, help_overlay_text(&custom));
     }
 
     #[test]
