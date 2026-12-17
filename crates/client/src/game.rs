@@ -2385,7 +2385,17 @@ fn dequant_yaw(q: u16) -> f32 {
     wrap_yaw(q as f32 / 65536.0 * std::f32::consts::TAU)
 }
 
+/// Applies a dead zone to a single analog stick axis.
+/// Values with magnitude below 0.15 return 0.0. Non-finite values such as
+/// NaN and positive or negative infinity also return exactly 0.0, so a bad
+/// stick sample cannot poison local movement prediction. Otherwise the
+/// remaining magnitude is linearly rescaled from 0 at 0.15 to 1 at 1.0 and
+/// clamped to 1.0 while preserving the input sign, so the result is always
+/// finite in -1.0..=1.0.
 fn deadzone(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     if v.abs() < 0.15 {
         0.0
     } else {
@@ -12525,6 +12535,59 @@ mod tests {
             entered_gameplay_with_pad,
             true,
         ));
+    }
+
+    #[test]
+    fn deadzone_guards_non_finite_stick_values() {
+        for v in [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(deadzone(v).to_bits(), 0.0_f32.to_bits());
+            // Deterministic on repeat.
+            for _ in 0..2 {
+                assert_eq!(deadzone(v).to_bits(), 0.0_f32.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn deadzone_inner_band_and_linear_rescale() {
+        for v in [-0.15_f32, -0.1, -0.0, 0.0, 0.1, 0.15] {
+            assert_eq!(deadzone(v), 0.0);
+        }
+        assert!((deadzone(0.5) - 0.35 / 0.85).abs() < 1e-6);
+        assert!((deadzone(-0.5) + 0.35 / 0.85).abs() < 1e-6);
+        assert!((deadzone(0.575) - 0.5).abs() < 1e-6);
+        assert_eq!(deadzone(1.0), 1.0);
+        assert_eq!(deadzone(-1.0), -1.0);
+        assert_eq!(deadzone(2.0), 1.0);
+        assert_eq!(deadzone(-2.0), -1.0);
+        // Deterministic on repeat.
+        for v in [0.5_f32, -0.5, 0.575, 1.0, -1.0, 2.0, -2.0] {
+            assert_eq!(deadzone(v).to_bits(), deadzone(v).to_bits());
+        }
+    }
+
+    #[test]
+    fn deadzone_bounded_symmetric_and_monotone() {
+        let mut prev = 0.0_f32;
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            let a = deadzone(v);
+            assert!(a.is_finite());
+            assert!((0.0..=1.0).contains(&a));
+            assert!(a >= prev);
+            prev = a;
+            let neg = deadzone(-v);
+            if a == 0.0 {
+                assert_eq!(neg, -a);
+                assert!(neg == 0.0);
+            } else {
+                assert_eq!(neg.to_bits(), (-a).to_bits());
+            }
+            // Deterministic on repeat.
+            let b = deadzone(v);
+            assert_eq!(a.to_bits(), b.to_bits());
+            assert_eq!(neg.to_bits(), deadzone(-v).to_bits());
+        }
     }
 
     #[test]
