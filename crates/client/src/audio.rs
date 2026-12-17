@@ -869,9 +869,15 @@ pub fn is_occluded(world: &dyn WorldQuery, source: Vec3, listener: Vec3) -> bool
 
 /// Distance gain: inverse-square-ish (`k/(k+d)`, `k = max(1, range*0.15)`)
 /// sharpened by a linear edge falloff so gain is exactly 0 at `range`.
-/// `range <= 0` (2D) always returns 1. Monotone decreasing in `dist`.
+/// `range <= 0` (2D) always returns 1, and an infinite `range` returns 1
+/// (no attenuation at any finite distance). A non-finite `dist` or a NaN
+/// `range` returns 0 (safe silence). Always finite in `0.0..=1.0`,
+/// monotone decreasing in `dist`.
 pub fn attenuation_gain(dist: f32, range: f32) -> f32 {
-    if range <= 0.0 {
+    if range.is_nan() {
+        return 0.0;
+    }
+    if range <= 0.0 || range == f32::INFINITY {
         return 1.0;
     }
     if !dist.is_finite() || dist >= range {
@@ -897,7 +903,17 @@ pub fn lowpass_hz(norm: f32) -> f32 {
 }
 
 /// Move `prev` toward `target` by at most `max_step` (click-free smoothing).
+/// A non-finite `prev` is treated as 0, a non-finite `target` leaves the
+/// sanitized `prev` unchanged, and a non-finite or non-positive `max_step`
+/// disables movement. Always returns a finite value and never overshoots.
 pub fn smooth_toward(prev: f32, target: f32, max_step: f32) -> f32 {
+    let prev = if prev.is_finite() { prev } else { 0.0 };
+    let target = if target.is_finite() { target } else { prev };
+    let max_step = if max_step.is_finite() && max_step > 0.0 {
+        max_step
+    } else {
+        0.0
+    };
     let d = target - prev;
     if d.abs() <= max_step {
         target
@@ -944,9 +960,19 @@ pub fn duck_gain_eased(loud_recent: f32) -> f32 {
 }
 
 /// Exponential decay of loudness with time constant `tau_s` seconds.
+/// Non-finite `loud` is treated as 0 (silence, matching [`duck_gain`]);
+/// finite loudness is clamped to `0.0..=1.0` before decaying. A non-finite
+/// or non-positive `tau_s` returns that sanitized loudness unchanged, and a
+/// non-finite or non-positive `dt_s` behaves as zero elapsed time. Always
+/// finite in `0.0..=1.0`.
 pub fn decay_loud(loud: f32, dt_s: f32, tau_s: f32) -> f32 {
+    let loud = if loud.is_finite() {
+        loud.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if tau_s <= 0.0 || !tau_s.is_finite() {
-        return loud.clamp(0.0, 1.0);
+        return loud;
     }
     let dt = if dt_s.is_finite() && dt_s > 0.0 {
         dt_s
@@ -2609,6 +2635,130 @@ mod tests {
             prev = g;
         }
         assert_eq!(prev, 0.0);
+    }
+
+    #[test]
+    fn attenuation_gain_guards_non_finite_range_and_distance() {
+        // NaN range is safe silence; infinite range means no attenuation.
+        assert_eq!(attenuation_gain(5.0, f32::NAN), 0.0);
+        assert_eq!(attenuation_gain(0.0, f32::NAN), 0.0);
+        assert_eq!(attenuation_gain(5.0, f32::INFINITY), 1.0);
+        assert_eq!(attenuation_gain(1.0e6, f32::INFINITY), 1.0);
+        // Negative infinity range hits the existing 2D/no-attenuation case.
+        assert_eq!(attenuation_gain(5.0, f32::NEG_INFINITY), 1.0);
+        assert_eq!(attenuation_gain(5.0, -1.0), 1.0);
+        assert_eq!(attenuation_gain(5.0, 0.0), 1.0);
+        // Non-finite distances are silent for any finite positive range.
+        assert_eq!(attenuation_gain(f32::NAN, 25.0), 0.0);
+        assert_eq!(attenuation_gain(f32::INFINITY, 25.0), 0.0);
+        assert_eq!(attenuation_gain(f32::NEG_INFINITY, 25.0), 0.0);
+        // Existing finite boundary behavior is unchanged.
+        assert_eq!(attenuation_gain(25.0, 25.0), 0.0);
+        assert_eq!(attenuation_gain(30.0, 25.0), 0.0);
+        assert_eq!(attenuation_gain(0.0, 25.0), 1.0);
+        let inside = attenuation_gain(5.0, 25.0);
+        let k = (25.0f32 * 0.15).max(1.0);
+        let edge = ((25.0f32 - 5.0) / 25.0f32).sqrt();
+        let expected = (k / (k + 5.0) * edge).clamp(0.0, 1.0);
+        assert_eq!(inside, expected);
+        // Every combination of bad and normal inputs stays finite in 0..=1.
+        for dist in [
+            0.0f32,
+            5.0,
+            24.9,
+            25.0,
+            1.0e9,
+            -3.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for range in [
+                0.0f32,
+                25.0,
+                -1.0,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let g = attenuation_gain(dist, range);
+                assert!(
+                    g.is_finite(),
+                    "non-finite gain for dist {dist}, range {range}"
+                );
+                assert!((0.0..=1.0).contains(&g), "out of range {g}");
+            }
+        }
+    }
+
+    #[test]
+    fn decay_loud_guards_non_finite_loud_and_tau() {
+        // Non-finite loudness is treated as silence, with any tau.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for tau in [0.1f32, 1.0, 0.0, -1.0, f32::NAN] {
+                let out = decay_loud(bad, 0.1, tau);
+                assert!(out.is_finite(), "non-finite for loud {bad}, tau {tau}");
+                assert!((0.0..=1.0).contains(&out));
+                assert_eq!(out, 0.0, "loud {bad}, tau {tau}");
+            }
+        }
+        // Existing finite exponential decay and zero-dt behavior still hold.
+        assert_eq!(decay_loud(1.0, 0.0, 0.1), 1.0);
+        let decayed = decay_loud(1.0, 0.1, 0.1);
+        assert!(
+            (decayed - (-1.0f32).exp()).abs() < 1e-6,
+            "decayed {decayed}"
+        );
+        assert_eq!(decay_loud(0.5, 1.0, 0.0), 0.5);
+        assert_eq!(decay_loud(0.5, 1.0, -2.0), 0.5);
+        assert_eq!(decay_loud(2.0, 0.0, 1.0), 1.0);
+        assert_eq!(decay_loud(-1.0, 1.0, 1.0), 0.0);
+        // Sweep bad and normal inputs: never NaN, always in 0..=1.
+        for loud in [0.0f32, 0.25, 0.5, 1.0, 2.0, -1.0, f32::NAN, f32::INFINITY] {
+            for dt in [0.0f32, 0.016, 1.0, -1.0, f32::NAN, f32::INFINITY] {
+                for tau in [0.01f32, 0.2, 1.0, 0.0, -1.0, f32::NAN, f32::INFINITY] {
+                    let out = decay_loud(loud, dt, tau);
+                    assert!(
+                        out.is_finite() && (0.0..=1.0).contains(&out),
+                        "bad out {out} for loud {loud}, dt {dt}, tau {tau}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_toward_guards_non_finite_inputs() {
+        // NaN prev sanitizes to 0 and moves toward a valid target.
+        assert_eq!(smooth_toward(f32::NAN, 1.0, 0.25), 0.25);
+        assert_eq!(smooth_toward(f32::INFINITY, 1.0, 0.25), 0.25);
+        assert_eq!(smooth_toward(f32::NEG_INFINITY, 1.0, 0.25), 0.25);
+        // Non-finite target leaves the finite prev unchanged.
+        assert_eq!(smooth_toward(0.5, f32::NAN, 0.25), 0.5);
+        assert_eq!(smooth_toward(0.5, f32::INFINITY, 0.25), 0.5);
+        assert_eq!(smooth_toward(0.5, f32::NEG_INFINITY, 0.25), 0.5);
+        // Non-finite or non-positive max_step disables movement.
+        assert_eq!(smooth_toward(0.5, 1.0, f32::NAN), 0.5);
+        assert_eq!(smooth_toward(0.5, 1.0, f32::INFINITY), 0.5);
+        assert_eq!(smooth_toward(0.5, 1.0, f32::NEG_INFINITY), 0.5);
+        assert_eq!(smooth_toward(0.5, 1.0, 0.0), 0.5);
+        assert_eq!(smooth_toward(0.5, 1.0, -0.25), 0.5);
+        // Existing finite step behavior is unchanged, with no overshoot.
+        assert_eq!(smooth_toward(0.0, 1.0, 0.25), 0.25);
+        assert_eq!(smooth_toward(0.9, 1.0, 0.25), 1.0);
+        assert_eq!(smooth_toward(1.0, 0.0, 0.3), 0.7);
+        assert_eq!(smooth_toward(0.5, 0.5, 0.0), 0.5);
+        for prev in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 1.0] {
+            for target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 1.0] {
+                for step in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.1, 0.25] {
+                    let out = smooth_toward(prev, target, step);
+                    assert!(
+                        out.is_finite(),
+                        "non-finite out {out} for prev {prev}, target {target}, step {step}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
