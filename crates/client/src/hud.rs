@@ -5048,9 +5048,29 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
     }
 }
 
+/// Guarded sine of `t * rate` for HUD pulse phases: `None` when `t` is
+/// non-finite or when `t * rate` is non-finite (large finite `t` whose
+/// product overflows to infinity), otherwise `Some((t * rate).sin())`.
+/// Treating overflow like a non-finite clock lets each caller keep its
+/// existing documented non-finite fallback (base/trough colour or midpoint).
+/// Pure and deterministic.
+fn guarded_hud_phase_sin(t: f32, rate: f32) -> Option<f32> {
+    if !t.is_finite() {
+        return None;
+    }
+    let phase = t * rate;
+    if phase.is_finite() {
+        Some(phase.sin())
+    } else {
+        None
+    }
+}
+
 /// Breathing enemy-target colour for the dynamic crosshair ticks at time `t`
-/// seconds: non-finite `t` returns [`CROSS_TARGET_COLOR`] exactly (no pulse);
-/// otherwise `s = 0.5 + 0.5 * sin(t * CROSS_TARGET_PULSE_RAD_PER_S)` and each
+/// seconds: non-finite `t` (or a finite `t` whose `t * rate` phase product
+/// overflows to infinity) returns [`CROSS_TARGET_COLOR`] exactly (no pulse,
+/// never NaN); otherwise `s = 0.5 + 0.5 * sin(t * CROSS_TARGET_PULSE_RAD_PER_S)`
+/// and each
 /// sRGBA channel (including alpha) interpolates linearly from
 /// [`CROSS_TARGET_COLOR`] (s = 0, trough) to [`CROSS_TARGET_PULSE_COLOR`]
 /// (s = 1, crest), so t = 0 sits at the midpoint (1.0, 0.415, 0.30, 0.975).
@@ -5061,10 +5081,10 @@ pub fn crosshair_color(reloading: bool, hit: bool, killed: bool, on_enemy: bool)
 /// the runtime HUD uses [`crosshair_target_pulse_color_eased`].
 #[allow(dead_code)] // legacy raw HUD pulse helper kept for compatibility and tests
 pub fn crosshair_target_pulse_color(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_phase_sin(t, CROSS_TARGET_PULSE_RAD_PER_S) else {
         return CROSS_TARGET_COLOR;
-    }
-    let s = 0.5 + 0.5 * (t * CROSS_TARGET_PULSE_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     let base = CROSS_TARGET_COLOR.to_srgba();
     let crest = CROSS_TARGET_PULSE_COLOR.to_srgba();
     Color::srgba(
@@ -5077,21 +5097,23 @@ pub fn crosshair_target_pulse_color(t: f32) -> Color {
 
 /// Breathing enemy-target colour for the dynamic crosshair ticks at time `t`
 /// seconds on the cubic smoothstep-eased display curve used by the runtime
-/// HUD: non-finite `t` returns [`CROSS_TARGET_COLOR`] exactly (matching the
-/// legacy helper's fallback); otherwise `w = (0.5 + 0.5 * sin(t *
-/// CROSS_TARGET_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
-/// 2.0 * w)`, and each sRGBA channel (including alpha) interpolates from
-/// [`CROSS_TARGET_COLOR`] (trough) to [`CROSS_TARGET_PULSE_COLOR`] (crest)
-/// with `e`. Matches [`crosshair_target_pulse_color`] at the crest, trough
-/// and crossings (t = 0 midpoint is (1.0, 0.415, 0.30, 0.975)), but eases
-/// with zero slope at both extremes and faster shoulders. Always finite,
-/// each channel bounded between base and crest (alpha in `0.95..=1.0`),
-/// periodic with `TAU / CROSS_TARGET_PULSE_RAD_PER_S`, deterministic. Pure.
+/// HUD: non-finite `t` (or a finite `t` whose `t * rate` phase product
+/// overflows to infinity) returns [`CROSS_TARGET_COLOR`] exactly (matching
+/// the legacy helper's fallback, never NaN); otherwise `w = (0.5 + 0.5 *
+/// sin(t * CROSS_TARGET_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w *
+/// (3.0 - 2.0 * w)`, and each sRGBA channel (including alpha) interpolates
+/// from [`CROSS_TARGET_COLOR`] (trough) to [`CROSS_TARGET_PULSE_COLOR`]
+/// (crest) with `e`. Matches [`crosshair_target_pulse_color`] at the crest,
+/// trough and crossings (t = 0 midpoint is (1.0, 0.415, 0.30, 0.975)), but
+/// eases with zero slope at both extremes and faster shoulders. Always
+/// finite, each channel bounded between base and crest (alpha in
+/// `0.95..=1.0`), periodic with `TAU / CROSS_TARGET_PULSE_RAD_PER_S`,
+/// deterministic. Pure.
 pub fn crosshair_target_pulse_color_eased(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_phase_sin(t, CROSS_TARGET_PULSE_RAD_PER_S) else {
         return CROSS_TARGET_COLOR;
-    }
-    let w = (0.5 + 0.5 * (t * CROSS_TARGET_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     let base = CROSS_TARGET_COLOR.to_srgba();
     let crest = CROSS_TARGET_PULSE_COLOR.to_srgba();
@@ -5535,12 +5557,12 @@ pub fn ammo_bar_progress(reloading: f32, reload_s: f32, ammo: u32, mag_size: u32
 /// Low-ammo pulse colour for the ammo-panel bar at time `t` seconds:
 /// per-channel lerp from [`AMMO_BAR_LOW_COLOR`] to
 /// [`AMMO_BAR_LOW_PULSE_COLOR`] with `s = 0.5 + 0.5 * sin(t *
-/// AMMO_PULSE_RAD_PER_S)` (non-finite `t` treated as 0.0 -> midpoint).
-/// Same phase/rate as [`ammo_color`]. Always opaque, finite and
+/// AMMO_PULSE_RAD_PER_S)` (non-finite `t`, or a finite `t` whose `t * rate`
+/// phase product overflows to infinity, treated as 0.0 -> midpoint, never
+/// NaN). Same phase/rate as [`ammo_color`]. Always opaque, finite and
 /// deterministic. Pure.
 pub fn ammo_bar_low_color(t: f32) -> Color {
-    let t = if t.is_finite() { t } else { 0.0 };
-    let s = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+    let s = 0.5 + 0.5 * guarded_hud_phase_sin(t, AMMO_PULSE_RAD_PER_S).unwrap_or(0.0);
     let lo = AMMO_BAR_LOW_COLOR.to_srgba();
     let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
     Color::srgb(
@@ -5665,14 +5687,14 @@ pub fn ammo_pulse_urgency_scale(ammo: u32, mag_size: u32) -> f32 {
 /// per-channel sRGB lerp from [`AMMO_BAR_LOW_COLOR`] to
 /// [`AMMO_BAR_LOW_PULSE_COLOR`] with
 /// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
-/// (non-finite `t` treated as 0.0 -> midpoint). Always opaque, finite and
-/// deterministic. Pure.
+/// (non-finite `t`, or a finite `t` whose `t * rate` phase product overflows
+/// to infinity, treated as 0.0 -> midpoint, never NaN). Always opaque, finite
+/// and deterministic. Pure.
 pub fn ammo_bar_low_color_for(t: f32, weapon_id: &str) -> Color {
     if low_ammo_pulse_rate_scale(weapon_id) == 1.0 {
         return ammo_bar_low_color(t);
     }
-    let tt = if t.is_finite() { t } else { 0.0 };
-    let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+    let s = 0.5 + 0.5 * guarded_hud_phase_sin(t, low_ammo_pulse_rate_for(weapon_id)).unwrap_or(0.0);
     let lo = AMMO_BAR_LOW_COLOR.to_srgba();
     let hi = AMMO_BAR_LOW_PULSE_COLOR.to_srgba();
     Color::srgb(
@@ -6397,11 +6419,12 @@ pub fn compass_color(outside: bool, live: bool) -> Color {
 }
 
 /// Breathing warning colour of the top-centre compass strip while the local
-/// player is outside a live zone at time `t` seconds: non-finite `t` returns
-/// `status_color(true)` exactly (trough, s = 0); otherwise `s = 0.5 + 0.5 *
-/// sin(t * COMPASS_WARN_PULSE_RAD_PER_S)` (0 at the trough, 1 at the crest)
-/// and each sRGB channel is lerped `base + (crest - base) * s` from
-/// `status_color(true)` (red-orange 1.0, 0.35, 0.25) toward
+/// player is outside a live zone at time `t` seconds: non-finite `t` (or a
+/// finite `t` whose `t * rate` phase product overflows to infinity) returns
+/// `status_color(true)` exactly (trough, s = 0, never NaN); otherwise `s =
+/// 0.5 + 0.5 * sin(t * COMPASS_WARN_PULSE_RAD_PER_S)` (0 at the trough, 1 at
+/// the crest) and each sRGB channel is lerped `base + (crest - base) * s`
+/// from `status_color(true)` (red-orange 1.0, 0.35, 0.25) toward
 /// [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38). Always opaque,
 /// finite, channels bounded between base and crest, periodic with `TAU /
 /// COMPASS_WARN_PULSE_RAD_PER_S` (~1.05 s), deterministic. Pure.
@@ -6412,10 +6435,9 @@ pub fn compass_color(outside: bool, live: bool) -> Color {
 pub fn compass_warn_pulse_color(t: f32) -> Color {
     let lo = status_color(true).to_srgba();
     let hi = COMPASS_WARN_PULSE_COLOR.to_srgba();
-    let s = if t.is_finite() {
-        0.5 + 0.5 * (t * COMPASS_WARN_PULSE_RAD_PER_S).sin()
-    } else {
-        0.0
+    let s = match guarded_hud_phase_sin(t, COMPASS_WARN_PULSE_RAD_PER_S) {
+        Some(sin) => 0.5 + 0.5 * sin,
+        None => 0.0,
     };
     Color::srgba(
         lo.red + (hi.red - lo.red) * s,
@@ -6428,23 +6450,24 @@ pub fn compass_warn_pulse_color(t: f32) -> Color {
 /// Breathing warning colour of the top-centre compass strip while the local
 /// player is outside a live zone at time `t` seconds on the cubic
 /// smoothstep-eased display curve used by the runtime HUD: non-finite `t`
-/// returns `status_color(true)` exactly (matching [`compass_warn_pulse_color`]'s
-/// trough fallback); otherwise `w = (0.5 + 0.5 * sin(t *
-/// COMPASS_WARN_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
-/// 2.0 * w)`, and each sRGB channel is lerped `base + (crest - base) * e`
-/// from `status_color(true)` (red-orange 1.0, 0.35, 0.25) toward
-/// [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38). Matches the legacy
-/// helper at the crest, trough and crossings (t = 0 midpoint is (1.0, 0.45,
-/// 0.315)), eases with zero slope at both extremes and faster shoulders.
-/// Always opaque, finite, channels bounded between base and crest, periodic
-/// with `TAU / COMPASS_WARN_PULSE_RAD_PER_S` (~1.05 s), deterministic. Pure.
+/// (or a finite `t` whose `t * rate` phase product overflows to infinity)
+/// returns `status_color(true)` exactly (matching
+/// [`compass_warn_pulse_color`]'s trough fallback, never NaN); otherwise `w =
+/// (0.5 + 0.5 * sin(t * COMPASS_WARN_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and
+/// `e = w * w * (3.0 - 2.0 * w)`, and each sRGB channel is lerped
+/// `base + (crest - base) * e` from `status_color(true)` (red-orange 1.0,
+/// 0.35, 0.25) toward [`COMPASS_WARN_PULSE_COLOR`] (warm 1.0, 0.55, 0.38).
+/// Matches the legacy helper at the crest, trough and crossings (t = 0
+/// midpoint is (1.0, 0.45, 0.315)), eases with zero slope at both extremes
+/// and faster shoulders. Always opaque, finite, channels bounded between
+/// base and crest, periodic with `TAU / COMPASS_WARN_PULSE_RAD_PER_S` (~1.05
+/// s), deterministic. Pure.
 pub fn compass_warn_pulse_color_eased(t: f32) -> Color {
     let lo = status_color(true).to_srgba();
     let hi = COMPASS_WARN_PULSE_COLOR.to_srgba();
-    let w = if t.is_finite() {
-        (0.5 + 0.5 * (t * COMPASS_WARN_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0)
-    } else {
-        0.0
+    let w = match guarded_hud_phase_sin(t, COMPASS_WARN_PULSE_RAD_PER_S) {
+        Some(sin) => (0.5 + 0.5 * sin).clamp(0.0, 1.0),
+        None => 0.0,
     };
     let e = w * w * (3.0 - 2.0 * w);
     Color::srgba(
@@ -6509,7 +6532,8 @@ pub fn status_color(outside: bool) -> Color {
 ///   `zone_remain` in `(0.0, ZONE_TIMER_WARN_S]`, pulse per sRGB channel
 ///   between [`ZONE_TIMER_WARN_COLOR`] and [`ZONE_TIMER_WARN_PULSE_COLOR`]
 ///   with `s = 0.5 + 0.5 * sin(t * ZONE_TIMER_PULSE_RAD_PER_S)` (non-finite
-///   `t` treated as 0.0, starting at the midpoint);
+///   `t`, or a finite `t` whose `t * rate` phase product overflows to
+///   infinity, treated as 0.0, starting at the midpoint, never NaN);
 /// - otherwise the normal pale blue [`status_color(false)`].
 ///
 /// Always fully opaque and finite.
@@ -6520,8 +6544,7 @@ pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> C
     if !live || !zone_remain.is_finite() || zone_remain <= 0.0 || zone_remain > ZONE_TIMER_WARN_S {
         return status_color(false);
     }
-    let tt = if t.is_finite() { t } else { 0.0 };
-    let s = 0.5 + 0.5 * (tt * ZONE_TIMER_PULSE_RAD_PER_S).sin();
+    let s = 0.5 + 0.5 * guarded_hud_phase_sin(t, ZONE_TIMER_PULSE_RAD_PER_S).unwrap_or(0.0);
     let lo = ZONE_TIMER_WARN_COLOR.to_srgba();
     let hi = ZONE_TIMER_WARN_PULSE_COLOR.to_srgba();
     Color::srgba(
@@ -21171,6 +21194,234 @@ mod tests {
         ] {
             assert!((x - y).abs() <= 1e-4, "period {label} got={x} want={y}");
         }
+    }
+
+    #[test]
+    fn hud_pulse_helpers_guard_finite_phase_overflow_neutral_fallbacks() {
+        let channels = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: Color, want: Color, label: &str| {
+            let g = channels(got);
+            let w = channels(want);
+            for (i, (gc, wc)) in g.iter().zip(w.iter()).enumerate() {
+                assert!(gc.is_finite(), "{label} channel {i} finite: {gc}");
+                assert!(
+                    (gc - wc).abs() <= 1e-6,
+                    "{label} channel {i} got={gc} want={wc}"
+                );
+            }
+        };
+
+        for bad in [f32::MAX, f32::MIN] {
+            let got = crosshair_target_pulse_color(bad);
+            assert_close(
+                got,
+                crosshair_target_pulse_color(f32::NAN),
+                "crosshair bad vs nan",
+            );
+            assert_close(got, CROSS_TARGET_COLOR, "crosshair base");
+            assert!(channels(got).iter().all(|v| v.is_finite()));
+
+            let eased = crosshair_target_pulse_color_eased(bad);
+            assert_close(
+                eased,
+                crosshair_target_pulse_color_eased(f32::NAN),
+                "crosshair eased bad vs nan",
+            );
+            assert_close(eased, CROSS_TARGET_COLOR, "crosshair eased base");
+            assert!(channels(eased).iter().all(|v| v.is_finite()));
+
+            let warn = compass_warn_pulse_color(bad);
+            assert_close(
+                warn,
+                compass_warn_pulse_color(f32::NAN),
+                "compass warn bad vs nan",
+            );
+            assert_close(warn, status_color(true), "compass warn base");
+            assert!(channels(warn).iter().all(|v| v.is_finite()));
+
+            let warn_eased = compass_warn_pulse_color_eased(bad);
+            assert_close(
+                warn_eased,
+                compass_warn_pulse_color_eased(f32::NAN),
+                "compass warn eased bad vs nan",
+            );
+            assert_close(warn_eased, status_color(true), "compass warn eased base");
+            assert!(channels(warn_eased).iter().all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn hud_pulse_helpers_guard_finite_phase_overflow_midpoint_fallbacks() {
+        let channels = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: Color, want: Color, label: &str| {
+            let g = channels(got);
+            let w = channels(want);
+            for (i, (gc, wc)) in g.iter().zip(w.iter()).enumerate() {
+                assert!(gc.is_finite(), "{label} channel {i} finite: {gc}");
+                assert!(
+                    (gc - wc).abs() <= 1e-6,
+                    "{label} channel {i} got={gc} want={wc}"
+                );
+            }
+        };
+
+        for bad in [f32::MAX, f32::MIN] {
+            let ammo = ammo_bar_low_color(bad);
+            assert_close(ammo, ammo_bar_low_color(f32::NAN), "ammo bad vs nan");
+            assert!(channels(ammo).iter().all(|v| v.is_finite()));
+
+            let smg = ammo_bar_low_color_for(bad, "smg");
+            assert_close(
+                smg,
+                ammo_bar_low_color_for(f32::NAN, "smg"),
+                "smg bad vs nan",
+            );
+            assert!(channels(smg).iter().all(|v| v.is_finite()));
+
+            let rifle = ammo_bar_low_color_for(bad, "rifle");
+            assert_close(rifle, ammo, "rifle delegates");
+            assert_close(
+                ammo_bar_low_color_for(bad, "unknown-weapon"),
+                ammo,
+                "unknown delegates",
+            );
+
+            let timer = status_color_at(false, true, 5.0, bad);
+            assert_close(
+                timer,
+                status_color_at(false, true, 5.0, f32::NAN),
+                "timer bad vs nan",
+            );
+            assert!(channels(timer).iter().all(|v| v.is_finite()));
+            assert_close(
+                timer,
+                status_color_at(false, true, 5.0, 0.0),
+                "timer midpoint",
+            );
+
+            let outside = status_color_at(true, true, 5.0, bad);
+            assert_close(outside, status_color(true), "outside status");
+
+            // Deterministic on repeat.
+            assert_close(ammo_bar_low_color(bad), ammo, "ammo repeat");
+            assert_close(ammo_bar_low_color_for(bad, "smg"), smg, "smg repeat");
+            assert_close(
+                status_color_at(false, true, 5.0, bad),
+                timer,
+                "timer repeat",
+            );
+        }
+    }
+
+    #[test]
+    fn hud_pulse_helpers_preserve_normal_finite_phase_values() {
+        let channels = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let assert_close = |got: Color, want: Color, label: &str| {
+            let g = channels(got);
+            let w = channels(want);
+            for (i, (gc, wc)) in g.iter().zip(w.iter()).enumerate() {
+                assert!(gc.is_finite(), "{label} channel {i} finite: {gc}");
+                assert!(
+                    (gc - wc).abs() <= 1e-6,
+                    "{label} channel {i} got={gc} want={wc}"
+                );
+            }
+        };
+        let lerp = |lo: Color, hi: Color, s: f32| {
+            let a = lo.to_srgba();
+            let b = hi.to_srgba();
+            Color::srgba(
+                a.red + (b.red - a.red) * s,
+                a.green + (b.green - a.green) * s,
+                a.blue + (b.blue - a.blue) * s,
+                a.alpha + (b.alpha - a.alpha) * s,
+            )
+        };
+
+        let t = 0.37;
+        let s_cross = 0.5 + 0.5 * (t * CROSS_TARGET_PULSE_RAD_PER_S).sin();
+        let want_cross = lerp(CROSS_TARGET_COLOR, CROSS_TARGET_PULSE_COLOR, s_cross);
+        assert_close(
+            crosshair_target_pulse_color(t),
+            want_cross,
+            "crosshair finite",
+        );
+
+        let s_warn = 0.5 + 0.5 * (t * COMPASS_WARN_PULSE_RAD_PER_S).sin();
+        let want_warn = lerp(status_color(true), COMPASS_WARN_PULSE_COLOR, s_warn);
+        assert_close(compass_warn_pulse_color(t), want_warn, "compass finite");
+
+        let s_ammo = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+        let want_ammo = lerp(AMMO_BAR_LOW_COLOR, AMMO_BAR_LOW_PULSE_COLOR, s_ammo);
+        assert_close(ammo_bar_low_color(t), want_ammo, "ammo finite");
+        assert_close(
+            ammo_bar_low_color_for(t, "rifle"),
+            want_ammo,
+            "rifle finite",
+        );
+
+        let s_smg = 0.5 + 0.5 * (t * low_ammo_pulse_rate_for("smg")).sin();
+        let want_smg = lerp(AMMO_BAR_LOW_COLOR, AMMO_BAR_LOW_PULSE_COLOR, s_smg);
+        assert_close(ammo_bar_low_color_for(t, "smg"), want_smg, "smg finite");
+
+        let s_timer = 0.5 + 0.5 * (t * ZONE_TIMER_PULSE_RAD_PER_S).sin();
+        let want_timer = lerp(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR, s_timer);
+        assert_close(
+            status_color_at(false, true, 5.0, t),
+            want_timer,
+            "timer finite",
+        );
+
+        // t = 0 still sits at the documented midpoint of each pulse.
+        assert_close(
+            ammo_bar_low_color(0.0),
+            lerp(AMMO_BAR_LOW_COLOR, AMMO_BAR_LOW_PULSE_COLOR, 0.5),
+            "ammo midpoint",
+        );
+        assert_close(
+            ammo_bar_low_color_for(0.0, "smg"),
+            lerp(AMMO_BAR_LOW_COLOR, AMMO_BAR_LOW_PULSE_COLOR, 0.5),
+            "smg midpoint",
+        );
+        assert_close(
+            status_color_at(false, true, 5.0, 0.0),
+            lerp(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR, 0.5),
+            "timer midpoint",
+        );
+        assert_close(
+            crosshair_target_pulse_color(0.0),
+            lerp(CROSS_TARGET_COLOR, CROSS_TARGET_PULSE_COLOR, 0.5),
+            "crosshair midpoint",
+        );
+        assert_close(
+            compass_warn_pulse_color(0.0),
+            lerp(status_color(true), COMPASS_WARN_PULSE_COLOR, 0.5),
+            "compass midpoint",
+        );
+
+        // Deterministic on repeat.
+        assert_close(
+            crosshair_target_pulse_color(t),
+            want_cross,
+            "crosshair repeat",
+        );
+        assert_close(compass_warn_pulse_color(t), want_warn, "compass repeat");
+        assert_close(ammo_bar_low_color(t), want_ammo, "ammo repeat");
+        assert_close(ammo_bar_low_color_for(t, "smg"), want_smg, "smg repeat");
+        assert_close(
+            status_color_at(false, true, 5.0, t),
+            want_timer,
+            "timer repeat",
+        );
     }
 
     #[test]
