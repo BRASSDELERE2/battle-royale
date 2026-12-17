@@ -886,7 +886,9 @@ pub struct LocalPlayer {
     pub owned_weapons: Vec<WeaponDef>,
     /// Previously equipped weapon id (Q target; server-synced).
     pub previous_weapon_id: String,
-    /// Last server/predicted magazine per weapon id.
+    /// Last server/predicted magazine per weapon id. Updated from server
+    /// state, local fire prediction and local reload completion so switching
+    /// weapons away and back restores the refilled magazine.
     pub ammo_by_weapon: HashMap<String, u32>,
     /// Floor loot currently known to be on the map (LootSpawn/Despawn).
     pub loot_items: Vec<LootItem>,
@@ -2524,6 +2526,34 @@ pub fn reloading_after_death(reloading: f32, alive: bool) -> f32 {
     }
 }
 
+/// One fixed-tick step of the local reload countdown, driving the Timers
+/// block in `fixed_tick`. Returns `(new_timer, refilled_mag)` where
+/// `refilled_mag` is `Some(mag_size)` exactly on the completion tick (the
+/// tick a positive alive-gated timer reaches zero after subtracting a finite
+/// positive `dt`), and `None` otherwise. A dead player or non-finite timer
+/// clears to `0.0` with no refill via [`reloading_after_death`]. An idle
+/// (`<= 0.0`) timer stays `0.0` with no refill even when `mag_size` is `0`;
+/// only a completion tick can report `Some(0)`. A non-positive or non-finite
+/// `dt` leaves an active timer untouched with no refill so the timer stays
+/// finite. The caller must also write a reported refill into
+/// `local.ammo_by_weapon` for the equipped weapon id, otherwise switching
+/// away and back restores the stale pre-reload cached magazine. Pure,
+/// finite and deterministic.
+pub fn reload_tick(reloading: f32, dt: f32, alive: bool, mag_size: u32) -> (f32, Option<u32>) {
+    let t = reloading_after_death(reloading, alive);
+    if t > 0.0 {
+        if dt.is_finite() && dt > 0.0 {
+            let t = (t - dt).max(0.0);
+            if t <= 0.0 {
+                return (0.0, Some(mag_size));
+            }
+            return (t, None);
+        }
+        return (t, None);
+    }
+    (0.0, None)
+}
+
 /// Edge detector for the dry-fire click cue: true only when a fresh trigger
 /// press (`fire_edge`, click-edge only so holding an automatic trigger emits
 /// nothing) cannot produce a shot because the magazine is empty (`ammo == 0`)
@@ -2905,13 +2935,22 @@ fn fixed_tick(
     // silently: reload_audio_transition returns None while dead, so no
     // ReloadEnd cue is emitted; auto/manual reload starts are alive-gated).
     // This clears the timer to exactly 0.0 and never refills `local.ammo` on
-    // the death tick.
-    local.reloading = reloading_after_death(local.reloading, local.state.alive);
-    if local.reloading > 0.0 {
-        local.reloading = (local.reloading - dt).max(0.0);
-        if local.reloading <= 0.0 {
-            local.ammo = local.weapon.mag_size;
-        }
+    // the death tick. On a completion tick the refill is also written into
+    // `local.ammo_by_weapon` for the equipped weapon, so switching away and
+    // back keeps the refilled magazine instead of the stale pre-reload cache
+    // value (which would otherwise drop the HUD to 0 and trigger a spurious
+    // auto reload).
+    let (next_reloading, refilled_ammo) = reload_tick(
+        local.reloading,
+        dt,
+        local.state.alive,
+        local.weapon.mag_size,
+    );
+    local.reloading = next_reloading;
+    if let Some(ammo) = refilled_ammo {
+        local.ammo = ammo;
+        let wid = local.weapon.id.clone();
+        local.ammo_by_weapon.insert(wid, ammo);
     }
     if should_auto_reload(local.ammo, local.reloading, local.state.alive) {
         local.reloading = local.weapon.reload_s;
@@ -12207,6 +12246,257 @@ mod tests {
         }
         assert_eq!(reloading.to_bits(), 0.0_f32.to_bits());
         assert_eq!(ammo, 0);
+    }
+
+    #[test]
+    fn reload_tick_counts_down_and_reports_completion_refill() {
+        let dt = 1.0 / 60.0;
+        // Idle and dead guards: no countdown, no refill.
+        assert_eq!(reload_tick(0.0, dt, true, 30), (0.0, None));
+        assert_eq!(reload_tick(-0.2, dt, true, 30), (0.0, None));
+        assert_eq!(reload_tick(1.5, dt, false, 30), (0.0, None));
+        // Non-finite reload timers clear to zero with no refill, alive or dead.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reload_tick(t, dt, true, 30), (0.0, None), "alive {t}");
+            assert_eq!(reload_tick(t, dt, false, 30), (0.0, None), "dead {t}");
+        }
+        // Countdown without completion.
+        let (timer, refill) = reload_tick(1.6, 0.5, true, 30);
+        assert!((timer - 1.1).abs() < 1e-6, "timer {timer}");
+        assert_eq!(refill, None);
+        // Completion mid-step, exact boundary and every magazine size.
+        assert_eq!(reload_tick(0.1, 0.5, true, 30), (0.0, Some(30)));
+        assert_eq!(reload_tick(0.5, 0.5, true, 30), (0.0, Some(30)));
+        for mag in [0_u32, 1, 7, 30, u32::MAX] {
+            assert_eq!(reload_tick(0.5, 0.5, true, mag), (0.0, Some(mag)));
+            assert_eq!(reload_tick(1.6 - 0.01, 0.5, true, mag).1, None);
+        }
+        // Multi-tick sequence: 1.6 s at 1/60 refills exactly once, on the
+        // completion tick, and stays idle afterwards.
+        let mut timer = 1.6_f32;
+        let mut completions = 0_u32;
+        for tick in 0..120 {
+            let (next, refill) = reload_tick(timer, dt, true, 30);
+            timer = next;
+            match refill {
+                Some(mag) => {
+                    assert_eq!(mag, 30, "tick {tick}");
+                    assert_eq!(timer, 0.0, "tick {tick}");
+                    completions += 1;
+                }
+                None if completions == 0 => assert!(timer > 0.0, "tick {tick} timer {timer}"),
+                None => assert_eq!(timer, 0.0, "tick {tick} timer {timer}"),
+            }
+        }
+        assert_eq!(completions, 1);
+        assert_eq!(timer, 0.0);
+        for _ in 0..10 {
+            let (next, refill) = reload_tick(timer, dt, true, 30);
+            assert_eq!((next, refill), (0.0, None));
+            timer = next;
+        }
+        // dt guards: non-positive or non-finite dt never advances an active
+        // timer and never reports a refill.
+        for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (timer, refill) = reload_tick(1.0, bad_dt, true, 30);
+            assert_eq!(timer.to_bits(), 1.0_f32.to_bits(), "dt {bad_dt}");
+            assert_eq!(refill, None, "dt {bad_dt}");
+        }
+        // Determinism: repeated calls are identical.
+        for alive in [true, false] {
+            for (reloading, dt_probe) in [(0.37, 0.1), (0.05, 0.1), (0.0, 0.1), (1.5, 0.0)] {
+                let first = reload_tick(reloading, dt_probe, alive, 17);
+                for _ in 0..8 {
+                    assert_eq!(reload_tick(reloading, dt_probe, alive, 17), first);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reload_completion_refills_ammo_cache_so_switch_back_stays_full() {
+        // Local prediction state mirroring LocalPlayer for the reload timer,
+        // equipped magazine and per-weapon ammo cache.
+        struct Pred {
+            reloading: f32,
+            ammo: u32,
+            weapon_id: &'static str,
+            mag: u32,
+            cache: HashMap<String, u32>,
+        }
+        impl Pred {
+            fn tick(&mut self, dt: f32, alive: bool) -> Option<u32> {
+                let (next, refill) = reload_tick(self.reloading, dt, alive, self.mag);
+                self.reloading = next;
+                if let Some(ammo) = refill {
+                    self.ammo = ammo;
+                    // The fix: completion also syncs the per-weapon cache.
+                    self.cache.insert(self.weapon_id.to_string(), ammo);
+                }
+                refill
+            }
+            fn equip(&mut self, target: &'static str, mag: u32) {
+                self.weapon_id = target;
+                self.mag = mag;
+                self.ammo = *self.cache.get(target).unwrap_or(&mag);
+                self.reloading = 0.0;
+            }
+        }
+        let dt = 1.0 / 60.0;
+        let mut cache = HashMap::new();
+        cache.insert("rifle".to_string(), 0_u32);
+        cache.insert("shotgun".to_string(), 5_u32);
+        let mut pred = Pred {
+            reloading: 1.6,
+            ammo: 0,
+            weapon_id: "rifle",
+            mag: 30,
+            cache: cache.clone(),
+        };
+        let mut refills = 0_u32;
+        for _ in 0..120 {
+            if let Some(mag) = pred.tick(dt, true) {
+                assert_eq!(mag, 30);
+                refills += 1;
+            }
+        }
+        assert_eq!(refills, 1);
+        assert_eq!(pred.reloading, 0.0);
+        assert_eq!(pred.ammo, 30);
+        assert_eq!(pred.cache.get("rifle"), Some(&30));
+        // Switching away and back restores the refilled magazine and does not
+        // provoke a spurious auto reload or Reload request.
+        pred.equip("shotgun", 8);
+        assert_eq!(pred.ammo, 5);
+        pred.equip("rifle", 30);
+        assert_eq!(pred.ammo, 30);
+        assert!(!should_auto_reload(pred.ammo, pred.reloading, true));
+        // Regression contrast: a stale cache that skipped the completion
+        // insert brings the reloaded rifle back empty and triggers auto reload.
+        let mut stale = Pred {
+            reloading: 1.6,
+            ammo: 0,
+            weapon_id: "rifle",
+            mag: 30,
+            cache,
+        };
+        for _ in 0..120 {
+            let (next, refill) = reload_tick(stale.reloading, dt, true, stale.mag);
+            stale.reloading = next;
+            if let Some(ammo) = refill {
+                stale.ammo = ammo;
+            }
+        }
+        assert_eq!(stale.ammo, 30);
+        assert_eq!(stale.cache.get("rifle"), Some(&0));
+        stale.equip("shotgun", 8);
+        assert_eq!(stale.ammo, 5);
+        stale.equip("rifle", 30);
+        assert_eq!(stale.ammo, 0);
+        assert!(should_auto_reload(stale.ammo, stale.reloading, true));
+        // Death mid-reload: timer clears, magazine and cache stay untouched.
+        let mut dying = Pred {
+            reloading: 1.0,
+            ammo: 0,
+            weapon_id: "rifle",
+            mag: 30,
+            cache: HashMap::from([("rifle".to_string(), 0_u32)]),
+        };
+        assert_eq!(dying.tick(dt, false), None);
+        assert_eq!(dying.reloading, 0.0);
+        assert_eq!(dying.ammo, 0);
+        assert_eq!(dying.cache.get("rifle"), Some(&0));
+        for _ in 0..30 {
+            assert_eq!(dying.tick(dt, false), None);
+            assert_eq!(dying.reloading, 0.0);
+            assert_eq!(dying.ammo, 0);
+            assert_eq!(dying.cache.get("rifle"), Some(&0));
+        }
+        // Determinism: rerunning the live sequence yields identical state.
+        let mut again = Pred {
+            reloading: 1.6,
+            ammo: 0,
+            weapon_id: "rifle",
+            mag: 30,
+            cache: HashMap::from([("rifle".to_string(), 0_u32), ("shotgun".to_string(), 5_u32)]),
+        };
+        for _ in 0..120 {
+            again.tick(dt, true);
+        }
+        assert_eq!(again.reloading.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(again.ammo, 30);
+        assert_eq!(again.cache.get("rifle"), Some(&30));
+    }
+
+    #[test]
+    fn reload_tick_matches_fixed_tick_timer_block_and_bounds() {
+        let reloadings = [
+            0.0_f32,
+            0.01,
+            0.5,
+            1.6,
+            5.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let dts = [
+            0.0_f32,
+            1.0 / 60.0,
+            0.1,
+            0.5,
+            2.0,
+            -0.1,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        let mags = [0_u32, 1, 30, u32::MAX];
+        for &reloading in &reloadings {
+            for &dt in &dts {
+                for alive in [true, false] {
+                    for &mag in &mags {
+                        let pre = reloading_after_death(reloading, alive);
+                        let (timer, refill) = reload_tick(reloading, dt, alive, mag);
+                        // Timer is finite, non-negative and bounded by the
+                        // post-death pre-clamped timer.
+                        assert!(timer.is_finite(), "{reloading} {dt} {alive}");
+                        assert!(timer >= 0.0, "{reloading} {dt} {alive}");
+                        assert!(timer <= pre, "{reloading} {dt} {alive}: {timer} > {pre}");
+                        // A refill happens only on a valid completion tick.
+                        let completing =
+                            alive && pre > 0.0 && dt.is_finite() && dt > 0.0 && dt >= pre;
+                        match refill {
+                            Some(value) => {
+                                assert!(completing, "{reloading} {dt} {alive}");
+                                assert_eq!(timer, 0.0);
+                                assert_eq!(value, mag);
+                            }
+                            None => assert!(!completing, "{reloading} {dt} {alive}"),
+                        }
+                        // Parity with the legacy inline fixed_tick block for
+                        // every finite positive dt.
+                        if dt.is_finite() && dt > 0.0 {
+                            let mut legacy = reloading_after_death(reloading, alive);
+                            let mut legacy_refill = None;
+                            if legacy > 0.0 {
+                                legacy = (legacy - dt).max(0.0);
+                                if legacy <= 0.0 {
+                                    legacy_refill = Some(mag);
+                                }
+                            }
+                            assert_eq!(
+                                (timer, refill),
+                                (legacy, legacy_refill),
+                                "{reloading} {dt} {alive} {mag}"
+                            );
+                        }
+                        // Determinism: repeated calls agree exactly.
+                        assert_eq!(reload_tick(reloading, dt, alive, mag), (timer, refill));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
