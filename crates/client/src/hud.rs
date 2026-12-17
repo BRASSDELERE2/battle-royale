@@ -408,14 +408,20 @@
 //!   seconds along a cubic smoothstep fade envelope with zero velocity at
 //!   tail start and expiry ([`zone_banner_alpha_eased`]) while gently
 //!   breathing its alpha between 78% and 100% of that fade envelope at
-//!   6 rad/s ([`zone_banner_pulse_alpha_eased`]). Its tint also
-//!   breathes in sync with the same alpha pulse phase from the base colour
-//!   to a brighter crest colour via `zone_banner_tint_at(t)` (non-finite
-//!   time returns the base tint), composed with the eased pulse alpha by
-//!   `zone_banner_color_at_eased(timer, duration, t)`; the legacy linear
-//!   [`zone_banner_alpha`] / [`zone_banner_pulse_alpha`] /
-//!   [`zone_banner_color_at`] helpers stay unchanged for compatibility and
-//!   tests. Its font size
+//!   6 rad/s through the cubic-smoothstep-eased runtime helper
+//!   [`zone_banner_pulse_alpha_breath_eased`] (zero slope at crest and
+//!   trough, faster shoulders; the raw-phase [`zone_banner_pulse_alpha_eased`]
+//!   stays unchanged for compatibility and tests). Its tint also breathes in
+//!   sync with the same alpha pulse phase from the base colour to a brighter
+//!   crest colour via the smoothstep-eased [`zone_banner_tint_at_eased`]`(t)`
+//!   (non-finite time returns the base tint; the raw-phase
+//!   [`zone_banner_tint_at`] stays unchanged for compatibility and tests),
+//!   composed with the breath-eased pulse alpha by
+//!   [`zone_banner_color_at_breath_eased`]`(timer, duration, t)` (the
+//!   raw-phase [`zone_banner_color_at_eased`] stays unchanged for
+//!   compatibility and tests); the legacy linear [`zone_banner_alpha`] /
+//!   [`zone_banner_pulse_alpha`] / [`zone_banner_color_at`] helpers stay
+//!   unchanged for compatibility and tests. Its font size
 //!   also pops at shrink start, from the 26 px base
 //!   ([`ZONE_BANNER_BASE_FONT_PX`]) up to ~32 px
 //!   (peak 31.72 px, [`ZONE_BANNER_POP_SCALE_AMP`]), decaying back to 26 px
@@ -460,22 +466,29 @@
 //!   `EQUIP_TOAST_S` seconds, fading over the last `EQUIP_TOAST_FADE_S`
 //!   along a cubic smoothstep fade envelope with zero velocity at tail start
 //!   and expiry ([`equip_toast_alpha_eased`]) while gently breathing its
-//!   alpha between 78% and 100% of that fade envelope
-//!   ([`equip_toast_pulse_alpha_eased`]). The pulse rate is scaled per
-//!   weapon via [`equip_toast_pulse_rate_scale`]`(weapon_id)` (sniper 0.8,
+//!   alpha between 78% and 100% of that fade envelope through the
+//!   cubic-smoothstep-eased runtime helper
+//!   [`equip_toast_pulse_alpha_breath_eased`] (zero slope at crest and
+//!   trough, faster shoulders; the raw-phase [`equip_toast_pulse_alpha_eased`]
+//!   stays unchanged for compatibility and tests). The pulse rate is scaled
+//!   per weapon via [`equip_toast_pulse_rate_scale`]`(weapon_id)` (sniper 0.8,
 //!   shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty 1.0) and
 //!   [`equip_toast_pulse_rate_for`]`(weapon_id)` =
 //!   `EQUIP_TOAST_PULSE_RAD_PER_S * scale` (rifle 6.0 rad/s; sniper 4.8,
-//!   shotgun 5.1, lmg 5.4, smg 7.8 rad/s), applied by
-//!   [`equip_toast_pulse_alpha_for_eased`]`(timer, duration, t, weapon_id)`
-//!   (the legacy linear [`equip_toast_alpha`] / [`equip_toast_pulse_alpha`] /
+//!   shotgun 5.1, lmg 5.4, smg 7.8 rad/s), applied by the breath-eased
+//!   [`equip_toast_pulse_alpha_for_breath_eased`]`(timer, duration, t, weapon_id)`
+//!   (the raw-phase [`equip_toast_pulse_alpha_for_eased`] and the legacy
+//!   linear [`equip_toast_alpha`] / [`equip_toast_pulse_alpha`] /
 //!   [`equip_toast_pulse_alpha_for`] helpers stay unchanged for compatibility
 //!   and tests). Its
 //!   tint also breathes in sync with the same per-weapon pulse phase from the
 //!   weapon's base tracer tint toward white by [`EQUIP_TOAST_TINT_CREST_PULL`]
-//!   (0.35) via [`equip_toast_tint_at`]`(weapon_id, t)` (non-finite time ->
-//!   base tint), composed with the guarded alpha by
-//!   [`equip_toast_color_at`]`(weapon_id, alpha, t)`. Its font size also
+//!   (0.35) via the smoothstep-eased [`equip_toast_tint_at_eased`]`(weapon_id, t)`
+//!   (non-finite time -> base tint; the raw-phase [`equip_toast_tint_at`]
+//!   stays unchanged for compatibility and tests), composed with the guarded
+//!   alpha by [`equip_toast_color_at_breath_eased`]`(weapon_id, alpha, t)`
+//!   (the raw-phase [`equip_toast_color_at`] stays unchanged for
+//!   compatibility and tests). Its font size also
 //!   pops at arm time, from the 20 px base ([`EQUIP_TOAST_BASE_FONT_PX`])
 //!   up toward a per-weapon peak and settles back to 20 px over
 //!   [`EQUIP_TOAST_POP_S`] on a quadratic ease via the runtime helper
@@ -602,14 +615,20 @@
 //!   last [`FIGHT_BANNER_FADE_S`] seconds along a cubic smoothstep fade
 //!   envelope with zero velocity at tail start and expiry
 //!   ([`fight_banner_alpha_eased`]) while gently breathing its alpha over
-//!   that fade envelope ([`fight_banner_pulse_alpha_eased`]); its tint also
-//!   breathes in sync with the same alpha pulse phase from the base colour
-//!   to a brighter crest colour via `fight_banner_tint_at(t)` (non-finite
-//!   time returns the base tint), composed with the eased pulse alpha by
-//!   `fight_banner_color_at_eased(timer, duration, t)` (the legacy linear
-//!   [`fight_banner_alpha`] / [`fight_banner_pulse_alpha`] /
-//!   [`fight_banner_color_at`] helpers stay unchanged for compatibility and
-//!   tests), and pops its
+//!   that fade envelope through the cubic-smoothstep-eased runtime helper
+//!   [`fight_banner_pulse_alpha_breath_eased`] (zero slope at crest and
+//!   trough, faster shoulders; the raw-phase
+//!   [`fight_banner_pulse_alpha_eased`] stays unchanged for compatibility and
+//!   tests); its tint also breathes in sync with the same alpha pulse phase
+//!   from the base colour to a brighter crest colour via the
+//!   smoothstep-eased [`fight_banner_tint_at_eased`]`(t)` (non-finite time
+//!   returns the base tint; the raw-phase [`fight_banner_tint_at`] stays
+//!   unchanged for compatibility and tests), composed with the breath-eased
+//!   pulse alpha by [`fight_banner_color_at_breath_eased`]`(timer, duration, t)`
+//!   (the raw-phase [`fight_banner_color_at_eased`] stays unchanged for
+//!   compatibility and tests; the legacy linear [`fight_banner_alpha`] /
+//!   [`fight_banner_pulse_alpha`] / [`fight_banner_color_at`] helpers stay
+//!   unchanged for compatibility and tests), and pops its
 //!   font size at match start from 84 px ([`FIGHT_BANNER_BASE_FONT_PX`]) up
 //!   to ~105 px ([`FIGHT_BANNER_POP_SCALE_AMP`]), decaying along a quadratic
 //!   ease back to 84 px over [`FIGHT_BANNER_POP_S`] via
@@ -1016,11 +1035,15 @@ pub const ZONE_BANNER_EXIT_PX: f32 = 6.0;
 pub const ZONE_BANNER_EXIT_SHRINK_FRAC: f32 = 0.10;
 /// Base (trough) sRGB tint of the zone shrink warning banner: warm orange,
 /// identical to the previous inline colour. Interpolated toward
-/// [`ZONE_BANNER_TINT_CREST_RGB`] by [`zone_banner_tint_at`].
+/// [`ZONE_BANNER_TINT_CREST_RGB`] by the runtime breath-eased
+/// [`zone_banner_tint_at_eased`] (the raw-phase [`zone_banner_tint_at`] is
+/// kept unchanged for compatibility and tests).
 pub const ZONE_BANNER_RGB: [f32; 3] = [1.0, 0.55, 0.22];
 /// Crest sRGB tint of the zone shrink warning banner at the top of its
 /// breathing pulse: a brighter pale-orange glow, interpolated from
-/// [`ZONE_BANNER_RGB`] (trough) by [`zone_banner_tint_at`].
+/// [`ZONE_BANNER_RGB`] (trough) by the runtime breath-eased
+/// [`zone_banner_tint_at_eased`] (the raw-phase [`zone_banner_tint_at`] is
+/// kept unchanged for compatibility and tests).
 pub const ZONE_BANNER_TINT_CREST_RGB: [f32; 3] = [1.0, 0.76, 0.5];
 /// Weapon equip toast: total lifetime (seconds) of the bottom-centre
 /// "EQUIPPED  {WEAPON}" label after the equipped weapon id changes.
@@ -1033,21 +1056,26 @@ pub const EQUIP_TOAST_S: f32 = 1.8;
 pub const EQUIP_TOAST_FADE_S: f32 = 0.5;
 /// Minimum alpha factor of the equip-toast breathing envelope: while the
 /// toast is active its alpha oscillates between this fraction and 100% of
-/// the eased [`equip_toast_alpha_eased`] fade envelope (the legacy linear
-/// [`equip_toast_alpha`] envelope stays unchanged for compatibility and
-/// tests).
+/// the eased [`equip_toast_alpha_eased`] fade envelope, shaped on a cubic
+/// smoothstep at runtime by [`equip_toast_pulse_alpha_breath_eased`] /
+/// [`equip_toast_pulse_alpha_for_breath_eased`] (the raw-phase
+/// [`equip_toast_pulse_alpha_eased`] / [`equip_toast_pulse_alpha_for_eased`]
+/// and the legacy linear [`equip_toast_alpha`] envelope stay unchanged for
+/// compatibility and tests).
 pub const EQUIP_TOAST_PULSE_MIN: f32 = 0.78;
 /// Base angular rate (radians per second) of the equip-toast breathing pulse
-/// applied by the runtime [`equip_toast_pulse_alpha_eased`] /
-/// [`equip_toast_pulse_alpha_for_eased`] over the eased fade envelope; scaled
-/// per weapon by [`equip_toast_pulse_rate_scale`] /
-/// [`equip_toast_pulse_rate_for`] (legacy linear helpers stay unchanged for
-/// compatibility and tests).
+/// applied by the runtime cubic-smoothstep
+/// [`equip_toast_pulse_alpha_breath_eased`] /
+/// [`equip_toast_pulse_alpha_for_breath_eased`] over the eased fade
+/// envelope; scaled per weapon by [`equip_toast_pulse_rate_scale`] /
+/// [`equip_toast_pulse_rate_for`] (the raw-phase eased and legacy linear
+/// helpers stay unchanged for compatibility and tests).
 pub const EQUIP_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 /// Fractional pull of each equip-toast channel toward white at the crest of
 /// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
-/// sync with the weapon's per-weapon [`equip_toast_pulse_rate_for`] via
-/// [`equip_toast_tint_at`].
+/// sync with the weapon's per-weapon [`equip_toast_pulse_rate_for`] via the
+/// runtime cubic-smoothstep [`equip_toast_tint_at_eased`] (the raw-phase
+/// [`equip_toast_tint_at`] stays unchanged for compatibility and tests).
 pub const EQUIP_TOAST_TINT_CREST_PULL: f32 = 0.35;
 /// Resting font size (px) of the weapon equip toast; the spawn size and the
 /// floor the start-size pop decays back to. The start-size pop amplitude is
@@ -1115,15 +1143,18 @@ pub const FIGHT_BANNER_S: f32 = 0.9;
 pub const FIGHT_BANNER_FADE_S: f32 = 0.35;
 /// Minimum alpha factor of the fight-banner breathing envelope: while the
 /// banner is active its alpha oscillates between this fraction and 100% of
-/// the eased [`fight_banner_alpha_eased`] fade envelope (the legacy linear
-/// [`fight_banner_alpha`] envelope stays unchanged for compatibility and
+/// the eased [`fight_banner_alpha_eased`] fade envelope, shaped on a cubic
+/// smoothstep at runtime by [`fight_banner_pulse_alpha_breath_eased`] (the
+/// raw-phase [`fight_banner_pulse_alpha_eased`] and the legacy linear
+/// [`fight_banner_alpha`] envelope stay unchanged for compatibility and
 /// tests).
 pub const FIGHT_BANNER_PULSE_MIN: f32 = 0.78;
 /// Angular rate (radians per second) of the fight-banner breathing pulse
-/// applied by the runtime [`fight_banner_pulse_alpha_eased`] over the eased
-/// fade envelope; the short 0.9 s banner breathes a little over one cycle at
-/// this rate (the legacy linear [`fight_banner_pulse_alpha`] stays unchanged
-/// for compatibility and tests).
+/// applied by the runtime cubic-smoothstep
+/// [`fight_banner_pulse_alpha_breath_eased`] over the eased fade envelope;
+/// the short 0.9 s banner breathes a little over one cycle at this rate (the
+/// raw-phase [`fight_banner_pulse_alpha_eased`] and legacy linear
+/// [`fight_banner_pulse_alpha`] stay unchanged for compatibility and tests).
 pub const FIGHT_BANNER_PULSE_RAD_PER_S: f32 = 8.0;
 /// Resting font size (px) of the match-start "FIGHT!" banner; the spawn
 /// size and the floor the start-size pop decays back to. Shared by the
@@ -2070,7 +2101,10 @@ pub fn zone_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
 /// `s = 0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)` (non-finite `t`
 /// treated as 0.0, starting at the midpoint factor 0.89). Zero whenever the
 /// eased envelope is zero, never exceeds that envelope, always finite in
-/// [0.0, 1.0], deterministic. Pure (unit-tested).
+/// [0.0, 1.0], deterministic. Pure (unit-tested). Raw-phase eased helper
+/// kept unchanged for compatibility and tests; runtime `update_hud` uses the
+/// cubic-smoothstep-eased [`zone_banner_pulse_alpha_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn zone_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
     let base = zone_banner_alpha_eased(timer, duration);
     if base <= 0.0 {
@@ -2079,6 +2113,30 @@ pub fn zone_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * ZONE_BANNER_PULSE_RAD_PER_S).sin();
     base * (ZONE_BANNER_PULSE_MIN + (1.0 - ZONE_BANNER_PULSE_MIN) * s)
+}
+
+/// Cubic-smoothstep-eased animated alpha for the zone-shrink warning banner:
+/// same guards and fade envelope as [`zone_banner_pulse_alpha_eased`] (the
+/// smoothstep envelope [`zone_banner_alpha_eased`]`(timer, duration)`,
+/// returning 0.0 when hidden/expired/invalid, non-finite `t` treated as 0.0),
+/// but the raw sine phase `w = (0.5 + 0.5 * sin(tt * ZONE_BANNER_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is passed through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` before
+/// scaling into [ZONE_BANNER_PULSE_MIN, 1.0]: `base * (MIN + (1.0 - MIN) * e)`.
+/// Zero slope at the crest and trough with faster shoulders than the raw-phase
+/// helper; matches the legacy [`zone_banner_pulse_alpha`] at the crest
+/// (`PI/2/rate`), trough (`3PI/2/rate`) and zero crossings (`0`, `PI/rate`),
+/// and non-finite `t` yields the midpoint factor 0.89. Never exceeds the fade
+/// envelope, always finite in [0.0, 1.0], periodic with
+/// `TAU / ZONE_BANNER_PULSE_RAD_PER_S`, deterministic. Pure (unit-tested).
+pub fn zone_banner_pulse_alpha_breath_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = zone_banner_alpha_eased(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * ZONE_BANNER_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (ZONE_BANNER_PULSE_MIN + (1.0 - ZONE_BANNER_PULSE_MIN) * e)
 }
 
 /// Font size (px) for the zone shrink warning banner at remaining
@@ -2288,7 +2346,9 @@ pub fn zone_banner_exit_shrink_scale_eased(timer: f32) -> f32 {
 /// [`ZONE_BANNER_RGB`] (s = 0, trough) to [`ZONE_BANNER_TINT_CREST_RGB`]
 /// (s = 1, crest). Non-finite `t` returns the base [`ZONE_BANNER_RGB`] tint.
 /// Always finite, every channel bounded between base and crest, periodic
-/// with `TAU / ZONE_BANNER_PULSE_RAD_PER_S`, deterministic. Pure.
+/// with `TAU / ZONE_BANNER_PULSE_RAD_PER_S`, deterministic. Pure. Raw-phase
+/// helper kept unchanged for compatibility and tests; runtime `update_hud`
+/// uses the cubic-smoothstep-eased [`zone_banner_tint_at_eased`].
 pub fn zone_banner_tint_at(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return ZONE_BANNER_RGB;
@@ -2298,6 +2358,31 @@ pub fn zone_banner_tint_at(t: f32) -> [f32; 3] {
         ZONE_BANNER_RGB[0] + (ZONE_BANNER_TINT_CREST_RGB[0] - ZONE_BANNER_RGB[0]) * s,
         ZONE_BANNER_RGB[1] + (ZONE_BANNER_TINT_CREST_RGB[1] - ZONE_BANNER_RGB[1]) * s,
         ZONE_BANNER_RGB[2] + (ZONE_BANNER_TINT_CREST_RGB[2] - ZONE_BANNER_RGB[2]) * s,
+    ]
+}
+
+/// Cubic-smoothstep-eased sRGB tint of the zone shrink warning banner at time
+/// `t` seconds: same phase and guards as [`zone_banner_tint_at`] (non-finite
+/// `t` returns the base [`ZONE_BANNER_RGB`] tint exactly), but the raw sine
+/// weight `w = (0.5 + 0.5 * sin(t * ZONE_BANNER_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is passed through `e = w * w * (3.0 - 2.0 * w)` before interpolating each
+/// channel from [`ZONE_BANNER_RGB`] (e = 0, trough) to
+/// [`ZONE_BANNER_TINT_CREST_RGB`] (e = 1, crest). Zero slope at the tint
+/// crest and trough with faster shoulders than the raw-phase helper; matches
+/// [`zone_banner_tint_at`] at the peaks and zero crossings (t = 0 and half
+/// period give the midpoint). Always finite, every channel bounded between
+/// base and crest, periodic with `TAU / ZONE_BANNER_PULSE_RAD_PER_S`,
+/// deterministic. Pure.
+pub fn zone_banner_tint_at_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return ZONE_BANNER_RGB;
+    }
+    let w = (0.5 + 0.5 * (t * ZONE_BANNER_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    [
+        ZONE_BANNER_RGB[0] + (ZONE_BANNER_TINT_CREST_RGB[0] - ZONE_BANNER_RGB[0]) * e,
+        ZONE_BANNER_RGB[1] + (ZONE_BANNER_TINT_CREST_RGB[1] - ZONE_BANNER_RGB[1]) * e,
+        ZONE_BANNER_RGB[2] + (ZONE_BANNER_TINT_CREST_RGB[2] - ZONE_BANNER_RGB[2]) * e,
     ]
 }
 
@@ -2323,7 +2408,9 @@ pub fn zone_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
 /// `(t)` RGB composed with the alpha of
 /// [`zone_banner_pulse_alpha_eased`]`(timer, duration, t)` (0.0 when
 /// hidden/expired/invalid). Preserves the tint RGB exactly and is always
-/// finite. Pure.
+/// finite. Pure. Raw-phase eased wrapper kept unchanged for compatibility and
+/// tests; runtime `update_hud` uses [`zone_banner_color_at_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn zone_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
     let tint = zone_banner_tint_at(t);
     Color::srgba(
@@ -2331,6 +2418,22 @@ pub fn zone_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
         tint[1],
         tint[2],
         zone_banner_pulse_alpha_eased(timer, duration, t),
+    )
+}
+
+/// Cubic-smoothstep-eased runtime colour of the zone shrink warning banner at
+/// remaining `timer` seconds out of `duration` and time `t`:
+/// [`zone_banner_tint_at_eased`]`(t)` RGB composed with the alpha of
+/// [`zone_banner_pulse_alpha_breath_eased`]`(timer, duration, t)` (0.0 when
+/// hidden/expired/invalid). Preserves the eased tint RGB exactly, zero slope
+/// at breath crest and trough, always finite. Pure.
+pub fn zone_banner_color_at_breath_eased(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = zone_banner_tint_at_eased(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        zone_banner_pulse_alpha_breath_eased(timer, duration, t),
     )
 }
 
@@ -2417,6 +2520,9 @@ pub fn equip_toast_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
 /// uses `0.0` -> midpoint factor 0.89). Returns `0.0` when the eased
 /// envelope is zero (hidden/expired/invalid), so it always respects the
 /// fade tail and is bounded `0.0..=1.0`. Finite and deterministic. Pure.
+/// Raw-phase eased helper kept unchanged for compatibility and tests;
+/// runtime `update_hud` uses [`equip_toast_pulse_alpha_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn equip_toast_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
     let base = equip_toast_alpha_eased(timer, duration);
     if base <= 0.0 {
@@ -2425,6 +2531,29 @@ pub fn equip_toast_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin();
     base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Cubic-smoothstep-eased animated alpha for the weapon equip toast: same
+/// guards and smoothstep fade envelope as [`equip_toast_pulse_alpha_eased`]
+/// (0.0 when the envelope is zero, non-finite `t` uses `0.0`), but the raw
+/// sine phase `w = (0.5 + 0.5 * sin(tt * EQUIP_TOAST_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is passed through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`
+/// before scaling into [`EQUIP_TOAST_PULSE_MIN`, 1.0]:
+/// `base * (MIN + (1.0 - MIN) * e)`. Zero slope at the breath crest and
+/// trough with faster shoulders than the raw-phase helper; matches the legacy
+/// [`equip_toast_pulse_alpha`] at the crest, trough and zero crossings, and
+/// non-finite `t` yields the midpoint factor 0.89. Never exceeds the eased
+/// envelope, bounded `0.0..=1.0`, periodic with
+/// `TAU / EQUIP_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn equip_toast_pulse_alpha_breath_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = equip_toast_alpha_eased(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * EQUIP_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * e)
 }
 
 /// Per-weapon multiplier for the equip-toast breathing pulse rate: sniper
@@ -2484,7 +2613,10 @@ pub fn equip_toast_pulse_alpha_for(timer: f32, duration: f32, t: f32, weapon_id:
 /// `s = 0.5 + 0.5 * sin(t * equip_toast_pulse_rate_for(weapon_id))`
 /// (non-finite `t` uses 0.0 -> midpoint factor 0.89). Returns 0.0 when the
 /// eased envelope is zero (hidden/expired/invalid), bounded 0.0..=1.0.
-/// Finite and deterministic. Pure.
+/// Finite and deterministic. Pure. Raw-phase eased helper kept unchanged for
+/// compatibility and tests; runtime `update_hud` uses
+/// [`equip_toast_pulse_alpha_for_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn equip_toast_pulse_alpha_for_eased(
     timer: f32,
     duration: f32,
@@ -2501,6 +2633,39 @@ pub fn equip_toast_pulse_alpha_for_eased(
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * equip_toast_pulse_rate_for(weapon_id)).sin();
     base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * s)
+}
+
+/// Cubic-smoothstep-eased animated alpha for the weapon equip toast for
+/// `weapon_id`: delegates exactly to
+/// [`equip_toast_pulse_alpha_breath_eased`]`(timer, duration, t)` when
+/// `equip_toast_pulse_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise the same smoothstep fade envelope
+/// [`equip_toast_alpha_eased`]`(timer, duration)` multiplied by the eased
+/// breathing factor in [`EQUIP_TOAST_PULSE_MIN`, 1.0]: the raw phase
+/// `w = (0.5 + 0.5 * sin(tt * equip_toast_pulse_rate_for(weapon_id))).clamp(0.0, 1.0)`
+/// (non-finite `t` uses `0.0` -> midpoint) is shaped through
+/// `e = w * w * (3.0 - 2.0 * w)` and scaled as `MIN + (1.0 - MIN) * e`.
+/// Zero slope at the breath crest and trough with faster shoulders; matches
+/// the legacy per-weapon curve at peaks and crossings. Returns 0.0 when the
+/// eased envelope is zero (hidden/expired/invalid), bounded 0.0..=1.0,
+/// finite and deterministic. Pure.
+pub fn equip_toast_pulse_alpha_for_breath_eased(
+    timer: f32,
+    duration: f32,
+    t: f32,
+    weapon_id: &str,
+) -> f32 {
+    if equip_toast_pulse_rate_scale(weapon_id) == 1.0 {
+        return equip_toast_pulse_alpha_breath_eased(timer, duration, t);
+    }
+    let base = equip_toast_alpha_eased(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * equip_toast_pulse_rate_for(weapon_id)).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (EQUIP_TOAST_PULSE_MIN + (1.0 - EQUIP_TOAST_PULSE_MIN) * e)
 }
 
 /// Font size (px) for the weapon equip toast at remaining `timer` seconds
@@ -2878,7 +3043,9 @@ pub fn equip_toast_color(weapon_id: &str, alpha: f32) -> Color {
 /// EQUIP_TOAST_TINT_CREST_PULL * s`, so at the pulse trough the base weapon
 /// tint is unchanged and at the crest it is 35% lighter. Non-finite `t`
 /// returns the base tint exactly. Always finite, every channel in `0.0..=1.0`,
-/// deterministic. Pure.
+/// deterministic. Pure. Raw-phase helper kept unchanged for compatibility
+/// and tests; runtime `update_hud` uses [`equip_toast_tint_at_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn equip_toast_tint_at(weapon_id: &str, t: f32) -> [f32; 3] {
     let base = crate::game::tracer_tint(weapon_id).base;
     if !t.is_finite() {
@@ -2893,15 +3060,57 @@ pub fn equip_toast_tint_at(weapon_id: &str, t: f32) -> [f32; 3] {
     ]
 }
 
+/// Cubic-smoothstep-eased sRGB tint of the equip toast for `weapon_id` at
+/// time `t` seconds: same base tint and non-finite guard as
+/// [`equip_toast_tint_at`] (non-finite `t` returns the base tint exactly),
+/// but the raw sine phase
+/// `w = (0.5 + 0.5 * sin(t * equip_toast_pulse_rate_for(weapon_id))).clamp(0.0, 1.0)`
+/// is passed through `e = w * w * (3.0 - 2.0 * w)` and each channel is
+/// `base + (1.0 - base) * EQUIP_TOAST_TINT_CREST_PULL * e`. Zero slope at the
+/// tint crest and trough with faster shoulders; at the trough the base weapon
+/// tint is unchanged and at the crest it is 35% lighter. Always finite, every
+/// channel in `0.0..=1.0`, deterministic. Pure.
+pub fn equip_toast_tint_at_eased(weapon_id: &str, t: f32) -> [f32; 3] {
+    let base = crate::game::tracer_tint(weapon_id).base;
+    if !t.is_finite() {
+        return base;
+    }
+    let w = (0.5 + 0.5 * (t * equip_toast_pulse_rate_for(weapon_id)).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = EQUIP_TOAST_TINT_CREST_PULL * e;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
 /// Colour of the equip toast for `weapon_id` at opacity `alpha` and time `t`
 /// seconds: [`equip_toast_tint_at`]`(weapon_id, t)` RGB composed with the
 /// guarded alpha of [`equip_toast_color`]`(weapon_id, alpha)` (non-finite or
 /// negative alpha -> 0.0, finite alpha clamps to `0.0..=1.0`). Delegates the
 /// alpha guard to [`equip_toast_color`] so the result is always finite and
-/// never opaque above 1.0. Pure.
+/// never opaque above 1.0. Pure. Raw-phase helper kept unchanged for
+/// compatibility and tests; runtime `update_hud` uses
+/// [`equip_toast_color_at_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn equip_toast_color_at(weapon_id: &str, alpha: f32, t: f32) -> Color {
     let base = equip_toast_color(weapon_id, alpha).to_srgba();
     let tint = equip_toast_tint_at(weapon_id, t);
+    Color::srgba(tint[0], tint[1], tint[2], base.alpha)
+}
+
+/// Cubic-smoothstep-eased runtime colour of the equip toast for `weapon_id`
+/// at opacity `alpha` and time `t` seconds:
+/// [`equip_toast_tint_at_eased`]`(weapon_id, t)` RGB composed with the same
+/// guarded alpha of [`equip_toast_color`]`(weapon_id, alpha)` as
+/// [`equip_toast_color_at`] (non-finite or negative alpha -> 0.0, finite
+/// alpha clamps to `0.0..=1.0`, NaN -> 0.0). Delegates the alpha guard to
+/// [`equip_toast_color`] so the result is always finite and never opaque
+/// above 1.0. Pure.
+pub fn equip_toast_color_at_breath_eased(weapon_id: &str, alpha: f32, t: f32) -> Color {
+    let base = equip_toast_color(weapon_id, alpha).to_srgba();
+    let tint = equip_toast_tint_at_eased(weapon_id, t);
     Color::srgba(tint[0], tint[1], tint[2], base.alpha)
 }
 
@@ -2988,7 +3197,10 @@ pub fn fight_banner_pulse_alpha(timer: f32, duration: f32, t: f32) -> f32 {
 /// (non-finite `t` uses `0.0` -> midpoint factor 0.89). Returns `0.0` when
 /// the eased envelope is zero (hidden/expired/invalid), so it always
 /// respects the fade tail and is bounded `0.0..=1.0`. Finite and
-/// deterministic. Pure.
+/// deterministic. Pure. Raw-phase eased helper kept unchanged for
+/// compatibility and tests; runtime `update_hud` uses
+/// [`fight_banner_pulse_alpha_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn fight_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 {
     let base = fight_banner_alpha_eased(timer, duration);
     if base <= 0.0 {
@@ -2997,6 +3209,30 @@ pub fn fight_banner_pulse_alpha_eased(timer: f32, duration: f32, t: f32) -> f32 
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * FIGHT_BANNER_PULSE_RAD_PER_S).sin();
     base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * s)
+}
+
+/// Cubic-smoothstep-eased animated alpha for the match-start "FIGHT!" banner:
+/// same guards and smoothstep fade envelope as
+/// [`fight_banner_pulse_alpha_eased`] (0.0 when the envelope is zero,
+/// non-finite `t` uses `0.0`), but the raw sine phase
+/// `w = (0.5 + 0.5 * sin(tt * FIGHT_BANNER_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is passed through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`
+/// before scaling into [`FIGHT_BANNER_PULSE_MIN`, 1.0]:
+/// `base * (MIN + (1.0 - MIN) * e)`. Zero slope at the breath crest and
+/// trough with faster shoulders than the raw-phase helper; matches the legacy
+/// [`fight_banner_pulse_alpha`] at the crest, trough and zero crossings, and
+/// non-finite `t` yields the midpoint factor 0.89. Never exceeds the eased
+/// envelope, bounded `0.0..=1.0`, periodic with
+/// `TAU / FIGHT_BANNER_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn fight_banner_pulse_alpha_breath_eased(timer: f32, duration: f32, t: f32) -> f32 {
+    let base = fight_banner_alpha_eased(timer, duration);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * FIGHT_BANNER_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (FIGHT_BANNER_PULSE_MIN + (1.0 - FIGHT_BANNER_PULSE_MIN) * e)
 }
 
 /// Font size (px) for the match-start "FIGHT!" banner at remaining
@@ -3208,7 +3444,9 @@ pub fn fight_banner_exit_shrink_scale_eased(timer: f32) -> f32 {
 /// from [`FIGHT_BANNER_RGB`] (s = 0, trough) to [`FIGHT_BANNER_TINT_CREST_RGB`]
 /// (s = 1, crest). Non-finite `t` returns the base [`FIGHT_BANNER_RGB`] tint.
 /// Always finite, every channel bounded between base and crest, periodic
-/// with `TAU / FIGHT_BANNER_PULSE_RAD_PER_S`, deterministic. Pure.
+/// with `TAU / FIGHT_BANNER_PULSE_RAD_PER_S`, deterministic. Pure. Raw-phase
+/// helper kept unchanged for compatibility and tests; runtime `update_hud`
+/// uses the cubic-smoothstep-eased [`fight_banner_tint_at_eased`].
 pub fn fight_banner_tint_at(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return FIGHT_BANNER_RGB;
@@ -3221,13 +3459,39 @@ pub fn fight_banner_tint_at(t: f32) -> [f32; 3] {
     ]
 }
 
+/// Cubic-smoothstep-eased sRGB tint of the match-start "FIGHT!" banner at
+/// time `t` seconds: same phase and guards as [`fight_banner_tint_at`]
+/// (non-finite `t` returns the base [`FIGHT_BANNER_RGB`] tint exactly), but
+/// the raw sine weight
+/// `w = (0.5 + 0.5 * sin(t * FIGHT_BANNER_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is passed through `e = w * w * (3.0 - 2.0 * w)` before interpolating each
+/// channel from [`FIGHT_BANNER_RGB`] (e = 0, trough) to
+/// [`FIGHT_BANNER_TINT_CREST_RGB`] (e = 1, crest). Zero slope at the tint
+/// crest and trough with faster shoulders than the raw-phase helper; matches
+/// [`fight_banner_tint_at`] at the peaks and zero crossings (t = 0 and half
+/// period give the midpoint). Always finite, every channel bounded between
+/// base and crest, periodic with `TAU / FIGHT_BANNER_PULSE_RAD_PER_S`,
+/// deterministic. Pure.
+pub fn fight_banner_tint_at_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return FIGHT_BANNER_RGB;
+    }
+    let w = (0.5 + 0.5 * (t * FIGHT_BANNER_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    [
+        FIGHT_BANNER_RGB[0] + (FIGHT_BANNER_TINT_CREST_RGB[0] - FIGHT_BANNER_RGB[0]) * e,
+        FIGHT_BANNER_RGB[1] + (FIGHT_BANNER_TINT_CREST_RGB[1] - FIGHT_BANNER_RGB[1]) * e,
+        FIGHT_BANNER_RGB[2] + (FIGHT_BANNER_TINT_CREST_RGB[2] - FIGHT_BANNER_RGB[2]) * e,
+    ]
+}
+
 /// Colour of the match-start "FIGHT!" banner at remaining `timer` seconds
 /// out of `duration` and time `t`: [`fight_banner_tint_at`]`(t)` RGB composed
 /// with the alpha of [`fight_banner_pulse_alpha`]`(timer, duration, t)` (0.0
 /// when hidden/expired/invalid). Always finite. Pure. Legacy linear fade
 /// curve kept for compatibility and tests; runtime `update_hud` uses
-/// [`fight_banner_color_at_eased`].
-#[allow(dead_code)] // legacy linear fight-banner colour kept for compatibility and tests; runtime uses fight_banner_color_at_eased
+/// [`fight_banner_color_at_breath_eased`].
+#[allow(dead_code)] // legacy linear fight-banner colour kept for compatibility and tests; runtime uses fight_banner_color_at_breath_eased
 pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
     let tint = fight_banner_tint_at(t);
     Color::srgba(
@@ -3243,7 +3507,9 @@ pub fn fight_banner_color_at(timer: f32, duration: f32, t: f32) -> Color {
 /// `(t)` RGB composed with the alpha of
 /// [`fight_banner_pulse_alpha_eased`]`(timer, duration, t)` (0.0 when
 /// hidden/expired/invalid). Preserves the tint RGB exactly and is always
-/// finite. Pure.
+/// finite. Pure. Raw-phase eased wrapper kept unchanged for compatibility and
+/// tests; runtime `update_hud` uses [`fight_banner_color_at_breath_eased`].
+#[allow(dead_code)] // legacy raw-phase HUD banner helper kept for compatibility and tests
 pub fn fight_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
     let tint = fight_banner_tint_at(t);
     Color::srgba(
@@ -3251,6 +3517,22 @@ pub fn fight_banner_color_at_eased(timer: f32, duration: f32, t: f32) -> Color {
         tint[1],
         tint[2],
         fight_banner_pulse_alpha_eased(timer, duration, t),
+    )
+}
+
+/// Cubic-smoothstep-eased runtime colour of the match-start "FIGHT!" banner
+/// at remaining `timer` seconds out of `duration` and time `t`:
+/// [`fight_banner_tint_at_eased`]`(t)` RGB composed with the alpha of
+/// [`fight_banner_pulse_alpha_breath_eased`]`(timer, duration, t)` (0.0 when
+/// hidden/expired/invalid). Preserves the eased tint RGB exactly, zero slope
+/// at breath crest and trough, always finite. Pure.
+pub fn fight_banner_color_at_breath_eased(timer: f32, duration: f32, t: f32) -> Color {
+    let tint = fight_banner_tint_at_eased(t);
+    Color::srgba(
+        tint[0],
+        tint[1],
+        tint[2],
+        fight_banner_pulse_alpha_breath_eased(timer, duration, t),
     )
 }
 
@@ -9023,9 +9305,13 @@ fn update_hud(
     // rebuilt only when the radius line changes, and the orange tint fades
     // over the last ZONE_BANNER_FADE_S seconds along a cubic smoothstep fade
     // envelope (zero velocity at tail start and expiry) while breathing
-    // between 78% and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S,
-    // with the tint itself breathing in sync from ZONE_BANNER_RGB to
-    // ZONE_BANNER_TINT_CREST_RGB (zone_banner_color_at_eased). Its font
+    // between 78% and 100% of that fade envelope at ZONE_BANNER_PULSE_RAD_PER_S
+    // on a cubic-smoothstep-eased breath (zero slope at crest and trough,
+    // faster shoulders), with the tint itself breathing in sync from
+    // ZONE_BANNER_RGB to ZONE_BANNER_TINT_CREST_RGB (runtime
+    // zone_banner_color_at_breath_eased, composing zone_banner_tint_at_eased
+    // and zone_banner_pulse_alpha_breath_eased; the raw-phase helpers stay
+    // unchanged for compatibility and tests). Its font
     // size also pops at shrink start (31.72 px down to 26 px) over
     // ZONE_BANNER_POP_S of banner age on a quadratic ease
     // (zone_banner_font_size_eased: faster initial settle, zero slope at the
@@ -9049,7 +9335,7 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = zone_banner_color_at_eased(hud.zone_banner_timer, ZONE_BANNER_S, t);
+            color.0 = zone_banner_color_at_breath_eased(hud.zone_banner_timer, ZONE_BANNER_S, t);
             // Shrink-start size pop: peaks when the banner arms and eases
             // quadratically back to the base size over the pop window
             // (faster initial settle, zero slope at the end); in the fade
@@ -9088,11 +9374,18 @@ fn update_hud(
     // (zero velocity at tail start and expiry) while breathing between
     // EQUIP_TOAST_PULSE_MIN and 100% of that fade envelope at the
     // per-weapon pulse rate (EQUIP_TOAST_PULSE_RAD_PER_S scaled by
-    // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for_eased). Its
+    // equip_toast_pulse_rate_scale via equip_toast_pulse_alpha_for_eased),
+    // shaped on a cubic smoothstep at runtime by
+    // equip_toast_pulse_alpha_for_breath_eased (zero slope at crest and
+    // trough, faster shoulders; the raw-phase helpers stay unchanged for
+    // compatibility and tests). Its
     // tint also breathes in sync with that same per-weapon pulse phase from
     // the base tracer tint toward white by EQUIP_TOAST_TINT_CREST_PULL
-    // (equip_toast_tint_at), composed with the guarded pulse alpha by
-    // equip_toast_color_at. Its font size also pops at arm time from 20 px
+    // (equip_toast_tint_at), on a cubic smoothstep via
+    // equip_toast_tint_at_eased at runtime, composed with the guarded pulse
+    // alpha by equip_toast_color_at_breath_eased (the raw-phase
+    // equip_toast_tint_at / equip_toast_color_at stay unchanged for
+    // compatibility and tests). Its font size also pops at arm time from 20 px
     // up to a per-weapon peak (24 px for rifle/unknown/empty, up to 25 px
     // for sniper, 23.4 px for smg; scaled by equip_toast_pop_weapon_scale
     // via equip_toast_font_size_for_eased) and settles quadratically back to
@@ -9119,9 +9412,9 @@ fn update_hud(
             if **text != line {
                 **text = line;
             }
-            color.0 = equip_toast_color_at(
+            color.0 = equip_toast_color_at_breath_eased(
                 &local.weapon.id,
-                equip_toast_pulse_alpha_for_eased(
+                equip_toast_pulse_alpha_for_breath_eased(
                     hud.equip_toast_timer,
                     EQUIP_TOAST_S,
                     t,
@@ -9168,9 +9461,13 @@ fn update_hud(
     // FIGHT_BANNER_FADE_S seconds along a cubic smoothstep fade envelope
     // (zero velocity at tail start and expiry) while breathing between
     // FIGHT_BANNER_PULSE_MIN and 100% of that fade envelope at
-    // FIGHT_BANNER_PULSE_RAD_PER_S, with the tint itself breathing in sync
-    // from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
-    // (fight_banner_color_at_eased). Its font size also pops at match start
+    // FIGHT_BANNER_PULSE_RAD_PER_S on a cubic-smoothstep-eased breath (zero
+    // slope at crest and trough, faster shoulders), with the tint itself
+    // breathing in sync from FIGHT_BANNER_RGB to FIGHT_BANNER_TINT_CREST_RGB
+    // (runtime fight_banner_color_at_breath_eased, composing
+    // fight_banner_tint_at_eased and fight_banner_pulse_alpha_breath_eased;
+    // the raw-phase helpers stay unchanged for compatibility and tests). Its
+    // font size also pops at match start
     // (105 px down to 84 px) along a quadratic ease over FIGHT_BANNER_POP_S
     // of banner age (fight_banner_font_size_eased), with a synced settle rise
     // slide over the same pop window along a quadratic ease-out
@@ -9187,7 +9484,7 @@ fn update_hud(
         if hide_hud || hud.fight_banner_timer <= 0.0 {
             *vis = Visibility::Hidden;
         } else {
-            color.0 = fight_banner_color_at_eased(hud.fight_banner_timer, FIGHT_BANNER_S, t);
+            color.0 = fight_banner_color_at_breath_eased(hud.fight_banner_timer, FIGHT_BANNER_S, t);
             // Start-punch size pop: peaks at match start and settles back to
             // the base size along a quadratic ease over the pop window; in the
             // fade tail the synced exit shrink recedes it softly.
@@ -17485,6 +17782,250 @@ mod tests {
     }
 
     #[test]
+    fn zone_banner_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+
+        let rate = ZONE_BANNER_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() < 1e-6, "rate={rate}");
+        let pmin = ZONE_BANNER_PULSE_MIN;
+        let dur = ZONE_BANNER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let cross_t = PI / rate;
+        let base_rgb = ZONE_BANNER_RGB;
+        let crest_rgb = ZONE_BANNER_TINT_CREST_RGB;
+        let mid_rgb = [
+            base_rgb[0] + (crest_rgb[0] - base_rgb[0]) * 0.5,
+            base_rgb[1] + (crest_rgb[1] - base_rgb[1]) * 0.5,
+            base_rgb[2] + (crest_rgb[2] - base_rgb[2]) * 0.5,
+        ];
+        let close3 = |got: [f32; 3], want: [f32; 3], tol: f32, label: &str| {
+            for (c, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() <= tol, "{label} c={c} got={g} want={w}");
+            }
+        };
+
+        for timer in [dur, 0.5f32, 0.05, 0.0] {
+            let base = zone_banner_alpha_eased(timer, dur);
+            if base <= 0.0 {
+                for t in [crest_t, trough_t, 0.0, cross_t, 0.31, -1.2] {
+                    assert_eq!(
+                        zone_banner_pulse_alpha_breath_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                    assert_eq!(
+                        zone_banner_pulse_alpha_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                }
+            } else {
+                // Peaks and zero crossings match the legacy raw-phase curve.
+                for t in [crest_t, trough_t, 0.0, cross_t] {
+                    let breath = zone_banner_pulse_alpha_breath_eased(timer, dur, t);
+                    let legacy = zone_banner_pulse_alpha_eased(timer, dur, t);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "timer={timer} t={t} breath={breath} legacy={legacy}"
+                    );
+                }
+                let crest = zone_banner_pulse_alpha_breath_eased(timer, dur, crest_t);
+                assert!(
+                    (crest - base).abs() <= 1e-6,
+                    "timer={timer} crest={crest} base={base}"
+                );
+                let trough = zone_banner_pulse_alpha_breath_eased(timer, dur, trough_t);
+                assert!(
+                    (trough - base * pmin).abs() <= 1e-6,
+                    "timer={timer} trough={trough} want={}",
+                    base * pmin
+                );
+                let mid = zone_banner_pulse_alpha_breath_eased(timer, dur, 0.0);
+                assert!(
+                    (mid - base * (pmin + (1.0 - pmin) * 0.5)).abs() <= 1e-6,
+                    "timer={timer} mid={mid}"
+                );
+
+                // Upper shoulder: smoothstep moves further toward the crest
+                // than the raw sine, never past the envelope.
+                let upper_t = 0.25 * PI / rate;
+                let upper = zone_banner_pulse_alpha_breath_eased(timer, dur, upper_t);
+                let upper_legacy = zone_banner_pulse_alpha_eased(timer, dur, upper_t);
+                assert!(
+                    upper > upper_legacy && upper <= base + 1e-6,
+                    "timer={timer} upper={upper} legacy={upper_legacy} base={base}"
+                );
+                // Lower shoulder: smoothstep stays closer to the trough.
+                let lower_t = -0.25 * PI / rate;
+                let lower = zone_banner_pulse_alpha_breath_eased(timer, dur, lower_t);
+                let lower_legacy = zone_banner_pulse_alpha_eased(timer, dur, lower_t);
+                assert!(
+                    lower < lower_legacy && lower >= base * pmin - 1e-6,
+                    "timer={timer} lower={lower} legacy={lower_legacy} floor={}",
+                    base * pmin
+                );
+
+                // Non-finite t falls back to phase 0.0 (midpoint factor),
+                // matching the legacy midpoint fallback.
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let breath = zone_banner_pulse_alpha_breath_eased(timer, dur, bad);
+                    let legacy = zone_banner_pulse_alpha_eased(timer, dur, bad);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "timer={timer} t={bad} breath={breath} legacy={legacy}"
+                    );
+                    assert!(
+                        (breath - base * (pmin + (1.0 - pmin) * 0.5)).abs() <= 1e-6,
+                        "timer={timer} t={bad} breath={breath}"
+                    );
+                }
+            }
+
+            // Tint parity at peaks/crossings and palette anchors.
+            for t in [crest_t, trough_t, 0.0, cross_t] {
+                close3(
+                    zone_banner_tint_at_eased(t),
+                    zone_banner_tint_at(t),
+                    1e-6,
+                    &format!("tint parity timer={timer} t={t}"),
+                );
+            }
+            close3(zone_banner_tint_at_eased(crest_t), crest_rgb, 1e-5, "crest");
+            close3(
+                zone_banner_tint_at_eased(trough_t),
+                base_rgb,
+                1e-5,
+                "trough",
+            );
+            close3(zone_banner_tint_at_eased(0.0), mid_rgb, 1e-5, "zero");
+            close3(
+                zone_banner_tint_at_eased(cross_t),
+                mid_rgb,
+                1e-5,
+                "crossing",
+            );
+            // Shoulder direction: smoothstep reaches the crest faster on the
+            // upper shoulder and lingers at the trough on the lower.
+            let upper_t = 0.25 * PI / rate;
+            let upper = zone_banner_tint_at_eased(upper_t);
+            let upper_legacy = zone_banner_tint_at(upper_t);
+            let lower_t = -0.25 * PI / rate;
+            let lower = zone_banner_tint_at_eased(lower_t);
+            let lower_legacy = zone_banner_tint_at(lower_t);
+            for c in 0..3 {
+                if crest_rgb[c] > base_rgb[c] {
+                    assert!(
+                        upper[c] > upper_legacy[c] && upper[c] <= crest_rgb[c] + 1e-6,
+                        "upper c={c} eased={} legacy={} crest={}",
+                        upper[c],
+                        upper_legacy[c],
+                        crest_rgb[c]
+                    );
+                    assert!(
+                        lower[c] < lower_legacy[c] && lower[c] >= base_rgb[c] - 1e-6,
+                        "lower c={c} eased={} legacy={} base={}",
+                        lower[c],
+                        lower_legacy[c],
+                        base_rgb[c]
+                    );
+                } else {
+                    assert!((upper[c] - upper_legacy[c]).abs() <= 1e-6, "upper c={c}");
+                    assert!((lower[c] - lower_legacy[c]).abs() <= 1e-6, "lower c={c}");
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    zone_banner_tint_at_eased(bad).map(f32::to_bits),
+                    base_rgb.map(f32::to_bits),
+                    "t={bad}"
+                );
+            }
+
+            // Colour wrapper: RGB is exactly the eased tint, alpha is exactly
+            // the breath-eased pulse alpha, and peaks/crossings and guards
+            // match the legacy raw-phase colour wrapper.
+            for t in [crest_t, trough_t, 0.0, cross_t, upper_t, lower_t, 0.31] {
+                let c = zone_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                let tint = zone_banner_tint_at_eased(t);
+                for (ch, want) in [c.red, c.green, c.blue]
+                    .into_iter()
+                    .zip(tint.iter().copied())
+                {
+                    assert!(
+                        (ch - want).abs() <= 1e-6,
+                        "timer={timer} t={t} got={ch} want={want}"
+                    );
+                }
+                let want_alpha = zone_banner_pulse_alpha_breath_eased(timer, dur, t);
+                assert!(
+                    (c.alpha - want_alpha).abs() <= 1e-6,
+                    "timer={timer} t={t} alpha={} want={want_alpha}",
+                    c.alpha
+                );
+            }
+            for t in [crest_t, trough_t, 0.0, cross_t, f32::NAN, f32::INFINITY] {
+                let e = zone_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                let l = zone_banner_color_at_eased(timer, dur, t).to_srgba();
+                for (a, b) in [
+                    (e.red, l.red),
+                    (e.green, l.green),
+                    (e.blue, l.blue),
+                    (e.alpha, l.alpha),
+                ] {
+                    assert!(
+                        (a - b).abs() <= 1e-5,
+                        "timer={timer} t={t} breath={a} legacy={b}"
+                    );
+                }
+            }
+        }
+
+        // Sweep one full period at full, mid-fade, expired and invalid
+        // timers: finite, bounded, deterministic.
+        let period = TAU / rate;
+        for timer in [dur, dur - ZONE_BANNER_FADE_S * 0.5, 0.0f32, -0.1, f32::NAN] {
+            let env = zone_banner_alpha_eased(timer, dur);
+            for i in 0..=100 {
+                let t = period * i as f32 / 100.0;
+                let a = zone_banner_pulse_alpha_breath_eased(timer, dur, t);
+                assert!(a.is_finite(), "timer={timer} t={t} a={a}");
+                assert!(
+                    (0.0..=env + 1e-5).contains(&a),
+                    "timer={timer} t={t} a={a} env={env}"
+                );
+                if env > 0.0 {
+                    assert!(
+                        a >= env * pmin - 1e-5,
+                        "timer={timer} t={t} a={a} floor={}",
+                        env * pmin
+                    );
+                }
+                assert_eq!(
+                    a.to_bits(),
+                    zone_banner_pulse_alpha_breath_eased(timer, dur, t).to_bits(),
+                    "timer={timer} t={t}"
+                );
+                let tint = zone_banner_tint_at_eased(t);
+                assert!(tint.iter().all(|v| v.is_finite()));
+                for c in 0..3 {
+                    let lo = base_rgb[c].min(crest_rgb[c]) - 1e-5;
+                    let hi = base_rgb[c].max(crest_rgb[c]) + 1e-5;
+                    assert!((lo..=hi).contains(&tint[c]), "timer={timer} t={t} c={c}");
+                }
+                assert_eq!(
+                    tint.map(f32::to_bits),
+                    zone_banner_tint_at_eased(t).map(f32::to_bits),
+                    "timer={timer} t={t}"
+                );
+                let c = zone_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+                assert!(c.alpha.is_finite() && (0.0..=env + 1e-5).contains(&c.alpha));
+            }
+        }
+    }
+
+    #[test]
     fn weapon_changed_ignores_first_frame_and_equal_ids() {
         assert!(!weapon_changed(None, "rifle"), "first observed frame");
         assert!(!weapon_changed(Some("rifle"), "rifle"), "same id");
@@ -18399,6 +18940,321 @@ mod tests {
                         (again.red, again.green, again.blue, again.alpha),
                         "id={id} alpha={alpha} t={t} non-deterministic"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equip_toast_breath_eased_matches_legacy_per_weapon() {
+        use std::f32::consts::{PI, TAU};
+
+        let dur = EQUIP_TOAST_S;
+        let pmin = EQUIP_TOAST_PULSE_MIN;
+        let pull = EQUIP_TOAST_TINT_CREST_PULL;
+        let base_rate = EQUIP_TOAST_PULSE_RAD_PER_S;
+        let base_crest = 0.5 * PI / base_rate;
+        let base_trough = 1.5 * PI / base_rate;
+        let base_cross = PI / base_rate;
+
+        // Base-rate breath helper parity and guards.
+        for timer in [dur, 0.5f32, 0.05, 0.0] {
+            let env = equip_toast_alpha_eased(timer, dur);
+            if env <= 0.0 {
+                for t in [base_crest, base_trough, 0.0, base_cross, 0.31] {
+                    assert_eq!(
+                        equip_toast_pulse_alpha_breath_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                    assert_eq!(
+                        equip_toast_pulse_alpha_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                }
+                continue;
+            }
+            for t in [base_crest, base_trough, 0.0, base_cross] {
+                let breath = equip_toast_pulse_alpha_breath_eased(timer, dur, t);
+                let legacy = equip_toast_pulse_alpha_eased(timer, dur, t);
+                assert!(
+                    (breath - legacy).abs() <= 1e-6,
+                    "timer={timer} t={t} breath={breath} legacy={legacy}"
+                );
+            }
+            let upper_t = 0.25 * PI / base_rate;
+            let upper = equip_toast_pulse_alpha_breath_eased(timer, dur, upper_t);
+            let upper_legacy = equip_toast_pulse_alpha_eased(timer, dur, upper_t);
+            assert!(
+                upper > upper_legacy && upper <= env + 1e-6,
+                "timer={timer} upper={upper} legacy={upper_legacy} env={env}"
+            );
+            let lower_t = -0.25 * PI / base_rate;
+            let lower = equip_toast_pulse_alpha_breath_eased(timer, dur, lower_t);
+            let lower_legacy = equip_toast_pulse_alpha_eased(timer, dur, lower_t);
+            assert!(
+                lower < lower_legacy && lower >= env * pmin - 1e-6,
+                "timer={timer} lower={lower} legacy={lower_legacy} floor={}",
+                env * pmin
+            );
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let breath = equip_toast_pulse_alpha_breath_eased(timer, dur, bad);
+                let legacy = equip_toast_pulse_alpha_eased(timer, dur, bad);
+                assert!(
+                    (breath - legacy).abs() <= 1e-6,
+                    "timer={timer} t={bad} breath={breath} legacy={legacy}"
+                );
+            }
+        }
+
+        let close3 = |got: [f32; 3], want: [f32; 3], tol: f32, label: &str| {
+            for (c, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() <= tol, "{label} c={c} got={g} want={w}");
+            }
+        };
+
+        for id in ["rifle", "sniper", "shotgun", "lmg", "smg", ""] {
+            let rate = equip_toast_pulse_rate_for(id);
+            assert!(rate.is_finite() && rate > 0.0, "id={id} rate={rate}");
+            let crest_t = 0.5 * PI / rate;
+            let trough_t = 1.5 * PI / rate;
+            let cross_t = PI / rate;
+            let base_tint = crate::game::tracer_tint(id).base;
+            let crest_tint = [
+                base_tint[0] + (1.0 - base_tint[0]) * pull,
+                base_tint[1] + (1.0 - base_tint[1]) * pull,
+                base_tint[2] + (1.0 - base_tint[2]) * pull,
+            ];
+            let mid_tint = [
+                base_tint[0] + (1.0 - base_tint[0]) * pull * 0.5,
+                base_tint[1] + (1.0 - base_tint[1]) * pull * 0.5,
+                base_tint[2] + (1.0 - base_tint[2]) * pull * 0.5,
+            ];
+
+            for timer in [dur, 0.5f32, 0.05] {
+                let env = equip_toast_alpha_eased(timer, dur);
+                assert!(env > 0.0, "id={id} timer={timer} env={env}");
+                for t in [crest_t, trough_t, 0.0, cross_t] {
+                    let breath = equip_toast_pulse_alpha_for_breath_eased(timer, dur, t, id);
+                    let legacy = equip_toast_pulse_alpha_for_eased(timer, dur, t, id);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "id={id} timer={timer} t={t} breath={breath} legacy={legacy}"
+                    );
+                }
+                let crest = equip_toast_pulse_alpha_for_breath_eased(timer, dur, crest_t, id);
+                assert!(
+                    (crest - env).abs() <= 1e-6,
+                    "id={id} timer={timer} crest={crest} env={env}"
+                );
+                let trough = equip_toast_pulse_alpha_for_breath_eased(timer, dur, trough_t, id);
+                assert!(
+                    (trough - env * pmin).abs() <= 1e-6,
+                    "id={id} timer={timer} trough={trough} want={}",
+                    env * pmin
+                );
+                let upper_t = 0.25 * PI / rate;
+                let upper = equip_toast_pulse_alpha_for_breath_eased(timer, dur, upper_t, id);
+                let upper_legacy = equip_toast_pulse_alpha_for_eased(timer, dur, upper_t, id);
+                assert!(
+                    upper > upper_legacy && upper <= env + 1e-6,
+                    "id={id} timer={timer} upper={upper} legacy={upper_legacy} env={env}"
+                );
+                let lower_t = -0.25 * PI / rate;
+                let lower = equip_toast_pulse_alpha_for_breath_eased(timer, dur, lower_t, id);
+                let lower_legacy = equip_toast_pulse_alpha_for_eased(timer, dur, lower_t, id);
+                assert!(
+                    lower < lower_legacy && lower >= env * pmin - 1e-6,
+                    "id={id} timer={timer} lower={lower} legacy={lower_legacy} floor={}",
+                    env * pmin
+                );
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let breath = equip_toast_pulse_alpha_for_breath_eased(timer, dur, bad, id);
+                    let legacy = equip_toast_pulse_alpha_for_eased(timer, dur, bad, id);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "id={id} timer={timer} t={bad} breath={breath} legacy={legacy}"
+                    );
+                    assert!(
+                        (breath - env * (pmin + (1.0 - pmin) * 0.5)).abs() <= 1e-6,
+                        "id={id} timer={timer} t={bad} breath={breath}"
+                    );
+                }
+            }
+            // Expired timer: both helpers collapse to exactly zero.
+            for t in [crest_t, trough_t, 0.0, cross_t, 0.31] {
+                assert_eq!(
+                    equip_toast_pulse_alpha_for_breath_eased(0.0, dur, t, id),
+                    0.0,
+                    "id={id} t={t}"
+                );
+                assert_eq!(
+                    equip_toast_pulse_alpha_for_eased(0.0, dur, t, id),
+                    0.0,
+                    "id={id} t={t}"
+                );
+            }
+
+            // Tint parity at peaks/crossings and palette anchors.
+            for t in [crest_t, trough_t, 0.0, cross_t] {
+                close3(
+                    equip_toast_tint_at_eased(id, t),
+                    equip_toast_tint_at(id, t),
+                    1e-6,
+                    &format!("id={id} tint parity t={t}"),
+                );
+            }
+            close3(
+                equip_toast_tint_at_eased(id, trough_t),
+                base_tint,
+                1e-5,
+                "trough",
+            );
+            close3(
+                equip_toast_tint_at_eased(id, crest_t),
+                crest_tint,
+                1e-5,
+                "crest",
+            );
+            close3(equip_toast_tint_at_eased(id, 0.0), mid_tint, 1e-5, "zero");
+            close3(
+                equip_toast_tint_at_eased(id, cross_t),
+                mid_tint,
+                1e-5,
+                "crossing",
+            );
+            let upper_t = 0.25 * PI / rate;
+            let upper = equip_toast_tint_at_eased(id, upper_t);
+            let upper_legacy = equip_toast_tint_at(id, upper_t);
+            let lower_t = -0.25 * PI / rate;
+            let lower = equip_toast_tint_at_eased(id, lower_t);
+            let lower_legacy = equip_toast_tint_at(id, lower_t);
+            for c in 0..3 {
+                if base_tint[c] < 1.0 {
+                    assert!(
+                        upper[c] > upper_legacy[c] && upper[c] <= crest_tint[c] + 1e-6,
+                        "id={id} upper c={c} eased={} legacy={} crest={}",
+                        upper[c],
+                        upper_legacy[c],
+                        crest_tint[c]
+                    );
+                    assert!(
+                        lower[c] < lower_legacy[c] && lower[c] >= base_tint[c] - 1e-6,
+                        "id={id} lower c={c} eased={} legacy={} base={}",
+                        lower[c],
+                        lower_legacy[c],
+                        base_tint[c]
+                    );
+                } else {
+                    assert!(
+                        (upper[c] - upper_legacy[c]).abs() <= 1e-6,
+                        "id={id} upper c={c}"
+                    );
+                    assert!(
+                        (lower[c] - lower_legacy[c]).abs() <= 1e-6,
+                        "id={id} lower c={c}"
+                    );
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    equip_toast_tint_at_eased(id, bad).map(f32::to_bits),
+                    base_tint.map(f32::to_bits),
+                    "id={id} t={bad}"
+                );
+            }
+
+            // Colour wrapper: RGB equals the eased tint, alpha follows
+            // equip_toast_color's guards, and peaks/crossings match the legacy
+            // raw-phase colour wrapper.
+            for alpha in [-0.5f32, 0.0, 0.5, 1.0, 2.0, f32::NAN, f32::INFINITY] {
+                let want_alpha = equip_toast_color(id, alpha).to_srgba().alpha;
+                if alpha == -0.5 {
+                    assert_eq!(want_alpha, 0.0, "id={id}");
+                }
+                if alpha == 2.0 {
+                    assert_eq!(want_alpha, 1.0, "id={id}");
+                }
+                if alpha.is_nan() {
+                    assert_eq!(want_alpha, 0.0, "id={id}");
+                }
+                for t in [0.0f32, crest_t, trough_t, cross_t, 0.31, f32::NAN] {
+                    let c = equip_toast_color_at_breath_eased(id, alpha, t).to_srgba();
+                    let tint = equip_toast_tint_at_eased(id, t);
+                    for (ch, want) in [c.red, c.green, c.blue]
+                        .into_iter()
+                        .zip(tint.iter().copied())
+                    {
+                        assert!(
+                            (ch - want).abs() <= 1e-6,
+                            "id={id} alpha={alpha} t={t} ch={ch} want={want}"
+                        );
+                    }
+                    assert!(
+                        (c.alpha - want_alpha).abs() <= 1e-6,
+                        "id={id} alpha={alpha} t={t} alpha={} want={want_alpha}",
+                        c.alpha
+                    );
+                    for ch in [c.red, c.green, c.blue, c.alpha] {
+                        assert!(ch.is_finite(), "id={id} alpha={alpha} t={t} ch={ch}");
+                    }
+                }
+                for t in [crest_t, trough_t, 0.0, cross_t] {
+                    let e = equip_toast_color_at_breath_eased(id, alpha, t).to_srgba();
+                    let l = equip_toast_color_at(id, alpha, t).to_srgba();
+                    for (a, b) in [
+                        (e.red, l.red),
+                        (e.green, l.green),
+                        (e.blue, l.blue),
+                        (e.alpha, l.alpha),
+                    ] {
+                        assert!(
+                            (a - b).abs() <= 1e-5,
+                            "id={id} alpha={alpha} t={t} breath={a} legacy={b}"
+                        );
+                    }
+                }
+            }
+
+            // Sweep one full period: finite, bounded, deterministic.
+            let period = TAU / rate;
+            for timer in [dur, dur - EQUIP_TOAST_FADE_S * 0.5, 0.05, 0.0] {
+                let env = equip_toast_alpha_eased(timer, dur);
+                for i in 0..=100 {
+                    let t = period * i as f32 / 100.0;
+                    let a = equip_toast_pulse_alpha_for_breath_eased(timer, dur, t, id);
+                    assert!(a.is_finite(), "id={id} timer={timer} t={t} a={a}");
+                    assert!(
+                        (0.0..=env + 1e-5).contains(&a),
+                        "id={id} timer={timer} t={t} a={a}"
+                    );
+                    if env > 0.0 {
+                        assert!(
+                            a >= env * pmin - 1e-5,
+                            "id={id} timer={timer} t={t} a={a} floor={}",
+                            env * pmin
+                        );
+                    }
+                    assert_eq!(
+                        a.to_bits(),
+                        equip_toast_pulse_alpha_for_breath_eased(timer, dur, t, id).to_bits(),
+                        "id={id} timer={timer} t={t}"
+                    );
+                    let tint = equip_toast_tint_at_eased(id, t);
+                    assert!(tint.iter().all(|v| v.is_finite()), "id={id} t={t}");
+                    for c in 0..3 {
+                        let lo = base_tint[c].min(crest_tint[c]) - 1e-5;
+                        let hi = base_tint[c].max(crest_tint[c]) + 1e-5;
+                        assert!(
+                            (lo..=hi).contains(&tint[c]),
+                            "id={id} t={t} c={c} v={}",
+                            tint[c]
+                        );
+                    }
+                    let c = equip_toast_color_at_breath_eased(id, a, t).to_srgba();
+                    assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+                    assert!(c.alpha.is_finite() && (0.0..=env + 1e-5).contains(&c.alpha));
                 }
             }
         }
@@ -23144,6 +24000,255 @@ mod tests {
                 fight_banner_tint_at(t).map(f32::to_bits),
                 "i={i} t={t}"
             );
+        }
+    }
+
+    #[test]
+    fn fight_banner_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+
+        let rate = FIGHT_BANNER_PULSE_RAD_PER_S;
+        assert!((rate - 8.0).abs() < 1e-6, "rate={rate}");
+        let pmin = FIGHT_BANNER_PULSE_MIN;
+        let dur = FIGHT_BANNER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let cross_t = PI / rate;
+        let base_rgb = FIGHT_BANNER_RGB;
+        let crest_rgb = FIGHT_BANNER_TINT_CREST_RGB;
+        let mid_rgb = [
+            base_rgb[0] + (crest_rgb[0] - base_rgb[0]) * 0.5,
+            base_rgb[1] + (crest_rgb[1] - base_rgb[1]) * 0.5,
+            base_rgb[2] + (crest_rgb[2] - base_rgb[2]) * 0.5,
+        ];
+        let close3 = |got: [f32; 3], want: [f32; 3], tol: f32, label: &str| {
+            for (c, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+                assert!((g - w).abs() <= tol, "{label} c={c} got={g} want={w}");
+            }
+        };
+
+        for timer in [dur, 0.5f32, 0.05, 0.0] {
+            let base = fight_banner_alpha_eased(timer, dur);
+            if base <= 0.0 {
+                for t in [crest_t, trough_t, 0.0, cross_t, 0.31, -1.2] {
+                    assert_eq!(
+                        fight_banner_pulse_alpha_breath_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                    assert_eq!(
+                        fight_banner_pulse_alpha_eased(timer, dur, t),
+                        0.0,
+                        "timer={timer} t={t}"
+                    );
+                }
+            } else {
+                // Peaks and zero crossings match the legacy raw-phase curve.
+                for t in [crest_t, trough_t, 0.0, cross_t] {
+                    let breath = fight_banner_pulse_alpha_breath_eased(timer, dur, t);
+                    let legacy = fight_banner_pulse_alpha_eased(timer, dur, t);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "timer={timer} t={t} breath={breath} legacy={legacy}"
+                    );
+                }
+                let crest = fight_banner_pulse_alpha_breath_eased(timer, dur, crest_t);
+                assert!(
+                    (crest - base).abs() <= 1e-6,
+                    "timer={timer} crest={crest} base={base}"
+                );
+                let trough = fight_banner_pulse_alpha_breath_eased(timer, dur, trough_t);
+                assert!(
+                    (trough - base * pmin).abs() <= 1e-6,
+                    "timer={timer} trough={trough} want={}",
+                    base * pmin
+                );
+                let mid = fight_banner_pulse_alpha_breath_eased(timer, dur, 0.0);
+                assert!(
+                    (mid - base * (pmin + (1.0 - pmin) * 0.5)).abs() <= 1e-6,
+                    "timer={timer} mid={mid}"
+                );
+
+                // Upper shoulder: smoothstep moves further toward the crest
+                // than the raw sine, never past the envelope.
+                let upper_t = 0.25 * PI / rate;
+                let upper = fight_banner_pulse_alpha_breath_eased(timer, dur, upper_t);
+                let upper_legacy = fight_banner_pulse_alpha_eased(timer, dur, upper_t);
+                assert!(
+                    upper > upper_legacy && upper <= base + 1e-6,
+                    "timer={timer} upper={upper} legacy={upper_legacy} base={base}"
+                );
+                // Lower shoulder: smoothstep stays closer to the trough.
+                let lower_t = -0.25 * PI / rate;
+                let lower = fight_banner_pulse_alpha_breath_eased(timer, dur, lower_t);
+                let lower_legacy = fight_banner_pulse_alpha_eased(timer, dur, lower_t);
+                assert!(
+                    lower < lower_legacy && lower >= base * pmin - 1e-6,
+                    "timer={timer} lower={lower} legacy={lower_legacy} floor={}",
+                    base * pmin
+                );
+
+                // Non-finite t falls back to phase 0.0 (midpoint factor),
+                // matching the legacy midpoint fallback.
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let breath = fight_banner_pulse_alpha_breath_eased(timer, dur, bad);
+                    let legacy = fight_banner_pulse_alpha_eased(timer, dur, bad);
+                    assert!(
+                        (breath - legacy).abs() <= 1e-6,
+                        "timer={timer} t={bad} breath={breath} legacy={legacy}"
+                    );
+                    assert!(
+                        (breath - base * (pmin + (1.0 - pmin) * 0.5)).abs() <= 1e-6,
+                        "timer={timer} t={bad} breath={breath}"
+                    );
+                }
+            }
+
+            // Tint parity at peaks/crossings and palette anchors.
+            for t in [crest_t, trough_t, 0.0, cross_t] {
+                close3(
+                    fight_banner_tint_at_eased(t),
+                    fight_banner_tint_at(t),
+                    1e-6,
+                    &format!("tint parity timer={timer} t={t}"),
+                );
+            }
+            close3(
+                fight_banner_tint_at_eased(crest_t),
+                crest_rgb,
+                1e-5,
+                "crest",
+            );
+            close3(
+                fight_banner_tint_at_eased(trough_t),
+                base_rgb,
+                1e-5,
+                "trough",
+            );
+            close3(fight_banner_tint_at_eased(0.0), mid_rgb, 1e-5, "zero");
+            close3(
+                fight_banner_tint_at_eased(cross_t),
+                mid_rgb,
+                1e-5,
+                "crossing",
+            );
+            // Shoulder direction: smoothstep reaches the crest faster on the
+            // upper shoulder and lingers at the trough on the lower.
+            let upper_t = 0.25 * PI / rate;
+            let upper = fight_banner_tint_at_eased(upper_t);
+            let upper_legacy = fight_banner_tint_at(upper_t);
+            let lower_t = -0.25 * PI / rate;
+            let lower = fight_banner_tint_at_eased(lower_t);
+            let lower_legacy = fight_banner_tint_at(lower_t);
+            for c in 0..3 {
+                if crest_rgb[c] > base_rgb[c] {
+                    assert!(
+                        upper[c] > upper_legacy[c] && upper[c] <= crest_rgb[c] + 1e-6,
+                        "upper c={c} eased={} legacy={} crest={}",
+                        upper[c],
+                        upper_legacy[c],
+                        crest_rgb[c]
+                    );
+                    assert!(
+                        lower[c] < lower_legacy[c] && lower[c] >= base_rgb[c] - 1e-6,
+                        "lower c={c} eased={} legacy={} base={}",
+                        lower[c],
+                        lower_legacy[c],
+                        base_rgb[c]
+                    );
+                } else {
+                    assert!((upper[c] - upper_legacy[c]).abs() <= 1e-6, "upper c={c}");
+                    assert!((lower[c] - lower_legacy[c]).abs() <= 1e-6, "lower c={c}");
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    fight_banner_tint_at_eased(bad).map(f32::to_bits),
+                    base_rgb.map(f32::to_bits),
+                    "t={bad}"
+                );
+            }
+
+            // Colour wrapper: RGB is exactly the eased tint, alpha is exactly
+            // the breath-eased pulse alpha, and peaks/crossings and guards
+            // match the legacy raw-phase colour wrapper.
+            for t in [crest_t, trough_t, 0.0, cross_t, upper_t, lower_t, 0.31] {
+                let c = fight_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                let tint = fight_banner_tint_at_eased(t);
+                for (ch, want) in [c.red, c.green, c.blue]
+                    .into_iter()
+                    .zip(tint.iter().copied())
+                {
+                    assert!(
+                        (ch - want).abs() <= 1e-6,
+                        "timer={timer} t={t} got={ch} want={want}"
+                    );
+                }
+                let want_alpha = fight_banner_pulse_alpha_breath_eased(timer, dur, t);
+                assert!(
+                    (c.alpha - want_alpha).abs() <= 1e-6,
+                    "timer={timer} t={t} alpha={} want={want_alpha}",
+                    c.alpha
+                );
+            }
+            for t in [crest_t, trough_t, 0.0, cross_t, f32::NAN, f32::INFINITY] {
+                let e = fight_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                let l = fight_banner_color_at_eased(timer, dur, t).to_srgba();
+                for (a, b) in [
+                    (e.red, l.red),
+                    (e.green, l.green),
+                    (e.blue, l.blue),
+                    (e.alpha, l.alpha),
+                ] {
+                    assert!(
+                        (a - b).abs() <= 1e-5,
+                        "timer={timer} t={t} breath={a} legacy={b}"
+                    );
+                }
+            }
+        }
+
+        // Sweep one full period at full, mid-fade, expired and invalid
+        // timers: finite, bounded, deterministic.
+        let period = TAU / rate;
+        for timer in [dur, dur - FIGHT_BANNER_FADE_S * 0.5, 0.0f32, -0.1, f32::NAN] {
+            let env = fight_banner_alpha_eased(timer, dur);
+            for i in 0..=100 {
+                let t = period * i as f32 / 100.0;
+                let a = fight_banner_pulse_alpha_breath_eased(timer, dur, t);
+                assert!(a.is_finite(), "timer={timer} t={t} a={a}");
+                assert!(
+                    (0.0..=env + 1e-5).contains(&a),
+                    "timer={timer} t={t} a={a} env={env}"
+                );
+                if env > 0.0 {
+                    assert!(
+                        a >= env * pmin - 1e-5,
+                        "timer={timer} t={t} a={a} floor={}",
+                        env * pmin
+                    );
+                }
+                assert_eq!(
+                    a.to_bits(),
+                    fight_banner_pulse_alpha_breath_eased(timer, dur, t).to_bits(),
+                    "timer={timer} t={t}"
+                );
+                let tint = fight_banner_tint_at_eased(t);
+                assert!(tint.iter().all(|v| v.is_finite()));
+                for c in 0..3 {
+                    let lo = base_rgb[c].min(crest_rgb[c]) - 1e-5;
+                    let hi = base_rgb[c].max(crest_rgb[c]) + 1e-5;
+                    assert!((lo..=hi).contains(&tint[c]), "timer={timer} t={t} c={c}");
+                }
+                assert_eq!(
+                    tint.map(f32::to_bits),
+                    fight_banner_tint_at_eased(t).map(f32::to_bits),
+                    "timer={timer} t={t}"
+                );
+                let c = fight_banner_color_at_breath_eased(timer, dur, t).to_srgba();
+                assert!(c.red.is_finite() && c.green.is_finite() && c.blue.is_finite());
+                assert!(c.alpha.is_finite() && (0.0..=env + 1e-5).contains(&c.alpha));
+            }
         }
     }
 
