@@ -79,7 +79,11 @@ positions hash. Two runs with the same seed print the same hash.
 | `H` | help overlay |
 
 Pressing `Esc` mid-match unlocks the cursor, and the next left click
-recaptures it. While the cursor is unlocked during a live match, with the
+recaptures it. With a controller connected, selecting Play on the menu
+captures the pointer automatically, and pressing gamepad South (A) in
+gameplay recaptures it after `Esc` (holding a stick or button never
+recaptures; only an explicit click or South/A press does). While the cursor
+is unlocked during a live match, with the
 local player alive and the HUD shown, a `CLICK TO CAPTURE MOUSE` HUD hint
 appears; while visible its warm amber `[1.0, 0.88, 0.45]` colour gently
 breathes its alpha between 0.65 and 1.0 at 3.0 rad/s (non-finite time rests
@@ -329,6 +333,53 @@ without a pad and `" | R / X: RELOAD"` with one (differs, contains `X`),
 both deterministic; all four inactive cases return `""` for both pad
 states and equal `ammo_reload_hint`; `pad == key + 4` chars and both are
 single-line ASCII. 1066 tests at merge (1065 baseline + 1).
+
+Automatic gamepad pointer capture (#1114): after #1108 added gamepad menu
+navigation, a controller-only player could select Play with South (A), but
+the cursor stayed free and `cam.locked` stayed false, so gamepad look (gated
+via `gamepad_look_allowed(cam.locked, menu_hidden)` from #1095) and fire
+(gated on `cam.locked` in `fixed_tick`) did not work until the player
+clicked the mouse. `crates/client/src/game.rs` adds documented public pure
+`pointer_capture_requested(menu_hidden, cursor_locked, mouse_left_click,
+entered_gameplay_with_pad, pad_confirm) -> bool` (~line 2396, right before
+`gamepad_look_delta`): returns `menu_hidden && !cursor_locked &&
+(mouse_left_click || entered_gameplay_with_pad || pad_confirm)`. Pointer
+lock only engages while the menu is hidden and the cursor is currently
+unlocked; given that gate, capture is requested by any one of: mouse left
+click (existing behavior unchanged), `entered_gameplay_with_pad` (the
+one-frame edge where the menu transitions from a screen to hidden while a
+gamepad is connected, so controller-only Play activation locks without a
+mouse click), or `pad_confirm` (a gamepad South/A just-pressed edge in
+gameplay, letting a controller recapture after `Esc` freed the cursor). A
+stick/button hold alone never requests capture, so `Esc` stays effective
+until an explicit mouse click or gamepad South press (and a menu transition
+only captures with a gamepad connected). Pure and deterministic. Runtime
+wiring in `camera_input` (~lines 6035-6077): adds `mut menu_was_hidden:
+Local<bool>`; before the windows loop it computes `menu_hidden =
+menu.screen == MenuScreen::Hidden`, `pad = gamepads.iter().next()`,
+`pad_connected = pad.is_some()`, `pad_confirm =
+pad.is_some_and(|p| p.just_pressed(GamepadButton::South))`,
+`entered_gameplay_with_pad = menu_hidden && !*menu_was_hidden &&
+pad_connected`, then updates `*menu_was_hidden = menu_hidden`. The window
+loop keeps the `Esc` unlock first and unchanged
+(`keys.just_pressed(KeyCode::Escape) && cam.locked` unlocks,
+`CursorGrabMode::None`, cursor visible); otherwise
+`pointer_capture_requested(menu_hidden, cam.locked,
+mouse.just_pressed(MouseButton::Left), entered_gameplay_with_pad,
+pad_confirm)` sets `cam.locked = true`, `cursor.grab_mode =
+CursorGrabMode::Locked` and `cursor.visible = false` (identical grab/visible
+writes to before). Mouse look, mouse wheel, the
+`gamepad_look_allowed(cam.locked, menu.screen == MenuScreen::Hidden)` gate
+and `wrap_yaw` are unchanged. Module header gamepad docs (~lines 366-374)
+and inline comments updated. Tests
+`pointer_capture_requested_truth_table_and_guards` (~line 11915: false
+whenever the menu is not hidden or the cursor is already locked for every
+trigger combination, false with no trigger, true for each trigger alone and
+combined, determinism) and `pointer_capture_south_recapture_only_in_gameplay`
+(~line 11958: South recapture true in gameplay unlocked, false while
+locked, false in menus where South is menu confirm, transition capture
+true, no trigger false, composed transition/Esc/hold/South sequence) added;
+existing tests unchanged; 1068 tests at merge (1066 baseline + 2).
 
 ### Test matrices and knobs
 
@@ -5036,6 +5087,24 @@ Working, in the current build:
   24284) added (existing test
   `ammo_reload_hint_only_live_alive_low_not_reloading` ~line 24246 passes
   unchanged; 1066 tests at merge: 1065 baseline + 1).
+- Automatic gamepad pointer capture (#1114): `crates/client/src/game.rs`
+  adds documented public pure `pointer_capture_requested(menu_hidden,
+  cursor_locked, mouse_left_click, entered_gameplay_with_pad, pad_confirm)
+  -> bool` (~line 2396) returning `menu_hidden && !cursor_locked &&
+  (mouse_left_click || entered_gameplay_with_pad || pad_confirm)`, and
+  `camera_input` (~lines 6035-6077) adds `mut menu_was_hidden:
+  Local<bool>` so that with a controller connected, entering gameplay from
+  a menu (controller-only Play via South/A) captures the pointer
+  automatically, and a South/A just-pressed edge in gameplay recaptures
+  after `Esc` freed the cursor. Previously the cursor stayed free and
+  `cam.locked` stayed false after gamepad Play, so gamepad look (#1095) and
+  fire did not work until a mouse click. Mouse left-click capture and `Esc`
+  unlock are unchanged; holding a stick or button never auto-recaptures;
+  grab/visible writes are identical (`CursorGrabMode::Locked`,
+  `visible = false`). Tests
+  `pointer_capture_requested_truth_table_and_guards` (~line 11915) and
+  `pointer_capture_south_recapture_only_in_gameplay` (~line 11958) added
+  (existing tests unchanged; 1068 tests at merge: 1066 baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 

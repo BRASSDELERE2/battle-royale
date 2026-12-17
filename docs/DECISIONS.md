@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1112)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1114)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9124,6 +9124,53 @@
   equal to `ammo_reload_hint`; `pad == key + 4` chars; single-line ASCII;
   existing `ammo_reload_hint_only_live_alive_low_not_reloading` ~line
   24246 passes unchanged; 1066 tests at merge: 1065 baseline + 1).
+- **Automatic gamepad pointer capture (#1114)**: `game.rs` bug fix: after
+  #1108 added gamepad menu navigation, a controller-only player could
+  select Play with South (A), but the cursor stayed free and `cam.locked`
+  stayed false, so gamepad look (gated via `gamepad_look_allowed(cam.locked,
+  menu_hidden)` from #1095) and fire (gated on `cam.locked` in `fixed_tick`)
+  did not work until the player clicked the mouse. Adds documented public
+  pure `pub fn pointer_capture_requested(menu_hidden: bool, cursor_locked:
+  bool, mouse_left_click: bool, entered_gameplay_with_pad: bool,
+  pad_confirm: bool) -> bool` (~line 2396, right before
+  `gamepad_look_delta`): returns `menu_hidden && !cursor_locked &&
+  (mouse_left_click || entered_gameplay_with_pad || pad_confirm)`.
+  Pointer lock only engages while the menu is hidden and the cursor is
+  currently unlocked; given that gate, capture is requested by any one of:
+  `mouse_left_click` (the existing in-game left-click behavior),
+  `entered_gameplay_with_pad` (the one-frame edge where the menu transitions
+  from a screen to hidden while a gamepad is connected, so controller-only
+  Play activation locks without a mouse click), or `pad_confirm` (a gamepad
+  South/A just-pressed edge in gameplay, letting a controller recapture
+  after Escape freed the cursor). A stick/button hold alone never requests
+  capture, so Escape stays effective until an explicit mouse click or
+  gamepad South press (and a menu transition only captures with a gamepad
+  connected). Pure and deterministic. Runtime `camera_input` wiring
+  (~lines 6035-6077): adds `mut menu_was_hidden: Local<bool>`; before the
+  windows loop computes `menu_hidden = menu.screen == MenuScreen::Hidden`,
+  `pad = gamepads.iter().next()`, `pad_connected = pad.is_some()`,
+  `pad_confirm = pad.is_some_and(|p| p.just_pressed(GamepadButton::South))`,
+  `entered_gameplay_with_pad = menu_hidden && !*menu_was_hidden &&
+  pad_connected`, and updates `*menu_was_hidden = menu_hidden`. The window
+  loop keeps Escape unlock first/unchanged
+  (`if keys.just_pressed(KeyCode::Escape) && cam.locked` unlocks,
+  `CursorGrabMode::None`, cursor visible), then
+  `else if pointer_capture_requested(menu_hidden, cam.locked,
+  mouse.just_pressed(MouseButton::Left), entered_gameplay_with_pad,
+  pad_confirm)` sets `cam.locked = true`, `cursor.grab_mode =
+  CursorGrabMode::Locked`, `cursor.visible = false` (identical grab/visible
+  writes); mouse left-click capture is unchanged and mouse look/wheel, the
+  gamepad look gate and `wrap_yaw` are unchanged. Module header gamepad
+  docs (~lines 366-374) and inline comments updated. Tests
+  `pointer_capture_requested_truth_table_and_guards` (~line 11915: false
+  whenever the menu is not hidden or the cursor is already locked for every
+  trigger combination, false with no trigger, true for each trigger alone
+  and combined, determinism) and
+  `pointer_capture_south_recapture_only_in_gameplay` (~line 11958: South
+  recapture true in gameplay unlocked, false while locked, false in menus
+  where South is menu confirm, transition capture true, no trigger false,
+  composed transition/Escape/hold/South sequence) added; existing tests
+  unchanged; 1068 tests at merge (1066 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
