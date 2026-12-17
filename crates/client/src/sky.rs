@@ -53,43 +53,54 @@
 //! The baked halo in [`sky_color`] stays unchanged: the alpha-0 rim is
 //! what makes the crisp disc melt into it without a hard edge.
 //!
-//! Sun pulse: the sun-disc entity ([`SunDisc`]) is scaled uniformly by
-//! [`sun_pulse_scale`] every frame in [`pulse_sun_disc`] — a gentle
-//! +/-1.5% breathing at 0.8 rad/s ([`SUN_PULSE_AMP`],
-//! [`SUN_PULSE_RATE`]) around its resting scale of 1.0. In sync with the
-//! same phase, [`sun_pulse_tint`] breathes the shared sun material's
-//! `base_color` from neutral white ([`SUN_TINT_NEUTRAL_RGB`], trough) to
-//! a subtle warm tint ([`SUN_TINT_WARM_RGB`], crest) — red rises and
-//! blue drops slightly, so the additive glare swells and warms at the
-//! crest while multiplying the baked vertex core/halo colours (which
-//! stay untouched). A secondary quick glare flicker from the pure
+//! Sun pulse: the sun-disc entity ([`SunDisc`]) is scaled uniformly every
+//! frame in [`pulse_sun_disc`] — a gentle +/-1.5% breathing at 0.8 rad/s
+//! ([`SUN_PULSE_AMP`], [`SUN_PULSE_RATE`]) around its resting scale of
+//! 1.0. The runtime visual path uses the cubic-smoothstep-eased slow
+//! breath: [`sun_breath_weight_eased`] maps the raw slow sine weight
+//! through `w * w * (3.0 - 2.0 * w)` (zero slope at crest and trough,
+//! symmetric `e(0.5) = 0.5`, equal to the raw weight at crest, trough and
+//! zero crossings), driving [`sun_pulse_scale_eased`] and
+//! [`sun_pulse_tint_eased`]. The legacy raw helpers [`sun_pulse_scale`]
+//! and [`sun_pulse_tint`] stay unchanged for compatibility and tests. In
+//! sync with the same phase, the eased tint breathes the shared sun
+//! material's `base_color` from neutral white ([`SUN_TINT_NEUTRAL_RGB`],
+//! trough) to a subtle warm tint ([`SUN_TINT_WARM_RGB`], crest) — red
+//! rises and blue drops slightly, so the additive glare swells and warms
+//! at the crest while multiplying the baked vertex core/halo colours
+//! (which stay untouched). A secondary quick glare flicker from the pure
 //! guarded [`sun_glare_flicker`] helper (`1.0 + SUN_GLARE_FLICKER_AMP *
 //! sin(t * SUN_GLARE_FLICKER_RAD_PER_S)`, `SUN_GLARE_FLICKER_AMP` =
 //! 0.035, `SUN_GLARE_FLICKER_RAD_PER_S` = 4.3, bounded 0.965..=1.035;
 //! non-finite `t` -> 1.0) is layered onto both the scale and the warm
-//! tint by [`sun_pulse_scale_at`] and [`sun_pulse_tint_at`], which
-//! multiply the unchanged [`sun_pulse_scale`] / [`sun_pulse_tint`] base
-//! values by the flicker; `pulse_sun_disc` uses the `_at` wrappers so
-//! the glare glints like a hot light source. The disc's translation and
-//! orientation (and the cloud layers) stay untouched, so the glare subtly
-//! shimmers and warms without visibly moving the sun; the dome is untouched
-//! by the sun pulse and instead breathes independently via
-//! [`breathe_sky_dome`]; a non-finite clock still falls back to neutral
-//! tint and resting scale.
+//! tint. The composed runtime helpers are [`sun_pulse_scale_at_eased`]
+//! (eased slow scale times flicker) and [`sun_glare_warm_tint_at_eased`]
+//! (eased slow tint times flicker plus the additive warm shift); the
+//! legacy composed wrappers [`sun_pulse_scale_at`], [`sun_pulse_tint_at`]
+//! and [`sun_glare_warm_tint_at`] multiply the unchanged raw base values
+//! by the same flicker and stay unchanged. `pulse_sun_disc` uses the
+//! eased `_at` helpers so the glare glints like a hot light source with a
+//! softened breath. The disc's translation and orientation (and the cloud
+//! layers) stay untouched, so the glare subtly shimmers and warms without
+//! visibly moving the sun; the dome is untouched by the sun pulse and
+//! instead breathes independently via [`breathe_sky_dome`]; a non-finite
+//! clock still falls back to neutral tint and resting scale.
 //!
 //! Warm glare crest: the live sun-disc tint is warmed at each fast
-//! glare-flicker crest via the pure guarded [`sun_glare_warm_tint_at`]
-//! helper: starting from unchanged [`sun_pulse_tint_at`]`(t)` (which
-//! already layers the slow warm pulse and uniform glare flicker
-//! brightness), each channel gets an additive warm boost
+//! glare-flicker crest. The runtime path uses the pure guarded
+//! [`sun_glare_warm_tint_at_eased`] helper, which mirrors the unchanged
+//! legacy [`sun_glare_warm_tint_at`] on the eased slow pulse: starting
+//! from [`sun_pulse_tint_eased`]`(t)` multiplied by the uniform glare
+//! flicker brightness, each channel gets an additive warm boost
 //! `SUN_GLARE_WARM_AMP * s * [1.0, 0.5, 0.15]` (red most, green half,
 //! blue almost none; `s = 0.5 + 0.5 * sin(t *
 //! SUN_GLARE_FLICKER_RAD_PER_S)`, 0 at flicker trough, 1 at crest;
 //! `SUN_GLARE_WARM_AMP` = 0.12), so the disc flares warmer as it glints
-//! brighter. Non-finite `t` returns exact [`sun_pulse_tint_at`]`(t)`
-//! (neutral fallback); bounded, with the additive warm shift periodic at
-//! the flicker period, deterministic; the scale path via
-//! [`sun_pulse_scale_at`] is unchanged.
+//! brighter. Non-finite `t` returns exact neutral
+//! [`SUN_TINT_NEUTRAL_RGB`] (mirroring the legacy neutral fallback);
+//! bounded, with the additive warm shift periodic at the flicker period,
+//! deterministic; the legacy helpers [`sun_pulse_scale_at`],
+//! [`sun_pulse_tint_at`] and [`sun_glare_warm_tint_at`] are unchanged.
 //!
 //! Clouds: two drifting vertex-coloured box layers share the dome
 //! centre and the same `unlit` / `fog_enabled: false` material
@@ -641,6 +652,7 @@ pub struct SkyDome;
 /// Uniform scale for the sun-disc entity at time `t` (seconds):
 /// `1.0 + SUN_PULSE_AMP * sin(t * SUN_PULSE_RATE)`, bounded
 /// `0.985..=1.015`. Non-finite `t` returns 1.0 (resting scale).
+#[allow(dead_code)] // legacy raw slow-pulse curve kept for compatibility and tests; runtime uses sun_pulse_scale_eased
 pub fn sun_pulse_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -654,6 +666,7 @@ pub fn sun_pulse_scale(t: f32) -> f32 {
 /// [`SUN_TINT_WARM_RGB`] (s = 1, crest), in sync with [`sun_pulse_scale`]'s
 /// phase. Non-finite `t` returns the neutral tint. Always finite, with
 /// components bounded between neutral and warm and `r >= g >= b`. Pure.
+#[allow(dead_code)] // legacy raw slow-pulse tint kept for compatibility and tests; runtime uses sun_pulse_tint_eased
 pub fn sun_pulse_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return SUN_TINT_NEUTRAL_RGB;
@@ -679,6 +692,62 @@ pub fn sun_glare_flicker(t: f32) -> f32 {
     1.0 + SUN_GLARE_FLICKER_AMP * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin()
 }
 
+/// Eased breathing weight in `0..=1` for the slow sun-disc pulse at time
+/// `t` seconds. Non-finite `t` returns the neutral midpoint `0.5` (so the
+/// eased scale parity is 1.0 and the eased tint parity is the neutral/warm
+/// midpoint, consistent with the clamped raw weight). Otherwise the raw
+/// weight `w = 0.5 + 0.5 * sin(t * SUN_PULSE_RATE)` (clamped to `0..=1`
+/// defensively) is mapped through the cubic smoothstep
+/// `e = w * w * (3.0 - 2.0 * w)`. That easing has zero slope at the crest
+/// (`w = 1` -> `e = 1`) and trough (`w = 0` -> `e = 0`), is symmetric with
+/// `e(0.5) = 0.5`, and equals the raw weight at crest, trough and both zero
+/// crossings, softening the shoulders of the breath. The legacy raw weight
+/// and sine helpers ([`sun_pulse_scale`], [`sun_pulse_tint`]) stay
+/// unchanged; this is the new runtime easing used by
+/// [`sun_pulse_scale_eased`] and [`sun_pulse_tint_eased`]. Bounded
+/// `0..=1`, always finite and deterministic. Pure.
+pub fn sun_breath_weight_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.5;
+    }
+    let w = (0.5 + 0.5 * (t * SUN_PULSE_RATE).sin()).clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
+}
+
+/// Eased uniform scale for the sun-disc entity at time `t` seconds:
+/// non-finite `t` returns exactly 1.0 (resting scale); otherwise `1.0 +
+/// SUN_PULSE_AMP * (2.0 * sun_breath_weight_eased(t) - 1.0)`. Because the
+/// cubic-smoothstep easing has zero slope at crest and trough and equals the
+/// raw weight there and at the zero crossings, this equals the unchanged
+/// legacy [`sun_pulse_scale`]`(t)` at those points while easing the
+/// shoulders for a softer breath. Bounded `0.985..=1.015`, always finite and
+/// deterministic. Pure.
+pub fn sun_pulse_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    1.0 + SUN_PULSE_AMP * (2.0 * sun_breath_weight_eased(t) - 1.0)
+}
+
+/// Eased linear RGB tint multiplier for the sun-disc material at time `t`
+/// seconds: non-finite `t` returns [`SUN_TINT_NEUTRAL_RGB`] exactly;
+/// otherwise `s = sun_breath_weight_eased(t)` interpolates each channel from
+/// [`SUN_TINT_NEUTRAL_RGB`] (`s = 0`, trough) to [`SUN_TINT_WARM_RGB`]
+/// (`s = 1`, crest), matching [`sun_pulse_tint`]'s neutral-to-warm lerp but
+/// on the smoothed-breath weight. Always finite, each channel bounded
+/// between neutral and warm, `r >= g >= b`, deterministic. Pure.
+pub fn sun_pulse_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SUN_TINT_NEUTRAL_RGB;
+    }
+    let s = sun_breath_weight_eased(t);
+    [
+        SUN_TINT_NEUTRAL_RGB[0] + (SUN_TINT_WARM_RGB[0] - SUN_TINT_NEUTRAL_RGB[0]) * s,
+        SUN_TINT_NEUTRAL_RGB[1] + (SUN_TINT_WARM_RGB[1] - SUN_TINT_NEUTRAL_RGB[1]) * s,
+        SUN_TINT_NEUTRAL_RGB[2] + (SUN_TINT_WARM_RGB[2] - SUN_TINT_NEUTRAL_RGB[2]) * s,
+    ]
+}
+
 /// Final sun-disc uniform scale at time `t` seconds: the unchanged
 /// [`sun_pulse_scale`]`(t)` multiplied by [`sun_glare_flicker`]`(t)` so the
 /// slow breathing pulse carries the quick glare glint. Non-finite `t`
@@ -686,6 +755,7 @@ pub fn sun_glare_flicker(t: f32) -> f32 {
 /// always finite positive and bounded in `[(1.0 - SUN_PULSE_AMP) * (1.0 -
 /// SUN_GLARE_FLICKER_AMP), (1.0 + SUN_PULSE_AMP) * (1.0 +
 /// SUN_GLARE_FLICKER_AMP)]` (about 0.9505..=1.0505). Pure.
+#[allow(dead_code)] // legacy raw composed scale kept for compatibility and tests; runtime uses sun_pulse_scale_at_eased
 pub fn sun_pulse_scale_at(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -701,6 +771,7 @@ pub fn sun_pulse_scale_at(t: f32) -> f32 {
 /// otherwise always finite and positive, each channel bounded between
 /// `min(neutral, warm) * (1.0 - AMP)` and `max(neutral, warm) * (1.0 + AMP)`
 /// (roughly 0.830..=1.097). Pure.
+#[allow(dead_code)] // legacy raw composed tint kept for compatibility and tests; runtime uses eased warm tint
 pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return SUN_TINT_NEUTRAL_RGB;
@@ -725,6 +796,7 @@ pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
 /// green, 1.115 blue at crest). The additive warm shift is periodic with
 /// period `TAU / SUN_GLARE_FLICKER_RAD_PER_S` (the full tint also carries
 /// the slower base pulse), deterministic. Pure.
+#[allow(dead_code)] // legacy raw warm glare tint kept for compatibility and tests; runtime uses sun_glare_warm_tint_at_eased
 pub fn sun_glare_warm_tint_at(t: f32) -> [f32; 3] {
     let base = sun_pulse_tint_at(t);
     if !t.is_finite() {
@@ -733,6 +805,49 @@ pub fn sun_glare_warm_tint_at(t: f32) -> [f32; 3] {
     let s = 0.5 + 0.5 * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
     let k = SUN_GLARE_WARM_AMP * s;
     [base[0] + k, base[1] + k * 0.5, base[2] + k * 0.15]
+}
+
+/// Final sun-disc uniform scale at time `t` seconds for the eased runtime
+/// path: non-finite `t` returns exactly 1.0; otherwise
+/// [`sun_pulse_scale_eased`]`(t)` (the cubic-smoothstep-eased slow breath)
+/// multiplied by [`sun_glare_flicker`]`(t)` (the same quick glare glint as
+/// the legacy [`sun_pulse_scale_at`], which stays unchanged for
+/// compatibility and tests). Always finite positive and bounded in
+/// `[(1.0 - SUN_PULSE_AMP) * (1.0 - SUN_GLARE_FLICKER_AMP), (1.0 +
+/// SUN_PULSE_AMP) * (1.0 + SUN_GLARE_FLICKER_AMP)]` (about
+/// 0.9505..=1.0505). Pure.
+pub fn sun_pulse_scale_at_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    sun_pulse_scale_eased(t) * sun_glare_flicker(t)
+}
+
+/// Final linear RGB sun-disc material tint at time `t` seconds for the eased
+/// runtime path: mirrors [`sun_glare_warm_tint_at`] but starts from the
+/// eased slow pulse tint [`sun_pulse_tint_eased`]`(t)` multiplied by
+/// [`sun_glare_flicker`]`(t)` (the same uniform flicker brightness), then
+/// adds the same additive warm boost `k = SUN_GLARE_WARM_AMP * s` with
+/// `s = 0.5 + 0.5 * sin(t * SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker
+/// trough, 1 at crest), giving red `+k`, green `+k * 0.5` and blue
+/// `+k * 0.15`. Non-finite `t` returns exactly [`SUN_TINT_NEUTRAL_RGB`]
+/// (mirroring the legacy fallback). This is what [`pulse_sun_disc`] now
+/// uses; the legacy [`sun_glare_warm_tint_at`] remains unchanged for
+/// compatibility and tests. Otherwise always finite and positive,
+/// deterministic. Pure.
+pub fn sun_glare_warm_tint_at_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SUN_TINT_NEUTRAL_RGB;
+    }
+    let base = sun_pulse_tint_eased(t);
+    let f = sun_glare_flicker(t);
+    let s = 0.5 + 0.5 * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
+    let k = SUN_GLARE_WARM_AMP * s;
+    [
+        base[0] * f + k,
+        base[1] * f + k * 0.5,
+        base[2] * f + k * 0.15,
+    ]
 }
 
 /// Base-alpha multiplier for the high wispy cloud layer at time `t`
@@ -1352,16 +1467,19 @@ fn drift_clouds(
 }
 
 /// Gently breathe the sun disc: scale every [`SunDisc`] entity
-/// uniformly by [`sun_pulse_scale_at`] and tint its shared material's
-/// `base_color` by [`sun_glare_warm_tint_at`] at the current elapsed time,
-/// so the additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) and warms at
-/// the crest (neutral white at the trough, multiplying the baked vertex
-/// core/halo colours), with the quick glare flicker from
-/// [`sun_glare_flicker`] layered onto both the unchanged
-/// [`sun_pulse_scale_at`] scale path and the warm tint, plus the additive
-/// hot chromatic warm shift at each fast glare-flicker crest via
-/// [`sun_glare_warm_tint_at`]. Translation and rotation are left untouched, so
-/// the sun never visibly moves; the computed scale is always finite and
+/// uniformly by [`sun_pulse_scale_at_eased`] and tint its shared material's
+/// `base_color` by [`sun_glare_warm_tint_at_eased`] at the current elapsed
+/// time. The slow breathing pulse uses the cubic-smoothstep-eased curve
+/// ([`sun_breath_weight_eased`], zero slope at crest and trough) so the
+/// additive glare subtly shimmers (+/-1.5% at 0.8 rad/s) with softened
+/// shoulders and warms at the crest (neutral white at the trough,
+/// multiplying the baked vertex core/halo colours), with the same quick
+/// glare flicker from [`sun_glare_flicker`] layered onto both the eased
+/// scale path and the warm tint, plus the same additive hot chromatic warm
+/// shift at each fast glare-flicker crest. The legacy raw helpers
+/// [`sun_pulse_scale_at`] and [`sun_glare_warm_tint_at`] remain unchanged
+/// for compatibility and tests. Translation and rotation are left untouched,
+/// so the sun never visibly moves; the computed scale is always finite and
 /// a non-finite clock falls back to neutral tint. Uses
 /// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
 /// without an asset plugin never panic; the material base colour is
@@ -1372,8 +1490,8 @@ fn pulse_sun_disc(
     mut suns: Query<(&mut Transform, &MeshMaterial3d<StandardMaterial>), With<SunDisc>>,
 ) {
     let t = time.elapsed_secs();
-    let scale = Vec3::splat(sun_pulse_scale_at(t));
-    let tint = sun_glare_warm_tint_at(t);
+    let scale = Vec3::splat(sun_pulse_scale_at_eased(t));
+    let tint = sun_glare_warm_tint_at_eased(t);
     let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
     for (mut transform, mat_handle) in &mut suns {
         transform.scale = scale;
@@ -2456,6 +2574,222 @@ mod tests {
         assert!(
             min_red.abs() < 1e-4,
             "min red increment {min_red} not near zero"
+        );
+    }
+
+    #[test]
+    fn sun_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+        let t_crest = FRAC_PI_2 / SUN_PULSE_RATE;
+        let t_trough = 3.0 * FRAC_PI_2 / SUN_PULSE_RATE;
+        let t_cross = PI / SUN_PULSE_RATE;
+        // Eased weight stays in 0..=1 and hits 1/0/0.5 at the legacy peaks
+        // and zero crossings.
+        for (t, want) in [
+            (t_crest, 1.0f32),
+            (t_trough, 0.0f32),
+            (0.0f32, 0.5f32),
+            (t_cross, 0.5f32),
+        ] {
+            let e = sun_breath_weight_eased(t);
+            assert!(
+                e.is_finite() && (0.0..=1.0).contains(&e),
+                "weight {e} at t={t}"
+            );
+            assert!((e - want).abs() < 1e-5, "weight {e} vs {want} at t={t}");
+        }
+        // Scale parity at crest, trough and t = 0 (resting scale 1.0).
+        for t in [t_crest, t_trough, 0.0] {
+            let eased = sun_pulse_scale_eased(t);
+            let raw = sun_pulse_scale(t);
+            assert!(
+                (eased - raw).abs() < 1e-6,
+                "scale parity at t={t}: {eased} vs {raw}"
+            );
+        }
+        assert!((sun_pulse_scale_eased(0.0) - 1.0).abs() < 1e-6);
+        // Tint parity at crest, trough and both zero crossings.
+        for t in [t_crest, t_trough, 0.0, t_cross] {
+            let eased = sun_pulse_tint_eased(t);
+            let raw = sun_pulse_tint(t);
+            for c in 0..3 {
+                assert!(
+                    (eased[c] - raw[c]).abs() < 1e-6,
+                    "tint parity at t={t} channel {c}: {} vs {}",
+                    eased[c],
+                    raw[c]
+                );
+            }
+        }
+        // Shoulder: smoothstep pushes the weight above the raw sine weight, so
+        // the eased scale and tint red move strictly closer to the crest.
+        let t_shoulder = FRAC_PI_2 * 0.5 / SUN_PULSE_RATE;
+        let raw_scale = sun_pulse_scale(t_shoulder);
+        let eased_scale = sun_pulse_scale_eased(t_shoulder);
+        let crest_scale = sun_pulse_scale_eased(t_crest);
+        assert!(
+            eased_scale > raw_scale,
+            "eased shoulder {eased_scale} not above raw {raw_scale}"
+        );
+        assert!(
+            (crest_scale - eased_scale) < (crest_scale - raw_scale),
+            "eased shoulder not closer to crest"
+        );
+        let raw_tint = sun_pulse_tint(t_shoulder);
+        let eased_tint = sun_pulse_tint_eased(t_shoulder);
+        assert!(
+            eased_tint[0] > raw_tint[0],
+            "eased tint red {} not above raw {}",
+            eased_tint[0],
+            raw_tint[0]
+        );
+        assert!(
+            eased_tint[0] <= SUN_TINT_WARM_RGB[0] + 1e-6,
+            "eased tint red {} above warm {}",
+            eased_tint[0],
+            SUN_TINT_WARM_RGB[0]
+        );
+        // Non-finite time falls back to midpoint weight, rest scale and
+        // exact neutral tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sun_breath_weight_eased(bad), 0.5);
+            assert_eq!(sun_pulse_scale_eased(bad), 1.0);
+            assert_eq!(sun_pulse_tint_eased(bad), SUN_TINT_NEUTRAL_RGB);
+            assert_eq!(sun_pulse_scale_at_eased(bad), 1.0);
+            assert_eq!(sun_glare_warm_tint_at_eased(bad), SUN_TINT_NEUTRAL_RGB);
+        }
+        // Sweep: bounded, finite, ordered, deterministic.
+        let lo = 1.0 - SUN_PULSE_AMP - 1e-6;
+        let hi = 1.0 + SUN_PULSE_AMP + 1e-6;
+        let period = TAU / SUN_PULSE_RATE;
+        for i in 0..=200 {
+            let t = period * i as f32 / 50.0;
+            assert!((0.0..=1.0).contains(&sun_breath_weight_eased(t)));
+            let s = sun_pulse_scale_eased(t);
+            assert!(s.is_finite(), "non-finite scale {s} at t={t}");
+            assert!((lo..=hi).contains(&s), "scale {s} out of bounds at t={t}");
+            let tint = sun_pulse_tint_eased(t);
+            for c in 0..3 {
+                let ch_lo = SUN_TINT_NEUTRAL_RGB[c].min(SUN_TINT_WARM_RGB[c]) - 1e-6;
+                let ch_hi = SUN_TINT_NEUTRAL_RGB[c].max(SUN_TINT_WARM_RGB[c]) + 1e-6;
+                assert!(tint[c].is_finite(), "non-finite tint channel {c} at t={t}");
+                assert!(
+                    (ch_lo..=ch_hi).contains(&tint[c]),
+                    "tint channel {c} {} out of bounds at t={t}",
+                    tint[c]
+                );
+            }
+            assert!(
+                tint[0] >= tint[1] && tint[1] >= tint[2],
+                "tint not r>=g>=b at t={t}"
+            );
+            assert_eq!(s, sun_pulse_scale_eased(t));
+            assert_eq!(tint, sun_pulse_tint_eased(t));
+        }
+    }
+
+    #[test]
+    fn sun_glare_warm_tint_at_eased_layers_flicker_and_warm_shift() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        // t = 0: eased slow weight 0.5 -> tint [1.03, 1.0, 0.93]; flicker
+        // 1.0; warm boost k = 0.06 -> [1.03 + 0.06, 1.0 + 0.03, 0.93 + 0.009].
+        let got0 = sun_glare_warm_tint_at_eased(0.0);
+        let want0 = [1.09f32, 1.03, 0.939];
+        for c in 0..3 {
+            assert!(
+                (got0[c] - want0[c]).abs() < 1e-5,
+                "t=0 channel {c}: {} vs {}",
+                got0[c],
+                want0[c]
+            );
+        }
+        // Flicker crest: warm boost is at max, additive deltas match
+        // SUN_GLARE_WARM_AMP * [1.0, 0.5, 0.15].
+        let t_flick_crest = FRAC_PI_2 / SUN_GLARE_FLICKER_RAD_PER_S;
+        let f_crest = sun_glare_flicker(t_flick_crest);
+        let base_crest = sun_pulse_tint_eased(t_flick_crest);
+        let got_crest = sun_glare_warm_tint_at_eased(t_flick_crest);
+        assert!(
+            got_crest[0] > base_crest[0] * f_crest,
+            "warm boost missing at flicker crest"
+        );
+        let weights = [1.0f32, 0.5, 0.15];
+        for c in 0..3 {
+            let delta = got_crest[c] - base_crest[c] * f_crest;
+            let want = SUN_GLARE_WARM_AMP * weights[c];
+            assert!(
+                (delta - want).abs() < 1e-5,
+                "crest delta channel {c}: {delta} vs {want}"
+            );
+        }
+        // Flicker trough: warm delta is ~0, channels equal eased base * flicker.
+        let t_flick_trough = 3.0 * FRAC_PI_2 / SUN_GLARE_FLICKER_RAD_PER_S;
+        let f_trough = sun_glare_flicker(t_flick_trough);
+        let base_trough = sun_pulse_tint_eased(t_flick_trough);
+        let got_trough = sun_glare_warm_tint_at_eased(t_flick_trough);
+        for c in 0..3 {
+            assert!(
+                (got_trough[c] - base_trough[c] * f_trough).abs() < 1e-5,
+                "trough channel {c}: {} vs {}",
+                got_trough[c],
+                base_trough[c] * f_trough
+            );
+        }
+        // Sweep: finite positive, ordered, deterministic.
+        let period = TAU / SUN_GLARE_FLICKER_RAD_PER_S;
+        for i in 0..=50 {
+            let t = period * 3.0 * i as f32 / 50.0;
+            let got = sun_glare_warm_tint_at_eased(t);
+            let repeat = sun_glare_warm_tint_at_eased(t);
+            for c in 0..3 {
+                assert!(
+                    got[c].is_finite() && got[c] > 0.0,
+                    "bad channel {c} at t={t}"
+                );
+                assert_eq!(got[c].to_bits(), repeat[c].to_bits());
+            }
+            assert!(got[0] >= got[1] && got[1] >= got[2], "not r>=g>=b at t={t}");
+        }
+    }
+
+    #[test]
+    fn sun_pulse_eased_composed_scale_stays_in_bounds() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+        let lo = (1.0 - SUN_PULSE_AMP) * (1.0 - SUN_GLARE_FLICKER_AMP) - 1e-5;
+        let hi = (1.0 + SUN_PULSE_AMP) * (1.0 + SUN_GLARE_FLICKER_AMP) + 1e-5;
+        let period = TAU / SUN_PULSE_RATE;
+        for i in 0..=120 {
+            let t = period * i as f32 / 30.0;
+            let s = sun_pulse_scale_at_eased(t);
+            assert!(s.is_finite() && s > 0.0, "bad composed scale {s} at t={t}");
+            assert!(
+                (lo..=hi).contains(&s),
+                "composed scale {s} out of bounds at t={t}"
+            );
+            assert_eq!(s, sun_pulse_scale_at_eased(t));
+        }
+        // t = 0: both sines vanish, resting scale 1.0.
+        assert!(
+            (sun_pulse_scale_at_eased(0.0) - sun_glare_flicker(0.0) * sun_pulse_scale_eased(0.0))
+                .abs()
+                < 1e-6
+        );
+        assert!((sun_pulse_scale_at_eased(0.0) - 1.0).abs() < 1e-6);
+        // Crest and trough of the slow pulse: eased and legacy amplitudes agree.
+        let t_crest = FRAC_PI_2 / SUN_PULSE_RATE;
+        let t_trough = 3.0 * FRAC_PI_2 / SUN_PULSE_RATE;
+        for t in [t_crest, t_trough] {
+            assert!(
+                (sun_pulse_scale_at_eased(t) - sun_pulse_scale_at(t)).abs() < 1e-6,
+                "composed parity at t={t}"
+            );
+        }
+        // Shoulder with positive flicker: eased composed scale exceeds legacy.
+        let t_shoulder = (PI * 0.25) / SUN_PULSE_RATE;
+        assert!(sun_glare_flicker(t_shoulder) > 0.0);
+        assert!(
+            sun_pulse_scale_at_eased(t_shoulder) > sun_pulse_scale_at(t_shoulder),
+            "eased composed shoulder not above legacy"
         );
     }
 
