@@ -318,18 +318,46 @@ pub fn chunk_coord_of(world_pos: Vec3) -> IVec3 {
     )
 }
 
+/// Safety cap on the requested streaming disc radius, in chunks.
+/// 256 chunks is a 4096 m radius (all quality presets use at most 50
+/// chunks); clamping prevents unbounded enumeration or OOM from a
+/// huge saturated radius such as `i32::MAX` produced by
+/// [`config_for_view_distance`] for extreme view distances.
+pub const MAX_DESIRED_CHUNKS_RADIUS: i32 = 256;
+
+/// Effective streaming disc radius after safety clamping: negative
+/// radii clamp to 0 (single centre chunk, preserving existing
+/// behaviour), positive radii clamp to [`MAX_DESIRED_CHUNKS_RADIUS`].
+/// Pure and deterministic.
+pub fn effective_disc_radius(radius_chunks: i32) -> i32 {
+    radius_chunks.clamp(0, MAX_DESIRED_CHUNKS_RADIUS)
+}
+
 /// XZ disc of chunk coordinates around `center` with radius
 /// `radius_chunks`: all `(dx, dz)` with `dx*dx + dz*dz <= r*r`, at
 /// `y = center.y`. Counts: r=0 → 1, r=1 → 5, r=2 → 13.
 /// Enumeration order is deterministic (z outer, x inner, ascending).
+///
+/// The requested radius is clamped to `[0, MAX_DESIRED_CHUNKS_RADIUS]`
+/// via [`effective_disc_radius`] so huge radii cannot loop
+/// unboundedly or exhaust memory. The squared-distance test is done
+/// in `i64` so it never overflows `i32` even at the cap, and centre
+/// coordinates are combined with saturating adds so extreme centres
+/// cannot overflow (neighbouring coordinates may collapse onto the
+/// `i32` bound).
 pub fn desired_chunks(center: IVec3, radius_chunks: i32) -> Vec<IVec3> {
-    let r = radius_chunks.max(0);
-    let r2 = r * r;
+    let r = effective_disc_radius(radius_chunks);
+    let r2 = (r as i64) * (r as i64);
     let mut out = Vec::new();
     for dz in -r..=r {
         for dx in -r..=r {
-            if dx * dx + dz * dz <= r2 {
-                out.push(IVec3::new(center.x + dx, center.y, center.z + dz));
+            let (dx64, dz64) = (dx as i64, dz as i64);
+            if dx64 * dx64 + dz64 * dz64 <= r2 {
+                out.push(IVec3::new(
+                    center.x.saturating_add(dx),
+                    center.y,
+                    center.z.saturating_add(dz),
+                ));
             }
         }
     }
@@ -338,10 +366,16 @@ pub fn desired_chunks(center: IVec3, radius_chunks: i32) -> Vec<IVec3> {
 
 /// XZ (column) distance between two chunk coordinates, in chunk
 /// units. Y is ignored: streaming is column-based (see module docs).
+///
+/// Deltas are computed in `f64`, so extreme coordinate differences
+/// (up to roughly 4.3e9, larger than `i32` and whose squares exceed
+/// `i64`) never overflow; the result is finite for every `i32`
+/// coordinate pair. Small-integer distances stay exact (e.g. a 3/4
+/// offset yields 5.0).
 pub fn chunk_distance_xz(a: IVec3, b: IVec3) -> f32 {
-    let dx = (a.x - b.x) as f32;
-    let dz = (a.z - b.z) as f32;
-    (dx * dx + dz * dz).sqrt()
+    let dx = a.x as f64 - b.x as f64;
+    let dz = a.z as f64 - b.z as f64;
+    dx.hypot(dz) as f32
 }
 
 /// World-space centre of a chunk.
@@ -1213,6 +1247,121 @@ mod tests {
         let center = IVec3::new(0, 1, 0);
         let got = cfg.desired_chunks(center);
         assert_eq!(got, desired_chunks(center, cfg.load_radius_chunks));
+    }
+
+    #[test]
+    fn effective_disc_radius_clamps_negative_and_huge() {
+        assert_eq!(effective_disc_radius(0), 0);
+        assert_eq!(effective_disc_radius(1), 1);
+        assert_eq!(effective_disc_radius(2), 2);
+        assert_eq!(effective_disc_radius(50), 50);
+        assert_eq!(effective_disc_radius(255), 255);
+        assert_eq!(effective_disc_radius(256), MAX_DESIRED_CHUNKS_RADIUS);
+        assert_eq!(effective_disc_radius(257), 256);
+        assert_eq!(effective_disc_radius(100_000), 256);
+        assert_eq!(effective_disc_radius(i32::MAX), 256);
+        assert_eq!(effective_disc_radius(-1), 0);
+        assert_eq!(effective_disc_radius(i32::MIN), 0);
+        // Deterministic: repeated calls agree.
+        for r in [-7, 0, 3, 50, 256, 257, 1_000_000, i32::MAX] {
+            let first = effective_disc_radius(r);
+            let again = effective_disc_radius(r);
+            assert_eq!(first, again);
+        }
+    }
+
+    #[test]
+    fn chunk_distance_xz_guards_extreme_coordinates() {
+        // Small exact values unchanged; Y ignored.
+        assert_eq!(
+            chunk_distance_xz(IVec3::new(0, 0, 0), IVec3::new(3, 99, 4)),
+            5.0
+        );
+        assert_eq!(
+            chunk_distance_xz(IVec3::new(2, 0, 2), IVec3::new(2, 7, 2)),
+            0.0
+        );
+        let a = IVec3::new(5, 1, -3);
+        let b = IVec3::new(-2, 40, 6);
+        assert_eq!(chunk_distance_xz(a, b), chunk_distance_xz(b, a));
+        assert_eq!(
+            chunk_distance_xz(a, b),
+            chunk_distance_xz(IVec3::new(5, -9, -3), IVec3::new(-2, 0, 6))
+        );
+
+        // Extreme corners must not panic in debug builds.
+        let min = IVec3::new(i32::MIN, 0, i32::MIN);
+        let max = IVec3::new(i32::MAX, 0, i32::MAX);
+        let span = i32::MAX as f64 - i32::MIN as f64;
+        let diag = chunk_distance_xz(min, max);
+        let expected = (span * 2.0_f64.sqrt()) as f32;
+        assert!(diag.is_finite());
+        assert!(
+            ((diag - expected).abs() / expected) < 1e-5,
+            "diag {diag} vs expected {expected}"
+        );
+
+        let axis_min = chunk_distance_xz(IVec3::new(i32::MIN, 0, 0), IVec3::ZERO);
+        let expected_min = (i32::MIN as f64).abs() as f32;
+        assert!(axis_min.is_finite());
+        assert!((axis_min - expected_min).abs() / expected_min < 1e-5);
+
+        let axis_span = chunk_distance_xz(IVec3::new(i32::MAX, 0, 0), IVec3::new(i32::MIN, 0, 0));
+        let expected_span = span as f32;
+        assert!(axis_span.is_finite());
+        assert!((axis_span - expected_span).abs() / expected_span < 1e-5);
+
+        let near_max = chunk_distance_xz(IVec3::new(-2, 0, 0), IVec3::new(i32::MAX, 0, 0));
+        assert!(near_max.is_finite() && near_max > 0.0);
+
+        // Deterministic repeated equality.
+        assert_eq!(chunk_distance_xz(min, max), diag);
+        assert_eq!(
+            chunk_distance_xz(IVec3::new(-2, 0, 0), IVec3::new(i32::MAX, 0, 0)),
+            near_max
+        );
+    }
+
+    #[test]
+    fn desired_chunks_handles_large_radius_without_overflow_or_hang() {
+        // Huge radius clamps to the safety cap and matches it exactly.
+        let capped = desired_chunks(IVec3::ZERO, MAX_DESIRED_CHUNKS_RADIUS);
+        let huge = desired_chunks(IVec3::ZERO, i32::MAX);
+        assert_eq!(huge, capped);
+        // Negative radius clamps to 0: single centre chunk.
+        assert_eq!(desired_chunks(IVec3::ZERO, i32::MIN), vec![IVec3::ZERO]);
+        assert_eq!(
+            desired_chunks(IVec3::ZERO, i32::MIN),
+            desired_chunks(IVec3::ZERO, 0)
+        );
+        // Counts for small radii unchanged.
+        assert_eq!(desired_chunks(IVec3::ZERO, 0).len(), 1);
+        assert_eq!(desired_chunks(IVec3::ZERO, 1).len(), 5);
+        assert_eq!(desired_chunks(IVec3::ZERO, 2).len(), 13);
+        // Centre at the i32 bounds: saturating adds must not panic or wrap.
+        let c = IVec3::new(i32::MAX, 7, i32::MAX);
+        let pts = desired_chunks(c, 1);
+        assert_eq!(pts.len(), 5);
+        assert!(pts.contains(&c));
+        assert!(pts.iter().all(|p| p.y == 7));
+        assert!(
+            pts.iter()
+                .all(|p| p.x >= i32::MAX - 1 && p.z >= i32::MAX - 1),
+            "saturating neighbours stay at the bound: {pts:?}"
+        );
+        // Deterministic ordering preserved for r=2 (z outer, x inner, ascending).
+        let r2 = desired_chunks(IVec3::new(10, 3, -5), 2);
+        let mut prev: Option<IVec3> = None;
+        for p in &r2 {
+            if let Some(q) = prev {
+                assert!(
+                    p.z > q.z || (p.z == q.z && p.x > q.x),
+                    "order must be z then x ascending: {q:?} before {p:?}"
+                );
+            }
+            prev = Some(*p);
+        }
+        assert_eq!(r2, desired_chunks(IVec3::new(10, 3, -5), 2));
     }
 
     #[test]
