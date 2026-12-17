@@ -53,7 +53,13 @@
 //!   defaults to `true` for mapped events (unmapped events are silent); when assets land, flipping it makes `flush_playback` spawn real
 //!   seedling `SamplePlayer`s (`audio/sfx/<slug>.ogg` etc.) from processed
 //!   cues. Until then processed cues are recorded in [`ProcessedCues`] only,
-//!   so no broken/missing players are ever spawned.
+//!   so no broken/missing players are ever spawned. Looping players carry a
+//!   [`LoopPlayback`] marker plus a seedling `VolumeNode` effect; the
+//!   `update_loop_volumes` system recomputes their gain every frame through
+//!   the pure guarded [`loop_playback_volume`] helper, so F7 mute and the
+//!   master/bus volume sliders apply live to already-spawned menu music and
+//!   ambience loops (and a loop spawned while muted starts silent, then
+//!   becomes audible once unmuted).
 //! - HRTF: `bevy_seedling`'s `hrtf` feature is enabled (registered by the
 //!   crate). Routing every source through an `HrtfNode` pool effect is
 //!   deferred to the playback-wiring step; [`AudioSettings::hrtf_enabled`]
@@ -560,7 +566,12 @@ pub fn group_cap(group: AudioGroup) -> usize {
 
 /// Bus volumes + voice budget + HRTF flag. Volumes are linear slider values
 /// in `[0.0, 1.0]`. Change via the setters (or F7 mute in-game); systems read
-/// them every frame, so changes apply live.
+/// them every frame, so changes apply live. Already-spawned looping playback
+/// (`MenuMusicLoop`, `AmbienceLoop`, etc.) follows live too: each looping
+/// player carries a [`LoopPlayback`] marker and a seedling `VolumeNode`
+/// effect whose volume `update_loop_volumes` recomputes every frame via
+/// [`loop_playback_volume`], so mute and slider changes are never baked at
+/// spawn time.
 #[derive(Debug, Clone, Copy, PartialEq, Resource)]
 pub struct AudioSettings {
     pub master: f32,
@@ -672,6 +683,44 @@ impl AudioSettings {
         } else {
             self.master * self.bus_volume(bus)
         }
+    }
+}
+
+/// Live playback gain for a looping sample player: applies ducking (only to
+/// [`AudioBus::Ambience`] and [`AudioBus::Music`], matching
+/// [`SpatialVoiceManager::process`]) and the live [`AudioSettings`] bus gain
+/// to `base_gain`, which is the loop's pre-bus, pre-duck, pre-distance
+/// volume (for positional loops, the spatial-node volume).
+///
+/// Non-finite `base_gain` resolves to `0.0` and finite values clamp to
+/// `0.0..=1.0`. A non-finite `duck` silences ambience/music loops and is
+/// ignored on other buses (same rule as `process`). Muted settings always
+/// resolve to `0.0`. Pure and deterministic, so recomputing it every frame
+/// makes F7 mute and slider changes apply live to loops already playing.
+pub fn loop_playback_volume(
+    base_gain: f32,
+    duck: f32,
+    bus: AudioBus,
+    settings: &AudioSettings,
+) -> f32 {
+    if !base_gain.is_finite() {
+        return 0.0;
+    }
+    let base = base_gain.clamp(0.0, 1.0);
+    let duck_mul = if matches!(bus, AudioBus::Ambience | AudioBus::Music) {
+        if duck.is_finite() {
+            duck
+        } else {
+            return 0.0;
+        }
+    } else {
+        1.0
+    };
+    let g = base * duck_mul * settings.effective_gain(bus);
+    if g.is_finite() {
+        g.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -1317,7 +1366,10 @@ impl FootstepScheduler {
 // ---------------------------------------------------------------------------
 
 /// A cue after distance/occlusion/variation/ducking/bus gain. This is what
-/// the (future) seedling playback path consumes.
+/// the seedling playback path (`flush_playback`) consumes. For loops,
+/// `pre_bus_gain` preserves the pre-duck, pre-bus gain so playback can keep
+/// recomputing live volume from [`AudioSettings`] via
+/// [`loop_playback_volume`] even after the cue was processed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProcessedCue {
     pub event: SfxEvent,
@@ -1326,6 +1378,11 @@ pub struct ProcessedCue {
     pub gain_db: f32,
     /// Distance-only gain (before occlusion/bus/variation/ducking).
     pub distance_gain: f32,
+    /// Gain after distance, occlusion and variation, BEFORE ducking and bus
+    /// gain. Always finite and `>= 0.0` (non-finite inputs resolve to `0.0`).
+    /// Looping playback stores this so muting or moving sliders later updates
+    /// the already-playing loop instead of staying baked at spawn time.
+    pub pre_bus_gain: f32,
     pub pitch_mult: f32,
     pub gain_offset_db: f32,
     pub variant: u8,
@@ -1689,6 +1746,7 @@ impl SpatialVoiceManager {
                 gain *= OCCLUDED_GAIN;
             }
             gain *= 10f32.powf(variation.gain_db / 20.0);
+            let pre_bus_gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
             // Duck ambience/music under loud events (competitive mix) on the
             // smoothstep-eased curve so ducking eases in and out.
             let duck = if matches!(bus, AudioBus::Ambience | AudioBus::Music) {
@@ -1721,6 +1779,7 @@ impl SpatialVoiceManager {
                     -80.0
                 },
                 distance_gain,
+                pre_bus_gain,
                 pitch_mult: variation.pitch_mult,
                 gain_offset_db: variation.gain_db,
                 variant: variation.variant,
@@ -1743,6 +1802,17 @@ impl SpatialVoiceManager {
 
 #[derive(Component)]
 struct AudioListenerTag;
+
+/// Marker for a spawned looping sample player. `base_gain` is its pre-bus,
+/// pre-duck, pre-distance volume and `bus` selects the live [`AudioSettings`]
+/// gain; `update_loop_volumes` feeds both into [`loop_playback_volume`] each
+/// frame and writes the result to the player's `VolumeNode` effect so F7 mute
+/// and volume sliders affect loops that are already playing.
+#[derive(Component)]
+struct LoopPlayback {
+    base_gain: f32,
+    bus: AudioBus,
+}
 
 /// Marker for our seedling listener entity (spawned in `install`).
 fn spawn_audio_listener(mut commands: Commands) {
@@ -2381,14 +2451,23 @@ fn process_audio_queue(
 /// just drains and discards). Verified seedling 0.9 API: `SamplePlayer::
 /// new(handle).looping()/.with_volume(Volume)`, `PlaybackSettings::
 /// with_speed`, `sample_effects![SpatialBasicNode, FastLowpassNode::<2>::
-/// from_cutoff_hz]` (lib.rs/sample examples). Positional cues get a
-/// `Transform` + spatial effect; the node's own distance curve handles
+/// from_cutoff_hz, VolumeNode]` (lib.rs/sample examples). Positional cues
+/// get a `Transform` + spatial effect; the node's own distance curve handles
 /// distance, so the player volume excludes our `distance_gain` to avoid
 /// double attenuation.
+///
+/// Looping cues (`event.is_looping()`) are spawned even when their
+/// processed `gain` is zero (e.g. muted or a zeroed slider at startup): they
+/// keep the plain `SamplePlayer` at unity and route all gain through a
+/// `VolumeNode` effect, carry a [`LoopPlayback`] marker holding the
+/// recoverable pre-bus `base_gain`, and are then updated live every frame by
+/// `update_loop_volumes` via [`loop_playback_volume`]. Non-looping cues keep
+/// the original one-shot behavior with the volume baked into the player.
 fn flush_playback(
     mut commands: Commands,
     server: Res<AssetServer>,
     settings: Res<AudioSettings>,
+    manager: Res<SpatialVoiceManager>,
     mut processed: ResMut<ProcessedCues>,
 ) {
     let pending = processed.drain_playback();
@@ -2396,7 +2475,8 @@ fn flush_playback(
         return;
     }
     for cue in pending {
-        if cue.gain <= 0.0 {
+        let looping = cue.event.is_looping();
+        if cue.gain <= 0.0 && !looping {
             continue;
         }
         let Some(path) = cue.asset_path() else {
@@ -2404,7 +2484,7 @@ fn flush_playback(
         };
         let handle = server.load::<AudioSample>(path);
         let mut player = SamplePlayer::new(handle);
-        if cue.event.is_looping() {
+        if looping {
             player = player.looping();
         }
         // SMG reuses rifle recordings pitched up (no dedicated SMG pack).
@@ -2421,6 +2501,57 @@ fn flush_playback(
         };
         let settings_component =
             PlaybackSettings::default().with_speed((cue.pitch_mult * smg_pitch) as f64);
+        let positional = cue.pos.is_some() && cue.event.max_range_m() > 0.0;
+        if looping {
+            // Recover the loop's pre-bus, pre-duck, pre-distance volume so
+            // live settings can be applied every frame via the VolumeNode.
+            let base_gain = if positional {
+                if cue.distance_gain.is_finite() && cue.distance_gain > 0.0 {
+                    (cue.pre_bus_gain / cue.distance_gain).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else {
+                cue.pre_bus_gain.clamp(0.0, 1.0)
+            };
+            let initial =
+                loop_playback_volume(base_gain, manager.current_duck(), cue.bus, &settings);
+            let marker = LoopPlayback {
+                base_gain,
+                bus: cue.bus,
+            };
+            // Player stays at unity gain; only the VolumeNode controls volume.
+            match cue.pos {
+                Some(pos) if positional => {
+                    commands.spawn((
+                        player,
+                        settings_component,
+                        Transform::from_xyz(pos.x, pos.y, pos.z),
+                        marker,
+                        sample_effects![
+                            SpatialBasicNode::default(),
+                            FastLowpassNode::<2>::from_cutoff_hz(cue.lowpass_hz()),
+                            VolumeNode {
+                                volume: Volume::Linear(initial),
+                                ..default()
+                            }
+                        ],
+                    ));
+                }
+                _ => {
+                    commands.spawn((
+                        player,
+                        settings_component,
+                        marker,
+                        sample_effects![VolumeNode {
+                            volume: Volume::Linear(initial),
+                            ..default()
+                        }],
+                    ));
+                }
+            }
+            continue;
+        }
         let positional_volume = if cue.pos.is_some() && cue.distance_gain > 0.0 {
             (cue.gain / cue.distance_gain).clamp(0.0, 1.0)
         } else {
@@ -2442,6 +2573,25 @@ fn flush_playback(
             _ => {
                 commands.spawn((player, settings_component));
             }
+        }
+    }
+}
+
+/// Push the live [`AudioSettings`] (and current duck) into every spawned
+/// looping player's seedling `VolumeNode`. Runs after `flush_playback` each
+/// frame so F7 mute and master/bus sliders take effect immediately on menu
+/// music, ambience and any other already-playing loop.
+fn update_loop_volumes(
+    settings: Res<AudioSettings>,
+    manager: Res<SpatialVoiceManager>,
+    loops: Query<(&LoopPlayback, &SampleEffects)>,
+    mut volume_nodes: Query<&mut VolumeNode>,
+) {
+    let duck = manager.current_duck();
+    for (lp, effects) in &loops {
+        let want = loop_playback_volume(lp.base_gain, duck, lp.bus, &settings);
+        if let Ok(mut node) = volume_nodes.get_effect_mut(effects) {
+            node.volume = Volume::Linear(want);
         }
     }
 }
@@ -2494,7 +2644,13 @@ pub fn install(app: &mut App) {
         .add_systems(Update, sync_listener_from_camera)
         .add_systems(
             Update,
-            (process_audio_queue, flush_playback, draw_audio_debug_gizmos).chain(),
+            (
+                process_audio_queue,
+                flush_playback,
+                update_loop_volumes,
+                draw_audio_debug_gizmos,
+            )
+                .chain(),
         )
         .add_systems(Update, (audio_keys, update_audio_toast).chain());
 }
@@ -3240,6 +3396,7 @@ mod tests {
             gain: 1.0,
             gain_db: 0.0,
             distance_gain: 1.0,
+            pre_bus_gain: 1.0,
             pitch_mult: 1.0,
             gain_offset_db: 0.0,
             variant,
@@ -3303,6 +3460,7 @@ mod tests {
             gain: 1.0,
             gain_db: 0.0,
             distance_gain: 1.0,
+            pre_bus_gain: 1.0,
             pitch_mult: 1.0,
             gain_offset_db: 0.0,
             variant,
@@ -3346,6 +3504,318 @@ mod tests {
             processed(SfxEvent::PurchaseFail, 0).asset_path(),
             Some("sfx/error_001.ogg".to_string())
         );
+    }
+
+    #[test]
+    fn loop_playback_volume_matches_bus_gain_and_live_changes() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let all_buses = [
+            AudioBus::Master,
+            AudioBus::Sfx,
+            AudioBus::Ui,
+            AudioBus::Ambience,
+            AudioBus::Music,
+        ];
+        let mut s = AudioSettings::competitive();
+
+        // Baseline at duck = 1.0: base 0.5 * master 1.0 * bus slider.
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Music, &s),
+            0.125
+        ));
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Ambience, &s),
+            0.175
+        ));
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Sfx, &s),
+            0.5
+        ));
+        assert!(close(loop_playback_volume(0.5, 1.0, AudioBus::Ui, &s), 0.4));
+
+        // Ducking applies only to Music/Ambience.
+        assert!(close(
+            loop_playback_volume(0.5, 0.5, AudioBus::Music, &s),
+            0.0625
+        ));
+        assert!(close(
+            loop_playback_volume(0.5, 0.5, AudioBus::Ambience, &s),
+            0.0875
+        ));
+        assert!(close(
+            loop_playback_volume(0.5, 0.5, AudioBus::Sfx, &s),
+            0.5
+        ));
+        assert!(close(loop_playback_volume(0.5, 0.5, AudioBus::Ui, &s), 0.4));
+
+        // Live settings changes feed straight through.
+        s.set_master(0.4);
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Music, &s),
+            0.05
+        ));
+        s.set_music(0.8);
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Music, &s),
+            0.16
+        ));
+        s.cycle_mute();
+        for bus in all_buses {
+            assert_eq!(
+                loop_playback_volume(0.5, 1.0, bus, &s),
+                0.0,
+                "muted {bus:?} must be silent"
+            );
+        }
+        s.cycle_mute();
+        assert!(close(
+            loop_playback_volume(0.5, 1.0, AudioBus::Music, &s),
+            0.16
+        ));
+        s.set_music(0.0);
+        assert_eq!(loop_playback_volume(0.5, 1.0, AudioBus::Music, &s), 0.0);
+        s.set_music(1.0);
+        s.set_master(0.0);
+        assert_eq!(loop_playback_volume(0.5, 1.0, AudioBus::Music, &s), 0.0);
+
+        // Guards on base_gain.
+        let s = AudioSettings::competitive();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for bus in all_buses {
+                assert_eq!(loop_playback_volume(bad, 1.0, bus, &s), 0.0);
+            }
+        }
+        assert_eq!(loop_playback_volume(-1.0, 1.0, AudioBus::Music, &s), 0.0);
+        let mut full = AudioSettings::competitive();
+        full.set_master(1.0);
+        full.set_music(1.0);
+        assert_eq!(loop_playback_volume(5.0, 1.0, AudioBus::Music, &full), 1.0);
+
+        // Guards on duck: non-finite silences Ambience/Music, ignored elsewhere.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(loop_playback_volume(0.5, bad, AudioBus::Ambience, &s), 0.0);
+            assert_eq!(loop_playback_volume(0.5, bad, AudioBus::Music, &s), 0.0);
+            assert!(close(
+                loop_playback_volume(0.5, bad, AudioBus::Sfx, &s),
+                0.5
+            ));
+            assert!(close(loop_playback_volume(0.5, bad, AudioBus::Ui, &s), 0.4));
+        }
+
+        // Determinism and boundedness across guards.
+        for base in [0.0, 0.25, 0.5, 1.0, 5.0, -1.0, f32::NAN, f32::INFINITY] {
+            for duck in [0.0, 0.5, 1.0, f32::NAN] {
+                for bus in all_buses {
+                    let a = loop_playback_volume(base, duck, bus, &s);
+                    let b = loop_playback_volume(base, duck, bus, &s);
+                    assert_eq!(a, b);
+                    assert!(a.is_finite() && (0.0..=1.0).contains(&a));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn processed_loop_cue_pre_bus_gain_composes_with_loop_playback_volume() {
+        let lis = listener_at(Vec3::ZERO);
+        let settings = AudioSettings::competitive();
+
+        // Music loop (2D): processed gain matches the live loop helper.
+        let mut mgr = SpatialVoiceManager::default();
+        let mut q = VecDeque::new();
+        q.push_back(AudioCue::new(SfxEvent::MenuMusicLoop));
+        let out_music = mgr.process(q, &lis, None, &settings, 1.0 / 60.0);
+        assert_eq!(out_music.cues.len(), 1);
+        let cue = out_music.cues[0];
+        assert_eq!(cue.event, SfxEvent::MenuMusicLoop);
+        assert_eq!(cue.bus, AudioBus::Music);
+        assert!(cue.pre_bus_gain.is_finite() && cue.pre_bus_gain > 0.0);
+        assert!((cue.pre_bus_gain - 1.0).abs() < 1e-5);
+        let live = loop_playback_volume(cue.pre_bus_gain, mgr.current_duck(), cue.bus, &settings);
+        assert!(
+            (cue.gain - live).abs() < 1e-5,
+            "gain {} live {}",
+            cue.gain,
+            live
+        );
+
+        // Muted at process time: gain is 0 but pre_bus_gain is recoverable.
+        let mut muted = AudioSettings::competitive();
+        muted.muted = true;
+        let mut mgr_muted = SpatialVoiceManager::default();
+        let mut q = VecDeque::new();
+        q.push_back(AudioCue::new(SfxEvent::MenuMusicLoop));
+        let out_muted = mgr_muted.process(q, &lis, None, &muted, 1.0 / 60.0);
+        assert_eq!(out_muted.cues.len(), 1);
+        let muted_cue = out_muted.cues[0];
+        assert_eq!(muted_cue.gain, 0.0);
+        assert!(muted_cue.pre_bus_gain.is_finite() && muted_cue.pre_bus_gain > 0.0);
+        assert_eq!(
+            loop_playback_volume(
+                muted_cue.pre_bus_gain,
+                mgr_muted.current_duck(),
+                muted_cue.bus,
+                &muted
+            ),
+            0.0
+        );
+        muted.muted = false;
+        let unmuted = loop_playback_volume(
+            muted_cue.pre_bus_gain,
+            mgr_muted.current_duck(),
+            muted_cue.bus,
+            &muted,
+        );
+        assert!(
+            (unmuted - live).abs() < 1e-5,
+            "unmuted {} live {}",
+            unmuted,
+            live
+        );
+
+        // Ambience loop: Ambience bus and the same parity holds.
+        let mut mgr_amb = SpatialVoiceManager::default();
+        let mut q = VecDeque::new();
+        q.push_back(AudioCue::new(SfxEvent::AmbienceLoop {
+            area: AmbienceArea::Outdoor,
+        }));
+        let out_amb = mgr_amb.process(q, &lis, None, &settings, 1.0 / 60.0);
+        assert_eq!(out_amb.cues.len(), 1);
+        let amb = out_amb.cues[0];
+        assert_eq!(amb.bus, AudioBus::Ambience);
+        assert!(amb.pre_bus_gain.is_finite() && amb.pre_bus_gain > 0.0);
+        let amb_live =
+            loop_playback_volume(amb.pre_bus_gain, mgr_amb.current_duck(), amb.bus, &settings);
+        assert!(
+            (amb.gain - amb_live).abs() < 1e-5,
+            "gain {} live {}",
+            amb.gain,
+            amb_live
+        );
+
+        // Determinism: a fresh manager reproduces identical values.
+        let mut mgr2 = SpatialVoiceManager::default();
+        let mut q = VecDeque::new();
+        q.push_back(AudioCue::new(SfxEvent::MenuMusicLoop));
+        let out2 = mgr2.process(q, &lis, None, &settings, 1.0 / 60.0);
+        assert_eq!(out2.cues.len(), 1);
+        assert_eq!(out2.cues[0].gain.to_bits(), cue.gain.to_bits());
+        assert_eq!(
+            out2.cues[0].pre_bus_gain.to_bits(),
+            cue.pre_bus_gain.to_bits()
+        );
+    }
+
+    #[test]
+    fn loop_playback_volume_duck_and_settings_sweep_stays_bounded() {
+        let bases = [0.0, 0.25, 0.5, 1.0, 1.5, -0.5, f32::NAN, f32::INFINITY];
+        let ducks = [0.0, 0.25, 0.5, 1.0, f32::NAN];
+        let buses = [
+            AudioBus::Master,
+            AudioBus::Sfx,
+            AudioBus::Ui,
+            AudioBus::Ambience,
+            AudioBus::Music,
+        ];
+        let levels = [0.0f32, 0.5, 1.0];
+
+        for &master in &levels {
+            for &music in &levels {
+                for &ambience in &levels {
+                    for &sfx in &levels {
+                        for &ui in &levels {
+                            for &muted in &[false, true] {
+                                let mut s = AudioSettings::competitive();
+                                s.master = master;
+                                s.music = music;
+                                s.ambience = ambience;
+                                s.sfx = sfx;
+                                s.ui = ui;
+                                s.muted = muted;
+                                for &base in &bases {
+                                    for &duck in &ducks {
+                                        for &bus in &buses {
+                                            let g = loop_playback_volume(base, duck, bus, &s);
+                                            assert!(
+                                                g.is_finite() && (0.0..=1.0).contains(&g),
+                                                "out of range {g} for base {base} duck {duck} bus {bus:?}"
+                                            );
+                                            assert_eq!(
+                                                g,
+                                                loop_playback_volume(base, duck, bus, &s)
+                                            );
+                                            if muted {
+                                                assert_eq!(g, 0.0, "muted {bus:?}");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Monotone in the master and bus sliders for finite inputs.
+        for bus in buses {
+            for base in [0.0f32, 0.25, 0.5, 1.0] {
+                for duck in [0.0f32, 0.5, 1.0] {
+                    let mut low = AudioSettings::competitive();
+                    low.set_master(0.25);
+                    let mut high = AudioSettings::competitive();
+                    high.set_master(0.75);
+                    let gl = loop_playback_volume(base, duck, bus, &low);
+                    let gh = loop_playback_volume(base, duck, bus, &high);
+                    assert!(
+                        gl <= gh + 1e-6,
+                        "master monotonicity {bus:?} base {base} duck {duck}: {gl} > {gh}"
+                    );
+
+                    let mut bus_low = AudioSettings::competitive();
+                    bus_low.set_bus_volume(bus, 0.25);
+                    let mut bus_high = AudioSettings::competitive();
+                    bus_high.set_bus_volume(bus, 0.75);
+                    let bl = loop_playback_volume(base, duck, bus, &bus_low);
+                    let bh = loop_playback_volume(base, duck, bus, &bus_high);
+                    assert!(
+                        bl <= bh + 1e-6,
+                        "bus monotonicity {bus:?} base {base} duck {duck}: {bl} > {bh}"
+                    );
+                }
+            }
+        }
+
+        // Duck <= 1 only reduces Ambience/Music; Sfx/Ui/Master ignore duck.
+        let s = AudioSettings::competitive();
+        for base in [0.0f32, 0.25, 0.5, 1.0] {
+            for bus in buses {
+                let unducked = loop_playback_volume(base, 1.0, bus, &s);
+                match bus {
+                    AudioBus::Ambience | AudioBus::Music => {
+                        for duck in [0.0f32, 0.25, 0.5, 1.0] {
+                            let ducked = loop_playback_volume(base, duck, bus, &s);
+                            assert!(
+                                ducked <= unducked + 1e-6,
+                                "duck {duck} raised {bus:?}: {ducked} > {unducked}"
+                            );
+                        }
+                        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                            assert_eq!(loop_playback_volume(base, bad, bus, &s), 0.0);
+                        }
+                    }
+                    _ => {
+                        for duck in [0.0f32, 0.25, 0.5, 1.0, f32::NAN, f32::INFINITY] {
+                            let g = loop_playback_volume(base, duck, bus, &s);
+                            assert!(
+                                (g - unducked).abs() < 1e-6,
+                                "{bus:?} should ignore duck {duck}: {g} vs {unducked}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
