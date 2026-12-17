@@ -287,20 +287,51 @@ pub fn grapple_aim_visible(lobby_state: u8, alive: bool, marker: Option<Vec3>) -
     lobby_state == 2 && alive && marker.is_some_and(|a| a.is_finite())
 }
 
+/// Guarded sine of `t * rate`: returns `0.0` when `t * rate` is non-finite
+/// (huge finite `t` whose product overflows to infinity), otherwise
+/// `(t * rate).sin()`. Keeps every existing finite-phase value bit-identical
+/// and maps overflow to the neutral phase (sin 0 = 0) so callers stay finite.
+fn guarded_time_sin(t: f32, rate: f32) -> f32 {
+    let phase = t * rate;
+    if phase.is_finite() { phase.sin() } else { 0.0 }
+}
+
+/// Steady spin angle (radians) at time `t` plus a spin-in `boost`:
+/// `t * rate + boost` when both terms are finite. A non-finite `t * rate`
+/// (including huge finite `t` whose product overflows) or a saturated product
+/// at magnitude `f32::MAX` contributes 0 steady angle and a non-finite `boost`
+/// contributes 0, so the result is always finite. Pure and deterministic.
+pub fn grapple_spin_angle(t: f32, rate: f32, boost: f32) -> f32 {
+    let base = if t.is_finite() { t * rate } else { 0.0 };
+    let base = if base.is_finite() && base.abs() < f32::MAX {
+        base
+    } else {
+        0.0
+    };
+    let boost = if boost.is_finite() { boost } else { 0.0 };
+    base + boost
+}
+
 /// Marker uniform scale at time `t` seconds: a sine pulse around
 /// [`GRAPPLE_AIM_MARKER_SIZE_M`] with amplitude [`GRAPPLE_AIM_PULSE_AMP`] at
-/// [`GRAPPLE_AIM_PULSE_RATE`]. Non-finite `t` returns the base size.
+/// [`GRAPPLE_AIM_PULSE_RATE`]. Non-finite `t`, or a finite `t` whose
+/// `t * GRAPPLE_AIM_PULSE_RATE` product overflows, returns the base size
+/// (neutral rest phase; never NaN).
 #[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests; runtime uses grapple_aim_marker_scale_eased
 pub fn grapple_aim_marker_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_AIM_MARKER_SIZE_M;
     }
-    GRAPPLE_AIM_MARKER_SIZE_M * (1.0 + GRAPPLE_AIM_PULSE_AMP * (t * GRAPPLE_AIM_PULSE_RATE).sin())
+    GRAPPLE_AIM_MARKER_SIZE_M
+        * (1.0 + GRAPPLE_AIM_PULSE_AMP * guarded_time_sin(t, GRAPPLE_AIM_PULSE_RATE))
 }
 
 /// Eased marker uniform scale at time `t` seconds, used by
 /// `update_grapple_aim` for the runtime idle breathing pulse: non-finite `t`
-/// returns [`GRAPPLE_AIM_MARKER_SIZE_M`] exactly; otherwise
+/// returns [`GRAPPLE_AIM_MARKER_SIZE_M`] exactly, and a finite `t` whose
+/// `t * GRAPPLE_AIM_PULSE_RATE` product overflows falls back to the neutral
+/// rest phase (never NaN), also returning [`GRAPPLE_AIM_MARKER_SIZE_M`];
+/// otherwise
 /// `r = sin(t * GRAPPLE_AIM_PULSE_RATE)`, `w = (0.5 + 0.5 * r).clamp(0.0,
 /// 1.0)`, cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, signed eased
 /// `s_e = 2.0 * e - 1.0`, returning `GRAPPLE_AIM_MARKER_SIZE_M * (1.0 +
@@ -319,7 +350,7 @@ pub fn grapple_aim_marker_scale_eased(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_AIM_MARKER_SIZE_M;
     }
-    let r = (t * GRAPPLE_AIM_PULSE_RATE).sin();
+    let r = guarded_time_sin(t, GRAPPLE_AIM_PULSE_RATE);
     let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     let s_e = 2.0 * e - 1.0;
@@ -464,13 +495,14 @@ pub fn grapple_aim_appear_spin_boost_eased(age: f32) -> f32 {
 /// marker at time `t`: `s = 0.5 + 0.5 * sin(t * GRAPPLE_AIM_PULSE_RATE)`
 /// interpolates each channel from `GRAPPLE_AIM_BASE_*` (at s=0) to
 /// `GRAPPLE_AIM_GLOW_*` (at s=1), in sync with the scale pulse. Non-finite
-/// `t` returns the base colours (s = 0). Always finite; base and glow
-/// components are positive.
+/// `t`, or a finite `t` whose `t * GRAPPLE_AIM_PULSE_RATE` product overflows,
+/// returns the base colours (neutral s = 0; never NaN). Always finite; base
+/// and glow components are positive.
 pub fn grapple_aim_glow(t: f32) -> ([f32; 3], [f32; 3]) {
-    if !t.is_finite() {
+    if !t.is_finite() || !(t * GRAPPLE_AIM_PULSE_RATE).is_finite() {
         return (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE);
     }
-    let s = 0.5 + 0.5 * (t * GRAPPLE_AIM_PULSE_RATE).sin();
+    let s = 0.5 + 0.5 * guarded_time_sin(t, GRAPPLE_AIM_PULSE_RATE);
     let lerp = |base: [f32; 3], glow: [f32; 3]| {
         [
             base[0] + (glow[0] - base[0]) * s,
@@ -499,19 +531,24 @@ pub fn grapple_anchor_visible(
 /// Attached-anchor marker uniform scale at time `t` seconds: a sine pulse
 /// around [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] with amplitude
 /// [`GRAPPLE_ANCHOR_PULSE_AMP`] at [`GRAPPLE_ANCHOR_PULSE_RATE`].
-/// Non-finite `t` returns the base size. Always finite and positive.
+/// Non-finite `t`, or a finite `t` whose `t * GRAPPLE_ANCHOR_PULSE_RATE`
+/// product overflows, returns the base size (neutral rest phase; never NaN).
+/// Always finite and positive.
 #[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests; runtime uses grapple_anchor_marker_scale_eased
 pub fn grapple_anchor_marker_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_ANCHOR_MARKER_SIZE_M;
     }
     GRAPPLE_ANCHOR_MARKER_SIZE_M
-        * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin())
+        * (1.0 + GRAPPLE_ANCHOR_PULSE_AMP * guarded_time_sin(t, GRAPPLE_ANCHOR_PULSE_RATE))
 }
 
 /// Eased attached-anchor marker uniform scale at time `t` seconds, used by
 /// `update_grapple_anchor` for the runtime idle breathing pulse: non-finite
-/// `t` returns [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] exactly; otherwise
+/// `t` returns [`GRAPPLE_ANCHOR_MARKER_SIZE_M`] exactly, and a finite `t`
+/// whose `t * GRAPPLE_ANCHOR_PULSE_RATE` product overflows falls back to the
+/// neutral rest phase (never NaN), also returning
+/// [`GRAPPLE_ANCHOR_MARKER_SIZE_M`]; otherwise
 /// `r = sin(t * GRAPPLE_ANCHOR_PULSE_RATE)`, `w = (0.5 + 0.5 * r).clamp(0.0,
 /// 1.0)`, cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, signed eased
 /// `s_e = 2.0 * e - 1.0`, returning `GRAPPLE_ANCHOR_MARKER_SIZE_M * (1.0 +
@@ -530,7 +567,7 @@ pub fn grapple_anchor_marker_scale_eased(t: f32) -> f32 {
     if !t.is_finite() {
         return GRAPPLE_ANCHOR_MARKER_SIZE_M;
     }
-    let r = (t * GRAPPLE_ANCHOR_PULSE_RATE).sin();
+    let r = guarded_time_sin(t, GRAPPLE_ANCHOR_PULSE_RATE);
     let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     let s_e = 2.0 * e - 1.0;
@@ -738,13 +775,15 @@ pub fn grapple_anchor_attach_spin_boost_eased(age: f32) -> f32 {
 /// Pulsing glow colours `(base_rgb, emissive_rgb)` for the attached-anchor
 /// marker at time `t`: `s = 0.5 + 0.5 * sin(t * GRAPPLE_ANCHOR_PULSE_RATE)`
 /// interpolates each channel from `GRAPPLE_ANCHOR_BASE_*` (s=0) to
-/// `GRAPPLE_ANCHOR_GLOW_*` (s=1). Non-finite `t` returns the base colours.
-/// Always finite; base and glow components are positive.
+/// `GRAPPLE_ANCHOR_GLOW_*` (s=1). Non-finite `t`, or a finite `t` whose
+/// `t * GRAPPLE_ANCHOR_PULSE_RATE` product overflows, returns the base
+/// colours (neutral s = 0; never NaN). Always finite; base and glow components
+/// are positive.
 pub fn grapple_anchor_glow(t: f32) -> ([f32; 3], [f32; 3]) {
-    if !t.is_finite() {
+    if !t.is_finite() || !(t * GRAPPLE_ANCHOR_PULSE_RATE).is_finite() {
         return (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE);
     }
-    let s = 0.5 + 0.5 * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin();
+    let s = 0.5 + 0.5 * guarded_time_sin(t, GRAPPLE_ANCHOR_PULSE_RATE);
     let lerp = |base: [f32; 3], glow: [f32; 3]| {
         [
             base[0] + (glow[0] - base[0]) * s,
@@ -904,7 +943,8 @@ pub fn update_grapple_aim(
         let (rgb, em) = grapple_aim_glow(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
-            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE + spin_boost);
+            tf.rotation =
+                Quat::from_rotation_y(grapple_spin_angle(t, GRAPPLE_AIM_SPIN_RATE, spin_boost));
             tf.scale = Vec3::splat(grapple_aim_marker_scale_eased(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
@@ -1039,9 +1079,10 @@ pub fn update_grapple_anchor(
         let glow_boost = grapple_anchor_attach_glow_eased(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
-            tf.rotation = Quat::from_rotation_y(t * GRAPPLE_ANCHOR_SPIN_RATE + spin_boost)
-                * Quat::from_rotation_x(wobble_x)
-                * Quat::from_rotation_z(wobble_z);
+            tf.rotation =
+                Quat::from_rotation_y(grapple_spin_angle(t, GRAPPLE_ANCHOR_SPIN_RATE, spin_boost))
+                    * Quat::from_rotation_x(wobble_x)
+                    * Quat::from_rotation_z(wobble_z);
             tf.scale = Vec3::splat(grapple_anchor_marker_scale_eased(t) * pop);
             *vis = Visibility::Inherited;
             if let Some(mats) = materials.as_deref_mut()
@@ -2921,5 +2962,108 @@ mod tests {
         assert!((p - anchor).length() > 0.0);
         // Lifted toward the eye: strictly closer to it than the raw anchor.
         assert!((eye - p).length() < (eye - anchor).length());
+    }
+
+    #[test]
+    fn grapple_marker_scales_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            let aim = grapple_aim_marker_scale(bad);
+            let aim_eased = grapple_aim_marker_scale_eased(bad);
+            let anchor = grapple_anchor_marker_scale(bad);
+            let anchor_eased = grapple_anchor_marker_scale_eased(bad);
+            assert_eq!(aim, GRAPPLE_AIM_MARKER_SIZE_M);
+            assert_eq!(aim_eased, GRAPPLE_AIM_MARKER_SIZE_M);
+            assert_eq!(anchor, GRAPPLE_ANCHOR_MARKER_SIZE_M);
+            assert_eq!(anchor_eased, GRAPPLE_ANCHOR_MARKER_SIZE_M);
+            for s in [aim, aim_eased, anchor, anchor_eased] {
+                assert!(s.is_finite() && s > 0.0);
+            }
+            // Deterministic repeat.
+            assert_eq!(grapple_aim_marker_scale(bad), aim);
+            assert_eq!(grapple_aim_marker_scale_eased(bad), aim_eased);
+            assert_eq!(grapple_anchor_marker_scale(bad), anchor);
+            assert_eq!(grapple_anchor_marker_scale_eased(bad), anchor_eased);
+        }
+        // Normal zero phase equals the base sizes.
+        assert_eq!(grapple_aim_marker_scale(0.0), GRAPPLE_AIM_MARKER_SIZE_M);
+        assert_eq!(
+            grapple_aim_marker_scale_eased(0.0),
+            GRAPPLE_AIM_MARKER_SIZE_M
+        );
+        assert_eq!(
+            grapple_anchor_marker_scale(0.0),
+            GRAPPLE_ANCHOR_MARKER_SIZE_M
+        );
+        assert_eq!(
+            grapple_anchor_marker_scale_eased(0.0),
+            GRAPPLE_ANCHOR_MARKER_SIZE_M
+        );
+    }
+
+    #[test]
+    fn grapple_marker_glows_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            let aim = grapple_aim_glow(bad);
+            assert_eq!(aim, (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE));
+            for v in aim.0.into_iter().chain(aim.1) {
+                assert!(v.is_finite());
+            }
+            let anchor = grapple_anchor_glow(bad);
+            assert_eq!(
+                anchor,
+                (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE)
+            );
+            for v in anchor.0.into_iter().chain(anchor.1) {
+                assert!(v.is_finite());
+            }
+            // Deterministic repeat.
+            assert_eq!(grapple_aim_glow(bad), aim);
+            assert_eq!(grapple_anchor_glow(bad), anchor);
+        }
+        // Normal finite timestamp stays finite and deterministic.
+        let aim = grapple_aim_glow(1.234);
+        for v in aim.0.into_iter().chain(aim.1) {
+            assert!(v.is_finite());
+        }
+        assert_eq!(grapple_aim_glow(1.234), aim);
+        let anchor = grapple_anchor_glow(1.234);
+        for v in anchor.0.into_iter().chain(anchor.1) {
+            assert!(v.is_finite());
+        }
+        assert_eq!(grapple_anchor_glow(1.234), anchor);
+        // Non-finite timestamps still return base constants.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_aim_glow(bad),
+                (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE)
+            );
+            assert_eq!(
+                grapple_anchor_glow(bad),
+                (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE)
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_spin_angle_guards_overflow_and_boost() {
+        assert_eq!(
+            grapple_spin_angle(f32::MAX, GRAPPLE_AIM_SPIN_RATE, 0.25),
+            0.25
+        );
+        assert_eq!(
+            grapple_spin_angle(f32::MIN, GRAPPLE_ANCHOR_SPIN_RATE, -0.5),
+            -0.5
+        );
+        assert_eq!(grapple_spin_angle(f32::NAN, 1.8, 0.25), 0.25);
+        let normal = grapple_spin_angle(2.0, GRAPPLE_AIM_SPIN_RATE, 0.25);
+        assert!((normal - (2.0 * 1.8 + 0.25)).abs() < 1e-6);
+        assert_eq!(grapple_spin_angle(1.0, 1.0, f32::NAN), 1.0);
+        assert_eq!(grapple_spin_angle(f32::MAX, 1.0, f32::NAN), 0.0);
+        // Deterministic repeat.
+        assert_eq!(
+            grapple_spin_angle(f32::MAX, GRAPPLE_AIM_SPIN_RATE, 0.25),
+            0.25
+        );
+        assert_eq!(grapple_spin_angle(2.0, GRAPPLE_AIM_SPIN_RATE, 0.25), normal);
     }
 }
