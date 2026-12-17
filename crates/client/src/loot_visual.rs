@@ -86,8 +86,16 @@
 //! and deeper while the SMG breathes quicker and shallower, matching the
 //! per-weapon bob/spin/beam feel series, and the rifle (plus unknown/empty
 //! ids) keeps the uniform baseline breath exactly. The crate scale/lift and
-//! beam scale of the highlighted slot use [`loot_highlight_scale_for`],
-//! [`loot_highlight_lift_for`] and [`loot_highlight_beam_scale_for`].
+//! beam scale of the highlighted slot at runtime use the cubic
+//! smoothstep-eased helpers [`loot_highlight_scale_for_eased`],
+//! [`loot_highlight_lift_for_eased`] and
+//! [`loot_highlight_beam_scale_for_eased`] driven by
+//! [`loot_highlight_pulse_for_eased`], which flatten the breath's slope at
+//! crest/trough while rising faster through the shoulders. The legacy raw
+//! per-weapon helpers [`loot_highlight_pulse_for`],
+//! [`loot_highlight_lift_for`], [`loot_highlight_scale_for`] and
+//! [`loot_highlight_beam_scale_for`] remain unchanged for compatibility and
+//! tests.
 //! The highlighted crate's hover wobble tilt amplitude is also boosted by
 //! [`LOOT_HIGHLIGHT_WOBBLE_SCALE`] (1.35x) via the pure guarded helper
 //! [`loot_highlight_wobble_scale`]`(highlighted)`, so the crate the player
@@ -536,7 +544,10 @@ pub fn loot_highlight_beam_scale_at(highlighted: bool, t: f32) -> Vec3 {
 
 /// Final marker-beam scale for a slot: the per-weapon highlight breathing
 /// scale [`loot_highlight_beam_scale_for`] multiplied componentwise by the
-/// weapon's base beacon scale [`loot_beam_weapon_scale`]. Pure.
+/// weapon's base beacon scale [`loot_beam_weapon_scale`]. Pure. Legacy raw
+/// helper kept unchanged for compatibility and tests; runtime uses the eased
+/// highlight scale composed with the same per-weapon base.
+#[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
     loot_highlight_beam_scale_for(weapon_id, highlighted, t) * loot_beam_weapon_scale(weapon_id)
 }
@@ -619,7 +630,9 @@ pub fn loot_highlight_amp_scale(weapon_id: &str) -> f32 {
 /// otherwise `(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin()
 /// * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)`. Bounded
 /// in `[-(AMP * amp), AMP * amp]`; rifle/unknown/empty ids reproduce
-/// [`loot_highlight_pulse`] exactly. Pure.
+/// [`loot_highlight_pulse`] exactly. Pure. Legacy raw helper kept unchanged
+/// for compatibility and tests; runtime uses [`loot_highlight_pulse_for_eased`].
+#[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_highlight_pulse_for(weapon_id: &str, t: f32) -> f32 {
     if !t.is_finite() {
         return 0.0;
@@ -634,7 +647,9 @@ pub fn loot_highlight_pulse_for(weapon_id: &str, t: f32) -> f32 {
 /// `LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for(weapon_id, t) / (LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)))`
 /// (0..=2*LOOT_HIGHLIGHT_LIFT_M, crest/trough at the weapon's own tempo).
 /// Non-finite `t` yields the static `LOOT_HIGHLIGHT_LIFT_M`. Always finite,
-/// non-negative, deterministic. Pure.
+/// non-negative, deterministic. Pure. Legacy raw helper kept unchanged for
+/// compatibility and tests; runtime uses [`loot_highlight_lift_for_eased`].
+#[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_highlight_lift_for(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
     if !highlighted {
         return 0.0;
@@ -646,7 +661,9 @@ pub fn loot_highlight_lift_for(weapon_id: &str, highlighted: bool, t: f32) -> f3
 /// Per-weapon time-varying crate scale: non-highlighted slots stay at
 /// exactly `1.0`; highlighted slots breathe around [`LOOT_HIGHLIGHT_SCALE`]
 /// by `1.0 + loot_highlight_pulse_for(weapon_id, t)`. Non-finite `t`
-/// yields the static highlighted base. Pure.
+/// yields the static highlighted base. Pure. Legacy raw helper kept unchanged
+/// for compatibility and tests; runtime uses [`loot_highlight_scale_for_eased`].
+#[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_highlight_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
     if !highlighted {
         return 1.0;
@@ -657,12 +674,72 @@ pub fn loot_highlight_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> f
 /// Per-weapon time-varying marker-beam scale: non-highlighted slots stay
 /// at exactly `Vec3::ONE`; highlighted slots breathe
 /// [`LOOT_HIGHLIGHT_BEAM_SCALE`] by `1.0 + loot_highlight_pulse_for(weapon_id, t)`.
-/// Non-finite `t` yields the static highlighted base. Pure.
+/// Non-finite `t` yields the static highlighted base. Pure. Legacy raw helper
+/// kept unchanged for compatibility and tests; runtime uses
+/// [`loot_highlight_beam_scale_for_eased`].
+#[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_highlight_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
     if !highlighted {
         return Vec3::ONE;
     }
     loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse_for(weapon_id, t))
+}
+
+/// Per-weapon cubic-smoothstep-eased highlight breath at time `t`: non-finite
+/// `t` returns 0.0 (the same resting fallback as the legacy raw helper).
+/// Otherwise the raw sine
+/// `r = sin(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id))`
+/// is normalized to `w = 0.5 + 0.5 * r` in `0..=1`, mapped through the cubic
+/// smoothstep `e = w * w * (3 - 2 * w)`, and re-centred to
+/// `(2 * e - 1) * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)`.
+/// Bounded in `[-(AMP * amp), AMP * amp]`, matches the legacy raw pulse at
+/// crest (`+AMP * amp`), trough (`-AMP * amp`) and zero crossings (`0.0`),
+/// has zero slope at crest and trough and faster shoulders, and is periodic,
+/// finite and deterministic. Pure.
+pub fn loot_highlight_pulse_for_eased(weapon_id: &str, t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let r = (t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    (2.0 * e - 1.0) * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)
+}
+
+/// Per-weapon upward hover lift (metres) using the eased highlight breath:
+/// non-highlighted slots return exactly 0.0; highlighted slots return
+/// `LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t) / (LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)))`
+/// (bounded `0..=2*LOOT_HIGHLIGHT_LIFT_M`). Non-finite `t` yields the static
+/// `LOOT_HIGHLIGHT_LIFT_M`. Always finite, non-negative, deterministic. Pure.
+pub fn loot_highlight_lift_for_eased(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 0.0;
+    }
+    let amp = LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id);
+    LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t) / amp)
+}
+
+/// Per-weapon time-varying crate scale using the eased highlight breath:
+/// non-highlighted slots stay at exactly `1.0`; highlighted slots return
+/// `loot_highlight_scale(true) * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t))`.
+/// Non-finite `t` yields the static `loot_highlight_scale(true)`. Pure.
+pub fn loot_highlight_scale_for_eased(weapon_id: &str, highlighted: bool, t: f32) -> f32 {
+    if !highlighted {
+        return 1.0;
+    }
+    loot_highlight_scale(true) * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t))
+}
+
+/// Per-weapon time-varying marker-beam scale using the eased highlight
+/// breath: non-highlighted slots stay at exactly `Vec3::ONE`; highlighted
+/// slots return
+/// `loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t))`.
+/// Non-finite `t` yields the static `loot_highlight_beam_scale(true)`. Pure.
+pub fn loot_highlight_beam_scale_for_eased(weapon_id: &str, highlighted: bool, t: f32) -> Vec3 {
+    if !highlighted {
+        return Vec3::ONE;
+    }
+    loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t))
 }
 
 pub fn install(app: &mut App) {
@@ -805,9 +882,11 @@ fn update_loot_visuals(
             let anchor = loot_world_pos(item.pos_cm);
             let highlighted = nearest == Some(i);
             // The highlighted slot's crate, lift and beam breathe together at
-            // the weapon's own highlight tempo and depth; all other slots get
-            // exactly zero lift and unit highlight scales.
-            let lift = loot_highlight_lift_for(&item.weapon_id, highlighted, t);
+            // the weapon's own highlight tempo and depth through the
+            // smoothstep-eased highlight helpers (zero slope at crest/trough,
+            // faster shoulders); all other slots get exactly zero lift and
+            // unit highlight scales.
+            let lift = loot_highlight_lift_for_eased(&item.weapon_id, highlighted, t);
             tf.translation =
                 anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
             // Hover wobble amplitude scales per weapon: heavy crates rock
@@ -821,7 +900,11 @@ fn update_loot_visuals(
             tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
                 * Quat::from_rotation_x(tilt_x)
                 * Quat::from_rotation_z(tilt_z);
-            tf.scale = Vec3::splat(loot_highlight_scale_for(&item.weapon_id, highlighted, t));
+            tf.scale = Vec3::splat(loot_highlight_scale_for_eased(
+                &item.weapon_id,
+                highlighted,
+                t,
+            ));
             *vis = Visibility::Inherited;
             // Each beacon sits at its steady centre plus the highlight lift
             // (shared with the crate) and a gentle per-weapon vertical float
@@ -835,10 +918,14 @@ fn update_loot_visuals(
             );
             btf.rotation = Quat::IDENTITY;
             // The gentle per-slot shimmer layers uniformly on top of the
-            // per-weapon base beacon scale and the highlighted-slot breathing,
-            // with each weapon class's own shimmer tempo via
-            // `loot_beam_shimmer_for` (heavy beacons slower, SMG quicker).
-            btf.scale = loot_beam_scale_for(&item.weapon_id, highlighted, t)
+            // per-weapon base beacon scale and the eased highlighted-slot
+            // breathing (`loot_highlight_beam_scale_for_eased` composed with
+            // `loot_beam_weapon_scale`, matching legacy `loot_beam_scale_for`
+            // semantics apart from the eased breath), with each weapon class's
+            // own shimmer tempo via `loot_beam_shimmer_for` (heavy beacons
+            // slower, SMG quicker).
+            btf.scale = loot_highlight_beam_scale_for_eased(&item.weapon_id, highlighted, t)
+                * loot_beam_weapon_scale(&item.weapon_id)
                 * Vec3::splat(loot_beam_shimmer_for(&item.weapon_id, t, phase));
             *bvis = Visibility::Inherited;
             let idx = loot_material_index(&item.weapon_id);
@@ -2742,5 +2829,361 @@ mod tests {
             smg_crest_scale < rifle_crest_scale,
             "smg crest {smg_crest_scale} should be shallower than rifle {rifle_crest_scale}"
         );
+    }
+
+    #[test]
+    fn loot_highlight_pulse_for_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::PI;
+        let rate_base = LOOT_HIGHLIGHT_PULSE_RATE;
+        let amp_base = LOOT_HIGHLIGHT_PULSE_AMP;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", ""];
+        for id in ids {
+            let rate = rate_base * loot_highlight_rate_scale(id);
+            let amp = amp_base * loot_highlight_amp_scale(id);
+            let t_crest = PI / 2.0 / rate;
+            let t_trough = 3.0 * PI / 2.0 / rate;
+            let t_cross = PI / rate;
+            let crest = loot_highlight_pulse_for_eased(id, t_crest);
+            let trough = loot_highlight_pulse_for_eased(id, t_trough);
+            let cross = loot_highlight_pulse_for_eased(id, t_cross);
+            // Exact values match legacy at crest/trough/crossing.
+            assert!(
+                (crest - loot_highlight_pulse_for(id, t_crest)).abs() < 1e-5,
+                "{id}: eased crest {crest} != legacy {}",
+                loot_highlight_pulse_for(id, t_crest)
+            );
+            assert!(
+                (crest - amp).abs() < 1e-5,
+                "{id}: eased crest {crest} != {amp}"
+            );
+            assert!(
+                (trough - loot_highlight_pulse_for(id, t_trough)).abs() < 1e-5,
+                "{id}: eased trough {trough} != legacy {}",
+                loot_highlight_pulse_for(id, t_trough)
+            );
+            assert!(
+                (trough + amp).abs() < 1e-5,
+                "{id}: eased trough {trough} != -{amp}"
+            );
+            assert!(
+                (cross - loot_highlight_pulse_for(id, t_cross)).abs() < 1e-5,
+                "{id}: eased crossing {cross} != legacy {}",
+                loot_highlight_pulse_for(id, t_cross)
+            );
+            assert!(cross.abs() < 1e-6, "{id}: eased crossing {cross} != 0.0");
+            // Upper shoulder: faster rise makes the eased pulse more extreme
+            // than the raw sine, still bounded by the amplitude.
+            let t_upper = PI / 4.0 / rate;
+            let eased_upper = loot_highlight_pulse_for_eased(id, t_upper);
+            let raw_upper = loot_highlight_pulse_for(id, t_upper);
+            assert!(
+                eased_upper > raw_upper && eased_upper <= amp,
+                "{id}: eased upper {eased_upper} not in ({raw_upper}, {amp}]"
+            );
+            // Lower shoulder: faster fall makes the eased pulse more negative
+            // than the raw sine, still bounded below by -amp.
+            let t_lower = 7.0 * PI / 4.0 / rate;
+            let eased_lower = loot_highlight_pulse_for_eased(id, t_lower);
+            let raw_lower = loot_highlight_pulse_for(id, t_lower);
+            assert!(
+                eased_lower < raw_lower && eased_lower >= -amp,
+                "{id}: eased lower {eased_lower} not in [-{amp}, {raw_lower})"
+            );
+            // Non-finite time yields the resting 0.0 fallback.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_highlight_pulse_for_eased(id, bad),
+                    0.0,
+                    "{id}: non-finite t {bad} must yield 0.0"
+                );
+            }
+            // Sweep 0..=100: finite, bounded by the per-weapon amplitude and
+            // deterministic.
+            for i in 0..=100 {
+                let t = i as f32;
+                let p = loot_highlight_pulse_for_eased(id, t);
+                assert!(p.is_finite(), "{id} t={t}: eased pulse {p} not finite");
+                assert!(
+                    p.abs() <= amp + 1e-5,
+                    "{id} t={t}: eased pulse {p} exceeds bound {amp}"
+                );
+                assert_eq!(
+                    p,
+                    loot_highlight_pulse_for_eased(id, t),
+                    "{id} t={t}: not deterministic"
+                );
+            }
+            // Weapon-agnostic parity: rifle and empty ids reproduce a direct
+            // smoothstep transform of the uniform legacy phase.
+            if matches!(id, "rifle" | "") {
+                for i in 0..=40 {
+                    let t = i as f32 * 0.137;
+                    let raw_unit = (t * rate_base).sin();
+                    let w = (0.5 + 0.5 * raw_unit).clamp(0.0, 1.0);
+                    let e = w * w * (3.0 - 2.0 * w);
+                    let expected = (2.0 * e - 1.0) * amp_base;
+                    let got = loot_highlight_pulse_for_eased(id, t);
+                    assert!(
+                        (got - expected).abs() < 1e-6,
+                        "{id} t={t}: eased {got} != direct smoothstep {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loot_highlight_lift_scale_beam_eased_bounds_and_guards() {
+        use std::f32::consts::PI;
+        let rate_base = LOOT_HIGHLIGHT_PULSE_RATE;
+        let amp_base = LOOT_HIGHLIGHT_PULSE_AMP;
+        let lift_base = LOOT_HIGHLIGHT_LIFT_M;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle", ""];
+        for id in ids {
+            let rate = rate_base * loot_highlight_rate_scale(id);
+            let amp = amp_base * loot_highlight_amp_scale(id);
+            let scale_base = loot_highlight_scale(true);
+            let beam_base = loot_highlight_beam_scale(true);
+            // Non-highlighted slots never move, scale or widen, even for
+            // non-finite times.
+            for t in [0.0, 0.3, 1.7, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_highlight_lift_for_eased(id, false, t),
+                    0.0,
+                    "{id} t={t}: non-highlighted eased lift must be 0.0"
+                );
+                assert_eq!(
+                    loot_highlight_scale_for_eased(id, false, t),
+                    1.0,
+                    "{id} t={t}: non-highlighted eased scale must be 1.0"
+                );
+                assert_eq!(
+                    loot_highlight_beam_scale_for_eased(id, false, t),
+                    Vec3::ONE,
+                    "{id} t={t}: non-highlighted eased beam must be Vec3::ONE"
+                );
+            }
+            let t_crest = PI / 2.0 / rate;
+            let t_trough = 3.0 * PI / 2.0 / rate;
+            let t_cross = PI / rate;
+            // Crest: lift 2*LIFT, scale/beam at +amp.
+            assert!(
+                (loot_highlight_lift_for_eased(id, true, t_crest) - 2.0 * lift_base).abs() < 1e-5,
+                "{id}: eased crest lift != 2*LIFT"
+            );
+            assert!(
+                (loot_highlight_scale_for_eased(id, true, t_crest) - scale_base * (1.0 + amp))
+                    .abs()
+                    < 1e-5,
+                "{id}: eased crest scale != base*(1+amp)"
+            );
+            let beam_crest = loot_highlight_beam_scale_for_eased(id, true, t_crest);
+            let beam_crest_expected = beam_base * (1.0 + amp);
+            for (got, want) in [
+                (beam_crest.x, beam_crest_expected.x),
+                (beam_crest.y, beam_crest_expected.y),
+                (beam_crest.z, beam_crest_expected.z),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{id}: eased crest beam {got} != {want}"
+                );
+            }
+            // Trough: lift ~0, scale/beam at -amp.
+            assert!(
+                loot_highlight_lift_for_eased(id, true, t_trough).abs() < 1e-5,
+                "{id}: eased trough lift != 0"
+            );
+            assert!(
+                (loot_highlight_scale_for_eased(id, true, t_trough) - scale_base * (1.0 - amp))
+                    .abs()
+                    < 1e-5,
+                "{id}: eased trough scale != base*(1-amp)"
+            );
+            let beam_trough = loot_highlight_beam_scale_for_eased(id, true, t_trough);
+            let beam_trough_expected = beam_base * (1.0 - amp);
+            for (got, want) in [
+                (beam_trough.x, beam_trough_expected.x),
+                (beam_trough.y, beam_trough_expected.y),
+                (beam_trough.z, beam_trough_expected.z),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{id}: eased trough beam {got} != {want}"
+                );
+            }
+            // Zero crossing: static bases.
+            assert!(
+                (loot_highlight_lift_for_eased(id, true, t_cross) - lift_base).abs() < 1e-5,
+                "{id}: eased crossing lift != LIFT"
+            );
+            assert!(
+                (loot_highlight_scale_for_eased(id, true, t_cross) - scale_base).abs() < 1e-5,
+                "{id}: eased crossing scale != base"
+            );
+            let beam_cross = loot_highlight_beam_scale_for_eased(id, true, t_cross);
+            for (got, want) in [
+                (beam_cross.x, beam_base.x),
+                (beam_cross.y, beam_base.y),
+                (beam_cross.z, beam_base.z),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{id}: eased crossing beam {got} != {want}"
+                );
+            }
+            // Non-finite t for highlighted slots yields the static bases.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_highlight_lift_for_eased(id, true, bad),
+                    LOOT_HIGHLIGHT_LIFT_M
+                );
+                assert_eq!(
+                    loot_highlight_scale_for_eased(id, true, bad),
+                    loot_highlight_scale(true)
+                );
+                assert_eq!(
+                    loot_highlight_beam_scale_for_eased(id, true, bad),
+                    loot_highlight_beam_scale(true)
+                );
+            }
+            // Shoulders: eased values are more extreme than legacy ones while
+            // staying inside the same bounds.
+            let t_upper = PI / 4.0 / rate;
+            assert!(
+                loot_highlight_lift_for_eased(id, true, t_upper)
+                    > loot_highlight_lift_for(id, true, t_upper),
+                "{id}: eased upper lift not above legacy"
+            );
+            assert!(
+                loot_highlight_scale_for_eased(id, true, t_upper)
+                    > loot_highlight_scale_for(id, true, t_upper),
+                "{id}: eased upper scale not above legacy"
+            );
+            let beam_upper_eased = loot_highlight_beam_scale_for_eased(id, true, t_upper);
+            let beam_upper_legacy = loot_highlight_beam_scale_for(id, true, t_upper);
+            assert!(
+                beam_upper_eased.x > beam_upper_legacy.x
+                    && beam_upper_eased.y > beam_upper_legacy.y
+                    && beam_upper_eased.z > beam_upper_legacy.z,
+                "{id}: eased upper beam {beam_upper_eased:?} not above legacy {beam_upper_legacy:?}"
+            );
+            let t_lower = 7.0 * PI / 4.0 / rate;
+            assert!(
+                loot_highlight_lift_for_eased(id, true, t_lower)
+                    < loot_highlight_lift_for(id, true, t_lower),
+                "{id}: eased lower lift not below legacy"
+            );
+            assert!(
+                loot_highlight_scale_for_eased(id, true, t_lower)
+                    < loot_highlight_scale_for(id, true, t_lower),
+                "{id}: eased lower scale not below legacy"
+            );
+            let beam_lower_eased = loot_highlight_beam_scale_for_eased(id, true, t_lower);
+            let beam_lower_legacy = loot_highlight_beam_scale_for(id, true, t_lower);
+            assert!(
+                beam_lower_eased.x < beam_lower_legacy.x
+                    && beam_lower_eased.y < beam_lower_legacy.y
+                    && beam_lower_eased.z < beam_lower_legacy.z,
+                "{id}: eased lower beam {beam_lower_eased:?} not below legacy {beam_lower_legacy:?}"
+            );
+            // Sweep 0..=100: bounded, componentwise positive and deterministic.
+            let scale_min = scale_base * (1.0 - amp);
+            let scale_max = scale_base * (1.0 + amp);
+            let beam_min = beam_base * (1.0 - amp);
+            let beam_max = beam_base * (1.0 + amp);
+            for i in 0..=100 {
+                let t = i as f32;
+                let lift = loot_highlight_lift_for_eased(id, true, t);
+                assert!(
+                    lift.is_finite() && (0.0..=2.0 * lift_base).contains(&lift),
+                    "{id} t={t}: eased lift {lift} out of [0, 2*LIFT]"
+                );
+                assert_eq!(lift, loot_highlight_lift_for_eased(id, true, t));
+                let scale = loot_highlight_scale_for_eased(id, true, t);
+                assert!(
+                    scale.is_finite()
+                        && scale > 0.0
+                        && (scale_min - 1e-5..=scale_max + 1e-5).contains(&scale),
+                    "{id} t={t}: eased scale {scale} out of [{scale_min}, {scale_max}]"
+                );
+                assert_eq!(scale, loot_highlight_scale_for_eased(id, true, t));
+                let beam = loot_highlight_beam_scale_for_eased(id, true, t);
+                for ((c, lo), hi) in [
+                    (beam.x, beam_min.x),
+                    (beam.y, beam_min.y),
+                    (beam.z, beam_min.z),
+                ]
+                .into_iter()
+                .zip([beam_max.x, beam_max.y, beam_max.z])
+                {
+                    assert!(
+                        c.is_finite() && c > 0.0 && (lo - 1e-5..=hi + 1e-5).contains(&c),
+                        "{id} t={t}: eased beam component {c} out of [{lo}, {hi}]"
+                    );
+                }
+                assert_eq!(beam, loot_highlight_beam_scale_for_eased(id, true, t));
+            }
+        }
+    }
+
+    #[test]
+    fn loot_highlight_eased_parity_and_shimmer_unchanged() {
+        use std::f32::consts::PI;
+        let rate_base = LOOT_HIGHLIGHT_PULSE_RATE;
+        let amp_base = LOOT_HIGHLIGHT_PULSE_AMP;
+        let ids = ["sniper", "shotgun", "lmg", "smg", "rifle"];
+        for id in ids {
+            let rate = rate_base * loot_highlight_rate_scale(id);
+            let amp = amp_base * loot_highlight_amp_scale(id);
+            for k in 0..=8 {
+                // Crest / trough / crossing across successive periods.
+                let period = 2.0 * PI / rate;
+                let offset = k as f32 * period;
+                let t_crest = offset + PI / 2.0 / rate;
+                let t_trough = offset + 3.0 * PI / 2.0 / rate;
+                let t_cross = offset + PI / rate;
+                for t in [t_crest, t_trough, t_cross] {
+                    let eased = loot_highlight_pulse_for_eased(id, t);
+                    let legacy = loot_highlight_pulse_for(id, t);
+                    assert!(
+                        (eased - legacy).abs() < 1e-4,
+                        "{id} t={t}: eased pulse {eased} != legacy {legacy}"
+                    );
+                    assert!(eased.is_finite() && eased.abs() <= amp + 1e-5);
+                }
+                assert!((loot_highlight_pulse_for_eased(id, t_crest) - amp).abs() < 1e-4);
+                assert!((loot_highlight_pulse_for_eased(id, t_trough) + amp).abs() < 1e-4);
+                assert!(loot_highlight_pulse_for_eased(id, t_cross).abs() < 1e-4);
+            }
+            // Legacy `loot_beam_scale_for` composition stays untouched and the
+            // per-weapon shimmer values remain in their documented bounds.
+            let weapon = loot_beam_weapon_scale(id);
+            for t in [0.0, 0.2, 0.55, 1.3, 3.9] {
+                for highlighted in [false, true] {
+                    let legacy_beam = loot_beam_scale_for(id, highlighted, t);
+                    let expected = loot_highlight_beam_scale_for(id, highlighted, t) * weapon;
+                    assert_eq!(
+                        legacy_beam, expected,
+                        "{id} t={t}: legacy beam composition changed"
+                    );
+                }
+                for phase in [0.0, 0.5, 1.8] {
+                    let s = loot_beam_shimmer_for(id, t, phase);
+                    assert!(
+                        s.is_finite()
+                            && (1.0 - LOOT_BEAM_SHIMMER_AMP - 1e-6
+                                ..=1.0 + LOOT_BEAM_SHIMMER_AMP + 1e-6)
+                                .contains(&s),
+                        "{id} t={t} phase={phase}: shimmer {s} out of bounds"
+                    );
+                    assert_eq!(
+                        s,
+                        loot_beam_shimmer_for(id, t, phase),
+                        "{id}: shimmer not deterministic"
+                    );
+                }
+            }
+        }
     }
 }
