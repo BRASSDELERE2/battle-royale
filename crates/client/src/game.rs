@@ -3213,9 +3213,14 @@ fn fixed_tick(
     // landing/jump/slide transitions.
     {
         let surface = surface_at(&world.grid, predicted.pos);
-        if let Some(mut cue) = local
+        // Always advance the scheduler so its stride accumulator stays
+        // continuous across slide/mantle movement; the state gate only
+        // decides whether the resulting cue is played/emitted.
+        let stride_cue = local
             .step_sched
-            .update_from_state(&predicted, surface, seq as u64)
+            .update_from_state(&predicted, surface, seq as u64);
+        if let Some(mut cue) = stride_cue
+            && footstep_cues_enabled(predicted.move_state)
         {
             cue.pos = None;
             audio_q.push(cue);
@@ -5566,6 +5571,17 @@ pub fn footstep_sprinting(horizontal_speed: f32) -> bool {
     horizontal_speed.is_finite() && horizontal_speed > FOOTSTEP_SPRINT_SPEED_MPS
 }
 
+/// True when a movement state may emit footstep audio and stride dust:
+/// only grounded walk/sprint strides produce footstep cues. Sliding and
+/// mantling are non-footstep locomotion (they have their own slide/mantle
+/// cues and slide-dust trail), and airborne/dead states stay silent. The
+/// scheduler still advances silently while this returns false so returning
+/// to walk/sprint resumes with at most a sub-stride remainder. Pure and
+/// deterministic.
+pub fn footstep_cues_enabled(move_state: MoveState) -> bool {
+    matches!(move_state, MoveState::Walk | MoveState::Sprint)
+}
+
 // ---------------------------------------------------------------------------
 // Strafe camera bank: the first-person view leans slightly while strafing
 // ---------------------------------------------------------------------------
@@ -7897,6 +7913,130 @@ mod tests {
             ),
             "empty loot must match spawns-only validation"
         );
+    }
+
+    fn footstep_test_state(pos: Vec3, speed: f32, move_state: MoveState) -> PlayerState {
+        PlayerState {
+            pos,
+            vel: Vec3::new(speed, 0.0, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            health: 100.0,
+            shield: 0.0,
+            move_state,
+            grapple: shared::movement::GrappleState::ready(),
+            grounded: true,
+            alive: true,
+            slide_timer: 0.0,
+            slide_boost_speed: 0.0,
+        }
+    }
+
+    #[test]
+    fn footstep_cues_enabled_only_for_walk_and_sprint() {
+        assert!(footstep_cues_enabled(MoveState::Walk));
+        assert!(footstep_cues_enabled(MoveState::Sprint));
+        assert!(!footstep_cues_enabled(MoveState::Sliding));
+        assert!(!footstep_cues_enabled(MoveState::Mantling));
+        assert!(!footstep_cues_enabled(MoveState::Airborne));
+        assert!(!footstep_cues_enabled(MoveState::Dead));
+        // Pure and deterministic across repeated calls.
+        for _ in 0..3 {
+            assert!(footstep_cues_enabled(MoveState::Walk));
+            assert!(footstep_cues_enabled(MoveState::Sprint));
+            assert!(!footstep_cues_enabled(MoveState::Sliding));
+            assert!(!footstep_cues_enabled(MoveState::Mantling));
+            assert!(!footstep_cues_enabled(MoveState::Airborne));
+            assert!(!footstep_cues_enabled(MoveState::Dead));
+        }
+    }
+
+    #[test]
+    fn footstep_cues_enabled_suppresses_stride_cue_while_sliding() {
+        let surface = Surface::Stone;
+        let mut sched = FootstepScheduler::new();
+        let mut suppressed = 0usize;
+        let mut played = 0usize;
+        // Grounded fast movement in 2 m steps while Sliding: the scheduler
+        // still returns a cue at each stride boundary, but the state gate
+        // suppresses every one of them.
+        for i in 0..=4 {
+            let state =
+                footstep_test_state(Vec3::new(i as f32 * 2.0, 0.0, 0.0), 8.0, MoveState::Sliding);
+            if sched.update_from_state(&state, surface, i as u64).is_some() {
+                if footstep_cues_enabled(state.move_state) {
+                    played += 1;
+                } else {
+                    suppressed += 1;
+                }
+            }
+        }
+        assert_eq!(suppressed, 4, "sliding crosses 4 stride boundaries in 8 m");
+        assert_eq!(played, 0, "sliding must never play stride cues");
+
+        // Fine-grained continuity check: slide in 0.5 m steps so the
+        // scheduler consumes all slide distance while silent, then walk
+        // 1.6 m in 0.2 m steps. The leftover is below one stride, so walking
+        // emits exactly one normal stride cue (no delayed burst), and Walk
+        // is allowed through the gate.
+        let mut cont = FootstepScheduler::new();
+        let mut sliding_suppressed = 0usize;
+        for i in 0..=19 {
+            let state =
+                footstep_test_state(Vec3::new(i as f32 * 0.5, 0.0, 0.0), 8.0, MoveState::Sliding);
+            if cont.update_from_state(&state, surface, i as u64).is_some() {
+                if footstep_cues_enabled(state.move_state) {
+                    played += 1;
+                } else {
+                    sliding_suppressed += 1;
+                }
+            }
+        }
+        assert_eq!(sliding_suppressed, 5);
+        assert_eq!(played, 0, "sliding must stay silent");
+        let mut walk_cues = 0usize;
+        for j in 0..8 {
+            let state = footstep_test_state(
+                Vec3::new(9.5 + (j + 1) as f32 * 0.2, 0.0, 0.0),
+                4.0,
+                MoveState::Walk,
+            );
+            if cont
+                .update_from_state(&state, surface, 100 + j as u64)
+                .is_some()
+                && footstep_cues_enabled(state.move_state)
+            {
+                walk_cues += 1;
+            }
+        }
+        assert_eq!(walk_cues, 1, "no delayed burst after slide ends");
+    }
+
+    #[test]
+    fn footstep_cues_enabled_mantling_dead_and_airborne_stay_silent() {
+        for _ in 0..3 {
+            assert!(!footstep_cues_enabled(MoveState::Mantling));
+            assert!(!footstep_cues_enabled(MoveState::Dead));
+            assert!(!footstep_cues_enabled(MoveState::Airborne));
+            assert!(!footstep_cues_enabled(MoveState::Sliding));
+            assert!(footstep_cues_enabled(MoveState::Walk));
+            assert!(footstep_cues_enabled(MoveState::Sprint));
+        }
+        // While mantling, the scheduler still returns stride cues for
+        // grounded fast motion (it only distinguishes Sprint); the gate
+        // keeps them silent.
+        let mut sched = FootstepScheduler::new();
+        let mut mantle = footstep_test_state(Vec3::ZERO, 7.0, MoveState::Mantling);
+        assert!(sched.update_from_state(&mantle, Surface::Dirt, 0).is_none());
+        mantle.pos = Vec3::new(2.5, 0.0, 0.0);
+        assert!(
+            sched.update_from_state(&mantle, Surface::Dirt, 1).is_some(),
+            "scheduler ignores move_state besides sprint"
+        );
+        assert!(!footstep_cues_enabled(mantle.move_state));
+        // Airborne and dead states are silent even if a cue were delivered.
+        assert!(!footstep_cues_enabled(MoveState::Airborne));
+        assert!(!footstep_cues_enabled(MoveState::Dead));
     }
 
     #[test]
