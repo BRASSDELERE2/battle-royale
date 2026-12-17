@@ -2515,6 +2515,67 @@ fn spawn_aa_test_geometry(
     );
 }
 
+/// Parses the `BR_PRESET` override value (`low`, `medium`, `high`,
+/// case-insensitive) into a [`QualityPreset`].
+///
+/// Returns `None` for `None`, empty, or unrecognised values so callers can
+/// keep the adapter-derived default.
+pub fn parse_preset_override(env_value: Option<&str>) -> Option<QualityPreset> {
+    let value = env_value?;
+    match value.to_ascii_lowercase().as_str() {
+        "low" => Some(QualityPreset::Low),
+        "medium" => Some(QualityPreset::Medium),
+        "high" => Some(QualityPreset::High),
+        _ => None,
+    }
+}
+
+/// Parses the `BR_AA` override value into an [`AaMode`].
+///
+/// Returns `None` when the variable is unset. Any set value other than
+/// `fsr1`, `smaa`, `taa`, or `fxaa` (case-insensitive), including `off` and
+/// unknown strings, maps to `Some(AaMode::Off)` to preserve the historical
+/// override behaviour.
+pub fn parse_aa_override(env_value: Option<&str>) -> Option<AaMode> {
+    let value = env_value?;
+    Some(match value.to_ascii_lowercase().as_str() {
+        "fsr1" => AaMode::Fsr1,
+        "smaa" => AaMode::Smaa,
+        "taa" => AaMode::Taa,
+        "fxaa" => AaMode::Fxaa,
+        _ => AaMode::Off,
+    })
+}
+
+/// Resolves the effective preset, AA mode, and render scale when the adapter
+/// probe times out without `RenderAdapterInfo`.
+///
+/// Starts from the current values: with no `BR_PRESET` override the user's
+/// existing preset, AA mode, and render scale are preserved. When `BR_PRESET`
+/// parses to a preset, the preset, its default AA mode, and its table render
+/// scale are applied. `BR_AA` is applied last and wins over the preset's
+/// default AA mode.
+pub fn adapter_timeout_overrides(
+    preset: QualityPreset,
+    aa: AaMode,
+    render_scale: f32,
+    br_preset: Option<&str>,
+    br_aa: Option<&str>,
+) -> (QualityPreset, AaMode, f32) {
+    let mut out_preset = preset;
+    let mut out_aa = aa;
+    let mut out_scale = render_scale;
+    if let Some(p) = parse_preset_override(br_preset) {
+        out_preset = p;
+        out_aa = default_aa_for_preset(p);
+        out_scale = shared::quality_preset(p).render_scale;
+    }
+    if let Some(a) = parse_aa_override(br_aa) {
+        out_aa = a;
+    }
+    (out_preset, out_aa, out_scale)
+}
+
 /// Adapter probe. `RenderAdapterInfo` IS inserted into the main world by
 /// bevy_render's `RenderResources::unpack_into` (verified in
 /// registry bevy_render-0.20.1/src/settings.rs), so `Option<Res<...>>`
@@ -2536,26 +2597,15 @@ fn probe_adapter(mut settings: ResMut<QualitySettings>, adapter: Option<Res<Rend
         // (screenshot/bench forcing, e.g. High bloom capture on an
         // integrated-GPU dev box that would otherwise probe Low).
         // BR_AA below still wins over the preset's default AA mode.
-        if let Ok(v) = std::env::var("BR_PRESET") {
-            preset = match v.to_ascii_lowercase().as_str() {
-                "low" => QualityPreset::Low,
-                "high" => QualityPreset::High,
-                "medium" => QualityPreset::Medium,
-                _ => preset,
-            };
+        if let Some(p) = parse_preset_override(std::env::var("BR_PRESET").ok().as_deref()) {
+            preset = p;
         }
         settings.preset = preset;
         settings.aa_mode = default_aa_for_preset(preset);
         // BR_AA=fsr1|smaa|taa|fxaa|off overrides the preset default
         // (screenshot/bench verification of AA modes).
-        if let Ok(v) = std::env::var("BR_AA") {
-            settings.aa_mode = match v.to_ascii_lowercase().as_str() {
-                "fsr1" => AaMode::Fsr1,
-                "smaa" => AaMode::Smaa,
-                "taa" => AaMode::Taa,
-                "fxaa" => AaMode::Fxaa,
-                _ => AaMode::Off,
-            };
+        if let Some(a) = parse_aa_override(std::env::var("BR_AA").ok().as_deref()) {
+            settings.aa_mode = a;
         }
         settings.render_scale = shared::quality_preset(preset).render_scale;
         settings.adapter_resolved = true;
@@ -2572,8 +2622,23 @@ fn probe_adapter(mut settings: ResMut<QualitySettings>, adapter: Option<Res<Rend
         settings.adapter_probe_frames += 1;
         if settings.adapter_probe_frames > 180 {
             settings.adapter_resolved = true;
+            let br_preset = std::env::var("BR_PRESET").ok();
+            let br_aa = std::env::var("BR_AA").ok();
+            let (preset, aa, render_scale) = adapter_timeout_overrides(
+                settings.preset,
+                settings.aa_mode,
+                settings.render_scale,
+                br_preset.as_deref(),
+                br_aa.as_deref(),
+            );
+            settings.preset = preset;
+            settings.aa_mode = aa;
+            settings.render_scale = render_scale;
             warn!(
-                "adapter: RenderAdapterInfo not seen after 180 frames, falling back to Medium preset"
+                "adapter: RenderAdapterInfo not seen after 180 frames, falling back to {} preset (aa={}, render_scale={})",
+                preset_name(preset),
+                aa.name(),
+                render_scale
             );
         }
     }
@@ -3268,6 +3333,118 @@ mod tests {
         s.preset = QualityPreset::High;
         s.fog_density_idx = 0;
         assert_eq!(linear(s.fog_falloff()), (140.0, 340.0));
+    }
+
+    #[test]
+    fn parse_preset_override_accepts_known_values_case_insensitively() {
+        assert_eq!(parse_preset_override(Some("low")), Some(QualityPreset::Low));
+        assert_eq!(parse_preset_override(Some("LOW")), Some(QualityPreset::Low));
+        assert_eq!(
+            parse_preset_override(Some("Medium")),
+            Some(QualityPreset::Medium)
+        );
+        assert_eq!(
+            parse_preset_override(Some("hIGH")),
+            Some(QualityPreset::High)
+        );
+        assert_eq!(parse_preset_override(None), None);
+        assert_eq!(parse_preset_override(Some("")), None);
+        assert_eq!(parse_preset_override(Some("ultra")), None);
+        // Deterministic across repeated calls.
+        assert_eq!(
+            parse_preset_override(Some("low")),
+            parse_preset_override(Some("low"))
+        );
+        assert_eq!(parse_preset_override(Some("bogus")), None);
+        assert_eq!(parse_preset_override(Some("bogus")), None);
+    }
+
+    #[test]
+    fn parse_aa_override_maps_modes_and_unknown_to_off() {
+        assert_eq!(parse_aa_override(None), None);
+        assert_eq!(parse_aa_override(Some("fsr1")), Some(AaMode::Fsr1));
+        assert_eq!(parse_aa_override(Some("SMAA")), Some(AaMode::Smaa));
+        assert_eq!(parse_aa_override(Some("Taa")), Some(AaMode::Taa));
+        assert_eq!(parse_aa_override(Some("fxaa")), Some(AaMode::Fxaa));
+        assert_eq!(parse_aa_override(Some("OFF")), Some(AaMode::Off));
+        assert_eq!(parse_aa_override(Some("unknown")), Some(AaMode::Off));
+        assert_eq!(parse_aa_override(Some("BoGuS")), Some(AaMode::Off));
+        // Deterministic across repeated calls.
+        assert_eq!(
+            parse_aa_override(Some("fxaa")),
+            parse_aa_override(Some("fxaa"))
+        );
+        assert_eq!(
+            parse_aa_override(Some("BoGuS")),
+            parse_aa_override(Some("BoGuS"))
+        );
+    }
+
+    #[test]
+    fn adapter_timeout_overrides_apply_env_and_preserve_current() {
+        // No overrides: current settings are preserved unchanged.
+        let base = (QualityPreset::Medium, AaMode::Taa, 0.85);
+        assert_eq!(
+            adapter_timeout_overrides(base.0, base.1, base.2, None, None),
+            base
+        );
+        // BR_PRESET applies preset, its default AA, and its table scale.
+        assert_eq!(
+            adapter_timeout_overrides(QualityPreset::Medium, AaMode::Taa, 0.85, Some("low"), None),
+            (
+                QualityPreset::Low,
+                AaMode::Smaa,
+                shared::quality_preset(QualityPreset::Low).render_scale
+            )
+        );
+        assert_eq!(
+            shared::quality_preset(QualityPreset::Low).render_scale,
+            0.70
+        );
+        assert_eq!(
+            adapter_timeout_overrides(
+                QualityPreset::Low,
+                AaMode::Smaa,
+                0.70,
+                Some("high"),
+                Some("fxaa")
+            ),
+            (
+                QualityPreset::High,
+                AaMode::Fxaa,
+                shared::quality_preset(QualityPreset::High).render_scale
+            )
+        );
+        assert_eq!(
+            shared::quality_preset(QualityPreset::High).render_scale,
+            1.0
+        );
+        // BR_AA alone leaves preset and scale untouched.
+        assert_eq!(
+            adapter_timeout_overrides(QualityPreset::Medium, AaMode::Taa, 0.85, None, Some("off")),
+            (QualityPreset::Medium, AaMode::Off, 0.85)
+        );
+        // Invalid BR_PRESET is ignored; BR_AA still applies.
+        assert_eq!(
+            adapter_timeout_overrides(
+                QualityPreset::Medium,
+                AaMode::Taa,
+                0.85,
+                Some("ultra"),
+                None
+            ),
+            base
+        );
+        assert_eq!(
+            adapter_timeout_overrides(
+                QualityPreset::Medium,
+                AaMode::Taa,
+                0.85,
+                Some("ultra"),
+                Some("smaa")
+            ),
+            (QualityPreset::Medium, AaMode::Smaa, 0.85)
+        );
     }
 
     #[test]
