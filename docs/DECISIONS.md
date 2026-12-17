@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1161)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1163)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9935,6 +9935,40 @@
   from Dead silent, alive natural-end parity) added; existing tests
   unchanged; 1104 tests at merge (1102 baseline + 2; no rebase needed at
   d302745).
+- **Sun-disc breathing pulse eased (#1163)**: `sky.rs` graphics polish: the
+  slow sun-disc breath previously used the raw sine shapes
+  (`sun_pulse_scale`, `sun_pulse_tint`) so crest/trough had abrupt slope
+  shoulders; runtime now uses cubic-smoothstep-eased display curves (zero
+  slope at crest and trough), keeping the legacy raw helpers unchanged and
+  wiring new eased runtime helpers into the visual system. Adds documented
+  pure public `sun_breath_weight_eased(t)` (~line 709, after
+  `sun_glare_flicker`): non-finite -> 0.5; raw `w = 0.5 + 0.5 * sin(t *
+  SUN_PULSE_RATE)` clamped 0..=1 mapped through `w*w*(3 - 2w)`, bounded
+  0..=1, equal to raw at crest/trough/zero crossings, symmetric
+  `e(0.5) = 0.5`; `sun_pulse_scale_eased(t)` (~line 725): non-finite ->
+  1.0, else `1.0 + SUN_PULSE_AMP * (2.0 * weight - 1.0)`, bounded
+  0.985..=1.015, matching legacy `sun_pulse_scale` at crest/trough/crossings;
+  `sun_pulse_tint_eased(t)` (~line 739): non-finite ->
+  `SUN_TINT_NEUTRAL_RGB`, neutral-to-warm lerp on eased weight, `r >= g >=
+  b`; composed `sun_pulse_scale_at_eased(t)` (~line 819, after legacy
+  `sun_glare_warm_tint_at`): non-finite -> 1.0, else eased scale times
+  `sun_glare_flicker(t)`, bounded ~0.9505..=1.0505; and
+  `sun_glare_warm_tint_at_eased(t)` (~line 838): non-finite ->
+  `SUN_TINT_NEUTRAL_RGB`, else eased tint times flicker plus the same
+  additive warm boost `k = SUN_GLARE_WARM_AMP * s` with `s = 0.5 + 0.5 *
+  sin(t * SUN_GLARE_FLICKER_RAD_PER_S)` split `[1.0, 0.5, 0.15]` (at t=0
+  `[1.09, 1.03, 0.939]`). `pulse_sun_disc` (~lines 1493-1494) wires `let
+  scale = Vec3::splat(sun_pulse_scale_at_eased(t)); let tint =
+  sun_glare_warm_tint_at_eased(t);` (was `sun_pulse_scale_at` /
+  `sun_glare_warm_tint_at`); module header and `pulse_sun_disc` doc updated.
+  Legacy `sun_pulse_scale`, `sun_pulse_tint`, `sun_pulse_scale_at`,
+  `sun_pulse_tint_at` and `sun_glare_warm_tint_at` are unchanged for
+  compatibility/tests (with `#[allow(dead_code)]` comments where only tests
+  call them); constants, clouds/dome/fog untouched. Tests added (3):
+  `sun_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite` (~line
+  2581), `sun_glare_warm_tint_at_eased_layers_flicker_and_warm_shift`
+  (~line 2692) and `sun_pulse_eased_composed_scale_stays_in_bounds` (~line
+  2756); 1107 tests at merge (1104 baseline + 3; rebased onto a88a8ee).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
