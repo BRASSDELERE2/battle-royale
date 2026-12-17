@@ -67,7 +67,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `C` | slide |
 | Right mouse or `F` | grapple (hold) |
 | Left mouse | fire |
-| `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads) |
+| `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128) |
 | `F1` | netcode debug overlay |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
 | `F5` / `F6` | wireframe / fog |
@@ -159,8 +159,10 @@ alive), and `gamepad_weapon_cycle_steps(prev_pressed, next_pressed) -> i32`
 returns `next_pressed as i32 - prev_pressed as i32` (`+1` D-pad Right
 next, `-1` D-pad Left previous, `0` when neither or both edges arrive).
 In `fixed_tick` reload reads `GamepadButton::West` and keeps the
-ammo-below-mag / not-reloading guards, `local.reloading = weapon.reload_s`,
-`ReliableClientEvent::Reload`, auto-reload and audio unchanged; pickup
+ammo-below-mag / not-reloading guards (since #1128 folded together with
+the alive requirement into `manual_reload_allowed`; see below),
+`local.reloading = weapon.reload_s`, `ReliableClientEvent::Reload`,
+auto-reload and audio unchanged; pickup
 reads `GamepadButton::North` inside `can_interact` with the same
 nearest-loot/range check, `PickupLoot` send and `[E] Pick up ...` HUD
 prompt; weapon cycle computes D-pad Left/Right through the helper, always
@@ -558,6 +560,40 @@ exact line appears once plus the tokens `Mouse: click to lock`,
 single-line (no `\n` or `\r`), deterministic repeated equality, and that
 custom keyboard `KeyBindings` keep the exact fixed line and the same line
 count; 1075 tests at merge (1074 baseline + 1).
+
+Manual reload dead-state guard (#1128): `should_auto_reload` has always
+required the local player to be alive, but the manual reload block in
+`fixed_tick` checked only `reload_input_pressed` (keyboard R / gamepad
+West, X on Xbox, with menu gating), `ammo < mag_size` and `reloading <=
+0.0`, not `local.state.alive`. A dead player pressing R or gamepad West
+could start the local `local.reloading` prediction, send a Reload request
+the server rejects, and emit ReloadStart/ReloadEnd audio while dead.
+`crates/client/src/game.rs` adds documented public pure
+`manual_reload_allowed(alive: bool, ammo: u32, mag_size: u32, reloading:
+f32) -> bool` (~line 2481, right after `should_auto_reload`): `alive &&
+ammo < mag_size && reloading <= 0.0`. It is true only when the player is
+alive, the magazine is not full and no reload is running; dead always
+fails (even with a partial magazine), a positive or NaN `reloading`
+fails (`NaN <= 0.0` is false), zero or negative passes, and ammo at or
+above `mag_size` fails (including a zero-capacity magazine). Pure and
+deterministic. Runtime wiring in `fixed_tick` (~lines 2823-2837):
+`reload_input_pressed(keys.just_pressed(bindings.reload), pad_reload,
+menu_open) && manual_reload_allowed(local.state.alive, local.ammo,
+local.weapon.mag_size, local.reloading)` gates the unchanged body
+(`local.reloading = local.weapon.reload_s;` and the
+`ReliableClientEvent::Reload` send, once per press). Auto-reload, reload
+audio cues, pickup, weapon cycle and the manual reload body are
+unchanged; both keyboard R and gamepad West are suppressed while dead.
+Module header and `fixed_tick` comments updated. Tests
+`manual_reload_allowed_guards_truth_table` (~line 11869: alive, partial
+magazine, `reloading` 0.0/-0.1 true; 0.5/NaN false; dead cases false;
+ammo 30 == mag and 31 > mag false; mag 0 / ammo 0 false; deterministic
+repeated equality) and `manual_reload_dead_guard_blocks_prediction`
+(~line 11892: composed `reload_input_pressed` + `manual_reload_allowed`
+edge cases: dead R and dead gamepad West suppressed, alive R and West
+allowed with a partial magazine, full magazine false, open menu false,
+running reload 0.5 false, deterministic) added; existing tests unchanged;
+1077 tests at merge (1075 baseline + 2).
 
 ### Test matrices and knobs
 
@@ -5423,7 +5459,8 @@ Caveats and not there yet, honestly:
   slots while pointer-locked, gamepad D-pad Left/Right cycles owned
   slots inside `can_interact`) and floor-loot pickup
   (E or gamepad North, range + line-of-sight validated server-side, 3-slot
-  inventory; gamepad West reloads like R) are
+  inventory; gamepad West reloads like R, and manual reload from either
+  input is ignored while dead since #1128) are
   in, with per-weapon ammo/reload sync; running a magazine dry starts the
   reload locally and sends the server `Reload` request at the same edge,
   so both reload windows stay aligned. Loot placement is a small fixed
