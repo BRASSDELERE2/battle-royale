@@ -1829,7 +1829,11 @@ fn frac(value: f32, max: f32) -> f32 {
 /// Compass bearing (deg clockwise from -Z/North) for a camera yaw.
 /// Forward is `(-sin yaw, -cos yaw)` (see game::aim_dir), so at yaw 0
 /// the heading is North; turning right decreases yaw toward East.
+/// Non-finite yaw falls back to 0 degrees (North).
 fn bearing_deg(yaw: f32) -> f32 {
+    if !yaw.is_finite() {
+        return 0.0;
+    }
     let fx = -yaw.sin();
     let fz = -yaw.cos();
     fx.atan2(-fz).to_degrees().rem_euclid(360.0)
@@ -1851,7 +1855,8 @@ fn cardinal(bearing: f32) -> &'static str {
 /// Top-centre compass strip: heading + cardinal ticks every 15° over
 /// ±60°, centre bracketed. When `marker_off` is `Some(off)` the tick at
 /// signed offset `off` (in `-4..=4`, `0` = centre) shows `Z` instead of its
-/// usual symbol; spacing and header are unchanged. Pure (unit-tested).
+/// usual symbol; spacing and header are unchanged. A non-finite yaw is
+/// treated as north (heading 0) via `bearing_deg`. Pure (unit-tested).
 fn compass_line_marked(yaw: f32, marker_off: Option<i32>) -> String {
     let heading = bearing_deg(yaw);
     let mut strip = String::with_capacity(48);
@@ -10566,6 +10571,83 @@ mod tests {
         assert!(south.starts_with("S 180"), "{south}");
         let west = compass_line(std::f32::consts::FRAC_PI_2);
         assert!(west.starts_with("W 270"), "{west}");
+    }
+
+    #[test]
+    fn bearing_deg_guards_non_finite_yaw_and_keeps_cardinals() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(bearing_deg(bad), 0.0, "yaw={bad}");
+            // Deterministic across repeated calls.
+            assert_eq!(bearing_deg(bad), 0.0, "repeat yaw={bad}");
+        }
+        assert_eq!(bearing_deg(0.0), 0.0);
+        assert!(
+            (bearing_deg(-std::f32::consts::FRAC_PI_2) - 90.0).abs() < 1e-4,
+            "yaw=-90deg should face East"
+        );
+        assert!(
+            (bearing_deg(std::f32::consts::PI) - 180.0).abs() < 1e-4,
+            "yaw=180deg should face South"
+        );
+        assert!(
+            (bearing_deg(std::f32::consts::FRAC_PI_2) - 270.0).abs() < 1e-4,
+            "yaw=90deg should face West"
+        );
+        // Deterministic repeat for finite cardinals.
+        assert_eq!(
+            bearing_deg(-std::f32::consts::FRAC_PI_2).to_bits(),
+            bearing_deg(-std::f32::consts::FRAC_PI_2).to_bits()
+        );
+    }
+
+    #[test]
+    fn compass_line_non_finite_yaw_matches_north() {
+        let north = compass_line(0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let line = compass_line(bad);
+            assert_eq!(line, north, "yaw={bad}");
+            assert!(line.starts_with("N 000"), "yaw={bad} line={line}");
+            assert_eq!(
+                compass_line_marked(bad, None),
+                compass_line_marked(0.0, None),
+                "yaw={bad}"
+            );
+            // Deterministic repeat.
+            assert_eq!(compass_line(bad), north, "repeat yaw={bad}");
+        }
+        for marker in [Some(0), Some(-2)] {
+            let bad_line = compass_line_marked(f32::NAN, marker);
+            assert_eq!(bad_line, compass_line_marked(0.0, marker));
+            assert_eq!(bad_line.matches('Z').count(), 1, "marker={marker:?}");
+        }
+    }
+
+    #[test]
+    fn compass_line_with_zone_non_finite_yaw_falls_back_north() {
+        let pos = Vec3::ZERO;
+        let centre = Vec3::new(0.0, 0.0, -100.0);
+        let radius = 10.0;
+        let north = compass_line(0.0);
+        // Finite yaw 0.0 with the same outside-zone target shows the Z marker.
+        let zoned = compass_line_with_zone(0.0, pos, centre, radius);
+        assert_ne!(zoned, north);
+        assert_eq!(zoned.matches('Z').count(), 1, "{zoned}");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let out = compass_line_with_zone(bad, pos, centre, radius);
+            assert_eq!(out, north, "yaw={bad}");
+            assert!(out.starts_with("N 000"), "yaw={bad} out={out}");
+            assert!(!out.contains('Z'), "yaw={bad} out={out}");
+            assert!(
+                !out.contains("NaN") && !out.contains("inf"),
+                "yaw={bad} out={out}"
+            );
+            // Deterministic repeat.
+            assert_eq!(
+                compass_line_with_zone(bad, pos, centre, radius),
+                north,
+                "repeat yaw={bad}"
+            );
+        }
     }
 
     #[test]
