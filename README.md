@@ -1598,8 +1598,10 @@ Working, in the current build:
   (finite `hp_flash` above `HEALTH_FLASH_TINT_MIN`),
   deep red `HEALTH_LOW_COLOR` `[0.70, 0.14, 0.10]` at zero (or negative)
   health, and the same red-orange low-HP pulse between deep red and
-  bright `[1.0, 0.45, 0.30]` at 6.0 rad/s (`s = 0.5 + 0.5 * sin(t * 6.0)`,
-  non-finite time treated as 0.0 -> midpoint) for `0 < hp_frac < 0.30`,
+  bright `[1.0, 0.45, 0.30]` at a base 6.0 rad/s (`s = 0.5 + 0.5 * sin(t *
+  rate)`, non-finite time treated as 0.0 -> midpoint; since #1101 the
+  runtime rate accelerates toward 9.0 rad/s near death, see below) for
+  `0 < hp_frac < 0.30`,
   written per frame (not gated on the ~0.1 s text refresh; the spawn
   colour stays white); non-finite `hp_frac` is treated as full health and
   the result is always opaque, finite and deterministic, while the readout
@@ -1619,12 +1621,17 @@ Working, in the current build:
   `health_flash_tint_at(t)` while it exceeds `HEALTH_FLASH_TINT_MIN`
   (0.05), otherwise delegating to the unchanged `health_fill_color` /
   `health_line_color` (empty/low-HP pulse, normal green/white and dead
-  colours preserved exactly); `update_hud` wires both `_at` helpers
-  (`let hp_color = health_fill_color_at(hp_frac, hp_flash, t);` for the
-  bar fill and `c.0 = health_line_color_at(hp_frac, hp_flash, t);` for
-  the readout) so bar fill and readout pulse together, while the legacy
-  helpers, shield pulse helpers, vignette helpers, legacy flash decay and
-  low-HP pulses stay unchanged. Raw health/shield hit flash weights still
+  colours preserved exactly); `update_hud` wires both helpers so bar
+  fill and readout pulse together. Since #1101 the old static-tempo
+  `health_fill_color_at` / `health_line_color_at` stay unchanged under
+  `#[allow(dead_code)]` as compatibility/test helpers, and `update_hud`
+  instead calls `health_fill_color_urgent_at` (`let hp_color =
+  health_fill_color_urgent_at(hp_frac, hp_flash, t);`, ~line 8641) for
+  the bar fill and `health_line_color_urgent_at` (`c.0 =
+  health_line_color_urgent_at(hp_frac, hp_flash, t);`, ~line 8999) for
+  the readout, whose low-HP pulse accelerates with urgency (see the
+  #1101 entry below); the legacy helpers, shield pulse helpers, vignette
+  helpers, legacy flash decay and legacy low-HP helpers stay unchanged. Raw health/shield hit flash weights still
   decay linearly per frame at `SHIELD_FLASH_DECAY_PER_S` (2.5/s, armed by
   `hit_flash`), while display weights ease through the pure guarded cubic
   smoothstep `hud_flash_weight_eased(weight)`: non-finite `weight` -> `0.0`;
@@ -1636,8 +1643,9 @@ Working, in the current build:
   full flash. `update_hud` computes `hp_flash =
   hud_flash_weight_eased(hud.flash)` and `sh_flash =
   hud_flash_weight_eased(hud.shield_flash)` and passes them to
-  `vignette_rgba_urgent`, `health_fill_color_at`, `shield_fill_color_at`
-  and `health_line_color_at`, so the fill/line tint-pulse thresholds
+  `vignette_rgba_urgent`, `health_fill_color_urgent_at`,
+  `shield_fill_color_at` and `health_line_color_urgent_at`, so the
+  fill/line tint-pulse thresholds
   (`HEALTH_FLASH_TINT_MIN` / `SHIELD_FLASH_TINT_MIN`, both 0.05) now
   compare against the eased display weight (a raw flash of 0.1 eases to
   ~0.028, below the 0.05 shield threshold, so the fill falls back to its
@@ -4602,6 +4610,53 @@ Working, in the current build:
   and `gamepad_weapon_cycle_steps_direction_and_cancel` (none/prev/next/
   both cancel, signs, `cycle_weapon_index` wrap sanity) added (existing
   tests unchanged; 1054 tests at merge: 1052 baseline + 2).
+- Health bar/readout pulse urgency (#1101): `crates/client/src/hud.rs`
+  adds public `HEALTH_LOW_PULSE_URGENT_RAD_PER_S: f32 = 9.0` right after
+  the unchanged private `HEALTH_PULSE_RAD_PER_S` (6.0 rad/s base, ~1.05 s
+  per cycle at the threshold; urgent 9.0 rad/s is 50% faster, ~0.70 s
+  per cycle near death), plus documented public pure
+  `health_low_pulse_rate_rad_per_s(hp_frac: f32) -> f32` right after
+  `low_health_pulse_rate_rad_per_s`: returns `HEALTH_PULSE_RAD_PER_S`
+  (6.0 exactly, neutral fallback) for non-finite input, `hp_frac <= 0.0`
+  (`0.0`, `-0.1`) or `hp_frac >= LOW_HP_FRAC` (0.30, 0.31, 0.5, 1.0);
+  else `depth = low_health_depth_eased(hp_frac)` and returns
+  `6.0 + (9.0 - 6.0) * depth` (`6.0 + 3.0 * depth`). Values: `0.75 *
+  LOW_HP_FRAC` (depth 0.15625) -> 6.46875, `0.5 * LOW_HP_FRAC` -> 7.5,
+  `0.25 * LOW_HP_FRAC` (depth 0.84375) -> 8.53125, near threshold `0.99 *
+  LOW_HP_FRAC` -> ~6.0044, near death `0.01 * LOW_HP_FRAC` -> ~8.9991;
+  bounded `6.0..=9.0`, non-increasing as health rises (accelerates as
+  health falls), continuous at the threshold, finite, deterministic,
+  pure. Public `health_fill_color_urgent_at(hp_frac, hp_flash, t)` right
+  after `health_fill_color_at` normalizes `hp_flash` identically
+  (non-finite -> 0.0, clamp 0..=1); while it exceeds
+  `HEALTH_FLASH_TINT_MIN` it returns `health_flash_tint_at(t)` unchanged
+  (the fresh-damage flash pulse stays 10 rad/s, not urgency-warped); else
+  it mirrors `health_fill_color` (non-finite hp -> 1.0, clamp 0..=1;
+  `f <= 0.0` -> `HEALTH_LOW_COLOR` deep red; `f >= LOW_HP_FRAC` ->
+  `HEALTH_NORMAL_COLOR` green; low band pulses sRGB per channel
+  `HEALTH_LOW_COLOR` -> `HEALTH_LOW_PULSE_COLOR` with `s = 0.5 + 0.5 *
+  sin(t * health_low_pulse_rate_rad_per_s(f))`), alpha 1.0. Public
+  `health_line_color_urgent_at(hp_frac, hp_flash, t)` right after
+  `health_line_color_at` has the same flash branch, hp sanitisation,
+  `f <= 0.0` deep red and `f >= LOW_HP_FRAC` `Color::WHITE`, with the
+  same accelerated low-band phase and sRGB lerp (opaque), matching the
+  urgent fill timing exactly. Identical to the `_at` helpers outside the
+  low band, for non-finite inputs and at `t = 0`; palette and bounds
+  unchanged, always opaque/finite/deterministic. Runtime `update_hud`
+  wires `let hp_color = health_fill_color_urgent_at(hp_frac, hp_flash,
+  t);` (~line 8641) and `c.0 = health_line_color_urgent_at(hp_frac,
+  hp_flash, t);` (~line 8999) with comments updated; the old
+  static-tempo `health_fill_color_at` / `health_line_color_at` keep
+  unchanged bodies/signatures now marked `#[allow(dead_code)]` as
+  compatibility/test helpers; legacy `health_fill_color`,
+  `health_line_color` and `health_flash_tint_at` unchanged. Module
+  header, `LOW_HP_FRAC`, `HEALTH_PULSE_RAD_PER_S` and helper docs
+  updated; tests `health_low_pulse_rate_eases_with_urgency` and
+  `health_colors_urgent_match_base_and_pulse_faster_when_low` added
+  (existing health fill/line tests pass unchanged; 1056 tests at merge:
+  1054 baseline + 2). Joins the accelerating low-health vignette pulse
+  (#1097: 5.0 -> 7.5 rad/s) and LowHealth audio warning cadence (#1093),
+  so the health bar fill and readout throb faster as health falls.
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
