@@ -434,7 +434,9 @@ pub fn loot_beam_float_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
 /// Pick the slot index with the smallest finite distance `<= range` from
 /// `(index, distance)` entries, keeping the FIRST encountered entry on ties
 /// (strict `<` while scanning). Returns `None` when `range` is non-finite or
-/// non-positive, or when no entry qualifies; non-finite distances are ignored.
+/// non-positive, or when no entry qualifies; non-finite and negative distances
+/// are ignored. Zero distance is valid (including `-0.0`), and a distance
+/// exactly equal to `range` qualifies.
 pub fn nearest_in_range(
     distances: impl Iterator<Item = (usize, f32)>,
     range: f32,
@@ -444,7 +446,7 @@ pub fn nearest_in_range(
     }
     let mut best: Option<(usize, f32)> = None;
     for (index, dist) in distances {
-        if !dist.is_finite() || dist > range {
+        if !dist.is_finite() || dist < 0.0 || dist > range {
             continue;
         }
         if best.is_none_or(|(_, best_dist)| dist < best_dist) {
@@ -1043,6 +1045,101 @@ mod tests {
                 "{} scale {s} out of [{lo}, {hi}]",
                 w.id
             );
+        }
+    }
+
+    #[test]
+    fn nearest_in_range_ignores_negative_distances() {
+        // A finite negative distance is malformed and must never beat a real
+        // non-negative distance inside range.
+        assert_eq!(
+            nearest_in_range([(0, -5.0_f32), (1, 2.0), (2, -0.1)].into_iter(), 3.0),
+            Some(1)
+        );
+        // All-negative entries never qualify.
+        assert_eq!(
+            nearest_in_range([(0, -1.0_f32), (1, -0.01)].into_iter(), 3.0),
+            None
+        );
+        // Zero distance is valid and beats any negative entry.
+        assert_eq!(
+            nearest_in_range([(0, -1.0_f32), (1, 0.0)].into_iter(), 3.0),
+            Some(1)
+        );
+        // Deterministic repeat.
+        for _ in 0..3 {
+            assert_eq!(
+                nearest_in_range([(0, -5.0_f32), (1, 2.0), (2, -0.1)].into_iter(), 3.0),
+                Some(1)
+            );
+            assert_eq!(
+                nearest_in_range([(0, -1.0_f32), (1, -0.01)].into_iter(), 3.0),
+                None
+            );
+            assert_eq!(
+                nearest_in_range([(0, -1.0_f32), (1, 0.0)].into_iter(), 3.0),
+                Some(1)
+            );
+        }
+    }
+
+    #[test]
+    fn nearest_in_range_negative_never_beats_boundary_or_valid_tie() {
+        // Exact boundary distance is valid and beats a negative entry.
+        assert_eq!(
+            nearest_in_range([(0, -2.0_f32), (1, 3.0)].into_iter(), 3.0),
+            Some(1)
+        );
+        // First valid tie is kept; negatives never displace it.
+        assert_eq!(
+            nearest_in_range([(0, -0.25_f32), (1, 0.5), (2, 0.5)].into_iter(), 3.0),
+            Some(1)
+        );
+        // Negative zero compares less than zero as false, so it is treated as
+        // a valid zero distance and wins as the first encountered entry.
+        assert_eq!(
+            nearest_in_range([(0, -0.0_f32), (1, 1.0)].into_iter(), 3.0),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn nearest_in_range_skips_mixed_invalid_and_picks_closest_valid() {
+        let mixed = || {
+            [
+                (0, f32::NAN),
+                (1, f32::INFINITY),
+                (2, f32::NEG_INFINITY),
+                (3, -10.0),
+                (4, 2.5),
+                (5, 0.75),
+                (6, 4.0),
+            ]
+            .into_iter()
+        };
+        assert_eq!(nearest_in_range(mixed(), 3.0), Some(5));
+        // All-invalid entries never qualify.
+        assert_eq!(
+            nearest_in_range(
+                [
+                    (0, f32::NAN),
+                    (1, f32::INFINITY),
+                    (2, f32::NEG_INFINITY),
+                    (3, -10.0),
+                    (4, -0.001),
+                ]
+                .into_iter(),
+                3.0
+            ),
+            None
+        );
+        // Non-positive or non-finite ranges yield None even with valid entries.
+        for range in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(nearest_in_range(mixed(), range), None);
+        }
+        // Deterministic repeat.
+        for _ in 0..3 {
+            assert_eq!(nearest_in_range(mixed(), 3.0), Some(5));
         }
     }
 
