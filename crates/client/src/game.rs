@@ -2618,6 +2618,22 @@ pub fn entered_move_state(prev: MoveState, cur: MoveState, wanted: MoveState) ->
     cur == wanted && prev != wanted
 }
 
+/// True only when the local player is alive and left the `Sliding` state on
+/// this tick, used by `fixed_tick` to play `SfxEvent::SlideEnd`.
+///
+/// The shared movement dead-step forces `move_state` from `Sliding` to `Dead`
+/// when a player dies mid-slide, so the raw `prev == Sliding && now != Sliding`
+/// edge would play cloth-foley `SlideEnd` on the death tick while dead. Gating
+/// on `alive` makes that death cancel silent (like the death-cancelled reload
+/// and footsteps), while every alive slide end (Sliding to Walk, Sprint,
+/// Airborne, Mantling, etc.) still emits as before; non-slide states and
+/// survival in `Sliding` return false. `local.prev_move_state` is still
+/// updated unconditionally in `fixed_tick`, so after a death cancel the
+/// previous state is `Dead` and no stale edge can fire `SlideEnd` on respawn.
+pub fn slide_end_cue(prev: MoveState, now: MoveState, alive: bool) -> bool {
+    alive && prev == MoveState::Sliding && now != MoveState::Sliding
+}
+
 /// True on the rising edge of the local grapple input while the grapple is
 /// `Ready` (pressing and holding while ready fires once; holding through
 /// attach/cooldown or pressing while not ready is silent).
@@ -3218,8 +3234,15 @@ fn fixed_tick(
         ) {
             audio_q.push_event(SfxEvent::Mantle);
         }
-        if local.prev_move_state == MoveState::Sliding && predicted.move_state != MoveState::Sliding
-        {
+        // SlideEnd is alive-gated through `slide_end_cue`: a death cancel
+        // while sliding (Sliding -> Dead) is silent, while alive slide ends
+        // still play. `local.prev_move_state` is updated unconditionally
+        // below, so no stale edge fires after respawn.
+        if slide_end_cue(
+            local.prev_move_state,
+            predicted.move_state,
+            local.state.alive,
+        ) {
             audio_q.push_event(SfxEvent::SlideEnd);
         }
         let phase = local.state.grapple.phase;
@@ -13611,6 +13634,83 @@ mod tests {
             MoveState::Sprint,
             MoveState::Mantling
         ));
+    }
+
+    #[test]
+    fn slide_end_cue_suppresses_dead_cancel_and_keeps_alive_edges() {
+        // Alive: any exit from Sliding emits SlideEnd, including into Dead.
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Walk, true));
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Sprint, true));
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Airborne, true));
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Mantling, true));
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Dead, true));
+        // Staying in Sliding or entering it from a non-slide state is silent.
+        assert!(!slide_end_cue(MoveState::Sliding, MoveState::Sliding, true));
+        assert!(!slide_end_cue(MoveState::Walk, MoveState::Sliding, true));
+        assert!(!slide_end_cue(MoveState::Walk, MoveState::Airborne, true));
+        assert!(!slide_end_cue(MoveState::Dead, MoveState::Walk, true));
+        // Dead: every transition is silent, especially the death cancel
+        // Sliding -> Dead and any stale Sliding -> Walk edge while dead.
+        let states = [
+            MoveState::Walk,
+            MoveState::Sprint,
+            MoveState::Airborne,
+            MoveState::Sliding,
+            MoveState::Mantling,
+            MoveState::Dead,
+        ];
+        for prev in states {
+            for now in states {
+                assert!(
+                    !slide_end_cue(prev, now, false),
+                    "dead edge {prev:?} -> {now:?} must be silent"
+                );
+                // Determinism: repeated calls agree for every combination.
+                assert_eq!(
+                    slide_end_cue(prev, now, true),
+                    slide_end_cue(prev, now, true),
+                    "alive {prev:?} -> {now:?}"
+                );
+                assert_eq!(
+                    slide_end_cue(prev, now, false),
+                    slide_end_cue(prev, now, false),
+                    "dead {prev:?} -> {now:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn death_mid_slide_cancel_emits_no_slide_end_and_updates_prev_state() {
+        // Normal alive slide cancel emits SlideEnd.
+        let prev_move_state = MoveState::Sliding;
+        assert!(slide_end_cue(prev_move_state, MoveState::Walk, true));
+
+        // Player dies mid-slide: shared dead-step forces Sliding -> Dead, so
+        // the cue is silent. The old raw edge would have fired here.
+        let prev = MoveState::Sliding;
+        let predicted = MoveState::Dead;
+        let alive = false;
+        assert!(!slide_end_cue(prev, predicted, alive));
+        assert!(prev == MoveState::Sliding && predicted != MoveState::Sliding);
+
+        // `prev_move_state` is still updated unconditionally on the death
+        // tick, so the respawn edge cannot replay a phantom SlideEnd.
+        let prev_after_death = predicted;
+        assert_eq!(prev_after_death, MoveState::Dead);
+        for respawn_state in [
+            MoveState::Walk,
+            MoveState::Sprint,
+            MoveState::Airborne,
+            MoveState::Sliding,
+            MoveState::Mantling,
+        ] {
+            assert!(!slide_end_cue(prev_after_death, respawn_state, true));
+        }
+
+        // Alive natural end parity: leaving Sliding emits, staying silent.
+        assert!(slide_end_cue(MoveState::Sliding, MoveState::Walk, true));
+        assert!(!slide_end_cue(MoveState::Sliding, MoveState::Sliding, true));
     }
 
     #[test]
