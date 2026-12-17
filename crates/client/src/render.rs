@@ -2370,6 +2370,25 @@ fn create_chunk_material(mut commands: Commands, mut materials: ResMut<Assets<St
     commands.insert_resource(ChunkMaterial(handle));
 }
 
+/// World-space centre of a voxel grid derived from its dimensions.
+/// Mirrors the dynamic centres used by `sky.rs` and `zone_fx.rs`: x/z are
+/// half the grid extent in metres (`dims * VOXEL_SIZE * 0.5`) and y is
+/// always 0. For the 64 m map (`dims = (256, 40, 256)`) this equals
+/// `ARENA_CENTER = (32, 0, 32)`, while larger or arbitrary grids such as
+/// `large400` (`(1600, 40, 1600)` -> `(200, 0, 200)`) and BRMP maps get
+/// their own centre. Non-positive axes are clamped to 0.0 so the result is
+/// never negative, deterministic, and finite for any `i32` dimensions.
+pub fn world_center_for_dims(dims: IVec3) -> Vec3 {
+    let axis_center = |v: i32| -> f32 {
+        if v <= 0 {
+            0.0
+        } else {
+            v as f32 * VOXEL_SIZE * 0.5
+        }
+    };
+    Vec3::new(axis_center(dims.x), 0.0, axis_center(dims.z))
+}
+
 fn spawn_voxel_world(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -2380,8 +2399,9 @@ fn spawn_voxel_world(
 ) {
     let view_distance = settings.view_distance();
     let dims = grid.get().dims;
-    // Chunk-spawn culling centre = ARENA_CENTER, the 64 m maps' centre
-    // (large400's centre is (200,200)).
+    // Chunk-spawn culling centre follows the grid dimensions, so each map
+    // (64 m, large400, BRMP) spawns its startup chunks around its own centre.
+    let cull_center = world_center_for_dims(dims);
     let n_chunks = (
         (dims.x + CHUNK_SIZE - 1) / CHUNK_SIZE,
         (dims.y + CHUNK_SIZE - 1) / CHUNK_SIZE,
@@ -2393,7 +2413,7 @@ fn spawn_voxel_world(
                 let min = IVec3::new(cx * CHUNK_SIZE, cy * CHUNK_SIZE, cz * CHUNK_SIZE);
                 let max = min + IVec3::splat(CHUNK_SIZE);
                 let center = ((min + max) / 2).as_vec3() * VOXEL_SIZE;
-                let dist = (center - ARENA_CENTER).length();
+                let dist = (center - cull_center).length();
                 if dist > view_distance {
                     stats.chunks_skipped_view_distance += 1;
                     continue;
@@ -3176,6 +3196,66 @@ mod tests {
         // Tower A column exists (shared map feature at voxels 32..40^3).
         assert_ne!(a.get(IVec3::new(36, 10, 36)), 0);
         assert_eq!(a.get(IVec3::new(128, 20, 128)), 0); // open sky over plateau
+    }
+
+    #[test]
+    fn world_center_for_dims_matches_arena_center_on_64m_maps() {
+        let dims = IVec3::new(256, 40, 256);
+        assert_eq!(world_center_for_dims(dims), ARENA_CENTER);
+        // The first 32-voxel chunk (min 0, max 32) is centred at 4 m along
+        // each horizontal axis, so its cull distance matches the 64 m centre.
+        let chunk_center = Vec3::new(4.0, 4.0, 4.0);
+        let dist = (chunk_center - world_center_for_dims(dims)).length();
+        assert!((dist - (chunk_center - ARENA_CENTER).length()).abs() < 1e-6);
+        assert!(dist > 39.0 && dist < 41.0);
+    }
+
+    #[test]
+    fn world_center_for_dims_tracks_large400_and_arbitrary_grids() {
+        assert_eq!(
+            world_center_for_dims(IVec3::new(1600, 40, 1600)),
+            Vec3::new(200.0, 0.0, 200.0)
+        );
+        assert_eq!(
+            world_center_for_dims(IVec3::new(160, 32, 160)),
+            Vec3::new(20.0, 0.0, 20.0)
+        );
+        assert_eq!(world_center_for_dims(IVec3::new(0, 40, 0)), Vec3::ZERO);
+        let negative = world_center_for_dims(IVec3::new(-64, 40, -1));
+        assert_eq!(negative, Vec3::ZERO);
+        for c in negative.to_array() {
+            assert!(c.is_finite());
+        }
+        assert!(world_center_for_dims(IVec3::new(64, 8, 96)).is_finite());
+    }
+
+    #[test]
+    fn world_center_for_dims_is_deterministic_and_y_zero() {
+        let dims = IVec3::new(255, 40, 17);
+        let a = world_center_for_dims(dims);
+        let b = world_center_for_dims(dims);
+        assert_eq!(a, b);
+        for (x, y) in a.to_array().into_iter().zip(b.to_array()) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
+        assert_eq!(a.y, 0.0);
+        assert!((a.x - 31.875).abs() < 1e-6);
+        assert!((a.z - 2.125).abs() < 1e-6);
+
+        let max = world_center_for_dims(IVec3::new(i32::MAX, 40, i32::MAX));
+        assert_eq!(max.x, 268_435_456.0);
+        assert_eq!(max.z, 268_435_456.0);
+        assert_eq!(max.y, 0.0);
+        assert!(max.is_finite());
+
+        let min = world_center_for_dims(IVec3::new(i32::MIN, i32::MIN, i32::MIN));
+        assert_eq!(min, Vec3::ZERO);
+        assert!(min.is_finite());
+
+        let mixed = world_center_for_dims(IVec3::new(i32::MIN, 40, i32::MAX));
+        assert_eq!(mixed.x, 0.0);
+        assert_eq!(mixed.z, 268_435_456.0);
+        assert!(mixed.is_finite());
     }
 
     #[test]
