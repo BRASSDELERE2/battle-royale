@@ -76,7 +76,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `F10` | hide/show the whole HUD (clean screenshots) |
 | `F11` | toggle fullscreen/windowed on every screen (reapplies the persisted window mode and resolution immediately and saves settings) |
 | `F12` | numbered screenshot to `screenshots/shot_NNNN.png` |
-| `H` | help overlay |
+| `H` | help overlay (gameplay only — ignored while any menu screen is open since #1145) |
 
 Pressing `Esc` mid-match unlocks the cursor, and the next left click
 recaptures it. With a controller connected, selecting Play on the menu
@@ -117,7 +117,13 @@ D-pad Left/Right cycle weapons  Select scoreboard  Start help`. Since
 #1139 its pointer line starts `click: lock mouse (or pad A)  Esc:
 unlock`, so controller players see that gamepad South (A) also
 locks/recaptures the pointer; the rest of line 3 and lines 0-2/4-6 are
-unchanged (still 7 lines).
+unchanged (still 7 lines). Since #1145 the help toggle itself is gated to
+gameplay: `update_hud` uses `help_toggle_in_game(key_help, pad_start,
+menu_open) == (!menu_open && help_toggle_requested(key_help, pad_start))`
+(~line 3361), so H or gamepad Start pressed while any menu screen is open
+no longer invisibly flips `hud.help_visible`; existing visibility is
+preserved while the menu is open and restored as-is on close. See the
+#1145 entry below.
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -470,9 +476,12 @@ pad.is_some_and(|p| p.pressed(GamepadButton::Select)); let pad_start =
 pad.is_some_and(|p| p.just_pressed(GamepadButton::Start));`), then computes
 `let show_board = scoreboard_visible(scoreboard_view_held(keys.pressed(KeyCode::Tab),
 pad_select_held), local.lobby_state == 2) && !hide_hud;` (~lines
-8375-8378) and toggles with `if
+8375-8378) and originally toggled with `if
 help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
-hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
+hud.help_visible = !hud.help_visible; }` (~lines 8392-8394; since #1145
+the runtime wiring routes through `help_toggle_in_game(..., menu_open)`
+so menu-open presses do not flip the hidden help state, see the #1145
+entry below). A missing
 gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
 `None`, keeping keyboard behavior identical; the menu/F10 hide gates,
 `scoreboard_visible`, `help_overlay_text` (exact 5-line text at #1118; now
@@ -810,8 +819,9 @@ screenshot`), lines 0-2, the two fixed gamepad lines 4-5 and the final
 `gfx:` line 6 are byte-identical. Module header help-overlay docs (~lines
 61-72) updated to note the pointer line mentions gamepad South (A)
 locking/recapturing alongside mouse click and Esc unlock.
-`help_toggle_requested` (~line 3340), `update_hud`, the overlay spawn
-node and gameplay are untouched. Existing tests
+`help_toggle_requested` (~line 3340; unchanged by #1145, which adds the
+menu-gated `help_toggle_in_game` next to it and rewires `update_hud`), the
+overlay spawn node and gameplay are untouched. Existing tests
 `help_text_mentions_fullscreen_key` (~line 22937) and
 `help_overlay_text_lists_gamepad_controls` (~line 22999) pass unchanged;
 new test `help_overlay_text_mentions_gamepad_pointer_lock` (~line 23068:
@@ -938,6 +948,44 @@ in-flight reload 1.0 cleared to 0.0 on the death tick emits `None`;
 `ReloadEnd`; alive cancel and alive natural completion still emit
 `Some(false)`; stale alive-to-dead edge suppressed) added; existing tests
 unchanged; 1091 tests at merge (1089 baseline + 2).
+
+Help overlay toggle gated to gameplay (#1145): #1118 made gamepad Start
+(just-pressed) toggle the in-game help overlay alongside the rebindable
+help key, but `update_hud` fed the combined
+`help_toggle_requested(key_help, pad_start)` (OR of the help key or
+gamepad Start) unconditionally into `hud.help_visible = !hud.help_visible`
+even while a menu screen was open. HUD panels are hidden by the menu gate
+while any menu is open, so pressing H or gamepad Start in a menu
+invisibly flipped `help_visible`; closing the menu then unexpectedly
+revealed (or failed to reveal) the help overlay. Gamepad Start is
+documented as help only during gameplay, so `crates/client/src/hud.rs`
+adds documented public pure
+`help_toggle_in_game(key_help: bool, pad_start: bool, menu_open: bool)
+-> bool` (~lines 3351-3363, right after `help_toggle_requested`): returns
+`!menu_open && help_toggle_requested(key_help, pad_start)`; any open menu
+suppresses the toggle completely, and during gameplay it matches
+`help_toggle_requested` exactly (combining inputs via that helper keeps
+it runtime-used). Runtime wiring in `update_hud` (~line 8481):
+`if help_toggle_in_game(keys.just_pressed(bindings.help), pad_start,
+menu_open) { hud.help_visible = !hud.help_visible; }`, where `menu_open`
+is computed at ~lines 8445-8447 as `menu.as_deref().is_some_and(|m|
+m.screen != crate::menu::MenuScreen::Hidden)` and `pad_start` is the first
+gamepad's `just_pressed(GamepadButton::Start)` (~line 8458). While a menu
+is open the existing `help_visible` is preserved (hidden by the menu gate,
+restored as-is when the menu closes) with no hidden state flip;
+`help_toggle_requested` (~line 3347) is unchanged and help text/scoreboard/
+F10/debug systems are untouched. Module header docs (~lines 61-65) and the
+gamepad-edge/toggle comments (~lines 8451-8455, 8477-8480) updated to
+document the gameplay-only gate. Test
+`help_toggle_blocked_while_menu_open` (~line 15568, right after existing
+`gamepad_start_toggles_help_overlay_request` ~line 15532: all four (key,
+Start) pairs suppressed with `menu_open` true, gameplay parity with
+`help_toggle_requested` and exact truth table, determinism,
+runtime-mirroring state simulation where menu-open Start/H leave help
+false, gameplay Start opens, menu-open Start preserves the open state and
+gameplay H closes) added; existing
+`gamepad_start_toggles_help_overlay_request` unchanged; 1092 tests at
+merge (1091 baseline + 1).
 
 ### Test matrices and knobs
 
@@ -5748,9 +5796,12 @@ Working, in the current build:
   `pad.is_some_and(|p| p.just_pressed(GamepadButton::Start))`), computes
   `show_board = scoreboard_visible(scoreboard_view_held(keys.pressed(KeyCode::Tab),
   pad_select_held), local.lobby_state == 2) && !hide_hud` (~lines
-  8375-8378), and flips `hud.help_visible` when
+  8375-8378), and originally flipped `hud.help_visible` when
   `help_toggle_requested(keys.just_pressed(bindings.help), pad_start)`
-  (~lines 8392-8394). Missing gamepad entity yields `None`, keeping keyboard
+  (~lines 8392-8394; since #1145 the flip is gated to gameplay via
+  `help_toggle_in_game(keys.just_pressed(bindings.help), pad_start,
+  menu_open)` ~line 8481 so menu-open presses never change the hidden
+  state). Missing gamepad entity yields `None`, keeping keyboard
   behavior identical; menu/F10 hide gates, `scoreboard_visible`,
   `help_overlay_text` (exact 5-line text at #1118; now 7 lines since #1124,
   pointer line notes `(or pad A)` since #1139)
