@@ -669,6 +669,8 @@ impl AudioSettings {
     pub fn effective_gain(&self, bus: AudioBus) -> f32 {
         if self.muted {
             0.0
+        } else if matches!(bus, AudioBus::Master) {
+            self.master
         } else {
             self.master * self.bus_volume(bus)
         }
@@ -2885,6 +2887,93 @@ mod tests {
         );
         assert!((-1.0..=1.0).contains(&v.gain_db), "gain {}", v.gain_db);
         assert!(v.variant < 5);
+    }
+
+    #[test]
+    fn effective_gain_master_bus_applies_master_once() {
+        let mut s = AudioSettings::default();
+        s.set_master(0.5);
+        assert_eq!(s.effective_gain(AudioBus::Master), 0.5);
+        assert_ne!(s.effective_gain(AudioBus::Master), 0.25);
+        s.set_master(1.0);
+        assert_eq!(s.effective_gain(AudioBus::Master), 1.0);
+        s.set_master(0.0);
+        assert_eq!(s.effective_gain(AudioBus::Master), 0.0);
+        s.set_master(0.5);
+        s.cycle_mute();
+        for bus in [
+            AudioBus::Master,
+            AudioBus::Sfx,
+            AudioBus::Ui,
+            AudioBus::Ambience,
+            AudioBus::Music,
+        ] {
+            assert_eq!(s.effective_gain(bus), 0.0, "muted {bus:?}");
+        }
+        s.cycle_mute();
+        assert_eq!(s.effective_gain(AudioBus::Master), 0.5);
+        assert!(!s.muted);
+    }
+
+    #[test]
+    fn effective_gain_non_master_buses_compose_master_and_slider() {
+        let mut s = AudioSettings::default();
+        s.set_master(0.5);
+        s.set_sfx(0.8);
+        s.set_ui(0.6);
+        s.set_music(0.4);
+        s.set_ambience(0.3);
+        let approx = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert!(approx(s.effective_gain(AudioBus::Sfx), 0.4));
+        assert!(approx(s.effective_gain(AudioBus::Ui), 0.3));
+        assert!(approx(s.effective_gain(AudioBus::Music), 0.2));
+        assert!(approx(s.effective_gain(AudioBus::Ambience), 0.15));
+        assert!(approx(s.effective_gain(AudioBus::Master), 0.5));
+        s.set_bus_volume(AudioBus::Sfx, 0.5);
+        s.set_bus_volume(AudioBus::Ui, 0.2);
+        s.set_bus_volume(AudioBus::Music, 1.0);
+        s.set_bus_volume(AudioBus::Ambience, 0.0);
+        assert!(approx(s.effective_gain(AudioBus::Sfx), 0.25));
+        assert!(approx(s.effective_gain(AudioBus::Ui), 0.1));
+        assert!(approx(s.effective_gain(AudioBus::Music), 0.5));
+        assert!(approx(s.effective_gain(AudioBus::Ambience), 0.0));
+        assert!(approx(s.effective_gain(AudioBus::Master), 0.5));
+    }
+
+    #[test]
+    fn effective_gain_bounded_finite_for_all_buses() {
+        let buses = [
+            AudioBus::Master,
+            AudioBus::Sfx,
+            AudioBus::Ui,
+            AudioBus::Ambience,
+            AudioBus::Music,
+        ];
+        for master in [0.0, 0.5, 1.0] {
+            for slider in [0.0, 0.3, 0.75, 1.0] {
+                let mut s = AudioSettings::default();
+                for bus in buses {
+                    s.set_bus_volume(bus, slider);
+                }
+                s.set_bus_volume(AudioBus::Master, master);
+                for bus in buses {
+                    let expected = if bus == AudioBus::Master {
+                        master
+                    } else {
+                        master * slider
+                    };
+                    let g = s.effective_gain(bus);
+                    assert!(g.is_finite(), "{bus:?} gain not finite: {g}");
+                    assert!((0.0..=1.0).contains(&g), "{bus:?} gain out of range: {g}");
+                    assert!((g - expected).abs() < 1e-6, "{bus:?}: {g} != {expected}");
+                    assert_eq!(g, s.effective_gain(bus), "repeated call changed {bus:?}");
+                }
+                s.cycle_mute();
+                for bus in buses {
+                    assert_eq!(s.effective_gain(bus), 0.0, "muted {bus:?}");
+                }
+            }
+        }
     }
 
     #[test]
