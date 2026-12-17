@@ -157,10 +157,13 @@
 //! strips, blue-grey hover, inset pressed, subtle `UiTransform` scale pop
 //! on hover/keyboard-selection and dip on press, with the active hovered or
 //! keyboard-selected unpressed button also gently breathing around its
-//! hover scale via `menu_button_pulse_scale(t)` /
-//! `menu_button_animated_scale(...)` (0.98x..1.02x at
-//! `MENU_BTN_PULSE_RAD_PER_S` = 4.0 rad/s; inactive/rest/pressed buttons
-//! keep their exact static scale); the same active hovered or
+//! hover scale via the pure guarded cubic-smoothstep-eased
+//! `menu_button_pulse_scale_eased(t)` /
+//! `menu_button_animated_scale_eased(...)` runtime helpers (0.98x..1.02x at
+//! `MENU_BTN_PULSE_RAD_PER_S` = 4.0 rad/s; zero slope at the crest and
+//! trough with faster shoulders, matching the legacy raw helpers at peaks
+//! and crossings; inactive/rest/pressed buttons keep their exact static
+//! scale); the same active hovered or
 //! keyboard-selected unpressed button also nudges 4 px to the right via the
 //! pure guarded `menu_button_nudge_px(active, selected, hovered, pressed)`
 //! helper (`MENU_BTN_HOVER_NUDGE_PX = 4.0`), written as
@@ -170,19 +173,26 @@
 //! keyboard-selected unpressed button's blue-grey fill also breathes in
 //! sync from `MENU_BTN_HOVER_RGB` (0.52, 0.57, 0.69) at the pulse trough to
 //! a brighter `MENU_BTN_HOVER_CREST_RGB` (0.64, 0.70, 0.84) at the crest via
-//! the pure guarded `menu_button_pulse_color(t)` helper (non-finite time
-//! falls back to the base hover colour; t = 0 midpoint 0.58, 0.635, 0.765)
-//! and `menu_button_color_at(...)`, while pressed, resting and inactive
-//! buttons keep their exact `btn_color` values; the same button's label
+//! the pure guarded cubic-smoothstep-eased `menu_button_pulse_color_eased(t)`
+//! helper (non-finite time falls back to the base hover colour; t = 0
+//! midpoint 0.58, 0.635, 0.765) and `menu_button_color_at_eased(...)`,
+//! while pressed, resting and inactive buttons keep their exact `btn_color`
+//! values; the same button's label
 //! text also warms in sync from its spawn colour toward the warm
 //! sunlit-cream crest `MENU_BTN_LABEL_CREST_RGB` (1.0, 0.93, 0.76) via the
-//! pure guarded `menu_button_label_pulse_color(base, t)` /
-//! `menu_button_label_color_at(base, active, selected, hovered, pressed, t)`
-//! helpers (non-finite time returns the base colour; s = 0.5 + 0.5 * sin(t *
-//! 4.0); t = 0 midpoint 1.0, 0.965, 0.88 for a white base; alpha preserved;
-//! per-channel bounded between base and crest), written per frame in
-//! `style_menu_button_labels` only when it changed, while pressed, resting
-//! and inactive buttons keep their exact spawn label colour, UiClick sound
+//! pure guarded cubic-smoothstep-eased
+//! `menu_button_label_pulse_color_eased(base, t)` /
+//! `menu_button_label_color_at_eased(base, active, selected, hovered,
+//! pressed, t)` helpers (non-finite time returns the base colour; eased
+//! weight from sin(t * 4.0); t = 0 midpoint 1.0, 0.965, 0.88 for a white
+//! base; alpha preserved; per-channel bounded between base and crest), written
+//! per frame in `style_menu_button_labels` only when it changed, while
+//! pressed, resting and inactive buttons keep their exact spawn label
+//! colour; the legacy raw `menu_button_pulse_scale`,
+//! `menu_button_pulse_color`, `menu_button_animated_scale`,
+//! `menu_button_color_at`, `menu_button_label_pulse_color` and
+//! `menu_button_label_color_at` helpers stay unchanged for compatibility
+//! and tests, UiClick sound
 //! on pointer
 //! activation and on Enter/Space/ArrowLeft/ArrowRight keyboard activations
 //! (Esc stays silent), soft UiHover tick on pointer entry and on keyboard
@@ -1759,7 +1769,9 @@ pub const MENU_BTN_SCALE_PRESSED: f32 = 0.97;
 /// Fractional breathing amplitude of the hovered / keyboard-selected menu
 /// button pulse: active hovered-or-selected unpressed buttons breathe
 /// between `1.0 - MENU_BTN_PULSE_AMP` (0.98x) and `1.0 + MENU_BTN_PULSE_AMP`
-/// (1.02x) around their hover scale via [`menu_button_pulse_scale`].
+/// (1.02x) around their hover scale via the cubic-smoothstep-eased
+/// [`menu_button_pulse_scale_eased`] runtime helper (legacy raw
+/// [`menu_button_pulse_scale`] unchanged).
 pub const MENU_BTN_PULSE_AMP: f32 = 0.02;
 /// Angular rate (radians per second) of the hovered / keyboard-selected menu
 /// button breathing pulse (~1.57 s per full cycle at 4.0 rad/s).
@@ -1799,12 +1811,14 @@ pub fn menu_button_scale(active: bool, selected: bool, hovered: bool, pressed: b
     }
 }
 
-/// Breathing scale multiplier for a hovered / keyboard-selected menu button
-/// at time `t` seconds: `1.0 + MENU_BTN_PULSE_AMP * sin(t *
+/// Legacy raw breathing scale multiplier for a hovered / keyboard-selected
+/// menu button at time `t` seconds: `1.0 + MENU_BTN_PULSE_AMP * sin(t *
 /// MENU_BTN_PULSE_RAD_PER_S)` (non-finite `t` returns 1.0). Bounded
 /// `[1.0 - MENU_BTN_PULSE_AMP, 1.0 + MENU_BTN_PULSE_AMP]` (0.98..=1.02),
 /// positive, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, finite and
-/// deterministic. Pure.
+/// deterministic. Unchanged for compatibility and tests; runtime uses
+/// [`menu_button_pulse_scale_eased`]. Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_pulse_scale(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -1812,16 +1826,19 @@ pub fn menu_button_pulse_scale(t: f32) -> f32 {
     1.0 + MENU_BTN_PULSE_AMP * (t * MENU_BTN_PULSE_RAD_PER_S).sin()
 }
 
-/// Breathing fill colour for a hovered / keyboard-selected unpressed active
-/// menu button at time `t` seconds, synced to the same sine phase as
-/// [`menu_button_pulse_scale`]: non-finite `t` returns the base hover fill
-/// [`MENU_BTN_HOVER_RGB`] exactly; otherwise `s = 0.5 + 0.5 * sin(t *
+/// Legacy raw breathing fill colour for a hovered / keyboard-selected
+/// unpressed active menu button at time `t` seconds, synced to the same sine
+/// phase as [`menu_button_pulse_scale`]: non-finite `t` returns the base hover
+/// fill [`MENU_BTN_HOVER_RGB`] exactly; otherwise `s = 0.5 + 0.5 * sin(t *
 /// MENU_BTN_PULSE_RAD_PER_S)` and each sRGB channel interpolates linearly
 /// from [`MENU_BTN_HOVER_RGB`] (s = 0, pulse trough) to
 /// [`MENU_BTN_HOVER_CREST_RGB`] (s = 1, pulse crest, in step with the scale
 /// crest), so t = 0 sits at the midpoint (0.58, 0.635, 0.765). Always
 /// opaque, finite, each channel bounded between base and crest, periodic
-/// with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic. Pure.
+/// with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic. Unchanged for
+/// compatibility and tests; runtime uses [`menu_button_pulse_color_eased`].
+/// Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_pulse_color(t: f32) -> Color {
     if !t.is_finite() {
         return Color::srgb(
@@ -1838,13 +1855,15 @@ pub fn menu_button_pulse_color(t: f32) -> Color {
     )
 }
 
-/// Final animated scale for a menu button at time `t` seconds: the static
-/// [`menu_button_scale`]`(active, selected, hovered, pressed)` multiplied by
-/// [`menu_button_pulse_scale`]`(t)` only while the button is on the active
-/// screen, unpressed and hovered or keyboard-selected (`active && (selected
-/// || hovered) && !pressed`); every other combination (inactive, rest,
-/// pressed) returns the static scale exactly. Always finite and positive,
-/// deterministic. Pure.
+/// Legacy raw final animated scale for a menu button at time `t` seconds: the
+/// static [`menu_button_scale`]`(active, selected, hovered, pressed)`
+/// multiplied by [`menu_button_pulse_scale`]`(t)` only while the button is on
+/// the active screen, unpressed and hovered or keyboard-selected (`active &&
+/// (selected || hovered) && !pressed`); every other combination (inactive,
+/// rest, pressed) returns the static scale exactly. Always finite and
+/// positive, deterministic. Unchanged for compatibility and tests; runtime
+/// uses [`menu_button_animated_scale_eased`]. Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_animated_scale(
     active: bool,
     selected: bool,
@@ -1874,12 +1893,15 @@ pub fn menu_button_nudge_px(active: bool, selected: bool, hovered: bool, pressed
     }
 }
 
-/// Final fill colour for a menu button at time `t` seconds: the active
-/// hovered-or-selected unpressed combination (`active && (selected ||
+/// Legacy raw final fill colour for a menu button at time `t` seconds: the
+/// active hovered-or-selected unpressed combination (`active && (selected ||
 /// hovered) && !pressed`) returns [`menu_button_pulse_color`]`(t)`, while
 /// every other combination (inactive, rest, pressed) returns the unchanged
 /// [`btn_color`]`(false, selected, hovered, pressed)` value exactly (normal,
-/// hover or pressed fill). Always opaque, finite, deterministic. Pure.
+/// hover or pressed fill). Always opaque, finite, deterministic. Unchanged
+/// for compatibility and tests; runtime uses [`menu_button_color_at_eased`].
+/// Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_color_at(
     active: bool,
     selected: bool,
@@ -1894,16 +1916,19 @@ pub fn menu_button_color_at(
     }
 }
 
-/// Breathing label colour for a hovered / keyboard-selected unpressed active
-/// menu button at time `t` seconds: non-finite `t` returns `base` exactly
-/// (no pulse); otherwise `s = 0.5 + 0.5 * sin(t * MENU_BTN_PULSE_RAD_PER_S)`
-/// and each sRGB channel interpolates linearly from `base` (s = 0, pulse
-/// trough) to [`MENU_BTN_LABEL_CREST_RGB`] (s = 1, pulse crest, in step with
-/// the scale and fill pulses), preserving `base`'s alpha, so a white label
-/// sits at the midpoint (1.0, 0.965, 0.88) at t = 0 and warms to sunlit
-/// cream at the crest. Always finite, each channel bounded between base and
-/// crest, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic.
-/// Pure.
+/// Legacy raw breathing label colour for a hovered / keyboard-selected
+/// unpressed active menu button at time `t` seconds: non-finite `t` returns
+/// `base` exactly (no pulse); otherwise `s = 0.5 + 0.5 * sin(t *
+/// MENU_BTN_PULSE_RAD_PER_S)` and each sRGB channel interpolates linearly
+/// from `base` (s = 0, pulse trough) to [`MENU_BTN_LABEL_CREST_RGB`] (s = 1,
+/// pulse crest, in step with the scale and fill pulses), preserving `base`'s
+/// alpha, so a white label sits at the midpoint (1.0, 0.965, 0.88) at t = 0
+/// and warms to sunlit cream at the crest. Always finite, each channel
+/// bounded between base and crest, periodic with
+/// `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic. Unchanged for
+/// compatibility and tests; runtime uses
+/// [`menu_button_label_pulse_color_eased`]. Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_label_pulse_color(base: Color, t: f32) -> Color {
     if !t.is_finite() {
         return base;
@@ -1918,11 +1943,14 @@ pub fn menu_button_label_pulse_color(base: Color, t: f32) -> Color {
     )
 }
 
-/// Final label colour for a menu button at time `t` seconds: the active
-/// hovered-or-selected unpressed combination (`active && (selected ||
+/// Legacy raw final label colour for a menu button at time `t` seconds: the
+/// active hovered-or-selected unpressed combination (`active && (selected ||
 /// hovered) && !pressed`) returns [`menu_button_label_pulse_color`]`(base,
 /// t)`, while every other combination (inactive, rest, pressed) returns
-/// `base` exactly. Always finite and deterministic. Pure.
+/// `base` exactly. Always finite and deterministic. Unchanged for
+/// compatibility and tests; runtime uses
+/// [`menu_button_label_color_at_eased`]. Pure.
+#[allow(dead_code)] // legacy raw menu button pulse helper kept for compatibility and tests
 pub fn menu_button_label_color_at(
     base: Color,
     active: bool,
@@ -1933,6 +1961,148 @@ pub fn menu_button_label_color_at(
 ) -> Color {
     if active && (selected || hovered) && !pressed {
         menu_button_label_pulse_color(base, t)
+    } else {
+        base
+    }
+}
+
+/// Cubic-smoothstep-eased breathing scale multiplier for a hovered /
+/// keyboard-selected menu button at time `t` seconds: non-finite `t` returns
+/// 1.0; otherwise `w = (0.5 + 0.5 * sin(t * MENU_BTN_PULSE_RAD_PER_S))
+/// .clamp(0.0, 1.0)`, `e = w * w * (3.0 - 2.0 * w)` and the result is
+/// `1.0 + MENU_BTN_PULSE_AMP * (2.0 * e - 1.0)`. Has zero slope at the crest
+/// and trough and moves faster through the shoulders than the legacy raw
+/// [`menu_button_pulse_scale`], while matching it at the crest (1.02),
+/// trough (0.98) and crossings (1.0 at t = 0). Bounded `0.98..=1.02`,
+/// positive, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, finite and
+/// deterministic. Pure.
+pub fn menu_button_pulse_scale_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * MENU_BTN_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    1.0 + MENU_BTN_PULSE_AMP * (2.0 * e - 1.0)
+}
+
+/// Cubic-smoothstep-eased breathing fill colour for a hovered /
+/// keyboard-selected unpressed active menu button at time `t` seconds:
+/// non-finite `t` returns the base hover fill [`MENU_BTN_HOVER_RGB`] exactly
+/// (same fallback as the legacy raw [`menu_button_pulse_color`]); otherwise
+/// `w = (0.5 + 0.5 * sin(t * MENU_BTN_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` is
+/// mapped through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and each
+/// sRGB channel interpolates linearly from [`MENU_BTN_HOVER_RGB`] (e = 0,
+/// trough) to [`MENU_BTN_HOVER_CREST_RGB`] (e = 1, crest). Has zero slope at
+/// the crest and trough and faster shoulders than the legacy raw helper,
+/// while matching it at the crest, trough and crossings (t = 0 sits at the
+/// midpoint 0.58, 0.635, 0.765). Always opaque, finite, each channel bounded
+/// between base and crest, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`,
+/// deterministic. Pure.
+pub fn menu_button_pulse_color_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            MENU_BTN_HOVER_RGB[0],
+            MENU_BTN_HOVER_RGB[1],
+            MENU_BTN_HOVER_RGB[2],
+        );
+    }
+    let w = (0.5 + 0.5 * (t * MENU_BTN_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    Color::srgb(
+        MENU_BTN_HOVER_RGB[0] + (MENU_BTN_HOVER_CREST_RGB[0] - MENU_BTN_HOVER_RGB[0]) * e,
+        MENU_BTN_HOVER_RGB[1] + (MENU_BTN_HOVER_CREST_RGB[1] - MENU_BTN_HOVER_RGB[1]) * e,
+        MENU_BTN_HOVER_RGB[2] + (MENU_BTN_HOVER_CREST_RGB[2] - MENU_BTN_HOVER_RGB[2]) * e,
+    )
+}
+
+/// Cubic-smoothstep-eased final animated scale for a menu button at time `t`
+/// seconds: the same static [`menu_button_scale`]`(active, selected, hovered,
+/// pressed)` as the legacy raw wrapper multiplied by
+/// [`menu_button_pulse_scale_eased`]`(t)` only while the button is on the
+/// active screen, unpressed and hovered or keyboard-selected (`active &&
+/// (selected || hovered) && !pressed`); every other combination (inactive,
+/// rest, pressed) returns the static scale exactly. Always finite and
+/// positive, deterministic. Pure.
+pub fn menu_button_animated_scale_eased(
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> f32 {
+    let base = menu_button_scale(active, selected, hovered, pressed);
+    if active && (selected || hovered) && !pressed {
+        base * menu_button_pulse_scale_eased(t)
+    } else {
+        base
+    }
+}
+
+/// Cubic-smoothstep-eased final fill colour for a menu button at time `t`
+/// seconds: the active hovered-or-selected unpressed combination (`active &&
+/// (selected || hovered) && !pressed`) returns
+/// [`menu_button_pulse_color_eased`]`(t)`, while every other combination
+/// (inactive, rest, pressed) returns the unchanged [`btn_color`]`(false,
+/// selected, hovered, pressed)` value exactly (normal, hover or pressed
+/// fill). Always opaque, finite, deterministic. Pure.
+pub fn menu_button_color_at_eased(
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> Color {
+    if active && (selected || hovered) && !pressed {
+        menu_button_pulse_color_eased(t)
+    } else {
+        btn_color(false, selected, hovered, pressed)
+    }
+}
+
+/// Cubic-smoothstep-eased breathing label colour for a hovered /
+/// keyboard-selected unpressed active menu button at time `t` seconds:
+/// non-finite `t` returns `base` exactly; otherwise `w = (0.5 + 0.5 *
+/// sin(t * MENU_BTN_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` is mapped through the
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and each sRGB channel
+/// interpolates linearly from `base` (e = 0, trough) to
+/// [`MENU_BTN_LABEL_CREST_RGB`] (e = 1, crest), preserving `base`'s alpha
+/// exactly. Has zero slope at the crest and trough and faster shoulders than
+/// the legacy raw [`menu_button_label_pulse_color`], while matching it at the
+/// crest, trough and crossings (a white label sits at the midpoint 1.0,
+/// 0.965, 0.88 at t = 0). Always finite, each channel bounded between base
+/// and crest, periodic with `TAU / MENU_BTN_PULSE_RAD_PER_S`, deterministic.
+/// Pure.
+pub fn menu_button_label_pulse_color_eased(base: Color, t: f32) -> Color {
+    if !t.is_finite() {
+        return base;
+    }
+    let w = (0.5 + 0.5 * (t * MENU_BTN_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = smoothstep01(w);
+    let b = base.to_srgba();
+    Color::srgba(
+        b.red + (MENU_BTN_LABEL_CREST_RGB[0] - b.red) * e,
+        b.green + (MENU_BTN_LABEL_CREST_RGB[1] - b.green) * e,
+        b.blue + (MENU_BTN_LABEL_CREST_RGB[2] - b.blue) * e,
+        b.alpha,
+    )
+}
+
+/// Cubic-smoothstep-eased final label colour for a menu button at time `t`
+/// seconds: the active hovered-or-selected unpressed combination (`active &&
+/// (selected || hovered) && !pressed`) returns
+/// [`menu_button_label_pulse_color_eased`]`(base, t)`, while every other
+/// combination (inactive, rest, pressed) returns `base` exactly. Always
+/// finite and deterministic. Pure.
+pub fn menu_button_label_color_at_eased(
+    base: Color,
+    active: bool,
+    selected: bool,
+    hovered: bool,
+    pressed: bool,
+    t: f32,
+) -> Color {
+    if active && (selected || hovered) && !pressed {
+        menu_button_label_pulse_color_eased(base, t)
     } else {
         base
     }
@@ -3505,11 +3675,14 @@ pub fn hover_sound_edge(was_hovered: bool, now_hovered: bool, active_screen: boo
 /// bevy_ui_widgets-0.20.1 button.rs), giving the inset look.
 ///
 /// An active hovered or keyboard-selected unpressed button also gets a
-/// gentle time-based breathing pulse around its hover scale via
-/// [`menu_button_animated_scale`] / [`menu_button_pulse_scale`] and a
-/// synced 4 px rightward horizontal nudge via [`menu_button_nudge_px`];
-/// inactive, resting and pressed buttons keep their exact static scale and
-/// 0 px nudge.
+/// gentle time-based breathing pulse around its hover scale and fill via the
+/// cubic-smoothstep-eased runtime helpers [`menu_button_animated_scale_eased`]
+/// / [`menu_button_pulse_scale_eased`] and [`menu_button_color_at_eased`] /
+/// [`menu_button_pulse_color_eased`] (zero slope at the crest and trough,
+/// faster shoulders), plus a synced 4 px rightward horizontal nudge via
+/// [`menu_button_nudge_px`]; inactive, resting and pressed buttons keep their
+/// exact static scale, fill and 0 px nudge. The legacy raw helpers stay
+/// unchanged for compatibility and tests.
 ///
 /// Also emits one `SfxEvent::UiHover` tick when the pointer enters a
 /// button on the active screen. This system ticks pointer hover only
@@ -3542,10 +3715,10 @@ fn style_menu_buttons(
         // `primary` only tints the spawn-time resting fill; keep reading it
         // here so the component field stays live for clippy's dead-code lint.
         let _ = btn.primary;
-        *bg = BackgroundColor(menu_button_color_at(
+        *bg = BackgroundColor(menu_button_color_at_eased(
             active, selected, hovered.0, pressed, t,
         ));
-        let scale = menu_button_animated_scale(active, selected, hovered.0, pressed, t);
+        let scale = menu_button_animated_scale_eased(active, selected, hovered.0, pressed, t);
         let target = Vec2::splat(scale);
         if xf.scale != target {
             xf.scale = target;
@@ -3570,8 +3743,11 @@ fn style_menu_buttons(
 }
 
 /// Warm-pulse the label text of every active hovered or keyboard-selected
-/// unpressed menu button in step with the button scale/fill pulse via
-/// [`menu_button_label_color_at`], writing `TextColor` only when it changed;
+/// unpressed menu button in step with the button scale/fill pulse via the
+/// cubic-smoothstep-eased [`menu_button_label_color_at_eased`] /
+/// [`menu_button_label_pulse_color_eased`] helpers (zero slope at the crest
+/// and trough, faster shoulders; legacy raw helpers unchanged for
+/// compatibility and tests), writing `TextColor` only when it changed;
 /// pressed, resting and inactive labels keep their exact spawn colour.
 fn style_menu_button_labels(
     menu: Res<MenuState>,
@@ -3586,7 +3762,8 @@ fn style_menu_button_labels(
         };
         let active = menu.screen == btn.screen;
         let selected = active && menu.selected == btn.idx;
-        let want = menu_button_label_color_at(label.base, active, selected, hovered.0, pressed, t);
+        let want =
+            menu_button_label_color_at_eased(label.base, active, selected, hovered.0, pressed, t);
         if color.0 != want {
             color.0 = want;
         }
@@ -8515,6 +8692,460 @@ mod tests {
                         ));
                         assert_eq!(a, b, "not deterministic");
                         assert!((a[3] - 1.0).abs() < 1e-6, "alpha {a:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_pulse_eased_scale_and_color_match_legacy_at_peaks_and_guards_non_finite() {
+        let amp = MENU_BTN_PULSE_AMP;
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let min_scale = 1.0 - amp;
+        let max_scale = 1.0 + amp;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing_t = std::f32::consts::PI / rate;
+        let base = MENU_BTN_HOVER_RGB;
+        let crest = MENU_BTN_HOVER_CREST_RGB;
+
+        // Eased scale equals the legacy raw scale at crest, trough and both
+        // zero crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased = menu_button_pulse_scale_eased(t);
+            let legacy = menu_button_pulse_scale(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "scale peak/crossing t={t}: eased {eased} vs legacy {legacy}"
+            );
+        }
+        let crest_scale = menu_button_pulse_scale_eased(crest_t);
+        assert!(
+            (crest_scale - 1.02).abs() < 1e-6,
+            "scale crest {crest_scale}"
+        );
+        let trough_scale = menu_button_pulse_scale_eased(trough_t);
+        assert!(
+            (trough_scale - 0.98).abs() < 1e-6,
+            "scale trough {trough_scale}"
+        );
+        assert!((menu_button_pulse_scale_eased(0.0) - 1.0).abs() < 1e-6);
+        assert!((menu_button_pulse_scale_eased(crossing_t) - 1.0).abs() < 1e-5);
+
+        // Smoothstep shoulders: faster through the upper shoulder (eased >
+        // legacy) and lower shoulder (eased < legacy), still in bounds.
+        let upper_t = std::f32::consts::FRAC_PI_4 / rate;
+        let upper_eased = menu_button_pulse_scale_eased(upper_t);
+        let upper_legacy = menu_button_pulse_scale(upper_t);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper scale t={upper_t}: eased {upper_eased} not above legacy {upper_legacy}"
+        );
+        assert!(
+            upper_eased <= max_scale + 1e-5,
+            "upper scale out of bounds: {upper_eased}"
+        );
+        let lower_t = -std::f32::consts::FRAC_PI_4 / rate;
+        let lower_eased = menu_button_pulse_scale_eased(lower_t);
+        let lower_legacy = menu_button_pulse_scale(lower_t);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower scale t={lower_t}: eased {lower_eased} not below legacy {lower_legacy}"
+        );
+        assert!(
+            lower_eased >= min_scale - 1e-5,
+            "lower scale out of bounds: {lower_eased}"
+        );
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                menu_button_pulse_scale_eased(bad),
+                1.0,
+                "scale fallback t={bad}"
+            );
+        }
+
+        // Eased fill colour equals the legacy raw colour within tolerance per
+        // sRGBA channel at peaks and crossings.
+        for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+            let eased = rgba(menu_button_pulse_color_eased(t));
+            let legacy = rgba(menu_button_pulse_color(t));
+            for ch in 0..4 {
+                assert!(
+                    (eased[ch] - legacy[ch]).abs() < 1e-5,
+                    "color t={t} ch {ch}: eased {} vs legacy {}",
+                    eased[ch],
+                    legacy[ch]
+                );
+            }
+        }
+        let color_crest = rgba(menu_button_pulse_color_eased(crest_t));
+        assert!(
+            rgb_close(color_crest, crest, 1e-5),
+            "crest: {color_crest:?}"
+        );
+        let color_trough = rgba(menu_button_pulse_color_eased(trough_t));
+        assert!(
+            rgb_close(color_trough, base, 1e-5),
+            "trough: {color_trough:?}"
+        );
+        let color_zero = rgba(menu_button_pulse_color_eased(0.0));
+        assert!(
+            rgb_close(color_zero, [0.58, 0.635, 0.765], 1e-5),
+            "t=0: {color_zero:?}"
+        );
+
+        // Smoothstep shoulders: upper eased channels >= legacy, bounded by
+        // crest; lower <= legacy, bounded by base.
+        let upper_color = rgba(menu_button_pulse_color_eased(upper_t));
+        let upper_color_legacy = rgba(menu_button_pulse_color(upper_t));
+        for ch in 0..3 {
+            assert!(
+                upper_color[ch] >= upper_color_legacy[ch] - 1e-6,
+                "upper color ch {ch}: {} < legacy {}",
+                upper_color[ch],
+                upper_color_legacy[ch]
+            );
+            assert!(
+                upper_color[ch] <= crest[ch] + 1e-5,
+                "upper color ch {ch}: {} > crest {}",
+                upper_color[ch],
+                crest[ch]
+            );
+        }
+        let lower_color = rgba(menu_button_pulse_color_eased(lower_t));
+        let lower_color_legacy = rgba(menu_button_pulse_color(lower_t));
+        for ch in 0..3 {
+            assert!(
+                lower_color[ch] <= lower_color_legacy[ch] + 1e-6,
+                "lower color ch {ch}: {} > legacy {}",
+                lower_color[ch],
+                lower_color_legacy[ch]
+            );
+            assert!(
+                lower_color[ch] >= base[ch] - 1e-5,
+                "lower color ch {ch}: {} < base {}",
+                lower_color[ch],
+                base[ch]
+            );
+        }
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = rgba(menu_button_pulse_color_eased(bad));
+            assert!(
+                rgb_close(got, base, 1e-6),
+                "color fallback t={bad}: {got:?}"
+            );
+        }
+
+        // Sweep: finite, bounded, deterministic.
+        for i in 0..=100 {
+            let t = i as f32;
+            let scale = menu_button_pulse_scale_eased(t);
+            let scale_again = menu_button_pulse_scale_eased(t);
+            assert!(scale.is_finite() && scale > 0.0, "bad scale t={t}: {scale}");
+            assert!(
+                (min_scale - 1e-5..=max_scale + 1e-5).contains(&scale),
+                "scale out of bounds t={t}: {scale}"
+            );
+            assert_eq!(
+                scale.to_bits(),
+                scale_again.to_bits(),
+                "scale not deterministic t={t}"
+            );
+            let color = rgba(menu_button_pulse_color_eased(t));
+            let color_again = rgba(menu_button_pulse_color_eased(t));
+            assert_eq!(color, color_again, "color not deterministic t={t}");
+            for (ch, v) in color.iter().enumerate() {
+                assert!(v.is_finite(), "non-finite color ch {ch} t={t}");
+            }
+            assert!((color[3] - 1.0).abs() < 1e-6, "alpha t={t}: {color:?}");
+            for (g, (lo, hi)) in color.iter().zip(base.iter().zip(crest.iter())) {
+                let low = lo.min(*hi) - 1e-5;
+                let high = lo.max(*hi) + 1e-5;
+                assert!(*g >= low && *g <= high, "t={t}: {g} not in {low}..={high}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_animated_scale_and_color_eased_preserve_gating() {
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing_t = std::f32::consts::PI / rate;
+        let times = [
+            0.0_f32,
+            crest_t,
+            trough_t,
+            crossing_t,
+            std::f32::consts::FRAC_PI_4 / rate,
+            -std::f32::consts::FRAC_PI_4 / rate,
+            0.37,
+            f32::NAN,
+        ];
+        for active in [false, true] {
+            for selected in [false, true] {
+                for hovered in [false, true] {
+                    for pressed in [false, true] {
+                        let base_scale = menu_button_scale(active, selected, hovered, pressed);
+                        let static_color = rgba(btn_color(false, selected, hovered, pressed));
+                        let breathing = active && (selected || hovered) && !pressed;
+                        for t in times {
+                            let got_scale = menu_button_animated_scale_eased(
+                                active, selected, hovered, pressed, t,
+                            );
+                            let got_color = rgba(menu_button_color_at_eased(
+                                active, selected, hovered, pressed, t,
+                            ));
+                            let legacy_scale =
+                                menu_button_animated_scale(active, selected, hovered, pressed, t);
+                            let legacy_color =
+                                rgba(menu_button_color_at(active, selected, hovered, pressed, t));
+                            // Determinism.
+                            assert_eq!(
+                                got_scale.to_bits(),
+                                menu_button_animated_scale_eased(
+                                    active, selected, hovered, pressed, t
+                                )
+                                .to_bits(),
+                                "scale not deterministic"
+                            );
+                            assert_eq!(
+                                got_color,
+                                rgba(menu_button_color_at_eased(
+                                    active, selected, hovered, pressed, t
+                                )),
+                                "color not deterministic"
+                            );
+                            assert!(got_scale.is_finite() && got_scale > 0.0);
+                            assert!((got_color[3] - 1.0).abs() < 1e-6);
+                            if breathing {
+                                let want_scale = base_scale * menu_button_pulse_scale_eased(t);
+                                assert!(
+                                    (got_scale - want_scale).abs() < 1e-6,
+                                    "breathing scale a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}: {got_scale} vs {want_scale}"
+                                );
+                                assert_eq!(
+                                    got_color,
+                                    rgba(menu_button_pulse_color_eased(t)),
+                                    "breathing color a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}"
+                                );
+                                for peak_t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+                                    let eased_s = menu_button_animated_scale_eased(
+                                        active, selected, hovered, pressed, peak_t,
+                                    );
+                                    let raw_s = menu_button_animated_scale(
+                                        active, selected, hovered, pressed, peak_t,
+                                    );
+                                    assert!(
+                                        (eased_s - raw_s).abs() < 1e-5,
+                                        "scale parity t={peak_t}: {eased_s} vs {raw_s}"
+                                    );
+                                    let eased_c = rgba(menu_button_color_at_eased(
+                                        active, selected, hovered, pressed, peak_t,
+                                    ));
+                                    let raw_c = rgba(menu_button_color_at(
+                                        active, selected, hovered, pressed, peak_t,
+                                    ));
+                                    for ch in 0..4 {
+                                        assert!(
+                                            (eased_c[ch] - raw_c[ch]).abs() < 1e-5,
+                                            "color parity t={peak_t} ch {ch}"
+                                        );
+                                    }
+                                }
+                            } else {
+                                assert_eq!(
+                                    got_scale.to_bits(),
+                                    base_scale.to_bits(),
+                                    "static scale changed a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}"
+                                );
+                                assert_eq!(
+                                    got_color, static_color,
+                                    "static color changed a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}"
+                                );
+                                assert_eq!(
+                                    got_scale.to_bits(),
+                                    legacy_scale.to_bits(),
+                                    "legacy scale mismatch a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}"
+                                );
+                                assert_eq!(
+                                    got_color, legacy_color,
+                                    "legacy color mismatch a={active} s={selected} h={hovered} \
+                                     p={pressed} t={t}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_button_label_pulse_eased_matches_legacy_and_preserves_alpha() {
+        let rate = MENU_BTN_PULSE_RAD_PER_S;
+        let crest_t = std::f32::consts::FRAC_PI_2 / rate;
+        let trough_t = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing_t = std::f32::consts::PI / rate;
+        let upper_t = std::f32::consts::FRAC_PI_4 / rate;
+        let lower_t = -std::f32::consts::FRAC_PI_4 / rate;
+        let crest = MENU_BTN_LABEL_CREST_RGB;
+        let bases = [
+            Color::WHITE,
+            Color::srgba(0.8, 0.7, 0.5, 0.6),
+            Color::srgb(0.5, 0.5, 0.5),
+        ];
+        for base in bases {
+            let b = base.to_srgba();
+            let base_srgb = [b.red, b.green, b.blue];
+            // Parity with the legacy raw helper at crest, trough and crossings.
+            for t in [crest_t, trough_t, 0.0_f32, crossing_t] {
+                let eased = rgba(menu_button_label_pulse_color_eased(base, t));
+                let legacy = rgba(menu_button_label_pulse_color(base, t));
+                for ch in 0..4 {
+                    assert!(
+                        (eased[ch] - legacy[ch]).abs() < 1e-5,
+                        "label t={t} ch {ch}: eased {} vs legacy {}",
+                        eased[ch],
+                        legacy[ch]
+                    );
+                }
+                assert_eq!(eased[3], b.alpha, "alpha changed at t={t}");
+            }
+            // Smoothstep shoulders move faster toward the crest (upper) and
+            // toward the base (lower), per channel direction.
+            let upper = rgba(menu_button_label_pulse_color_eased(base, upper_t));
+            let upper_legacy = rgba(menu_button_label_pulse_color(base, upper_t));
+            let lower = rgba(menu_button_label_pulse_color_eased(base, lower_t));
+            let lower_legacy = rgba(menu_button_label_pulse_color(base, lower_t));
+            for ch in 0..3 {
+                let toward_crest = crest[ch] - base_srgb[ch];
+                if toward_crest >= 0.0 {
+                    assert!(
+                        upper[ch] >= upper_legacy[ch] - 1e-6,
+                        "upper label ch {ch}: {} < legacy {}",
+                        upper[ch],
+                        upper_legacy[ch]
+                    );
+                    assert!(
+                        upper[ch] <= crest[ch] + 1e-5,
+                        "upper label ch {ch}: {} > crest {}",
+                        upper[ch],
+                        crest[ch]
+                    );
+                    assert!(
+                        lower[ch] <= lower_legacy[ch] + 1e-6,
+                        "lower label ch {ch}: {} > legacy {}",
+                        lower[ch],
+                        lower_legacy[ch]
+                    );
+                    assert!(
+                        lower[ch] >= base_srgb[ch] - 1e-5,
+                        "lower label ch {ch}: {} < base {}",
+                        lower[ch],
+                        base_srgb[ch]
+                    );
+                } else {
+                    assert!(
+                        upper[ch] <= upper_legacy[ch] + 1e-6,
+                        "upper label ch {ch}: {} > legacy {}",
+                        upper[ch],
+                        upper_legacy[ch]
+                    );
+                    assert!(
+                        upper[ch] >= crest[ch] - 1e-5,
+                        "upper label ch {ch}: {} < crest {}",
+                        upper[ch],
+                        crest[ch]
+                    );
+                    assert!(
+                        lower[ch] >= lower_legacy[ch] - 1e-6,
+                        "lower label ch {ch}: {} < legacy {}",
+                        lower[ch],
+                        lower_legacy[ch]
+                    );
+                    assert!(
+                        lower[ch] <= base_srgb[ch] + 1e-5,
+                        "lower label ch {ch}: {} > base {}",
+                        lower[ch],
+                        base_srgb[ch]
+                    );
+                }
+            }
+            // Non-finite time returns base exactly.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = menu_button_label_pulse_color_eased(base, bad);
+                assert_eq!(rgba(got), rgba(base), "label fallback t={bad}");
+            }
+            // Sweep: finite, bounded, deterministic, alpha preserved.
+            for i in 0..=100 {
+                let t = i as f32;
+                let got = rgba(menu_button_label_pulse_color_eased(base, t));
+                let again = rgba(menu_button_label_pulse_color_eased(base, t));
+                assert_eq!(got, again, "label not deterministic t={t}");
+                assert_eq!(got[3], b.alpha, "label alpha t={t}");
+                for (ch, v) in got.iter().enumerate() {
+                    assert!(v.is_finite(), "non-finite label ch {ch} t={t}");
+                    if ch < 3 {
+                        let lo = base_srgb[ch].min(crest[ch]) - 1e-5;
+                        let hi = base_srgb[ch].max(crest[ch]) + 1e-5;
+                        assert!(
+                            *v >= lo && *v <= hi,
+                            "t={t} ch {ch}: {v} not in {lo}..={hi}"
+                        );
+                    }
+                }
+            }
+            // Full gating truth table for the final label colour wrapper.
+            for active in [false, true] {
+                for selected in [false, true] {
+                    for hovered in [false, true] {
+                        for pressed in [false, true] {
+                            let breathing = active && (selected || hovered) && !pressed;
+                            for t in [0.0_f32, crest_t, trough_t, crossing_t, f32::NAN] {
+                                let got = rgba(menu_button_label_color_at_eased(
+                                    base, active, selected, hovered, pressed, t,
+                                ));
+                                let legacy = rgba(menu_button_label_color_at(
+                                    base, active, selected, hovered, pressed, t,
+                                ));
+                                if breathing {
+                                    assert_eq!(
+                                        got,
+                                        rgba(menu_button_label_pulse_color_eased(base, t)),
+                                        "breathing label a={active} s={selected} h={hovered} \
+                                         p={pressed} t={t}"
+                                    );
+                                } else {
+                                    assert_eq!(
+                                        got,
+                                        rgba(base),
+                                        "static label changed a={active} s={selected} \
+                                         h={hovered} p={pressed} t={t}"
+                                    );
+                                    assert_eq!(
+                                        got, legacy,
+                                        "legacy label mismatch a={active} s={selected} \
+                                         h={hovered} p={pressed} t={t}"
+                                    );
+                                }
+                                assert_eq!(
+                                    got,
+                                    rgba(menu_button_label_color_at_eased(
+                                        base, active, selected, hovered, pressed, t
+                                    )),
+                                    "label not deterministic"
+                                );
+                            }
+                        }
                     }
                 }
             }
