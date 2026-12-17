@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1097)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1099)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8812,6 +8812,52 @@
   `vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low`
   added (existing vignette/eased/legacy tests pass unchanged; 2 tests
   added; 1052 tests at merge: 1050 baseline + 2).
+- **Gamepad reload, pickup and weapon cycle (#1099)**: `game.rs` usability
+  gap: controller players could move/look/fire/jump/slide/grapple/sprint
+  but had no reload button (R only), no loot pickup button (E only) and no
+  weapon cycle control (mouse wheel / Digit1-3 / Q only). Adds three
+  documented public pure helpers right after `gamepad_look_delta`:
+  `pub fn reload_input_pressed(key_reload: bool, pad_reload: bool,
+  menu_open: bool) -> bool` = `!menu_open && (key_reload || pad_reload)`
+  (manual reload edge from keyboard R and gamepad West, X on Xbox; any
+  open menu screen suppresses both; truth table `(false,false,false)` ->
+  false, the other three no-menu combinations -> true, all four
+  menu-open cases -> false); `pub fn interact_input_pressed(key_interact:
+  bool, pad_interact: bool) -> bool` = `key_interact || pad_interact`
+  (loot pickup edge from keyboard E and gamepad North, Y on Xbox; caller
+  keeps the existing `can_interact` gate of menu hidden + alive; OR truth
+  table and deterministic); `pub fn gamepad_weapon_cycle_steps(prev_pressed:
+  bool, next_pressed: bool) -> i32` = `next_pressed as i32 - prev_pressed
+  as i32` (+1 next = D-pad Right, -1 previous = D-pad Left, 0 when
+  neither or both pressed since opposite edges cancel; signum checks and
+  `cycle_weapon_index` wrap sanity `(len 3, 0, -1) -> Some(2)`, `(3, 2,
+  +1) -> Some(0)`). Runtime `fixed_tick` wiring: reload reads `pad_reload =
+  gamepads.iter().next().is_some_and(|p| p.just_pressed(GamepadButton::West))`
+  and gates the manual reload block with `reload_input_pressed(keys.just_pressed(bindings.reload),
+  pad_reload, menu_open)`, ammo-below-mag and `reloading <= 0.0` guards
+  and body (`local.reloading = weapon.reload_s`, `ReliableClientEvent::Reload`)
+  unchanged, auto-reload and reload audio unchanged; pickup inside `if
+  can_interact` reads `pad_interact = gamepads.iter().next().is_some_and(|p|
+  p.just_pressed(GamepadButton::North))` and tests
+  `interact_input_pressed(keys.just_pressed(KeyCode::KeyE), pad_interact)`
+  with unchanged nearest_loot/range check and `PickupLoot` send (HUD
+  `loot_pickup_prompt` unchanged, still `[E] Pick up ...`); weapon cycle
+  inside `if can_interact` computes `pad_cycle` from
+  `GamepadButton::DPadLeft`/`DPadRight` via `gamepad_weapon_cycle_steps`,
+  always drains wheel pending (`let wheel_steps = std::mem::take(&mut
+  scroll.pending); let steps = if pad_cycle != 0 { pad_cycle } else {
+  wheel_steps };`) so non-zero D-pad steps take precedence while wheel is
+  unchanged otherwise, and the existing `if can_interact && steps != 0`
+  block stays unchanged (one slot step per fixed tick via
+  `cycle_weapon_index`, optimistic `equip_weapon_locally`, `SfxEvent::Equip`,
+  `SwitchWeapon` request); D-pad edges are ignored in menus/death via
+  `can_interact`, and the else branch still clears `scroll.pending`.
+  Keyboard/mouse/wheel mappings and the Controls screen text are
+  unchanged; module header, constant/helper docs and `fixed_tick` comments
+  updated (gamepad look gate helpers/wiring unchanged). Tests
+  `gamepad_action_helpers_combine_key_and_pad_edges` and
+  `gamepad_weapon_cycle_steps_direction_and_cancel` added (existing tests
+  unchanged; 1054 tests at merge: 1052 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
