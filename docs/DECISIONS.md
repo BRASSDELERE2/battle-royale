@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1116)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1118)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9200,6 +9200,38 @@
   `PRESS A`, single-line, deterministic, length delta 11, printable ASCII)
   added; existing tests unchanged; 1069 tests at merge (1068 baseline +
   1).
+- **Gamepad scoreboard and help controls (#1118)**: `hud.rs` usability gap:
+  controller players could play and navigate menus, but could not open the
+  Tab-held scoreboard (no Tab on a controller) or toggle the in-game help
+  overlay (H only). Adds two documented public pure helpers: `pub fn
+  scoreboard_view_held(tab_held: bool, pad_select_held: bool) -> bool`
+  (~line 3197, right after the unchanged `scoreboard_visible`) returning
+  `tab_held || pad_select_held` (true while keyboard Tab or gamepad Select
+  is held; OR, both cancel never), feeding the unchanged
+  `scoreboard_visible` live-match rule; and `pub fn help_toggle_requested(key_help:
+  bool, pad_start: bool) -> bool` (~line 3301, right after
+  `help_overlay_text`) returning `key_help || pad_start` (true when the
+  rebindable help key or gamepad Start was just pressed; OR). Runtime
+  `update_hud` (~lines 8365-8394) reads the first gamepad entity once (`let
+  pad = gamepads.iter().next(); let pad_select_held =
+  pad.is_some_and(|p| p.pressed(GamepadButton::Select)); let pad_start =
+  pad.is_some_and(|p| p.just_pressed(GamepadButton::Start));`), computes
+  `show_board = scoreboard_visible(scoreboard_view_held(keys.pressed(KeyCode::Tab),
+  pad_select_held), local.lobby_state == 2) && !hide_hud` (~lines
+  8375-8378), and toggles the overlay with `if
+  help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
+  hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
+  gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
+  `None`, so keyboard behavior is identical; the menu/F10 hide gates,
+  `scoreboard_visible`, `help_overlay_text` (exact 5-line text) and gamepad
+  menu/gameplay mappings are unchanged. Module header docs (~lines 60-72)
+  updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
+  (~line 15385: helper truth table, determinism, composition with
+  `scoreboard_visible`: Select alone shows the scoreboard when live, not
+  when not live, neither held shows nothing) and
+  `gamepad_start_toggles_help_overlay_request` (~line 15429: helper truth
+  table, determinism, toggle simulation) added; existing scoreboard/help
+  tests unchanged; 1071 tests at merge (1069 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
