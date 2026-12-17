@@ -103,7 +103,9 @@ pad_select_held)`, OR, never cancels), and a gamepad Start just-pressed
 toggles the help overlay alongside the rebindable help key
 (`help_toggle_requested(key_help, pad_start) == (key_help || pad_start)`,
 OR). Both feed the unchanged `scoreboard_visible` live-match rule and help
-overlay state.
+overlay state. The Controls screen lists them (#1120) as `Gamepad info:
+Select: scoreboard / Start: help`, so controller players can discover the
+hold-Select scoreboard and Start help toggle in-game.
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -456,6 +458,42 @@ table, determinism, toggle simulation: Start opens help, no input leaves it
 open, help key closes it) added; existing scoreboard/help tests unchanged;
 1071 tests at merge (1069 baseline + 2).
 
+Controls screen gamepad utility info line (#1120): #1118 added the HUD
+gamepad controls (hold Select for the scoreboard, press Start to toggle the
+help overlay) but they were not listed on the Controls screen, so controller
+players could not discover them in-game. `controls_lines` in
+`crates/client/src/menu.rs` (~lines 214-239) now returns 19 fixed lines,
+adding ONE new entry (~line 235) immediately after the `Gamepad menus:
+D-pad navigate / Left-Right adjust / A select / B back` line (~line 234)
+and before `In-game keys: ...` (~line 236): `Gamepad info: Select:
+scoreboard / Start: help`. All existing lines/order are unchanged (Move,
+Jump, Slide, Sprint, Grapple, Fire, Reload, Weapons, Pick up, Scoreboard,
+Debug, Help, Mouse, Gamepad, Gamepad actions, Gamepad menus, Gamepad info,
+In-game keys, Screenshot). The doc comment above `controls_lines` (~lines
+202-213) now mentions the fixed gamepad utility actions line matching the
+HUD in `hud.rs` (hold Select for the scoreboard, press Start to toggle the
+help overlay) next to the existing notes (fixed in-game graphics/screenshot
+hotkeys, gamepad gameplay actions X reload/Y pickup/D-pad cycle, gamepad
+menu navigation, fixed-order/deterministic/one-entry-per-line/read-only).
+The Controls panel renders `controls_lines` joined in the auto-sized
+`panel_node()`, so the 19 lines fit without layout changes. No gameplay or
+HUD code changed; existing controls_lines tests
+(`controls_lines_lists_every_binding`,
+`controls_lines_document_gamepad_mapping`,
+`controls_lines_document_gamepad_actions`,
+`controls_lines_document_gamepad_menu_navigation`,
+`controls_lines_document_f12_screenshot`, etc.) pass unchanged. Test
+`controls_lines_document_gamepad_info_line` (~line 4503: const `LINE` =
+`Gamepad info: Select: scoreboard / Start: help`, default lines contain the
+exact line once plus tokens `Gamepad info:`, `Select: scoreboard`,
+`Start: help`; position immediately after the line starting with
+`Gamepad menus: ` and immediately before the line starting with `In-game
+keys: `; deterministic; single-line with no `\n` or `\r`; custom keyboard
+bindings (forward KeyI, back KeyK, left KeyJ, right KeyL, jump KeyU, slide
+KeyO, sprint ShiftLeft, grapple_alt KeyG, reload KeyR, debug F1, help KeyH)
+keep the exact fixed line and the same line count) added; 1072 tests at
+merge (1071 baseline + 1).
+
 ### Test matrices and knobs
 
 ```sh
@@ -717,8 +755,11 @@ Working, in the current build:
   and the fixed gamepad actions line (`Gamepad actions: X reload / Y pick
   up / D-pad Left/Right cycle weapons`, right after the gamepad mapping
   entry) plus the gamepad menus line (`Gamepad menus: D-pad navigate /
-  Left-Right adjust / A select / B back`, right after it; 18 lines total
-  in the auto-sized panel), and the
+  Left-Right adjust / A select / B back`, right after it) plus the gamepad
+  utility info line (`Gamepad info: Select: scoreboard / Start: help`,
+  #1120, right after `Gamepad menus:` and before `In-game keys:`; hold
+  Select for the scoreboard, press Start to toggle help; 19 lines total in
+  the auto-sized panel), and the
   main-menu footer hint line
   lists F11 fullscreen and F12 screenshot too; pressing F12 on any screen saves
   a numbered screenshot to `screenshots/shot_NNNN.png` (the directory is
@@ -5216,6 +5257,24 @@ Working, in the current build:
   and `gamepad_start_toggles_help_overlay_request` (~line 15429) added
   (existing scoreboard/help tests unchanged; 1071 tests at merge: 1069
   baseline + 2).
+- Controls screen gamepad utility info line (#1120): `crates/client/src/menu.rs`
+  `controls_lines` (~lines 214-239) now returns 19 fixed lines, adding one
+  entry (~line 235) immediately after the `Gamepad menus: D-pad navigate /
+  Left-Right adjust / A select / B back` line (~line 234) and before
+  `In-game keys: ...` (~line 236): `Gamepad info: Select: scoreboard /
+  Start: help`, making #1118's HUD gamepad controls (hold Select for the
+  scoreboard, press Start to toggle the help overlay) discoverable in-game.
+  Existing lines/order are unchanged; the doc comment (~lines 202-213)
+  mentions the fixed gamepad utility actions line matching `hud.rs` next to
+  the existing graphics/screenshot, gamepad gameplay actions, gamepad menu
+  navigation and fixed-order/deterministic/one-entry-per-line/read-only
+  notes; the auto-sized `panel_node()` Controls panel fits the 19 lines
+  without layout changes and no gameplay/HUD code changed. Existing
+  controls_lines tests pass unchanged; test
+  `controls_lines_document_gamepad_info_line` (~line 4503: exact line,
+  tokens, ordering after `Gamepad menus:` and before `In-game keys:`,
+  deterministic, single-line, custom keyboard bindings leave it fixed and
+  keep the same line count) added; 1072 tests at merge (1071 baseline + 1).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
