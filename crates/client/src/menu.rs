@@ -806,6 +806,11 @@ fn apply_quality_choice(q: &mut QualitySettings, p: &PersistedSettings) {
         // Pin: render.rs's adapter probe returns early once resolved,
         // so an explicit persisted choice survives it.
         q.adapter_resolved = true;
+        // Start from the preset's AA/scale defaults, matching the Settings
+        // Quality action's explicit-preset branch, so a partial file with
+        // no explicit aa/render_scale never keeps stale preset values.
+        q.aa_mode = crate::render::default_aa_for_preset(preset);
+        q.render_scale = shared::quality_preset(preset).render_scale;
     }
     if let Some(aa) = p.aa {
         q.aa_mode = aa.to_mode();
@@ -3996,6 +4001,83 @@ mod tests {
             ..Default::default()
         };
         assert!(s.describe().contains("fov=95deg"), "{}", s.describe());
+    }
+
+    #[test]
+    fn persisted_high_quality_applies_preset_aa_and_render_scale_defaults() {
+        let mut q = QualitySettings::default();
+        assert_eq!(q.preset, QualityPreset::Medium);
+        let persisted = PersistedSettings {
+            quality: QualityChoice::High,
+            ..Default::default()
+        };
+        apply_quality_choice(&mut q, &persisted);
+        assert_eq!(q.preset, QualityPreset::High);
+        assert_eq!(
+            q.aa_mode,
+            crate::render::default_aa_for_preset(QualityPreset::High)
+        );
+        assert_eq!(
+            q.render_scale,
+            shared::quality_preset(QualityPreset::High).render_scale
+        );
+        assert_eq!(q.aa_mode, AaMode::Taa);
+        assert_eq!(q.render_scale, 1.0);
+        assert!(q.adapter_resolved);
+    }
+
+    #[test]
+    fn persisted_low_quality_resets_stale_medium_aa_and_scale_to_low_defaults() {
+        let mut q = QualitySettings::default();
+        assert_eq!(q.preset, QualityPreset::Medium);
+        assert_eq!(q.aa_mode, AaMode::Taa);
+        assert!((q.render_scale - 0.85).abs() < 1e-6);
+        let persisted = PersistedSettings {
+            quality: QualityChoice::Low,
+            ..Default::default()
+        };
+        apply_quality_choice(&mut q, &persisted);
+        assert_eq!(q.preset, QualityPreset::Low);
+        assert_eq!(
+            q.aa_mode,
+            crate::render::default_aa_for_preset(QualityPreset::Low)
+        );
+        assert_eq!(q.aa_mode, AaMode::Smaa);
+        assert_eq!(
+            q.render_scale,
+            shared::quality_preset(QualityPreset::Low).render_scale
+        );
+        assert!((q.render_scale - 0.70).abs() < 1e-6);
+        assert!(q.adapter_resolved);
+    }
+
+    #[test]
+    fn persisted_aa_and_render_scale_overrides_win_and_auto_preserves_preset() {
+        let mut q = QualitySettings::default();
+        let high_override = PersistedSettings {
+            quality: QualityChoice::High,
+            aa: Some(AaChoice::Smaa),
+            render_scale: Some(0.75),
+            ..Default::default()
+        };
+        apply_quality_choice(&mut q, &high_override);
+        assert_eq!(q.preset, QualityPreset::High);
+        assert_eq!(q.aa_mode, AaMode::Smaa);
+        assert_eq!(q.render_scale, 0.75);
+        assert!(q.adapter_resolved);
+
+        let mut auto_q = QualitySettings::default();
+        let auto_override = PersistedSettings {
+            quality: QualityChoice::Auto,
+            aa: Some(AaChoice::Fxaa),
+            render_scale: Some(1.25),
+            ..Default::default()
+        };
+        apply_quality_choice(&mut auto_q, &auto_override);
+        assert_eq!(auto_q.preset, QualityPreset::Medium);
+        assert_eq!(auto_q.aa_mode, AaMode::Fxaa);
+        assert_eq!(auto_q.render_scale, 1.25);
+        assert!(!auto_q.adapter_resolved);
     }
 
     #[test]
