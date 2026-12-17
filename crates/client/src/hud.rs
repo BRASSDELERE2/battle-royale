@@ -198,8 +198,11 @@
 //!   (`local.interact_prompt` non-empty) the subline colour switches to a
 //!   gentle breathing pulse between [`INTERACT_PROMPT_BASE_RGB`] (cool pale
 //!   blue-white trough) and [`INTERACT_PROMPT_CREST_RGB`] (warm pale gold
-//!   crest) at [`INTERACT_PROMPT_PULSE_RAD_PER_S`] rad/s via
-//!   [`interact_prompt_color`] (non-finite `t` rests at the base trough); when
+//!   crest) at [`INTERACT_PROMPT_PULSE_RAD_PER_S`] rad/s via the cubic
+//!   smoothstep-eased [`interact_prompt_color_eased`] (legacy linear
+//!   [`interact_prompt_color`] kept unchanged for compatibility and tests;
+//!   non-finite `t` rests at the base trough), giving zero slope at the crest
+//!   and trough with faster shoulders; when
 //!   the prompt is empty the unchanged `ammo_sub_color_for` colours above
 //!   (reload amber, low-ammo pulse, resting steel-blue) apply.
 //! - Owned weapon slots: `LocalPlayer.owned_weapons` (server-synced, slot
@@ -690,8 +693,11 @@
 //!   ([`resume_hint_visible`]). While visible its warm amber
 //!   [`RESUME_HINT_RGB`] colour breathes gently in alpha between
 //!   [`RESUME_HINT_PULSE_MIN_ALPHA`] and full opacity at
-//!   [`RESUME_HINT_PULSE_RATE`] rad/s via [`resume_hint_alpha`] /
-//!   [`resume_hint_color`].
+//!   [`RESUME_HINT_PULSE_RATE`] rad/s via the cubic smoothstep-eased runtime
+//!   helpers [`resume_hint_alpha_eased`] / [`resume_hint_color_eased`]
+//!   (legacy raw [`resume_hint_alpha`] / [`resume_hint_color`] helpers stay
+//!   unchanged for compatibility and tests), giving zero slope at the crest
+//!   and trough with faster shoulders.
 //! - Reload progress bar under the crosshair: one pre-spawned pooled bar
 //!   (dark translucent backdrop root [`ReloadBarRoot`] + warm amber fill
 //!   child [`ReloadBarFill`], [`RELOAD_BAR_COLOR`]) shown only in a live
@@ -3303,6 +3309,37 @@ pub fn resume_hint_color(t: f32) -> Color {
         RESUME_HINT_RGB[1],
         RESUME_HINT_RGB[2],
         resume_hint_alpha(t),
+    )
+}
+
+/// Cubic smoothstep-eased opacity in `RESUME_HINT_PULSE_MIN_ALPHA..=1.0` for
+/// the cursor-unlocked resume hint at time `t` seconds, used by the runtime
+/// system: `w = (0.5 + 0.5 * sin(t * RESUME_HINT_PULSE_RATE)).clamp(0.0,
+/// 1.0)`, `e = w * w * (3.0 - 2.0 * w)`, returning
+/// `MIN + (1 - MIN) * e`. Matches the legacy [`resume_hint_alpha`] at the
+/// crest, trough and crossings but eases with zero slope at both extremes
+/// and faster shoulders. Non-finite `t` returns `1.0` (steady full opacity).
+/// Finite, bounded, periodic with `TAU / RESUME_HINT_PULSE_RATE` and
+/// deterministic. Pure.
+pub fn resume_hint_alpha_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * RESUME_HINT_PULSE_RATE).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    RESUME_HINT_PULSE_MIN_ALPHA + (1.0 - RESUME_HINT_PULSE_MIN_ALPHA) * e
+}
+
+/// Text colour for the cursor-unlocked resume hint at time `t` seconds on
+/// the cubic smoothstep-eased alpha curve: [`RESUME_HINT_RGB`] with alpha
+/// [`resume_hint_alpha_eased`]`(t)`. Always finite; non-finite `t` yields
+/// full opacity. Pure.
+pub fn resume_hint_color_eased(t: f32) -> Color {
+    Color::srgba(
+        RESUME_HINT_RGB[0],
+        RESUME_HINT_RGB[1],
+        RESUME_HINT_RGB[2],
+        resume_hint_alpha_eased(t),
     )
 }
 
@@ -6943,6 +6980,7 @@ pub fn ammo_sub_color_for(
 /// and warm pale gold with t = 0 at the midpoint (0.89, 0.915, 0.81). Always
 /// opaque, finite, each channel bounded between base and crest, periodic with
 /// `TAU / INTERACT_PROMPT_PULSE_RAD_PER_S`, deterministic. Pure.
+#[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests
 pub fn interact_prompt_color(t: f32) -> Color {
     if !t.is_finite() {
         return Color::srgb(
@@ -6959,6 +6997,39 @@ pub fn interact_prompt_color(t: f32) -> Color {
             + (INTERACT_PROMPT_CREST_RGB[1] - INTERACT_PROMPT_BASE_RGB[1]) * s,
         INTERACT_PROMPT_BASE_RGB[2]
             + (INTERACT_PROMPT_CREST_RGB[2] - INTERACT_PROMPT_BASE_RGB[2]) * s,
+    )
+}
+
+/// Cubic smoothstep-eased sRGB colour of the bottom-right ammo subline while
+/// the floor-loot interact prompt is showing, at time `t` seconds, used by
+/// the runtime HUD system: non-finite `t` returns the trough colour
+/// [`INTERACT_PROMPT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
+/// INTERACT_PROMPT_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`, `e = w * w * (3.0 -
+/// 2.0 * w)`, and each sRGB channel interpolates
+/// `BASE + (CREST - BASE) * e`, so the prompt line breathes between cool
+/// pale blue-white and warm pale gold with zero slope at the crest and
+/// trough and faster shoulders. Matches the legacy [`interact_prompt_color`]
+/// at the crest, trough and crossings with t = 0 at the midpoint
+/// (0.89, 0.915, 0.81). Always opaque, finite, each channel bounded between
+/// base and crest, periodic with `TAU / INTERACT_PROMPT_PULSE_RAD_PER_S`,
+/// deterministic. Pure.
+pub fn interact_prompt_color_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return Color::srgb(
+            INTERACT_PROMPT_BASE_RGB[0],
+            INTERACT_PROMPT_BASE_RGB[1],
+            INTERACT_PROMPT_BASE_RGB[2],
+        );
+    }
+    let w = (0.5 + 0.5 * (t * INTERACT_PROMPT_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    Color::srgb(
+        INTERACT_PROMPT_BASE_RGB[0]
+            + (INTERACT_PROMPT_CREST_RGB[0] - INTERACT_PROMPT_BASE_RGB[0]) * e,
+        INTERACT_PROMPT_BASE_RGB[1]
+            + (INTERACT_PROMPT_CREST_RGB[1] - INTERACT_PROMPT_BASE_RGB[1]) * e,
+        INTERACT_PROMPT_BASE_RGB[2]
+            + (INTERACT_PROMPT_CREST_RGB[2] - INTERACT_PROMPT_BASE_RGB[2]) * e,
     )
 }
 
@@ -9400,11 +9471,12 @@ fn update_hud(
             // Per-frame (not gated on the ~0.1 s text refresh) so the reload
             // amber, the per-weapon low-ammo pulse (tempo accelerated near
             // empty via ammo_t = t * ammo_pulse_urgency_scale) and the
-            // interact-prompt breathing pulse animate smoothly while the
-            // subline stays cached.
+            // interact-prompt breathing pulse (cubic smoothstep-eased colour
+            // curve via interact_prompt_color_eased) animate smoothly while
+            // the subline stays cached.
             if let Some(mut c) = color {
                 c.0 = if !local.interact_prompt.is_empty() {
-                    interact_prompt_color(t)
+                    interact_prompt_color_eased(t)
                 } else {
                     ammo_sub_color_for(
                         local.reloading > 0.0,
@@ -9688,8 +9760,12 @@ type WorldCameraQuery<'w, 's> = Query<
 /// HUD toggle off, cursor locked, not in a live match, or local player dead).
 /// While visible its text colour breathes gently in alpha between
 /// [`RESUME_HINT_PULSE_MIN_ALPHA`] and full opacity at
-/// [`RESUME_HINT_PULSE_RATE`] rad/s via [`resume_hint_color`] evaluated at
-/// the elapsed time (non-finite time falls back to full opacity). The colour
+/// [`RESUME_HINT_PULSE_RATE`] rad/s via the cubic smoothstep-eased
+/// [`resume_hint_color_eased`] evaluated at the elapsed time (zero slope at
+/// the crest and trough, faster shoulders; non-finite time falls back to
+/// full opacity). The legacy raw [`resume_hint_color`] helper stays
+/// unchanged for compatibility and tests (the spawn call still shares its
+/// midpoint colour). The colour
 /// write also runs while hidden and is harmless there; the visibility rule
 /// is unchanged.
 /// The label is selected via [`resume_hint_text`] from controller presence
@@ -9717,7 +9793,7 @@ fn update_resume_hint(
         .as_deref()
         .map_or((false, false), |l| (l.lobby_state == 2, l.state.alive));
     let visible = resume_hint_visible(menu_open, hud_hidden, locked, live, alive);
-    let color = resume_hint_color(time.elapsed_secs());
+    let color = resume_hint_color_eased(time.elapsed_secs());
     let label = resume_hint_text(gamepads.iter().next().is_some());
     for (mut vis, mut text_color, mut text) in &mut hints {
         *vis = if visible {
@@ -23086,6 +23162,132 @@ mod tests {
     }
 
     #[test]
+    fn interact_prompt_color_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::PI;
+
+        let base = INTERACT_PROMPT_BASE_RGB;
+        let crest = INTERACT_PROMPT_CREST_RGB;
+        let rate = INTERACT_PROMPT_PULSE_RAD_PER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let channels = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue]
+        };
+
+        // Crest, trough and crossings line up with the legacy raw helper
+        // (and hit crest RGB, base RGB and the midpoint respectively).
+        let want_mid = [0.89f32, 0.915, 0.81];
+        for (t, want) in [
+            (crest_t, crest),
+            (trough_t, base),
+            (0.0, want_mid),
+            (PI / rate, want_mid),
+        ] {
+            let got = channels(interact_prompt_color_eased(t));
+            let legacy = channels(interact_prompt_color(t));
+            for c in 0..3 {
+                assert!(
+                    (got[c] - legacy[c]).abs() <= 1e-5,
+                    "t={t} channel {c} eased {} vs legacy {}",
+                    got[c],
+                    legacy[c]
+                );
+                assert!(
+                    (got[c] - want[c]).abs() <= 1e-5,
+                    "t={t} channel {c} got {} want {}",
+                    got[c],
+                    want[c]
+                );
+            }
+        }
+
+        // Upper shoulder: smoothstep moves further toward the crest than the
+        // linear ramp, never past the crest.
+        let upper_t = 0.25 * PI / rate;
+        let upper = channels(interact_prompt_color_eased(upper_t));
+        let upper_legacy = channels(interact_prompt_color(upper_t));
+        for c in 0..3 {
+            if crest[c] >= base[c] {
+                assert!(
+                    upper[c] >= upper_legacy[c] && upper[c] <= crest[c] + 1e-6,
+                    "upper channel {c} eased {} legacy {} crest {}",
+                    upper[c],
+                    upper_legacy[c],
+                    crest[c]
+                );
+            } else {
+                assert!(
+                    upper[c] <= upper_legacy[c] && upper[c] >= crest[c] - 1e-6,
+                    "upper channel {c} eased {} legacy {} crest {}",
+                    upper[c],
+                    upper_legacy[c],
+                    crest[c]
+                );
+            }
+        }
+
+        // Lower shoulder: smoothstep stays closer to the trough than legacy.
+        let lower_t = -0.25 * PI / rate;
+        let lower = channels(interact_prompt_color_eased(lower_t));
+        let lower_legacy = channels(interact_prompt_color(lower_t));
+        for c in 0..3 {
+            if crest[c] >= base[c] {
+                assert!(
+                    lower[c] <= lower_legacy[c] && lower[c] >= base[c] - 1e-6,
+                    "lower channel {c} eased {} legacy {} base {}",
+                    lower[c],
+                    lower_legacy[c],
+                    base[c]
+                );
+            } else {
+                assert!(
+                    lower[c] >= lower_legacy[c] && lower[c] <= base[c] + 1e-6,
+                    "lower channel {c} eased {} legacy {} base {}",
+                    lower[c],
+                    lower_legacy[c],
+                    base[c]
+                );
+            }
+        }
+
+        // Non-finite times rest at the base trough, opaque.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = interact_prompt_color_eased(bad).to_srgba();
+            for (c, got) in [s.red, s.green, s.blue].into_iter().enumerate() {
+                assert!(
+                    (got - base[c]).abs() <= 1e-6,
+                    "bad t={bad} channel {c} got {got} want {}",
+                    base[c]
+                );
+            }
+            assert!(
+                (s.alpha - 1.0).abs() <= 1e-6,
+                "bad t={bad} alpha {}",
+                s.alpha
+            );
+        }
+
+        // Sweep: finite, opaque, bounded per channel and deterministic.
+        for i in 0..=100 {
+            let t = i as f32 * 0.05;
+            let a = interact_prompt_color_eased(t);
+            let b = interact_prompt_color_eased(t);
+            assert_eq!(a, b, "non-deterministic at t={t}");
+            let s = a.to_srgba();
+            for (c, ch) in [s.red, s.green, s.blue].into_iter().enumerate() {
+                let lo = base[c].min(crest[c]);
+                let hi = base[c].max(crest[c]);
+                assert!(
+                    ch.is_finite() && (lo - 1e-5..=hi + 1e-5).contains(&ch),
+                    "t={t} channel {c} = {ch} outside {lo}..{hi}"
+                );
+            }
+            assert!((s.alpha - 1.0).abs() <= 1e-6, "t={t} alpha {}", s.alpha);
+        }
+    }
+
+    #[test]
     fn weapon_slots_color_rests_steel_and_syncs_with_ammo_state() {
         let rest = WEAPON_SLOTS_COLOR;
         let reload_col = AMMO_RELOAD_COLOR;
@@ -27635,6 +27837,137 @@ mod tests {
                 assert!(ch.is_finite(), "t={t} channel {ch}");
             }
             assert_eq!(a, resume_hint_color(t), "t={t} not deterministic");
+        }
+    }
+
+    #[test]
+    fn resume_hint_alpha_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::PI;
+
+        let rate = RESUME_HINT_PULSE_RATE;
+        let min = RESUME_HINT_PULSE_MIN_ALPHA;
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+
+        // Crest, trough and crossings match the legacy curve exactly enough.
+        for (t, want) in [
+            (crest, 1.0f32),
+            (trough, min),
+            (0.0, 0.825),
+            (PI / rate, 0.825),
+        ] {
+            let eased = resume_hint_alpha_eased(t);
+            let legacy = resume_hint_alpha(t);
+            assert!(
+                (eased - legacy).abs() <= 1e-6,
+                "t={t} eased {eased} vs legacy {legacy}"
+            );
+            assert!(
+                (eased - want).abs() <= 1e-6,
+                "t={t} eased {eased} want {want}"
+            );
+        }
+
+        // Upper shoulder: smoothstep rises faster than the raw sine.
+        let upper_t = 0.25 * PI / rate;
+        let upper = resume_hint_alpha_eased(upper_t);
+        let upper_legacy = resume_hint_alpha(upper_t);
+        assert!(upper > upper_legacy, "upper {upper} vs {upper_legacy}");
+        assert!(upper <= 1.0, "upper {upper} above crest");
+
+        // Lower shoulder: smoothstep drops faster than the raw sine.
+        let lower_t = -0.25 * PI / rate;
+        let lower = resume_hint_alpha_eased(lower_t);
+        let lower_legacy = resume_hint_alpha(lower_t);
+        assert!(lower < lower_legacy, "lower {lower} vs {lower_legacy}");
+        assert!(lower >= min, "lower {lower} below trough {min}");
+
+        // Non-finite times guard to steady full opacity, exactly.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(resume_hint_alpha_eased(t), 1.0, "t={t}");
+        }
+
+        // Sweep 0..=150 steps: finite, bounded and deterministic.
+        for i in 0..=150 {
+            let t = i as f32 * 0.1;
+            let a = resume_hint_alpha_eased(t);
+            assert!(a.is_finite(), "t={t}");
+            assert!(
+                (min - 1e-5..=1.0 + 1e-5).contains(&a),
+                "t={t} alpha={a} out of [{min}, 1]"
+            );
+            assert_eq!(a, resume_hint_alpha_eased(t), "t={t} not deterministic");
+        }
+    }
+
+    #[test]
+    fn resume_hint_color_eased_matches_rgb_and_uses_eased_alpha() {
+        use std::f32::consts::PI;
+
+        let rate = RESUME_HINT_PULSE_RATE;
+        let min = RESUME_HINT_PULSE_MIN_ALPHA;
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+        let channels = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+
+        // Parity with the legacy colour at crest, trough and crossings.
+        for t in [crest, trough, 0.0, PI / rate] {
+            let got = channels(resume_hint_color_eased(t));
+            let legacy = channels(resume_hint_color(t));
+            for ch in 0..4 {
+                assert!(
+                    (got[ch] - legacy[ch]).abs() <= 1e-5,
+                    "t={t} channel {ch} eased {} vs legacy {}",
+                    got[ch],
+                    legacy[ch]
+                );
+            }
+        }
+
+        // Sweep: RGB is always the warm base colour, alpha follows the eased
+        // helper, bounded and deterministic.
+        for i in 0..=150 {
+            let t = i as f32 * 0.1;
+            let c = resume_hint_color_eased(t);
+            let s = c.to_srgba();
+            for (idx, got) in [s.red, s.green, s.blue].into_iter().enumerate() {
+                assert!(
+                    (got - RESUME_HINT_RGB[idx]).abs() <= 1e-6,
+                    "t={t} rgb[{idx}] {got} vs {}",
+                    RESUME_HINT_RGB[idx]
+                );
+            }
+            assert!(
+                (s.alpha - resume_hint_alpha_eased(t)).abs() <= 1e-6,
+                "t={t} alpha {} vs {}",
+                s.alpha,
+                resume_hint_alpha_eased(t)
+            );
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "t={t} channel {ch}");
+            }
+            assert!(
+                (min - 1e-5..=1.0 + 1e-5).contains(&s.alpha),
+                "t={t} alpha {} out of [{min}, 1]",
+                s.alpha
+            );
+            assert_eq!(c, resume_hint_color_eased(t), "t={t} not deterministic");
+        }
+
+        // Non-finite times yield the warm RGB at full opacity.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let s = resume_hint_color_eased(bad).to_srgba();
+            for (idx, got) in [s.red, s.green, s.blue].into_iter().enumerate() {
+                assert!(
+                    (got - RESUME_HINT_RGB[idx]).abs() <= 1e-6,
+                    "bad t={bad} rgb[{idx}] {got} vs {}",
+                    RESUME_HINT_RGB[idx]
+                );
+            }
+            assert_eq!(s.alpha, 1.0, "bad t={bad} alpha");
         }
     }
 
