@@ -276,26 +276,44 @@ impl ChunkStreamConfig {
 
     /// Should a chunk at XZ distance `dist_chunks` (chunk units from
     /// the camera chunk) be loaded? Inclusive of the load radius.
+    /// Non-finite (NaN, positive or negative infinity) or negative
+    /// distances return `false`. Valid finite non-negative distances
+    /// keep the inclusive load-radius behavior.
     /// Pure-core predicate (the spawn loop encodes the same radius
     /// via the desired disc); exercised by unit tests.
     #[allow(dead_code)]
     pub fn should_load(&self, dist_chunks: f32) -> bool {
+        if !dist_chunks.is_finite() || dist_chunks < 0.0 {
+            return false;
+        }
         dist_chunks <= self.load_radius_chunks as f32
     }
 
     /// Should a managed chunk at XZ distance `dist_chunks` be
-    /// unloaded? Strictly beyond the unload radius. Between the
+    /// unloaded? Strictly beyond the unload radius.
+    /// Non-finite (NaN, positive or negative infinity) or negative
+    /// distances return `false`. Valid finite non-negative distances
+    /// keep the strict unload-radius behavior. Between the
     /// load and unload radii neither predicate fires — that gap is
     /// the hysteresis band that prevents load/unload thrash when
     /// the camera hovers near the load boundary.
     pub fn should_unload(&self, dist_chunks: f32) -> bool {
+        if !dist_chunks.is_finite() || dist_chunks < 0.0 {
+            return false;
+        }
         dist_chunks > self.unload_radius_chunks as f32
     }
 
     /// True when `dist_chunks` is inside the hysteresis band:
-    /// too far to load, too near to unload.
+    /// too far to load, too near to unload. Non-finite (NaN,
+    /// positive or negative infinity) or negative distances return
+    /// `false`. Valid finite non-negative distances return true in
+    /// the open-closed band `(load_radius, unload_radius]`.
     #[allow(dead_code)]
     pub fn in_hysteresis_band(&self, dist_chunks: f32) -> bool {
+        if !dist_chunks.is_finite() || dist_chunks < 0.0 {
+            return false;
+        }
         !self.should_load(dist_chunks) && !self.should_unload(dist_chunks)
     }
 
@@ -1259,6 +1277,92 @@ mod tests {
         // Plan-derived Low defaults.
         assert_eq!(cfg.load_radius_chunks, 19); // ceil(150/8)
         assert_eq!(cfg.lod_distances_m, [50.0, 100.0, 150.0]);
+    }
+
+    #[test]
+    fn chunk_config_predicates_reject_non_finite_and_negative_distances() {
+        let cfg = ChunkStreamConfig::default();
+        let invalid = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.001,
+            -1.0,
+            -5.0,
+            -1.0e9,
+        ];
+        for _repeat in 0..2 {
+            for &d in &invalid {
+                assert!(!cfg.should_load(d), "must not load at invalid {d:?}");
+                assert!(!cfg.should_unload(d), "must not unload at invalid {d:?}");
+                assert!(
+                    !cfg.in_hysteresis_band(d),
+                    "invalid {d:?} must not be in hysteresis band"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chunk_config_predicates_preserve_valid_boundaries_and_band() {
+        let cfg = ChunkStreamConfig::default();
+        let neg_zero = f32::from_bits(0x8000_0000);
+        let cases = [
+            (0.0, (true, false, false)),
+            (neg_zero, (true, false, false)),
+            (10.0, (true, false, false)),
+            (19.0, (true, false, false)),
+            (19.0001, (false, false, true)),
+            (20.0, (false, false, true)),
+            (21.0, (false, false, true)),
+            (21.0001, (false, true, false)),
+            (100.0, (false, true, false)),
+        ];
+        for _repeat in 0..2 {
+            for &(d, expected) in &cases {
+                let got = (
+                    cfg.should_load(d),
+                    cfg.should_unload(d),
+                    cfg.in_hysteresis_band(d),
+                );
+                assert_eq!(got, expected, "predicate triple at {d:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn chunk_config_predicates_handle_custom_radii_and_zero_boundary() {
+        let cfg = ChunkStreamConfig {
+            load_radius_chunks: 0,
+            unload_radius_chunks: 2,
+            ..ChunkStreamConfig::default()
+        };
+        let cases = [
+            (0.0, (true, false, false)),
+            (0.5, (false, false, true)),
+            (2.0, (false, false, true)),
+            (2.5, (false, true, false)),
+            (-0.5, (false, false, false)),
+            (f32::NAN, (false, false, false)),
+        ];
+        for _repeat in 0..2 {
+            for &(d, expected) in &cases {
+                let got = (
+                    cfg.should_load(d),
+                    cfg.should_unload(d),
+                    cfg.in_hysteresis_band(d),
+                );
+                assert_eq!(got, expected, "custom-radius triple at {d:?}");
+            }
+        }
+        // Default cfg (load=19, unload=21) keeps its documented boundaries.
+        let default_cfg = ChunkStreamConfig::default();
+        assert_eq!(default_cfg.load_radius_chunks, 19);
+        assert_eq!(default_cfg.unload_radius_chunks, 21);
+        assert!(default_cfg.should_load(19.0));
+        assert!(!default_cfg.should_unload(21.0));
+        assert!(default_cfg.in_hysteresis_band(20.0));
+        assert!(default_cfg.should_unload(21.01));
     }
 
     #[test]
