@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1122)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1124)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1438,7 +1438,8 @@
   pins the exact line and the F4 CAS < F5 wireframe < F6 fog order while
   keeping the F2/F3/F4/F6/F10/F11 tokens; other controls tests unchanged.
 - **HUD help overlay graphics/audio line (#558)**: `help_overlay_text` in
-  `hud.rs` now returns five lines; the appended fifth line is exactly
+  `hud.rs` now returns five lines (seven since #1124, which adds two fixed
+  gamepad lines before the still-final gfx line); the appended fifth line is exactly
   `gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio
   debug` (double spaces between entries, matching the utility-key line).
   The existing four lines, rebindable placeholders and the
@@ -9223,8 +9224,9 @@
   hud.help_visible = !hud.help_visible; }` (~lines 8392-8394). A missing
   gamepad entity (keyboard/mouse-only setups and headless/test apps) yields
   `None`, so keyboard behavior is identical; the menu/F10 hide gates,
-  `scoreboard_visible`, `help_overlay_text` (exact 5-line text) and gamepad
-  menu/gameplay mappings are unchanged. Module header docs (~lines 60-72)
+  `scoreboard_visible`, `help_overlay_text` (exact 5-line text at #1118; now
+  7 lines since #1124) and gamepad menu/gameplay mappings are unchanged.
+  Module header docs (~lines 60-72)
   updated. Tests `gamepad_scoreboard_select_held_truth_table_and_visible`
   (~line 15385: helper truth table, determinism, composition with
   `scoreboard_visible`: Select alone shows the scoreboard when live, not
@@ -9272,6 +9274,34 @@
   variants 0..=5 for both alerts, PurchaseFail still
   `Some("sfx/error_001.ogg")`) added; existing audio tests pass unchanged;
   1073 tests at merge (1072 baseline + 1).
+- **Gamepad controls in the help overlay (#1124)**: `hud.rs` usability gap:
+  the in-game help overlay (opened by H or gamepad Start since #1118)
+  listed only keyboard/mouse controls even though controller support was
+  completed across #1099/#1108/#1114/#1118, so controller players opening
+  help learned nothing about gamepad bindings. `help_overlay_text`
+  (~lines 3278-3303) now returns 7 newline-separated lines (was 5): lines
+  0-3 and the final `gfx: F2 quality ... F8 audio debug` line are
+  byte-identical to before, and two new fixed gamepad lines sit immediately
+  before the final gfx line, after line 3: line 4 `pad: LeftStick move
+  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X
+  reload  Y pick up` (two spaces between items) and line 5 `pad: D-pad
+  Left/Right cycle weapons  Select scoreboard  Start help`. The gfx line
+  stays final (line 6) so existing `ends_with` semantics hold. Doc comment
+  (~lines 3278-3287) and module header help-overlay docs (~lines 61-68)
+  updated for the 7-line layout/two fixed gamepad lines;
+  `help_toggle_requested`, scoreboard helpers, `update_hud` and the overlay
+  spawn node are untouched. Existing test
+  `help_text_mentions_fullscreen_key` (~line 22870) updated minimally for
+  the intentional layout change (7 lines, `gfx_line = lines[6]`, custom
+  text has 7 lines and ends with the exact gfx line; all token/order/
+  rebinding/`ends_with`/line-3 utility-key assertions kept intact). New
+  test `help_overlay_text_lists_gamepad_controls` (~line 22932: 7 lines;
+  exact lines 4/5; line-4 tokens LeftStick move, RightStick look, RB fire,
+  LB grapple, LT sprint, A jump, B slide, X reload before Y pick up; line-5
+  tokens D-pad Left/Right cycle weapons, Select scoreboard before Start
+  help; line 6 starts `gfx: F2 quality`; no `\r`; deterministic repeated
+  equality; custom bindings keep lines 4/5 identical with gfx final) added;
+  1074 tests at merge (1073 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
