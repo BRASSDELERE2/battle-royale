@@ -1511,8 +1511,12 @@ const CREDITS_WRAP_CHARS: usize = 92;
 const CREDITS_LINES_PER_PAGE: usize = 15;
 
 /// Wrap a credits line to `width` chars on word boundaries (long paths
-/// hard-split). Pure helper for pagination.
+/// hard-split). Pure helper for pagination. A zero `width` is clamped to 1
+/// so the long-word split loop always advances; continuation lines never
+/// start with markdown bullet chars because list markers are stripped
+/// before wrapping.
 fn wrap_line(line: &str, width: usize, out: &mut Vec<String>) {
+    let width = width.max(1);
     if line.is_empty() {
         out.push(String::new());
         return;
@@ -5479,6 +5483,53 @@ mod tests {
             lines.len(),
             "custom bindings must not change line count"
         );
+    }
+
+    #[test]
+    fn wrap_line_zero_width_terminates_and_wraps_one_char_per_line() {
+        let mut out = Vec::new();
+        wrap_line("ab cd ef", 0, &mut out);
+        assert_eq!(out, vec!["a", "b", "c", "d", "e", "f"]);
+        assert!(out.iter().all(|l| l.chars().count() <= 1));
+        assert!(out.iter().all(|l| !l.is_empty()));
+        let joined: String = out.iter().flat_map(|l| l.chars()).collect();
+        assert_eq!(joined, "abcdef");
+
+        let mut again = Vec::new();
+        wrap_line("ab cd ef", 0, &mut again);
+        assert_eq!(again, out, "zero-width wrapping must be deterministic");
+    }
+
+    #[test]
+    fn wrap_line_width_one_splits_every_character() {
+        let mut out = Vec::new();
+        wrap_line("hello world", 1, &mut out);
+        assert_eq!(out, vec!["h", "e", "l", "l", "o", "w", "o", "r", "l", "d"]);
+        assert!(out.iter().all(|l| l.chars().count() <= 1));
+
+        let mut empty = Vec::new();
+        wrap_line("", 0, &mut empty);
+        assert_eq!(empty, vec![""]);
+
+        let mut spaces = Vec::new();
+        wrap_line("   ", 0, &mut spaces);
+        assert_eq!(spaces, vec![""]);
+    }
+
+    #[test]
+    fn wrap_line_matches_word_boundaries_and_long_word_split() {
+        let mut out = Vec::new();
+        wrap_line("alpha beta gamma supercalifragilistic", 10, &mut out);
+        assert_eq!(out, vec!["alpha beta", "gamma", "supercalif", "ragilistic"]);
+        assert!(out.iter().all(|l| l.chars().count() <= 10));
+
+        let mut again = Vec::new();
+        wrap_line("alpha beta gamma supercalifragilistic", 10, &mut again);
+        assert_eq!(again, out);
+
+        let mut empty = Vec::new();
+        wrap_line("", 10, &mut empty);
+        assert_eq!(empty, vec![""]);
     }
 
     #[test]
