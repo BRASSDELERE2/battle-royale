@@ -32,11 +32,18 @@
 //! pulse crest while fresh health-hit flashes stay pure red, see
 //! [`vignette_red_tint`] / [`vignette_rgba`]; at runtime the red-vignette
 //! depth ramp below [`LOW_HP_FRAC`] is eased through the cubic smoothstep
-//! [`low_health_depth_eased`] via [`vignette_red_tint_eased`] /
-//! `vignette_rgba_eased` so the pulse fades in with zero slope just below
-//! the threshold and settles with zero slope near death, while the legacy
-//! linear [`vignette_alpha`] / [`vignette_red_tint`] / `vignette_rgba`
-//! helpers stay unchanged for compatibility and tests), weapon equip toast, death
+//! [`low_health_depth_eased`] and its pulse tempo accelerates with urgency
+//! via [`low_health_pulse_rate_rad_per_s`] (base
+//! [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] 5.0 rad/s at the threshold rising to
+//! [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] 7.5 rad/s near death, matching the
+//! accelerating LowHealth audio cadence) through `vignette_alpha_urgent` /
+//! [`vignette_red_tint_urgent`] / `vignette_rgba_urgent` so the pulse fades
+//! in with zero slope just below the threshold, settles with zero slope near
+//! death and throbs faster as health approaches zero, while the eased
+//! `vignette_alpha_eased` / [`vignette_red_tint_eased`] /
+//! `vignette_rgba_eased` twins and the legacy linear [`vignette_alpha`] /
+//! [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
+//! compatibility and tests), weapon equip toast, death
 //! screen, F1 debug, H help (the overlay
 //! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
@@ -80,14 +87,21 @@
 //! health/shield bar fills and the health readout line, so the fill/line
 //! tint-pulse thresholds (`HEALTH_FLASH_TINT_MIN` /
 //! `SHIELD_FLASH_TINT_MIN`) compare against the eased display weight. The
-//! frame vignette is composed by `vignette_rgba_eased`, which shares the
+//! frame vignette is composed by `vignette_rgba_urgent`, which shares the
 //! legacy sanitisation and red/blue dominance rule but drives its low-HP
 //! alpha and warm tint from the cubic-smoothstep depth ramp
-//! [`low_health_depth_eased`] through `vignette_alpha_eased` /
-//! [`vignette_red_tint_eased`] (zero slope just below [`LOW_HP_FRAC`] and
+//! [`low_health_depth_eased`] through `vignette_alpha_urgent` /
+//! [`vignette_red_tint_urgent`] (zero slope just below [`LOW_HP_FRAC`] and
 //! approaching zero health, midpoint preserved), so the red pulse deepens
-//! smoothly as health drops instead of ramping linearly. The legacy pure
-//! display helpers remain unchanged for compatibility and tests.
+//! smoothly as health drops instead of ramping linearly, and accelerates its
+//! pulse tempo with urgency: the angular rate is
+//! [`low_health_pulse_rate_rad_per_s`], base
+//! [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0 rad/s, ~1.26 s per cycle) at the
+//! threshold rising to [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] (7.5 rad/s,
+//! ~0.84 s per cycle) near death, in step with the accelerating LowHealth
+//! audio reminder cadence. The eased `vignette_rgba_eased` /
+//! `vignette_alpha_eased` / [`vignette_red_tint_eased`] twins and the legacy
+//! pure display helpers remain unchanged for compatibility and tests.
 //!
 //! Delayed damage-trail ghost bars (`GhostBar`, used for both health and
 //! shield) still hold for [`GHOST_DELAY_S`] after a drop and snap up on
@@ -807,9 +821,29 @@ pub const FEED_POP_S: f32 = 0.2;
 /// [`low_health_depth_eased`] (`d = 1 - hp_frac / LOW_HP_FRAC` passed through
 /// `d * d * (3 - 2 * d)`): zero slope just below the threshold and near
 /// death, midpoint preserved, and exactly zero at or above the threshold, at
-/// zero health or for non-finite input. The legacy linear vignette helpers
-/// stay unchanged for compatibility and tests.
+/// zero health or for non-finite input. The pulse tempo also accelerates with
+/// urgency through [`low_health_pulse_rate_rad_per_s`] from
+/// [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0 rad/s) at the threshold toward
+/// [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] (7.5 rad/s) near death, matching
+/// the accelerating LowHealth audio cadence. The legacy linear vignette
+/// helpers stay unchanged for compatibility and tests.
 pub const LOW_HP_FRAC: f32 = 0.30;
+/// Base angular rate (radians per second) of the low-health vignette pulse at
+/// the [`LOW_HP_FRAC`] threshold: 5.0 rad/s, equal to the legacy fixed pulse
+/// rate (~1.26 s per cycle). Runtime `update_hud` accelerates the pulse toward
+/// [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] near death via
+/// [`low_health_pulse_rate_rad_per_s`], in step with the accelerating
+/// LowHealth audio warning cadence; outside the low-health band (and for
+/// invalid input) the pulse phase stays at this legacy rate.
+pub const LOW_HEALTH_PULSE_BASE_RAD_PER_S: f32 = 5.0;
+/// Urgent angular rate (radians per second) of the low-health vignette pulse
+/// near death: 7.5 rad/s (50% faster than
+/// [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`], ~0.84 s per cycle), so the red
+/// vignette throbs faster as health approaches zero, matching the
+/// accelerating LowHealth audio warning cadence. Reached through
+/// [`low_health_pulse_rate_rad_per_s`] using the cubic smoothstep urgency
+/// depth [`low_health_depth_eased`].
+pub const LOW_HEALTH_PULSE_URGENT_RAD_PER_S: f32 = 7.5;
 /// Zone shrink warning banner: total lifetime (seconds) after a
 /// `ZoneWarning` step drops the local radius.
 pub const ZONE_BANNER_S: f32 = 2.5;
@@ -1134,15 +1168,20 @@ pub const AMMO_PULSE_RAD_PER_S: f32 = 7.0;
 /// (`vignette_alpha`, up to 0.35 on a fresh hit); the low-HP pulse warms
 /// its tint from [`VIGNETTE_RED_RGB`] toward [`VIGNETTE_LOW_PULSE_RGB`] at
 /// the pulse crest while fresh health-hit flashes stay pure red (see
-/// [`vignette_red_tint`] and its eased runtime twin
-/// [`vignette_red_tint_eased`]). A shield-only hit tints the frame blue at up to
+/// [`vignette_red_tint`] and its eased/urgent runtime twins
+/// [`vignette_red_tint_eased`] / [`vignette_red_tint_urgent`]). A shield-only
+/// hit tints the frame blue at up to
 /// 0.28 alpha, and red wins whenever its alpha is at least the blue one
 /// (so a health hit always dominates a shield hit). At runtime the red and
 /// blue flash alphas are driven by the eased display weights
 /// ([`hud_flash_weight_eased`] of the raw linearly decaying hit timers),
 /// and the low-HP pulse depth below [`LOW_HP_FRAC`] is eased through the
 /// cubic smoothstep [`low_health_depth_eased`] by the runtime
-/// `vignette_rgba_eased` helper.
+/// `vignette_rgba_urgent` helper, whose pulse tempo accelerates from
+/// [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0 rad/s) at the threshold to
+/// [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] (7.5 rad/s) near death via
+/// [`low_health_pulse_rate_rad_per_s`] in step with the accelerating
+/// LowHealth audio cadence.
 pub const VIGNETTE_RED_RGB: [f32; 3] = [1.0, 0.08, 0.04];
 /// Warm orange crest of the low-HP vignette pulse: the red tint lerps from
 /// [`VIGNETTE_RED_RGB`] toward this at the pulse crest while low health
@@ -3242,8 +3281,10 @@ pub fn scoreboard_rows(
 /// `0.15625`, `0.25 * LOW_HP_FRAC` -> `0.84375`. Always bounded
 /// `0.0..=1.0`, non-increasing as `hp_frac` rises, deterministic and pure.
 /// Runtime `update_hud` uses this eased depth through
-/// [`vignette_alpha_eased`] / [`vignette_red_tint_eased`] /
-/// `vignette_rgba_eased`; the legacy linear [`vignette_alpha`] /
+/// `vignette_alpha_urgent` / [`vignette_red_tint_urgent`] /
+/// `vignette_rgba_urgent` (and the compatibility eased twins
+/// `vignette_alpha_eased` / [`vignette_red_tint_eased`] /
+/// `vignette_rgba_eased`); the legacy linear [`vignette_alpha`] /
 /// [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
 /// compatibility and tests.
 pub fn low_health_depth_eased(hp_frac: f32) -> f32 {
@@ -3254,10 +3295,35 @@ pub fn low_health_depth_eased(hp_frac: f32) -> f32 {
     d * d * (3.0 - 2.0 * d)
 }
 
+/// Angular rate (radians per second) of the low-health vignette pulse at
+/// health fraction `hp_frac`, accelerating with urgency.
+///
+/// Returns [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0, the legacy fixed rate)
+/// exactly for non-finite input, at or below zero health and at or above
+/// [`LOW_HP_FRAC`] (dead, at-threshold or healthy: the pulse phase stays at
+/// the legacy tempo). Inside the low-health band the rate is
+/// `LOW_HEALTH_PULSE_BASE_RAD_PER_S + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S -
+/// LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth` (= `5.0 + 2.5 * depth`), where
+/// `depth = low_health_depth_eased(hp_frac)` is the cubic smoothstep urgency
+/// depth: continuous at the threshold (depth zero), `0.75 * LOW_HP_FRAC` ->
+/// `5.390625`, `0.5 * LOW_HP_FRAC` -> `6.25`, `0.25 * LOW_HP_FRAC` ->
+/// `7.109375`, approaching `7.5` near zero health. Always bounded
+/// `5.0..=7.5`, non-increasing as `hp_frac` rises (faster as health falls),
+/// deterministic and pure, in step with the accelerating LowHealth audio
+/// warning cadence.
+pub fn low_health_pulse_rate_rad_per_s(hp_frac: f32) -> f32 {
+    if !hp_frac.is_finite() || hp_frac <= 0.0 || hp_frac >= LOW_HP_FRAC {
+        return LOW_HEALTH_PULSE_BASE_RAD_PER_S;
+    }
+    let depth = low_health_depth_eased(hp_frac);
+    LOW_HEALTH_PULSE_BASE_RAD_PER_S
+        + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S - LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth
+}
+
 /// Red vignette alpha: damage flash decays in `flash`; below the low-HP
 /// threshold a slow pulse driven by the legacy linear depth ramp. Pure
 /// (unit-tested). Legacy linear helper kept unchanged for compatibility and
-/// tests; runtime `update_hud` uses [`vignette_alpha_eased`].
+/// tests; runtime `update_hud` uses `vignette_alpha_urgent`.
 #[allow(dead_code)] // legacy linear low-health vignette depth kept for compatibility and tests; runtime uses low_health_depth_eased
 fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
     let flash_a = flash.clamp(0.0, 1.0) * 0.35;
@@ -3270,22 +3336,66 @@ fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
     flash_a.max(low_a).clamp(0.0, 0.5)
 }
 
-/// Eased runtime red vignette alpha: same shape and guards as
+/// Eased compatibility red vignette alpha: same shape and guards as
 /// [`vignette_alpha`] (damage flash decays in `flash` up to 0.35; below the
-/// low-HP threshold a slow pulse), but the low-health depth ramp is the
-/// cubic smoothstep [`low_health_depth_eased`] of `hp_frac` instead of the
-/// legacy linear ramp. Outside the low-HP range (`hp_frac < LOW_HP_FRAC &&
-/// hp_frac > 0.0` is false) `low_a` stays `0.0`, so the `0.10` pulse floor
-/// never applies at or above the threshold, at zero health or for
-/// non-finite input. Inside it,
+/// low-HP threshold a slow pulse at the fixed legacy 5.0 rad/s rate), but the
+/// low-health depth ramp is the cubic smoothstep
+/// [`low_health_depth_eased`] of `hp_frac` instead of the legacy linear ramp.
+/// Outside the low-HP range (`hp_frac < LOW_HP_FRAC && hp_frac > 0.0` is
+/// false) `low_a` stays `0.0`, so the `0.10` pulse floor never applies at or
+/// above the threshold, at zero health or for non-finite input. Inside it,
 /// `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * sin(t * 5.0))` and the
 /// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. Pure, finite,
-/// deterministic.
+/// deterministic. Runtime `update_hud` now uses `vignette_alpha_urgent`,
+/// which keeps this shape but accelerates the pulse tempo with urgency; this
+/// eased helper stays unchanged for compatibility and tests.
+#[allow(dead_code)] // eased fixed-rate vignette helper kept unchanged for compatibility and tests; runtime uses vignette_alpha_urgent
 fn vignette_alpha_eased(hp_frac: f32, flash: f32, t: f32) -> f32 {
     let flash_a = flash.clamp(0.0, 1.0) * 0.35;
     let low_a = if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = low_health_depth_eased(hp_frac);
         (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin())
+    } else {
+        0.0
+    };
+    flash_a.max(low_a).clamp(0.0, 0.5)
+}
+
+/// Urgent runtime red vignette alpha used by `update_hud`.
+///
+/// Same shape, guards, palette and bounds as [`vignette_alpha_eased`]
+/// (sanitises inputs: non-finite hp -> 1.0, flash -> 0.0, t -> 0.0, finite
+/// values clamped to 0..=1; damage flash decays in `flash` up to 0.35), but
+/// the low-HP pulse phase uses the accelerating tempo
+/// `phase = t * low_health_pulse_rate_rad_per_s(hp_frac)` instead of the
+/// fixed `t * 5.0`: outside the low-HP range the rate is the base 5.0 rad/s
+/// so outputs match [`vignette_alpha_eased`] exactly, while below
+/// [`LOW_HP_FRAC`] the rate rises toward 7.5 rad/s near death so the pulse
+/// throbs faster as health approaches zero. The depth ramp below the
+/// threshold is the cubic smoothstep [`low_health_depth_eased`]. Outside the
+/// low-HP range (`hp_frac < LOW_HP_FRAC && hp_frac > 0.0` is false) `low_a`
+/// stays `0.0`, so the `0.10` pulse floor never applies at or above the
+/// threshold, at zero health or for non-finite input. Inside it,
+/// `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * sin(phase))` and the
+/// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. Pure, finite,
+/// deterministic.
+fn vignette_alpha_urgent(hp_frac: f32, flash: f32, t: f32) -> f32 {
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let flash = if flash.is_finite() {
+        flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
+    let flash_a = flash * 0.35;
+    let low_a = if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
+        let depth = low_health_depth_eased(hp_frac);
+        let phase = t * low_health_pulse_rate_rad_per_s(hp_frac);
+        (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase.sin())
     } else {
         0.0
     };
@@ -3307,7 +3417,7 @@ fn vignette_alpha_eased(hp_frac: f32, flash: f32, t: f32) -> f32 {
 /// once the flash is gone. Pure, finite, bounded 0..=1, deterministic.
 /// Uses the legacy linear low-health depth ramp and stays unchanged for
 /// compatibility and tests; runtime `update_hud` uses
-/// [`vignette_red_tint_eased`].
+/// [`vignette_red_tint_urgent`].
 #[allow(dead_code)] // legacy linear low-health vignette depth kept for compatibility and tests; runtime uses low_health_depth_eased
 pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let hp_frac = if hp_frac.is_finite() {
@@ -3339,7 +3449,7 @@ pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     tint
 }
 
-/// Eased runtime RGB tint of the red damage vignette.
+/// Eased compatibility RGB tint of the red damage vignette.
 ///
 /// Identical to [`vignette_red_tint`] in sanitisation (non-finite hp -> 1.0,
 /// flash -> 0.0, t -> 0.0; finite values clamped to 0..=1), flat
@@ -3350,7 +3460,11 @@ pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
 /// legacy linear ramp. At the midpoint `0.5 * LOW_HP_FRAC` the eased depth
 /// (`0.5`) equals the legacy depth, so the tint matches [`vignette_red_tint`]
 /// exactly; nearer the threshold the warm crest is weaker and nearer death
-/// it is stronger. Pure, finite, bounded 0..=1, deterministic.
+/// it is stronger. Pure, finite, bounded 0..=1, deterministic. Runtime
+/// `update_hud` now uses [`vignette_red_tint_urgent`], which accelerates the
+/// pulse tempo with urgency; this eased fixed-rate helper stays unchanged for
+/// compatibility and tests.
+#[allow(dead_code)] // eased fixed-rate vignette helper kept unchanged for compatibility and tests; runtime uses vignette_red_tint_urgent
 pub fn vignette_red_tint_eased(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let hp_frac = if hp_frac.is_finite() {
         hp_frac.clamp(0.0, 1.0)
@@ -3368,6 +3482,52 @@ pub fn vignette_red_tint_eased(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
         let depth = low_health_depth_eased(hp_frac);
         let pulse = 0.5 + 0.5 * (t * 5.0).sin();
         let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let flash_a = flash * 0.35;
+        let w = if low_a > 0.0 {
+            pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        for i in 0..3 {
+            tint[i] = VIGNETTE_RED_RGB[i] + (VIGNETTE_LOW_PULSE_RGB[i] - VIGNETTE_RED_RGB[i]) * w;
+        }
+    }
+    tint
+}
+
+/// Urgent runtime RGB tint of the red damage vignette used by `update_hud`.
+///
+/// Identical to [`vignette_red_tint_eased`] in sanitisation (non-finite hp
+/// -> 1.0, flash -> 0.0, t -> 0.0; finite values clamped to 0..=1), flat
+/// [`VIGNETTE_RED_RGB`] outside the low-HP range, flash dominance weight and
+/// per-channel lerp toward [`VIGNETTE_LOW_PULSE_RGB`], except that the
+/// low-HP pulse phase uses the accelerating tempo
+/// `phase = t * low_health_pulse_rate_rad_per_s(hp_frac)` instead of the
+/// fixed `t * 5.0`: `pulse = 0.5 + 0.5 * sin(phase)` and
+/// `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * sin(phase))`, with the
+/// same weight `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)`. Outside
+/// the low-HP range or for non-finite hp it matches
+/// [`vignette_red_tint_eased`] exactly (flat red base), and at `t = 0.0`
+/// (sin 0 = 0) it matches the eased helper too. Pure, finite, bounded 0..=1,
+/// deterministic.
+pub fn vignette_red_tint_urgent(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let flash = if flash.is_finite() {
+        flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
+    let mut tint = VIGNETTE_RED_RGB;
+    if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
+        let depth = low_health_depth_eased(hp_frac);
+        let phase = t * low_health_pulse_rate_rad_per_s(hp_frac);
+        let pulse = 0.5 + 0.5 * phase.sin();
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase.sin());
         let flash_a = flash * 0.35;
         let w = if low_a > 0.0 {
             pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
@@ -3463,16 +3623,19 @@ fn vignette_rgba(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32
     }
 }
 
-/// Eased runtime vignette colour `[r, g, b, a]` (sRGB channels) used by
-/// `update_hud`.
+/// Eased compatibility vignette colour `[r, g, b, a]` (sRGB channels).
 ///
 /// Identical sanitisation (non-finite hp -> 1.0, flashes -> 0.0, t -> 0.0;
 /// finite values clamped to 0..=1), red/blue dominance rule and shield blue
 /// alpha (`(shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5)`) to
 /// [`vignette_rgba`], but the red branch uses [`vignette_alpha_eased`] and
 /// [`vignette_red_tint_eased`], which ease the low-HP depth ramp below
-/// [`LOW_HP_FRAC`] through the cubic smoothstep [`low_health_depth_eased`].
-/// Pure, no alloc.
+/// [`LOW_HP_FRAC`] through the cubic smoothstep [`low_health_depth_eased`]
+/// at the fixed legacy 5.0 rad/s pulse rate. Runtime `update_hud` now uses
+/// `vignette_rgba_urgent`, which accelerates the pulse tempo with urgency;
+/// this eased helper stays unchanged for compatibility and tests. Pure, no
+/// alloc.
+#[allow(dead_code)] // eased fixed-rate vignette helper kept unchanged for compatibility and tests; runtime uses vignette_rgba_urgent
 fn vignette_rgba_eased(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32; 4] {
     let hp_frac = if hp_frac.is_finite() {
         hp_frac.clamp(0.0, 1.0)
@@ -3494,6 +3657,51 @@ fn vignette_rgba_eased(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -
     let blue_a = (shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5);
     if red_a >= blue_a {
         let tint = vignette_red_tint_eased(hp_frac, hp_flash, t);
+        [tint[0], tint[1], tint[2], red_a]
+    } else {
+        [
+            VIGNETTE_BLUE_RGB[0],
+            VIGNETTE_BLUE_RGB[1],
+            VIGNETTE_BLUE_RGB[2],
+            blue_a,
+        ]
+    }
+}
+
+/// Urgent runtime vignette colour `[r, g, b, a]` (sRGB channels) used by
+/// `update_hud`.
+///
+/// Identical sanitisation (non-finite hp -> 1.0, flashes -> 0.0, t -> 0.0;
+/// finite values clamped to 0..=1), red/blue dominance rule and shield blue
+/// alpha (`(shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5)`) to
+/// [`vignette_rgba_eased`], but the red branch uses `vignette_alpha_urgent`
+/// and [`vignette_red_tint_urgent`], which ease the low-HP depth ramp below
+/// [`LOW_HP_FRAC`] through the cubic smoothstep [`low_health_depth_eased`]
+/// and accelerate the pulse tempo with urgency through
+/// [`low_health_pulse_rate_rad_per_s`] (5.0 rad/s at the threshold rising to
+/// 7.5 rad/s near death, matching the accelerating LowHealth audio cadence).
+/// The blue shield-hit branch is unchanged. Pure, no alloc.
+fn vignette_rgba_urgent(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) -> [f32; 4] {
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let hp_flash = if hp_flash.is_finite() {
+        hp_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let shield_flash = if shield_flash.is_finite() {
+        shield_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = if t.is_finite() { t } else { 0.0 };
+    let red_a = vignette_alpha_urgent(hp_frac, hp_flash, t);
+    let blue_a = (shield_flash * VIGNETTE_SHIELD_ALPHA).clamp(0.0, 0.5);
+    if red_a >= blue_a {
+        let tint = vignette_red_tint_urgent(hp_frac, hp_flash, t);
         [tint[0], tint[1], tint[2], red_a]
     } else {
         [
@@ -8242,13 +8450,17 @@ fn update_hud(
     let sh_flash = hud_flash_weight_eased(hud.shield_flash);
     // Frame vignette: red for health damage / low HP (the low-HP pulse warms
     // toward orange at the crest while fresh health-hit flashes stay pure
-    // red), blue for shield-only hits (see vignette_rgba_eased for the
+    // red), blue for shield-only hits (see vignette_rgba_urgent for the
     // palette and dominance rule), driven by the eased display weights. The
     // low-health depth ramp below LOW_HP_FRAC is eased through the cubic
     // smoothstep low_health_depth_eased, so the red pulse fades in with zero
     // slope just below the threshold and settles with zero slope near death
-    // instead of deepening linearly. Zero alpha while the HUD is hidden (any
-    // menu open or F10 toggle).
+    // instead of deepening linearly. Its pulse tempo also accelerates with
+    // urgency: base 5.0 rad/s at the threshold rising to 7.5 rad/s near death
+    // via low_health_pulse_rate_rad_per_s (eased urgency depth), matching the
+    // accelerating LowHealth audio cadence, while the zero-slope depth ramp
+    // and red/blue dominance are unchanged. Zero alpha while the HUD is
+    // hidden (any menu open or F10 toggle).
     let vig = if hide_hud {
         [
             VIGNETTE_RED_RGB[0],
@@ -8257,7 +8469,7 @@ fn update_hud(
             0.0,
         ]
     } else {
-        vignette_rgba_eased(hp_frac, hp_flash, sh_flash, t)
+        vignette_rgba_urgent(hp_frac, hp_flash, sh_flash, t)
     };
     let vig_color = Color::srgba(vig[0], vig[1], vig[2], vig[3]);
     let low_ammo = local.weapon.mag_size > 0 && local.ammo <= (local.weapon.mag_size / 4).max(1);
@@ -9708,6 +9920,292 @@ mod tests {
             alpha_b.to_bits(),
             "alpha nondeterministic {alpha_a} vs {alpha_b}"
         );
+    }
+
+    #[test]
+    fn low_health_pulse_rate_eases_with_urgency() {
+        let base = LOW_HEALTH_PULSE_BASE_RAD_PER_S;
+        let urgent = LOW_HEALTH_PULSE_URGENT_RAD_PER_S;
+        let low = LOW_HP_FRAC;
+        assert!((base - 5.0).abs() < 1e-6, "base={base}");
+        assert!((urgent - 7.5).abs() < 1e-6, "urgent={urgent}");
+        assert!(urgent > base, "urgent={urgent} base={base}");
+        assert!((low - 0.30).abs() < 1e-6, "low={low}");
+        // Non-finite, dead/negative, at-threshold and above-threshold health
+        // all keep the legacy base pulse rate exactly.
+        for hp in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                low_health_pulse_rate_rad_per_s(hp),
+                base,
+                "non-finite hp={hp}"
+            );
+        }
+        for hp in [0.0f32, -0.1] {
+            assert_eq!(low_health_pulse_rate_rad_per_s(hp), base, "guarded hp={hp}");
+        }
+        for hp in [low, low + 0.01, 0.5, 1.0] {
+            assert_eq!(
+                low_health_pulse_rate_rad_per_s(hp),
+                base,
+                "threshold/high hp={hp}"
+            );
+        }
+        // Smoothstep-driven urgency control points: 5.0 + 2.5 * depth.
+        let near_threshold = low_health_pulse_rate_rad_per_s(low * 0.99);
+        assert!(
+            (base..=base + 1e-2).contains(&near_threshold),
+            "near threshold rate={near_threshold}"
+        );
+        let three_quarter = low_health_pulse_rate_rad_per_s(low * 0.75);
+        assert!(
+            (three_quarter - 5.390625).abs() < 1e-5,
+            "0.75*low rate={three_quarter}"
+        );
+        let half = low_health_pulse_rate_rad_per_s(low * 0.5);
+        assert!((half - 6.25).abs() < 1e-5, "0.5*low rate={half}");
+        let quarter = low_health_pulse_rate_rad_per_s(low * 0.25);
+        assert!((quarter - 7.109375).abs() < 1e-5, "0.25*low rate={quarter}");
+        let near_zero = low_health_pulse_rate_rad_per_s(low * 0.01);
+        assert!(
+            (urgent - 1e-2..=urgent + 1e-6).contains(&near_zero),
+            "near zero rate={near_zero}"
+        );
+        // 100-sample sweep across the low band: finite, bounded, non-increasing
+        // as health rises (rate accelerates as health falls), bit-deterministic.
+        let mut prev: Option<f32> = None;
+        for i in 0..100 {
+            let hp = low * (i + 1) as f32 / 100.0;
+            let v = low_health_pulse_rate_rad_per_s(hp);
+            assert!(v.is_finite(), "sweep i={i} hp={hp} rate={v}");
+            assert!(
+                (base - 1e-5..=urgent + 1e-5).contains(&v),
+                "sweep i={i} hp={hp} rate={v}"
+            );
+            if let Some(p) = prev {
+                assert!(
+                    v <= p + 1e-6,
+                    "rate rose with hp i={i} hp={hp} rate={v} prev={p}"
+                );
+            }
+            prev = Some(v);
+        }
+        let deterministic_hp = low * 0.37;
+        assert_eq!(
+            low_health_pulse_rate_rad_per_s(deterministic_hp).to_bits(),
+            low_health_pulse_rate_rad_per_s(deterministic_hp).to_bits(),
+            "nondeterministic rate at hp={deterministic_hp}"
+        );
+    }
+
+    #[test]
+    fn vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low() {
+        let low = LOW_HP_FRAC;
+        let base = LOW_HEALTH_PULSE_BASE_RAD_PER_S;
+        let crest_t = std::f32::consts::PI / 10.0;
+
+        // Outside the low-HP band, at the threshold, dead/negative and for
+        // non-finite input the urgent tint and composed rgba match the eased
+        // helpers exactly (rate stays at the base 5.0 rad/s).
+        for hp in [
+            0.0f32,
+            -0.1,
+            low,
+            low * 1.5,
+            1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for t in [0.0f32, 0.31, crest_t] {
+                let tint_urgent = vignette_red_tint_urgent(hp, 0.0, t);
+                let tint_eased = vignette_red_tint_eased(hp, 0.0, t);
+                for ch in 0..3 {
+                    assert!(
+                        (tint_urgent[ch] - tint_eased[ch]).abs() < 1e-6,
+                        "outside tint hp={hp} t={t} ch={ch} urgent={tint_urgent:?} eased={tint_eased:?}"
+                    );
+                }
+                let rgba_urgent = vignette_rgba_urgent(hp, 0.0, 0.0, t);
+                let rgba_eased = vignette_rgba_eased(hp, 0.0, 0.0, t);
+                for ch in 0..4 {
+                    assert!(
+                        (rgba_urgent[ch] - rgba_eased[ch]).abs() < 1e-6,
+                        "outside rgba hp={hp} t={t} ch={ch} urgent={rgba_urgent:?} eased={rgba_eased:?}"
+                    );
+                }
+            }
+        }
+
+        // At t = 0 the pulse phase is zero for both rates, so deep low-HP
+        // outputs match the eased helpers.
+        let deep_hp = low * 0.25;
+        let zero_alpha_urgent = vignette_alpha_urgent(deep_hp, 0.0, 0.0);
+        let zero_alpha_eased = vignette_alpha_eased(deep_hp, 0.0, 0.0);
+        assert!(
+            (zero_alpha_urgent - zero_alpha_eased).abs() < 1e-6,
+            "t=0 alpha urgent={zero_alpha_urgent} eased={zero_alpha_eased}"
+        );
+        let zero_tint_urgent = vignette_red_tint_urgent(deep_hp, 0.0, 0.0);
+        let zero_tint_eased = vignette_red_tint_eased(deep_hp, 0.0, 0.0);
+        for ch in 0..3 {
+            assert!(
+                (zero_tint_urgent[ch] - zero_tint_eased[ch]).abs() < 1e-6,
+                "t=0 tint ch={ch} urgent={zero_tint_urgent:?} eased={zero_tint_eased:?}"
+            );
+        }
+        let zero_rgba_urgent = vignette_rgba_urgent(deep_hp, 0.0, 0.0, 0.0);
+        let zero_rgba_eased = vignette_rgba_eased(deep_hp, 0.0, 0.0, 0.0);
+        for ch in 0..4 {
+            assert!(
+                (zero_rgba_urgent[ch] - zero_rgba_eased[ch]).abs() < 1e-6,
+                "t=0 rgba ch={ch} urgent={zero_rgba_urgent:?} eased={zero_rgba_eased:?}"
+            );
+        }
+
+        // At the legacy base-rate crest deep low HP pulses faster, shifting the
+        // phase: urgent alpha and tint diverge from the eased helpers.
+        let deep_alpha_urgent = vignette_alpha_urgent(deep_hp, 0.0, crest_t);
+        let deep_alpha_eased = vignette_alpha_eased(deep_hp, 0.0, crest_t);
+        assert!(
+            deep_alpha_urgent.is_finite(),
+            "deep urgent alpha not finite {deep_alpha_urgent}"
+        );
+        assert!(
+            (0.0..=0.5 + 1e-5).contains(&deep_alpha_urgent),
+            "deep urgent alpha out of range {deep_alpha_urgent}"
+        );
+        assert!(
+            (deep_alpha_urgent - deep_alpha_eased).abs() > 1e-3,
+            "deep urgent alpha={deep_alpha_urgent} eased={deep_alpha_eased}"
+        );
+        let deep_tint_urgent = vignette_red_tint_urgent(deep_hp, 0.0, crest_t);
+        let deep_tint_eased = vignette_red_tint_eased(deep_hp, 0.0, crest_t);
+        let tint_diff: f32 = (0..3)
+            .map(|ch| (deep_tint_urgent[ch] - deep_tint_eased[ch]).abs())
+            .sum();
+        assert!(
+            tint_diff > 1e-3,
+            "deep urgent tint={deep_tint_urgent:?} eased={deep_tint_eased:?}"
+        );
+        let deep_rgba_urgent = vignette_rgba_urgent(deep_hp, 0.0, 0.0, crest_t);
+        for ch in 0..3 {
+            assert!(
+                (deep_rgba_urgent[ch] - deep_tint_urgent[ch]).abs() < 1e-6,
+                "deep urgent rgba/tint ch={ch} rgba={deep_rgba_urgent:?} tint={deep_tint_urgent:?}"
+            );
+            assert!(
+                deep_rgba_urgent[ch].is_finite()
+                    && (0.0..=1.0 + 1e-5).contains(&deep_rgba_urgent[ch]),
+                "deep urgent rgb out of range ch={ch} rgba={deep_rgba_urgent:?}"
+            );
+        }
+        assert!(
+            (deep_rgba_urgent[3] - deep_alpha_urgent).abs() < 1e-6,
+            "deep urgent rgba alpha={} alpha={deep_alpha_urgent}",
+            deep_rgba_urgent[3]
+        );
+        assert!(
+            deep_rgba_urgent[3].is_finite() && (0.0..=0.5 + 1e-5).contains(&deep_rgba_urgent[3]),
+            "deep urgent alpha out of range {}",
+            deep_rgba_urgent[3]
+        );
+
+        // At the midpoint (rate 6.25 rad/s) the urgent pulse also diverges
+        // from the fixed base 5.0 rad/s crest.
+        let mid_hp = low * 0.5;
+        let mid_rate = low_health_pulse_rate_rad_per_s(mid_hp);
+        assert!(
+            (mid_rate - base - 1.25).abs() < 1e-5,
+            "mid rate={mid_rate} base={base}"
+        );
+        let mid_alpha_urgent = vignette_alpha_urgent(mid_hp, 0.0, crest_t);
+        let mid_alpha_eased = vignette_alpha_eased(mid_hp, 0.0, crest_t);
+        assert!(
+            (mid_alpha_urgent - mid_alpha_eased).abs() > 1e-3,
+            "mid urgent alpha={mid_alpha_urgent} eased={mid_alpha_eased}"
+        );
+
+        // Blue-branch parity: a full shield flash keeps blue dominant and the
+        // unchanged blue branch identical to the eased helper.
+        let blue_urgent = vignette_rgba_urgent(low * 0.75, 0.0, 1.0, crest_t);
+        let blue_eased = vignette_rgba_eased(low * 0.75, 0.0, 1.0, crest_t);
+        for ch in 0..4 {
+            assert!(
+                (blue_urgent[ch] - blue_eased[ch]).abs() < 1e-6,
+                "blue ch={ch} urgent={blue_urgent:?} eased={blue_eased:?}"
+            );
+        }
+
+        // Guards: non-finite t/flash/hp inputs keep outputs finite and bounded.
+        for (hp, flash, t) in [
+            (f32::NAN, 0.0f32, 0.5f32),
+            (f32::INFINITY, f32::NAN, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NAN),
+            (low * 0.25, f32::NAN, f32::INFINITY),
+            (low * 0.25, 0.7, f32::NEG_INFINITY),
+        ] {
+            let alpha = vignette_alpha_urgent(hp, flash, t);
+            assert!(
+                alpha.is_finite() && (0.0..=0.5 + 1e-5).contains(&alpha),
+                "guard alpha hp={hp} flash={flash} t={t} alpha={alpha}"
+            );
+            let tint = vignette_red_tint_urgent(hp, flash, t);
+            for ch in 0..3 {
+                assert!(
+                    tint[ch].is_finite() && (0.0..=1.0 + 1e-5).contains(&tint[ch]),
+                    "guard tint hp={hp} flash={flash} t={t} ch={ch} tint={tint:?}"
+                );
+            }
+            let rgba = vignette_rgba_urgent(hp, flash, 1.0, t);
+            for ch in 0..3 {
+                assert!(
+                    rgba[ch].is_finite() && (0.0..=1.0 + 1e-5).contains(&rgba[ch]),
+                    "guard rgba hp={hp} flash={flash} t={t} ch={ch} rgba={rgba:?}"
+                );
+            }
+            assert!(
+                rgba[3].is_finite() && (0.0..=0.5 + 1e-5).contains(&rgba[3]),
+                "guard rgba alpha hp={hp} flash={flash} t={t} rgba={rgba:?}"
+            );
+        }
+
+        // Sweep the low-HP band over several times: finite and bounded.
+        for i in 1..=19 {
+            let hp = i as f32 / 20.0 * low;
+            for t in [0.0f32, 0.17, 0.5, 1.3, 2.7] {
+                let rgba = vignette_rgba_urgent(hp, 0.0, 0.0, t);
+                for ch in 0..3 {
+                    assert!(
+                        rgba[ch].is_finite() && (0.0..=1.0 + 1e-5).contains(&rgba[ch]),
+                        "sweep rgb i={i} hp={hp} t={t} ch={ch} rgba={rgba:?}"
+                    );
+                }
+                assert!(
+                    rgba[3].is_finite() && (0.0..=0.5 + 1e-5).contains(&rgba[3]),
+                    "sweep alpha i={i} hp={hp} t={t} rgba={rgba:?}"
+                );
+            }
+        }
+
+        // Deterministic: repeated calls are bit-identical.
+        let rgba_a = vignette_rgba_urgent(low * 0.25, 0.0, 0.0, 0.37);
+        let rgba_b = vignette_rgba_urgent(low * 0.25, 0.0, 0.0, 0.37);
+        for ch in 0..4 {
+            assert_eq!(
+                rgba_a[ch].to_bits(),
+                rgba_b[ch].to_bits(),
+                "rgba nondeterministic ch={ch}"
+            );
+        }
+        let tint_a = vignette_red_tint_urgent(low * 0.25, 0.0, 0.37);
+        let tint_b = vignette_red_tint_urgent(low * 0.25, 0.0, 0.37);
+        for ch in 0..3 {
+            assert_eq!(
+                tint_a[ch].to_bits(),
+                tint_b[ch].to_bits(),
+                "tint nondeterministic ch={ch}"
+            );
+        }
     }
 
     #[test]
