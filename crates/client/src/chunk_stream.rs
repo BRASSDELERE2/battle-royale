@@ -318,19 +318,37 @@ pub fn chunk_coord_of(world_pos: Vec3) -> IVec3 {
     )
 }
 
+/// Whether an XZ offset `(dx, dz)` lies inside the chunk disc of squared
+/// radius `r2`: compares `dx^2 + dz^2` in 64-bit so offsets/radii beyond
+/// 46_340 cannot overflow `i32` squares. Pure and deterministic.
+fn within_chunk_disc(dx: i32, dz: i32, r2: i64) -> bool {
+    let dx = dx as i64;
+    let dz = dz as i64;
+    dx * dx + dz * dz <= r2
+}
+
 /// XZ disc of chunk coordinates around `center` with radius
 /// `radius_chunks`: all `(dx, dz)` with `dx*dx + dz*dz <= r*r`, at
-/// `y = center.y`. Counts: r=0 → 1, r=1 → 5, r=2 → 13.
+/// `y = center.y`. Coordinates whose `center.x + dx` or
+/// `center.z + dz` would overflow `i32` are skipped, so only
+/// representable coordinates are emitted (no panic, wraparound, or
+/// duplicates). The squared-distance test is computed in 64-bit
+/// (`i64`) so large radii/offsets cannot overflow `i32` squares.
+/// Counts for normal centers: r=0 → 1, r=1 → 5, r=2 → 13.
 /// Enumeration order is deterministic (z outer, x inner, ascending).
 pub fn desired_chunks(center: IVec3, radius_chunks: i32) -> Vec<IVec3> {
     let r = radius_chunks.max(0);
-    let r2 = r * r;
+    let r2 = (r as i64) * (r as i64);
     let mut out = Vec::new();
     for dz in -r..=r {
         for dx in -r..=r {
-            if dx * dx + dz * dz <= r2 {
-                out.push(IVec3::new(center.x + dx, center.y, center.z + dz));
+            if !within_chunk_disc(dx, dz, r2) {
+                continue;
             }
+            let (Some(x), Some(z)) = (center.x.checked_add(dx), center.z.checked_add(dz)) else {
+                continue;
+            };
+            out.push(IVec3::new(x, center.y, z));
         }
     }
     out
@@ -1213,6 +1231,113 @@ mod tests {
         let center = IVec3::new(0, 1, 0);
         let got = cfg.desired_chunks(center);
         assert_eq!(got, desired_chunks(center, cfg.load_radius_chunks));
+    }
+
+    #[test]
+    fn desired_chunks_extreme_center_skips_overflowing_coords() {
+        let max_center = IVec3::new(i32::MAX, 7, i32::MAX);
+        let max_expected = vec![
+            IVec3::new(i32::MAX, 7, i32::MAX - 1),
+            IVec3::new(i32::MAX - 1, 7, i32::MAX),
+            IVec3::new(i32::MAX, 7, i32::MAX),
+        ];
+        let max_got = desired_chunks(max_center, 1);
+        assert_eq!(max_got, max_expected);
+        assert_eq!(max_got, desired_chunks(max_center, 1));
+        assert!(max_got.iter().all(|v| v.y == 7));
+        for (i, a) in max_got.iter().enumerate() {
+            assert!(
+                !max_got[i + 1..].contains(a),
+                "duplicate chunk coordinate {a:?}"
+            );
+        }
+
+        let min_center = IVec3::new(i32::MIN, -3, i32::MIN);
+        let min_expected = vec![
+            IVec3::new(i32::MIN, -3, i32::MIN),
+            IVec3::new(i32::MIN + 1, -3, i32::MIN),
+            IVec3::new(i32::MIN, -3, i32::MIN + 1),
+        ];
+        let min_got = desired_chunks(min_center, 1);
+        assert_eq!(min_got, min_expected);
+        assert_eq!(min_got, desired_chunks(min_center, 1));
+        assert!(min_got.iter().all(|v| v.y == -3));
+        for (i, a) in min_got.iter().enumerate() {
+            assert!(
+                !min_got[i + 1..].contains(a),
+                "duplicate chunk coordinate {a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn desired_chunks_extreme_center_r2_matches_checked_reference() {
+        let center = IVec3::new(i32::MAX - 1, 1, i32::MIN + 1);
+        let mut expected = Vec::new();
+        for dz in -2i32..=2 {
+            for dx in -2i32..=2 {
+                if (dx as i64).pow(2) + (dz as i64).pow(2) > 4 {
+                    continue;
+                }
+                let (Some(x), Some(z)) = (center.x.checked_add(dx), center.z.checked_add(dz))
+                else {
+                    continue;
+                };
+                expected.push(IVec3::new(x, 1, z));
+            }
+        }
+        let got = desired_chunks(center, 2);
+        assert_eq!(got, expected);
+        assert!(!got.is_empty());
+        // No coordinate wrapped to the opposite sign edge.
+        assert!(got.iter().all(|v| v.x > 0 && v.z < 0));
+        assert!(got.iter().all(|v| v.y == 1));
+        for (i, a) in got.iter().enumerate() {
+            assert!(!got[i + 1..].contains(a), "duplicate chunk {a:?}");
+        }
+        assert_eq!(got, desired_chunks(center, 2));
+    }
+
+    #[test]
+    fn desired_chunks_disc_membership_uses_64_bit_squares_and_small_radii_unchanged() {
+        let r = 46_340i64;
+        let r2 = r * r;
+        assert!(within_chunk_disc(46_340, 0, r2));
+        assert!(within_chunk_disc(0, -46_340, r2));
+        assert!(!within_chunk_disc(46_341, 0, r2));
+        assert!(within_chunk_disc(32_000, 32_000, r2));
+        assert!(!within_chunk_disc(32_768, 32_768, r2));
+        assert!(within_chunk_disc(50_000, 0, 50_000i64.pow(2)));
+        assert!(!within_chunk_disc(50_000, 50_000, 50_000i64.pow(2)));
+        assert!(within_chunk_disc(i32::MAX, 0, (i32::MAX as i64).pow(2)));
+        assert!(!within_chunk_disc(
+            i32::MAX,
+            i32::MAX,
+            (i32::MAX as i64).pow(2)
+        ));
+
+        let c = IVec3::new(10, 3, -5);
+        let expected_r2 = vec![
+            IVec3::new(10, 3, -7),
+            IVec3::new(9, 3, -6),
+            IVec3::new(10, 3, -6),
+            IVec3::new(11, 3, -6),
+            IVec3::new(8, 3, -5),
+            IVec3::new(9, 3, -5),
+            IVec3::new(10, 3, -5),
+            IVec3::new(11, 3, -5),
+            IVec3::new(12, 3, -5),
+            IVec3::new(9, 3, -4),
+            IVec3::new(10, 3, -4),
+            IVec3::new(11, 3, -4),
+            IVec3::new(10, 3, -3),
+        ];
+        let got_r2 = desired_chunks(c, 2);
+        assert_eq!(got_r2.len(), 13);
+        assert_eq!(got_r2, expected_r2);
+        assert_eq!(got_r2, desired_chunks(c, 2));
+        assert_eq!(desired_chunks(c, 0), vec![c]);
+        assert_eq!(desired_chunks(c, -3), vec![c]);
     }
 
     #[test]
