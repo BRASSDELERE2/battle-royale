@@ -385,24 +385,29 @@
 //!   top-centre status line is pale blue normally and warning red-orange
 //!   while outside the zone ([`status_color`]); in a live match with the
 //!   timer counting down through its last [`ZONE_TIMER_WARN_S`] seconds
-//!   inside the zone it pulses warm amber to bright warning orange
-//!   ([`status_color_at`]), unless the outside-zone red already wins. While
-//!   the local player is outside a live zone the status line's red warning
-//!   now also breathes in sync with the compass strip above it via the pure
-//!   guarded [`status_color_live_at`]`(outside, live, zone_remain, t)`
-//!   wrapper: `outside && live` returns [`compass_warn_pulse_color`]`(t)`
-//!   (pulsing between the `status_color(true)` trough and the
-//!   [`COMPASS_WARN_PULSE_COLOR`] crest at [`COMPASS_WARN_PULSE_RAD_PER_S`]
-//!   = 6 rad/s, non-finite t falling back to the exact base red-orange,
-//!   opaque, bounded, periodic, deterministic), otherwise it delegates to
-//!   the unchanged [`status_color_at`]`(outside, live, zone_remain, t)`
-//!   (low-zone-timer pulse, pale-blue inside and non-live cases preserved
-//!   exactly); `update_hud` writes the status colour through the cubic
-//!   smoothstep-eased [`status_color_live_at_eased`] (wrapping
-//!   [`compass_warn_pulse_color_eased`] while outside a live zone, zero
-//!   slope at crest and trough, faster shoulders), while the legacy raw
-//!   [`status_color_live_at`] / [`compass_warn_pulse_color`] helpers stay
-//!   unchanged for compatibility and tests. After
+//!   inside the zone it pulses warm amber to bright warning orange on the
+//!   cubic smoothstep-eased curve ([`status_color_at_pulse_eased`], legacy
+//!   raw [`status_color_at`]), unless the outside-zone red already wins.
+//!   While the local player is outside a live zone the status line's red
+//!   warning now also breathes in sync with the compass strip above it via
+//!   the pure guarded [`status_color_live_at`]`(outside, live, zone_remain,
+//!   t)` wrapper: `outside && live` returns
+//!   [`compass_warn_pulse_color`]`(t)` (pulsing between the
+//!   `status_color(true)` trough and the [`COMPASS_WARN_PULSE_COLOR`] crest
+//!   at [`COMPASS_WARN_PULSE_RAD_PER_S`] = 6 rad/s, non-finite t falling
+//!   back to the exact base red-orange, opaque, bounded, periodic,
+//!   deterministic), otherwise it delegates to the unchanged
+//!   [`status_color_at`]`(outside, live, zone_remain, t)` (low-zone-timer
+//!   pulse, pale-blue inside and non-live cases preserved exactly);
+//!   `update_hud` writes the status colour through the cubic
+//!   smoothstep-eased [`status_color_live_at_zone_timer_eased`] (wrapping
+//!   [`compass_warn_pulse_color_eased`] while outside a live zone and
+//!   [`status_color_at_pulse_eased`] for the low-zone-timer amber pulse, so
+//!   both warnings have zero slope at crest and trough with faster
+//!   shoulders), while the legacy raw [`status_color_live_at`] /
+//!   [`status_color_live_at_eased`] / [`status_color_at`] /
+//!   [`compass_warn_pulse_color`] helpers stay unchanged for compatibility
+//!   and tests. After
 //!   a radius drop a top-centre `ZONE SHRINKING  |  R{radius}m` banner shows
 //!   for [`ZONE_BANNER_S`] seconds, fading over its last [`ZONE_BANNER_FADE_S`]
 //!   seconds along a cubic smoothstep fade envelope with zero velocity at
@@ -6532,6 +6537,43 @@ pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> C
     )
 }
 
+/// Status-line colour with low-zone-timer warning on the cubic
+/// smoothstep-eased display curve used by the runtime HUD:
+/// - `outside == true` always returns the red-orange [`status_color`]
+///   warning exactly (takes precedence over the timer pulse);
+/// - otherwise only in a live match (`live == true`) with a finite
+///   `zone_remain` in `(0.0, ZONE_TIMER_WARN_S]`, pulse per sRGB channel
+///   between [`ZONE_TIMER_WARN_COLOR`] and [`ZONE_TIMER_WARN_PULSE_COLOR`]
+///   with `w = (0.5 + 0.5 * sin(t * ZONE_TIMER_PULSE_RAD_PER_S)).clamp(0.0,
+///   1.0)` and the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` (non-finite
+///   `t` treated as 0.0, starting at the midpoint);
+/// - otherwise the normal pale blue [`status_color(false)`] exactly.
+///
+/// Matches the legacy [`status_color_at`] at the crest, trough and crossings
+/// (t = 0 midpoint), eases with zero slope at both extremes and faster
+/// shoulders. Always opaque, finite, channels bounded between the two warn
+/// colours, periodic with `TAU / ZONE_TIMER_PULSE_RAD_PER_S`, deterministic.
+/// Pure.
+pub fn status_color_at_pulse_eased(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
+    if outside {
+        return status_color(true);
+    }
+    if !live || !zone_remain.is_finite() || zone_remain <= 0.0 || zone_remain > ZONE_TIMER_WARN_S {
+        return status_color(false);
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * ZONE_TIMER_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lo = ZONE_TIMER_WARN_COLOR.to_srgba();
+    let hi = ZONE_TIMER_WARN_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * e,
+        lo.green + (hi.green - lo.green) * e,
+        lo.blue + (hi.blue - lo.blue) * e,
+        1.0,
+    )
+}
+
 /// Live status-line colour with a breathing outside-zone warning: while
 /// `outside && live` returns [`compass_warn_pulse_color`]`(t)`, so the status
 /// line directly below the compass strip pulses between `status_color(true)`
@@ -6544,7 +6586,7 @@ pub fn status_color_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> C
 /// deterministic. Pure.
 ///
 /// Legacy raw wrapper kept unchanged for compatibility and tests; the
-/// runtime HUD uses [`status_color_live_at_eased`].
+/// runtime HUD uses [`status_color_live_at_zone_timer_eased`].
 #[allow(dead_code)] // legacy raw HUD pulse wrapper kept for compatibility and tests
 pub fn status_color_live_at(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
     if outside && live {
@@ -6555,21 +6597,48 @@ pub fn status_color_live_at(outside: bool, live: bool, zone_remain: f32, t: f32)
 }
 
 /// Live status-line colour with a breathing outside-zone warning on the
-/// cubic smoothstep-eased display curve used by the runtime HUD: while
-/// `outside && live` returns [`compass_warn_pulse_color_eased`]`(t)`, so the
-/// status line directly below the compass strip pulses between
-/// `status_color(true)` (red-orange trough) and [`COMPASS_WARN_PULSE_COLOR`]
-/// (warm crest) at [`COMPASS_WARN_PULSE_RAD_PER_S`] in lockstep with the
-/// compass warning with zero slope at both extremes; every other
-/// combination (inside, non-live, low-zone-timer warning) simply delegates
-/// to the unchanged [`status_color_at`]`(outside, live, zone_remain, t)`,
-/// preserving the low-zone-timer pulse, pale-blue inside colour and flat
-/// non-live outside red exactly. Always opaque, finite, deterministic. Pure.
+/// cubic smoothstep-eased display curve: while `outside && live` returns
+/// [`compass_warn_pulse_color_eased`]`(t)`, so the status line directly below
+/// the compass strip pulses between `status_color(true)` (red-orange trough)
+/// and [`COMPASS_WARN_PULSE_COLOR`] (warm crest) at
+/// [`COMPASS_WARN_PULSE_RAD_PER_S`] in lockstep with the compass warning with
+/// zero slope at both extremes; every other combination (inside, non-live,
+/// low-zone-timer warning) delegates to the unchanged
+/// [`status_color_at`]`(outside, live, zone_remain, t)`, preserving the raw
+/// low-zone-timer pulse, pale-blue inside colour and flat non-live outside
+/// red exactly. Always opaque, finite, deterministic. Pure.
+///
+/// Kept for compatibility and tests; the runtime HUD uses
+/// [`status_color_live_at_zone_timer_eased`] so the low-zone-timer amber
+/// pulse is eased too.
+#[allow(dead_code)] // eased HUD wrapper superseded by zone-timer-aware wrapper
 pub fn status_color_live_at_eased(outside: bool, live: bool, zone_remain: f32, t: f32) -> Color {
     if outside && live {
         compass_warn_pulse_color_eased(t)
     } else {
         status_color_at(outside, live, zone_remain, t)
+    }
+}
+
+/// Live status-line colour with the normalized easing for both warning
+/// pulses, used by the runtime HUD: while `outside && live` returns
+/// [`compass_warn_pulse_color_eased`]`(t)` (unchanged outside-zone red
+/// warning, in lockstep with the compass strip), otherwise delegates to
+/// [`status_color_at_pulse_eased`]`(outside, live, zone_remain, t)` so the
+/// low-zone-timer amber pulse also breathes on the cubic smoothstep-eased
+/// curve. Non-pulsing cases (pale-blue inside, flat non-live outside red)
+/// still match the legacy [`status_color_at`] exactly. Always opaque, finite,
+/// deterministic. Pure.
+pub fn status_color_live_at_zone_timer_eased(
+    outside: bool,
+    live: bool,
+    zone_remain: f32,
+    t: f32,
+) -> Color {
+    if outside && live {
+        compass_warn_pulse_color_eased(t)
+    } else {
+        status_color_at_pulse_eased(outside, live, zone_remain, t)
     }
 }
 
@@ -9855,13 +9924,14 @@ fn update_hud(
             {
                 **text = s.clone();
             }
-            // Per-frame (not gated on the ~0.1 s text refresh) so the
-            // low-zone-timer amber pulse animates smoothly while the text
-            // stays cached; the pulsing outside-zone red warning still wins
-            // and breathes in lockstep with the compass strip above on the
-            // cubic smoothstep-eased curve.
+            // Per-frame (not gated on the ~0.1 s text refresh) so both the
+            // low-zone-timer amber pulse and the pulsing outside-zone red
+            // warning animate smoothly on the cubic smoothstep-eased curve
+            // while the text stays cached; the outside-zone red still wins
+            // and breathes in lockstep with the compass strip above, while the
+            // legacy raw helpers stay unchanged for compatibility and tests.
             if let Some(mut c) = color {
-                c.0 = status_color_live_at_eased(
+                c.0 = status_color_live_at_zone_timer_eased(
                     outside_zone,
                     local.lobby_state == 2,
                     zone_remain,
@@ -28539,6 +28609,418 @@ mod tests {
                 "{name} not finite/opaque: {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn status_color_at_pulse_eased_matches_legacy_low_timer_pulse() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let rate = ZONE_TIMER_PULSE_RAD_PER_S;
+        assert!((rate - 6.0).abs() <= 1e-6);
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 1.5 * PI / rate;
+        let cross_t = PI / rate;
+        let mid = srgba_midpoint(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR);
+        let rgba = |c: Color| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue, s.alpha]
+        };
+        let lo_rgba = rgba(ZONE_TIMER_WARN_COLOR);
+        let hi_rgba = rgba(ZONE_TIMER_WARN_PULSE_COLOR);
+
+        for remain in [5.0f32, ZONE_TIMER_WARN_S, 0.5] {
+            // Crest, trough and crossings match the legacy raw helper.
+            for (t, label) in [
+                (crest_t, "crest"),
+                (trough_t, "trough"),
+                (0.0, "zero crossing"),
+                (cross_t, "pi crossing"),
+            ] {
+                let eased = status_color_at_pulse_eased(false, true, remain, t);
+                let legacy = status_color_at(false, true, remain, t);
+                assert!(
+                    srgba_close(eased, legacy, 1e-5),
+                    "remain={remain} {label}: eased={eased:?} legacy={legacy:?}"
+                );
+                let want = if label == "crest" {
+                    ZONE_TIMER_WARN_PULSE_COLOR
+                } else if label == "trough" {
+                    ZONE_TIMER_WARN_COLOR
+                } else {
+                    mid
+                };
+                assert!(
+                    srgba_close(eased, want, 1e-5),
+                    "remain={remain} {label}: got={eased:?} want={want:?}"
+                );
+                assert!(
+                    (eased.to_srgba().alpha - 1.0).abs() <= 1e-6,
+                    "remain={remain} {label} not opaque"
+                );
+            }
+
+            // Upper shoulder moves toward the crest faster than legacy
+            // without passing it or leaving the palette.
+            let upper_t = 0.25 * PI / rate;
+            let upper = rgba(status_color_at_pulse_eased(false, true, remain, upper_t));
+            let upper_legacy = rgba(status_color_at(false, true, remain, upper_t));
+            for c in 0..4 {
+                assert!(
+                    (upper[c] - hi_rgba[c]).abs() <= (upper_legacy[c] - hi_rgba[c]).abs() + 1e-6,
+                    "remain={remain} upper channel {c} eased {} legacy {} crest {}",
+                    upper[c],
+                    upper_legacy[c],
+                    hi_rgba[c]
+                );
+                let lo = lo_rgba[c].min(hi_rgba[c]) - 1e-6;
+                let hi = lo_rgba[c].max(hi_rgba[c]) + 1e-6;
+                assert!(
+                    (lo..=hi).contains(&upper[c]),
+                    "remain={remain} upper channel {c} = {} outside {lo}..={hi}",
+                    upper[c]
+                );
+            }
+
+            // Lower shoulder stays closer to the trough than legacy without
+            // dropping below it or leaving the palette.
+            let lower_t = -0.25 * PI / rate;
+            let lower = rgba(status_color_at_pulse_eased(false, true, remain, lower_t));
+            let lower_legacy = rgba(status_color_at(false, true, remain, lower_t));
+            for c in 0..4 {
+                assert!(
+                    (lower[c] - lo_rgba[c]).abs() <= (lower_legacy[c] - lo_rgba[c]).abs() + 1e-6,
+                    "remain={remain} lower channel {c} eased {} legacy {} trough {}",
+                    lower[c],
+                    lower_legacy[c],
+                    lo_rgba[c]
+                );
+                let lo = lo_rgba[c].min(hi_rgba[c]) - 1e-6;
+                let hi = lo_rgba[c].max(hi_rgba[c]) + 1e-6;
+                assert!(
+                    (lo..=hi).contains(&lower[c]),
+                    "remain={remain} lower channel {c} = {} outside {lo}..={hi}",
+                    lower[c]
+                );
+            }
+
+            // Non-finite times match the legacy non-finite midpoint fallback.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let eased = status_color_at_pulse_eased(false, true, remain, bad_t);
+                let legacy = status_color_at(false, true, remain, bad_t);
+                assert!(
+                    srgba_close(eased, mid, 1e-5),
+                    "remain={remain} bad_t={bad_t} not midpoint: {eased:?}"
+                );
+                assert!(
+                    srgba_close(eased, legacy, 1e-5),
+                    "remain={remain} bad_t={bad_t} legacy parity"
+                );
+            }
+
+            // Sweep t in 0..=100: finite, bounded per channel, opaque,
+            // deterministic.
+            for i in 0..=1000 {
+                let t = i as f32 * 0.1;
+                let a = status_color_at_pulse_eased(false, true, remain, t);
+                let b = status_color_at_pulse_eased(false, true, remain, t);
+                assert_eq!(a.to_srgba(), b.to_srgba(), "non-deterministic t={t}");
+                let got = rgba(a);
+                for c in 0..4 {
+                    assert!(got[c].is_finite(), "remain={remain} t={t} channel {c}");
+                    let lo = lo_rgba[c].min(hi_rgba[c]) - 1e-5;
+                    let hi = lo_rgba[c].max(hi_rgba[c]) + 1e-5;
+                    assert!(
+                        (lo..=hi).contains(&got[c]),
+                        "remain={remain} t={t} channel {c} = {} outside {lo}..={hi}",
+                        got[c]
+                    );
+                }
+                assert!(
+                    (got[3] - 1.0).abs() <= 1e-6,
+                    "remain={remain} t={t} alpha {} not opaque",
+                    got[3]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_color_at_pulse_eased_preserves_non_pulsing_cases() {
+        use std::f32::consts::FRAC_PI_2;
+        let rate = ZONE_TIMER_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 1.5 * std::f32::consts::PI / rate;
+        let plain = status_color(false);
+        let outside = status_color(true);
+        let sample_times = [
+            0.0f32,
+            0.26,
+            0.31,
+            1.0,
+            2.5,
+            crest_t,
+            trough_t,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+
+        // Outside always wins, both live and non-live, with any remaining
+        // timer value and finite or non-finite time.
+        for live in [true, false] {
+            for remain in [5.0f32, 0.0, f32::NAN, 20.0] {
+                for t in sample_times {
+                    let got = status_color_at_pulse_eased(true, live, remain, t);
+                    assert_eq!(
+                        got.to_srgba(),
+                        outside.to_srgba(),
+                        "outside live={live} remain={remain} t={t}"
+                    );
+                    assert!(srgba_close(got, outside, 1e-6));
+                    assert!((got.to_srgba().alpha - 1.0).abs() <= 1e-6);
+                    assert_eq!(
+                        got.to_srgba(),
+                        status_color_at(true, live, remain, t).to_srgba(),
+                        "legacy parity outside live={live} remain={remain} t={t}"
+                    );
+                }
+            }
+        }
+
+        // Non-live never pulses, even with a low or boundary timer.
+        for remain in [0.01f32, 5.0, 10.0] {
+            for t in sample_times {
+                let got = status_color_at_pulse_eased(false, false, remain, t);
+                assert_eq!(
+                    got.to_srgba(),
+                    plain.to_srgba(),
+                    "non-live remain={remain} t={t}"
+                );
+                assert!(srgba_close(got, plain, 1e-6));
+                assert!((got.to_srgba().alpha - 1.0).abs() <= 1e-6);
+                assert_eq!(
+                    got.to_srgba(),
+                    status_color_at(false, false, remain, t).to_srgba(),
+                    "legacy parity non-live remain={remain} t={t}"
+                );
+            }
+        }
+
+        // Live but outside the warning window (or invalid remaining) stays
+        // plain pale blue.
+        for remain in [
+            0.0f32,
+            -0.0,
+            -1.0,
+            10.0001,
+            100.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for t in sample_times {
+                let got = status_color_at_pulse_eased(false, true, remain, t);
+                assert_eq!(
+                    got.to_srgba(),
+                    plain.to_srgba(),
+                    "outside-window remain={remain} t={t}"
+                );
+                assert!(srgba_close(got, plain, 1e-6));
+                assert!((got.to_srgba().alpha - 1.0).abs() <= 1e-6);
+                assert_eq!(
+                    got.to_srgba(),
+                    status_color_at(false, true, remain, t).to_srgba(),
+                    "legacy parity outside-window remain={remain} t={t}"
+                );
+            }
+        }
+
+        // Exactly ZONE_TIMER_WARN_S is inside the warning window: it pulses
+        // (differs from plain at the crest) and matches legacy at endpoints.
+        let shade = status_color_at_pulse_eased(false, true, ZONE_TIMER_WARN_S, crest_t);
+        assert!(
+            srgba_channel_dist(shade, plain) > 0.01,
+            "boundary timer must pulse: {shade:?} vs {plain:?}"
+        );
+        assert!(srgba_close(shade, ZONE_TIMER_WARN_PULSE_COLOR, 1e-5));
+        assert!(srgba_close(
+            status_color_at_pulse_eased(false, true, ZONE_TIMER_WARN_S, trough_t),
+            ZONE_TIMER_WARN_COLOR,
+            1e-5
+        ));
+        for (t, label) in [(crest_t, "crest"), (trough_t, "trough"), (0.0, "crossover")] {
+            assert!(
+                srgba_close(
+                    status_color_at_pulse_eased(false, true, ZONE_TIMER_WARN_S, t),
+                    status_color_at(false, true, ZONE_TIMER_WARN_S, t),
+                    1e-5
+                ),
+                "boundary timer legacy parity at {label}"
+            );
+        }
+
+        // Deterministic.
+        for (outside, live, remain, t) in [
+            (true, true, 5.0f32, 0.37f32),
+            (false, false, 5.0, 0.37),
+            (false, true, 20.0, 0.37),
+            (false, true, 10.0, 0.37),
+        ] {
+            assert_eq!(
+                status_color_at_pulse_eased(outside, live, remain, t).to_srgba(),
+                status_color_at_pulse_eased(outside, live, remain, t).to_srgba()
+            );
+        }
+    }
+
+    #[test]
+    fn status_color_live_at_zone_timer_eased_wires_outside_and_timer_paths() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let rate = COMPASS_WARN_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 1.5 * PI / rate;
+        let cross_t = PI / rate;
+        let sample_times = [
+            0.0f32,
+            0.31,
+            crest_t,
+            trough_t,
+            cross_t,
+            2.3,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+
+        // Outside in a live match pulses in lockstep with the eased compass
+        // warning, regardless of the zone timer.
+        for remain in [5.0f32, 10.0, 0.0, 25.0] {
+            for t in sample_times {
+                assert!(
+                    srgba_close(
+                        status_color_live_at_zone_timer_eased(true, true, remain, t),
+                        compass_warn_pulse_color_eased(t),
+                        1e-6
+                    ),
+                    "outside live remain={remain} t={t}"
+                );
+            }
+        }
+
+        // Outside in a non-live match stays flat outside red, matching the
+        // legacy wrappers.
+        for t in sample_times {
+            let got = status_color_live_at_zone_timer_eased(true, false, 5.0, t);
+            assert!(
+                srgba_close(got, status_color(true), 1e-6),
+                "outside non-live t={t}"
+            );
+            assert!(
+                srgba_close(got, status_color_live_at_eased(true, false, 5.0, t), 1e-6),
+                "outside non-live legacy eased t={t}"
+            );
+            assert!(
+                srgba_close(got, status_color_at(true, false, 5.0, t), 1e-6),
+                "outside non-live legacy raw t={t}"
+            );
+        }
+
+        // Inside a live match with a low timer uses the eased low-timer pulse
+        // and matches the legacy raw wrapper at crest/trough/crossings.
+        for t in sample_times {
+            assert_eq!(
+                status_color_live_at_zone_timer_eased(false, true, 5.0, t).to_srgba(),
+                status_color_at_pulse_eased(false, true, 5.0, t).to_srgba(),
+                "low timer eased delegation t={t}"
+            );
+        }
+        for (t, label) in [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "zero crossing"),
+            (cross_t, "pi crossing"),
+        ] {
+            assert!(
+                srgba_close(
+                    status_color_live_at_zone_timer_eased(false, true, 5.0, t),
+                    status_color_live_at(false, true, 5.0, t),
+                    1e-5
+                ),
+                "low timer legacy parity at {label}"
+            );
+        }
+        // Non-finite time on the low-timer path falls back to the midpoint.
+        let mid = srgba_midpoint(ZONE_TIMER_WARN_COLOR, ZONE_TIMER_WARN_PULSE_COLOR);
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                srgba_close(
+                    status_color_live_at_zone_timer_eased(false, true, 5.0, bad_t),
+                    mid,
+                    1e-5
+                ),
+                "low timer bad_t={bad_t}"
+            );
+            assert!(
+                srgba_close(
+                    status_color_live_at_zone_timer_eased(true, true, 5.0, bad_t),
+                    status_color(true),
+                    1e-6
+                ),
+                "outside bad_t={bad_t}"
+            );
+        }
+
+        // Inside a live match with a normal timer stays pale blue, matching
+        // the legacy wrappers exactly.
+        for t in sample_times {
+            assert_eq!(
+                status_color_live_at_zone_timer_eased(false, true, 25.0, t).to_srgba(),
+                status_color(false).to_srgba(),
+                "inside normal timer t={t}"
+            );
+            assert!(
+                srgba_close(
+                    status_color_live_at_zone_timer_eased(false, true, 25.0, t),
+                    status_color_live_at_eased(false, true, 25.0, t),
+                    1e-6
+                ),
+                "inside normal legacy eased t={t}"
+            );
+        }
+
+        // Deterministic.
+        for (outside, live, remain, t) in [
+            (true, true, 5.0f32, 0.37f32),
+            (false, true, 5.0, 0.37),
+            (false, false, 5.0, 0.37),
+            (false, true, 25.0, 0.37),
+        ] {
+            assert_eq!(
+                status_color_live_at_zone_timer_eased(outside, live, remain, t).to_srgba(),
+                status_color_live_at_zone_timer_eased(outside, live, remain, t).to_srgba()
+            );
+        }
+
+        // Regression: the legacy eased wrapper still returns the raw legacy
+        // low-timer sample at crest/trough and off-extreme times.
+        for (t, label) in [(crest_t, "crest"), (trough_t, "trough")] {
+            assert!(
+                srgba_close(
+                    status_color_live_at_eased(false, true, 5.0, t),
+                    status_color_at(false, true, 5.0, t),
+                    1e-6
+                ),
+                "legacy eased low timer raw parity at {label}"
+            );
+        }
+        let upper_t = 0.25 * PI / rate;
+        let legacy_eased = status_color_live_at_eased(false, true, 5.0, upper_t);
+        let legacy_raw = status_color_at(false, true, 5.0, upper_t);
+        let new_eased = status_color_live_at_zone_timer_eased(false, true, 5.0, upper_t);
+        assert!(srgba_close(legacy_eased, legacy_raw, 1e-6));
+        assert!(
+            srgba_channel_dist(legacy_eased, new_eased) > 1e-3,
+            "new wrapper must ease low-timer shoulder: legacy={legacy_eased:?} eased={new_eased:?}"
+        );
     }
 
     #[test]
