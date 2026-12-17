@@ -117,12 +117,134 @@ struct ScreenshotRequest {
     exit_sent: bool,
 }
 
+/// Derives the main-menu capture path from the `BR_SCREENSHOT` world path.
+///
+/// If `path` ends in `.png`, the suffix is replaced with `_menu.png`, so
+/// `shots/run.png` becomes `shots/run_menu.png` and a bare `.png` becomes
+/// `_menu.png`. Any other path (including one with a non-png extension or no
+/// extension at all) gets `.menu.png` appended instead, so `shots/run`
+/// becomes `shots/run.menu.png` and `run.jpg` becomes `run.jpg.menu.png`.
+/// Pure and deterministic.
+pub fn screenshot_capture_menu_path(path: &str) -> String {
+    if let Some(prefix) = path.strip_suffix(".png") {
+        format!("{prefix}_menu.png")
+    } else {
+        format!("{path}.menu.png")
+    }
+}
+
+/// Returns the destination parent directory that must exist before writing a
+/// screenshot to `path`.
+///
+/// An empty `path` yields `None`, as does a path with no parent component,
+/// such as a bare relative file name like `run.png` or `run`, or one whose
+/// parent component is empty. Otherwise the non-empty parent is returned as
+/// an owned `PathBuf`, so `shots/run.png` yields `Some(PathBuf::from("shots"))`
+/// and `a/b/c.png` yields `Some(PathBuf::from("a/b"))`. Pure and
+/// deterministic.
+pub fn screenshot_parent_dir(path: &str) -> Option<std::path::PathBuf> {
+    if path.is_empty() {
+        return None;
+    }
+    let parent = std::path::Path::new(path).parent()?;
+    if parent.as_os_str().is_empty() {
+        None
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// Creates the parent directory for a screenshot path, if it has one.
+///
+/// Failures are reported on stderr and never panic, so a capture attempt can
+/// still proceed and report its own error.
+fn ensure_screenshot_parent(path: &str) {
+    if let Some(dir) = screenshot_parent_dir(path)
+        && let Err(e) = std::fs::create_dir_all(&dir)
+    {
+        eprintln!("BR_SCREENSHOT: cannot create {}: {e}", dir.display());
+    }
+}
+
+#[cfg(test)]
+mod screenshot_path_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn screenshot_capture_menu_path_splits_png_and_other_paths() {
+        assert_eq!(
+            screenshot_capture_menu_path("shots/run.png"),
+            "shots/run_menu.png"
+        );
+        assert_eq!(screenshot_capture_menu_path("run.png"), "run_menu.png");
+        assert_eq!(
+            screenshot_capture_menu_path("shots/run"),
+            "shots/run.menu.png"
+        );
+        assert_eq!(screenshot_capture_menu_path("run.jpg"), "run.jpg.menu.png");
+        assert_eq!(screenshot_capture_menu_path(".png"), "_menu.png");
+        assert_eq!(screenshot_capture_menu_path("a.png.png"), "a.png_menu.png");
+        for path in [
+            "shots/run.png",
+            "run.png",
+            "shots/run",
+            "run.jpg",
+            ".png",
+            "a.png.png",
+        ] {
+            assert_eq!(
+                screenshot_capture_menu_path(path),
+                screenshot_capture_menu_path(path)
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_parent_dir_extracts_non_empty_parents() {
+        assert_eq!(
+            screenshot_parent_dir("shots/run.png"),
+            Some(PathBuf::from("shots"))
+        );
+        assert_eq!(
+            screenshot_parent_dir("a/b/c.png"),
+            Some(PathBuf::from("a/b"))
+        );
+        assert_eq!(
+            screenshot_parent_dir("shots/sub/run"),
+            Some(PathBuf::from("shots/sub"))
+        );
+        for path in ["shots/run.png", "a/b/c.png", "shots/sub/run"] {
+            assert_eq!(screenshot_parent_dir(path), screenshot_parent_dir(path));
+        }
+        assert_eq!(
+            screenshot_parent_dir(&screenshot_capture_menu_path("shots/run.png")),
+            Some(PathBuf::from("shots"))
+        );
+    }
+
+    #[test]
+    fn screenshot_parent_dir_none_for_bare_and_empty_paths() {
+        assert_eq!(screenshot_parent_dir("run.png"), None);
+        assert_eq!(screenshot_parent_dir("run"), None);
+        assert_eq!(screenshot_parent_dir(""), None);
+        assert_eq!(
+            screenshot_parent_dir(&screenshot_capture_menu_path("run.png")),
+            None
+        );
+        for path in ["run.png", "run", ""] {
+            assert_eq!(screenshot_parent_dir(path), screenshot_parent_dir(path));
+        }
+    }
+}
+
 /// Frame-counted screenshot for headless render verification:
 /// frame 150 captures the main menu to `<path>_menu.png` (or
 /// `<path>.menu.png` fallback), frame 160 hides the menu
 /// (screenshot mode only), frame 210 captures again to `<path>` so
-/// that file shows world + viewmodel, and frame 240 exits. All
-/// captures log `Screenshot saved to …`.
+/// that file shows world + viewmodel, and frame 240 exits. Parent
+/// directories are created automatically before each capture, and
+/// all captures log `Screenshot saved to …`.
 fn screenshot_tick(
     mut commands: Commands,
     mut shot: ResMut<ScreenshotRequest>,
@@ -134,11 +256,8 @@ fn screenshot_tick(
         eprintln!("BR_SCREENSHOT frame {}", shot.frames);
     }
     if shot.frames == 150 && !shot.menu_shot {
-        let menu_path = shot
-            .path
-            .strip_suffix(".png")
-            .map(|p| format!("{p}_menu.png"))
-            .unwrap_or_else(|| format!("{}.menu.png", shot.path));
+        let menu_path = screenshot_capture_menu_path(&shot.path);
+        ensure_screenshot_parent(&menu_path);
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(menu_path));
@@ -151,6 +270,7 @@ fn screenshot_tick(
         m.ready_sent = true;
     }
     if shot.frames == 210 && !shot.world_shot {
+        ensure_screenshot_parent(&shot.path);
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(shot.path.clone()));
