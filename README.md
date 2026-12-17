@@ -1315,6 +1315,54 @@ edge from Dead silent, alive natural-end parity and staying-in-Sliding
 silence) added; existing tests unchanged; 1104 tests at merge (1102
 baseline + 2; no rebase needed at d302745).
 
+Eased sun-disc breathing pulse (#1163): `crates/client/src/sky.rs` graphics
+polish: the sun-disc slow breathing pulse previously fed the raw sine shapes
+(`sun_pulse_scale`, `sun_pulse_tint`) into the runtime composed helpers, so
+its crest/trough had abrupt slope shoulders. Runtime now uses
+cubic-smoothstep-eased display curves with zero slope at crest and trough,
+following the project's "legacy raw helper unchanged, new eased runtime
+helper wired into the visual system" pattern. New documented pure public
+helpers after `sun_glare_flicker` (~line 682): `sun_breath_weight_eased(t)`
+(fn at ~line 709, doc ~695-708): raw `w = 0.5 + 0.5 * sin(t *
+SUN_PULSE_RATE)` clamped 0..=1 mapped through `e = w*w*(3 - 2w)`; non-finite
+`t` -> 0.5; bounded 0..=1; equals the raw weight at crest/trough/zero
+crossings, softens shoulders; symmetric `e(0.5) = 0.5`.
+`sun_pulse_scale_eased(t)` (~line 725): non-finite -> 1.0; else `1.0 +
+SUN_PULSE_AMP * (2.0 * sun_breath_weight_eased(t) - 1.0)`; bounded
+0.985..=1.015; matches legacy `sun_pulse_scale` at crest/trough/crossings.
+`sun_pulse_tint_eased(t)` (~line 739): non-finite ->
+`SUN_TINT_NEUTRAL_RGB`; else neutral-to-warm lerp using eased `s`; bounded,
+`r >= g >= b`. New composed runtime helpers after legacy
+`sun_glare_warm_tint_at` (~line 800): `sun_pulse_scale_at_eased(t)` (~line
+819): non-finite -> 1.0; else `sun_pulse_scale_eased(t) *
+sun_glare_flicker(t)`; bounded ~0.9505..=1.0505.
+`sun_glare_warm_tint_at_eased(t)` (~line 838): non-finite ->
+`SUN_TINT_NEUTRAL_RGB`; else eased tint (`sun_pulse_tint_eased(t) *
+sun_glare_flicker(t)`) plus the same additive warm boost `k =
+SUN_GLARE_WARM_AMP * s`, `s = 0.5 + 0.5 * sin(t *
+SUN_GLARE_FLICKER_RAD_PER_S)`, channels `[r + k, g + k * 0.5, b + k *
+0.15]`. Runtime wiring `pulse_sun_disc` (~lines 1493-1494): `let scale =
+Vec3::splat(sun_pulse_scale_at_eased(t)); let tint =
+sun_glare_warm_tint_at_eased(t);` (was `sun_pulse_scale_at` /
+`sun_glare_warm_tint_at`); doc comment and module header sun-pulse/warm-crest
+docs updated. Legacy helpers (`sun_pulse_scale`, `sun_pulse_tint`,
+`sun_pulse_scale_at`, `sun_pulse_tint_at`, `sun_glare_warm_tint_at`,
+`sun_glare_flicker`) unchanged for compatibility/tests; legacy helpers no
+longer called outside tests got `#[allow(dead_code)]` comments matching the
+project pattern (~lines 655, 669, 758, 774, 799). Constants, cloud/dome/fog
+code untouched. Tests added (3):
+`sun_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite` (~line 2581:
+parity with legacy at crest/trough/crossings, upper shoulder eased > raw,
+non-finite fallbacks, sweep bounds, determinism),
+`sun_glare_warm_tint_at_eased_layers_flicker_and_warm_shift` (~line 2692: at
+t=0 slow eased s=0.5 -> tint [1.03, 1.0, 0.93], flicker 1.0, warm k=0.06 ->
+[1.09, 1.03, 0.939]; flicker crest warm delta ~0.12/0.06/0.018; trough
+delta ~0; sweep positivity/r>=g>=b/determinism),
+`sun_pulse_eased_composed_scale_stays_in_bounds` (~line 2756: sweep bounds,
+t=0 equals 1.0, crest/trough parity with legacy composed, shoulder eased >
+legacy, determinism). 1107 tests at merge (1104 baseline + 3; rebased onto
+a88a8ee).
+
 ### Test matrices and knobs
 
 ```sh
@@ -4365,33 +4413,55 @@ Working, in the current build:
   flicker from `sun_glare_flicker(t)` (`SUN_GLARE_FLICKER_AMP = 0.035`,
   `SUN_GLARE_FLICKER_RAD_PER_S = 4.3`, `1.0 + 0.035 * sin(t * 4.3)`,
   bounded 0.965..=1.035, non-finite time -> 1.0) layered onto both the
-  slow scale breathing and the warm tint via `sun_pulse_scale_at(t)`
-  (base `sun_pulse_scale(t)` times flicker, ~0.9505..=1.0505, non-finite
-  time -> 1.0) and `sun_pulse_tint_at(t)` (each channel of base
-  `sun_pulse_tint(t)` times flicker; non-finite time ->
-  `SUN_TINT_NEUTRAL_RGB`; at t=0 flicker is 1.0 so it matches the base
-  midpoint `[1.03, 1.0, 0.93]`), wired in `pulse_sun_disc` while the
-  original `sun_pulse_scale` / `sun_pulse_tint` helpers stay unchanged,
-  and the sun disc's tint now also gets a warm chromatic shift at each fast
-  glare-flicker crest via the pure guarded `sun_glare_warm_tint_at(t)`
-  helper: starting from the unchanged `sun_pulse_tint_at(t)` (slow warm
-  pulse plus uniform flicker brightness) it adds `k = SUN_GLARE_WARM_AMP * s`
+  slow scale breathing and the warm tint via the legacy composed
+  `sun_pulse_scale_at(t)` (base `sun_pulse_scale(t)` times flicker,
+  ~0.9505..=1.0505, non-finite time -> 1.0) and `sun_pulse_tint_at(t)`
+  (each channel of base `sun_pulse_tint(t)` times flicker; non-finite
+  time -> `SUN_TINT_NEUTRAL_RGB`; at t=0 flicker is 1.0 so it matches the
+  base midpoint `[1.03, 1.0, 0.93]`). Since #1163 the runtime instead
+  eases the slow breath: `pulse_sun_disc` (~lines 1493-1494) uses
+  `sun_pulse_scale_at_eased(t)` (cubic-smoothstep-eased
+  `sun_pulse_scale_eased(t)` times `sun_glare_flicker(t)`, same
+  ~0.9505..=1.0505 bounds, non-finite -> 1.0) and
+  `sun_glare_warm_tint_at_eased(t)` (`sun_pulse_tint_eased(t)` times
+  flicker plus the same additive warm boost `k = SUN_GLARE_WARM_AMP * s`,
+  non-finite -> `SUN_TINT_NEUTRAL_RGB`; at t=0 `[1.09, 1.03, 0.939]`),
+  built on `sun_breath_weight_eased(t)` which maps the raw weight `w`
+  through `w*w*(3 - 2w)` (zero slope at crest/trough, equal to raw at
+  crest/trough/crossings, non-finite -> 0.5) driving
+  `sun_pulse_scale_eased(t)` (0.985..=1.015, non-finite -> 1.0) and
+  `sun_pulse_tint_eased(t)` (neutral-to-warm lerp, non-finite ->
+  `SUN_TINT_NEUTRAL_RGB`), softening the breathing pulse's shoulders; the
+  original `sun_pulse_scale` / `sun_pulse_tint` helpers stay unchanged (as
+  do the legacy `sun_pulse_scale_at` / `sun_pulse_tint_at` /
+  `sun_glare_warm_tint_at`, now `#[allow(dead_code)]` for
+  compatibility/tests), and the sun disc's tint now also gets a warm
+  chromatic shift at each fast glare-flicker crest via the pure guarded
+  `sun_glare_warm_tint_at_eased(t)` helper (legacy
+  `sun_glare_warm_tint_at(t)` stays unchanged): starting from
+  `sun_pulse_tint_eased(t)` multiplied by `sun_glare_flicker(t)` (slow
+  warm pulse plus uniform flicker brightness) it adds
+  `k = SUN_GLARE_WARM_AMP * s`
   (`SUN_GLARE_WARM_AMP = 0.12`) with `s = 0.5 + 0.5 * sin(t *
   SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker trough, 1 at crest), split
   `[1.0, 0.5, 0.15]` across red/green/blue so red gains +0.12, green +0.06
   and blue +0.018 at crest with no boost at trough (trough equals the base
-  `sun_pulse_tint_at(t)` exactly); non-finite time returns exact
-  `sun_pulse_tint_at(t)` (neutral fallback, no warm boost), each channel
+  `sun_pulse_tint_eased(t) * sun_glare_flicker(t)` exactly); non-finite
+  time returns exact `SUN_TINT_NEUTRAL_RGB` (neutral fallback, no warm
+  boost), each channel
   stays bounded between base and base + `SUN_GLARE_WARM_AMP * [1.0, 0.5,
   0.15]` (roughly up to 1.228 red, 1.157 green, 1.115 blue at crest),
   always finite positive and deterministic; the additive warm shift is
   periodic at the flicker period `TAU / 4.3` (~1.46 s) while the full tint
   also carries the slower 0.8 rad/s warm pulse so the full tint is not
   flicker-periodic; wired in `pulse_sun_disc` as `let tint =
-  sun_glare_warm_tint_at(t);` replacing `sun_pulse_tint_at(t)` while the
-  scale path `sun_pulse_scale_at`, the material write-if-changed and the
-  static `sun_pulse_tint` / `sun_pulse_tint_at` / `sun_glare_flicker` /
-  `sun_pulse_scale_at` helpers stay unchanged (dome + disc = 2 draw calls),
+  sun_glare_warm_tint_at_eased(t);` with `let scale =
+  Vec3::splat(sun_pulse_scale_at_eased(t));` (#1163; previously
+  `sun_glare_warm_tint_at(t)` / `sun_pulse_scale_at(t)`), while the
+  material write-if-changed and the legacy raw `sun_pulse_tint` /
+  `sun_pulse_tint_at` / `sun_glare_flicker` / `sun_pulse_scale_at` /
+  `sun_glare_warm_tint_at` helpers stay unchanged (dome + disc = 2 draw
+  calls),
   sun-shaded voxel
   clouds plus a high translucent wispy cloud layer drifting at its own
   speed (its base alpha gently breathes between 72% and 100% at 0.6 rad/s
