@@ -6306,6 +6306,38 @@ fn adopt_world_camera(
     }
 }
 
+/// Advances the camera reconciliation visual offset by one frame.
+///
+/// A non-finite `offset` (NaN or infinite from a corrupted reconciliation
+/// target or an earlier poisoning frame) always recovers to [`Vec3::ZERO`]
+/// instead of sticking, because the length guard below is false for NaN.
+/// A non-finite `dt` (clock glitch) also returns [`Vec3::ZERO`] so a bad
+/// clock delta can never poison the offset; snapping to the settled zero
+/// matches the decay behavior for positive infinity. For finite inputs the
+/// existing behavior is preserved exactly: offsets with
+/// `length_squared() <= 1e-8` are returned unchanged; otherwise the offset
+/// is scaled by `(1.0 - dt / RECON_DECAY_S).clamp(0.0, 1.0)` so it decays to
+/// zero over about 100 ms, and the result snaps to [`Vec3::ZERO`] once its
+/// length drops below 0.002. Pure and deterministic.
+pub fn visual_offset_step(offset: Vec3, dt: f32) -> Vec3 {
+    if !offset.is_finite() {
+        return Vec3::ZERO;
+    }
+    if !dt.is_finite() {
+        return Vec3::ZERO;
+    }
+    if offset.length_squared() <= 1e-8 {
+        return offset;
+    }
+    let k = (1.0 - dt / RECON_DECAY_S).clamp(0.0, 1.0);
+    let next = offset * k;
+    if next.length() < 0.002 {
+        Vec3::ZERO
+    } else {
+        next
+    }
+}
+
 /// Adopts the world Camera3d spawned in main.rs `spawn_scene` (tagged by
 /// [`adopt_world_camera`]) and drives it from the predicted
 /// state each frame. The viewmodel camera (same eye transform, own FOV)
@@ -6330,14 +6362,9 @@ fn update_camera(
     user_settings: Option<Res<crate::menu::UserSettings>>,
 ) {
     let dt = time.delta_secs();
-    // Visual (reconciliation) offset decays to zero over ~100 ms.
-    if local.visual_offset.length_squared() > 1e-8 {
-        let k = (1.0 - dt / RECON_DECAY_S).clamp(0.0, 1.0);
-        local.visual_offset *= k;
-        if local.visual_offset.length() < 0.002 {
-            local.visual_offset = Vec3::ZERO;
-        }
-    }
+    // Visual (reconciliation) offset decays to zero over ~100 ms; non-finite
+    // offsets or clock deltas snap back to zero instead of sticking.
+    local.visual_offset = visual_offset_step(local.visual_offset, dt);
     // Horizontal speed drives both the walk bob below and the sprint FOV kick.
     let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
     // Attached grapple pulls count vertical speed toward the FOV kick too,
@@ -8529,6 +8556,125 @@ mod tests {
         let stepped = fov_step(base, attached, 1.0 / 60.0);
         assert!(stepped.is_finite());
         assert!(stepped > base && stepped <= attached);
+    }
+
+    #[test]
+    fn visual_offset_step_recovers_non_finite_offset_and_dt() {
+        let specials = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let mut offsets = vec![Vec3::splat(f32::NAN)];
+        for bad in specials {
+            offsets.push(Vec3::new(bad, 0.0, 0.0));
+            offsets.push(Vec3::new(0.0, bad, 0.0));
+            offsets.push(Vec3::new(0.0, 0.0, bad));
+        }
+        for offset in offsets {
+            assert!(!offset.is_finite(), "offset {offset:?}");
+            for dt in [0.016_f32, 0.0, 1.0] {
+                let got = visual_offset_step(offset, dt);
+                assert_eq!(got, Vec3::ZERO, "offset {offset:?} dt {dt}");
+                assert_eq!(
+                    got.to_array().map(f32::to_bits),
+                    Vec3::ZERO.to_array().map(f32::to_bits),
+                    "offset {offset:?} dt {dt}"
+                );
+                // Deterministic repeat returns bit-identical values.
+                assert_eq!(
+                    got.to_array().map(f32::to_bits),
+                    visual_offset_step(offset, dt).to_array().map(f32::to_bits),
+                    "offset {offset:?} dt {dt}"
+                );
+            }
+        }
+        // Finite nonzero offsets with a non-finite clock delta snap to zero.
+        let finite = Vec3::new(0.1, -0.2, 0.05);
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = visual_offset_step(finite, dt);
+            assert_eq!(got, Vec3::ZERO, "dt {dt}");
+            assert_eq!(
+                got.to_array().map(f32::to_bits),
+                Vec3::ZERO.to_array().map(f32::to_bits),
+                "dt {dt}"
+            );
+            assert_eq!(
+                got.to_array().map(f32::to_bits),
+                visual_offset_step(finite, dt).to_array().map(f32::to_bits),
+                "dt {dt}"
+            );
+        }
+    }
+
+    #[test]
+    fn visual_offset_step_decays_and_snaps_finite_offsets() {
+        let base = Vec3::new(0.1, 0.0, 0.0);
+        // Zero dt leaves the offset unchanged.
+        let same = visual_offset_step(base, 0.0);
+        assert_eq!(same.x, 0.1);
+        assert_eq!(same.y, 0.0);
+        assert_eq!(same.z, 0.0);
+        // Half the decay window halves the offset exactly; the zero
+        // components stay exact zeros.
+        let half = visual_offset_step(base, RECON_DECAY_S * 0.5);
+        assert_eq!(half.x, 0.05);
+        assert_eq!(half.y, 0.0);
+        assert_eq!(half.z, 0.0);
+        // A full decay window (or longer) lands exactly on zero.
+        assert_eq!(visual_offset_step(base, RECON_DECAY_S), Vec3::ZERO);
+        assert_eq!(visual_offset_step(base, 1.0), Vec3::ZERO);
+        // Positive dt decays a small offset below 0.002 and snaps to zero:
+        // at dt 0.016, k = 0.84 so 0.001 becomes 0.00084.
+        assert_eq!(
+            visual_offset_step(Vec3::new(0.001, 0.0, 0.0), 0.016),
+            Vec3::ZERO
+        );
+        // Tiny offsets within length_squared <= 1e-8 return unchanged for
+        // any finite dt, including the snap threshold.
+        let tiny = Vec3::new(0.00005, 0.0, 0.0);
+        for dt in [0.0_f32, 0.016, 0.1, 1.0, -0.05] {
+            assert_eq!(visual_offset_step(tiny, dt), tiny, "dt {dt}");
+        }
+        // Negative dt clamps k to 1.0, leaving a normal offset unchanged.
+        let negative = visual_offset_step(base, -0.05);
+        assert_eq!(negative, base);
+        assert_eq!(negative.x, 0.1);
+        assert_eq!(negative.y, 0.0);
+        assert_eq!(negative.z, 0.0);
+    }
+
+    #[test]
+    fn visual_offset_step_matches_inline_decay_for_typical_frames() {
+        let offsets = [
+            Vec3::new(0.3, 0.2, -0.1),
+            Vec3::new(0.05, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.004),
+        ];
+        for offset in offsets {
+            for dt in [0.016_f32, 0.033, 0.1, 0.5] {
+                let mut expected = offset;
+                if expected.length_squared() > 1e-8 {
+                    let k = (1.0 - dt / RECON_DECAY_S).clamp(0.0, 1.0);
+                    expected *= k;
+                    if expected.length() < 0.002 {
+                        expected = Vec3::ZERO;
+                    }
+                }
+                let got = visual_offset_step(offset, dt);
+                assert_eq!(
+                    got.to_array().map(f32::to_bits),
+                    expected.to_array().map(f32::to_bits),
+                    "offset {offset:?} dt {dt}"
+                );
+            }
+        }
+        // Iterating for a second of 60 Hz frames settles exactly to zero.
+        let mut offset = Vec3::new(0.3, 0.2, -0.1);
+        for _ in 0..60 {
+            offset = visual_offset_step(offset, 1.0 / 60.0);
+        }
+        assert_eq!(offset, Vec3::ZERO);
+        assert_eq!(
+            offset.to_array().map(f32::to_bits),
+            Vec3::ZERO.to_array().map(f32::to_bits)
+        );
     }
 
     #[test]
