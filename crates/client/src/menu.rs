@@ -929,6 +929,18 @@ pub fn gamepad_adjust_allowed(screen: MenuScreen) -> bool {
     screen == MenuScreen::Settings
 }
 
+/// Whether gamepad D-pad Left/Right may adjust `row` on `screen`. Settings
+/// rows 0..=10 are value rows (Quality, AA, Scale, Resolution, Fullscreen
+/// toggle, Master, Music, Sfx, Sensitivity, Fov, Fx density) and respond to
+/// D-pad Left/Right. Rows 11 (Reset to defaults) and 12 (Back) -- and any
+/// row index 11 or above -- never fire from D-pad Left/Right: Reset requires
+/// explicit A/South confirm and Back requires A/South confirm or B/Esc.
+/// Non-Settings screens always return false. Keyboard ArrowLeft/ArrowRight
+/// behavior is unchanged. Pure and deterministic.
+pub fn gamepad_adjust_row_allowed(screen: MenuScreen, row: usize) -> bool {
+    gamepad_adjust_allowed(screen) && row <= 10
+}
+
 /// Selection after a signed navigation step wrapped within `count` rows.
 /// Empty screens (`count == 0`) always return 0; otherwise the result is
 /// `(selected + delta).rem_euclid(count)`, so stepping up from row 0 wraps
@@ -946,9 +958,11 @@ pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> us
 /// out of non-Main screens. Gamepad: D-pad Up/Down moves the selection and
 /// is combined with the keyboard arrows through [`menu_gamepad_nav_delta`]
 /// / [`menu_selection_after_nav`]; D-pad Left/Right adjusts Settings value
-/// rows only (guarded by [`gamepad_adjust_allowed`]) via
-/// [`menu_gamepad_adjust`] and never activates or backs out of Main,
-/// Credits or Controls; South (A) activates and East (B) backs out of
+/// rows 0..=10 only (guarded by [`gamepad_adjust_row_allowed`] /
+/// [`gamepad_adjust_allowed`]) via [`menu_gamepad_adjust`], never fires
+/// Reset (row 11) or Back (row 12) from Left/Right — those require explicit
+/// A/South confirm (or B/Esc for Back) — and never activates or backs out of
+/// Main, Credits or Controls; South (A) activates and East (B) backs out of
 /// non-Main screens. Keyboard ArrowLeft/ArrowRight still adjust Settings
 /// and activate Main rows. Hover/click audio semantics are shared: selection
 /// changes play one soft `UiHover` tick, actions that resolve to a real
@@ -1027,10 +1041,11 @@ fn menu_keyboard(
         }
         pending.0 = action;
     }
-    // D-pad Left/Right only adjusts Settings value rows; on Main, Credits
-    // and Controls it must not activate a row or trigger Back.
+    // D-pad Left/Right only adjusts Settings value rows 0..=10; it must
+    // never fire Reset (row 11) or Back (row 12), and on Main, Credits and
+    // Controls it must not activate a row or trigger Back.
     let pad_adj = menu_gamepad_adjust(pad_left, pad_right);
-    if pad_adj != 0 && gamepad_adjust_allowed(menu.screen) {
+    if pad_adj != 0 && gamepad_adjust_row_allowed(menu.screen, menu.selected) {
         let action = action_for(menu.screen, menu.selected, pad_adj);
         if action.is_some() {
             clicked = true;
@@ -7093,6 +7108,60 @@ mod tests {
             !(gamepad_adjust_allowed(MenuScreen::Settings)
                 && menu_gamepad_adjust(false, false) != 0)
         );
+    }
+
+    #[test]
+    fn gamepad_adjust_row_allowed_only_value_rows() {
+        // Settings value rows 0..=10 respond to D-pad Left/Right.
+        for row in 0..=10usize {
+            assert!(
+                gamepad_adjust_row_allowed(MenuScreen::Settings, row),
+                "Settings row {row} should allow D-pad adjust"
+            );
+        }
+        // Reset (11), Back (12) and any row >= 11 never adjust via D-pad.
+        for row in [11usize, 12, 13, usize::MAX] {
+            assert!(
+                !gamepad_adjust_row_allowed(MenuScreen::Settings, row),
+                "Settings row {row} must not allow D-pad adjust"
+            );
+        }
+        // Non-Settings screens reject every row.
+        for screen in [
+            MenuScreen::Main,
+            MenuScreen::Credits,
+            MenuScreen::Controls,
+            MenuScreen::Hidden,
+        ] {
+            for row in 0..=12usize {
+                assert!(
+                    !gamepad_adjust_row_allowed(screen, row),
+                    "{screen:?} row {row} must not allow D-pad adjust"
+                );
+            }
+        }
+        // Deterministic: repeated calls agree.
+        for screen in [
+            MenuScreen::Main,
+            MenuScreen::Settings,
+            MenuScreen::Credits,
+            MenuScreen::Controls,
+            MenuScreen::Hidden,
+        ] {
+            for row in [0usize, 4, 9, 10, 11, 12, 13, usize::MAX] {
+                assert_eq!(
+                    gamepad_adjust_row_allowed(screen, row),
+                    gamepad_adjust_row_allowed(screen, row)
+                );
+            }
+        }
+        // Composed with the D-pad adjust delta: D-pad Right on the Reset and
+        // Back rows is skipped, while Fov (row 9) still adjusts.
+        assert_eq!(menu_gamepad_adjust(false, true), 1);
+        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 11));
+        assert!(!gamepad_adjust_row_allowed(MenuScreen::Settings, 12));
+        assert!(gamepad_adjust_row_allowed(MenuScreen::Settings, 9));
+        assert!(gamepad_adjust_allowed(MenuScreen::Settings));
     }
 
     #[test]
