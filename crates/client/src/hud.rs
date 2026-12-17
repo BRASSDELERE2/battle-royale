@@ -58,16 +58,18 @@
 //! `vignette_rgba_eased` twins and the legacy linear [`vignette_alpha`] /
 //! [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
 //! compatibility and tests), weapon equip toast, death
-//! screen, F1 debug, H help (the overlay
+//! screen, F1 debug, help overlay (toggled by the rebindable help key or
+//! gamepad Start just-pressed via [`help_toggle_requested`]; the overlay
 //! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
 //! screenshot; the F1 debug block also reports live graphics state via
 //! [`debug_gfx_line`] and live audio state via [`debug_audio_line`] — `audio
 //! mute <on|off> gizmos <on|off>` for F7 master mute / F8 audio debug gizmos),
 //! projected remote-player
-//! nameplates, Tab-held scoreboard overlay (roster with per-player health,
-//! shield, alive count and zone radius; shown only while Tab is held in a
-//! live match).
+//! nameplates, scoreboard overlay (roster with per-player health, shield,
+//! alive count and zone radius; shown only while Tab or gamepad Select is
+//! held in a live match, combining both holds through
+//! [`scoreboard_view_held`] and the unchanged [`scoreboard_visible`] rule).
 //! All Bevy 0.20 UI nodes/text (native window res; render scale only
 //! affects the 3D pass). Text refreshes at ~10 Hz; bar widths/colours are
 //! per-frame `Val`/`Color` writes with no allocation. Nameplates are a
@@ -741,7 +743,7 @@
 //!   [`nameplate_far_alpha_eased`] (legacy linear [`nameplate_far_alpha`]
 //!   kept for compatibility and tests).
 
-use bevy::input::gamepad::Gamepad;
+use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
@@ -3187,6 +3189,15 @@ pub fn scoreboard_visible(tab_held: bool, match_live: bool) -> bool {
     tab_held && match_live
 }
 
+/// Scoreboard hold request combining keyboard and gamepad: true while the
+/// keyboard Tab key is held (`tab_held`) or the gamepad Select button is
+/// held (`pad_select_held`); both cancel never (OR semantics). The result
+/// feeds the unchanged [`scoreboard_visible`] live-match rule in
+/// `update_hud`. Deterministic. Pure (unit-tested).
+pub fn scoreboard_view_held(tab_held: bool, pad_select_held: bool) -> bool {
+    tab_held || pad_select_held
+}
+
 /// Combined HUD visibility rule: the in-game HUD (panels, texts, crosshair,
 /// kill feed, banners, vignette, debug/help overlays and nameplates) is shown
 /// only when no menu screen is open and the player has not toggled it off
@@ -3280,6 +3291,15 @@ pub fn help_overlay_text(bindings: &KeyBindings) -> String {
         bindings.debug,
         bindings.help,
     )
+}
+
+/// Help overlay toggle request combining keyboard and gamepad: true when the
+/// keyboard help key was just pressed (`key_help`) or the gamepad Start
+/// button was just pressed (`pad_start`); both cancel never (OR semantics).
+/// In `update_hud` a true result flips `hud.help_visible`. Deterministic.
+/// Pure (unit-tested).
+pub fn help_toggle_requested(key_help: bool, pad_start: bool) -> bool {
+    key_help || pad_start
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -8342,10 +8362,20 @@ fn update_hud(
     // Combined hide gate for every HUD element in this system: any menu open
     // OR the player toggled the HUD off with F10.
     let hide_hud = !hud_visible(menu_open, hud.hud_hidden);
-    // Tab-held scoreboard: only while Tab is down, the match is live
-    // (`lobby_state == 2`) and the HUD is not hidden (menu / F10 toggle).
-    let show_board =
-        scoreboard_visible(keys.pressed(KeyCode::Tab), local.lobby_state == 2) && !hide_hud;
+    // Gamepad edges for the scoreboard and help overlay (first gamepad, if
+    // any): Select held shows the scoreboard, Start just-pressed toggles
+    // help. Headless/test Apps with no gamepad entity see `None`, so the
+    // keyboard paths behave exactly as before.
+    let pad = gamepads.iter().next();
+    let pad_select_held = pad.is_some_and(|p| p.pressed(GamepadButton::Select));
+    let pad_start = pad.is_some_and(|p| p.just_pressed(GamepadButton::Start));
+    // Scoreboard: shown while keyboard Tab or gamepad Select is held
+    // (`scoreboard_view_held`), only during a live match (`lobby_state == 2`)
+    // and while the HUD is not hidden (menu / F10 toggle).
+    let show_board = scoreboard_visible(
+        scoreboard_view_held(keys.pressed(KeyCode::Tab), pad_select_held),
+        local.lobby_state == 2,
+    ) && !hide_hud;
     let board_just_opened = show_board && !hud.scoreboard_shown;
     for (mut v, board_panel) in &mut panels_texts.p0() {
         *v = if hide_hud || (board_panel.is_some() && !show_board) {
@@ -8357,7 +8387,9 @@ fn update_hud(
     if keys.just_pressed(bindings.debug) {
         hud.debug_visible = !hud.debug_visible;
     }
-    if keys.just_pressed(bindings.help) {
+    // Help overlay toggled by the rebindable help key or gamepad Start
+    // just-pressed (`help_toggle_requested`).
+    if help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
         hud.help_visible = !hud.help_visible;
     }
     hud.frames += 1;
@@ -15347,6 +15379,85 @@ mod tests {
             !scoreboard_visible(true, false),
             "tab held in lobby/countdown"
         );
+    }
+
+    #[test]
+    fn gamepad_scoreboard_select_held_truth_table_and_visible() {
+        // Pad Select and Tab both request the scoreboard hold (OR semantics).
+        assert!(!scoreboard_view_held(false, false), "neither held");
+        assert!(scoreboard_view_held(true, false), "tab alone");
+        assert!(scoreboard_view_held(false, true), "gamepad Select alone");
+        assert!(scoreboard_view_held(true, true), "both held");
+        // Deterministic: repeated calls agree for every input pair.
+        for tab in [false, true] {
+            for pad in [false, true] {
+                for _ in 0..4 {
+                    assert_eq!(
+                        scoreboard_view_held(tab, pad),
+                        scoreboard_view_held(tab, pad),
+                        "tab={tab} pad={pad}"
+                    );
+                }
+            }
+        }
+        // Composition with the unchanged live-match visibility rule.
+        for held in [false, true] {
+            assert!(
+                !scoreboard_visible(scoreboard_view_held(false, held), false),
+                "not live, held={held}"
+            );
+            assert!(
+                scoreboard_visible(scoreboard_view_held(true, held), true),
+                "held and live, held={held}"
+            );
+            assert!(
+                !scoreboard_visible(scoreboard_view_held(true, held), false),
+                "held outside live match, held={held}"
+            );
+        }
+        assert!(!scoreboard_visible(
+            scoreboard_view_held(false, false),
+            true
+        ));
+        assert!(
+            scoreboard_visible(scoreboard_view_held(false, true), true),
+            "gamepad Select alone shows the scoreboard when live"
+        );
+    }
+
+    #[test]
+    fn gamepad_start_toggles_help_overlay_request() {
+        // Help key and gamepad Start both request a toggle (OR semantics).
+        assert!(!help_toggle_requested(false, false), "neither pressed");
+        assert!(help_toggle_requested(true, false), "key alone");
+        assert!(help_toggle_requested(false, true), "gamepad Start alone");
+        assert!(help_toggle_requested(true, true), "both pressed");
+        // Deterministic: repeated calls agree for every input pair.
+        for key in [false, true] {
+            for start in [false, true] {
+                for _ in 0..4 {
+                    assert_eq!(
+                        help_toggle_requested(key, start),
+                        help_toggle_requested(key, start),
+                        "key={key} start={start}"
+                    );
+                }
+            }
+        }
+        // Mirrors runtime `if help_toggle_requested(..) { hud.help_visible = !.. }`.
+        let mut help_visible = false;
+        if help_toggle_requested(false, true) {
+            help_visible = !help_visible;
+        }
+        assert!(help_visible, "gamepad Start opens help");
+        if help_toggle_requested(false, false) {
+            help_visible = !help_visible;
+        }
+        assert!(help_visible, "no input leaves help open");
+        if help_toggle_requested(true, false) {
+            help_visible = !help_visible;
+        }
+        assert!(!help_visible, "help key closes help");
     }
 
     #[test]
