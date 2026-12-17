@@ -2820,12 +2820,26 @@ fn breathe_fog(time: Res<Time>, settings: Res<QualitySettings>, mut fogs: Query<
     }
 }
 
+/// Whether world quality preset state applies to a camera with the given
+/// [`ClearColorConfig`]. Overlay cameras with no clear color
+/// ([`ClearColorConfig::None`], e.g. the viewmodel camera) are excluded
+/// from world preset state, while cameras with
+/// [`ClearColorConfig::Default`] or [`ClearColorConfig::Custom`] get full
+/// world preset enforcement.
+pub fn camera_quality_applies(clear_color: ClearColorConfig) -> bool {
+    !matches!(clear_color, ClearColorConfig::None)
+}
+
 /// Enforce preset/AA state on every Camera3d each frame (cheap; usually
 /// one camera). Inserts/removes AA components only on mismatch — notably
 /// it never re-inserts TAA while active, and Bevy resets TAA history
 /// internally via `TemporalAntiAliasing::reset` when a fresh TAA
 /// component is inserted (mode change / camera cut by gameplay code).
 /// MSAA is forced Off (plan: no MSAA; TAA requires it).
+/// Overlay cameras ([`ClearColorConfig::None`], e.g. the viewmodel camera)
+/// are excluded from world preset enforcement and only have MSAA forced
+/// Off, preserving their own projection, fog, post-processing, AA and CAS
+/// state; world cameras keep the full preset/AA pin.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system params / Query tuple
 fn apply_quality_to_cameras(
     mut commands: Commands,
@@ -2873,6 +2887,20 @@ fn apply_quality_to_cameras(
         camera_q,
     ) in cameras.iter_mut()
     {
+        let is_overlay = camera_q.is_some_and(|c| !camera_quality_applies(c.clear_color));
+        if is_overlay {
+            match msaa {
+                Some(mut m) => {
+                    if *m != Msaa::Off {
+                        *m = Msaa::Off;
+                    }
+                }
+                None => {
+                    commands.entity(entity).insert(Msaa::Off);
+                }
+            }
+            continue;
+        }
         if let Some(mut m) = msaa
             && *m != Msaa::Off
         {
@@ -3004,16 +3032,11 @@ fn apply_quality_to_cameras(
             }
         }
 
-        // Bloom/vignette (High only, world cameras only). Overlay
-        // cameras with no clear colour (the viewmodel camera) are
-        // excluded: a second bloom/vignette pass over the viewmodel
+        // Bloom/vignette (High only). Overlay cameras (e.g. the viewmodel
+        // camera) were already skipped above, so only world cameras reach
+        // this block: a second bloom/vignette pass over the viewmodel
         // would double-apply the effect and waste a mip chain.
-        let is_overlay = camera_q.is_some_and(|c| matches!(c.clear_color, ClearColorConfig::None));
-        let want_bloom = if is_overlay {
-            None
-        } else {
-            bloom_for_preset(settings.preset)
-        };
+        let want_bloom = bloom_for_preset(settings.preset);
         match (want_bloom, bloom_q) {
             (Some(want), Some(existing)) => {
                 let stale = (existing.intensity - want.intensity).abs() > f32::EPSILON
@@ -3032,11 +3055,7 @@ fn apply_quality_to_cameras(
             }
             (None, None) => {}
         }
-        let want_vignette = if is_overlay {
-            None
-        } else {
-            vignette_for_preset(settings.preset)
-        };
+        let want_vignette = vignette_for_preset(settings.preset);
         match (want_vignette, vignette_q) {
             (Some(want), Some(existing)) => {
                 if (existing.intensity - want.intensity).abs() > f32::EPSILON
@@ -3723,6 +3742,57 @@ mod tests {
         let vig = vignette_for_preset(QualityPreset::High).expect("High vignette");
         assert!(vig.intensity > 0.0 && vig.intensity <= 0.25);
         assert!(vig.radius >= 0.85);
+    }
+
+    #[test]
+    fn camera_quality_applies_skips_clear_color_none_overlay() {
+        assert!(!camera_quality_applies(ClearColorConfig::None));
+        assert!(!camera_quality_applies(ClearColorConfig::None));
+        // World preset post-FX stays defined on High while Low/Medium opt out.
+        assert!(bloom_for_preset(QualityPreset::High).is_some());
+        assert!(vignette_for_preset(QualityPreset::High).is_some());
+        assert!(bloom_for_preset(QualityPreset::Low).is_none());
+        assert!(bloom_for_preset(QualityPreset::Medium).is_none());
+        assert!(vignette_for_preset(QualityPreset::Low).is_none());
+        assert!(vignette_for_preset(QualityPreset::Medium).is_none());
+    }
+
+    #[test]
+    fn camera_quality_applies_accepts_world_clear_colors() {
+        assert!(camera_quality_applies(ClearColorConfig::Default));
+        assert!(camera_quality_applies(ClearColorConfig::Custom(
+            Color::BLACK
+        )));
+        assert!(camera_quality_applies(ClearColorConfig::Custom(
+            Color::srgb(0.1, 0.2, 0.3)
+        )));
+        assert!(camera_quality_applies(ClearColorConfig::Default));
+        assert!(camera_quality_applies(ClearColorConfig::Custom(
+            Color::BLACK
+        )));
+        assert!(camera_quality_applies(ClearColorConfig::Custom(
+            Color::srgb(0.1, 0.2, 0.3)
+        )));
+    }
+
+    #[test]
+    fn camera_quality_applies_classifies_variants_deterministically() {
+        let variants = [
+            ClearColorConfig::None,
+            ClearColorConfig::Default,
+            ClearColorConfig::Custom(Color::NONE),
+            ClearColorConfig::Custom(Color::WHITE),
+        ];
+        for c in variants {
+            let first = camera_quality_applies(c);
+            let second = camera_quality_applies(c);
+            assert_eq!(first, !matches!(c, ClearColorConfig::None));
+            assert_eq!(first, second);
+        }
+        assert_ne!(
+            camera_quality_applies(ClearColorConfig::None),
+            camera_quality_applies(ClearColorConfig::Default)
+        );
     }
 
     #[test]
