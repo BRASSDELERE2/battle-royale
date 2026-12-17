@@ -412,11 +412,15 @@ impl QualityChoice {
         }
     }
 
-    /// Cycle through `ALL` (wrapping); `dir` is +1 (next) or -1 (prev).
+    /// Cycle through `ALL` (wrapping); `dir` may be any `i32`: +1 steps to the
+    /// next choice, -1 steps to the previous choice and 0 returns self. The
+    /// combined index is computed in 64-bit and reduced modulo the choice
+    /// count, so large/extreme directions never overflow or panic and instead
+    /// advance by `dir` modulo the number of choices.
     pub fn cycle(self, dir: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as i32;
-        let n = Self::ALL.len() as i32;
-        Self::ALL[((idx + dir).rem_euclid(n)) as usize]
+        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as i64;
+        let n = Self::ALL.len() as i64;
+        Self::ALL[((idx + dir as i64).rem_euclid(n)) as usize]
     }
 }
 
@@ -458,11 +462,15 @@ impl FxDensityChoice {
         }
     }
 
-    /// Cycle through `ALL` (wrapping); `dir` is +1 (next) or -1 (prev).
+    /// Cycle through `ALL` (wrapping); `dir` may be any `i32`: +1 steps to the
+    /// next choice, -1 steps to the previous choice and 0 returns self. The
+    /// combined index is computed in 64-bit and reduced modulo the choice
+    /// count, so large/extreme directions never overflow or panic and instead
+    /// advance by `dir` modulo the number of choices.
     pub fn cycle(self, dir: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as i32;
-        let n = Self::ALL.len() as i32;
-        Self::ALL[((idx + dir).rem_euclid(n)) as usize]
+        let idx = Self::ALL.iter().position(|&c| c == self).unwrap_or(0) as i64;
+        let n = Self::ALL.len() as i64;
+        Self::ALL[((idx + dir as i64).rem_euclid(n)) as usize]
     }
 }
 
@@ -4017,6 +4025,78 @@ mod tests {
         assert_eq!(FxDensityChoice::Auto.cycle(-1), FxDensityChoice::High);
         assert_eq!(FxDensityChoice::Medium.cycle(-1), FxDensityChoice::Low);
         assert_eq!(FxDensityChoice::Low.cycle(0), FxDensityChoice::Low);
+    }
+
+    #[test]
+    fn quality_choice_cycle_handles_extreme_dirs_without_overflow() {
+        for choice in QualityChoice::ALL {
+            let base = QualityChoice::ALL
+                .iter()
+                .position(|&c| c == choice)
+                .unwrap() as i64;
+            for dir in [
+                i32::MAX,
+                i32::MAX - 1,
+                i32::MIN,
+                i32::MIN + 1,
+                1_000_000,
+                -1_000_000,
+            ] {
+                let expected =
+                    (base + dir as i64).rem_euclid(QualityChoice::ALL.len() as i64) as usize;
+                assert_eq!(choice.cycle(dir), QualityChoice::ALL[expected]);
+                assert_eq!(choice.cycle(dir), choice.cycle(dir));
+            }
+        }
+    }
+
+    #[test]
+    fn fx_density_choice_cycle_handles_extreme_dirs_without_overflow() {
+        for choice in FxDensityChoice::ALL {
+            let base = FxDensityChoice::ALL
+                .iter()
+                .position(|&c| c == choice)
+                .unwrap() as i64;
+            for dir in [
+                i32::MAX,
+                i32::MAX - 1,
+                i32::MIN,
+                i32::MIN + 1,
+                1_000_000,
+                -1_000_000,
+            ] {
+                let expected =
+                    (base + dir as i64).rem_euclid(FxDensityChoice::ALL.len() as i64) as usize;
+                assert_eq!(choice.cycle(dir), FxDensityChoice::ALL[expected]);
+                assert_eq!(choice.cycle(dir), choice.cycle(dir));
+            }
+            assert_eq!(choice.cycle(0), choice);
+        }
+        for choice in QualityChoice::ALL {
+            assert_eq!(choice.cycle(0), choice);
+        }
+    }
+
+    #[test]
+    fn choice_cycle_extreme_directions_reduce_modulo_choice_count() {
+        for choice in QualityChoice::ALL {
+            assert_eq!(choice.cycle(i32::MAX), choice.cycle(-1));
+            assert_eq!(choice.cycle(i32::MIN), choice);
+            assert_eq!(choice.cycle(i32::MIN + 1), choice.cycle(1));
+            assert_eq!(choice.cycle(1_000_000_001), choice.cycle(1));
+            assert_eq!(choice.cycle(-1_000_000_001), choice.cycle(-1));
+            assert_eq!(choice.cycle(i32::MAX), choice.cycle(i32::MAX));
+            assert_eq!(choice.cycle(i32::MIN), choice.cycle(i32::MIN));
+        }
+        for choice in FxDensityChoice::ALL {
+            assert_eq!(choice.cycle(i32::MAX), choice.cycle(-1));
+            assert_eq!(choice.cycle(i32::MIN), choice);
+            assert_eq!(choice.cycle(i32::MIN + 1), choice.cycle(1));
+            assert_eq!(choice.cycle(1_000_000_001), choice.cycle(1));
+            assert_eq!(choice.cycle(-1_000_000_001), choice.cycle(-1));
+            assert_eq!(choice.cycle(i32::MAX), choice.cycle(i32::MAX));
+            assert_eq!(choice.cycle(i32::MIN), choice.cycle(i32::MIN));
+        }
     }
 
     #[test]
