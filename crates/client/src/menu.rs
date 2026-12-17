@@ -503,10 +503,14 @@ impl AaChoice {
     }
 
     /// Cycle Off → Fsr1 → Smaa → Taa → Fxaa (same order as
-    /// `AaMode::next`), reversed for `dir = -1`.
+    /// `AaMode::next`), reversed for `dir = -1`. A `dir` of 0 returns the
+    /// current choice unchanged, matching the other menu cycle helpers.
     pub fn cycle(self, dir: i32) -> Self {
+        if dir == 0 {
+            return self;
+        }
         let mut m = self.to_mode();
-        if dir >= 0 {
+        if dir > 0 {
             m = m.next();
         } else {
             // `AaMode` has no `prev`; step forward through the 5-cycle.
@@ -4439,6 +4443,86 @@ mod tests {
             assert_eq!(c.cycle(1).to_mode(), c.to_mode().next());
             assert_eq!(c.cycle(-1).to_mode().next(), c.to_mode());
         }
+    }
+
+    #[test]
+    fn aa_choice_cycle_zero_is_noop() {
+        for c in [
+            AaChoice::Off,
+            AaChoice::Fsr1,
+            AaChoice::Smaa,
+            AaChoice::Taa,
+            AaChoice::Fxaa,
+        ] {
+            assert_eq!(c.cycle(0), c);
+            assert_eq!(c.cycle(0).to_mode(), c.to_mode());
+            // Deterministic repeat call.
+            assert_eq!(c.cycle(0), c.cycle(0));
+        }
+        // The default AA choice also stays put.
+        assert_eq!(AaChoice::default(), AaChoice::Taa);
+        assert_eq!(AaChoice::Taa.cycle(0), AaChoice::Taa);
+    }
+
+    #[test]
+    fn aa_choice_cycle_nonzero_magnitudes_keep_direction() {
+        for c in [
+            AaChoice::Off,
+            AaChoice::Fsr1,
+            AaChoice::Smaa,
+            AaChoice::Taa,
+            AaChoice::Fxaa,
+        ] {
+            assert_eq!(c.cycle(1), c.cycle(2));
+            assert_eq!(c.cycle(1), c.cycle(i32::MAX));
+            assert_eq!(c.cycle(-1), c.cycle(-2));
+            assert_eq!(c.cycle(-1), c.cycle(i32::MIN));
+            assert_eq!(c.cycle(-1).to_mode().next(), c.to_mode());
+            assert_eq!(c.cycle(-1).cycle(1), c);
+            assert_eq!(c.cycle(1), AaChoice::from_mode(c.to_mode().next()));
+            assert_eq!(c.cycle(1).to_mode(), c.to_mode().next());
+        }
+    }
+
+    #[test]
+    fn aa_choice_cycle_full_ring_returns_to_start() {
+        for c in [
+            AaChoice::Off,
+            AaChoice::Fsr1,
+            AaChoice::Smaa,
+            AaChoice::Taa,
+            AaChoice::Fxaa,
+        ] {
+            let mut fwd = c;
+            for _ in 0..5 {
+                fwd = fwd.cycle(1);
+            }
+            assert_eq!(fwd, c);
+            let mut back = c;
+            for _ in 0..5 {
+                back = back.cycle(-1);
+            }
+            assert_eq!(back, c);
+        }
+        // Expected forward sequence starting at Off.
+        let mut seq = Vec::new();
+        let mut cur = AaChoice::Off;
+        for _ in 0..5 {
+            cur = cur.cycle(1);
+            seq.push(cur);
+        }
+        assert_eq!(
+            seq,
+            vec![
+                AaChoice::Fsr1,
+                AaChoice::Smaa,
+                AaChoice::Taa,
+                AaChoice::Fxaa,
+                AaChoice::Off,
+            ]
+        );
+        // Deterministic repeat.
+        assert_eq!(AaChoice::Off.cycle(1).cycle(1), AaChoice::Smaa);
     }
 
     #[test]
