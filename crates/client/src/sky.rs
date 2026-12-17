@@ -367,40 +367,51 @@ pub fn sky_color(dir: Vec3, sun_dir: Vec3, horizon: [f32; 3]) -> [f32; 4] {
     ]
 }
 
+/// Whether `radius` is a usable sky-dome radius: finite and strictly
+/// positive. Degenerate values make [`build_sky_dome_mesh`] return an
+/// empty-but-valid mesh.
+pub fn sky_dome_radius_valid(radius: f32) -> bool {
+    radius.is_finite() && radius > 0.0
+}
+
 /// Build the inverted dome mesh: `radius`-metre sphere around the
 /// origin, normals outward (lighting is off, so they are inert),
 /// colours from [`sky_color`]. Callers translate it to the arena
-/// centre.
+/// centre. A non-positive or non-finite `radius` yields an empty-but-valid
+/// mesh, so degenerate inputs can never put NaNs in the vertex buffers.
 pub fn build_sky_dome_mesh(radius: f32, sun_dir: Vec3, horizon: [f32; 3]) -> Mesh {
     let cols = DOME_AZIMUTH_SEGMENTS + 1; // duplicated seam column
     let rows = DOME_LATITUDE_BANDS + 1;
     let mut positions = Vec::with_capacity(cols * rows);
     let mut normals = Vec::with_capacity(cols * rows);
     let mut colors = Vec::with_capacity(cols * rows);
-    for r in 0..rows {
-        // Latitude from +90deg (north pole) to -90deg.
-        let lat =
-            std::f32::consts::FRAC_PI_2 * (1.0 - 2.0 * (r as f32) / (DOME_LATITUDE_BANDS as f32));
-        let (sin_lat, cos_lat) = lat.sin_cos();
-        for c in 0..cols {
-            let az = std::f32::consts::TAU * (c as f32) / (DOME_AZIMUTH_SEGMENTS as f32);
-            let (sin_az, cos_az) = az.sin_cos();
-            let dir = Vec3::new(cos_lat * cos_az, sin_lat, cos_lat * sin_az);
-            positions.push((dir * radius).to_array());
-            normals.push(dir.to_array());
-            colors.push(sky_color(dir, sun_dir, horizon));
-        }
-    }
     let mut indices = Vec::with_capacity(DOME_AZIMUTH_SEGMENTS * DOME_LATITUDE_BANDS * 6);
-    for r in 0..DOME_LATITUDE_BANDS {
-        for c in 0..DOME_AZIMUTH_SEGMENTS {
-            let a = (r * cols + c) as u32;
-            let b = a + 1;
-            let d = ((r + 1) * cols + c) as u32;
-            let e = d + 1;
-            // Reversed winding vs an outward sphere (viewed from inside);
-            // the material also sets cull_mode None, so this is belt+braces.
-            indices.extend([a, d, b, b, d, e]);
+
+    if sky_dome_radius_valid(radius) {
+        for r in 0..rows {
+            // Latitude from +90deg (north pole) to -90deg.
+            let lat = std::f32::consts::FRAC_PI_2
+                * (1.0 - 2.0 * (r as f32) / (DOME_LATITUDE_BANDS as f32));
+            let (sin_lat, cos_lat) = lat.sin_cos();
+            for c in 0..cols {
+                let az = std::f32::consts::TAU * (c as f32) / (DOME_AZIMUTH_SEGMENTS as f32);
+                let (sin_az, cos_az) = az.sin_cos();
+                let dir = Vec3::new(cos_lat * cos_az, sin_lat, cos_lat * sin_az);
+                positions.push((dir * radius).to_array());
+                normals.push(dir.to_array());
+                colors.push(sky_color(dir, sun_dir, horizon));
+            }
+        }
+        for r in 0..DOME_LATITUDE_BANDS {
+            for c in 0..DOME_AZIMUTH_SEGMENTS {
+                let a = (r * cols + c) as u32;
+                let b = a + 1;
+                let d = ((r + 1) * cols + c) as u32;
+                let e = d + 1;
+                // Reversed winding vs an outward sphere (viewed from inside);
+                // the material also sets cull_mode None, so this is belt+braces.
+                indices.extend([a, d, b, b, d, e]);
+            }
         }
     }
     Mesh::new(
@@ -1699,6 +1710,118 @@ mod tests {
         for v in c {
             assert!(v.iter().all(|x| x.is_finite() && *x >= 0.0));
             assert_eq!(v[3], 1.0);
+        }
+    }
+
+    #[test]
+    fn sky_dome_radius_valid_accepts_positive_finite_only() {
+        for radius in [1.0, 12.5, 500.0, f32::MIN_POSITIVE] {
+            assert!(
+                sky_dome_radius_valid(radius),
+                "radius {radius} should be valid"
+            );
+            assert!(
+                sky_dome_radius_valid(radius),
+                "repeat check for radius {radius}"
+            );
+        }
+        for radius in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                !sky_dome_radius_valid(radius),
+                "radius {radius} should be invalid"
+            );
+            assert!(
+                !sky_dome_radius_valid(radius),
+                "repeat check for radius {radius}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_sky_dome_mesh_rejects_degenerate_radius_with_empty_buffers() {
+        for radius in [0.0, -5.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mesh = build_sky_dome_mesh(radius, Vec3::Y, HORIZON);
+            let bevy::mesh::VertexAttributeValues::Float32x3(positions) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!("unexpected position format");
+            };
+            let bevy::mesh::VertexAttributeValues::Float32x3(normals) =
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+            else {
+                panic!("unexpected normal format");
+            };
+            let bevy::mesh::VertexAttributeValues::Float32x4(colors) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+            else {
+                panic!("unexpected color format");
+            };
+            let Some(Indices::U32(indices)) = mesh.indices() else {
+                panic!("unexpected index format");
+            };
+            assert!(positions.is_empty(), "positions for radius {radius}");
+            assert!(normals.is_empty(), "normals for radius {radius}");
+            assert!(colors.is_empty(), "colors for radius {radius}");
+            assert!(indices.is_empty(), "indices for radius {radius}");
+        }
+    }
+
+    #[test]
+    fn build_sky_dome_mesh_scales_with_positive_radius_and_stays_finite() {
+        for radius in [12.5, 25.0, 1000.0] {
+            let mesh = build_sky_dome_mesh(radius, Vec3::Y, HORIZON);
+            let bevy::mesh::VertexAttributeValues::Float32x3(p) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!("unexpected position format");
+            };
+            let bevy::mesh::VertexAttributeValues::Float32x3(n) =
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+            else {
+                panic!("unexpected normal format");
+            };
+            let bevy::mesh::VertexAttributeValues::Float32x4(c) =
+                mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+            else {
+                panic!("unexpected color format");
+            };
+            let Some(Indices::U32(idx)) = mesh.indices() else {
+                panic!("unexpected index format");
+            };
+            let vertex_count = (DOME_AZIMUTH_SEGMENTS + 1) * (DOME_LATITUDE_BANDS + 1);
+            assert_eq!(p.len(), vertex_count);
+            assert_eq!(n.len(), vertex_count);
+            assert_eq!(c.len(), vertex_count);
+            assert_eq!(idx.len(), DOME_AZIMUTH_SEGMENTS * DOME_LATITUDE_BANDS * 6);
+            for v in p {
+                let position = Vec3::from_array(*v);
+                assert!(position.is_finite());
+                let len = position.length();
+                assert!(
+                    (len - radius).abs() < 1e-3,
+                    "vertex at {len}m for radius {radius}"
+                );
+            }
+            for v in n {
+                let normal = Vec3::from_array(*v);
+                assert!(normal.is_finite());
+                let len = normal.length();
+                assert!((len - 1.0).abs() < 1e-3, "normal length {len}");
+            }
+            for v in c {
+                assert!(v.iter().all(|x| x.is_finite()));
+                assert_eq!(v[3], 1.0);
+            }
+            for i in idx {
+                assert!((*i as usize) < vertex_count);
+            }
+            let repeat = build_sky_dome_mesh(radius, Vec3::Y, HORIZON);
+            let bevy::mesh::VertexAttributeValues::Float32x3(p2) =
+                repeat.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!("unexpected position format");
+            };
+            assert_eq!(p, p2);
         }
     }
 
