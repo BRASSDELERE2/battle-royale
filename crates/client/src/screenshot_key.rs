@@ -28,21 +28,27 @@
 //! arms [`ScreenshotToast`] with `Screenshot saved: <file>` for
 //! [`SCREENSHOT_TOAST_S`] seconds, and [`update_screenshot_toast`] shows it
 //! with a gentle breathing alpha pulse layered over the eased fade envelope
-//! (runtime helper [`screenshot_toast_pulse_alpha_eased`]): the pulse breathes
-//! between [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity at
-//! [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s, then the toast eases out over
-//! the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no runtime
-//! spawn/despawn). The fade envelope follows a cubic smoothstep
+//! (runtime helper [`screenshot_toast_pulse_alpha_breath_eased`]): the raw
+//! sine breathing phase at [`SCREENSHOT_TOAST_PULSE_RAD_PER_S`] rad/s is
+//! passed through a cubic smoothstep (zero slope at crest and trough, faster
+//! shoulders), so the pulse breathes between
+//! [`SCREENSHOT_TOAST_PULSE_MIN`] and full opacity, then the toast eases out
+//! over the final [`SCREENSHOT_TOAST_FADE_S`] seconds and hides again (no
+//! runtime spawn/despawn). The fade envelope follows a cubic smoothstep
 //! ([`screenshot_toast_alpha_eased`]) with zero velocity at the start of the
 //! fade tail and at expiry, while holding full opacity during the pulse
-//! window; the legacy linear [`screenshot_toast_alpha`] and
-//! [`screenshot_toast_pulse_alpha`] helpers stay unchanged for compatibility
-//! and tests. The toast text breathes its tint in sync with the same
-//! pulse phase via [`screenshot_toast_tint_at`], shifting from the base soft
-//! success green ([`SCREENSHOT_TOAST_RGB`], trough) toward a paler, brighter
-//! crest ([`SCREENSHOT_TOAST_TINT_CREST_RGB`]); [`screenshot_toast_color_at`]
+//! window; the legacy linear [`screenshot_toast_alpha`],
+//! [`screenshot_toast_pulse_alpha`] and the raw-sine-phase
+//! [`screenshot_toast_pulse_alpha_eased`] helpers stay unchanged for
+//! compatibility and tests. The toast text breathes its tint in sync with the
+//! same pulse phase via the smoothstep-eased runtime helper
+//! [`screenshot_toast_tint_at_eased`], shifting from the base soft success
+//! green ([`SCREENSHOT_TOAST_RGB`], trough) toward a paler, brighter crest
+//! ([`SCREENSHOT_TOAST_TINT_CREST_RGB`]); [`screenshot_toast_color_at_eased`]
 //! composes that tint with the pulse alpha, and non-finite time returns the
-//! base tint. It also pops its font size at arm time via the pure guarded
+//! base tint. The raw-phase [`screenshot_toast_tint_at`] and
+//! [`screenshot_toast_color_at`] helpers stay unchanged for compatibility and
+//! tests. It also pops its font size at arm time via the pure guarded
 //! eased helper [`screenshot_toast_font_size_eased`]: an 18 px base
 //! ([`SCREENSHOT_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22), settling
 //! along a quadratic ease-out curve over [`SCREENSHOT_TOAST_POP_S`] (the
@@ -96,11 +102,14 @@ pub const SCREENSHOT_TOAST_FADE_S: f32 = 0.4;
 /// Trough opacity factor (of the fade envelope) of the screenshot toast
 /// breathing pulse: the animated alpha dips to this fraction of the eased fade
 /// envelope [`screenshot_toast_alpha_eased`] at the bottom of each breath and
-/// returns to the full envelope at the crest.
+/// returns to the full envelope at the crest, driven at runtime through the
+/// smoothstep-eased [`screenshot_toast_pulse_alpha_breath_eased`].
 pub const SCREENSHOT_TOAST_PULSE_MIN: f32 = 0.78;
 
 /// Angular rate of the screenshot toast breathing pulse, in radians per
-/// second.
+/// second (used by the runtime breath helpers
+/// [`screenshot_toast_pulse_alpha_breath_eased`] and
+/// [`screenshot_toast_tint_at_eased`] as well as the legacy helpers).
 pub const SCREENSHOT_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 
 /// Base font size (px) of the screenshot confirmation toast; also the
@@ -146,14 +155,16 @@ pub const SCREENSHOT_TOAST_EXIT_SHRINK_FRAC: f32 = 0.12;
 /// sRGB tint of the screenshot confirmation toast: a soft success green with
 /// green dominant and red/blue kept high so it reads clearly on dark scenes
 /// and never looks like plain white. The trough/base endpoint of the toast's
-/// tint breath ([`screenshot_toast_tint_at`]). Composed with the pulse alpha
-/// by [`screenshot_toast_color`].
+/// tint breath (driven at runtime by [`screenshot_toast_tint_at_eased`]; the
+/// legacy raw-phase [`screenshot_toast_tint_at`] shares the same endpoints).
+/// Composed with the pulse alpha by [`screenshot_toast_color`].
 pub const SCREENSHOT_TOAST_RGB: [f32; 3] = [0.72, 1.0, 0.82];
 
 /// sRGB tint of the screenshot confirmation toast at the crest of its
 /// breathing pulse: a paler, brighter sunlit green so the pulse crest also
 /// reads as a soft glow. Interpolated from [`SCREENSHOT_TOAST_RGB`] (trough)
-/// by [`screenshot_toast_tint_at`].
+/// by the eased runtime [`screenshot_toast_tint_at_eased`] and the legacy
+/// raw-phase [`screenshot_toast_tint_at`].
 pub const SCREENSHOT_TOAST_TINT_CREST_RGB: [f32; 3] = [0.88, 1.0, 0.9];
 
 /// Text shown in the screenshot toast for a capture file name, e.g.
@@ -225,9 +236,11 @@ pub fn screenshot_toast_pulse_alpha(timer: f32, t: f32) -> f32 {
 /// `[base * SCREENSHOT_TOAST_PULSE_MIN, base]` where `base` is the eased
 /// envelope). Periodic in `t` with
 /// `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, finite and deterministic. Pure.
-/// Used by [`update_screenshot_toast`]; the legacy linear
-/// [`screenshot_toast_pulse_alpha`] stays unchanged for compatibility and
-/// tests.
+/// Kept unchanged for compatibility and tests: the runtime now uses the
+/// smoothstep-eased breathing phase
+/// [`screenshot_toast_pulse_alpha_breath_eased`], and the legacy linear
+/// [`screenshot_toast_pulse_alpha`] also stays unchanged.
+#[allow(dead_code)] // legacy raw sine-phase screenshot-toast helper kept for compatibility and tests
 pub fn screenshot_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
     let base = screenshot_toast_alpha_eased(timer);
     if base <= 0.0 {
@@ -246,7 +259,10 @@ pub fn screenshot_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
 /// [`SCREENSHOT_TOAST_TINT_CREST_RGB`] (s = 1, crest). Non-finite `t` returns
 /// the base [`SCREENSHOT_TOAST_RGB`] tint. Always finite, every channel
 /// bounded between base and crest, periodic with
-/// `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+/// `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, deterministic. Pure. Kept
+/// unchanged for compatibility and tests; runtime uses the smoothstep-eased
+/// [`screenshot_toast_tint_at_eased`].
+#[allow(dead_code)] // legacy raw sine-phase screenshot-toast helper kept for compatibility and tests
 pub fn screenshot_toast_tint_at(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return SCREENSHOT_TOAST_RGB;
@@ -470,10 +486,91 @@ pub fn screenshot_toast_color(alpha: f32) -> Color {
 /// guarded alpha of [`screenshot_toast_color`]`(alpha)` (non-finite or
 /// negative alpha -> 0.0, finite alpha clamps to `0.0..=1.0`). Delegates the
 /// alpha guard to [`screenshot_toast_color`] so the result is always finite
-/// and never opaque above 1.0. Pure.
+/// and never opaque above 1.0. Pure. Kept unchanged for compatibility and
+/// tests; runtime uses the smoothstep-eased
+/// [`screenshot_toast_color_at_eased`].
+#[allow(dead_code)] // legacy raw sine-phase screenshot-toast helper kept for compatibility and tests
 pub fn screenshot_toast_color_at(alpha: f32, t: f32) -> Color {
     let base = screenshot_toast_color(alpha).to_srgba();
     let tint = screenshot_toast_tint_at(t);
+    Color::srgba(tint[0], tint[1], tint[2], base.alpha)
+}
+
+/// Smoothstep-eased breathing alpha for the screenshot confirmation toast:
+/// the cubic-smoothstep fade envelope [`screenshot_toast_alpha_eased`]`(timer)`
+/// multiplied by a breathing factor in [`SCREENSHOT_TOAST_PULSE_MIN`, 1.0].
+/// The raw sine phase `w = (0.5 + 0.5 * sin(tt *
+/// SCREENSHOT_TOAST_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` (with non-finite `t`
+/// using `tt = 0.0`) is passed through the cubic smoothstep
+/// `e = w * w * (3.0 - 2.0 * w)`, giving zero slope at crest and trough and
+/// faster shoulders, and the result is `base * (MIN + (1.0 - MIN) * e)`.
+/// Returns `0.0` exactly
+/// when the envelope is zero (hidden/expired/invalid), so it always respects
+/// the eased fade tail and is bounded `0.0..=1.0` and within
+/// `[base * SCREENSHOT_TOAST_PULSE_MIN, base]`. Matches the legacy raw-phase
+/// [`screenshot_toast_pulse_alpha_eased`] at crest, trough, crossings and
+/// non-finite `t` (where `w = 0.5` and `e = 0.5` -> midpoint factor), is
+/// periodic in `t` with `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, finite and
+/// deterministic. Pure. Used by [`update_screenshot_toast`]; the legacy
+/// linear [`screenshot_toast_pulse_alpha`] and raw-phase
+/// [`screenshot_toast_pulse_alpha_eased`] stay unchanged for compatibility
+/// and tests.
+pub fn screenshot_toast_pulse_alpha_breath_eased(timer: f32, t: f32) -> f32 {
+    let base = screenshot_toast_alpha_eased(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (SCREENSHOT_TOAST_PULSE_MIN + (1.0 - SCREENSHOT_TOAST_PULSE_MIN) * e)
+}
+
+/// Smoothstep-eased sRGB tint breath of the screenshot confirmation toast at
+/// time `t` seconds: same phase as
+/// [`screenshot_toast_pulse_alpha_breath_eased`], with the raw sine phase
+/// `w = (0.5 + 0.5 * sin(t * SCREENSHOT_TOAST_PULSE_RAD_PER_S)).clamp(0.0,
+/// 1.0)` passed through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`
+/// (zero slope at crest and trough, faster shoulders). Interpolates each
+/// channel from [`SCREENSHOT_TOAST_RGB`] (trough) toward
+/// [`SCREENSHOT_TOAST_TINT_CREST_RGB`] (crest) by `e`, so the alpha crest and
+/// the brightest tint coincide. Non-finite `t` returns the base
+/// [`SCREENSHOT_TOAST_RGB`] tint exactly. Matches the legacy raw-phase
+/// [`screenshot_toast_tint_at`] at crest, trough, crossings and `t = 0`
+/// (midpoint); always finite, every channel bounded between base and crest,
+/// periodic with `TAU / SCREENSHOT_TOAST_PULSE_RAD_PER_S`, deterministic.
+/// Pure. Used by [`update_screenshot_toast`] and
+/// [`screenshot_toast_color_at_eased`]; the legacy raw-phase
+/// [`screenshot_toast_tint_at`] stays unchanged for compatibility and tests.
+pub fn screenshot_toast_tint_at_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return SCREENSHOT_TOAST_RGB;
+    }
+    let w = (0.5 + 0.5 * (t * SCREENSHOT_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    [
+        SCREENSHOT_TOAST_RGB[0]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[0] - SCREENSHOT_TOAST_RGB[0]) * e,
+        SCREENSHOT_TOAST_RGB[1]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[1] - SCREENSHOT_TOAST_RGB[1]) * e,
+        SCREENSHOT_TOAST_RGB[2]
+            + (SCREENSHOT_TOAST_TINT_CREST_RGB[2] - SCREENSHOT_TOAST_RGB[2]) * e,
+    ]
+}
+
+/// Smoothstep-eased colour of the screenshot confirmation toast at opacity
+/// `alpha` and time `t` seconds: [`screenshot_toast_tint_at_eased`]`(t)` RGB
+/// composed with the same guarded alpha as [`screenshot_toast_color_at`] /
+/// [`screenshot_toast_color`] (non-finite or negative alpha -> 0.0, finite
+/// alpha clamps to `0.0..=1.0`). Non-finite `t` yields the base
+/// [`SCREENSHOT_TOAST_RGB`] tint with the same alpha handling. Always finite
+/// and bounded `0.0..=1.0` per channel, deterministic. Pure. Used by
+/// [`update_screenshot_toast`] together with
+/// [`screenshot_toast_pulse_alpha_breath_eased`]; the legacy raw-phase
+/// [`screenshot_toast_color_at`] stays unchanged for compatibility and tests.
+pub fn screenshot_toast_color_at_eased(alpha: f32, t: f32) -> Color {
+    let base = screenshot_toast_color(alpha).to_srgba();
+    let tint = screenshot_toast_tint_at_eased(t);
     Color::srgba(tint[0], tint[1], tint[2], base.alpha)
 }
 
@@ -603,13 +700,18 @@ fn screenshot_hotkey(
 
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, and drive its soft success-green tint and
-/// synced tint breath ([`screenshot_toast_color_at`], [`screenshot_toast_tint_at`])
-/// with the breathing pulse alpha ([`screenshot_toast_pulse_alpha_eased`])
-/// over the cubic-smoothstep eased fade envelope
+/// smoothstep-eased synced tint breath ([`screenshot_toast_color_at_eased`],
+/// [`screenshot_toast_tint_at_eased`]) with the smoothstep-eased breathing
+/// pulse alpha ([`screenshot_toast_pulse_alpha_breath_eased`]) over the
+/// cubic-smoothstep eased fade envelope
 /// ([`screenshot_toast_alpha_eased`]) during the final
-/// [`SCREENSHOT_TOAST_FADE_S`] seconds (the legacy linear
-/// [`screenshot_toast_alpha`] and [`screenshot_toast_pulse_alpha`] helpers
-/// stay unchanged for compatibility and tests). Also drives the arm-time
+/// [`SCREENSHOT_TOAST_FADE_S`] seconds; both breath helpers pass the raw sine
+/// phase through a cubic smoothstep so the pulse and tint have zero slope at
+/// crest and trough and faster shoulders (the legacy linear
+/// [`screenshot_toast_alpha`], [`screenshot_toast_pulse_alpha`] and raw-phase
+/// [`screenshot_toast_pulse_alpha_eased`], [`screenshot_toast_tint_at`],
+/// [`screenshot_toast_color_at`] helpers stay unchanged for compatibility and
+/// tests). Also drives the arm-time
 /// font-size pop
 /// ([`screenshot_toast_font_size_eased`]): 18 px up to ~22 px, settling along
 /// a quadratic ease-out over [`SCREENSHOT_TOAST_POP_S`]. Drives the synced
@@ -645,7 +747,7 @@ fn update_screenshot_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = screenshot_toast_pulse_alpha_eased(toast.timer, t);
+    let alpha = screenshot_toast_pulse_alpha_breath_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
@@ -662,7 +764,7 @@ fn update_screenshot_toast(
         if **text != toast.text {
             **text = toast.text.clone();
         }
-        color.0 = screenshot_toast_color_at(alpha, t);
+        color.0 = screenshot_toast_color_at_eased(alpha, t);
         if font.font_size != next_size {
             font.font_size = next_size;
         }
@@ -2232,5 +2334,415 @@ mod tests {
             assert!((got - want).abs() < 1e-5, "crest channel {got} != {want}");
         }
         assert!((crest_color.alpha - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn screenshot_toast_pulse_breath_eased_matches_legacy_and_bounds() {
+        use std::f32::consts::{PI, TAU};
+
+        let min = SCREENSHOT_TOAST_PULSE_MIN;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let crossings = [0.0_f32, PI / rate];
+
+        // Zero, negative, NaN and infinite timers stay hidden exactly.
+        for timer in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [0.0_f32, crest_t, trough_t, 0.13, f32::NAN] {
+                assert_eq!(
+                    screenshot_toast_pulse_alpha_breath_eased(timer, t),
+                    0.0,
+                    "timer {timer}, t {t}"
+                );
+            }
+        }
+
+        for timer in [SCREENSHOT_TOAST_S, 0.2, 0.05] {
+            let base = screenshot_toast_alpha_eased(timer);
+            assert!(base > 0.0, "active timer {timer} must have positive base");
+
+            // Crest, trough and crossings match the legacy raw-phase helper.
+            for t in [crest_t, trough_t, crossings[0], crossings[1]] {
+                let eased = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                let legacy = screenshot_toast_pulse_alpha_eased(timer, t);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "timer {timer}, t {t}: eased {eased} != legacy {legacy}"
+                );
+                assert!(eased.is_finite());
+                assert!(eased >= base * min - 1e-6 && eased <= base + 1e-6);
+            }
+
+            // Upper shoulder (w > 0.5): smoothstep leads the raw phase.
+            let upper_t = crest_t * 0.5;
+            let upper_eased = screenshot_toast_pulse_alpha_breath_eased(timer, upper_t);
+            let upper_legacy = screenshot_toast_pulse_alpha_eased(timer, upper_t);
+            assert!(
+                upper_eased > upper_legacy,
+                "timer {timer}: upper shoulder {upper_eased} <= legacy {upper_legacy}"
+            );
+            assert!(upper_eased <= base + 1e-6, "upper shoulder above base");
+
+            // Lower shoulder (w < 0.5): smoothstep trails the raw phase.
+            let lower_t = 7.0 * PI / (4.0 * rate);
+            let lower_eased = screenshot_toast_pulse_alpha_breath_eased(timer, lower_t);
+            let lower_legacy = screenshot_toast_pulse_alpha_eased(timer, lower_t);
+            assert!(
+                lower_eased < lower_legacy,
+                "timer {timer}: lower shoulder {lower_eased} >= legacy {lower_legacy}"
+            );
+            assert!(
+                lower_eased >= base * min - 1e-6,
+                "timer {timer}: lower shoulder below trough"
+            );
+
+            // Non-finite t falls back to tt = 0 (midpoint), matching legacy.
+            for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let eased = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                let legacy = screenshot_toast_pulse_alpha_eased(timer, t);
+                let expected = base * (min + (1.0 - min) * 0.5);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "timer {timer}, non-finite t {t}: {eased} vs {legacy}"
+                );
+                assert!(
+                    (eased - expected).abs() < 1e-6,
+                    "timer {timer}, non-finite t {t}: {eased} vs midpoint {expected}"
+                );
+            }
+
+            // Periodicity with TAU / rate.
+            let period = TAU / rate;
+            for t in [0.05_f32, 0.2, 0.31] {
+                let a = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                let b = screenshot_toast_pulse_alpha_breath_eased(timer, t + period);
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "timer {timer}: not periodic at t {t}: {a} vs {b}"
+                );
+            }
+
+            // Sweep t across 0..=100: bounded, finite, deterministic bits.
+            for i in 0..=200 {
+                let t = i as f32 * 0.5;
+                let alpha = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                assert!(alpha.is_finite(), "timer {timer}, t {t}: non-finite");
+                assert!(
+                    alpha >= base * min - 1e-6,
+                    "timer {timer}, t {t}: {alpha} below trough {}",
+                    base * min
+                );
+                assert!(
+                    alpha <= base + 1e-6,
+                    "timer {timer}, t {t}: {alpha} above base {base}"
+                );
+                assert_eq!(
+                    alpha.to_bits(),
+                    screenshot_toast_pulse_alpha_breath_eased(timer, t).to_bits(),
+                    "timer {timer}, t {t}: non-deterministic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_tint_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+
+        let base = SCREENSHOT_TOAST_RGB;
+        let crest = SCREENSHOT_TOAST_TINT_CREST_RGB;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let half_period = PI / rate;
+
+        // Non-finite t returns the base tint exactly.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                screenshot_toast_tint_at_eased(t),
+                base,
+                "non-finite t {t} should return base tint"
+            );
+        }
+
+        // Crest, trough and crossings match legacy per channel.
+        let checks: [(f32, &str); 4] = [
+            (crest_t, "crest"),
+            (trough_t, "trough"),
+            (0.0, "t=0 crossing"),
+            (half_period, "half-period crossing"),
+        ];
+        for (t, label) in checks {
+            let eased = screenshot_toast_tint_at_eased(t);
+            let legacy = screenshot_toast_tint_at(t);
+            for c in 0..3 {
+                assert!(
+                    (eased[c] - legacy[c]).abs() < 1e-6,
+                    "{label} channel {c}: eased {} != legacy {}",
+                    eased[c],
+                    legacy[c]
+                );
+            }
+        }
+        // Crest, trough and t=0 endpoints explicitly.
+        for (got, want) in screenshot_toast_tint_at_eased(crest_t)
+            .into_iter()
+            .zip(crest)
+        {
+            assert!((got - want).abs() < 1e-5, "crest channel {got} != {want}");
+        }
+        for (got, want) in screenshot_toast_tint_at_eased(trough_t)
+            .into_iter()
+            .zip(base)
+        {
+            assert!((got - want).abs() < 1e-5, "trough channel {got} != {want}");
+        }
+        let mid = [0.8_f32, 1.0, 0.86];
+        for (got, want) in screenshot_toast_tint_at_eased(0.0).into_iter().zip(mid) {
+            assert!((got - want).abs() < 1e-5, "t=0 channel {got} != {want}");
+        }
+
+        // Upper shoulder (w > 0.5): smoothstep leads legacy but stays <= crest.
+        let upper_t = crest_t * 0.5;
+        let upper_eased = screenshot_toast_tint_at_eased(upper_t);
+        let upper_legacy = screenshot_toast_tint_at(upper_t);
+        for c in 0..3 {
+            assert!(
+                upper_eased[c] >= upper_legacy[c] - 1e-6,
+                "upper shoulder channel {c}: {} < legacy {}",
+                upper_eased[c],
+                upper_legacy[c]
+            );
+            assert!(
+                upper_eased[c] <= crest[c].max(base[c]) + 1e-6,
+                "upper shoulder channel {c}: {} above crest",
+                upper_eased[c]
+            );
+        }
+        assert!(
+            (upper_eased[0] - upper_legacy[0]).abs() > 1e-4,
+            "expected smoothstep shoulder to differ from raw phase"
+        );
+
+        // Lower shoulder (w < 0.5): smoothstep trails legacy but stays >= base.
+        let lower_t = 7.0 * PI / (4.0 * rate);
+        let lower_eased = screenshot_toast_tint_at_eased(lower_t);
+        let lower_legacy = screenshot_toast_tint_at(lower_t);
+        for c in 0..3 {
+            assert!(
+                lower_eased[c] <= lower_legacy[c] + 1e-6,
+                "lower shoulder channel {c}: {} > legacy {}",
+                lower_eased[c],
+                lower_legacy[c]
+            );
+            assert!(
+                lower_eased[c] >= base[c].min(crest[c]) - 1e-6,
+                "lower shoulder channel {c}: {} below base",
+                lower_eased[c]
+            );
+        }
+        assert!(
+            (lower_eased[0] - lower_legacy[0]).abs() > 1e-4,
+            "expected smoothstep shoulder to differ from raw phase"
+        );
+
+        // Periodicity and sweep across 0..=100: bounded, finite, deterministic.
+        let period = TAU / rate;
+        for t in [0.05_f32, 0.2, 0.5] {
+            let a = screenshot_toast_tint_at_eased(t);
+            let b = screenshot_toast_tint_at_eased(t + period);
+            for c in 0..3 {
+                assert!(
+                    (a[c] - b[c]).abs() < 1e-4,
+                    "not periodic at t {t}, channel {c}: {} vs {}",
+                    a[c],
+                    b[c]
+                );
+            }
+        }
+        for i in 0..=200 {
+            let t = i as f32 * 0.5;
+            let tint = screenshot_toast_tint_at_eased(t);
+            for c in 0..3 {
+                assert!(tint[c].is_finite(), "non-finite at t {t}, channel {c}");
+                let lo = base[c].min(crest[c]) - 1e-6;
+                let hi = base[c].max(crest[c]) + 1e-6;
+                assert!(
+                    tint[c] >= lo && tint[c] <= hi,
+                    "out of bounds at t {t}, channel {c}: {}",
+                    tint[c]
+                );
+            }
+            // Deterministic repeat (bit-identical).
+            assert_eq!(
+                tint,
+                screenshot_toast_tint_at_eased(t),
+                "non-deterministic at t {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_toast_color_eased_and_runtime_composition() {
+        use std::f32::consts::{PI, TAU};
+
+        let base = SCREENSHOT_TOAST_RGB;
+        let rate = SCREENSHOT_TOAST_PULSE_RAD_PER_S;
+        let crest_t = 0.5 * PI / rate;
+        let trough_t = 1.5 * PI / rate;
+        let crossing_t = PI / rate;
+        let alphas = [0.0_f32, 0.3, 0.65, 1.0, -0.5, 1.5, f32::NAN];
+        let times = [
+            0.0_f32,
+            crest_t,
+            trough_t,
+            crossing_t,
+            crest_t * 0.5,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+
+        for alpha in alphas {
+            for t in times {
+                let c = screenshot_toast_color_at_eased(alpha, t).to_srgba();
+                let tint = screenshot_toast_tint_at_eased(t);
+                let legacy = screenshot_toast_color_at(alpha, t).to_srgba();
+                for (got, want) in [c.red, c.green, c.blue].into_iter().zip(tint) {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "alpha {alpha}, t {t}: channel {got} != eased tint {want}"
+                    );
+                }
+                assert!(
+                    (c.alpha - legacy.alpha).abs() < 1e-6,
+                    "alpha {alpha}, t {t}: alpha {} != legacy {}",
+                    c.alpha,
+                    legacy.alpha
+                );
+                if !t.is_finite() {
+                    for (got, want) in [c.red, c.green, c.blue].into_iter().zip(base) {
+                        assert!(
+                            (got - want).abs() < 1e-5,
+                            "non-finite t {t}: channel {got} != base {want}"
+                        );
+                    }
+                }
+                if !alpha.is_finite() || alpha < 0.0 {
+                    assert_eq!(c.alpha, 0.0, "alpha guard failed for {alpha}");
+                }
+                if alpha == 1.5 {
+                    assert!(
+                        (c.alpha - 1.0).abs() < 1e-6,
+                        "alpha 1.5 should clamp to 1.0, got {}",
+                        c.alpha
+                    );
+                }
+                for ch in [c.red, c.green, c.blue, c.alpha] {
+                    assert!(ch.is_finite(), "non-finite channel {ch}");
+                    assert!((0.0..=1.0).contains(&ch), "channel out of range: {ch}");
+                }
+                let again = screenshot_toast_color_at_eased(alpha, t).to_srgba();
+                assert_eq!(c, again, "non-deterministic at alpha {alpha}, t {t}");
+
+                // Parity with the legacy raw-phase colour at peaks/crossings.
+                if t == 0.0 || t == crest_t || t == trough_t || t == crossing_t {
+                    for (got, want) in [c.red, c.green, c.blue, c.alpha].into_iter().zip([
+                        legacy.red,
+                        legacy.green,
+                        legacy.blue,
+                        legacy.alpha,
+                    ]) {
+                        assert!(
+                            (got - want).abs() < 1e-5,
+                            "legacy parity at alpha {alpha}, t {t}: {got} != {want}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Runtime composition: color_at_eased(pulse_alpha_breath_eased(timer, t), t).
+        let period = TAU / rate;
+        let active_timers = [SCREENSHOT_TOAST_S, 0.2, 0.05];
+        for timer in active_timers {
+            let base_alpha = screenshot_toast_alpha_eased(timer);
+            for i in 0..=100 {
+                let t = i as f32 * 3.7;
+                let alpha = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                let c = screenshot_toast_color_at_eased(alpha, t).to_srgba();
+                let tint = screenshot_toast_tint_at_eased(t);
+                assert!(
+                    (c.alpha - alpha).abs() < 1e-6,
+                    "timer {timer}, t {t}: alpha {} != pulse {alpha}",
+                    c.alpha
+                );
+                for (got, want) in [c.red, c.green, c.blue].into_iter().zip(tint) {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "timer {timer}, t {t}: channel {got} != eased tint {want}"
+                    );
+                }
+                for ch in [c.red, c.green, c.blue, c.alpha] {
+                    assert!(ch.is_finite(), "timer {timer}, t {t}: non-finite {ch}");
+                    assert!(
+                        (0.0..=1.0).contains(&ch),
+                        "timer {timer}, t {t}: channel {ch} out of range"
+                    );
+                }
+                assert!(
+                    c.alpha <= base_alpha + 1e-6,
+                    "timer {timer}, t {t}: alpha {} above envelope {base_alpha}",
+                    c.alpha
+                );
+                assert!(
+                    c.alpha >= base_alpha * SCREENSHOT_TOAST_PULSE_MIN - 1e-6,
+                    "timer {timer}, t {t}: alpha {} below trough",
+                    c.alpha
+                );
+                let again = screenshot_toast_color_at_eased(alpha, t).to_srgba();
+                assert_eq!(c, again, "timer {timer}, t {t}: non-deterministic");
+            }
+
+            // Runtime composition matches per-channel tint/legacy at peaks.
+            for t in [crest_t, trough_t, 0.0, crossing_t] {
+                let alpha = screenshot_toast_pulse_alpha_breath_eased(timer, t);
+                let c = screenshot_toast_color_at_eased(alpha, t).to_srgba();
+                let legacy = screenshot_toast_color_at(alpha, t).to_srgba();
+                for (got, want) in [c.red, c.green, c.blue, c.alpha].into_iter().zip([
+                    legacy.red,
+                    legacy.green,
+                    legacy.blue,
+                    legacy.alpha,
+                ]) {
+                    assert!(
+                        (got - want).abs() < 1e-5,
+                        "timer {timer}, t {t}: legacy parity {got} != {want}"
+                    );
+                }
+            }
+
+            // Periodicity of the composed runtime colour.
+            for t in [0.05_f32, 0.2, 0.53] {
+                let a = screenshot_toast_color_at_eased(
+                    screenshot_toast_pulse_alpha_breath_eased(timer, t),
+                    t,
+                )
+                .to_srgba();
+                let b = screenshot_toast_color_at_eased(
+                    screenshot_toast_pulse_alpha_breath_eased(timer, t + period),
+                    t + period,
+                )
+                .to_srgba();
+                for (got, want) in [a.red, a.green, a.blue, a.alpha]
+                    .into_iter()
+                    .zip([b.red, b.green, b.blue, b.alpha])
+                {
+                    assert!(
+                        (got - want).abs() < 1e-4,
+                        "timer {timer}, t {t}: not periodic {got} vs {want}"
+                    );
+                }
+            }
+        }
     }
 }
