@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1090)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1093)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8635,6 +8635,81 @@
   `fog_color_breath_midpoint_and_formula_match` added (existing fog/
   daylight/render tests pass unchanged; 1044 tests at merge: 1042 baseline
   + 2).
+- **Breathing sky-dome tint (#1092)**: `sky.rs` adds marker component
+  `SkyDome` (on the dome entity just before `Name::new("SkyDome")`) and
+  public pure helper `sky_dome_tint(t) -> [f32; 3]` right after
+  `cloud_sway_z`, with constants after the cloud breath constants:
+  `SKY_DOME_BREATH_RAD_PER_S = 0.23` rad/s (period `TAU / 0.23` ~27.3 s,
+  incommensurate with the cloud float/sway/tint rates so the dome breathes
+  independently), `SKY_DOME_TINT_COOL_RGB = [0.985, 0.992, 1.0]` (trough:
+  slightly dimmer/cooler linear-HDR multiplier) and
+  `SKY_DOME_TINT_WARM_RGB = [1.015, 1.008, 1.0]` (crest: slightly
+  brighter/warmer); their per-channel midpoint is exactly `[1.0, 1.0, 1.0]`,
+  matching the static `Color::WHITE` dome material base colour.
+  `sky_dome_tint(t)`: non-finite `t` returns exact neutral `[1.0, 1.0,
+  1.0]`; else `s = 0.5 + 0.5 * sin(t * SKY_DOME_BREATH_RAD_PER_S)` and
+  per-channel lerp `cool[i] + (warm[i] - cool[i]) * s`. Values: `t = 0` ->
+  neutral within 1e-6; crest `PI / (2.0 * 0.23)` -> warm `[1.015, 1.008,
+  1.0]`; trough `3.0 * PI / (2.0 * 0.23)` -> cool `[0.985, 0.992, 1.0]`;
+  blue fixed at 1.0; finite, positive, bounded per channel between cool and
+  warm (about +/-1.5% red and +/-0.8% green), periodic `TAU / 0.23`
+  (~27.3 s), deterministic, pure. Update system `breathe_sky_dome` (after
+  `pulse_sun_disc`) computes `want = Color::linear_rgba(tint[0], tint[1],
+  tint[2], 1.0)` and writes only `mat.base_color = want` on each `SkyDome`
+  entity's material when it actually changed;
+  `Option<ResMut<Assets<StandardMaterial>>>` keeps headless/test Apps
+  without an asset plugin safe. Mesh/vertex colours, transform, sun disc,
+  clouds and fog stay untouched; the subtle multiplier rides over the baked
+  vertex gradient with zero preset dependence. `install` registers
+  `(drift_clouds, pulse_sun_disc, breathe_sky_dome, breathe_high_clouds,
+  breathe_low_clouds)`. Module docs (dome-breathing paragraph, revised
+  sun-pulse note), constant/helper/system docs and the dome material
+  comment updated. Tests `sky_dome_tint_bounded_periodic_and_guards`
+  (midpoint vs neutral, non-finite/t0/crest/trough guards, periodic wrap,
+  100-sample bounds, blue fixed, determinism) and
+  `sky_dome_tint_midpoint_and_formula_match` (exact formula samples,
+  200-sample amplitude bounds red <= 0.015 / green <= 0.008 / blue <= 1e-6,
+  determinism) added (existing sky tests pass unchanged; 1046 tests at
+  merge: 1044 baseline + 2).
+- **Accelerating low-health warning cadence (#1093)**: `game.rs` adds
+  constants beside `LOW_HEALTH_FRAC` (0.30): `LOW_HEALTH_WARN_SLOW_S = 2.4`
+  (at the threshold) and `LOW_HEALTH_WARN_FAST_S = 0.8` (near death), plus
+  public pure helpers right after `crossed_into_low_health`.
+  `low_health_warn_interval_s(hp_frac) -> f32`: non-finite, `hp_frac <=
+  0.0` (dead/exact zero, deliberately discontinuous with the near-zero
+  alive interval) or `hp_frac > LOW_HEALTH_FRAC` -> 0.0; else `d = 1.0 -
+  (hp_frac / LOW_HEALTH_FRAC).clamp(0.0, 1.0)`, cubic smoothstep `s = d * d
+  * (3.0 - 2.0 * d)`, returns `LOW_HEALTH_WARN_SLOW_S +
+  (LOW_HEALTH_WARN_FAST_S - LOW_HEALTH_WARN_SLOW_S) * s`. Values: 0.30 ->
+  2.4 s, 0.75 * LOW -> 2.15 s, 0.5 * LOW -> 1.6 s, 0.25 * LOW -> 1.05 s,
+  0.99 * LOW -> ~2.39952 s, 0.01 * LOW -> ~0.80048 s (zero slope at both
+  ends); finite, deterministic, pure, bounded `0.8..=2.4` in band and
+  non-increasing as `hp_frac` rises (accelerates as health falls).
+  `low_health_warn_step(timer, hp_frac, dt) -> (f32, bool)`: interval <= 0
+  -> `(0.0, false)` (clears timer outside band/dead/non-finite);
+  non-finite/non-positive `dt` treated as 0.0; non-finite or non-positive
+  `timer` starts a fresh full interval, an oversized timer clamps down to
+  the current interval (`min`, never stretches up); `next = t - dt`, `next
+  <= 0.0` -> `(interval, true)` reloading the full current interval (one
+  emission per call even for huge `dt`), else `(next, false)`; returned
+  timer always finite in `0.0..=interval` in band and 0.0 outside. Pinned
+  examples: `step(0.8, 0.15, 0.7)` -> 0.1 (countdown 0.8 minus 0.7, not
+  0.9), `step(0.5, 0.30, 0.1)` -> 0.4 (remaining timer stays below the
+  current 2.4 s interval rather than stretching up), `step(2.0, 0.075, 0.1)`
+  -> 0.95 (oversized-timer clamp). `LocalPlayer::low_health_warn_timer: f32`
+  (initialized 0.0) holds the countdown; `fixed_tick` derives `hp_frac`
+  from `world.cfg.max_health` while alive (else 0.0), calls
+  `low_health_warn_step`, stores the timer, and pushes
+  `SfxEvent::LowHealth` to `audio_q` when it fires, while the one-time
+  `crossed_into_low_health` ack cue stays unchanged and plays first;
+  reload timers/audio unchanged. Module docs, constant/helper/field docs
+  and the ack-handler comment updated. Tests
+  `low_health_warn_interval_eases_with_urgency` and
+  `low_health_warn_step_cadence_and_guards` added (existing
+  `crossed_into_low_health_cases`, `low_health_threshold_matches_hud` and
+  fixed-tick/audio tests pass unchanged; 2 tests added; 1046 tests on the
+  #1093 branch based on 0453074, and main 1078cc7 totals 1048 client tests
+  after merging both #1092 and #1093).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
