@@ -647,6 +647,27 @@ pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32 {
     }
 }
 
+/// Next raw zone-wall danger blend for one frame: while `visible` is true,
+/// steps `current` toward `1.0` while `outside` / `0.0` while inside exactly
+/// like [`wall_danger_blend_step`]; while `visible` is false, returns exactly
+/// `0.0` without stepping. The hidden-wall reset prevents a stale danger
+/// blend from accumulating while the wall is hidden (`lobby_state != 2` or an
+/// invalid radius): `outside` is derived from the local player position and
+/// `zone_radius`, which can remain stale after a match ends, so stepping the
+/// blend during hidden frames could ramp it to `1.0` in the background and
+/// leak a spurious warm danger tint and strong pulse into the first shown
+/// frames of the next match. `update_zone_wall` feeds this result to
+/// [`wall_danger_blend_eased`]; hidden frames always yield `0.0` and shown
+/// frames match `wall_danger_blend_step`, so the result is always finite and
+/// in `0.0..=1.0`, deterministic and pure.
+pub fn zone_wall_danger_blend_next(current: f32, outside: bool, dt: f32, visible: bool) -> f32 {
+    if visible {
+        wall_danger_blend_step(current, outside, dt)
+    } else {
+        0.0
+    }
+}
+
 /// Eased danger blend for the wall's runtime tint and pulse strength: maps
 /// the linearly stepped raw blend in `0.0..=1.0` through smoothstep
 /// `b * b * (3.0 - 2.0 * b)` so the transition between the safe inside look
@@ -937,7 +958,12 @@ pub fn spawn_zone_wall(
 /// [`wall_shimmer_alpha_blend_eased`] with that smoothstep-mapped danger
 /// value, so entering and leaving the zone transitions tint and pulse in sync
 /// while the raw `Local<f32>` keeps the original linear step timing and
-/// target. The runtime pulse helpers [`wall_alpha_pulse_eased`] and
+/// target. While the wall is hidden (`lobby_state != 2` or an invalid radius)
+/// the raw blend is reset to `0.0` every frame via
+/// [`zone_wall_danger_blend_next`] instead of being stepped, so stale danger
+/// state from hidden frames cannot accumulate and the next shown match starts
+/// neutral with no leaked warm danger tint; while shown the linear step plus
+/// eased map are unchanged. The runtime pulse helpers [`wall_alpha_pulse_eased`] and
 /// [`wall_inside_pulse_eased`], the runtime danger-tint breath
 /// [`wall_tint_breath_scale_eased`] (via the composed
 /// [`wall_tint_rgb_flash_breath_eased`] /
@@ -1009,9 +1035,10 @@ pub fn update_zone_wall(
         None
     };
     // Ease the danger tint and pulse strength toward the current side of the boundary:
-    // step the raw blend linearly, then map it through the smoothstep runtime blend.
+    // step the raw blend linearly while shown, reset it to 0.0 while hidden so stale
+    // danger state cannot leak into the next shown match, then map through smoothstep.
     let dt = time.delta_secs();
-    *blend = wall_danger_blend_step(*blend, outside, dt);
+    *blend = zone_wall_danger_blend_next(*blend, outside, dt, scale.is_some());
     let danger = wall_danger_blend_eased(*blend);
     // Top up the closing-flash timer while the shown zone keeps shrinking.
     if scale.is_some() {
@@ -2063,6 +2090,156 @@ mod tests {
                 wall_danger_blend_step(0.8, false, 0.05),
                 wall_danger_blend_step(0.8, false, 0.05)
             );
+        }
+    }
+
+    #[test]
+    fn zone_wall_danger_blend_next_resets_while_hidden_and_steps_while_visible() {
+        let currents = [0.0f32, 0.25, 0.5, 1.0, -1.0, 2.0, f32::NAN, f32::INFINITY];
+        let dts = [0.0f32, 0.5, 1.0 / 60.0, f32::NAN, -1.0];
+        for &current in &currents {
+            for outside in [false, true] {
+                for &dt in &dts {
+                    // Hidden wall: clears the raw blend to exactly 0.0 for every
+                    // current/outside/dt combination, even non-finite inputs.
+                    let hidden = zone_wall_danger_blend_next(current, outside, dt, false);
+                    assert_eq!(
+                        hidden.to_bits(),
+                        0.0f32.to_bits(),
+                        "hidden blend {hidden} for current {current} outside {outside} dt {dt}"
+                    );
+                    // Shown wall: matches the legacy linear step bit-exactly.
+                    let shown = zone_wall_danger_blend_next(current, outside, dt, true);
+                    let legacy = wall_danger_blend_step(current, outside, dt);
+                    assert_eq!(
+                        shown.to_bits(),
+                        legacy.to_bits(),
+                        "shown blend {shown} != legacy {legacy} for current {current} outside {outside} dt {dt}"
+                    );
+                    // Determinism: repeated calls are bit-identical.
+                    assert_eq!(
+                        zone_wall_danger_blend_next(current, outside, dt, false).to_bits(),
+                        hidden.to_bits()
+                    );
+                    assert_eq!(
+                        zone_wall_danger_blend_next(current, outside, dt, true).to_bits(),
+                        shown.to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zone_wall_hidden_frames_cannot_accumulate_stale_danger() {
+        let dt = 1.0f32 / 60.0;
+        // Hidden frames while "outside" (stale zone radius after a match ends)
+        // must never accumulate danger in the raw blend.
+        let mut blend = 0.0f32;
+        for frame in 0..60 {
+            blend = zone_wall_danger_blend_next(blend, true, dt, false);
+            assert_eq!(
+                blend.to_bits(),
+                0.0f32.to_bits(),
+                "hidden frame {frame} accumulated blend {blend}"
+            );
+        }
+        // The next shown match starts neutral inside the zone: no stale warm tint.
+        let first_shown = zone_wall_danger_blend_next(0.0, false, dt, true);
+        assert_eq!(first_shown.to_bits(), 0.0f32.to_bits());
+        let first_danger = wall_danger_blend_eased(first_shown);
+        assert_eq!(first_danger.to_bits(), 0.0f32.to_bits());
+        let mut still_inside = first_shown;
+        for _ in 0..10 {
+            still_inside = zone_wall_danger_blend_next(still_inside, false, dt, true);
+            assert_eq!(still_inside.to_bits(), 0.0f32.to_bits());
+            assert_eq!(
+                wall_danger_blend_eased(still_inside).to_bits(),
+                0.0f32.to_bits()
+            );
+        }
+        // Contrast legacy behavior (the bug fixed): stepping the blend on the
+        // hidden frames ramps it to ~1.0, and reusing that stale blend on the
+        // first shown inside frame would bleed a strong warm danger tint.
+        let mut legacy_blend = 0.0f32;
+        for _ in 0..60 {
+            legacy_blend = wall_danger_blend_step(legacy_blend, true, dt);
+        }
+        assert!((legacy_blend - 1.0).abs() < 1e-6);
+        let stale_danger = wall_danger_blend_eased(wall_danger_blend_step(legacy_blend, false, dt));
+        assert!(
+            stale_danger > 0.5,
+            "stale legacy danger {stale_danger} should bleed into the first shown frame"
+        );
+        // Live outside ramp reaches full danger in one second of shown frames.
+        let mut ramp = 0.0f32;
+        for _ in 0..60 {
+            ramp = zone_wall_danger_blend_next(ramp, true, dt, true);
+        }
+        assert!((ramp - 1.0).abs() < 1e-6);
+        // A single hidden frame clears the blend to exactly 0.0 regardless of
+        // the outside flag; the next shown inside frame stays neutral and a
+        // shown outside frame restarts the ramp from 0.
+        for outside in [false, true] {
+            let reset = zone_wall_danger_blend_next(ramp, outside, dt, false);
+            assert_eq!(reset.to_bits(), 0.0f32.to_bits());
+        }
+        let after_hidden = zone_wall_danger_blend_next(ramp, true, dt, false);
+        let next_inside = zone_wall_danger_blend_next(after_hidden, false, dt, true);
+        assert_eq!(next_inside.to_bits(), 0.0f32.to_bits());
+        let next_outside = zone_wall_danger_blend_next(after_hidden, true, dt, true);
+        assert!(
+            (next_outside - 4.0 * dt).abs() < 1e-5,
+            "outside ramp restarted from 0: got {next_outside}, expected ~{}",
+            4.0 * dt
+        );
+    }
+
+    #[test]
+    fn zone_wall_danger_blend_next_composes_with_eased_bounds() {
+        let currents = [0.0f32, 0.1, 0.5, 0.9, 1.0, f32::NAN];
+        let dts = [0.0f32, 0.016, 0.1, 1.0, f32::NAN];
+        for &current in &currents {
+            for &dt in &dts {
+                for outside in [false, true] {
+                    for visible in [false, true] {
+                        let result = zone_wall_danger_blend_next(current, outside, dt, visible);
+                        assert!(
+                            result.is_finite() && (0.0..=1.0).contains(&result),
+                            "blend {result} out of range for current {current} outside {outside} dt {dt} visible {visible}"
+                        );
+                        let eased = wall_danger_blend_eased(result);
+                        assert!(
+                            eased.is_finite() && (0.0..=1.0).contains(&eased),
+                            "eased {eased} out of range for current {current} outside {outside} dt {dt} visible {visible}"
+                        );
+                        if !visible {
+                            assert_eq!(
+                                result.to_bits(),
+                                0.0f32.to_bits(),
+                                "hidden result {result} not exactly 0.0"
+                            );
+                            assert_eq!(
+                                eased.to_bits(),
+                                0.0f32.to_bits(),
+                                "hidden eased {eased} not exactly 0.0"
+                            );
+                        } else {
+                            let legacy = wall_danger_blend_step(current, outside, dt);
+                            assert_eq!(
+                                result.to_bits(),
+                                legacy.to_bits(),
+                                "shown result {result} != legacy {legacy}"
+                            );
+                        }
+                        // Determinism: repeated calls are bit-identical.
+                        assert_eq!(
+                            zone_wall_danger_blend_next(current, outside, dt, visible).to_bits(),
+                            result.to_bits()
+                        );
+                    }
+                }
+            }
         }
     }
 
