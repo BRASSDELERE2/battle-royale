@@ -6628,6 +6628,24 @@ pub fn debug_audio_status(muted: Option<bool>, debug_gizmos: Option<bool>) -> Op
     ))
 }
 
+/// Sanitizes a raw frame delta for the HUD update loop: returns `raw_dt`
+/// exactly when it is finite and strictly positive, otherwise exactly
+/// `0.0`. Non-finite (NaN, positive or negative infinity) and non-positive
+/// (zero, negative) deltas would otherwise poison or rewind HUD state: NaN
+/// permanently poisons the elapsed clocks and feed ages so stale feed rows
+/// never expire, negative deltas rewind clocks and grow countdown timers
+/// and shield flashes, and NaN zeros active timers. Treating bad deltas as
+/// zero elapsed time keeps `update_hud` clocks, timers and feed ages finite
+/// and monotonic while preserving positive finite deltas bit-for-bit.
+/// Pure and deterministic.
+pub fn hud_frame_dt(raw_dt: f32) -> f32 {
+    if raw_dt.is_finite() && raw_dt > 0.0 {
+        raw_dt
+    } else {
+        0.0
+    }
+}
+
 /// What a kill-feed entry represents, used to colour-code its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedKind {
@@ -8763,7 +8781,7 @@ fn update_hud(
         With<UiFill>,
     >,
 ) {
-    let dt = time.delta_secs();
+    let dt = hud_frame_dt(time.delta_secs());
     let t = time.elapsed_secs();
     // Centre death screen fade-in clock: reset while alive, otherwise
     // advance dead-time and clamp to DEATH_FADE_S (non-finite/negative dt
@@ -11579,6 +11597,71 @@ mod tests {
             "ZONE 1:23 | R150m | ALIVE 7/20"
         );
         assert_eq!(format_status(0, 0.0, 200.0, 0, 20, 3), "LOBBY 3/20 READY");
+    }
+
+    #[test]
+    fn hud_frame_dt_passes_positive_finite_bits() {
+        for dt in [1.0_f32 / 60.0, 0.001, 0.1, 1.0, 5.0, f32::MIN_POSITIVE] {
+            assert_eq!(hud_frame_dt(dt).to_bits(), dt.to_bits(), "dt={dt}");
+            assert_eq!(
+                hud_frame_dt(dt).to_bits(),
+                hud_frame_dt(dt).to_bits(),
+                "repeat dt={dt}"
+            );
+        }
+    }
+
+    #[test]
+    fn hud_frame_dt_zeros_non_finite_and_non_positive() {
+        for raw in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -0.0,
+            -0.001,
+            -0.016,
+            -1.0,
+            -1e30,
+        ] {
+            assert_eq!(hud_frame_dt(raw).to_bits(), 0.0_f32.to_bits(), "raw={raw}");
+            assert_eq!(
+                hud_frame_dt(raw).to_bits(),
+                hud_frame_dt(raw).to_bits(),
+                "repeat raw={raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn hud_frame_dt_keeps_clock_feed_and_timers_bounded() {
+        for raw in [f32::NAN, -0.5, f32::NEG_INFINITY] {
+            let dt = hud_frame_dt(raw);
+            let mut elapsed = 10.0_f32;
+            elapsed += dt;
+            assert_eq!(elapsed, 10.0, "elapsed raw={raw}");
+            let mut age = 2.0_f32;
+            age += dt;
+            assert_eq!(age, 2.0, "age raw={raw}");
+        }
+        for raw in [f32::NAN, -0.5] {
+            let dt = hud_frame_dt(raw);
+            assert_eq!((0.5_f32 - dt).max(0.0), 0.5, "timer raw={raw}");
+        }
+        let dt = hud_frame_dt(0.1);
+        assert!(((0.5_f32 - dt).max(0.0) - 0.4).abs() <= 1e-6);
+        let dt = hud_frame_dt(2.0);
+        assert_eq!((0.5_f32 - dt).max(0.0), 0.0);
+        for _ in 0..3 {
+            let dt = hud_frame_dt(0.1);
+            let flash = 1.0_f32;
+            let decayed = (flash - dt * SHIELD_FLASH_DECAY_PER_S).max(0.0);
+            assert!(decayed.is_finite());
+            assert!((0.0..=1.0).contains(&decayed));
+            assert!(decayed <= 1.0);
+            let again = (flash - hud_frame_dt(0.1) * SHIELD_FLASH_DECAY_PER_S).max(0.0);
+            assert_eq!(decayed.to_bits(), again.to_bits());
+        }
     }
 
     #[test]
