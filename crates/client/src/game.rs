@@ -7663,17 +7663,24 @@ fn draw_grapple(
     );
 }
 
+/// Median of the finite values in `samples`.
+///
+/// Non-finite samples (NaN, positive infinity, negative infinity) are
+/// ignored. The finite samples are sorted ascending with `total_cmp`. Empty
+/// or all-non-finite input returns `None`. An odd count returns the middle
+/// value, while an even count returns the midpoint of the two middle values
+/// computed without overflow, so the result is always finite.
 fn median(samples: &[f32]) -> Option<f32> {
-    if samples.is_empty() {
+    let mut s: Vec<f32> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if s.is_empty() {
         return None;
     }
-    let mut s = samples.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    s.sort_by(|a, b| a.total_cmp(b));
     let n = s.len();
     Some(if n % 2 == 1 {
         s[n / 2]
     } else {
-        (s[n / 2 - 1] + s[n / 2]) * 0.5
+        s[n / 2 - 1] * 0.5 + s[n / 2] * 0.5
     })
 }
 
@@ -9759,6 +9766,76 @@ mod tests {
     fn median_of_five() {
         assert_eq!(median(&[10.0, 30.0, 20.0, 40.0, 50.0]), Some(30.0));
         assert_eq!(median(&[]), None);
+    }
+
+    #[test]
+    fn median_ignores_non_finite_samples() {
+        // A single NaN in the middle must not poison an odd-length median.
+        assert_eq!(median(&[10.0, f32::NAN, 30.0]), Some(20.0));
+        // Mixed NaN and infinities are all filtered before sorting; only
+        // [10, 20, 30] remain (odd -> middle value 20).
+        assert_eq!(
+            median(&[f32::NAN, f32::INFINITY, 10.0, f32::NEG_INFINITY, 30.0, 20.0]),
+            Some(20.0)
+        );
+        // Finite even-length remainder [10, 20, 30, 40] -> midpoint 25.
+        assert_eq!(
+            median(&[10.0, f32::NAN, 30.0, 20.0, f32::INFINITY, 40.0]),
+            Some(25.0)
+        );
+        // All non-finite input has no finite samples to average.
+        assert_eq!(median(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]), None);
+        assert_eq!(median(&[]), None);
+        // Result is deterministic across repeated calls.
+        let first = median(&[10.0, f32::NAN, 30.0]);
+        for _ in 0..4 {
+            assert_eq!(median(&[10.0, f32::NAN, 30.0]), first);
+        }
+    }
+
+    #[test]
+    fn median_handles_even_negative_and_duplicate_samples() {
+        // Even count takes the midpoint of the two middle values.
+        assert_eq!(median(&[10.0, 30.0, 20.0, 40.0]), Some(25.0));
+        // Negative odd count returns the middle value in ascending order.
+        assert_eq!(median(&[-5.0, -1.0, -3.0]), Some(-3.0));
+        // Negative even count averages the two central values.
+        assert_eq!(median(&[-4.0, -2.0]), Some(-3.0));
+        // Duplicate values and singletons pass through exactly.
+        assert_eq!(median(&[7.0, 7.0, 7.0]), Some(7.0));
+        assert_eq!(median(&[4.5]), Some(4.5));
+        // Result is deterministic across repeated calls.
+        let first = median(&[10.0, 30.0, 20.0, 40.0]);
+        for _ in 0..4 {
+            assert_eq!(median(&[10.0, 30.0, 20.0, 40.0]), first);
+        }
+    }
+
+    #[test]
+    fn median_extreme_finite_samples_stay_finite_and_deterministic() {
+        // Averaging without overflow keeps extremes finite.
+        assert_eq!(median(&[f32::MAX, f32::MAX]), Some(f32::MAX));
+        assert_eq!(median(&[f32::MIN, f32::MAX]), Some(0.0));
+        // Descending odd input sorts ascending before picking the middle.
+        assert_eq!(median(&[5.0, 4.0, 3.0, 2.0, 1.0]), Some(3.0));
+        // Ascending even input returns the midpoint 2.5.
+        assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), Some(2.5));
+        // Mixed extreme finite and non-finite input still yields a finite
+        // median at least as large as the remaining finite value.
+        let v = median(&[f32::MAX, 1.0, f32::NAN]).unwrap();
+        assert!(v.is_finite() && v >= 1.0);
+        // Repeated calls produce bit-identical results.
+        let mixed_bits = v.to_bits();
+        for _ in 0..4 {
+            assert_eq!(
+                median(&[f32::MAX, 1.0, f32::NAN]).unwrap().to_bits(),
+                mixed_bits
+            );
+        }
+        let pair_bits = median(&[f32::MAX, f32::MAX]).unwrap().to_bits();
+        for _ in 0..4 {
+            assert_eq!(median(&[f32::MAX, f32::MAX]).unwrap().to_bits(), pair_bits);
+        }
     }
 
     /// Default-rifle reload duration, the value the live client uses.
