@@ -207,8 +207,9 @@ one slot step per fixed tick via `cycle_weapon_index`, optimistic
 ignored in menus and death through `can_interact`. Keyboard, mouse and
 wheel behaviour is unchanged, and the #1099 Controls screen line was
 not edited (it still listed sticks move/look, RB fire tap, LB grapple, LT
-sprint, A jump, B slide; the fixed gamepad actions line arrived in #1103
-below). Module header and `fixed_tick` comments updated;
+sprint, A jump, B slide; those mislabeled gamepad labels and the stale
+`(tap)` note were later corrected to RT fire / LT grapple / LB sprint in
+#1159, and the fixed gamepad actions line arrived in #1103 below). Module header and `fixed_tick` comments updated;
 tests `gamepad_action_helpers_combine_key_and_pad_edges` (reload truth
 table, all menu-open cases false; pickup OR table; determinism) and
 `gamepad_weapon_cycle_steps_direction_and_cancel` (none/prev/next/both
@@ -225,7 +226,9 @@ before the `In-game keys:` line (~line 227) reads `Gamepad actions: X
 reload / Y pick up / D-pad Left/Right cycle weapons` (~line 226). The
 existing gamepad line (`Gamepad: LeftStick move / RightStick look / RB
 fire (tap) / LB grapple / LT sprint / A jump / B slide`) is kept verbatim
-and all other entries/order are unchanged. Its doc comment (~lines
+at this merge (its mislabeled labels and stale `(tap)` note were later
+corrected to `RT fire / LT grapple / LB sprint` in #1159; see the #1159
+entry below) and all other entries/order are unchanged. Its doc comment (~lines
 198-206) now lists the fixed gamepad gameplay actions matching `game.rs`
 (X reload, Y loot pickup, D-pad Left/Right weapon cycle) alongside the
 fixed in-game graphics/screenshot hotkeys, keeping the fixed-order,
@@ -1232,7 +1235,44 @@ absent; strictly increasing token order; exact line 5 and `gfx:` line 6;
 no `\r`; 7 lines; custom-bindings parity; determinism) added; 1101 tests
 at merge (1100 baseline + 1; rebased onto 6637421). At this merge the
 Controls screen gamepad line in `menu.rs` still read `RB fire (tap) / LB
-grapple / LT sprint` (separate PR pending; #1157 did not change it).
+grapple / LT sprint` (separate PR pending; #1157 did not change it; it
+was corrected to `RT fire / LT grapple / LB sprint` in #1159, see the
+#1159 entry below).
+
+Controls screen gamepad button labels corrected (#1159): `crates/client/src/menu.rs`
+bug fix: the Controls screen gamepad mapping line (~lines 215-245,
+format string ~line 245, in `pub fn controls_lines(b: &KeyBindings) ->
+Vec<String>` ~lines 215-251) still read `Gamepad: LeftStick move /
+RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B
+slide`, mislabeling the controller bindings and carrying a stale `(tap)`
+note. `fixed_tick` in `game.rs` samples `RightTrigger` (RT) for fire,
+`LeftTrigger` (LT) for grapple and `LeftTrigger2` (LB, the left bumper)
+for sprint under the Bevy/gilrs mapping (analog triggers `LeftTrigger`/
+`RightTrigger`, bumpers `LeftTrigger2`/`RightTrigger2`), and since #1151
+holding RT auto-fires automatic weapons (semi-auto still fires on press
+only), so the `(tap)` note was obsolete. Controller players following
+Controls pressed RB (unbound), LB (actually sprint) and LT (actually
+grapple). The line now reads `Gamepad: LeftStick move / RightStick look
+/ RT fire / LT grapple / LB sprint / A jump / B slide` (was `... RB fire
+(tap) / LB grapple / LT sprint ...`); the other 18 lines, order, the
+19-line total and all `game.rs` bindings are byte-identical/unchanged
+(#1157 already fixed the in-game help overlay labels in `hud.rs`; #1159
+completes the Controls screen). The `controls_lines` doc comment
+(~lines 210-226) was extended to list the fixed gamepad gameplay actions
+matching `game.rs` (RT fire, LT grapple, LB sprint, X reload, Y loot
+pickup, D-pad Left/Right weapon cycle) and the Bevy/gilrs names
+(`RightTrigger` = RT fire, `LeftTrigger` = LT grapple, `LeftTrigger2` =
+LB sprint). Existing tests `controls_lines_lists_every_binding` (~lines
+4678-4680: tokens now `RT fire`/`LT grapple`/`LB sprint`) and
+`controls_lines_document_gamepad_mapping` (~line 4881: exact new
+string) updated minimally; new test
+`controls_lines_gamepad_labels_match_bindings` (~lines 4893-4950: 19
+lines, exact mapping line, `RT fire`/`LT grapple`/`LB sprint` present,
+stale `RB fire`/`LB grapple`/`LT sprint`/`(tap)` absent, strictly
+increasing token indices, adjacent `Gamepad actions:`/`Gamepad menus:`/
+`Gamepad info:` lines exact-unchanged, custom keyboard bindings keep the
+corrected fixed mapping, determinism) added; 1102 tests at merge (1101
+baseline + 1; rebased onto f8a41e9).
 
 ### Test matrices and knobs
 
@@ -1495,9 +1535,10 @@ Working, in the current build:
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
   (quality, AA, CAS, wireframe, fog), F7 mute, F8 audio debug, F10 HUD
   toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping
-  (sticks move/look, RB fire tap (the label still says `RB fire (tap)`;
-  holding RT now also auto-fires automatic weapons since #1151), LB
-  grapple, LT sprint, A jump, B slide)
+  (sticks move/look, RT fire / LT grapple / LB sprint / A jump / B
+  slide, labels corrected in #1159 to match `game.rs`; holding RT also
+  auto-fires automatic weapons since #1151 and the stale `(tap)` note is
+  gone since #1159)
   and the fixed gamepad actions line (`Gamepad actions: X reload / Y pick
   up / D-pad Left/Right cycle weapons`, right after the gamepad mapping
   entry) plus the gamepad menus line (`Gamepad menus: D-pad navigate /
@@ -5822,7 +5863,8 @@ Working, in the current build:
   D-pad Left/Right cycle weapons` (~line 226), making #1099's controller
   actions (West/X reload, North/Y loot pickup, D-pad Left/Right weapon
   cycle) discoverable in-game. The existing gamepad line is kept verbatim
-  and all other entries/order unchanged; the doc comment (~lines 198-206)
+  at this merge (labels later corrected to `RT fire / LT grapple / LB
+  sprint` in #1159) and all other entries/order unchanged; the doc comment (~lines 198-206)
   lists the fixed gamepad gameplay actions matching `game.rs` alongside
   the fixed graphics/screenshot hotkeys and keeps the fixed-order/
   deterministic/one-entry-per-line (never empty)/read-only notes. The

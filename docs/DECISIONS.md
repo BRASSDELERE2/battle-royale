@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1157)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1159)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -1041,7 +1041,11 @@
   only — a tap per shot, since held auto-fire checks mouse LMB only) and
   camera look to RightStick. `controls_lines_lists_every_binding` now
   checks the gamepad tokens and `controls_lines_document_gamepad_mapping`
-  pins the exact line.
+  pins the exact line. (The Bevy/gilrs names above were later corrected in
+  #1157/#1159: RightTrigger = RT fire, LeftTrigger = LT grapple,
+  LeftTrigger2 = LB sprint; the Controls line now reads `Gamepad:
+  LeftStick move / RightStick look / RT fire / LT grapple / LB sprint /
+  A jump / B slide`.)
 - **F12 screenshot key (#440)**: `screenshot_key.rs` captures the primary
   window to `screenshots/shot_NNNN.png` (four-digit minimum, wider for
   larger indices) on each F12 press; `just_pressed` limits it to one shot
@@ -8917,8 +8921,9 @@
   (~line 227) reads `Gamepad actions: X reload / Y pick up / D-pad
   Left/Right cycle weapons` (~line 226). The existing gamepad line
   (`Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB
-  grapple / LT sprint / A jump / B slide`) stays verbatim and all other
-  entries/order are unchanged. Its doc comment (~lines 198-206) now lists
+  grapple / LT sprint / A jump / B slide`) stays verbatim at this merge
+  (labels and stale `(tap)` note later corrected to `RT fire / LT grapple
+  / LB sprint` in #1159) and all other entries/order are unchanged. Its doc comment (~lines 198-206) now lists
   the fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
   pickup, D-pad Left/Right weapon cycle) alongside the fixed in-game
   graphics/screenshot hotkeys and keeps the fixed-order, deterministic,
@@ -9861,7 +9866,43 @@
   lines 5-6, no `\r`, 7 lines, custom-bindings parity, determinism)
   added; 1101 tests at merge (1100 baseline + 1; rebased onto 6637421).
   The Controls screen line in `menu.rs` still read `RB fire (tap) / LB
-  grapple / LT sprint` at this merge (separate PR pending).
+  grapple / LT sprint` at this merge (separate PR pending; corrected in
+  #1159, see the #1159 entry below).
+- **Controls screen gamepad button labels corrected (#1159)**: `menu.rs`
+  bug fix: the Controls screen gamepad mapping line (~lines 215-245,
+  format string ~line 245, in `pub fn controls_lines(b: &KeyBindings) ->
+  Vec<String>` ~lines 215-251) still read `Gamepad: LeftStick move /
+  RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B
+  slide`, mislabeling the controller bindings and carrying a stale
+  `(tap)` note. `fixed_tick` in `game.rs` samples `RightTrigger` (RT) for
+  fire, `LeftTrigger` (LT) for grapple and `LeftTrigger2` (LB, the left
+  bumper) for sprint (Bevy/gilrs mapping: analog triggers
+  LeftTrigger/RightTrigger, bumpers LeftTrigger2/RightTrigger2), and
+  since #1151 holding RT auto-fires automatic weapons (semi-auto still
+  fires on press only), so the `(tap)` note was obsolete. Controller
+  players following Controls pressed RB (unbound), LB (actually sprint)
+  and LT (actually grapple). The line now reads `Gamepad: LeftStick move
+  / RightStick look / RT fire / LT grapple / LB sprint / A jump / B
+  slide` (was `... RB fire (tap) / LB grapple / LT sprint ...`); the
+  other 18 lines, order, the 19-line total and all `game.rs` bindings are
+  unchanged (#1157 already fixed the in-game help overlay labels in
+  `hud.rs`; #1159 completes the Controls screen). The `controls_lines` doc
+  comment (~lines 210-226) was extended to list the fixed gamepad
+  gameplay actions matching `game.rs` (RT fire, LT grapple, LB sprint, X
+  reload, Y loot pickup, D-pad Left/Right weapon cycle) and the
+  Bevy/gilrs names (`RightTrigger` = RT fire, `LeftTrigger` = LT grapple,
+  `LeftTrigger2` = LB sprint). Existing tests
+  `controls_lines_lists_every_binding` (~lines 4678-4680, tokens now `RT
+  fire`/`LT grapple`/`LB sprint`) and
+  `controls_lines_document_gamepad_mapping` (~line 4881, exact new
+  string) updated minimally; new test
+  `controls_lines_gamepad_labels_match_bindings` (~lines 4893-4950: 19
+  lines, exact mapping line, `RT fire`/`LT grapple`/`LB sprint` present,
+  stale `RB fire`/`LB grapple`/`LT sprint`/`(tap)` absent, strictly
+  increasing token indices, adjacent `Gamepad actions:`/`Gamepad menus:`/
+  `Gamepad info:` lines exact-unchanged, custom keyboard bindings keep the
+  corrected fixed mapping, determinism) added; 1102 tests at merge (1101
+  baseline + 1; rebased onto f8a41e9).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
