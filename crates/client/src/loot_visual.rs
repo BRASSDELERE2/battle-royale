@@ -5,15 +5,22 @@
 //! Each hovering crate spins around Y ([`LOOT_SPIN_RATE`] rad/s, rate scaled
 //! per weapon by [`loot_spin_weapon_scale`] via [`loot_spin_y_for`] so heavy
 //! weapons turn slowly and deliberately while the SMG spins noticeably
-//! faster), bobs vertically ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s,
-//! amplitude scaled per weapon by [`loot_bob_weapon_scale`] via
-//! [`loot_bob_for`] so heavy weapons bob a little higher and the SMG lower)
-//! and wobbles gently on two
+//! faster — spin stays a constant-rate rotation), bobs vertically
+//! ([`LOOT_BOB_AMP_M`] at [`LOOT_BOB_RATE`] rad/s, amplitude scaled per
+//! weapon by [`loot_bob_weapon_scale`] via [`loot_bob_for_eased`] so heavy
+//! weapons bob a little higher and the SMG lower) and wobbles gently on two
 //! phase-shifted local axes (up to ~4 degrees per axis, [`LOOT_WOBBLE_AMP_RAD`]
 //! at [`LOOT_WOBBLE_RATE`] rad/s), with the wobble amplitude scaled per weapon
-//! by [`loot_wobble_weapon_scale`] via [`loot_wobble_for`] so heavy weapons
-//! rock calmer and the SMG livelier, so it feels buoyant instead of rigidly
-//! spinning.
+//! by [`loot_wobble_weapon_scale`] via [`loot_wobble_for_eased`] so heavy
+//! weapons rock calmer and the SMG livelier, so it feels buoyant instead of
+//! rigidly spinning. The runtime bob and wobble motions use cubic
+//! smoothstep-shaped harmonic curves: each raw sine is normalized to
+//! `0..=1`, passed through the smoothstep `e = w * w * (3 - 2 * w)`, and
+//! re-centred to `2 * e - 1`, which flattens the slope at every crest and
+//! trough (zero vertical velocity at the extremes) while sweeping faster
+//! through the middle and crossing zero at the same times as the raw sine.
+//! The legacy raw helpers [`loot_bob`], [`loot_bob_for`], [`loot_wobble`] and
+//! [`loot_wobble_for`] remain unchanged for compatibility and tests.
 //!
 //! Pooling contract (same as vfx.rs): every crate entity is spawned once at
 //! Startup into a fixed [`LOOT_VISUAL_SLOTS`] pool and recycled by slot
@@ -52,14 +59,18 @@
 //! highlight breathing, while beam position/height centring, crate transforms
 //! and highlight pulse helpers stay unchanged. On top of its steady centre and
 //! any highlighted lift, every visible beacon also drifts gently up and down
-//! around that placement via the pure guarded helper [`loot_beam_float`]`(t,
-//! phase)` and its per-weapon form [`loot_beam_float_for`]`(t, phase,
-//! weapon_id)`, which scales the float by the weapon's beacon height
-//! multiplier [`loot_beam_weapon_scale`]`(weapon_id).y` so tall heavy beacons
-//! drift a little more and the SMG less while slots bob out of phase; the
-//! float is layered on in `update_loot_visuals`, non-finite time/phase yields
-//! 0.0, its amplitude is bounded, and the shimmer/highlight behaviour is
-//! unchanged.
+//! around that placement via the cubic-smoothstep-eased pure guarded helper
+//! [`loot_beam_float_eased`]`(t, phase)` and its per-weapon form
+//! [`loot_beam_float_for_eased`]`(t, phase, weapon_id)`, which scales the
+//! float by the weapon's beacon height multiplier
+//! [`loot_beam_weapon_scale`]`(weapon_id).y` so tall heavy beacons drift a
+//! little more and the SMG less while slots bob out of phase; the eased wave
+//! has zero slope at its crest/trough and sweeps faster through the middle,
+//! keeps the legacy amplitude and zero-crossing times, and is layered on in
+//! `update_loot_visuals` (non-finite time/phase yields 0.0). The legacy raw
+//! float helpers [`loot_beam_float`] and [`loot_beam_float_for`] remain
+//! unchanged for compatibility and tests, and the shimmer/highlight
+//! behaviour is unchanged.
 //!
 //! Pickup highlight: the nearest floor-loot crate within
 //! [`LOOT_PICKUP_RANGE_M`] (the same 3D distance from the local player's feet
@@ -154,7 +165,7 @@ pub const LOOT_BEAM_SHIMMER_RATE_SCALE_MAX: f32 = 1.3;
 /// Peak vertical displacement (metres) of the gentle steady beacon float:
 /// each visible marker beam drifts up and down around its steady centre by
 /// up to this many metres (scaled up for taller per-weapon beacons via
-/// [`loot_beam_float_for`]), so beacons feel like living markers.
+/// [`loot_beam_float_for_eased`]), so beacons feel like living markers.
 pub const LOOT_BEAM_FLOAT_AMP_M: f32 = 0.04;
 /// Angular rate (radians per second) of the beacon float: a slow ~7 s
 /// cycle at 0.9 rad/s, phase-shifted per slot so neighbouring beacons do
@@ -242,8 +253,11 @@ pub fn loot_world_pos(pos_cm: [i32; 3]) -> Vec3 {
 /// Hover offset above the loot anchor: a gentle sine bob in
 /// `[-LOOT_BOB_AMP_M, LOOT_BOB_AMP_M]`, phase-shifted per slot so crates do
 /// not bob in lockstep. Non-finite inputs return 0.0 (crate rests at anchor).
-/// This is the weapon-agnostic base bob; the crate visuals use
-/// [`loot_bob_for`], which scales this by the weapon's amplitude scale.
+/// This is the weapon-agnostic base bob; the crate visuals use the
+/// smoothstep-eased [`loot_bob_for_eased`], which scales
+/// [`loot_bob_eased`] by the weapon's amplitude scale. Legacy raw helper kept
+/// unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_bob(t: f32, phase: f32) -> f32 {
     if !t.is_finite() || !phase.is_finite() {
         return 0.0;
@@ -251,10 +265,48 @@ pub fn loot_bob(t: f32, phase: f32) -> f32 {
     (t * LOOT_BOB_RATE + phase).sin() * LOOT_BOB_AMP_M
 }
 
+/// Cubic-smoothstep-eased hover bob for a loot crate at time `t` and slot
+/// `phase`: the raw harmonic
+/// `r = sin(t * LOOT_BOB_RATE + phase)` is normalized to
+/// `w = 0.5 + 0.5 * r` in `0..=1`, shaped by the cubic smoothstep
+/// `e = w * w * (3 - 2 * w)`, and re-centred to the signed curve
+/// `s = 2 * e - 1`, returning `s * LOOT_BOB_AMP_M`. The curve has zero slope
+/// at its crest and trough (crates ease to a soft stop at the top and bottom
+/// of each bob instead of snapping direction) and sweeps faster through the
+/// shoulders, while staying bounded in `[-LOOT_BOB_AMP_M, LOOT_BOB_AMP_M]`
+/// and matching the legacy raw [`loot_bob`] at every peak (crest
+/// `+LOOT_BOB_AMP_M`, trough `-LOOT_BOB_AMP_M`) and zero crossing (`0.0`).
+/// Non-finite `t` or `phase` returns 0.0 (crate rests at anchor), matching
+/// [`loot_bob`]. Periodic, finite, deterministic, pure; the crate visuals use
+/// [`loot_bob_for_eased`] to scale it per weapon.
+pub fn loot_bob_eased(t: f32, phase: f32) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 0.0;
+    }
+    let r = (t * LOOT_BOB_RATE + phase).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    (2.0 * e - 1.0) * LOOT_BOB_AMP_M
+}
+
+/// Weapon-scaled eased hover bob for a loot crate at time `t` and slot
+/// `phase`: [`loot_bob_eased`]`(t, phase) * loot_bob_weapon_scale(weapon_id)`.
+/// Non-finite `t` or `phase` returns 0.0 (crate rests at anchor), matching
+/// [`loot_bob_eased`]; rifle and unknown/empty ids reproduce
+/// [`loot_bob_eased`] exactly. Bounded by `LOOT_BOB_AMP_M * scale`, finite,
+/// deterministic, pure. This is the runtime crate bob in `update_loot_visuals`;
+/// the legacy raw [`loot_bob_for`] is kept unchanged for compatibility and
+/// tests.
+pub fn loot_bob_for_eased(t: f32, phase: f32, weapon_id: &str) -> f32 {
+    loot_bob_eased(t, phase) * loot_bob_weapon_scale(weapon_id)
+}
+
 /// Weapon-scaled hover bob for a loot crate at time `t` and slot `phase`:
 /// [`loot_bob`]`(t, phase) * loot_bob_weapon_scale(weapon_id)`. Non-finite
 /// `t` or `phase` returns 0.0 (crate rests at anchor), matching [`loot_bob`].
-/// Finite and deterministic. Pure.
+/// Finite and deterministic. Pure legacy raw helper kept unchanged for
+/// compatibility and tests; runtime uses [`loot_bob_for_eased`].
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_bob_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
     loot_bob(t, phase) * loot_bob_weapon_scale(weapon_id)
 }
@@ -287,13 +339,46 @@ pub fn loot_spin_y_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
 /// phase-shifted per slot. `tilt_x = sin(t * RATE + phase) * AMP`,
 /// `tilt_z = sin(t * RATE * 1.7 + phase * 1.3 + 0.9) * AMP * 0.7`, so the
 /// two axes are out of phase and the crate never tips the same way twice.
-/// Non-finite `t` or `phase` returns `(0.0, 0.0)`.
+/// Non-finite `t` or `phase` returns `(0.0, 0.0)`. Legacy raw helper kept
+/// unchanged for compatibility and tests; the crate visuals use the
+/// cubic-smoothstep-eased [`loot_wobble_eased`] and
+/// [`loot_wobble_for_eased`].
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_wobble(t: f32, phase: f32) -> (f32, f32) {
     if !t.is_finite() || !phase.is_finite() {
         return (0.0, 0.0);
     }
     let tilt_x = (t * LOOT_WOBBLE_RATE + phase).sin() * LOOT_WOBBLE_AMP_RAD;
     let tilt_z = (t * LOOT_WOBBLE_RATE * 1.7 + phase * 1.3 + 0.9).sin() * LOOT_WOBBLE_AMP_RAD * 0.7;
+    (tilt_x, tilt_z)
+}
+
+/// Cubic-smoothstep-eased hover tilt `(tilt_x, tilt_z)` in radians for a
+/// slot at time `t`, phase-shifted per slot. Each axis takes its raw
+/// harmonic sine (`t * LOOT_WOBBLE_RATE + phase` on X and
+/// `t * LOOT_WOBBLE_RATE * 1.7 + phase * 1.3 + 0.9` on Z), normalizes it to
+/// `w = 0.5 + 0.5 * r` in `0..=1`, shapes it through the cubic smoothstep
+/// `e = w * w * (3 - 2 * w)`, re-centres to the signed curve `2 * e - 1`,
+/// and scales by `LOOT_WOBBLE_AMP_RAD` on X and `LOOT_WOBBLE_AMP_RAD * 0.7`
+/// on Z. Each axis therefore eases to a soft stop at its crest and trough
+/// (zero slope) and sweeps faster through the shoulders, while preserving
+/// the legacy amplitude bounds and matching the raw [`loot_wobble`] at every
+/// harmonic peak (crest/trough) and zero crossing. Non-finite `t` or `phase`
+/// returns `(0.0, 0.0)`, matching [`loot_wobble`]. Bounded, finite,
+/// deterministic, pure; the crate visuals use [`loot_wobble_for_eased`] to
+/// scale it per weapon.
+pub fn loot_wobble_eased(t: f32, phase: f32) -> (f32, f32) {
+    if !t.is_finite() || !phase.is_finite() {
+        return (0.0, 0.0);
+    }
+    let rx = (t * LOOT_WOBBLE_RATE + phase).sin();
+    let wx = (0.5 + 0.5 * rx).clamp(0.0, 1.0);
+    let ex = wx * wx * (3.0 - 2.0 * wx);
+    let tilt_x = (2.0 * ex - 1.0) * LOOT_WOBBLE_AMP_RAD;
+    let rz = (t * LOOT_WOBBLE_RATE * 1.7 + phase * 1.3 + 0.9).sin();
+    let wz = (0.5 + 0.5 * rz).clamp(0.0, 1.0);
+    let ez = wz * wz * (3.0 - 2.0 * wz);
+    let tilt_z = (2.0 * ez - 1.0) * LOOT_WOBBLE_AMP_RAD * 0.7;
     (tilt_x, tilt_z)
 }
 
@@ -312,13 +397,30 @@ pub fn loot_wobble_weapon_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Per-weapon eased hover tilt `(tilt_x, tilt_z)` in radians for a slot at
+/// time `t`: [`loot_wobble_eased`]`(t, phase)` scaled component-wise by
+/// [`loot_wobble_weapon_scale`]`(weapon_id)`. Non-finite `t` or `phase`
+/// still returns `(0.0, 0.0)`; rifle and unknown/empty ids reproduce
+/// [`loot_wobble_eased`] exactly. Bounded by `LOOT_WOBBLE_AMP_RAD * scale` on
+/// X and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale` on Z, finite and deterministic.
+/// Pure. This is the runtime hover wobble in `update_loot_visuals`; the
+/// legacy raw [`loot_wobble_for`] is kept unchanged for compatibility and
+/// tests.
+pub fn loot_wobble_for_eased(t: f32, phase: f32, weapon_id: &str) -> (f32, f32) {
+    let (x, z) = loot_wobble_eased(t, phase);
+    let scale = loot_wobble_weapon_scale(weapon_id);
+    (x * scale, z * scale)
+}
+
 /// Per-weapon hover tilt `(tilt_x, tilt_z)` in radians for a slot at time
 /// `t`: [`loot_wobble`]`(t, phase)` scaled component-wise by
 /// [`loot_wobble_weapon_scale`]`(weapon_id)`. Non-finite `t` or `phase`
 /// still returns `(0.0, 0.0)`; rifle and unknown/empty ids reproduce
 /// [`loot_wobble`] exactly. Bounded by `LOOT_WOBBLE_AMP_RAD * scale` on X
 /// and `LOOT_WOBBLE_AMP_RAD * 0.7 * scale` on Z, finite and
-/// deterministic. Pure.
+/// deterministic. Pure legacy raw helper kept unchanged for compatibility
+/// and tests; runtime uses [`loot_wobble_for_eased`].
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_wobble_for(t: f32, phase: f32, weapon_id: &str) -> (f32, f32) {
     let (x, z) = loot_wobble(t, phase);
     let scale = loot_wobble_weapon_scale(weapon_id);
@@ -378,10 +480,11 @@ pub fn loot_spin_weapon_scale(weapon_id: &str) -> f32 {
 /// taller beacons stay anchored at the same bottom edge just above the crate.
 ///
 /// This returns the steady centre only: the update system adds a gentle
-/// vertical float on top ([`loot_beam_float_for`]) in addition to the
-/// highlighted slot's shared hover lift ([`loot_highlight_lift`]), so the
-/// highlighted beam rises in sync with its crate while every beacon drifts
-/// softly around its placement; non-highlighted slots add exactly 0.0 lift.
+/// cubic-smoothstep-eased vertical float on top
+/// ([`loot_beam_float_for_eased`]) in addition to the highlighted slot's
+/// shared hover lift ([`loot_highlight_lift`]), so the highlighted beam
+/// rises in sync with its crate while every beacon drifts softly around its
+/// placement; non-highlighted slots add exactly 0.0 lift.
 /// A non-finite `anchor_y` is treated as 0, returning the offset-only part.
 pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
     let anchor_y = if anchor_y.is_finite() { anchor_y } else { 0.0 };
@@ -393,9 +496,10 @@ pub fn loot_beam_center_y_for(anchor_y: f32, weapon_id: &str) -> f32 {
 /// using the rifle baseline beacon height (legacy fixed-height semantics).
 ///
 /// This returns the steady centre only: the update system adds a gentle
-/// vertical float on top ([`loot_beam_float_for`]) in addition to the
-/// highlighted lift. A non-finite `anchor_y` is treated as 0, returning the
-/// offset-only part `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M +
+/// cubic-smoothstep-eased vertical float on top
+/// ([`loot_beam_float_for_eased`]) in addition to the highlighted lift. A
+/// non-finite `anchor_y` is treated as 0, returning the offset-only part
+/// `LOOT_HOVER_Y + LOOT_BEAM_BASE_ABOVE_HOVER_M +
 /// LOOT_BEAM_HEIGHT_M * 0.5`.
 #[allow(dead_code)] // legacy fixed-height (rifle baseline) API kept for compatibility and tests
 pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
@@ -409,13 +513,55 @@ pub fn loot_beam_center_y(anchor_y: f32) -> f32 {
 /// `[-LOOT_BEAM_FLOAT_AMP_M, LOOT_BEAM_FLOAT_AMP_M]` (±0.04 m), periodic with
 /// period `TAU / LOOT_BEAM_FLOAT_RATE_RAD_PER_S` (~7 s), finite and
 /// deterministic. This is the weapon-agnostic base float; the beam visuals
-/// use [`loot_beam_float_for`], which scales this by the weapon's beacon
-/// height multiplier.
+/// use the smoothstep-eased [`loot_beam_float_for_eased`], which scales
+/// [`loot_beam_float_eased`] by the weapon's beacon height multiplier.
+/// Legacy raw helper kept unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_beam_float(t: f32, phase: f32) -> f32 {
     if !t.is_finite() || !phase.is_finite() {
         return 0.0;
     }
     (t * LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase).sin() * LOOT_BEAM_FLOAT_AMP_M
+}
+
+/// Cubic-smoothstep-eased gentle vertical float (metres) of a marker beam at
+/// time `t` (seconds) and per-slot `phase`. The raw harmonic
+/// `r = sin(t * LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase)` is normalized to
+/// `w = 0.5 + 0.5 * r` in `0..=1`, shaped by the cubic smoothstep
+/// `e = w * w * (3 - 2 * w)`, re-centred to the signed curve `s = 2 * e - 1`,
+/// and scaled by `LOOT_BEAM_FLOAT_AMP_M`. Beacons therefore hang with zero
+/// slope at the top and bottom of each drift (a soft, weightless turnaround)
+/// and sweep faster through the middle, while staying bounded
+/// `[-LOOT_BEAM_FLOAT_AMP_M, LOOT_BEAM_FLOAT_AMP_M]` (±0.04 m), periodic with
+/// period `TAU / LOOT_BEAM_FLOAT_RATE_RAD_PER_S` (~7 s), and matching the
+/// legacy raw [`loot_beam_float`] at every crest (`+LOOT_BEAM_FLOAT_AMP_M`),
+/// trough (`-LOOT_BEAM_FLOAT_AMP_M`) and zero crossing (`0.0`). Non-finite
+/// `t` or `phase` returns 0.0 (beam at its steady centre), matching
+/// [`loot_beam_float`]. Finite, deterministic, pure; the beam visuals use
+/// [`loot_beam_float_for_eased`] to scale it per weapon beacon height.
+pub fn loot_beam_float_eased(t: f32, phase: f32) -> f32 {
+    if !t.is_finite() || !phase.is_finite() {
+        return 0.0;
+    }
+    let r = (t * LOOT_BEAM_FLOAT_RATE_RAD_PER_S + phase).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    (2.0 * e - 1.0) * LOOT_BEAM_FLOAT_AMP_M
+}
+
+/// Weapon-scaled eased gentle vertical float for a marker beam at time `t`
+/// and slot `phase`: [`loot_beam_float_eased`]`(t, phase) *
+/// loot_beam_weapon_scale(weapon_id).y` (the weapon's beacon height
+/// multiplier, e.g. sniper 1.35, lmg 1.2, shotgun 1.1, smg 0.85, rifle and
+/// unknown/empty ids 1.0), so taller heavy beacons drift a little more and
+/// the SMG less. Non-finite `t` or `phase` returns 0.0; rifle and
+/// unknown/empty ids reproduce [`loot_beam_float_eased`] exactly. Bounded by
+/// `LOOT_BEAM_FLOAT_AMP_M * 1.35` (±0.054 m), finite and deterministic.
+/// Pure. This is the runtime beacon float layered on the steady beam centre
+/// in `update_loot_visuals`; the legacy raw [`loot_beam_float_for`] is kept
+/// unchanged for compatibility and tests.
+pub fn loot_beam_float_for_eased(t: f32, phase: f32, weapon_id: &str) -> f32 {
+    loot_beam_float_eased(t, phase) * loot_beam_weapon_scale(weapon_id).y
 }
 
 /// Weapon-scaled gentle vertical float for a marker beam at time `t` and
@@ -426,7 +572,9 @@ pub fn loot_beam_float(t: f32, phase: f32) -> f32 {
 /// the SMG less. Non-finite `t` or `phase` returns 0.0; rifle and
 /// unknown/empty ids reproduce [`loot_beam_float`] exactly. Bounded by
 /// `LOOT_BEAM_FLOAT_AMP_M * 1.35` (±0.054 m), finite and deterministic.
-/// Pure.
+/// Pure legacy raw helper kept unchanged for compatibility and tests; runtime
+/// uses [`loot_beam_float_for_eased`].
+#[allow(dead_code)] // legacy raw loot motion helper kept for compatibility and tests
 pub fn loot_beam_float_for(t: f32, phase: f32, weapon_id: &str) -> f32 {
     loot_beam_float(t, phase) * loot_beam_weapon_scale(weapon_id).y
 }
@@ -887,14 +1035,21 @@ fn update_loot_visuals(
             // faster shoulders); all other slots get exactly zero lift and
             // unit highlight scales.
             let lift = loot_highlight_lift_for_eased(&item.weapon_id, highlighted, t);
-            tf.translation =
-                anchor + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for(t, phase, &item.weapon_id) + lift);
+            // Crate hover bob: smoothstep-eased per-weapon vertical bob so the
+            // crate eases to a soft stop at the crest/trough and sweeps faster
+            // through the middle (legacy raw `loot_bob_for` stays unchanged).
+            tf.translation = anchor
+                + Vec3::Y * (LOOT_HOVER_Y + loot_bob_for_eased(t, phase, &item.weapon_id) + lift);
             // Hover wobble amplitude scales per weapon: heavy crates rock
             // calmer while the SMG tips livelier (rifle stays on baseline).
             // The highlighted nearest-in-range crate rocks 35% livelier on
             // top of that per-weapon scale; all other slots stay at 1.0x.
+            // Tilt uses the smoothstep-eased two-axis wobble so each axis
+            // eases to a soft stop at its extremes and sweeps faster through
+            // the shoulders (legacy raw `loot_wobble_for` stays unchanged),
+            // while the Y spin stays constant-rate via `loot_spin_y_for`.
             let wobble_scale = loot_highlight_wobble_scale(highlighted);
-            let (tilt_x, tilt_z) = loot_wobble_for(t, phase, &item.weapon_id);
+            let (tilt_x, tilt_z) = loot_wobble_for_eased(t, phase, &item.weapon_id);
             let tilt_x = tilt_x * wobble_scale;
             let tilt_z = tilt_z * wobble_scale;
             tf.rotation = Quat::from_rotation_y(loot_spin_y_for(t, phase, &item.weapon_id))
@@ -908,12 +1063,16 @@ fn update_loot_visuals(
             *vis = Visibility::Inherited;
             // Each beacon sits at its steady centre plus the highlight lift
             // (shared with the crate) and a gentle per-weapon vertical float
-            // layered on top so neighbouring beacons drift out of phase.
+            // layered on top so neighbouring beacons drift out of phase. The
+            // float uses the smoothstep-eased beacon curve so each beacon
+            // eases to a soft stop at the top/bottom of its drift and sweeps
+            // faster through the middle (legacy raw `loot_beam_float_for`
+            // stays unchanged).
             btf.translation = Vec3::new(
                 anchor.x,
                 loot_beam_center_y_for(anchor.y, &item.weapon_id)
                     + lift
-                    + loot_beam_float_for(t, phase, &item.weapon_id),
+                    + loot_beam_float_for_eased(t, phase, &item.weapon_id),
                 anchor.z,
             );
             btf.rotation = Quat::IDENTITY;
@@ -1098,6 +1257,145 @@ mod tests {
                     (a - b).abs() < 1e-4,
                     "{id} not periodic at t={t}: {a} vs {b}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_bob_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let amp = LOOT_BOB_AMP_M;
+        let rate = LOOT_BOB_RATE;
+        let ids = ["rifle", "sniper", "lmg", "shotgun", "smg", "", "railgun"];
+        for phase in [0.0_f32, 0.9] {
+            let t_at = |angle: f32| (angle - phase) / rate;
+            let t_crest = t_at(FRAC_PI_2);
+            let t_trough = t_at(3.0 * FRAC_PI_2);
+            let t_zero = t_at(0.0);
+            let t_half = t_at(PI);
+
+            // Legacy raw helper stays a plain sine at the harmonic peaks.
+            assert!(
+                (loot_bob(t_crest, phase) - amp).abs() < 1e-5,
+                "phase={phase}: legacy crest {} != {amp}",
+                loot_bob(t_crest, phase)
+            );
+            assert!(
+                (loot_bob(t_trough, phase) + amp).abs() < 1e-5,
+                "phase={phase}: legacy trough {} != -{amp}",
+                loot_bob(t_trough, phase)
+            );
+
+            // Eased curve matches the legacy raw bob at crest, trough and
+            // both zero crossings of the harmonic.
+            for (t, want, label) in [
+                (t_crest, amp, "crest"),
+                (t_trough, -amp, "trough"),
+                (t_zero, 0.0, "zero"),
+                (t_half, 0.0, "half"),
+            ] {
+                let eased = loot_bob_eased(t, phase);
+                let legacy = loot_bob(t, phase);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "phase={phase} {label}: eased {eased} != legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "phase={phase} {label}: eased {eased} != {want}"
+                );
+            }
+
+            // Shoulders: faster sweep through the middle makes the upper
+            // shoulder more positive and the lower shoulder more negative
+            // than the raw sine while staying inside the amplitude bound.
+            let raw_upper = loot_bob(t_at(FRAC_PI_4), phase);
+            let eased_upper = loot_bob_eased(t_at(FRAC_PI_4), phase);
+            assert!(
+                eased_upper > raw_upper && eased_upper <= amp + 1e-5,
+                "phase={phase}: eased upper {eased_upper} not in ({raw_upper}, {amp}]"
+            );
+            let raw_lower = loot_bob(t_at(-FRAC_PI_4), phase);
+            let eased_lower = loot_bob_eased(t_at(-FRAC_PI_4), phase);
+            assert!(
+                eased_lower < raw_lower && eased_lower >= -amp - 1e-5,
+                "phase={phase}: eased lower {eased_lower} not in [-{amp}, {raw_lower})"
+            );
+
+            // Non-finite time or phase rests exactly at zero.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_bob_eased(bad, phase), 0.0, "phase={phase} bad t={bad}");
+                assert_eq!(
+                    loot_bob_eased(1.0, bad),
+                    0.0,
+                    "phase={phase} bad phase={bad}"
+                );
+                assert_eq!(
+                    loot_bob_eased(bad, bad),
+                    0.0,
+                    "phase={phase} bad both={bad}"
+                );
+            }
+
+            // Bounded, finite, deterministic sweep over t in 0..=100.
+            for step in 0..=400 {
+                let t = step as f32 * 0.25;
+                let b = loot_bob_eased(t, phase);
+                assert!(b.is_finite(), "phase={phase} t={t}: {b} not finite");
+                assert!(
+                    b.abs() <= amp + 1e-5,
+                    "phase={phase} t={t}: bob {b} exceeds {amp}"
+                );
+                assert_eq!(
+                    b,
+                    loot_bob_eased(t, phase),
+                    "phase={phase} t={t}: not deterministic"
+                );
+            }
+
+            // Per-weapon composition and legacy parity at peaks/crossings.
+            for id in ids {
+                let scale = loot_bob_weapon_scale(id);
+                for t in [t_zero, t_crest, t_trough, t_half, 0.37_f32, 7.3] {
+                    let base = loot_bob_eased(t, phase);
+                    let got = loot_bob_for_eased(t, phase, id);
+                    assert!(
+                        (got - base * scale).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: {got} != base*scale {}",
+                        base * scale
+                    );
+                    assert_eq!(
+                        got,
+                        loot_bob_for_eased(t, phase, id),
+                        "{id} phase={phase} t={t}: not deterministic"
+                    );
+                    if matches!(id, "rifle" | "" | "railgun") {
+                        assert_eq!(
+                            got, base,
+                            "{id} phase={phase} t={t}: baseline must equal eased base"
+                        );
+                    }
+                }
+                for t in [t_zero, t_crest, t_trough, t_half] {
+                    let eased = loot_bob_for_eased(t, phase, id);
+                    let legacy = loot_bob_for(t, phase, id);
+                    assert!(
+                        (eased - legacy).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: eased {eased} != legacy {legacy}"
+                    );
+                }
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert_eq!(
+                        loot_bob_for_eased(bad, phase, id),
+                        0.0,
+                        "{id}: non-finite t={bad}"
+                    );
+                    assert_eq!(
+                        loot_bob_for_eased(1.0, bad, id),
+                        0.0,
+                        "{id}: non-finite phase={bad}"
+                    );
+                }
             }
         }
     }
@@ -1783,6 +2081,215 @@ mod tests {
                     (x, z),
                     "{id}: not deterministic at t={t}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_wobble_eased_matches_legacy_at_harmonic_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let x_amp = LOOT_WOBBLE_AMP_RAD;
+        let z_amp = LOOT_WOBBLE_AMP_RAD * 0.7;
+        let rate = LOOT_WOBBLE_RATE;
+        let ids = ["rifle", "sniper", "lmg", "shotgun", "smg", "", "railgun"];
+        for phase in [0.0_f32, 0.9] {
+            let tx_at = |angle: f32| (angle - phase) / rate;
+            let tz_at = |angle: f32| (angle - phase * 1.3 - 0.9) / (rate * 1.7);
+            let x_crest = tx_at(FRAC_PI_2);
+            let x_trough = tx_at(3.0 * FRAC_PI_2);
+            let x_zero = tx_at(0.0);
+            let x_half = tx_at(PI);
+            let z_crest = tz_at(FRAC_PI_2);
+            let z_trough = tz_at(3.0 * FRAC_PI_2);
+            let z_zero = tz_at(0.0);
+            let z_half = tz_at(PI);
+
+            // Legacy raw helper stays a plain sine on each axis at its peaks.
+            assert!(
+                (loot_wobble(x_crest, phase).0 - x_amp).abs() < 1e-5,
+                "phase={phase}: legacy x crest {} != {x_amp}",
+                loot_wobble(x_crest, phase).0
+            );
+            assert!(
+                (loot_wobble(z_crest, phase).1 - z_amp).abs() < 1e-5,
+                "phase={phase}: legacy z crest {} != {z_amp}",
+                loot_wobble(z_crest, phase).1
+            );
+
+            // X axis matches the legacy raw tilt at its crest, trough and
+            // zero crossings.
+            for (t, want, label) in [
+                (x_crest, x_amp, "crest"),
+                (x_trough, -x_amp, "trough"),
+                (x_zero, 0.0, "zero"),
+                (x_half, 0.0, "half"),
+            ] {
+                let eased = loot_wobble_eased(t, phase).0;
+                let legacy = loot_wobble(t, phase).0;
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "phase={phase} x {label}: eased {eased} != legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "phase={phase} x {label}: eased {eased} != {want}"
+                );
+            }
+
+            // Z axis matches the legacy raw tilt at its crest, trough and
+            // zero crossings.
+            for (t, want, label) in [
+                (z_crest, z_amp, "crest"),
+                (z_trough, -z_amp, "trough"),
+                (z_zero, 0.0, "zero"),
+                (z_half, 0.0, "half"),
+            ] {
+                let eased = loot_wobble_eased(t, phase).1;
+                let legacy = loot_wobble(t, phase).1;
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "phase={phase} z {label}: eased {eased} != legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "phase={phase} z {label}: eased {eased} != {want}"
+                );
+            }
+
+            // Shoulders: faster sweeps through the middle make the upper
+            // shoulder more extreme and the lower shoulder more negative
+            // than the raw sine on each axis, within the amplitude bounds.
+            let raw_x_upper = loot_wobble(tx_at(FRAC_PI_4), phase).0;
+            let eased_x_upper = loot_wobble_eased(tx_at(FRAC_PI_4), phase).0;
+            assert!(
+                eased_x_upper > raw_x_upper && eased_x_upper <= x_amp + 1e-5,
+                "phase={phase}: eased x upper {eased_x_upper} not in ({raw_x_upper}, {x_amp}]"
+            );
+            let raw_x_lower = loot_wobble(tx_at(-FRAC_PI_4), phase).0;
+            let eased_x_lower = loot_wobble_eased(tx_at(-FRAC_PI_4), phase).0;
+            assert!(
+                eased_x_lower < raw_x_lower && eased_x_lower >= -x_amp - 1e-5,
+                "phase={phase}: eased x lower {eased_x_lower} not in [-{x_amp}, {raw_x_lower})"
+            );
+            let raw_z_upper = loot_wobble(tz_at(FRAC_PI_4), phase).1;
+            let eased_z_upper = loot_wobble_eased(tz_at(FRAC_PI_4), phase).1;
+            assert!(
+                eased_z_upper > raw_z_upper && eased_z_upper <= z_amp + 1e-5,
+                "phase={phase}: eased z upper {eased_z_upper} not in ({raw_z_upper}, {z_amp}]"
+            );
+            let raw_z_lower = loot_wobble(tz_at(-FRAC_PI_4), phase).1;
+            let eased_z_lower = loot_wobble_eased(tz_at(-FRAC_PI_4), phase).1;
+            assert!(
+                eased_z_lower < raw_z_lower && eased_z_lower >= -z_amp - 1e-5,
+                "phase={phase}: eased z lower {eased_z_lower} not in [-{z_amp}, {raw_z_lower})"
+            );
+
+            // Non-finite time or phase falls back to no tilt.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    loot_wobble_eased(bad, phase),
+                    (0.0, 0.0),
+                    "phase={phase} bad t={bad}"
+                );
+                assert_eq!(
+                    loot_wobble_eased(1.0, bad),
+                    (0.0, 0.0),
+                    "phase={phase} bad phase={bad}"
+                );
+                assert_eq!(
+                    loot_wobble_eased(bad, bad),
+                    (0.0, 0.0),
+                    "phase={phase} bad both={bad}"
+                );
+            }
+
+            // Bounded, finite, deterministic sweep over t in 0..=100.
+            for step in 0..=400 {
+                let t = step as f32 * 0.25;
+                let (x, z) = loot_wobble_eased(t, phase);
+                assert!(
+                    x.is_finite() && z.is_finite(),
+                    "phase={phase} t={t}: non-finite"
+                );
+                assert!(
+                    x.abs() <= x_amp + 1e-5,
+                    "phase={phase} t={t}: tilt_x {x} exceeds {x_amp}"
+                );
+                assert!(
+                    z.abs() <= z_amp + 1e-5,
+                    "phase={phase} t={t}: tilt_z {z} exceeds {z_amp}"
+                );
+                assert_eq!(
+                    loot_wobble_eased(t, phase),
+                    (x, z),
+                    "phase={phase} t={t}: not deterministic"
+                );
+            }
+
+            // Per-weapon composition and legacy parity per axis at that axis's
+            // peaks/crossings.
+            for id in ids {
+                let scale = loot_wobble_weapon_scale(id);
+                for t in [
+                    x_zero, x_crest, x_trough, z_zero, z_crest, z_trough, 0.37_f32, 7.3,
+                ] {
+                    let (bx, bz) = loot_wobble_eased(t, phase);
+                    let (gx, gz) = loot_wobble_for_eased(t, phase, id);
+                    assert!(
+                        (gx - bx * scale).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: tilt_x {gx} != {}",
+                        bx * scale
+                    );
+                    assert!(
+                        (gz - bz * scale).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: tilt_z {gz} != {}",
+                        bz * scale
+                    );
+                    if matches!(id, "rifle" | "" | "railgun") {
+                        assert_eq!(
+                            (gx, gz),
+                            (bx, bz),
+                            "{id} phase={phase} t={t}: baseline must equal eased base"
+                        );
+                    }
+                    assert_eq!(
+                        (gx, gz),
+                        loot_wobble_for_eased(t, phase, id),
+                        "{id} phase={phase} t={t}: not deterministic"
+                    );
+                }
+                for t in [x_zero, x_crest, x_trough, x_half] {
+                    let eased = loot_wobble_for_eased(t, phase, id);
+                    let legacy = loot_wobble_for(t, phase, id);
+                    assert!(
+                        (eased.0 - legacy.0).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: x eased {} != legacy {}",
+                        eased.0,
+                        legacy.0
+                    );
+                }
+                for t in [z_zero, z_crest, z_trough, z_half] {
+                    let eased = loot_wobble_for_eased(t, phase, id);
+                    let legacy = loot_wobble_for(t, phase, id);
+                    assert!(
+                        (eased.1 - legacy.1).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: z eased {} != legacy {}",
+                        eased.1,
+                        legacy.1
+                    );
+                }
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert_eq!(
+                        loot_wobble_for_eased(bad, phase, id),
+                        (0.0, 0.0),
+                        "{id}: non-finite t={bad}"
+                    );
+                    assert_eq!(
+                        loot_wobble_for_eased(1.0, bad, id),
+                        (0.0, 0.0),
+                        "{id}: non-finite phase={bad}"
+                    );
+                }
             }
         }
     }
@@ -2579,6 +3086,181 @@ mod tests {
             "smg crest {smg} != {}",
             amp * 0.85
         );
+    }
+
+    #[test]
+    fn loot_beam_float_eased_matches_legacy_and_runtime_composition() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let amp = LOOT_BEAM_FLOAT_AMP_M;
+        let rate = LOOT_BEAM_FLOAT_RATE_RAD_PER_S;
+        let ids = ["rifle", "sniper", "lmg", "shotgun", "smg", "", "railgun"];
+        let sample_times = [0.0_f32, 0.37, 1.9, 7.3, 42.0];
+        let sample_phases = [0.0_f32, 0.9, 2.7];
+        for phase in [0.0_f32, 0.9] {
+            let t_at = |angle: f32| (angle - phase) / rate;
+            let t_crest = t_at(FRAC_PI_2);
+            let t_trough = t_at(3.0 * FRAC_PI_2);
+            let t_zero = t_at(0.0);
+            let t_half = t_at(PI);
+
+            // Legacy raw helper stays a plain sine at the harmonic peaks.
+            assert!(
+                (loot_beam_float(t_crest, phase) - amp).abs() < 1e-5,
+                "phase={phase}: legacy crest {} != {amp}",
+                loot_beam_float(t_crest, phase)
+            );
+            assert!(
+                (loot_beam_float(t_trough, phase) + amp).abs() < 1e-5,
+                "phase={phase}: legacy trough {} != -{amp}",
+                loot_beam_float(t_trough, phase)
+            );
+
+            // Eased float matches the legacy raw float at crest, trough and
+            // both zero crossings of the harmonic.
+            for (t, want, label) in [
+                (t_crest, amp, "crest"),
+                (t_trough, -amp, "trough"),
+                (t_zero, 0.0, "zero"),
+                (t_half, 0.0, "half"),
+            ] {
+                let eased = loot_beam_float_eased(t, phase);
+                let legacy = loot_beam_float(t, phase);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "phase={phase} {label}: eased {eased} != legacy {legacy}"
+                );
+                assert!(
+                    (eased - want).abs() < 1e-5,
+                    "phase={phase} {label}: eased {eased} != {want}"
+                );
+            }
+
+            // Shoulders: faster sweep through the middle makes the upper
+            // shoulder more positive and the lower shoulder more negative
+            // than the raw sine while staying inside the amplitude bound.
+            let raw_upper = loot_beam_float(t_at(FRAC_PI_4), phase);
+            let eased_upper = loot_beam_float_eased(t_at(FRAC_PI_4), phase);
+            assert!(
+                eased_upper > raw_upper && eased_upper <= amp + 1e-5,
+                "phase={phase}: eased upper {eased_upper} not in ({raw_upper}, {amp}]"
+            );
+            let raw_lower = loot_beam_float(t_at(-FRAC_PI_4), phase);
+            let eased_lower = loot_beam_float_eased(t_at(-FRAC_PI_4), phase);
+            assert!(
+                eased_lower < raw_lower && eased_lower >= -amp - 1e-5,
+                "phase={phase}: eased lower {eased_lower} not in [-{amp}, {raw_lower})"
+            );
+
+            // Non-finite time or phase rests exactly at the steady centre.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(loot_beam_float_eased(bad, phase), 0.0, "bad t={bad}");
+                assert_eq!(loot_beam_float_eased(1.0, bad), 0.0, "bad phase={bad}");
+                assert_eq!(loot_beam_float_eased(bad, bad), 0.0, "bad both={bad}");
+            }
+
+            // Bounded, finite, deterministic sweep over t in 0..=150.
+            for step in 0..=300 {
+                let t = step as f32 * 0.5;
+                let f = loot_beam_float_eased(t, phase);
+                assert!(f.is_finite(), "phase={phase} t={t}: {f} not finite");
+                assert!(
+                    f.abs() <= amp + 1e-5,
+                    "phase={phase} t={t}: float {f} exceeds {amp}"
+                );
+                assert_eq!(
+                    f,
+                    loot_beam_float_eased(t, phase),
+                    "phase={phase} t={t}: not deterministic"
+                );
+            }
+
+            // Per-weapon composition and legacy raw parity at peaks/crossings.
+            for id in ids {
+                let height = loot_beam_weapon_scale(id).y;
+                for t in [t_zero, t_crest, t_trough, t_half, 0.37_f32, 7.3] {
+                    let base = loot_beam_float_eased(t, phase);
+                    let got = loot_beam_float_for_eased(t, phase, id);
+                    assert!(
+                        (got - base * height).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: {got} != base*height {}",
+                        base * height
+                    );
+                    if matches!(id, "rifle" | "" | "railgun") {
+                        assert_eq!(
+                            got, base,
+                            "{id} phase={phase} t={t}: baseline must equal eased base"
+                        );
+                    }
+                    assert_eq!(
+                        got,
+                        loot_beam_float_for_eased(t, phase, id),
+                        "{id} phase={phase} t={t}: not deterministic"
+                    );
+                }
+                for t in [t_zero, t_crest, t_trough, t_half] {
+                    let eased = loot_beam_float_for_eased(t, phase, id);
+                    let legacy = loot_beam_float_for(t, phase, id);
+                    assert!(
+                        (eased - legacy).abs() < 1e-6,
+                        "{id} phase={phase} t={t}: eased {eased} != legacy {legacy}"
+                    );
+                }
+                // Legacy raw per-weapon helper still returns the raw harmonic peak.
+                let legacy_crest = loot_beam_float_for(t_crest, phase, id);
+                assert!(
+                    (legacy_crest - amp * height).abs() < 1e-5,
+                    "{id} phase={phase}: legacy crest {legacy_crest} != {}",
+                    amp * height
+                );
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert_eq!(
+                        loot_beam_float_for_eased(bad, phase, id),
+                        0.0,
+                        "{id}: non-finite t={bad}"
+                    );
+                    assert_eq!(
+                        loot_beam_float_for_eased(1.0, bad, id),
+                        0.0,
+                        "{id}: non-finite phase={bad}"
+                    );
+                }
+            }
+        }
+
+        // Runtime column composition sanity: at sampled times, phases and
+        // weapons the crate hover offset and the beacon y stay finite and
+        // deterministic, with the beacon well above the hovering crate.
+        for id in ids {
+            for phase in sample_phases {
+                for t in sample_times {
+                    let crate_offset = LOOT_HOVER_Y + loot_bob_for_eased(t, phase, id);
+                    let beam_y =
+                        loot_beam_center_y_for(0.3, id) + loot_beam_float_for_eased(t, phase, id);
+                    assert!(
+                        crate_offset.is_finite(),
+                        "{id} phase={phase} t={t}: crate offset {crate_offset} not finite"
+                    );
+                    assert!(
+                        beam_y.is_finite(),
+                        "{id} phase={phase} t={t}: beam y {beam_y} not finite"
+                    );
+                    assert!(
+                        beam_y > crate_offset,
+                        "{id} phase={phase} t={t}: beam y {beam_y} not above crate {crate_offset}"
+                    );
+                    assert_eq!(
+                        crate_offset,
+                        LOOT_HOVER_Y + loot_bob_for_eased(t, phase, id),
+                        "{id} phase={phase} t={t}: crate offset not deterministic"
+                    );
+                    assert_eq!(
+                        beam_y,
+                        loot_beam_center_y_for(0.3, id) + loot_beam_float_for_eased(t, phase, id),
+                        "{id} phase={phase} t={t}: beam y not deterministic"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
