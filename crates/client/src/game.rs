@@ -379,7 +379,13 @@
 //! screen is open, like keyboard R) combined with
 //! [`manual_reload_allowed`], which adds the alive-state gate matching
 //! [`should_auto_reload`] so a dead player cannot start a manual reload
-//! prediction, send a Reload request or emit reload audio; pick up floor
+//! prediction, send a Reload request or emit reload audio. An in-flight
+//! reload prediction is also cancelled on death: `fixed_tick` runs
+//! `local.reloading` through [`reloading_after_death`] before the countdown
+//! decrement, so a dead player's timer clears to `0.0` (it cannot count down
+//! or refill `local.ammo` while dead) and the existing [`reload_transition`]
+//! edge emits `ReloadEnd` once, consistent with a weapon-switch cancel that
+//! clears the timer; pick up floor
 //! loot with North (Y on Xbox) through [`interact_input_pressed`] (combined
 //! with E inside the `can_interact` gate: menu hidden and alive), and cycle
 //! owned weapons previous/next with D-pad Left/Right through
@@ -2482,6 +2488,22 @@ pub fn manual_reload_allowed(alive: bool, ammo: u32, mag_size: u32, reloading: f
     alive && ammo < mag_size && reloading <= 0.0
 }
 
+/// Local reload timer after the alive-state gate, applied each fixed tick
+/// before the countdown decrement in `fixed_tick`. A dead player's in-flight
+/// reload prediction is cancelled to exactly `0.0` so the timer cannot keep
+/// counting down or refill `local.ammo` while dead (and the existing
+/// [`reload_transition`] edge emits `ReloadEnd` once, matching a
+/// weapon-switch cancel). While alive, a finite timer is clamped to
+/// `reloading.max(0.0)` and a non-finite timer (`NaN`, infinity) clears to
+/// `0.0` rather than sticking. Pure and deterministic.
+pub fn reloading_after_death(reloading: f32, alive: bool) -> f32 {
+    if !alive || !reloading.is_finite() {
+        0.0
+    } else {
+        reloading.max(0.0)
+    }
+}
+
 /// Edge detector for the dry-fire click cue: true only when a fresh trigger
 /// press (`fire_edge`, click-edge only so holding an automatic trigger emits
 /// nothing) cannot produce a shot because the magazine is empty (`ammo == 0`)
@@ -2792,6 +2814,12 @@ fn fixed_tick(
 
     // Timers (fixed dt).
     local.fire_cooldown = (local.fire_cooldown - dt).max(0.0);
+    // A dead player's in-flight reload prediction is cancelled so the
+    // countdown cannot refill ammo while dead (the reload_transition edge
+    // still emits ReloadEnd once; auto/manual reload starts are alive-gated).
+    // Like a weapon-switch cancel, this clears the timer to exactly 0.0 and
+    // never refills `local.ammo` on the death tick.
+    local.reloading = reloading_after_death(local.reloading, local.state.alive);
     if local.reloading > 0.0 {
         local.reloading = (local.reloading - dt).max(0.0);
         if local.reloading <= 0.0 {
@@ -2838,9 +2866,10 @@ fn fixed_tick(
 
     // Reload audio cues: emit once per edge of the local reload timer. Runs
     // after the auto-reload and manual-R blocks above so both starts are
-    // covered; a finished countdown, a weapon-switch cancel or a server
-    // AmmoUpdate / WeaponState sync that cleared the timer lands here on the
-    // next tick as a reloading -> not-reloading transition.
+    // covered; a finished countdown, a weapon-switch cancel, a death cancel
+    // via `reloading_after_death` or a server AmmoUpdate / WeaponState sync
+    // that cleared the timer lands here on the next tick as a reloading ->
+    // not-reloading transition.
     match reload_transition(local.was_reloading, local.reloading) {
         Some(true) => audio_q.push_event(SfxEvent::ReloadStart),
         Some(false) => audio_q.push_event(SfxEvent::ReloadEnd),
@@ -11923,6 +11952,77 @@ mod tests {
             dead,
             reload_input_pressed(true, false, false) && manual_reload_allowed(false, 5, 30, 0.0)
         );
+    }
+
+    #[test]
+    fn reloading_after_death_clears_dead_timers_and_guards() {
+        // Alive with a valid finite timer keeps the remaining time exactly.
+        assert_eq!(reloading_after_death(1.5, true), 1.5);
+        assert_eq!(reloading_after_death(0.0, true), 0.0);
+        assert_eq!(reloading_after_death(-0.2, true), 0.0);
+        assert_eq!(reloading_after_death(1e9, true), 1e9);
+        // Dead always clears any in-flight timer to exactly zero.
+        assert_eq!(reloading_after_death(1.5, false), 0.0);
+        assert_eq!(reloading_after_death(0.0, false), 0.0);
+        assert_eq!(reloading_after_death(-0.2, false), 0.0);
+        // Non-finite timers clear to zero whether alive or dead.
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reloading_after_death(t, true), 0.0, "alive {t}");
+            assert_eq!(reloading_after_death(t, false), 0.0, "dead {t}");
+        }
+        // Pure and deterministic: repeated calls are bit-identical.
+        for alive in [true, false] {
+            let first = reloading_after_death(0.37, alive).to_bits();
+            for _ in 0..10 {
+                assert_eq!(reloading_after_death(0.37, alive).to_bits(), first);
+            }
+        }
+    }
+
+    #[test]
+    fn dead_player_reload_timer_cannot_refill_ammo() {
+        // One step of the fixed_tick Timers block with the death-cancel gate.
+        fn timers_step(reloading: &mut f32, ammo: &mut u32, alive: bool, mag: u32, dt: f32) {
+            *reloading = reloading_after_death(*reloading, alive);
+            if *reloading > 0.0 {
+                *reloading = (*reloading - dt).max(0.0);
+                if *reloading <= 0.0 {
+                    *ammo = mag;
+                }
+            }
+        }
+        // Dead with an in-flight reload: timer clears on the first tick and
+        // the magazine is never refilled, no matter how many ticks elapse.
+        let mut reloading = 1.0_f32;
+        let mut ammo = 0_u32;
+        let mag = 30_u32;
+        timers_step(&mut reloading, &mut ammo, false, mag, 0.1);
+        assert_eq!(reloading, 0.0);
+        assert_eq!(ammo, 0);
+        for _ in 0..20 {
+            timers_step(&mut reloading, &mut ammo, false, mag, 0.1);
+            assert_eq!(reloading, 0.0);
+            assert_eq!(ammo, 0);
+        }
+        // Dead mid-reload before any step: the timer clears immediately.
+        assert_eq!(reloading_after_death(1.0, false), 0.0);
+        // Alive contrast: the countdown finishes and refills the magazine.
+        let mut reloading = 1.0_f32;
+        let mut ammo = 0_u32;
+        timers_step(&mut reloading, &mut ammo, true, mag, 0.5);
+        assert_eq!(reloading, 0.5);
+        assert_eq!(ammo, 0);
+        timers_step(&mut reloading, &mut ammo, true, mag, 0.5);
+        assert_eq!(reloading, 0.0);
+        assert_eq!(ammo, 30);
+        // Deterministic: rerunning the dead sequence gives identical state.
+        let mut reloading = 1.0_f32;
+        let mut ammo = 0_u32;
+        for _ in 0..20 {
+            timers_step(&mut reloading, &mut ammo, false, mag, 0.1);
+        }
+        assert_eq!(reloading.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(ammo, 0);
     }
 
     #[test]
