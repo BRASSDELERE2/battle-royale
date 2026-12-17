@@ -1,6 +1,7 @@
 //! Client binary: Bevy app/window/render setup, module wiring (the
-//! `*::install` calls in `main`), the performance overlay, and the
-//! `BR_SCREENSHOT` capture driver. Gameplay, rendering, audio and UI live
+//! `*::install` calls in `main`), the always-on performance overlay (which
+//! follows the F10 clean-screenshot HUD toggle through `hud::HudState`), and
+//! the `BR_SCREENSHOT` capture driver. Gameplay, rendering, audio and UI live
 //! in the sibling `crates/client/src/*.rs` modules installed from here.
 
 use bevy::prelude::*;
@@ -25,11 +26,59 @@ mod screenshot_key;
 mod sky;
 mod vfx;
 mod zone_fx;
+/// Rolling frame counter backing the always-on perf overlay: `frames` and
+/// `acc` accumulate between refreshes and `fps` holds the last measurement
+/// formatted for display by [`perf_overlay_label`].
 #[derive(Resource, Default)]
 struct PerfOverlay {
     frames: u32,
     acc: f32,
     fps: f32,
+}
+
+/// Whether the always-on top-left performance overlay should be visible for
+/// the current clean-screenshot HUD toggle state.
+///
+/// F10 flips `hud::HudState::hud_hidden` to hide the whole in-game HUD for
+/// clean screenshots, but the overlay is spawned by this client binary rather
+/// than by the HUD module, so it must follow the same toggle explicitly.
+/// Returns `true` while the HUD is shown and `false` while it is hidden. Pure
+/// and deterministic.
+pub fn perf_overlay_visible(hud_hidden: bool) -> bool {
+    !hud_hidden
+}
+
+/// Frame time in milliseconds for an FPS reading, preserving the legacy
+/// `1000.0 / fps` formula for normal positive readings.
+///
+/// Non-finite, zero and negative FPS guard to exactly `0.0`, and the quotient
+/// is checked for finiteness so extreme inputs can never leak an infinite
+/// frame time into the overlay label. Pure and deterministic.
+pub fn perf_overlay_frame_ms(fps: f32) -> f32 {
+    if !fps.is_finite() || fps <= 0.0 {
+        return 0.0;
+    }
+    let frame_ms = 1000.0 / fps;
+    if frame_ms.is_finite() { frame_ms } else { 0.0 }
+}
+
+/// Formats the full two-line perf overlay label for an FPS reading, keeping
+/// the exact legacy layout (`{fps:.0} FPS  {frame_ms:.2} ms/frame` followed by
+/// the backend line) for finite non-negative FPS.
+///
+/// Non-finite or negative FPS fall back to `0` FPS so the label can never
+/// display `NaN`, `inf` or a negative rate. Pure and deterministic.
+pub fn perf_overlay_label(fps: f32) -> String {
+    let f = if fps.is_finite() && fps >= 0.0 {
+        fps
+    } else {
+        0.0
+    };
+    format!(
+        "{:.0} FPS  {:.2} ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)",
+        f,
+        perf_overlay_frame_ms(f)
+    )
 }
 
 fn spawn_scene(mut commands: Commands) {
@@ -46,6 +95,11 @@ fn spawn_scene(mut commands: Commands) {
     ));
 }
 
+/// Spawns the single pooled top-left perf overlay text entity. [`update_overlay`]
+/// refreshes its label every ~0.5 s and toggles its `Visibility` to follow
+/// `hud::HudState::hud_hidden`, so the F10 clean-screenshot HUD toggle also
+/// clears the overlay. The explicit `Visibility::Inherited` guarantees the
+/// entity matches `update_overlay`'s `&mut Visibility` query.
 fn spawn_overlay(mut commands: Commands) {
     commands.spawn((
         Text::new("starting…"),
@@ -59,6 +113,7 @@ fn spawn_overlay(mut commands: Commands) {
             font_size: FontSize::Px(16.0),
             ..default()
         },
+        Visibility::Inherited,
         PerfOverlayText,
         Name::new("PerfOverlay"),
     ));
@@ -78,32 +133,45 @@ fn alloc_placeholder_mesh(
     ));
 }
 
+/// Refreshes the always-on perf overlay label every ~0.5 s and syncs the
+/// overlay entity's `Visibility` with the F10 clean-screenshot HUD toggle
+/// (`hud::HudState::hud_hidden`) every frame. When no `HudState` resource
+/// exists (bare tests / headless setups) the overlay stays visible. Frame,
+/// accumulator and FPS semantics match the original implementation; labels
+/// are built through [`perf_overlay_label`].
 fn update_overlay(
     time: Res<Time>,
     mut perf: ResMut<PerfOverlay>,
-    mut texts: Query<&mut Text, With<PerfOverlayText>>,
+    hud: Option<Res<crate::hud::HudState>>,
+    mut texts: Query<(&mut Text, &mut Visibility), With<PerfOverlayText>>,
 ) {
+    let hud_hidden = hud.as_deref().is_some_and(|h| h.hud_hidden);
+    let visible = perf_overlay_visible(hud_hidden);
+    let want = if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (_, mut vis) in texts.iter_mut() {
+        if *vis != want {
+            *vis = want;
+        }
+    }
     perf.frames += 1;
     perf.acc += time.delta_secs();
     if perf.acc >= 0.5 {
         perf.fps = perf.frames as f32 / perf.acc;
         perf.frames = 0;
         perf.acc = 0.0;
-        let frame_ms = if perf.fps > 0.0 {
-            1000.0 / perf.fps
-        } else {
-            0.0
-        };
-        let label = format!(
-            "{:.0} FPS  {:.2} ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)",
-            perf.fps, frame_ms
-        );
-        for mut text in texts.iter_mut() {
+        let label = perf_overlay_label(perf.fps);
+        for (mut text, _) in texts.iter_mut() {
             **text = label.clone();
         }
     }
 }
 
+/// Marker for the single pooled top-left perf overlay text entity spawned by
+/// [`spawn_overlay`] and refreshed by [`update_overlay`].
 #[derive(Component)]
 struct PerfOverlayText;
 
@@ -159,6 +227,181 @@ fn screenshot_tick(
     if shot.frames >= 240 && !shot.exit_sent {
         shot.exit_sent = true;
         exit.write(AppExit::Success);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const ZERO_PERF_LABEL: &str =
+        "0 FPS  0.00 ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)";
+
+    #[test]
+    fn perf_overlay_visible_follows_hud_toggle() {
+        assert!(perf_overlay_visible(false));
+        assert!(!perf_overlay_visible(true));
+        // Truth table plus determinism across repeated calls.
+        for hidden in [false, true] {
+            let expected = !hidden;
+            for _ in 0..4 {
+                assert_eq!(
+                    perf_overlay_visible(hidden),
+                    expected,
+                    "hud_hidden={hidden}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perf_overlay_label_formats_and_guards_non_finite() {
+        // Frame-time helper keeps legacy 1000/fps for normal readings.
+        assert!((perf_overlay_frame_ms(60.0) - 16.6667).abs() < 1e-3);
+        assert!((perf_overlay_frame_ms(144.0) - 6.9444).abs() < 1e-3);
+        assert_eq!(perf_overlay_frame_ms(2.0), 500.0);
+        assert_eq!(perf_overlay_frame_ms(0.5), 2000.0);
+        // Non-finite and non-positive inputs guard to exactly +0.0.
+        for fps in [
+            0.0f32,
+            -1.0,
+            -0.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                perf_overlay_frame_ms(fps).to_bits(),
+                0.0f32.to_bits(),
+                "fps={fps}"
+            );
+        }
+        // Dense sweep: finite and deterministic.
+        for i in 0..=1000 {
+            let fps = i as f32;
+            let frame_ms = perf_overlay_frame_ms(fps);
+            assert!(frame_ms.is_finite(), "fps={fps} frame_ms={frame_ms}");
+            assert_eq!(
+                frame_ms.to_bits(),
+                perf_overlay_frame_ms(fps).to_bits(),
+                "deterministic fps={fps}"
+            );
+        }
+
+        // Exact legacy label strings for finite non-negative FPS.
+        assert_eq!(
+            perf_overlay_label(60.0),
+            "60 FPS  16.67 ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)"
+        );
+        assert_eq!(
+            perf_overlay_label(144.0),
+            "144 FPS  6.94 ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)"
+        );
+        assert_eq!(perf_overlay_label(0.0), ZERO_PERF_LABEL);
+        // Non-finite and negative FPS never display NaN/inf/negative rates.
+        for fps in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
+            let label = perf_overlay_label(fps);
+            assert_eq!(label, ZERO_PERF_LABEL, "fps={fps}");
+            assert!(!label.contains("NaN"), "fps={fps} label={label}");
+            assert!(!label.contains("inf"), "fps={fps} label={label}");
+        }
+        // Legacy layout checks: rounded FPS prefix with two spaces before the
+        // ms value, one space before "ms/frame", newline before the backend
+        // line, and determinism.
+        for fps in [0.0f32, 30.0, 60.0, 144.0, 240.5, 1000.0] {
+            let label = perf_overlay_label(fps);
+            assert!(
+                label.starts_with(&format!("{fps:.0} FPS  ")),
+                "fps={fps} label={label}"
+            );
+            assert!(
+                label.contains(" ms/frame\nbackend: Vulkan|GL requested (wgpu picks adapter)"),
+                "fps={fps} label={label}"
+            );
+            assert_eq!(label, perf_overlay_label(fps), "deterministic fps={fps}");
+        }
+    }
+
+    #[test]
+    fn update_overlay_hides_perf_text_when_hud_hidden() {
+        // App with HudState: the F10 toggle hides and restores the overlay.
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.init_resource::<PerfOverlay>();
+        app.insert_resource(crate::hud::HudState::default());
+        let entity = app
+            .world_mut()
+            .spawn((
+                Text::new("starting"),
+                Visibility::Inherited,
+                PerfOverlayText,
+            ))
+            .id();
+        app.add_systems(Update, update_overlay);
+        let visibility = |app: &App| -> Visibility {
+            *app.world()
+                .entity(entity)
+                .get::<Visibility>()
+                .expect("perf overlay entity keeps Visibility")
+        };
+        let text = |app: &App| -> String {
+            app.world()
+                .entity(entity)
+                .get::<Text>()
+                .expect("perf overlay entity keeps Text")
+                .0
+                .clone()
+        };
+
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Inherited);
+
+        app.world_mut()
+            .resource_mut::<crate::hud::HudState>()
+            .hud_hidden = true;
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Hidden);
+
+        app.world_mut()
+            .resource_mut::<crate::hud::HudState>()
+            .hud_hidden = false;
+        app.update();
+        assert_eq!(visibility(&app), Visibility::Inherited);
+
+        assert!(!text(&app).is_empty());
+
+        // Advancing the bare App's Time reaches the 0.5 s refresh window and
+        // rewrites the label through perf_overlay_label.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(1));
+        app.update();
+        assert!(text(&app).contains("FPS"), "text={}", text(&app));
+        assert_eq!(visibility(&app), Visibility::Inherited);
+
+        // Bare App without HudState: the overlay stays visible as before.
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        app.init_resource::<PerfOverlay>();
+        let entity = app
+            .world_mut()
+            .spawn((
+                Text::new("starting"),
+                Visibility::Inherited,
+                PerfOverlayText,
+            ))
+            .id();
+        app.add_systems(Update, update_overlay);
+        app.update();
+        app.update();
+        assert_eq!(
+            *app.world()
+                .entity(entity)
+                .get::<Visibility>()
+                .expect("perf overlay entity keeps Visibility"),
+            Visibility::Inherited
+        );
     }
 }
 
