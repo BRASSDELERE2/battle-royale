@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1099)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1101)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8858,6 +8858,51 @@
   `gamepad_action_helpers_combine_key_and_pad_edges` and
   `gamepad_weapon_cycle_steps_direction_and_cancel` added (existing tests
   unchanged; 1054 tests at merge: 1052 baseline + 2).
+- **Health bar/readout pulse urgency (#1101)**: `hud.rs` adds public
+  `HEALTH_LOW_PULSE_URGENT_RAD_PER_S = 9.0` right after the unchanged
+  private `HEALTH_PULSE_RAD_PER_S = 6.0` (base ~1.05 s cycle at the
+  threshold; urgent 9.0 rad/s ~0.70 s cycle near death), plus
+  documented public pure `health_low_pulse_rate_rad_per_s(hp_frac) ->
+  f32` right after `low_health_pulse_rate_rad_per_s`: non-finite input,
+  `hp_frac <= 0.0` (`0.0`, `-0.1`) or `hp_frac >= LOW_HP_FRAC` (`0.30`,
+  `0.31`, `0.5`, `1.0`) returns `HEALTH_PULSE_RAD_PER_S` (6.0 exactly,
+  neutral fallback); else `depth = low_health_depth_eased(hp_frac)` and
+  returns `6.0 + (9.0 - 6.0) * depth` (`6.0 + 3.0 * depth`). Values:
+  `0.75 * LOW_HP_FRAC` (depth 0.15625) -> 6.46875, `0.5 * LOW_HP_FRAC`
+  -> 7.5, `0.25 * LOW_HP_FRAC` (depth 0.84375) -> 8.53125, near
+  threshold `0.99 * LOW_HP_FRAC` -> ~6.0044, near death `0.01 *
+  LOW_HP_FRAC` -> ~8.9991; bounded `6.0..=9.0`, non-increasing as health
+  rises, continuous at the threshold, finite, deterministic, pure.
+  Public `health_fill_color_urgent_at(hp_frac, hp_flash, t)` right after
+  `health_fill_color_at` normalizes `hp_flash` identically (non-finite
+  -> 0.0, clamp 0..=1); while it exceeds `HEALTH_FLASH_TINT_MIN`
+  returns `health_flash_tint_at(t)` unchanged (fresh-damage flash stays
+  10 rad/s, not urgency-warped); else mirrors `health_fill_color`
+  (non-finite hp -> 1.0, clamp 0..=1; `f <= 0.0` -> `HEALTH_LOW_COLOR`
+  deep red; `f >= LOW_HP_FRAC` -> `HEALTH_NORMAL_COLOR` green; low band
+  pulses sRGB per channel `HEALTH_LOW_COLOR` -> `HEALTH_LOW_PULSE_COLOR`
+  with `s = 0.5 + 0.5 * sin(t * health_low_pulse_rate_rad_per_s(f))`),
+  alpha 1.0. Public `health_line_color_urgent_at(hp_frac, hp_flash, t)`
+  right after `health_line_color_at` keeps the same flash branch, hp
+  sanitisation, deep red at `f <= 0.0` and `Color::WHITE` at `f >=
+  LOW_HP_FRAC`, with the same accelerated phase and sRGB lerp (opaque),
+  matching the urgent fill timing exactly. Identical to `_at` helpers
+  outside the low band, for non-finite inputs and at `t = 0`; palette
+  and bounds unchanged. Runtime `update_hud` wires
+  `let hp_color = health_fill_color_urgent_at(hp_frac, hp_flash, t);`
+  (~line 8641) and `c.0 = health_line_color_urgent_at(hp_frac,
+  hp_flash, t);` (~line 8999), comments updated; old static-tempo
+  `health_fill_color_at` / `health_line_color_at` keep unchanged
+  bodies/signatures now marked `#[allow(dead_code)]` as compatibility
+  helpers; legacy `health_fill_color` / `health_line_color` /
+  `health_flash_tint_at` unchanged. Module header, `LOW_HP_FRAC`,
+  `HEALTH_PULSE_RAD_PER_S` and helper docs updated. Complements the
+  accelerating low-health vignette pulse (#1097: 5.0 -> 7.5 rad/s) and
+  LowHealth audio warning cadence (#1093). Tests
+  `health_low_pulse_rate_eases_with_urgency` and
+  `health_colors_urgent_match_base_and_pulse_faster_when_low` added
+  (existing health fill/line tests pass unchanged; 1056 tests at merge:
+  1054 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
