@@ -4190,32 +4190,39 @@ fn update_remotes(
         let Some(pos) = buf.sample_at(render_t, INTERP_DELAY_S) else {
             continue;
         };
-        // Velocity for facing/anim: last sample velocity.
+        let health = remotes.health.get(&id).copied();
+        let dead = remote_is_dead(health);
         let vel = buf.samples.last().map(|s| s.2).unwrap_or(Vec3::ZERO);
         // Remote footsteps derived locally from replicated state (plan
-        // AUDIO network rules), aligned to the interpolated position.
+        // AUDIO network rules), aligned to the interpolated position. Dead
+        // remotes are hidden and emit no footsteps, stride dust, or landing
+        // dust; their tracking state is reset so respawn starts clean.
         let grounded = vel.y.abs() < 1.0;
-        let sprint = footstep_sprinting(Vec3::new(vel.x, 0.0, vel.z).length());
-        {
-            let sched = remotes.step_scheds.entry(id).or_default();
-            if let Some(cue) = sched.update(
-                pos,
-                vel,
-                grounded,
-                surface_at(&world.grid, pos),
-                sprint,
-                (time.elapsed_secs() * 60.0) as u64,
-            ) {
-                audio_q.push(cue.with_priority(crate::audio::Priority::Low));
-                // Reuse the scheduler's stride event instead of adding a
-                // second timer: the puff lands on the exact contact frame
-                // and stays in sync with the footstep sound. Sprint strides
-                // kick up both more and slightly larger cubes than walking.
-                vfx_q.dust_puff_scaled(
-                    pos + Vec3::Y * 0.05,
-                    footstep_dust_count(sprint),
-                    footstep_dust_scale(sprint),
-                );
+        if dead {
+            remotes.step_scheds.remove(&id);
+        } else {
+            let sprint = footstep_sprinting(Vec3::new(vel.x, 0.0, vel.z).length());
+            {
+                let sched = remotes.step_scheds.entry(id).or_default();
+                if let Some(cue) = sched.update(
+                    pos,
+                    vel,
+                    grounded,
+                    surface_at(&world.grid, pos),
+                    sprint,
+                    (time.elapsed_secs() * 60.0) as u64,
+                ) {
+                    audio_q.push(cue.with_priority(crate::audio::Priority::Low));
+                    // Reuse the scheduler's stride event instead of adding a
+                    // second timer: the puff lands on the exact contact frame
+                    // and stays in sync with the footstep sound. Sprint strides
+                    // kick up both more and slightly larger cubes than walking.
+                    vfx_q.dust_puff_scaled(
+                        pos + Vec3::Y * 0.05,
+                        footstep_dust_count(sprint),
+                        footstep_dust_scale(sprint),
+                    );
+                }
             }
         }
         // Remote landing: airborne -> grounded edge. prev_vy is the last
@@ -4227,7 +4234,7 @@ fn update_remotes(
         let was_grounded = remotes.grounded.get(&id).copied().unwrap_or(false);
         if !was_grounded && grounded {
             let prev_vy = remotes.prev_vy.get(&id).copied().unwrap_or(0.0);
-            let count = landing_dust_count(prev_vy);
+            let count = remote_landing_dust_count(prev_vy, health);
             if count > 0 {
                 vfx_q.dust_puff_scaled(
                     pos + Vec3::Y * 0.05,
@@ -4236,8 +4243,13 @@ fn update_remotes(
                 );
             }
         }
-        remotes.grounded.insert(id, grounded);
-        remotes.prev_vy.insert(id, vel.y);
+        if dead {
+            remotes.grounded.remove(&id);
+            remotes.prev_vy.remove(&id);
+        } else {
+            remotes.grounded.insert(id, grounded);
+            remotes.prev_vy.insert(id, vel.y);
+        }
         let hspeed = Vec3::new(vel.x, 0.0, vel.z).length();
         let yaw = if hspeed > 0.1 {
             vel.x.atan2(vel.z) + std::f32::consts::PI
@@ -4254,7 +4266,6 @@ fn update_remotes(
             tf.translation = pos;
             tf.rotation = Quat::from_euler(EulerRot::YXZ, yaw, 0.0, 0.0);
         }
-        let dead = remotes.health.get(&id).copied().unwrap_or(1) == 0;
         let was_visible = visibility
             .get(vis.root)
             .map(|v| *v != Visibility::Hidden)
@@ -4283,6 +4294,28 @@ fn update_remotes(
         set_rot(&mut transforms, vis.leg_r, -swing);
         set_rot(&mut transforms, vis.arm_l, -swing * 0.8);
         set_rot(&mut transforms, vis.arm_r, swing * 0.8);
+    }
+}
+
+/// Returns true when a replicated remote player's health is known to be zero
+/// (dead). Missing health (`None`) is treated as alive, matching the prior
+/// default of one for remotes without a replicated health entry. Pure and
+/// deterministic.
+pub fn remote_is_dead(health: Option<u8>) -> bool {
+    health == Some(0)
+}
+
+/// Landing dust count for a remote player given the previous frame's
+/// replicated vertical speed and the remote's replicated health. Dead remotes
+/// never kick up landing dust, so a health of zero (or any fatal state tracked
+/// by [`remote_is_dead`]) returns zero regardless of fall speed; living or
+/// missing health delegates to [`landing_dust_count`] unchanged. Pure and
+/// deterministic.
+pub fn remote_landing_dust_count(prev_vy: f32, health: Option<u8>) -> u32 {
+    if remote_is_dead(health) {
+        0
+    } else {
+        landing_dust_count(prev_vy)
     }
 }
 
@@ -8186,6 +8219,73 @@ mod tests {
         for w in weapon_catalog() {
             if w.id == "rifle" {
                 assert_eq!(fov_response_scale(&w.id), 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_is_dead_only_for_zero_health() {
+        assert!(remote_is_dead(Some(0)));
+        assert!(!remote_is_dead(Some(1)));
+        assert!(!remote_is_dead(Some(50)));
+        assert!(!remote_is_dead(Some(255)));
+        assert!(!remote_is_dead(None));
+        // Deterministic across repeated calls.
+        for _ in 0..3 {
+            assert!(remote_is_dead(Some(0)));
+            assert!(!remote_is_dead(Some(1)));
+            assert!(!remote_is_dead(None));
+        }
+    }
+
+    #[test]
+    fn remote_landing_dust_count_requires_living_remote() {
+        // Living remote landing hard matches the base local curve and emits dust.
+        let living = remote_landing_dust_count(-8.0, Some(50));
+        assert_eq!(living, landing_dust_count(-8.0));
+        assert!(living > 0);
+        // Dead remote never emits landing dust regardless of fall speed.
+        assert_eq!(remote_landing_dust_count(-8.0, Some(0)), 0);
+        assert_eq!(remote_landing_dust_count(-20.0, Some(0)), 0);
+        // Gentle landings emit no dust for either health state.
+        assert_eq!(landing_dust_count(-2.0), 0);
+        assert_eq!(remote_landing_dust_count(-2.0, Some(0)), 0);
+        assert_eq!(remote_landing_dust_count(-2.0, Some(50)), 0);
+    }
+
+    #[test]
+    fn remote_landing_dust_count_matches_base_for_live_inputs() {
+        let speeds = [
+            -20.0,
+            -12.0,
+            -8.0,
+            -4.0,
+            -3.9,
+            0.0,
+            5.0,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for prev_vy in speeds {
+            for health in [Some(1), Some(255), None] {
+                assert_eq!(
+                    remote_landing_dust_count(prev_vy, health),
+                    landing_dust_count(prev_vy),
+                    "prev_vy {prev_vy} health {health:?}"
+                );
+            }
+            assert_eq!(remote_landing_dust_count(prev_vy, Some(0)), 0);
+        }
+        // Deterministic across repeated calls.
+        for _ in 0..3 {
+            for prev_vy in speeds {
+                for health in [Some(1), Some(255), None] {
+                    assert_eq!(
+                        remote_landing_dust_count(prev_vy, health),
+                        landing_dust_count(prev_vy)
+                    );
+                }
+                assert_eq!(remote_landing_dust_count(prev_vy, Some(0)), 0);
             }
         }
     }
