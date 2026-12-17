@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1088)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1090)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8597,6 +8597,43 @@
   `0.006` at 1.0, sniper peak 1.35 adds `0.0081`, non-finite recoil
   leaves target unchanged, bounded `<= +0.009`, determinism) added
   (existing FOV tests pass unchanged; 1042 tests at merge: 1040 baseline
+  + 2).
+- **Synced breathing fog tint (#1090)**: `render.rs` extends the breathing
+  fog overlay with a haze tint that breathes in sync with the span through
+  documented public pure helper `fog_color_at(t) -> Color` right after
+  `fog_breath_span`, plus constants beside `FOG_BREATH_AMP`:
+  `FOG_TINT_COOL_RGB = [0.70, 0.79, 0.92]` (trough: denser, cooler/bluer
+  haze) and `FOG_TINT_WARM_RGB = [0.74, 0.81, 0.88]` (crest: clearer,
+  slightly warmer haze); their per-channel midpoint `(cool + warm) * 0.5` is
+  exactly `[0.72, 0.80, 0.90]`, matching the legacy static base fog colour.
+  `fog_color_at(t)`: non-finite `t` returns the static base tint
+  (per-channel midpoint 0.72/0.80/0.90); else `s = 0.5 + 0.5 * sin(t *
+  FOG_BREATH_RAD_PER_S)` and per-channel sRGB lerp `cool[i] + (warm[i] -
+  cool[i]) * s` via `Color::srgb`. Values: `t = 0` -> base midpoint (0.72,
+  0.80, 0.90); crest `t = PI / (2.0 * 0.31)` -> warm (0.74, 0.81, 0.88);
+  trough `t = 3.0 * PI / (2.0 * 0.31)` -> cool (0.70, 0.79, 0.92);
+  non-finite `[NAN, INFINITY, NEG_INFINITY]` -> static base colour; bounded
+  per channel between cool and warm with red < green < blue ordering
+  preserved; periodic at the shared tempo `TAU / 0.31` (~20.27 s), finite,
+  deterministic, pure. Because it shares `FOG_BREATH_RAD_PER_S = 0.31` with
+  `fog_breath_scale`, the crest is both clearer (fog pushed out 1.5%) and
+  slightly warmer while the trough is denser (pulled in 1.5%) and cooler.
+  Runtime `breathe_fog` inside the `if let FogFalloff::Linear { start, end }
+  = settings.fog_falloff()` branch now computes `let color =
+  fog_color_at(t);` and each frame writes both `fog.falloff =
+  FogFalloff::Linear { start: s, end: e }` (via `fog_breath_span`) and
+  `fog.color = color` on every `DistanceFog`; still registered in `install`
+  as `breathe_fog.after(apply_quality_to_cameras)`. Only the linear falloff
+  span and colour are written (all other camera/fog settings untouched),
+  non-linear base falloffs are left unchanged, the legacy insertion colour
+  `Color::srgb(0.72, 0.80, 0.90)` in `apply_quality_to_cameras`, base
+  `fog_falloff()` spans and the F6 cycle are unchanged, and the breath has
+  zero preset dependence. Module docs (breathing-fog section),
+  `FOG_BREATH_RAD_PER_S` / `FOG_CYCLE_LEN` docs, `breathe_fog` docs and the
+  comment near the `DistanceFog` insertion updated. Tests
+  `fog_color_breath_bounded_periodic_and_guards` and
+  `fog_color_breath_midpoint_and_formula_match` added (existing fog/
+  daylight/render tests pass unchanged; 1044 tests at merge: 1042 baseline
   + 2).
 
 ## Milestones
