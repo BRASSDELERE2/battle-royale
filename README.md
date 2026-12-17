@@ -247,11 +247,17 @@ selected, 1)` into `pending.0` and counts as `clicked` when the action is
 `Some`, so South/A activates like Enter across Main Play/Settings/Credits/
 Controls/Quit, Settings value +1 and Back rows. Adjust: the keyboard
 ArrowRight/ArrowLeft blocks are unchanged; then `pad_adj =
-menu_gamepad_adjust(pad_left, pad_right)`; when non-zero it also resolves
-`action_for(screen, selected, pad_adj)` into `pending.0` and sets
-`clicked` when `Some`, so D-pad Left/Right adjusts value rows by -1/+1
-(both cancel) with at most one `UiClick` per frame via the shared
-`clicked` flag. Hover/click audio semantics are shared and unchanged:
+menu_gamepad_adjust(pad_left, pad_right)`; since #1135 the pad branch is
+gated by `gamepad_adjust_allowed(menu.screen)` (true only for
+`MenuScreen::Settings`), so when `pad_adj != 0 &&
+gamepad_adjust_allowed(menu.screen)` it resolves `action_for(screen,
+selected, pad_adj)` into `pending.0` and sets `clicked` when `Some`:
+D-pad Left/Right adjusts Settings value rows by -1/+1 (both cancel) with
+at most one `UiClick` per frame via the shared `clicked` flag, and on
+Main, Credits, Controls and Hidden it does nothing (never activates Main
+rows or triggers Back; South/A still activates on every screen, and
+keyboard ArrowLeft/ArrowRight still activate Main rows and adjust
+Settings). Hover/click audio semantics are shared and unchanged:
 one `UiHover` on selection change, one `UiClick` per frame only when an
 activation resolves to a real `MenuAction`, and Back/up-down stay
 silent/ticks-only as before. The Controls screen gained its 18th line
@@ -662,6 +668,77 @@ determinism bits) and `dead_player_reload_timer_cannot_refill_ammo`
 contrast reloading 1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt
 0.5 -> 0.0 ammo 30; dead mid-reload clears 1.0 -> 0.0; deterministic)
 added; existing tests unchanged; 1080 tests at merge (1078 baseline + 2).
+
+Low-ammo pulse urgency (#1134): the low-ammo warning pulse tempo stayed
+fixed per weapon across the whole low band (from the quarter-magazine
+threshold down to empty); it now accelerates up to 1.5x as ammo approaches
+zero, joining the accelerating low-health vignette pulse (#1097), health
+bar/readout pulse (#1101), LowHealth audio cadence (#1093) and low-shield
+bar pulse (#1110). `crates/client/src/hud.rs` adds public
+`AMMO_LOW_PULSE_URGENT_SCALE: f32 = 1.5` (~line 1270, right after the
+unchanged `AMMO_PULSE_RAD_PER_S = 7.0`; max runtime tempo scale near an
+empty magazine, 1.0 at the low-band threshold rising to 1.5x at zero
+ammo) and documented public pure `ammo_pulse_urgency_scale(ammo: u32,
+mag_size: u32) -> f32` (~line 5461, right after
+`low_ammo_pulse_rate_for`): `mag_size == 0` returns 1.0; `low =
+(mag_size / 4).max(1)` (same threshold as runtime `low_ammo`); `ammo >
+low` returns 1.0; else `d = 1.0 - (ammo as f32 / low as f32).clamp(0.0,
+1.0)`, cubic smoothstep `s = d * d * (3.0 - 2.0 * d)` and it returns
+`1.0 + (AMMO_LOW_PULSE_URGENT_SCALE - 1.0) * s` (`1.0 + 0.5 * s`).
+Values: mag 0 -> 1.0 for any ammo; mag 8 (low 2): ammo 0 -> 1.5,
+1 -> 1.25, 2 -> 1.0, 3..=8/100 -> 1.0; mag 4 (low 1): 0 -> 1.5,
+1+ -> 1.0; mag 1: 0 -> 1.5, 1 -> 1.0; mag 30 (low 7): 7 -> 1.0,
+0 -> 1.5, 5 -> 1.0 + 0.5 * s (~1.0991), 8 -> 1.0, 1 in (1.4, 1.5).
+Bounded `1.0..=1.5`, non-increasing as ammo rises toward the threshold,
+continuous at the threshold, finite, deterministic and pure. Runtime
+wiring in `update_hud` computes `let ammo_t = t *
+ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);` (~line
+8895, right after `low_ammo`) and passes `ammo_t` instead of raw `t` to
+the three low-ammo colour calls: `ammo_bar_color_for_eased` (~line 8918,
+ammo-panel bar fill), `ammo_sub_color_for` (~line 9322, ammo subline)
+and `weapon_slots_color_for` (~line 9355, weapon slot strip). The reload
+branch ignores `t`; healthy/not-low colours are unchanged; the big ammo
+counter, interact-prompt breathing pulse, crosshair, health, shield,
+vignette and fonts keep raw `t`; per-weapon pulse rate scales stay
+inside the colour helpers; the pure colour helpers
+(`ammo_bar_low_color_for`, `ammo_bar_color_for_eased`,
+`ammo_sub_color_for`, `weapon_slots_color_for`, `ammo_color_for` and the
+base helpers) keep their raw-`t` behavior unchanged. Module docs,
+`AMMO_PULSE_RAD_PER_S` / `AMMO_LOW_PULSE_URGENT_SCALE` docs and
+`update_hud` comments updated. Tests
+`ammo_pulse_urgency_scale_guards_and_values` (~line 28480: all value
+cases, thresholds, bounds, monotonic sweep and determinism) and
+`ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28540:
+urgency-scaled phase changes the ammo subline/weapon slots/ammo bar
+colours at low ammo vs raw `t`, while threshold and healthy parity hold)
+added (existing tests unchanged); 1082 tests at merge (1080 baseline +
+2).
+
+Gamepad D-pad adjust guard (#1135): the #1108 gamepad menu path ran
+`action_for(screen, selected, pad_adj)` whenever D-pad Left/Right was
+pressed on any screen, so on Main pressing D-pad Left/Right activated the
+selected row (Play could start a match, Quit could exit) and on
+Credits/Controls it triggered Back. `crates/client/src/menu.rs` adds
+documented public pure `gamepad_adjust_allowed(screen: MenuScreen) ->
+bool` (~lines 924-930, right after `menu_gamepad_adjust` and before
+`menu_selection_after_nav`): returns `screen == MenuScreen::Settings`,
+i.e. true only for Settings (false for Main, Credits, Controls and
+Hidden), deterministic. `menu_keyboard` (~lines 1030-1039) gates the pad
+adjust block with `if pad_adj != 0 && gamepad_adjust_allowed(menu.screen)
+{ ... }` (comment updated), so D-pad Left/Right only adjusts Settings
+value rows and never activates a Main row or triggers Back on
+Credits/Controls; D-pad Up/Down selection navigation, South (A)
+confirm/activation on every screen, East (B) back on non-Main screens and
+keyboard ArrowLeft/ArrowRight behavior (activate Main rows, adjust
+Settings) are unchanged. `menu_keyboard` docs (~lines 943-956) updated
+for Settings-only D-pad adjust. Test
+`gamepad_adjust_allowed_only_on_settings` (~line 7039: Settings true;
+Main/Credits/Controls/Hidden false; repeated-call determinism and
+equality with `screen == MenuScreen::Settings`; Main row 0 D-pad
+Right/Left rejected though `menu_gamepad_adjust` returns +1/-1;
+Credits/Controls rejected; Settings D-pad Left -1 allowed; both pressed
+cancels and neither stays 0) added (existing tests unchanged); 1083 tests
+at merge (1082 baseline + 1).
 
 ### Test matrices and knobs
 
@@ -1333,12 +1410,18 @@ Working, in the current build:
   only when they resolve to a real action; Esc/Back stays silent, and
   single-row screens and screen-change resets stay quiet). Gamepad menu
   navigation (#1108) shares the identical path: D-pad Up/Down moves the
-  selection with wrap, D-pad Left/Right adjusts value rows, South (A)
-  activates and East (B) backs out of non-Main screens, with the same
-  hover/click audio semantics. In-match HUD:
+  selection with wrap, D-pad Left/Right adjusts Settings value rows only
+  (since #1135, guarded by `gamepad_adjust_allowed` so it never activates
+  Main rows or triggers Back on other screens; keyboard ArrowLeft/ArrowRight
+  behavior is unchanged), South (A) activates and East (B) backs out of
+  non-Main screens, with the same hover/click audio semantics. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
-  magazine is low, and the low-ammo subline appends `R: RELOAD` while
+  magazine is low, and since #1134 the ammo-panel bar, subline and
+  weapon-slot strip readouts below accelerate their low-ammo pulse tempo
+  up to 1.5x as ammo approaches empty (the big ammo counter keeps raw
+  time); see the #1134 entry above, and the low-ammo subline appends
+  `R: RELOAD` while
   live, alive and not already reloading; since #1112 a connected controller
   instead sees `R / X: RELOAD` (gamepad West/X reload), while keyboard-only
   setups keep `R: RELOAD`; the bottom-right ammo subline
@@ -1346,7 +1429,9 @@ Working, in the current build:
   `/ 30 MAG | RIFLE | R / X: RELOAD` / `RELOADING 1.2s`) now syncs
   its colour with the ammo counter state via `ammo_sub_color` — amber
   `AMMO_RELOAD_COLOR` while reloading, the same red-orange low-ammo pulse
-  between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s when
+  between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s
+  (multiplied at runtime since #1134 by `ammo_pulse_urgency_scale`, 1.0
+  at the threshold up to 1.5x near empty) when
   low on ammo, alive and not reloading (non-finite time settles at the
   midpoint), and the original cool grey-blue `AMMO_SUB_COLOR`
   `[0.8, 0.85, 0.9]` otherwise (including dead players), with reloading
@@ -1372,7 +1457,9 @@ Working, in the current build:
   alive pulses via the unchanged `ammo_bar_low_color(t)` between deep red
   `[0.92, 0.28, 0.20]` and bright red-orange `[1.0, 0.48, 0.36]` at 7.0
   rad/s in sync with the big ammo counter's pulse (same phase/rate,
-  non-finite time settles at the midpoint), dead players never pulse and
+  non-finite time settles at the midpoint; since #1134 the runtime call
+  passes the urgency-scaled `ammo_t` phase, up to 1.5x faster near
+  empty), dead players never pulse and
   fall back to idle grey-blue `[0.55, 0.62, 0.72]`, and invalid/non-finite
   reload durations fall through to those low/idle branches exactly like
   legacy (always finite, deterministic, pure). The per-weapon companion
@@ -1383,10 +1470,13 @@ Working, in the current build:
   reload returning `reload_bar_fill_color_eased(progress)`, the low pulse
   via unchanged `ammo_bar_low_color_for(t, weapon_id)` at the per-weapon
   rate (sniper 0.8, shotgun 0.85, lmg 0.9, smg 1.3, rifle/unknown/empty
-  1.0) and idle `AMMO_BAR_IDLE_COLOR`; `update_hud` now computes
+  1.0; since #1134 the runtime call passes the urgency-scaled `ammo_t`
+  instead of raw `t`, up to 1.5x faster near empty) and idle
+  `AMMO_BAR_IDLE_COLOR`; `update_hud` now computes
   `let reload_color = ammo_bar_color_for_eased(local.reloading,
-  local.weapon.reload_s, low_ammo, local.state.alive, reload_frac, t,
-  &local.weapon.id);`, while the legacy linear `ammo_bar_color` and
+  local.weapon.reload_s, low_ammo, local.state.alive, reload_frac, ammo_t,
+  &local.weapon.id);` (the pure helper still takes raw `t`), while the
+  legacy linear `ammo_bar_color` and
   `ammo_bar_color_for` keep their bodies/signatures unchanged and are
   marked `#[allow(dead_code)]` for compatibility and tests (existing
   `ammo_bar_color_for`, `ammo_bar_low_color_for` and `ammo_bar_color`
@@ -1481,8 +1571,10 @@ Working, in the current build:
   `weapon_slots_color` — amber `AMMO_RELOAD_COLOR` while reloading
   (winning over the low pulse), the same red-orange low-ammo pulse
   between `[0.92, 0.28, 0.20]` and `[1.0, 0.48, 0.36]` at 7.0 rad/s
-  when low on ammo, alive and not reloading (non-finite time settles at
-  the midpoint), and the original resting steel-blue `WEAPON_SLOTS_COLOR`
+  (up to 1.5x faster near empty since #1134 via the urgency-scaled
+  phase) when low on ammo, alive and not reloading (non-finite time
+  settles at the midpoint), and the original resting steel-blue
+  `WEAPON_SLOTS_COLOR`
   `[0.82, 0.88, 0.96]` at alpha 0.92 otherwise (including dead players),
   written per frame while the strip text stays cached, so the three
   bottom-right readouts share one palette/phase, while the slot text
@@ -1505,7 +1597,20 @@ Working, in the current build:
   `update_hud` readout sites (ammo-panel bar, big ammo counter, ammo
   subline, weapon slot strip) with `&local.weapon.id` so all readouts stay
   in sync, while the base helpers and constants
-  (`AMMO_PULSE_RAD_PER_S = 7.0` etc.) stay unchanged); while the floor-loot
+  (`AMMO_PULSE_RAD_PER_S = 7.0` etc.) stay unchanged, and since #1134
+  public `AMMO_LOW_PULSE_URGENT_SCALE = 1.5` and pure
+  `ammo_pulse_urgency_scale(ammo, mag_size)` (1.0 above the low-band
+  threshold and for `mag_size == 0`, else cubic-smoothstep urgency depth
+  rising from 1.0 at the threshold to 1.5 at zero ammo; bounded 1.0..=1.5,
+  non-increasing as ammo rises, continuous at the threshold) provide a
+  runtime tempo multiplier that `update_hud` folds into
+  `let ammo_t = t * ammo_pulse_urgency_scale(local.ammo,
+  local.weapon.mag_size);` and passes to the ammo-panel bar, ammo subline
+  and weapon-slot strip low-ammo colour calls, so those three pulse phases
+  accelerate near empty while the pure colour helpers still take raw
+  `t`, the per-weapon rate scale is unchanged, and the big ammo counter,
+  interact prompt, crosshair, health, shield, vignette and fonts keep raw
+  `t`; see the #1134 entry above); while the floor-loot
   interact prompt is present on the bottom-right ammo subline
   (`local.interact_prompt` non-empty) the subline colour switches to a
   gentle breathing pulse between `INTERACT_PROMPT_BASE_RGB = [0.78, 0.90,
@@ -5295,7 +5400,9 @@ Working, in the current build:
   `action_for(screen, selected, pad_adj)` into `pending.0` (D-pad
   Left/Right adjusts value rows -1/+1, both cancel), with at most one
   `UiClick` per frame through the shared `clicked` flag; Back and up/down
-  stay silent/ticks-only. Controls screen: `controls_lines` (~lines
+  stay silent/ticks-only (since #1135 the pad adjust branch is guarded by
+  `gamepad_adjust_allowed(menu.screen)` and only adjusts Settings rows;
+  see the #1135 entry above). Controls screen: `controls_lines` (~lines
   212-236) now returns 18 lines, adding `Gamepad menus: D-pad navigate /
   Left-Right adjust / A select / B back` (~line 232) immediately after
   `Gamepad actions:` and before `In-game keys:`; doc comment (~lines
