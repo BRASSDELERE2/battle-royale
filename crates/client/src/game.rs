@@ -564,6 +564,10 @@ const TRACER_LIFE_S: f32 = 0.12;
 /// Base tracer thickness in metres at width scale 1.0 (the rifle baseline),
 /// before the taper curve and any per-weapon [`tracer_width_scale`] factor.
 pub const TRACER_BASE_WIDTH_M: f32 = 0.05;
+/// Nominal distance in metres a tracer starts ahead of the shooter's eye so
+/// the streak does not fill the first-person camera. Point-blank shots clamp
+/// this arm to at most half the shot distance via [`tracer_start_point`].
+pub const TRACER_START_ARM_M: f32 = 0.6;
 /// Fractional extra thickness of the tracer spawn head pop at `t01 == 0.0`:
 /// the modulation peaks at `1.0 + TRACER_HEAD_POP_AMP` (1.35x) and settles
 /// out over the first [`TRACER_HEAD_POP_FRAC`] of the tracer's life. The
@@ -3434,9 +3438,12 @@ fn fixed_tick(
         }
         let width_scale = tracer_width_scale(&local.weapon.id);
         let life_scale = tracer_life_scale(&local.weapon.id);
-        local
-            .pending_tracers
-            .push((origin + dir * 0.6, end, width_scale, life_scale));
+        local.pending_tracers.push((
+            tracer_start_point(origin, dir, end, TRACER_START_ARM_M),
+            end,
+            width_scale,
+            life_scale,
+        ));
         // Impact burst: chip size/speed follows the shooter's weapon via
         // `impact_burst_scale` (heavier guns throw bigger, faster debris, the
         // SMG a smaller, softer burst); counts stay density-scaled and the dust
@@ -3775,7 +3782,7 @@ fn net_recv(
                         let width_scale = tracer_width_scale(&weapon_id);
                         let life_scale = tracer_life_scale(&weapon_id);
                         local.pending_tracers.push((
-                            origin + dir * 0.6,
+                            tracer_start_point(origin, dir, end, TRACER_START_ARM_M),
                             end,
                             width_scale,
                             life_scale,
@@ -7475,7 +7482,7 @@ fn update_tracers(
         let from = tr.from.lerp(tr.to, t01 * 0.45);
         let dir = tr.to - from;
         let len = dir.length().max(0.001);
-        let up = if dir.normalize().abs().dot(Vec3::Y) > 0.99 {
+        let up = if dir.normalize_or_zero().abs().dot(Vec3::Y) > 0.99 {
             Vec3::X
         } else {
             Vec3::Y
@@ -7494,6 +7501,43 @@ fn update_tracers(
             *v = Visibility::Visible;
         }
     }
+}
+
+/// Compute where a tracer streak should start for a shot from `origin` along
+/// `dir` ending at `end`, using `arm_m` as the nominal forward arm in metres.
+/// Non-finite vectors return a finite fallback (prefer `origin`, then `end`,
+/// then `Vec3::ZERO`); a zero or non-finite direction returns `origin`; a
+/// non-finite or non-positive arm is treated as `0.0`, and a zero-length or
+/// non-finite shot distance returns `origin`.
+/// The arm is clamped to `min(sanitized_arm, dist * 0.5)` so normal shots keep
+/// the full arm while point-blank shots start halfway to the impact point and
+/// never overshoot the target. Output is finite and deterministic for finite
+/// inputs whenever the distance itself is finite. Pure.
+pub fn tracer_start_point(origin: Vec3, dir: Vec3, end: Vec3, arm_m: f32) -> Vec3 {
+    if !origin.is_finite() || !dir.is_finite() || !end.is_finite() {
+        return if origin.is_finite() {
+            origin
+        } else if end.is_finite() {
+            end
+        } else {
+            Vec3::ZERO
+        };
+    }
+    let d = dir.normalize_or_zero();
+    if d == Vec3::ZERO {
+        return origin;
+    }
+    let dist = origin.distance(end);
+    if !dist.is_finite() || dist <= 0.0 {
+        return origin;
+    }
+    let arm_m = if arm_m.is_finite() && arm_m > 0.0 {
+        arm_m
+    } else {
+        0.0
+    };
+    let arm = arm_m.min(dist * 0.5);
+    origin + d * arm
 }
 
 /// Static warm orange the attached grapple rope used before it gained its
@@ -7845,6 +7889,102 @@ mod tests {
         for &p in &spawns {
             assert_spawn_feet_on_grid(&grid, p);
         }
+    }
+
+    #[test]
+    fn tracer_start_point_keeps_full_arm_on_normal_shots() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::NEG_Z;
+        let end = Vec3::new(0.0, 0.0, -10.0);
+        let start = tracer_start_point(origin, dir, end, TRACER_START_ARM_M);
+        assert!((start - Vec3::new(0.0, 0.0, -0.6)).length() < 1e-6);
+        assert!((start.distance(origin) - TRACER_START_ARM_M).abs() < 1e-6);
+
+        let diag = Vec3::new(1.0, 2.0, -3.0).normalize();
+        let far_end = origin + diag * 10.0;
+        let diag_start = tracer_start_point(origin, diag, far_end, TRACER_START_ARM_M);
+        let expected = origin + diag * TRACER_START_ARM_M;
+        assert!((diag_start - expected).length() < 1e-5);
+        assert!((diag_start.distance(origin) - TRACER_START_ARM_M).abs() < 1e-5);
+
+        assert_eq!(
+            tracer_start_point(origin, dir, end, TRACER_START_ARM_M),
+            start
+        );
+        assert_eq!(
+            tracer_start_point(origin, diag, far_end, TRACER_START_ARM_M),
+            diag_start
+        );
+    }
+
+    #[test]
+    fn tracer_start_point_shortens_point_blank_segments() {
+        let origin = Vec3::ZERO;
+        let dir = Vec3::NEG_Z;
+        let near = tracer_start_point(origin, dir, origin + dir * 0.2, TRACER_START_ARM_M);
+        assert!((near - Vec3::new(0.0, 0.0, -0.1)).length() < 1e-6);
+        let nearer = tracer_start_point(origin, dir, origin + dir * 0.05, TRACER_START_ARM_M);
+        assert!((nearer - Vec3::new(0.0, 0.0, -0.025)).length() < 1e-6);
+
+        let odd_dir = Vec3::new(3.0, 4.0, 0.0);
+        for dist in [0.001_f32, 0.05, 0.2, 0.6, 1.2, 10.0] {
+            for d in [dir, odd_dir] {
+                let end = origin + d.normalize() * dist;
+                let start = tracer_start_point(origin, d, end, TRACER_START_ARM_M);
+                let start_dist = start.distance(origin);
+                assert!(start_dist <= dist * 0.5 + 1e-5, "dist={dist} d={d:?}");
+                assert!(start.distance(end) > 0.0, "start past end dist={dist}");
+                assert!((start - origin).dot(d.normalize()) > 0.0);
+            }
+        }
+        let reversed = Vec3::new(-3.0, -4.0, 0.0);
+        let rev_end = origin + dir * 10.0;
+        let rev_start = tracer_start_point(origin, reversed, rev_end, TRACER_START_ARM_M);
+        assert!((rev_start.distance(origin) - TRACER_START_ARM_M).abs() < 1e-5);
+    }
+
+    #[test]
+    fn tracer_start_point_guards_degenerate_and_nonfinite_inputs() {
+        let origin = Vec3::new(1.0, 2.0, 3.0);
+        let dir = Vec3::NEG_Z;
+        assert_eq!(tracer_start_point(origin, dir, origin, 0.6), origin);
+        assert_eq!(
+            tracer_start_point(origin, Vec3::ZERO, origin - dir * 10.0, 0.6),
+            origin
+        );
+        for bad_arm in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -2.0] {
+            let got = tracer_start_point(origin, dir, origin - dir * 10.0, bad_arm);
+            assert_eq!(got, origin, "bad arm {bad_arm}");
+        }
+
+        let bad = f32::NAN;
+        let inf = f32::INFINITY;
+        for (o, d, e) in [
+            (Vec3::new(bad, 0.0, 0.0), dir, Vec3::Z * 10.0),
+            (Vec3::ZERO, Vec3::new(inf, 0.0, 0.0), Vec3::Z * 10.0),
+            (Vec3::ZERO, dir, Vec3::new(bad, 0.0, 0.0)),
+            (Vec3::new(inf, 0.0, 0.0), dir, Vec3::new(inf, 0.0, 0.0)),
+            (
+                Vec3::new(0.0, 0.0, 10.0),
+                Vec3::new(bad, 0.0, 0.0),
+                Vec3::new(bad, 0.0, 0.0),
+            ),
+        ] {
+            let got = tracer_start_point(o, d, e, 0.6);
+            assert!(
+                got.is_finite(),
+                "non-finite output {got:?} from {o:?} {d:?} {e:?}"
+            );
+        }
+
+        let huge = Vec3::splat(f32::MAX);
+        let huge_end = Vec3::new(f32::MAX, f32::MAX, f32::MAX - 10.0);
+        let huge_out = tracer_start_point(huge, dir, huge_end, f32::MAX);
+        assert!(huge_out.is_finite(), "huge output {huge_out:?}");
+        let far_origin = Vec3::ZERO;
+        let far_end = Vec3::new(0.0, 0.0, -3.0e38);
+        let far_out = tracer_start_point(far_origin, dir, far_end, f32::MAX);
+        assert!(far_out.is_finite(), "far output {far_out:?}");
     }
 
     /// Small border-closed arena for startup-loot tests (mirrors the
