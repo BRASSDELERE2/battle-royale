@@ -1535,7 +1535,8 @@ Working, in the current build:
   red, `t = 0` and non-finite time sit at the midpoint, while
   `vignette_rgba` alphas, shield blue tint and flash timing stay
   unchanged (these linear-depth helpers are now kept unchanged under
-  `#[allow(dead_code)]`; runtime uses the eased helpers below); while shield is low
+  `#[allow(dead_code)]`; runtime uses the urgent helpers below, which
+  combine the eased depth with the accelerating pulse tempo); while shield is low
   (above 0 up to 25%) the bar pulses between deep blue and bright cyan,
   with a fresh hit flash still taking precedence. A fresh shield hit's
   flat blue flash now also breathes while it decays: pure guarded
@@ -1600,7 +1601,7 @@ Working, in the current build:
   full flash. `update_hud` computes `hp_flash =
   hud_flash_weight_eased(hud.flash)` and `sh_flash =
   hud_flash_weight_eased(hud.shield_flash)` and passes them to
-  `vignette_rgba_eased`, `health_fill_color_at`, `shield_fill_color_at`
+  `vignette_rgba_urgent`, `health_fill_color_at`, `shield_fill_color_at`
   and `health_line_color_at`, so the fill/line tint-pulse thresholds
   (`HEALTH_FLASH_TINT_MIN` / `SHIELD_FLASH_TINT_MIN`, both 0.05) now
   compare against the eased display weight (a raw flash of 0.1 eases to
@@ -1644,15 +1645,78 @@ Working, in the current build:
   depth 0.15625, `low_a = 0.134375` vs legacy 0.155; midpoint `0.5 *
   LOW_HP_FRAC` equals legacy (depth 0.5, `low_a = 0.21` at crest), as do
   outside-range/non-finite inputs and the shield-blue-dominant branch.
-  `update_hud` calls `vignette_rgba_eased(hp_frac, hp_flash, sh_flash, t)`
-  with `hp_flash` / `sh_flash` still from
-  `hud_flash_weight_eased(hud.flash)` / `hud_flash_weight_eased(hud.shield_flash)`;
-  legacy `vignette_alpha`, `vignette_red_tint` and `vignette_rgba` keep
-  their bodies/signatures unchanged and are marked `#[allow(dead_code)]`
-  as compatibility/test curves (module docs, `LOW_HP_FRAC` docs, helper
-  docs and the inline comment updated; tests
-  `low_health_depth_eased_settles_smoothly` and
-  `vignette_eased_low_hp_depth_matches_legacy_and_smoothsteps` added).
+  These eased helpers are now marked `#[allow(dead_code)]` and kept
+  unchanged as compatibility/test curves (fixed 5.0 rad/s pulse); the
+  runtime uses the urgent variants below. The low-health vignette pulse
+  tempo now also accelerates with urgency: constants after `LOW_HP_FRAC`
+  (0.30) `LOW_HEALTH_PULSE_BASE_RAD_PER_S = 5.0` (base angular rate at
+  the threshold, equal to the legacy fixed 5.0 rad/s, ~1.26 s per cycle)
+  and `LOW_HEALTH_PULSE_URGENT_RAD_PER_S = 7.5` (near death, 50% faster,
+  ~0.84 s per cycle), plus documented public pure
+  `low_health_pulse_rate_rad_per_s(hp_frac) -> f32` right after
+  `low_health_depth_eased`: non-finite input, `hp_frac <= 0.0` (`0.0`,
+  `-0.1`) or `hp_frac >= LOW_HP_FRAC` (0.30, 0.31, 0.5, 1.0) returns
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S` (5.0 exactly, so the pulse phase
+  stays at the legacy rate outside the low band and for invalid input);
+  otherwise `depth = low_health_depth_eased(hp_frac)` and the rate is
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S -
+  LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth` (= `5.0 + 2.5 * depth`).
+  Values: `0.75 * LOW_HP_FRAC` (depth 0.15625) -> 5.390625, `0.5 *
+  LOW_HP_FRAC` (depth 0.5) -> 6.25, `0.25 * LOW_HP_FRAC` (depth 0.84375)
+  -> 7.109375, near threshold `0.99 * LOW_HP_FRAC` -> ~5.00074 (within
+  1e-2 of base), near death `0.01 * LOW_HP_FRAC` -> ~7.49926; bounded
+  `5.0..=7.5`, non-increasing as `hp_frac` rises (rate accelerates as
+  health falls), continuous at the threshold, finite, deterministic and
+  pure, in step with the accelerating LowHealth audio warning cadence
+  (#1093: `LOW_HEALTH_WARN_SLOW_S` 2.4 s / `LOW_HEALTH_WARN_FAST_S` 0.8 s
+  in game.rs). Private `vignette_alpha_urgent(hp_frac, flash, t)` right
+  after `vignette_alpha_eased` mirrors it exactly (sanitisation:
+  non-finite hp -> 1.0 clamp 0..=1, non-finite flash -> 0.0 clamp 0..=1,
+  non-finite t -> 0.0; `flash_a = flash * 0.35`; inside
+  `hp_frac < LOW_HP_FRAC && hp_frac > 0.0` `depth =
+  low_health_depth_eased(hp_frac)`, `low_a = (0.10 + 0.22 * depth) *
+  (0.75 + 0.25 * phase.sin())`, else 0; returns
+  `flash_a.max(low_a).clamp(0.0, 0.5)`) except `phase = t *
+  low_health_pulse_rate_rad_per_s(hp_frac)` replaces the fixed `t * 5.0`.
+  Public `vignette_red_tint_urgent(hp_frac, flash, t)` right after
+  `vignette_red_tint_eased` keeps the same guards, flat `VIGNETTE_RED_RGB`
+  outside the low range, flash-dominance weight `pulse * ((low_a -
+  flash_a) / low_a).clamp(0.0, 1.0)` (`low_a` as in
+  `vignette_alpha_urgent`, `pulse = 0.5 + 0.5 * phase.sin()`, weight 0
+  when `low_a <= 0`) and per-channel lerp `VIGNETTE_RED_RGB` ->
+  `VIGNETTE_LOW_PULSE_RGB`, with the accelerated `phase`. Private
+  `vignette_rgba_urgent(hp_frac, hp_flash, shield_flash, t)` right after
+  `vignette_rgba_eased` keeps identical sanitisation, red-vs-blue
+  dominance and shield blue alpha (`(shield_flash * VIGNETTE_SHIELD_ALPHA
+  0.28).clamp(0.0, 0.5)`), with the red branch using
+  `vignette_alpha_urgent` / `vignette_red_tint_urgent` and the blue
+  branch unchanged `[VIGNETTE_BLUE_RGB..., blue_a]`. Parity: outside the
+  low band, at the threshold, dead/negative/non-finite hp and at `t = 0`
+  (both phases zero) the urgent outputs match the eased helpers (rate
+  stays base 5.0); the blue-dominant branch is identical; at deep low HP
+  (`0.25 * LOW_HP_FRAC`) at `t = PI / 10` the urgent phase differs from
+  the base 5.0 rad/s phase so alpha and tint differ from the eased
+  helpers by > 1e-3 (and at the midpoint `0.5 * LOW_HP_FRAC`, rate 6.25,
+  urgent alpha also diverges); all outputs finite and bounded (alpha
+  `0.0..=0.5`, RGB `0.0..=1.0`), guarded, deterministic. `update_hud`
+  now calls `vignette_rgba_urgent(hp_frac, hp_flash, sh_flash, t)` in
+  place of `vignette_rgba_eased` with `hp_flash` / `sh_flash` still from
+  `hud_flash_weight_eased(hud.flash)` /
+  `hud_flash_weight_eased(hud.shield_flash)`, and its inline comment
+  describes the accelerating 5.0 -> 7.5 rad/s tempo via
+  `low_health_pulse_rate_rad_per_s` while the zero-slope depth ramp and
+  red/blue dominance stay unchanged. The eased helpers
+  `vignette_alpha_eased`, `vignette_red_tint_eased` and
+  `vignette_rgba_eased` keep their bodies/signatures unchanged and are
+  marked `#[allow(dead_code)]` as compatibility/test curves; legacy
+  `vignette_alpha`, `vignette_red_tint` and `vignette_rgba` keep their
+  bodies/signatures unchanged under `#[allow(dead_code)]`. Module docs
+  (header sections), `LOW_HP_FRAC` / `LOW_HEALTH_PULSE_*` / VIGNETTE
+  constant docs, helper docs and the inline comment updated; tests
+  `low_health_pulse_rate_eases_with_urgency` and
+  `vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low`
+  added (existing vignette/eased/legacy tests pass unchanged; 1052 tests
+  at merge: 1050 baseline + 2).
   Health/shield damage-trail ghost bars now drain with a cubic-smoothstep
   display ease instead of a linear ramp: `GhostBar` still holds for
   `GHOST_DELAY_S` (0.6 s) after a drop and snaps up immediately on
@@ -4417,6 +4481,60 @@ Working, in the current build:
   tests `gamepad_look_allowed_requires_lock_and_hidden_menu` and
   `gamepad_look_delta_guards_signs_and_when_allowed` added (existing tests
   unchanged; 1050 tests at merge: 1048 baseline + 2).
+- Low-health vignette pulse urgency (#1097): `crates/client/src/hud.rs`
+  adds constants after `LOW_HP_FRAC` (0.30):
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S = 5.0` (base pulse angular rate at the
+  threshold, equal to the legacy fixed 5.0 rad/s, ~1.26 s per cycle) and
+  `LOW_HEALTH_PULSE_URGENT_RAD_PER_S = 7.5` (near death, 50% faster, ~0.84
+  s per cycle), and public pure `low_health_pulse_rate_rad_per_s(hp_frac)
+  -> f32` right after `low_health_depth_eased`: returns
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S` (5.0 exactly) for non-finite input,
+  `hp_frac <= 0.0` (`0.0`, `-0.1`) or `hp_frac >= LOW_HP_FRAC` (0.30,
+  0.31, 0.5, 1.0); else `depth = low_health_depth_eased(hp_frac)` and
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S -
+  LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth` (`5.0 + 2.5 * depth`).
+  Values: `0.75 * LOW_HP_FRAC` -> 5.390625, `0.5 * LOW_HP_FRAC` -> 6.25,
+  `0.25 * LOW_HP_FRAC` -> 7.109375, near threshold `0.99 * LOW_HP_FRAC` ->
+  ~5.00074, near death `0.01 * LOW_HP_FRAC` -> ~7.49926; bounded
+  `5.0..=7.5`, non-increasing as health rises (accelerates as health
+  falls), continuous at the threshold, finite, deterministic, pure; the
+  red vignette now throbs faster as health approaches zero in step with
+  the accelerating LowHealth audio warning cadence (#1093:
+  `LOW_HEALTH_WARN_SLOW_S` 2.4 s / `LOW_HEALTH_WARN_FAST_S` 0.8 s).
+  Private `vignette_alpha_urgent(hp_frac, flash, t)` right after
+  `vignette_alpha_eased` mirrors it exactly (non-finite hp -> 1.0 /
+  flash -> 0.0 / t -> 0.0, clamp 0..=1; `flash_a = flash * 0.35`; inside
+  the low range `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 *
+  phase.sin())`, else 0; returns `flash_a.max(low_a).clamp(0.0, 0.5)`)
+  except `phase = t * low_health_pulse_rate_rad_per_s(hp_frac)` replaces
+  fixed `t * 5.0`. Public `vignette_red_tint_urgent(hp_frac, flash, t)`
+  right after `vignette_red_tint_eased` keeps the same guards, flat
+  `VIGNETTE_RED_RGB` outside the low range, flash-dominance weight
+  `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)` and lerp
+  `VIGNETTE_RED_RGB` -> `VIGNETTE_LOW_PULSE_RGB`, with `pulse = 0.5 + 0.5
+  * phase.sin()` and the accelerated phase. Private
+  `vignette_rgba_urgent(hp_frac, hp_flash, shield_flash, t)` right after
+  `vignette_rgba_eased` keeps identical sanitisation, red/blue dominance
+  and blue alpha `(shield_flash * VIGNETTE_SHIELD_ALPHA 0.28).clamp(0.0,
+  0.5)`, red branch using the urgent helpers, blue branch unchanged
+  `[VIGNETTE_BLUE_RGB..., blue_a]`. Parity: outside the low range, at
+  the threshold, dead/negative/non-finite hp and at `t = 0` urgent and
+  eased helpers match; the blue-dominant branch is identical; at deep low
+  HP (`0.25 * LOW_HP_FRAC`) at `t = PI / 10` the urgent phase differs
+  from the base 5.0 rad/s phase so alpha and tint differ by > 1e-3, and
+  at midpoint `0.5 * LOW_HP_FRAC` (rate 6.25) urgent alpha also diverges;
+  all outputs bounded (alpha 0..=0.5, RGB 0..=1), guarded, deterministic.
+  Runtime `update_hud` calls `vignette_rgba_urgent(hp_frac, hp_flash,
+  sh_flash, t)` in place of `vignette_rgba_eased` (inline comment updated
+  for the accelerating tempo, unchanged zero-slope depth ramp and
+  dominance); `vignette_alpha_eased`, `vignette_red_tint_eased` and
+  `vignette_rgba_eased` stay unchanged under `#[allow(dead_code)]` as
+  compatibility/test curves, legacy helpers unchanged. Module header,
+  constant/helper docs updated; tests
+  `low_health_pulse_rate_eases_with_urgency` and
+  `vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low`
+  added (existing vignette/eased/legacy tests pass unchanged; 1052 tests
+  at merge: 1050 baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
