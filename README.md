@@ -274,7 +274,11 @@ Confirm: `Enter || Space || pad_confirm` runs `action_for(screen,
 selected, 1)` into `pending.0` and counts as `clicked` when the action is
 `Some`, so South/A activates like Enter across Main Play/Settings/Credits/
 Controls/Quit, Settings value +1 and Back rows. Adjust: the keyboard
-ArrowRight/ArrowLeft blocks are unchanged; then `pad_adj =
+ArrowRight/ArrowLeft blocks are unchanged here (since #1155 both are gated
+by `menu_arrow_row_allowed(menu.screen, menu.selected)`, which allows
+Settings value rows 0..=12 only and leaves Main/Credits/Controls arrow
+activation on every row unchanged, so keyboard arrows no longer fire
+Reset 13 or Back 14); then `pad_adj =
 menu_gamepad_adjust(pad_left, pad_right)`; since #1135 the pad branch is
 gated by `gamepad_adjust_allowed(menu.screen)` (true only for
 `MenuScreen::Settings`), and since #1137 also by
@@ -291,7 +295,9 @@ Left/Right (those require explicit A/South confirm, or B/Esc for Back),
 and on Main, Credits, Controls and Hidden it does nothing (never
 activates Main rows or triggers Back; South/A still activates on every
 screen, and keyboard ArrowLeft/ArrowRight still activate Main rows and
-adjust Settings). Hover/click audio semantics are shared and unchanged:
+adjust Settings value rows only -- since #1155 guarded by
+`menu_arrow_row_allowed` so keyboard arrows also skip Reset 13 and Back
+14). Hover/click audio semantics are shared and unchanged:
 one `UiHover` on selection change, one `UiClick` per frame only when an
 activation resolves to a real `MenuAction`, and Back/up-down stay
 silent/ticks-only as before. The Controls screen gained its 18th line
@@ -819,7 +825,11 @@ Hidden rows 0..=12 false; determinism; composition with
 (1083 baseline + 1). The `row <= 10` threshold matches the 13-row
 Settings layout in effect at #1137 (0..=10 value rows, 11 Reset, 12
 Back); #1140 widens it to `row <= 12` with the two new volume rows at
-11/12 and Reset/Back moved to 13/14 (see the #1140 entry below).
+11/12 and Reset/Back moved to 13/14 (see the #1140 entry below). #1137
+only guarded the gamepad D-pad; keyboard ArrowLeft/ArrowRight was left
+unguarded until #1155 added `menu_arrow_row_allowed` (Settings value rows
+0..=12 only, Main/Credits/Controls unchanged, Reset/Back require explicit
+Enter/Space confirm or Esc for Back; see the #1155 entry below).
 
 Gamepad pointer-lock hint in the help overlay (#1139): #1114/#1116 added
 automatic pointer capture and gamepad South (A) recapture, #1126 updated
@@ -1148,6 +1158,48 @@ a gameplay press flips, a menu-open press preserves, two menu-open presses
 in a row do not toggle, the old ungated flip contrast flips, and a gameplay
 press flips back) added; existing tests unchanged; 1098 tests at merge (1097
 baseline + 1; rebased onto 4d70923).
+
+Keyboard ArrowLeft/ArrowRight Settings row guard (#1155): keyboard
+analogue of #1137. `menu_keyboard` in `crates/client/src/menu.rs` ran
+`action_for(menu.screen, menu.selected, ±1)` for keyboard
+ArrowLeft/ArrowRight on any row, so on Settings pressing an arrow while
+Reset to defaults (row 13) was highlighted immediately fired
+ResetDefaults (wiping and saving all settings), and while Back (row 14)
+was highlighted immediately left Settings; #1137 had only guarded the
+gamepad D-pad. Adds documented public pure `menu_arrow_row_allowed(screen:
+MenuScreen, row: usize) -> bool` (~lines 971-976, right after
+`gamepad_adjust_row_allowed` ~line 955): returns true for Main, Credits
+and Controls on any row (their documented Enter/Space/arrow activation
+shortcuts are unchanged), otherwise delegates to
+`gamepad_adjust_row_allowed(screen, row)` (Settings value rows 0..=12
+only -- rows 13 Reset, 14 Back and any row >= 13 are false; Hidden always
+false), so the gamepad guard stays runtime-used. `menu_keyboard` (~lines
+1009, ArrowRight/ArrowLeft blocks ~lines 1068-1086) now gates both blocks
+with `menu_arrow_row_allowed(menu.screen, menu.selected)` (bodies
+unchanged; inline comment added), so keyboard arrows on Settings never
+fire Reset (row 13) or Back (row 14) -- Reset requires explicit
+Enter/Space confirm and Back requires Enter/Space confirm or Esc; the
+Enter/Space/pad_confirm confirm path is unchanged and Back/Esc stays
+silent. The stale inline D-pad comment (~lines 1087-1089) was corrected
+from the old 13-row layout (value rows 0..=10, Reset 11, Back 12) to the
+current 15-row layout: Settings value rows 0..=12; D-pad Left/Right must
+never fire Reset (row 13) or Back (row 14); Main/Credits/Controls
+unchanged. `menu_keyboard` doc comment (~lines 989-1008) and module
+header navigation docs updated. Tests added: `menu_arrow_row_allowed_
+guards_settings_reset_and_back` (~line 7628: Settings 0..=12 true;
+13/14/15/`usize::MAX` false; Main/Credits/Controls 0..=14 true; Hidden
+false; determinism; composition with `gamepad_adjust_row_allowed` --
+Reset 13/Back 14 false for both, volume rows 11/12 true for both, Main
+row 0 keyboard-arrow true while D-pad false) and
+`menu_keyboard_arrows_skip_settings_reset_and_back_rows` (~line 7799:
+headless `keyboard_tick_app` App; Settings Reset 13/Back 14 with
+ArrowLeft/ArrowRight yield pending `None` and no `UiClick`; UI volume row
+11 + ArrowRight -> `Volume(Ui, 1)` and Ambience row 12 + ArrowLeft ->
+`Volume(Ambience, -1)` with `UiClick`; Enter on Reset 13 -> ResetDefaults,
+Enter/Space on Back 14 -> Back, all with `UiClick`; Escape on Reset 13 ->
+silent Back; Main row 0 ArrowRight -> Play, Credits/Controls row 0 arrow
+-> Back with `UiClick`). Existing tests unchanged; 1100 tests at merge
+(1098 baseline + 2; rebased onto b34450e).
 
 ### Test matrices and knobs
 
@@ -1831,7 +1883,9 @@ Working, in the current build:
   by `gamepad_adjust_row_allowed` for Settings value rows only (0..=10
   at #1137, 0..=12 since #1140 with UI/Ambience volume rows 11/12), so
   Reset/Back require explicit A/South or B/Esc confirm; keyboard
-  ArrowLeft/ArrowRight behavior is unchanged), South (A) activates and East (B) backs out of
+  ArrowLeft/ArrowRight is guarded the same way on Settings since #1155
+  via `menu_arrow_row_allowed`, value rows 0..=12 only, Main/Credits/
+  Controls arrow activation unchanged), South (A) activates and East (B) backs out of
   non-Main screens, with the same hover/click audio semantics. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the

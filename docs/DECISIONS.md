@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1153)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1155)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9800,6 +9800,41 @@
   menu-open presses in a row do not toggle, the ungated-flip contrast flips,
   and a gameplay press flips back) added; existing tests unchanged; 1098
   tests at merge (1097 baseline + 1; rebased onto 4d70923).
+- **Keyboard ArrowLeft/ArrowRight Settings row guard (#1155)**: `menu.rs`
+  bug fix, keyboard analogue of #1137 (which had only guarded the gamepad
+  D-pad): `menu_keyboard` ran `action_for(menu.screen, menu.selected, ±1)`
+  for ArrowLeft/ArrowRight on any row, so on Settings an arrow while Reset
+  to defaults (row 13) was highlighted immediately fired ResetDefaults
+  (wiping and saving all settings), and Back (row 14) immediately left
+  Settings. Adds documented public pure `menu_arrow_row_allowed(screen:
+  MenuScreen, row: usize) -> bool` (~lines 971-976, right after
+  `gamepad_adjust_row_allowed`): true for Main/Credits/Controls on any row
+  (documented Enter/Space/arrow activation shortcuts unchanged), otherwise
+  delegates to `gamepad_adjust_row_allowed(screen, row)` (Settings value
+  rows 0..=12 only; rows 13 Reset, 14 Back and any row >= 13 false; Hidden
+  false), keeping the gamepad guard runtime-used; deterministic.
+  `menu_keyboard` (~lines 1068-1086) gates both arrow blocks with
+  `menu_arrow_row_allowed(menu.screen, menu.selected)` (bodies unchanged;
+  inline comment added), so Settings keyboard arrows only adjust value
+  rows 0..=12 and Reset/Back require explicit Enter/Space confirm (Back
+  also Esc); Enter/Space/pad_confirm confirm path unchanged. Stale inline
+  D-pad comment (~lines 1087-1089) fixed from rows 0..=10 / Reset 11 /
+  Back 12 to the current 15-row layout (Settings value rows 0..=12;
+  D-pad Left/Right must never fire Reset 13 or Back 14; Main/Credits/
+  Controls unchanged). `menu_keyboard` doc comment (~lines 989-1008) and
+  module header updated. Tests added:
+  `menu_arrow_row_allowed_guards_settings_reset_and_back` (~line 7628:
+  Settings 0..=12 true; 13/14/15/`usize::MAX` false; Main/Credits/Controls
+  0..=14 true; Hidden false; determinism; composition with
+  `gamepad_adjust_row_allowed`) and
+  `menu_keyboard_arrows_skip_settings_reset_and_back_rows` (~line 7799:
+  headless `keyboard_tick_app` App; Settings Reset 13/Back 14 arrows skip
+  with pending None and no `UiClick`; UI volume row 11 + ArrowRight and
+  Ambience row 12 + ArrowLeft adjust with `UiClick`; Enter/Space confirm
+  Reset/Back with `UiClick`; Esc silent Back; Main row 0 ArrowRight Play,
+  Credits/Controls row 0 arrow Back with `UiClick`); existing tests
+  unchanged; 1100 tests at merge (1098 baseline + 2; rebased onto
+  b34450e).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
