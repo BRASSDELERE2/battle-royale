@@ -2,15 +2,22 @@
 //! pulses deep-red to bright-red-orange when health is low, see
 //! [`health_fill_color`], and the bottom-left health readout text mirrors
 //! the fill's damage-flash / dead / low-HP pulse colour — plain white when
-//! healthy — see [`health_line_color`]; a fresh health damage flash's colour
+//! healthy — see [`health_line_color`]; at runtime the low-health bar/readout
+//! pulse tempo accelerates with urgency via [`health_low_pulse_rate_rad_per_s`]
+//! from [`HEALTH_PULSE_RAD_PER_S`] (6.0 rad/s, ~1.05 s per cycle) at the
+//! threshold toward [`HEALTH_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s, ~0.70 s
+//! per cycle) near death, in step with the accelerating low-health vignette
+//! pulse and LowHealth audio warning, through [`health_fill_color_urgent_at`]
+//! / [`health_line_color_urgent_at`]; a fresh health damage flash's colour
 //! also breathes while it decays, pulsing each sRGB channel between
 //! [`HEALTH_FLASH_COLOR`] (trough) and [`HEALTH_FLASH_PULSE_COLOR`] (warm
 //! crest) at [`HEALTH_FLASH_PULSE_RAD_PER_S`] (10 rad/s, ~0.63 s) via the
-//! pure guarded [`health_flash_tint_at`] helper, and
-//! [`health_fill_color_at`] / [`health_line_color_at`] use that pulse while
-//! the normalized flash exceeds `HEALTH_FLASH_TINT_MIN` and otherwise
-//! delegate to the unchanged [`health_fill_color`] / [`health_line_color`] so
-//! the bar fill and readout pulse together; the shield fill also pulses
+//! pure guarded [`health_flash_tint_at`] helper, and the `*_at` /
+//! `*_urgent_at` runtime helpers use that pulse while the normalized flash
+//! exceeds `HEALTH_FLASH_TINT_MIN` and otherwise pulse the bar fill and
+//! readout together (the legacy [`health_fill_color_at`] /
+//! [`health_line_color_at`] helpers keep the static 6.0 rad/s low-health
+//! pulse for compatibility and tests); the shield fill also pulses
 //! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`],
 //! and a fresh shield hit's flash colour breathes while it decays, pulsing
 //! each sRGB channel between [`SHIELD_FLASH_COLOR`] (trough) and
@@ -99,7 +106,14 @@
 //! [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0 rad/s, ~1.26 s per cycle) at the
 //! threshold rising to [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] (7.5 rad/s,
 //! ~0.84 s per cycle) near death, in step with the accelerating LowHealth
-//! audio reminder cadence. The eased `vignette_rgba_eased` /
+//! audio reminder cadence. Runtime `update_hud` drives the health bar fill
+//! and readout through [`health_fill_color_urgent_at`] /
+//! [`health_line_color_urgent_at`], whose low-health pulse angular rate is
+//! [`health_low_pulse_rate_rad_per_s`]: base [`HEALTH_PULSE_RAD_PER_S`] (6.0
+//! rad/s, ~1.05 s per cycle) at the threshold rising to
+//! [`HEALTH_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s, ~0.70 s per cycle) near
+//! death, so the bar and readout throb in step with the vignette pulse and
+//! LowHealth audio warning. The eased `vignette_rgba_eased` /
 //! `vignette_alpha_eased` / [`vignette_red_tint_eased`] twins and the legacy
 //! pure display helpers remain unchanged for compatibility and tests.
 //!
@@ -825,7 +839,12 @@ pub const FEED_POP_S: f32 = 0.2;
 /// urgency through [`low_health_pulse_rate_rad_per_s`] from
 /// [`LOW_HEALTH_PULSE_BASE_RAD_PER_S`] (5.0 rad/s) at the threshold toward
 /// [`LOW_HEALTH_PULSE_URGENT_RAD_PER_S`] (7.5 rad/s) near death, matching
-/// the accelerating LowHealth audio cadence. The legacy linear vignette
+/// the accelerating LowHealth audio cadence, and the health bar/readout pulse
+/// accelerates the same way through [`health_low_pulse_rate_rad_per_s`] from
+/// [`HEALTH_PULSE_RAD_PER_S`] (6.0 rad/s) to
+/// [`HEALTH_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s) via the runtime
+/// [`health_fill_color_urgent_at`] / [`health_line_color_urgent_at`] helpers.
+/// The legacy linear vignette
 /// helpers stay unchanged for compatibility and tests.
 pub const LOW_HP_FRAC: f32 = 0.30;
 /// Base angular rate (radians per second) of the low-health vignette pulse at
@@ -1142,10 +1161,23 @@ const HEALTH_LOW_COLOR: Color = Color::srgb(0.70, 0.14, 0.10);
 /// Health fill: brighter warning red-orange at the peak of the low-health
 /// pulse.
 const HEALTH_LOW_PULSE_COLOR: Color = Color::srgb(1.0, 0.45, 0.30);
-/// Angular rate (radians per second) of the low-health bar pulse: one full
-/// deep-red -> bright-red-orange -> deep-red cycle takes
-/// `2*PI / 6.0` (~1.05 s).
+/// Angular rate (radians per second) of the low-health bar/readout pulse at
+/// the [`LOW_HP_FRAC`] threshold: one full deep-red -> bright-red-orange ->
+/// deep-red cycle takes `2*PI / 6.0` (~1.05 s). Runtime `update_hud`
+/// accelerates the pulse near death toward
+/// [`HEALTH_LOW_PULSE_URGENT_RAD_PER_S`] via [`health_low_pulse_rate_rad_per_s`]
+/// (in step with the accelerating low-health vignette pulse and LowHealth
+/// audio warning cadence); outside the low-health band (and for invalid
+/// input) the pulse phase stays at this base rate.
 const HEALTH_PULSE_RAD_PER_S: f32 = 6.0;
+/// Urgent angular rate (radians per second) of the low-health bar/readout
+/// pulse near death: 9.0 rad/s (50% faster than [`HEALTH_PULSE_RAD_PER_S`],
+/// ~0.70 s per cycle), so the health bar fill and readout throb faster as
+/// health approaches zero, in step with the accelerating low-health vignette
+/// pulse and LowHealth audio warning cadence. Reached through
+/// [`health_low_pulse_rate_rad_per_s`] using the cubic smoothstep urgency
+/// depth [`low_health_depth_eased`].
+pub const HEALTH_LOW_PULSE_URGENT_RAD_PER_S: f32 = 9.0;
 /// Health fill: normal healthy green.
 const HEALTH_NORMAL_COLOR: Color = Color::srgb(0.25, 0.85, 0.35);
 /// Big ammo counter: warm amber while reloading (`local.reloading > 0`).
@@ -3318,6 +3350,30 @@ pub fn low_health_pulse_rate_rad_per_s(hp_frac: f32) -> f32 {
     let depth = low_health_depth_eased(hp_frac);
     LOW_HEALTH_PULSE_BASE_RAD_PER_S
         + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S - LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth
+}
+
+/// Angular rate (radians per second) of the low-health health bar/readout
+/// pulse at health fraction `hp_frac`, accelerating with urgency in step with
+/// [`low_health_pulse_rate_rad_per_s`].
+///
+/// Returns [`HEALTH_PULSE_RAD_PER_S`] (6.0, the legacy base rate) exactly for
+/// non-finite input, at or below zero health and at or above [`LOW_HP_FRAC`]
+/// (dead, at-threshold or healthy: the pulse phase stays at the base tempo).
+/// Inside the low-health band the rate is `HEALTH_PULSE_RAD_PER_S +
+/// (HEALTH_LOW_PULSE_URGENT_RAD_PER_S - HEALTH_PULSE_RAD_PER_S) * depth`
+/// (= `6.0 + 3.0 * depth`), where `depth = low_health_depth_eased(hp_frac)`
+/// is the cubic smoothstep urgency depth: continuous at the threshold (depth
+/// zero), `0.75 * LOW_HP_FRAC` -> `6.46875`, `0.5 * LOW_HP_FRAC` -> `7.5`,
+/// `0.25 * LOW_HP_FRAC` -> `8.53125`, approaching `9.0` near zero health.
+/// Always bounded `6.0..=9.0`, non-increasing as `hp_frac` rises (faster as
+/// health falls), deterministic and pure. Runtime `update_hud` uses this
+/// through [`health_fill_color_urgent_at`] / [`health_line_color_urgent_at`].
+pub fn health_low_pulse_rate_rad_per_s(hp_frac: f32) -> f32 {
+    if !hp_frac.is_finite() || hp_frac <= 0.0 || hp_frac >= LOW_HP_FRAC {
+        return HEALTH_PULSE_RAD_PER_S;
+    }
+    let depth = low_health_depth_eased(hp_frac);
+    HEALTH_PULSE_RAD_PER_S + (HEALTH_LOW_PULSE_URGENT_RAD_PER_S - HEALTH_PULSE_RAD_PER_S) * depth
 }
 
 /// Red vignette alpha: damage flash decays in `flash`; below the low-HP
@@ -6888,13 +6944,18 @@ pub fn health_flash_tint_at(t: f32) -> Color {
     )
 }
 
-/// Health bar fill colour with a breathing fresh-damage flash: normalizes
+/// Health bar fill colour with a breathing fresh-damage flash and the legacy
+/// static-tempo low-health pulse: normalizes
 /// `hp_flash` exactly like [`health_fill_color`] (non-finite -> 0.0, clamp
 /// 0..=1); while it exceeds `HEALTH_FLASH_TINT_MIN` returns
 /// [`health_flash_tint_at`]`(t)` (the pulsing flash colour), otherwise
 /// delegates to the unchanged [`health_fill_color`]`(hp_frac, flash, t)` so
 /// the empty/low-HP pulse and normal green are preserved exactly. Always
-/// opaque, finite, deterministic. Pure.
+/// opaque, finite, deterministic. Pure. Compatibility helper kept unchanged
+/// for compatibility and tests; runtime `update_hud` uses
+/// [`health_fill_color_urgent_at`], whose low-health pulse accelerates with
+/// urgency.
+#[allow(dead_code)] // legacy static-tempo runtime helper kept for compatibility and tests; runtime uses health_fill_color_urgent_at
 pub fn health_fill_color_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
     let flash = if hp_flash.is_finite() {
         hp_flash.clamp(0.0, 1.0)
@@ -6907,12 +6968,64 @@ pub fn health_fill_color_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
     health_fill_color(hp_frac, flash, t)
 }
 
-/// Bottom-left health readout colour with a breathing fresh-damage flash:
-/// normalizes `hp_flash` like [`health_line_color`]; while it exceeds
-/// `HEALTH_FLASH_TINT_MIN` returns [`health_flash_tint_at`]`(t)` (pulsing in
-/// sync with [`health_fill_color_at`]), otherwise delegates to the unchanged
+/// Health bar fill colour with a breathing fresh-damage flash and an urgent,
+/// accelerating low-health pulse: normalizes `hp_flash` exactly like
+/// [`health_fill_color_at`] (non-finite -> 0.0, clamp 0..=1); while it
+/// exceeds `HEALTH_FLASH_TINT_MIN` returns [`health_flash_tint_at`]`(t)`
+/// unchanged (the fresh-damage flash pulse stays at
+/// [`HEALTH_FLASH_PULSE_RAD_PER_S`] and is not urgency-warped). Otherwise
+/// mirrors [`health_fill_color`]`(hp_frac, flash, t)` sanitisation and
+/// branches (non-finite fraction -> full 1.0, clamp 0..=1; empty -> deep red
+/// [`HEALTH_LOW_COLOR`]; at or above [`LOW_HP_FRAC`] -> normal green
+/// [`HEALTH_NORMAL_COLOR`]), except the low-health pulse phase uses
+/// [`health_low_pulse_rate_rad_per_s`]`(f)` so `s = 0.5 + 0.5 * sin(t *
+/// rate)` accelerates from 6.0 rad/s at the threshold toward 9.0 rad/s near
+/// death in step with the low-health vignette pulse and LowHealth audio
+/// warning. Identical to [`health_fill_color_at`] outside the low-health
+/// band and for non-finite inputs; at t = 0 low band starts at the channel
+/// midpoint. Always opaque, finite, deterministic. Pure.
+pub fn health_fill_color_urgent_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
+    let flash = if hp_flash.is_finite() {
+        hp_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if flash > HEALTH_FLASH_TINT_MIN {
+        return health_flash_tint_at(t);
+    }
+    let f = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if f <= 0.0 {
+        return HEALTH_LOW_COLOR;
+    }
+    if f >= LOW_HP_FRAC {
+        return HEALTH_NORMAL_COLOR;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * health_low_pulse_rate_rad_per_s(f)).sin();
+    let lo = HEALTH_LOW_COLOR.to_srgba();
+    let hi = HEALTH_LOW_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+        1.0,
+    )
+}
+
+/// Bottom-left health readout colour with a breathing fresh-damage flash and
+/// the legacy static-tempo low-health pulse: normalizes `hp_flash` like
+/// [`health_line_color`]; while it exceeds `HEALTH_FLASH_TINT_MIN` returns
+/// [`health_flash_tint_at`]`(t)` (pulsing in sync with
+/// [`health_fill_color_at`]), otherwise delegates to the unchanged
 /// [`health_line_color`]`(hp_frac, flash, t)` so dead/low-HP/white readout
 /// colours are preserved exactly. Always opaque, finite, deterministic. Pure.
+/// Compatibility helper kept unchanged for compatibility and tests; runtime
+/// `update_hud` uses [`health_line_color_urgent_at`].
+#[allow(dead_code)] // legacy static-tempo runtime helper kept for compatibility and tests; runtime uses health_line_color_urgent_at
 pub fn health_line_color_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
     let flash = if hp_flash.is_finite() {
         hp_flash.clamp(0.0, 1.0)
@@ -6923,6 +7036,51 @@ pub fn health_line_color_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
         return health_flash_tint_at(t);
     }
     health_line_color(hp_frac, flash, t)
+}
+
+/// Bottom-left health readout colour with a breathing fresh-damage flash and
+/// an urgent, accelerating low-health pulse: normalizes `hp_flash` exactly
+/// like [`health_line_color_at`]; while it exceeds `HEALTH_FLASH_TINT_MIN`
+/// returns [`health_flash_tint_at`]`(t)` (pulsing in sync with
+/// [`health_fill_color_urgent_at`]; the fresh-damage flash pulse stays at
+/// [`HEALTH_FLASH_PULSE_RAD_PER_S`] and is not urgency-warped). Otherwise
+/// mirrors [`health_line_color`]`(hp_frac, flash, t)` sanitisation and
+/// branches (non-finite fraction -> full 1.0, clamp 0..=1; empty -> deep red
+/// [`HEALTH_LOW_COLOR`]; at or above [`LOW_HP_FRAC`] -> plain white
+/// [`Color::WHITE`]), except the low-health pulse phase uses
+/// [`health_low_pulse_rate_rad_per_s`]`(f)` so `s = 0.5 + 0.5 * sin(t *
+/// rate)` accelerates from 6.0 rad/s at the threshold toward 9.0 rad/s near
+/// death, matching [`health_fill_color_urgent_at`]'s low pulse timing
+/// exactly. Always opaque, finite, deterministic. Pure.
+pub fn health_line_color_urgent_at(hp_frac: f32, hp_flash: f32, t: f32) -> Color {
+    let flash = if hp_flash.is_finite() {
+        hp_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if flash > HEALTH_FLASH_TINT_MIN {
+        return health_flash_tint_at(t);
+    }
+    let f = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if f <= 0.0 {
+        return HEALTH_LOW_COLOR;
+    }
+    if f >= LOW_HP_FRAC {
+        return Color::WHITE;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * health_low_pulse_rate_rad_per_s(f)).sin();
+    let lo = HEALTH_LOW_COLOR.to_srgba();
+    let hi = HEALTH_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+    )
 }
 
 /// Suffix appended to the ammo subline when the reload reminder should
@@ -8476,8 +8634,11 @@ fn update_hud(
     // Health fill breathes warm red to brighter red-orange while a damage
     // flash is fresh (eased display weight hp_flash above
     // HEALTH_FLASH_TINT_MIN, so a raw flash of 0.1 settles early), and
-    // otherwise pulses deep red to bright warning red-orange when low.
-    let hp_color = health_fill_color_at(hp_frac, hp_flash, t);
+    // otherwise pulses deep red to bright warning red-orange when low; that
+    // low-health pulse accelerates as health falls via
+    // health_low_pulse_rate_rad_per_s (6.0 -> 9.0 rad/s), in step with the
+    // accelerating vignette pulse and LowHealth audio warning.
+    let hp_color = health_fill_color_urgent_at(hp_frac, hp_flash, t);
     // Shield fill breathes icy blue to icy-white while a shield hit is fresh
     // (eased display weight sh_flash above SHIELD_FLASH_TINT_MIN, so a raw
     // flash of 0.1 settles early); otherwise it pulses deep-blue to
@@ -8830,11 +8991,12 @@ fn update_hud(
             }
             // Per-frame (not gated on the ~0.1 s text refresh) so the pulsing
             // damage flash and low-HP pulse animate smoothly while the
-            // readout stays cached; hp_flash is the smoothstep-eased display
-            // weight of the raw linearly decaying hud.flash timer
+            // readout stays cached; the low-HP pulse accelerates with urgency
+            // in step with the health fill; hp_flash is the smoothstep-eased
+            // display weight of the raw linearly decaying hud.flash timer
             // (hud_flash_weight_eased), shared with the fill and vignette.
             if let Some(mut c) = color {
-                c.0 = health_line_color_at(hp_frac, hp_flash, t);
+                c.0 = health_line_color_urgent_at(hp_frac, hp_flash, t);
             }
         } else if ammo.is_some() {
             if let Some(s) = &ammo_line
@@ -25537,6 +25699,274 @@ mod tests {
             health_flash_tint_at(crest_t),
             1e-6
         ));
+    }
+
+    #[test]
+    fn health_low_pulse_rate_eases_with_urgency() {
+        let base = HEALTH_PULSE_RAD_PER_S;
+        let urgent = HEALTH_LOW_PULSE_URGENT_RAD_PER_S;
+        let low = LOW_HP_FRAC;
+        assert!((base - 6.0).abs() <= 1e-6, "base={base}");
+        assert!((urgent - 9.0).abs() <= 1e-6, "urgent={urgent}");
+        assert!(urgent > base, "urgent={urgent} base={base}");
+        assert!((low - 0.30).abs() <= 1e-6, "low={low}");
+        // Non-finite, dead and healthy/at-threshold inputs keep the base rate.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let r = health_low_pulse_rate_rad_per_s(bad);
+            assert_eq!(r, base, "bad={bad}");
+        }
+        for hp in [0.0f32, -0.1] {
+            let r = health_low_pulse_rate_rad_per_s(hp);
+            assert_eq!(r, base, "hp={hp}");
+        }
+        for hp in [low, low + 0.01, 0.5, 1.0] {
+            let r = health_low_pulse_rate_rad_per_s(hp);
+            assert_eq!(r, base, "hp={hp}");
+        }
+        // Low band: cubic smoothstep ease from base toward urgent.
+        let near_threshold = health_low_pulse_rate_rad_per_s(low * 0.99);
+        assert!(
+            near_threshold >= base && near_threshold <= base + 1e-2,
+            "near_threshold={near_threshold}"
+        );
+        let r75 = health_low_pulse_rate_rad_per_s(low * 0.75);
+        assert!((r75 - 6.46875).abs() <= 1e-5, "r75={r75}");
+        let r50 = health_low_pulse_rate_rad_per_s(low * 0.5);
+        assert!((r50 - 7.5).abs() <= 1e-5, "r50={r50}");
+        let r25 = health_low_pulse_rate_rad_per_s(low * 0.25);
+        assert!((r25 - 8.53125).abs() <= 1e-5, "r25={r25}");
+        let near_death = health_low_pulse_rate_rad_per_s(low * 0.01);
+        assert!(
+            near_death >= urgent - 1e-2 && near_death <= urgent + 1e-6,
+            "near_death={near_death}"
+        );
+        // Sweep the low band: finite, bounded, non-increasing as hp rises.
+        let mut prev = f32::INFINITY;
+        for i in 1..=100 {
+            let hp = low * i as f32 / 100.0;
+            let r = health_low_pulse_rate_rad_per_s(hp);
+            assert!(r.is_finite(), "hp={hp} r={r}");
+            assert!(r >= base - 1e-5 && r <= urgent + 1e-5, "hp={hp} r={r}");
+            assert!(r <= prev + 1e-6, "hp={hp} r={r} rose above prev={prev}");
+            prev = r;
+        }
+        // Deterministic.
+        let a = health_low_pulse_rate_rad_per_s(low * 0.37);
+        let b = health_low_pulse_rate_rad_per_s(low * 0.37);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn health_colors_urgent_match_base_and_pulse_faster_when_low() {
+        use std::f32::consts::PI;
+        let low = LOW_HP_FRAC;
+        let base = HEALTH_PULSE_RAD_PER_S;
+        let crest_t = PI / (2.0 * base);
+        // Parity outside the low-health band and for non-finite fractions.
+        for hp in [
+            0.0f32,
+            -0.1,
+            low,
+            low * 1.5,
+            1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for t in [0.0f32, 0.31, crest_t] {
+                let fill_a = health_fill_color_urgent_at(hp, 0.0, t);
+                let fill_b = health_fill_color_at(hp, 0.0, t);
+                assert!(
+                    srgba_close(fill_a, fill_b, 1e-6),
+                    "fill hp={hp} t={t} a={fill_a:?} b={fill_b:?}"
+                );
+                let line_a = health_line_color_urgent_at(hp, 0.0, t);
+                let line_b = health_line_color_at(hp, 0.0, t);
+                assert!(
+                    srgba_close(line_a, line_b, 1e-6),
+                    "line hp={hp} t={t} a={line_a:?} b={line_b:?}"
+                );
+            }
+        }
+        // Fresh-damage flash branch stays on the 10 rad/s flash pulse.
+        for flash in [0.2f32, 1.0] {
+            for t in [0.0f32, 0.31, crest_t] {
+                let tint = health_flash_tint_at(t);
+                let fill = health_fill_color_urgent_at(low * 0.25, flash, t);
+                assert!(
+                    srgba_close(fill, tint, 1e-6),
+                    "fill flash={flash} t={t} fill={fill:?} tint={tint:?}"
+                );
+                let line = health_line_color_urgent_at(low * 0.25, flash, t);
+                assert!(
+                    srgba_close(line, tint, 1e-6),
+                    "line flash={flash} t={t} line={line:?} tint={tint:?}"
+                );
+            }
+        }
+        // At t = 0 deep low health matches the static helpers (phase 0).
+        let deep = low * 0.25;
+        assert!(srgba_close(
+            health_fill_color_urgent_at(deep, 0.0, 0.0),
+            health_fill_color(deep, 0.0, 0.0),
+            1e-6
+        ));
+        assert!(srgba_close(
+            health_line_color_urgent_at(deep, 0.0, 0.0),
+            health_line_color(deep, 0.0, 0.0),
+            1e-6
+        ));
+        let total_diff = |a: Color, b: Color| -> f32 {
+            let (a, b) = (a.to_srgba(), b.to_srgba());
+            (a.red - b.red).abs()
+                + (a.green - b.green).abs()
+                + (a.blue - b.blue).abs()
+                + (a.alpha - b.alpha).abs()
+        };
+        // At the legacy base crest time the urgent pulse has shifted phase.
+        let urgent_fill = health_fill_color_urgent_at(deep, 0.0, crest_t);
+        let legacy_fill = health_fill_color_at(deep, 0.0, crest_t);
+        assert!(
+            total_diff(urgent_fill, legacy_fill) > 1e-3,
+            "fill urgent={urgent_fill:?} legacy={legacy_fill:?}"
+        );
+        let urgent_line = health_line_color_urgent_at(deep, 0.0, crest_t);
+        let legacy_line = health_line_color_at(deep, 0.0, crest_t);
+        assert!(
+            total_diff(urgent_line, legacy_line) > 1e-3,
+            "line urgent={urgent_line:?} legacy={legacy_line:?}"
+        );
+        // Midpoint rate 7.5 differs from base 6.0 at the base crest time too.
+        let mid_fill = health_fill_color_urgent_at(low * 0.5, 0.0, crest_t);
+        let mid_legacy = health_fill_color_at(low * 0.5, 0.0, crest_t);
+        assert!(
+            total_diff(mid_fill, mid_legacy) > 1e-3,
+            "mid urgent={mid_fill:?} legacy={mid_legacy:?}"
+        );
+        // Deep and mid urgent outputs stay finite, opaque and in palette.
+        let lo = HEALTH_LOW_COLOR.to_srgba();
+        let hi = HEALTH_LOW_PULSE_COLOR.to_srgba();
+        let check_bounded = |c: Color, alpha_opaque: bool, label: &str| {
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "{label}: non-finite {c:?}"
+            );
+            if alpha_opaque {
+                assert!((c.alpha - 1.0).abs() <= 1e-6, "{label}: alpha {}", c.alpha);
+            }
+            for (ch, a, b) in [
+                (c.red, lo.red.min(hi.red), lo.red.max(hi.red)),
+                (c.green, lo.green.min(hi.green), lo.green.max(hi.green)),
+                (c.blue, lo.blue.min(hi.blue), lo.blue.max(hi.blue)),
+            ] {
+                assert!(
+                    (0.0..=1.0 + 1e-5).contains(&ch),
+                    "{label}: channel out of range {ch}"
+                );
+                assert!(
+                    ch >= a - 1e-5 && ch <= b + 1e-5,
+                    "{label}: channel {ch} outside palette {a}..={b}"
+                );
+            }
+        };
+        for hp in [deep, low * 0.5] {
+            for t in [0.0f32, 0.17, 0.5, 1.3, 2.7] {
+                check_bounded(
+                    health_fill_color_urgent_at(hp, 0.0, t),
+                    true,
+                    &format!("fill hp={hp} t={t}"),
+                );
+                check_bounded(
+                    health_line_color_urgent_at(hp, 0.0, t),
+                    true,
+                    &format!("line hp={hp} t={t}"),
+                );
+                let line = health_line_color_urgent_at(hp, 0.0, t).to_srgba();
+                assert!(
+                    (line.alpha - 1.0).abs() <= 1e-6,
+                    "line hp={hp} t={t} alpha={}",
+                    line.alpha
+                );
+            }
+        }
+        // Guards: non-finite t/hp/flash keep outputs finite and bounded.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check_bounded(
+                health_fill_color_urgent_at(deep, 0.0, bad_t),
+                true,
+                &format!("fill bad_t={bad_t}"),
+            );
+            check_bounded(
+                health_line_color_urgent_at(deep, 0.0, bad_t),
+                true,
+                &format!("line bad_t={bad_t}"),
+            );
+        }
+        for bad_hp in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [0.0f32, 0.37, crest_t] {
+                let fill = health_fill_color_urgent_at(bad_hp, 0.0, t).to_srgba();
+                assert!(
+                    fill.red.is_finite()
+                        && fill.green.is_finite()
+                        && fill.blue.is_finite()
+                        && (fill.alpha - 1.0).abs() <= 1e-6,
+                    "fill bad_hp={bad_hp} t={t} {fill:?}"
+                );
+                let line = health_line_color_urgent_at(bad_hp, 0.0, t).to_srgba();
+                assert!(
+                    line.red.is_finite()
+                        && line.green.is_finite()
+                        && line.blue.is_finite()
+                        && (line.alpha - 1.0).abs() <= 1e-6,
+                    "line bad_hp={bad_hp} t={t} {line:?}"
+                );
+            }
+        }
+        for bad_flash in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check_bounded(
+                health_fill_color_urgent_at(deep, bad_flash, 0.37),
+                true,
+                &format!("fill bad_flash={bad_flash}"),
+            );
+            check_bounded(
+                health_line_color_urgent_at(deep, bad_flash, 0.37),
+                true,
+                &format!("line bad_flash={bad_flash}"),
+            );
+        }
+        // Sweep the low band over time: finite, opaque, RGB in 0..=1.
+        for i in 1..=19 {
+            let hp = i as f32 / 20.0 * low;
+            for t in [0.0f32, 0.17, 0.5, 1.3, 2.7] {
+                check_bounded(
+                    health_fill_color_urgent_at(hp, 0.0, t),
+                    true,
+                    &format!("sweep fill hp={hp} t={t}"),
+                );
+                check_bounded(
+                    health_line_color_urgent_at(hp, 0.0, t),
+                    true,
+                    &format!("sweep line hp={hp} t={t}"),
+                );
+            }
+        }
+        // Deterministic bits for all channels.
+        for (a, b) in [
+            (
+                health_fill_color_urgent_at(deep, 0.0, 0.37).to_srgba(),
+                health_fill_color_urgent_at(deep, 0.0, 0.37).to_srgba(),
+            ),
+            (
+                health_line_color_urgent_at(deep, 0.0, 0.37).to_srgba(),
+                health_line_color_urgent_at(deep, 0.0, 0.37).to_srgba(),
+            ),
+        ] {
+            assert_eq!(a.red.to_bits(), b.red.to_bits());
+            assert_eq!(a.green.to_bits(), b.green.to_bits());
+            assert_eq!(a.blue.to_bits(), b.blue.to_bits());
+            assert_eq!(a.alpha.to_bits(), b.alpha.to_bits());
+        }
     }
 
     fn srgba_midpoint(lo: Color, hi: Color) -> Color {
