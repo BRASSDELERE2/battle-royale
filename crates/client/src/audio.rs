@@ -12,13 +12,17 @@
 //!   [`audio_toast_tint_rgb`] (warm coral muted, green on, cyan debug on,
 //!   cool grey debug off), whose fade-out envelope eases via cubic smoothstep
 //!   ([`audio_toast_alpha_eased`]) and carries a gentle
-//!   breathing alpha pulse, [`audio_toast_pulse_alpha_eased`] (the legacy
-//!   linear [`audio_toast_alpha`] and [`audio_toast_pulse_alpha`] helpers
-//!   remain unchanged for compatibility and tests), whose tint gently
-//!   brightens toward white in sync with that pulse via
-//!   [`audio_toast_tint_at`] (pull [`AUDIO_TOAST_TINT_CREST_PULL`]` = 0.35`:
-//!   base tint unchanged at the trough, 35% lighter toward white at the
-//!   crest; non-finite time returns the base tint), and whose font size
+//!   breathing alpha pulse, [`audio_toast_pulse_alpha_breath_eased`] (the
+//!   breathing phase is also shaped by cubic smoothstep so the pulse has zero
+//!   slope at crest and trough and faster shoulders; the legacy
+//!   [`audio_toast_alpha`], [`audio_toast_pulse_alpha_eased`] and
+//!   [`audio_toast_pulse_alpha`] helpers remain unchanged for compatibility
+//!   and tests), whose tint gently brightens toward white in sync with that
+//!   pulse via [`audio_toast_tint_at_eased`] (smoothstep-eased breath phase;
+//!   pull [`AUDIO_TOAST_TINT_CREST_PULL`]` = 0.35`: base tint unchanged at the
+//!   trough, 35% lighter toward white at the crest; non-finite time returns
+//!   the base tint; legacy [`audio_toast_tint_at`] stays unchanged for
+//!   compatibility and tests), and whose font size
 //!   pops at arm time from the 18 px base up to 21.96 px (factor 1.22,
 //!   settling back to the base on an eased quadratic curve over
 //!   [`AUDIO_TOAST_POP_S`], [`audio_toast_font_size_eased`])). Simultaneously
@@ -1801,12 +1805,16 @@ pub const AUDIO_TOAST_FADE_S: f32 = 0.4;
 
 /// Trough opacity factor of the audio toggle toast's breathing pulse: while
 /// visible, the toast alpha oscillates between `AUDIO_TOAST_PULSE_MIN` times
-/// and `1.0` times the fade envelope [`audio_toast_alpha`].
+/// and `1.0` times the fade envelope [`audio_toast_alpha_eased`] (runtime)
+/// or the legacy [`audio_toast_alpha`].
 pub const AUDIO_TOAST_PULSE_MIN: f32 = 0.78;
 
 /// Angular rate of the audio toggle toast's breathing pulse, in radians per
-/// second. The pulse uses `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)`,
-/// so the factor is `AUDIO_TOAST_PULSE_MIN` at `s = 0` and `1.0` at `s = 1`.
+/// second. The raw pulse phase is
+/// `s = 0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)` (so the factor is
+/// `AUDIO_TOAST_PULSE_MIN` at `s = 0` and `1.0` at `s = 1`); the runtime
+/// breath helpers shape that phase through cubic smoothstep while the legacy
+/// raw-phase helpers use it directly.
 pub const AUDIO_TOAST_PULSE_RAD_PER_S: f32 = 6.0;
 
 /// Base font size (px) of the audio toggle confirmation toast; also the
@@ -1868,7 +1876,9 @@ pub const AUDIO_TOAST_DEFAULT_RGB: [f32; 3] = [1.0, 1.0, 1.0];
 
 /// Fractional pull of each audio-toast channel toward white at the crest of
 /// its breathing pulse: the tint lightens by 35% toward `[1.0, 1.0, 1.0]` in
-/// sync with [`audio_toast_pulse_alpha`] via [`audio_toast_tint_at`].
+/// sync with the breathing pulse via the runtime
+/// [`audio_toast_tint_at_eased`] (or the legacy raw-phase
+/// [`audio_toast_tint_at`]).
 pub const AUDIO_TOAST_TINT_CREST_PULL: f32 = 0.35;
 
 /// Text shown in the audio toast after F7 toggles master mute.
@@ -1954,6 +1964,33 @@ pub fn audio_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
     let tt = if t.is_finite() { t } else { 0.0 };
     let s = 0.5 + 0.5 * (tt * AUDIO_TOAST_PULSE_RAD_PER_S).sin();
     base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * s)
+}
+
+/// Breathing-phase eased animated alpha for the audio toggle confirmation
+/// toast, used by the runtime toast system: the cubic-smoothstep fade
+/// envelope [`audio_toast_alpha_eased`]`(timer)` multiplied by a breathing
+/// factor in [`AUDIO_TOAST_PULSE_MIN`, 1.0] whose raw phase
+/// `w = (0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is shaped by the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, so the
+/// pulse has zero slope at the crest and trough and faster shoulders than the
+/// legacy raw-sine phase. Midpoint `w = 0.5` stays `e = 0.5`, non-finite `t`
+/// uses `0.0` (the same midpoint factor), and crest/trough/crossings match
+/// the legacy [`audio_toast_pulse_alpha_eased`] curve. Returns `0.0` exactly
+/// when the envelope is zero (hidden/expired/invalid), respects the eased
+/// fade tail, is bounded `0.0..=1.0`, periodic with
+/// `TAU / AUDIO_TOAST_PULSE_RAD_PER_S`, finite and deterministic. The legacy
+/// raw-phase helpers [`audio_toast_pulse_alpha_eased`] and
+/// [`audio_toast_pulse_alpha`] stay unchanged for compatibility and tests.
+/// Pure.
+pub fn audio_toast_pulse_alpha_breath_eased(timer: f32, t: f32) -> f32 {
+    let base = audio_toast_alpha_eased(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * AUDIO_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (AUDIO_TOAST_PULSE_MIN + (1.0 - AUDIO_TOAST_PULSE_MIN) * e)
 }
 
 /// Font size (px) for the audio toggle toast at remaining `timer`
@@ -2175,6 +2212,37 @@ pub fn audio_toast_tint_at(text: &str, t: f32) -> [f32; 3] {
     ]
 }
 
+/// Breathing-phase eased text tint RGB for the audio toggle toast line `text`
+/// at time `t` seconds, used by the runtime toast system: the base message
+/// tint [`audio_toast_tint_rgb`]`(text)` gently brightens toward white
+/// `[1.0, 1.0, 1.0]` in sync with
+/// [`audio_toast_pulse_alpha_breath_eased`]. The raw pulse phase
+/// `w = (0.5 + 0.5 * sin(t * AUDIO_TOAST_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is shaped by the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, giving
+/// zero slope at crest and trough and faster shoulders, and each channel is
+/// `base + (1.0 - base) * AUDIO_TOAST_TINT_CREST_PULL * e`. At the pulse
+/// trough the base tint is unchanged, at the crest it is 35% lighter, and at
+/// crossings/`t = 0` the midpoint is preserved, matching the legacy
+/// [`audio_toast_tint_at`] curve at those points. Non-finite `t` returns the
+/// base tint exactly. Always finite, every channel in `0.0..=1.0`, periodic
+/// with `TAU / AUDIO_TOAST_PULSE_RAD_PER_S`, deterministic. The legacy
+/// raw-phase [`audio_toast_tint_at`] stays unchanged for compatibility and
+/// tests. Pure.
+pub fn audio_toast_tint_at_eased(text: &str, t: f32) -> [f32; 3] {
+    let base = audio_toast_tint_rgb(text);
+    if !t.is_finite() {
+        return base;
+    }
+    let w = (0.5 + 0.5 * (t * AUDIO_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = AUDIO_TOAST_TINT_CREST_PULL * e;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
 /// State of the bottom-centre audio toggle confirmation toast. `timer` is
 /// the remaining lifetime in seconds (0 means hidden); `text` is the line to
 /// show when visible.
@@ -2221,11 +2289,15 @@ fn spawn_audio_toast(mut commands: Commands) {
 
 /// Update: count down the toast timer, show the pooled text node with the
 /// armed line while visible, tint it per state with a gentle brush toward
-/// white synced to the pulse via [`audio_toast_tint_at`],
+/// white synced to the pulse via the smoothstep-eased breath helper
+/// [`audio_toast_tint_at_eased`],
 /// fade its alpha out over the final [`AUDIO_TOAST_FADE_S`] seconds on a
 /// cubic-smoothstep eased curve with a
-/// gentle breathing alpha pulse ([`audio_toast_pulse_alpha_eased`]) driven by
-/// elapsed time (the legacy linear [`audio_toast_pulse_alpha`] helper stays
+/// gentle breathing alpha pulse ([`audio_toast_pulse_alpha_breath_eased`],
+/// whose breathing phase and tint breath are shaped by cubic smoothstep for
+/// zero slope at crest/trough and faster shoulders) driven by elapsed time
+/// (the legacy raw-phase [`audio_toast_pulse_alpha_eased`],
+/// [`audio_toast_pulse_alpha`] and [`audio_toast_tint_at`] helpers stay
 /// unchanged for compatibility and tests), pop its font size at arm time
 /// ([`audio_toast_font_size_eased`], 18 px up to ~22 px easing back to 18 px
 /// on a quadratic curve over [`AUDIO_TOAST_POP_S`]), and drive the synced
@@ -2262,14 +2334,16 @@ fn update_audio_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = audio_toast_pulse_alpha_eased(toast.timer, t);
+    // Runtime uses the smoothstep-eased breath helpers; the legacy raw-phase
+    // helpers stay unchanged for compatibility and tests.
+    let alpha = audio_toast_pulse_alpha_breath_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
-    let tint = audio_toast_tint_at(&toast.text, t);
+    let tint = audio_toast_tint_at_eased(&toast.text, t);
     let next_size = FontSize::Px(
         audio_toast_font_size_eased(toast.timer) * audio_toast_exit_shrink_scale_eased(toast.timer),
     );
@@ -3668,6 +3742,83 @@ mod tests {
     }
 
     #[test]
+    fn audio_toast_pulse_breath_eased_matches_legacy_and_bounds() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        let pmin = AUDIO_TOAST_PULSE_MIN;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let half_t = PI / rate;
+        // Shoulders where the raw phase is 0.75 (ascending) and 0.25
+        // (descending); smoothstep pushes them further toward the extremes.
+        let upper_t = (PI / 6.0) / rate;
+        let lower_t = (7.0 * PI / 6.0) / rate;
+
+        for timer in [AUDIO_TOAST_S, 0.5, 0.1, 0.0, f32::NAN] {
+            let base = audio_toast_alpha_eased(timer);
+            if base <= 0.0 {
+                for t in [0.0, crest_t, trough_t, upper_t, lower_t, f32::NAN] {
+                    assert_eq!(audio_toast_pulse_alpha_breath_eased(timer, t), 0.0);
+                    assert_eq!(audio_toast_pulse_alpha_eased(timer, t), 0.0);
+                }
+                continue;
+            }
+            // Crest, trough and zero crossings match the legacy raw-phase
+            // helper exactly (within float tolerance).
+            for t in [0.0, half_t, crest_t, trough_t] {
+                let breath = audio_toast_pulse_alpha_breath_eased(timer, t);
+                let legacy = audio_toast_pulse_alpha_eased(timer, t);
+                assert!(
+                    (breath - legacy).abs() < 1e-6,
+                    "parity mismatch at timer {timer}, t {t}: {breath} vs {legacy}"
+                );
+            }
+            // Upper shoulder: smoothstep rises faster than the raw phase,
+            // still bounded by the envelope.
+            let upper = audio_toast_pulse_alpha_breath_eased(timer, upper_t);
+            let upper_legacy = audio_toast_pulse_alpha_eased(timer, upper_t);
+            assert!(
+                upper > upper_legacy && upper <= base + 1e-6,
+                "upper shoulder at timer {timer}: {upper} vs {upper_legacy}, base {base}"
+            );
+            // Lower shoulder: smoothstep falls faster than the raw phase,
+            // still above the envelope floor.
+            let lower = audio_toast_pulse_alpha_breath_eased(timer, lower_t);
+            let lower_legacy = audio_toast_pulse_alpha_eased(timer, lower_t);
+            assert!(
+                lower < lower_legacy && lower >= base * pmin - 1e-6,
+                "lower shoulder at timer {timer}: {lower} vs {lower_legacy}, base {base}"
+            );
+            // Non-finite t falls back to tt = 0, matching the legacy helper.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let breath = audio_toast_pulse_alpha_breath_eased(timer, bad_t);
+                let legacy = audio_toast_pulse_alpha_eased(timer, bad_t);
+                assert!(
+                    (breath - legacy).abs() < 1e-6,
+                    "non-finite parity at timer {timer}, t {bad_t}: {breath} vs {legacy}"
+                );
+            }
+            // Sweep t over 0..=100: finite, bounded, deterministic.
+            for i in 0..=500 {
+                let t = 100.0 * i as f32 / 500.0;
+                let alpha = audio_toast_pulse_alpha_breath_eased(timer, t);
+                assert!(alpha.is_finite(), "non-finite at timer {timer}, t {t}");
+                assert!(
+                    alpha >= base * pmin - 1e-6 && alpha <= base + 1e-6,
+                    "alpha {alpha} outside [{}, {base}] at timer {timer}, t {t}",
+                    base * pmin
+                );
+                assert_eq!(
+                    alpha.to_bits(),
+                    audio_toast_pulse_alpha_breath_eased(timer, t).to_bits(),
+                    "non-deterministic at timer {timer}, t {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn audio_toast_font_size_matches_spawn_base() {
         let base = AUDIO_TOAST_BASE_FONT_PX;
         let amp = AUDIO_TOAST_POP_SCALE_AMP;
@@ -4826,6 +4977,250 @@ mod tests {
             debug_off.map(f32::to_bits),
             audio_toast_tint_at("AUDIO DEBUG OFF", crest_t).map(f32::to_bits)
         );
+    }
+
+    #[test]
+    fn audio_toast_tint_eased_matches_legacy_and_bounds() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let pull = AUDIO_TOAST_TINT_CREST_PULL;
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let half_t = PI / rate;
+        let upper_t = (PI / 6.0) / rate;
+        let lower_t = (7.0 * PI / 6.0) / rate;
+        let texts = [
+            "AUDIO MUTED",
+            "AUDIO ON",
+            "AUDIO DEBUG ON",
+            "AUDIO DEBUG OFF",
+            "other",
+        ];
+        for text in texts {
+            let base = audio_toast_tint_rgb(text);
+            let crest = [
+                base[0] + (1.0 - base[0]) * pull,
+                base[1] + (1.0 - base[1]) * pull,
+                base[2] + (1.0 - base[2]) * pull,
+            ];
+            // Crest, trough, zero crossing and t = 0 match legacy.
+            for t in [0.0, half_t, crest_t, trough_t] {
+                let eased = audio_toast_tint_at_eased(text, t);
+                let legacy = audio_toast_tint_at(text, t);
+                for c in 0..3 {
+                    assert!(
+                        (eased[c] - legacy[c]).abs() < 1e-6,
+                        "parity mismatch channel {c} for {text:?} at t {t}: {} vs {}",
+                        eased[c],
+                        legacy[c]
+                    );
+                }
+            }
+            let at_zero = audio_toast_tint_at_eased(text, 0.0);
+            let at_trough = audio_toast_tint_at_eased(text, trough_t);
+            let at_crest = audio_toast_tint_at_eased(text, crest_t);
+            for c in 0..3 {
+                let mid_expected = base[c] + (1.0 - base[c]) * pull * 0.5;
+                assert!(
+                    (at_zero[c] - mid_expected).abs() < 1e-6,
+                    "t=0 channel {c} for {text:?}: {} vs {mid_expected}",
+                    at_zero[c]
+                );
+                assert!(
+                    (at_trough[c] - base[c]).abs() < 1e-6,
+                    "trough channel {c} for {text:?}: {} vs {}",
+                    at_trough[c],
+                    base[c]
+                );
+                assert!(
+                    (at_crest[c] - crest[c]).abs() < 1e-6,
+                    "crest channel {c} for {text:?}: {} vs {}",
+                    at_crest[c],
+                    crest[c]
+                );
+            }
+            // Upper shoulder: eased channels at least legacy, at most crest.
+            let upper = audio_toast_tint_at_eased(text, upper_t);
+            let upper_legacy = audio_toast_tint_at(text, upper_t);
+            // Lower shoulder: eased channels at most legacy, at least base.
+            let lower = audio_toast_tint_at_eased(text, lower_t);
+            let lower_legacy = audio_toast_tint_at(text, lower_t);
+            for c in 0..3 {
+                assert!(
+                    upper[c] >= upper_legacy[c] - 1e-6 && upper[c] <= crest[c] + 1e-6,
+                    "upper shoulder channel {c} for {text:?}: {} vs legacy {}, crest {}",
+                    upper[c],
+                    upper_legacy[c],
+                    crest[c]
+                );
+                assert!(
+                    lower[c] <= lower_legacy[c] + 1e-6 && lower[c] >= base[c] - 1e-6,
+                    "lower shoulder channel {c} for {text:?}: {} vs legacy {}, base {}",
+                    lower[c],
+                    lower_legacy[c],
+                    base[c]
+                );
+            }
+            // Non-finite t returns the base tint exactly.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    audio_toast_tint_at_eased(text, bad_t),
+                    base,
+                    "non-finite t {bad_t} for {text:?}"
+                );
+            }
+            // Sweep t over 0..=100: bounded between base and crest, in 0..=1,
+            // finite and deterministic.
+            for i in 0..=500 {
+                let t = 100.0 * i as f32 / 500.0;
+                let rgb = audio_toast_tint_at_eased(text, t);
+                for (c, &channel) in rgb.iter().enumerate() {
+                    assert!(channel.is_finite(), "non-finite channel {c} at t {t}");
+                    assert!(
+                        channel >= base[c] - 1e-6
+                            && channel <= crest[c] + 1e-6
+                            && (0.0..=1.0).contains(&channel),
+                        "channel {c} out of range {channel} at t {t} for {text:?}"
+                    );
+                }
+                assert_eq!(
+                    rgb.map(f32::to_bits),
+                    audio_toast_tint_at_eased(text, t).map(f32::to_bits),
+                    "non-deterministic at t {t} for {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn audio_toast_breath_eased_runtime_composition() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let rate = AUDIO_TOAST_PULSE_RAD_PER_S;
+        let pmin = AUDIO_TOAST_PULSE_MIN;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let half_t = PI / rate;
+        let upper_t = (PI / 6.0) / rate;
+        let texts = [
+            "AUDIO MUTED",
+            "AUDIO ON",
+            "AUDIO DEBUG ON",
+            "AUDIO DEBUG OFF",
+            "other",
+        ];
+        for timer in [AUDIO_TOAST_S, 0.5, 0.1] {
+            let base = audio_toast_alpha_eased(timer);
+            for text in texts {
+                // Shoulder composition: both the breath alpha and tint ease
+                // past their raw-phase legacy counterparts.
+                let shoulder_alpha = audio_toast_pulse_alpha_breath_eased(timer, upper_t);
+                let shoulder_alpha_legacy = audio_toast_pulse_alpha_eased(timer, upper_t);
+                let shoulder_tint = audio_toast_tint_at_eased(text, upper_t);
+                let shoulder_tint_legacy = audio_toast_tint_at(text, upper_t);
+                assert!(
+                    shoulder_alpha > shoulder_alpha_legacy
+                        && shoulder_alpha >= base * pmin - 1e-6
+                        && shoulder_alpha <= base + 1e-6,
+                    "shoulder alpha at timer {timer}: {shoulder_alpha} vs {shoulder_alpha_legacy}"
+                );
+                assert!(
+                    shoulder_tint[0] >= shoulder_tint_legacy[0] - 1e-6
+                        && shoulder_tint[1] >= shoulder_tint_legacy[1] - 1e-6
+                        && shoulder_tint[2] >= shoulder_tint_legacy[2] - 1e-6,
+                    "shoulder tint at timer {timer}, text {text:?} did not ease past legacy"
+                );
+                let shoulder_color = Color::srgba(
+                    shoulder_tint[0],
+                    shoulder_tint[1],
+                    shoulder_tint[2],
+                    shoulder_alpha,
+                )
+                .to_srgba();
+                assert!((shoulder_color.alpha - shoulder_alpha).abs() < 1e-5);
+                for t in [0.0, crest_t, trough_t, half_t] {
+                    let alpha = audio_toast_pulse_alpha_breath_eased(timer, t);
+                    assert!(
+                        alpha >= base * pmin - 1e-6 && alpha <= base + 1e-6,
+                        "alpha {alpha} outside envelope at timer {timer}, t {t}"
+                    );
+                    let tint = audio_toast_tint_at_eased(text, t);
+                    let color = Color::srgba(tint[0], tint[1], tint[2], alpha).to_srgba();
+                    // Color carries the tint RGB and the breath alpha.
+                    for (c, (expected, actual)) in [
+                        (tint[0], color.red),
+                        (tint[1], color.green),
+                        (tint[2], color.blue),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        assert!(
+                            (expected - actual).abs() < 1e-5,
+                            "rgb channel {c} at timer {timer}, t {t}: {actual} vs {expected}"
+                        );
+                    }
+                    assert!(
+                        (color.alpha - alpha).abs() < 1e-5,
+                        "alpha at timer {timer}, t {t}: {} vs {alpha}",
+                        color.alpha
+                    );
+                    // Parity with the legacy composition at crest, trough
+                    // and crossings.
+                    let legacy_alpha = audio_toast_pulse_alpha_eased(timer, t);
+                    let legacy_tint = audio_toast_tint_at(text, t);
+                    let legacy_color =
+                        Color::srgba(legacy_tint[0], legacy_tint[1], legacy_tint[2], legacy_alpha)
+                            .to_srgba();
+                    assert!(
+                        (color.red - legacy_color.red).abs() < 1e-5
+                            && (color.green - legacy_color.green).abs() < 1e-5
+                            && (color.blue - legacy_color.blue).abs() < 1e-5
+                            && (color.alpha - legacy_color.alpha).abs() < 1e-5,
+                        "legacy composition mismatch at timer {timer}, text {text:?}, t {t}"
+                    );
+                    // Determinism.
+                    assert_eq!(
+                        alpha.to_bits(),
+                        audio_toast_pulse_alpha_breath_eased(timer, t).to_bits()
+                    );
+                    assert_eq!(
+                        tint.map(f32::to_bits),
+                        audio_toast_tint_at_eased(text, t).map(f32::to_bits)
+                    );
+                }
+                // Legacy helpers still return raw-phase values at crest and
+                // trough, and differ from the eased shoulders.
+                let base_legacy = audio_toast_alpha_eased(timer);
+                let crest_alpha = audio_toast_pulse_alpha_eased(timer, crest_t);
+                let trough_alpha = audio_toast_pulse_alpha_eased(timer, trough_t);
+                assert!((crest_alpha - base_legacy).abs() < 1e-6);
+                assert!((trough_alpha - base_legacy * pmin).abs() < 1e-6);
+                let raw_base = audio_toast_tint_rgb(text);
+                let crest_tint = audio_toast_tint_at(text, crest_t);
+                let trough_tint = audio_toast_tint_at(text, trough_t);
+                for c in 0..3 {
+                    let crest_expected =
+                        raw_base[c] + (1.0 - raw_base[c]) * AUDIO_TOAST_TINT_CREST_PULL;
+                    assert!((crest_tint[c] - crest_expected).abs() < 1e-6);
+                    assert!((trough_tint[c] - raw_base[c]).abs() < 1e-6);
+                    assert!(
+                        audio_toast_tint_at_eased(text, upper_t)[c] >= trough_tint[c] - 1e-6,
+                        "eased tint should stay at or above base at upper shoulder"
+                    );
+                }
+                assert!(
+                    audio_toast_pulse_alpha_breath_eased(timer, upper_t)
+                        > audio_toast_pulse_alpha_eased(timer, upper_t),
+                    "eased breath should exceed raw phase at upper shoulder"
+                );
+            }
+        }
+        // Zero timer hides the toast for every t.
+        for t in [0.0, 0.3, crest_t, f32::NAN] {
+            assert_eq!(audio_toast_pulse_alpha_breath_eased(0.0, t), 0.0);
+        }
     }
 
     fn audio_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
