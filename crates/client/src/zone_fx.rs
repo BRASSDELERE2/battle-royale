@@ -13,13 +13,17 @@
 //! damage boundary, so the two formulas must stay in lockstep.
 //!
 //! Height breath: the wall height also breathes gently. In `update_zone_wall`
-//! `transform.scale.y` is multiplied by the pure guarded
-//! [`zone_wall_height_breath`]`(t)` factor oscillating `1.0 +-` [`ZONE_WALL_HEIGHT_BREATH_AMP`]
-//! (0.012, i.e. +-0.48 m over the 40 m wall) at
-//! [`ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`] (1.7 rad/s, ~3.7 s cycle, non-finite
-//! time -> 1.0), while the horizontal x/z radius scale stays exact to the
+//! `transform.scale.y` is multiplied by the pure guarded smoothstep-eased
+//! [`zone_wall_height_breath_eased`]`(t)` factor oscillating `1.0 +-`
+//! [`ZONE_WALL_HEIGHT_BREATH_AMP`] (0.012, i.e. +-0.48 m over the 40 m wall)
+//! at [`ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`] (1.7 rad/s, ~3.7 s cycle,
+//! non-finite time -> 1.0): the raw sine phase is mapped through cubic
+//! smoothstep `w * w * (3.0 - 2.0 * w)` so the top edge has zero slope at its
+//! crest and trough and moves faster along the shoulders. The legacy raw
+//! [`zone_wall_height_breath`] stays unchanged for compatibility and tests.
+//! While the wall breathes the horizontal x/z radius scale stays exact to the
 //! server boundary, so the gameplay boundary is unchanged. Colour, flash,
-//! alpha and tint behaviour are unchanged.
+//! alpha and tint behaviour are otherwise unchanged.
 //!
 //! Look: vertex colours are linear RGBA with the wall rgb at every ring and
 //! alpha fading from [`ZONE_WALL_BASE_ALPHA`] at the ground to 0.0 at the
@@ -83,18 +87,25 @@
 //! the top-to-ground gradient is preserved.
 //!
 //! Danger tint breath: while the local player is outside the zone the linear
-//! RGB tint multiplier from [`wall_tint_rgb_flash`] also breathes per channel
-//! by [`wall_tint_breath_scale`]`(t, blend)` = `1.0 +
-//! ZONE_WALL_DANGER_TINT_BREATH_AMP * blend.clamp(0, 1) * sin(t *
-//! ZONE_WALL_PULSE_RAD_PER_S)` (0.92x..=1.08x at blend 1.0, at the outside
-//! pulse rate). Non-finite time returns 1.0; non-finite blend falls back to
-//! 0.0 so the multiplier stays 1.0. It is composed with the flash by
-//! [`wall_tint_rgb_flash_breath`] / [`wall_base_color_flash_breath`] and
-//! wired in `update_zone_wall`, which passes the smoothstep-mapped
+//! RGB tint multiplier from [`wall_tint_rgb_flash`] also breathes per channel.
+//! The runtime helper [`wall_tint_breath_scale_eased`]`(t, blend)` clamps the
+//! eased danger blend `b` into `0.0..=1.0` (non-finite -> 0.0), maps the raw
+//! sine phase `w = 0.5 + 0.5 * sin(t * ZONE_WALL_PULSE_RAD_PER_S)` through
+//! cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, and returns `1.0 +
+//! ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (2.0 * e - 1.0)`: 0.92x..=1.08x at
+//! blend 1.0 at the outside pulse rate, exactly 1.0 at blend 0.0, with zero
+//! slope at the tint crest and trough and faster shoulders. Non-finite time
+//! returns 1.0; non-finite blend falls back to 0.0 so the multiplier stays
+//! 1.0. The eased breath is composed with the flash by
+//! [`wall_tint_rgb_flash_breath_eased`] / [`wall_base_color_flash_breath_eased`]
+//! and wired in `update_zone_wall`, which passes the smoothstep-mapped
 //! [`wall_danger_blend_eased`] value as the runtime blend; at blend 0.0
 //! (inside the zone) the multiplier is exactly 1.0 so the safe wall is
 //! unchanged, and alpha stays the smoothstep-eased shimmer pulse from
-//! [`wall_shimmer_alpha_blend_eased`].
+//! [`wall_shimmer_alpha_blend_eased`]. The legacy raw helpers
+//! [`wall_tint_breath_scale`], [`wall_tint_rgb_flash_breath`] and
+//! [`wall_base_color_flash_breath`] stay unchanged for compatibility and
+//! tests.
 //!
 //! Closing flash: when the zone radius shrinks while the wall is shown,
 //! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
@@ -259,21 +270,49 @@ pub fn zone_wall_visible(lobby_state: u8, radius: f32) -> bool {
     lobby_state == 2 && radius.is_finite() && radius > 0.0
 }
 
-/// Vertical height-breath scale factor for the zone boundary wall at time `t`
-/// seconds: non-finite `t` returns 1.0 (resting height); otherwise `1.0 +
-/// ZONE_WALL_HEIGHT_BREATH_AMP * sin(t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)`,
-/// a slow height breath oscillating between 0.988 and 1.012 (~±0.48 m over
-/// the 40 m wall). Multiplied onto `transform.scale.y` in `update_zone_wall`
-/// (leaving `scale.x`/`scale.z` exactly at the radius), so the wall's top
-/// edge gently breathes while its horizontal boundary never moves. Always
-/// finite and positive, bounded `[1.0 - ZONE_WALL_HEIGHT_BREATH_AMP, 1.0 +
+/// Legacy raw vertical height-breath scale factor for the zone boundary wall
+/// at time `t` seconds: non-finite `t` returns 1.0 (resting height); otherwise
+/// `1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * sin(t *
+/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)`, a slow height breath oscillating
+/// between 0.988 and 1.012 (~±0.48 m over the 40 m wall). Always finite and
+/// positive, bounded `[1.0 - ZONE_WALL_HEIGHT_BREATH_AMP, 1.0 +
 /// ZONE_WALL_HEIGHT_BREATH_AMP]`, periodic with `TAU /
-/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S` (~3.7 s), deterministic. Pure.
+/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S` (~3.7 s), deterministic. Pure. Kept
+/// unchanged for compatibility and tests; `update_zone_wall` uses the
+/// smoothstep-eased [`zone_wall_height_breath_eased`] runtime helper instead.
+#[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn zone_wall_height_breath(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
     1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S).sin()
+}
+
+/// Smoothstep-eased vertical height-breath scale factor for the zone boundary
+/// wall at time `t` seconds: non-finite `t` returns 1.0 (resting height);
+/// otherwise the raw sine phase `r = sin(t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)`
+/// is mapped from `-1.0..=1.0` to `w = 0.5 + 0.5 * r` (clamped into
+/// `0.0..=1.0`), eased through the cubic smoothstep `e = w * w * (3.0 - 2.0 *
+/// w)`, and scaled as `1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (2.0 * e - 1.0)`.
+/// Easing the phase gives the height breath zero slope at its crest and trough
+/// so the wall's top edge lingers briefly at its tallest and shortest, and
+/// rises/falls faster along the shoulders than the legacy sine curve. Matches
+/// [`zone_wall_height_breath`] at the crest (`+AMP`), trough (`-AMP`) and
+/// midpoint crossings (including `t = 0` -> `1.0`), and is always finite and
+/// positive, bounded `[1.0 - ZONE_WALL_HEIGHT_BREATH_AMP, 1.0 +
+/// ZONE_WALL_HEIGHT_BREATH_AMP]`, periodic with `TAU /
+/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`, deterministic. Pure. Multiplied onto
+/// `transform.scale.y` in `update_zone_wall` (leaving `scale.x`/`scale.z`
+/// exactly at the radius), so the wall's top edge gently breathes while its
+/// horizontal boundary never moves.
+pub fn zone_wall_height_breath_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let r = (t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S).sin();
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (2.0 * e - 1.0)
 }
 
 /// Lowest alpha multiplier of the outside-zone danger pulse (the wall
@@ -293,8 +332,10 @@ pub const ZONE_WALL_INSIDE_RAD_PER_S: f32 = 0.9;
 /// Fractional vertical height-breath amplitude of the zone boundary wall:
 /// `transform.scale.y` oscillates between `1.0 - ZONE_WALL_HEIGHT_BREATH_AMP`
 /// (0.988) and `1.0 + ZONE_WALL_HEIGHT_BREATH_AMP` (1.012, ±0.48 m over the
-/// 40 m wall) via [`zone_wall_height_breath`], while the x/z radius scale
-/// stays exact to the server boundary so gameplay is unaffected.
+/// 40 m wall) via the smoothstep-eased [`zone_wall_height_breath_eased`] at
+/// runtime (the legacy raw [`zone_wall_height_breath`] stays unchanged for
+/// compatibility and tests), while the x/z radius scale stays exact to the
+/// server boundary so gameplay is unaffected.
 pub const ZONE_WALL_HEIGHT_BREATH_AMP: f32 = 0.012;
 /// Angular rate (radians per second) of the zone wall's vertical height
 /// breath: ~3.7 s per cycle at 1.7 rad/s (`TAU / 1.7`).
@@ -326,9 +367,12 @@ pub const ZONE_WALL_BREACH_FLASH_AMP: f32 = 0.35;
 /// Fractional RGB brightness swing of the zone-wall danger-tint breath:
 /// while the local player is outside the zone, the linear tint multiplier
 /// breathes between `1.0 - AMP` (0.92x) and `1.0 + AMP` (1.08x) at the
-/// outside pulse rate [`ZONE_WALL_PULSE_RAD_PER_S`] via
-/// [`wall_tint_breath_scale`], scaled by the eased danger blend so the warm
-/// orange-red glow feels alive while the safe inside wall is untouched.
+/// outside pulse rate [`ZONE_WALL_PULSE_RAD_PER_S`] via the smoothstep-eased
+/// [`wall_tint_breath_scale_eased`] at runtime (the legacy raw
+/// [`wall_tint_breath_scale`] stays unchanged for compatibility and tests),
+/// scaled by the eased danger blend and with zero slope at crest and trough,
+/// so the warm orange-red glow feels alive while the safe inside wall is
+/// untouched.
 /// Kept well below [`ZONE_WALL_CLOSE_FLASH_AMP`] so the closing-flash peak
 /// still reads brighter than the breath crest.
 pub const ZONE_WALL_DANGER_TINT_BREATH_AMP: f32 = 0.08;
@@ -617,8 +661,9 @@ pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32 {
 /// `update_zone_wall` maps the raw stepped blend from
 /// [`wall_danger_blend_step`] through this helper and feeds the result to the
 /// smoothstep-eased runtime pulse helper [`wall_shimmer_alpha_blend_eased`]
-/// and [`wall_base_color_flash_breath`]; the linear helpers and the legacy
-/// raw pulse helpers themselves stay unchanged for compatibility and tests.
+/// and [`wall_base_color_flash_breath_eased`]; the linear helpers and the
+/// legacy raw pulse/breath helpers themselves stay unchanged for compatibility
+/// and tests.
 pub fn wall_danger_blend_eased(blend: f32) -> f32 {
     if !blend.is_finite() {
         return 0.0;
@@ -695,15 +740,18 @@ pub fn wall_base_color_flash(blend: f32, alpha: f32, flash: f32) -> Color {
     Color::linear_rgba(tint[0], tint[1], tint[2], a)
 }
 
-/// RGB brightness multiplier for the zone-wall danger-tint breath at time
-/// `t` seconds and eased danger `blend`: non-finite `t` returns 1.0 (no
+/// Legacy raw RGB brightness multiplier for the zone-wall danger-tint breath
+/// at time `t` seconds and eased danger `blend`: non-finite `t` returns 1.0 (no
 /// breath); otherwise `b = blend.clamp(0.0, 1.0)` (non-finite `blend` ->
 /// 0.0) and returns `1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * sin(t *
 /// ZONE_WALL_PULSE_RAD_PER_S)`, breathing between 0.92x and 1.08x at full
 /// danger (blend 1.0) at the same angular rate as the outside alpha pulse,
 /// and exactly 1.0 at blend 0.0 so the safe inside wall never shimmers in
 /// colour. Always finite, bounded `[1.0 - AMP, 1.0 + AMP]`, periodic with
-/// `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic. Pure.
+/// `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic. Pure. Kept unchanged for
+/// compatibility and tests; `update_zone_wall` uses the smoothstep-eased
+/// [`wall_tint_breath_scale_eased`] runtime helper instead.
+#[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -716,27 +764,100 @@ pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
     1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()
 }
 
-/// Linear RGB tint multiplier for danger `blend` with closing/breach
-/// `flash` and the danger-tint breath at time `t`: the unchanged
-/// [`wall_tint_rgb_flash`]`(blend, flash)` tint scaled per channel by
-/// [`wall_tint_breath_scale`]`(t, blend)`. With non-finite `t` or blend 0.0
+/// Smoothstep-eased RGB brightness multiplier for the zone-wall danger-tint
+/// breath at time `t` seconds and eased danger `blend`: non-finite `t` returns
+/// 1.0 (no breath); otherwise `b = blend.clamp(0.0, 1.0)` (non-finite `blend`
+/// -> 0.0). At `b <= 0.0` returns exactly 1.0 so the safe inside wall never
+/// shimmers in colour; otherwise the raw sine phase `w = 0.5 + 0.5 * sin(t *
+/// ZONE_WALL_PULSE_RAD_PER_S)` (clamped into `0.0..=1.0`) is eased through the
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)` and scaled as `1.0 +
+/// ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (2.0 * e - 1.0)`. Easing the phase
+/// gives the tint breath zero slope at its crest and trough so the warm glow
+/// lingers briefly at its brightest and dimmest, and swings faster along the
+/// shoulders than the legacy sine curve. Matches [`wall_tint_breath_scale`] at
+/// the crest, trough and midpoint crossings (including `t = 0` -> `1.0`),
+/// breathes between 0.92x and 1.08x at full danger (blend 1.0) at
+/// [`ZONE_WALL_PULSE_RAD_PER_S`], and is always finite, bounded `[1.0 - AMP,
+/// 1.0 + AMP]`, periodic with `TAU / ZONE_WALL_PULSE_RAD_PER_S`,
+/// deterministic. Pure. `update_zone_wall` uses this eased runtime helper via
+/// [`wall_base_color_flash_breath_eased`].
+pub fn wall_tint_breath_scale_eased(t: f32, blend: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let b = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if b <= 0.0 {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (2.0 * e - 1.0)
+}
+
+/// Legacy raw linear RGB tint multiplier for danger `blend` with
+/// closing/breach `flash` and the danger-tint breath at time `t`: the
+/// unchanged [`wall_tint_rgb_flash`]`(blend, flash)` tint scaled per channel
+/// by [`wall_tint_breath_scale`]`(t, blend)`. With non-finite `t` or blend 0.0
 /// the result equals [`wall_tint_rgb_flash`]`(blend, flash)` exactly; always
-/// finite and deterministic. Pure.
+/// finite and deterministic. Pure. Kept unchanged for compatibility and tests;
+/// `update_zone_wall` uses [`wall_tint_rgb_flash_breath_eased`] instead.
+#[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn wall_tint_rgb_flash_breath(blend: f32, flash: f32, t: f32) -> [f32; 3] {
     let tint = wall_tint_rgb_flash(blend, flash);
     let m = wall_tint_breath_scale(t, blend);
     [tint[0] * m, tint[1] * m, tint[2] * m]
 }
 
-/// Material `base_color` for danger `blend`, shimmer `alpha`, closing/breach
-/// `flash` and the danger-tint breath at time `t`: linear RGBA
+/// Linear RGB tint multiplier for danger `blend` with closing/breach
+/// `flash` and the smoothstep-eased danger-tint breath at time `t`: the
+/// unchanged [`wall_tint_rgb_flash`]`(blend, flash)` tint scaled per channel
+/// by [`wall_tint_breath_scale_eased`]`(t, blend)`. Matches
+/// [`wall_tint_rgb_flash_breath`] at the breath crest, trough and midpoint
+/// crossings; with non-finite `t` or blend 0.0 the result equals
+/// [`wall_tint_rgb_flash`]`(blend, flash)` exactly. Always finite and
+/// deterministic. Pure. `update_zone_wall` composes the runtime colour through
+/// [`wall_base_color_flash_breath_eased`].
+pub fn wall_tint_rgb_flash_breath_eased(blend: f32, flash: f32, t: f32) -> [f32; 3] {
+    let tint = wall_tint_rgb_flash(blend, flash);
+    let m = wall_tint_breath_scale_eased(t, blend);
+    [tint[0] * m, tint[1] * m, tint[2] * m]
+}
+
+/// Legacy raw material `base_color` for danger `blend`, shimmer `alpha`,
+/// closing/breach `flash` and the danger-tint breath at time `t`: linear RGBA
 /// `(tint.r, tint.g, tint.b, alpha)` using [`wall_tint_rgb_flash_breath`].
 /// Alpha guards match [`wall_base_color_flash`] exactly (non-finite -> 1.0,
 /// finite clamped to `0.0..=1.0`), so the breath touches only rgb and the
 /// shimmer pulse is untouched; with non-finite `t` or blend 0.0 the result
-/// equals [`wall_base_color_flash`]`(blend, alpha, flash)` exactly. Pure.
+/// equals [`wall_base_color_flash`]`(blend, alpha, flash)` exactly. Pure. Kept
+/// unchanged for compatibility and tests; `update_zone_wall` uses
+/// [`wall_base_color_flash_breath_eased`] instead.
+#[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn wall_base_color_flash_breath(blend: f32, alpha: f32, flash: f32, t: f32) -> Color {
     let tint = wall_tint_rgb_flash_breath(blend, flash, t);
+    let a = if alpha.is_finite() {
+        alpha.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::linear_rgba(tint[0], tint[1], tint[2], a)
+}
+
+/// Material `base_color` for danger `blend`, shimmer `alpha`, closing/breach
+/// `flash` and the smoothstep-eased danger-tint breath at time `t`: linear
+/// RGBA `(tint.r, tint.g, tint.b, alpha)` using
+/// [`wall_tint_rgb_flash_breath_eased`]. Alpha guards match
+/// [`wall_base_color_flash`] exactly (non-finite -> 1.0, finite clamped to
+/// `0.0..=1.0`), so the breath touches only rgb and the shimmer pulse is
+/// untouched; with non-finite `t` or blend 0.0 the result equals
+/// [`wall_base_color_flash`]`(blend, alpha, flash)` exactly. Pure. Runtime
+/// helper used by `update_zone_wall`.
+pub fn wall_base_color_flash_breath_eased(blend: f32, alpha: f32, flash: f32, t: f32) -> Color {
+    let tint = wall_tint_rgb_flash_breath_eased(blend, flash, t);
     let a = if alpha.is_finite() {
         alpha.clamp(0.0, 1.0)
     } else {
@@ -812,15 +933,22 @@ pub fn spawn_zone_wall(
 /// non-finite/out-of-range state is clamped), then mapped through the
 /// smoothstep [`wall_danger_blend_eased`] so the transition eases in and out
 /// with zero slope at both ends. The eased tint and pulse are rendered
-/// through [`wall_base_color_flash_breath`] and the smoothstep-eased
+/// through [`wall_base_color_flash_breath_eased`] and the smoothstep-eased
 /// [`wall_shimmer_alpha_blend_eased`] with that smoothstep-mapped danger
 /// value, so entering and leaving the zone transitions tint and pulse in sync
 /// while the raw `Local<f32>` keeps the original linear step timing and
 /// target. The runtime pulse helpers [`wall_alpha_pulse_eased`] and
-/// [`wall_inside_pulse_eased`] ease the raw sine phase through cubic
-/// smoothstep so the breathing has zero slope at crest and trough; the legacy
-/// raw helpers [`wall_alpha_pulse`], [`wall_inside_pulse`] and
-/// [`wall_shimmer_alpha_blend`] stay unchanged for compatibility and tests.
+/// [`wall_inside_pulse_eased`], the runtime danger-tint breath
+/// [`wall_tint_breath_scale_eased`] (via the composed
+/// [`wall_tint_rgb_flash_breath_eased`] /
+/// [`wall_base_color_flash_breath_eased`] helpers) and the runtime height
+/// breath [`zone_wall_height_breath_eased`] ease the raw sine phase through
+/// cubic smoothstep so the breathing has zero slope at crest and trough and
+/// moves faster along the shoulders; the legacy raw helpers
+/// [`wall_alpha_pulse`], [`wall_inside_pulse`], [`wall_shimmer_alpha_blend`],
+/// [`zone_wall_height_breath`], [`wall_tint_breath_scale`],
+/// [`wall_tint_rgb_flash_breath`] and [`wall_base_color_flash_breath`] stay
+/// unchanged for compatibility and tests.
 /// While the wall is shown and the zone radius decreases between shown
 /// frames (by more than [`ZONE_WALL_CLOSE_EPS_M`]), a per-system countdown
 /// `Local<f32>` is topped up to [`ZONE_WALL_CLOSE_FLASH_S`] and decays
@@ -927,14 +1055,16 @@ pub fn update_zone_wall(
     } else {
         1.0
     };
+    // Runtime height and tint breaths use the smoothstep-eased curves so
+    // crest and trough have zero slope; the legacy raw helpers stay unchanged.
     let height_breath = if scale.is_some() {
-        zone_wall_height_breath(time.elapsed_secs())
+        zone_wall_height_breath_eased(time.elapsed_secs())
     } else {
         1.0
     };
     // Loop-invariant: only tint/alpha the material while the wall is shown.
-    let want =
-        scale.map(|_| wall_base_color_flash_breath(danger, alpha, flash, time.elapsed_secs()));
+    let want = scale
+        .map(|_| wall_base_color_flash_breath_eased(danger, alpha, flash, time.elapsed_secs()));
     for (mut transform, mut visibility, material) in &mut walls {
         if let Some(scale) = scale {
             transform.translation = centre;
@@ -1201,6 +1331,75 @@ mod tests {
         }
         assert!(max >= 1.0 + amp - 1e-3, "crest never reached: {max}");
         assert!(min <= 1.0 - amp + 1e-3, "trough never reached: {min}");
+    }
+
+    #[test]
+    fn zone_wall_height_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let amp = ZONE_WALL_HEIGHT_BREATH_AMP;
+        let rate = ZONE_WALL_HEIGHT_BREATH_RAD_PER_S;
+        let pi = std::f32::consts::PI;
+        let crest = FRAC_PI_2 / rate;
+        let trough = 3.0 * FRAC_PI_2 / rate;
+        // Crest, trough and midpoint crossings match the legacy raw curve.
+        for (t, expect) in [
+            (crest, 1.0 + amp),
+            (trough, 1.0 - amp),
+            (0.0, 1.0),
+            (pi / rate, 1.0),
+        ] {
+            let eased = zone_wall_height_breath_eased(t);
+            let legacy = zone_wall_height_breath(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "eased {eased} != legacy {legacy} at t={t}"
+            );
+            assert!(
+                (eased - expect).abs() < 1e-5,
+                "eased {eased} != expected {expect} at t={t}"
+            );
+        }
+        let crest_v = zone_wall_height_breath_eased(crest);
+        assert!((crest_v - (1.0 + amp)).abs() < 1e-5);
+        let trough_v = zone_wall_height_breath_eased(trough);
+        assert!((trough_v - (1.0 - amp)).abs() < 1e-5);
+        // Smoothstep shoulders: faster rise/fall than raw sine, still bounded.
+        let upper_t = FRAC_PI_2 * 0.5 / rate;
+        let upper_eased = zone_wall_height_breath_eased(upper_t);
+        let upper_legacy = zone_wall_height_breath(upper_t);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper shoulder {upper_eased} not above legacy {upper_legacy}"
+        );
+        assert!(upper_eased <= 1.0 + amp + 1e-6);
+        assert!(upper_eased <= 1.0 + amp);
+        let lower_t = -FRAC_PI_2 * 0.5 / rate;
+        let lower_eased = zone_wall_height_breath_eased(lower_t);
+        let lower_legacy = zone_wall_height_breath(lower_t);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower shoulder {lower_eased} not below legacy {lower_legacy}"
+        );
+        assert!(lower_eased >= 1.0 - amp - 1e-6);
+        assert!(lower_eased >= 1.0 - amp);
+        // Non-finite time rests at exactly 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(zone_wall_height_breath_eased(bad), 1.0);
+        }
+        // Sweep 0..=150: bounded, finite, deterministic.
+        for i in 0..=150 {
+            let t = i as f32;
+            let b = zone_wall_height_breath_eased(t);
+            assert!(b.is_finite(), "non-finite height breath at t={t}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&b),
+                "eased height breath {b} out of range at t={t}"
+            );
+            assert_eq!(
+                b.to_bits(),
+                zone_wall_height_breath_eased(t).to_bits(),
+                "non-deterministic height breath at t={t}"
+            );
+        }
     }
 
     #[test]
@@ -2747,6 +2946,262 @@ mod tests {
         assert_eq!(
             wall_base_color_flash_breath(1.0, 0.5, close_amp, crest),
             wall_base_color_flash_breath(1.0, 0.5, close_amp, crest)
+        );
+    }
+
+    #[test]
+    fn wall_tint_breath_scale_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let amp = ZONE_WALL_DANGER_TINT_BREATH_AMP;
+        let rate = ZONE_WALL_PULSE_RAD_PER_S;
+        let pi = std::f32::consts::PI;
+        let crest = TAU / (4.0 * rate);
+        let trough = 3.0 * TAU / (4.0 * rate);
+        let crossing = pi / rate;
+        // Blend 0.0 (inside the zone) is exactly neutral at every time.
+        for t in [crest, trough, 0.0f32, crossing, 0.37] {
+            assert_eq!(
+                wall_tint_breath_scale_eased(t, 0.0),
+                1.0,
+                "blend 0.0 at t={t} must be exactly 1.0"
+            );
+        }
+        // Blend 1.0 matches the legacy raw curve at peaks and crossings.
+        for (t, expect) in [
+            (crest, 1.0 + amp),
+            (trough, 1.0 - amp),
+            (0.0, 1.0),
+            (crossing, 1.0),
+        ] {
+            let eased = wall_tint_breath_scale_eased(t, 1.0);
+            let legacy = wall_tint_breath_scale(t, 1.0);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "eased {eased} != legacy {legacy} at t={t}"
+            );
+            assert!(
+                (eased - expect).abs() < 1e-5,
+                "eased {eased} != expected {expect} at t={t}"
+            );
+        }
+        assert!((wall_tint_breath_scale_eased(crest, 1.0) - 1.08).abs() < 1e-5);
+        assert!((wall_tint_breath_scale_eased(trough, 1.0) - 0.92).abs() < 1e-5);
+        // Smoothstep shoulders: faster swing than raw sine, still bounded.
+        let upper_t = TAU / (8.0 * rate);
+        let upper_eased = wall_tint_breath_scale_eased(upper_t, 1.0);
+        let upper_legacy = wall_tint_breath_scale(upper_t, 1.0);
+        assert!(
+            upper_eased > upper_legacy,
+            "upper shoulder {upper_eased} not above legacy {upper_legacy}"
+        );
+        assert!(upper_eased <= 1.0 + amp + 1e-6);
+        assert!(upper_eased <= 1.0 + amp);
+        let lower_t = -TAU / (8.0 * rate);
+        let lower_eased = wall_tint_breath_scale_eased(lower_t, 1.0);
+        let lower_legacy = wall_tint_breath_scale(lower_t, 1.0);
+        assert!(
+            lower_eased < lower_legacy,
+            "lower shoulder {lower_eased} not below legacy {lower_legacy}"
+        );
+        assert!(lower_eased >= 1.0 - amp - 1e-6);
+        assert!(lower_eased >= 1.0 - amp);
+        // Blend 0.5 matches at peaks/crossings and breathes at half amplitude.
+        for t in [crest, trough, 0.0f32, crossing] {
+            let eased = wall_tint_breath_scale_eased(t, 0.5);
+            let legacy = wall_tint_breath_scale(t, 0.5);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "half blend eased {eased} != legacy {legacy} at t={t}"
+            );
+            assert!(
+                (1.0 - amp * 0.5 - 1e-6..=1.0 + amp * 0.5 + 1e-6).contains(&eased),
+                "half blend {eased} out of range at t={t}"
+            );
+        }
+        // Out-of-range blend clamps to 1.0; negative/non-finite falls back to 0.0.
+        assert_eq!(
+            wall_tint_breath_scale_eased(crest, 2.0).to_bits(),
+            wall_tint_breath_scale_eased(crest, 1.0).to_bits()
+        );
+        assert_eq!(wall_tint_breath_scale_eased(crest, -1.0), 1.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_tint_breath_scale_eased(crest, bad), 1.0);
+            for blend in [0.0f32, 0.5, 1.0] {
+                assert_eq!(wall_tint_breath_scale_eased(bad, blend), 1.0);
+            }
+        }
+        // Sweep 0..=100 across blends including NaN: bounded, deterministic.
+        for i in 0..=100 {
+            let t = i as f32;
+            for blend in [0.0f32, 0.25, 0.5, 0.75, 1.0, f32::NAN] {
+                let m = wall_tint_breath_scale_eased(t, blend);
+                assert!(
+                    m.is_finite(),
+                    "non-finite tint breath at t={t}, blend={blend}"
+                );
+                assert!(
+                    (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&m),
+                    "tint breath {m} out of range at t={t}, blend={blend}"
+                );
+                assert_eq!(
+                    m.to_bits(),
+                    wall_tint_breath_scale_eased(t, blend).to_bits(),
+                    "non-deterministic tint breath at t={t}, blend={blend}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zone_wall_flash_breath_eased_parity_bounds_and_alpha_guard() {
+        let rate = ZONE_WALL_PULSE_RAD_PER_S;
+        let pi = std::f32::consts::PI;
+        let crest = TAU / (4.0 * rate);
+        let trough = 3.0 * TAU / (4.0 * rate);
+        let crossing = pi / rate;
+        let peaks = [0.0f32, crest, trough, crossing];
+        let upper = TAU / (8.0 * rate);
+        let lower = -TAU / (8.0 * rate);
+        // Composed tint: parity with legacy at peaks/crossings.
+        for blend in [0.0f32, 0.5, 1.0] {
+            for flash in [0.0f32, 0.2, 0.45] {
+                for t in peaks {
+                    let eased = wall_tint_rgb_flash_breath_eased(blend, flash, t);
+                    let legacy = wall_tint_rgb_flash_breath(blend, flash, t);
+                    for ch in 0..3 {
+                        assert!(
+                            (eased[ch] - legacy[ch]).abs() < 1e-5,
+                            "channel {ch} eased {} != legacy {} at blend {blend}, flash {flash}, t {t}",
+                            eased[ch],
+                            legacy[ch]
+                        );
+                    }
+                }
+                // Blend 0.0 equals the unbreathing flashed tint exactly.
+                let base = wall_tint_rgb_flash(blend, flash);
+                if blend == 0.0 {
+                    for t in peaks {
+                        assert_eq!(wall_tint_rgb_flash_breath_eased(blend, flash, t), base);
+                    }
+                }
+                // Non-finite time equals the unbreathing flashed tint exactly.
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert_eq!(
+                        wall_tint_rgb_flash_breath_eased(blend, flash, bad),
+                        base,
+                        "bad time {bad} at blend {blend}, flash {flash}"
+                    );
+                }
+                // Always finite and positive over a sweep.
+                for i in 0..=60 {
+                    let t = i as f32 * 0.05;
+                    let got = wall_tint_rgb_flash_breath_eased(blend, flash, t);
+                    for (ch, &value) in got.iter().enumerate() {
+                        assert!(
+                            value.is_finite() && value > 0.0,
+                            "bad tint channel {ch} = {value} at t={t}"
+                        );
+                    }
+                    assert_eq!(
+                        got,
+                        wall_tint_rgb_flash_breath_eased(blend, flash, t),
+                        "non-deterministic tint at t={t}"
+                    );
+                }
+            }
+        }
+        // Upper shoulder brightens above legacy, lower shoulder dims below it.
+        let flash = 0.0f32;
+        let up_eased = wall_tint_rgb_flash_breath_eased(1.0, flash, upper);
+        let up_legacy = wall_tint_rgb_flash_breath(1.0, flash, upper);
+        let down_eased = wall_tint_rgb_flash_breath_eased(1.0, flash, lower);
+        let down_legacy = wall_tint_rgb_flash_breath(1.0, flash, lower);
+        for ch in 0..3 {
+            assert!(
+                up_eased[ch] > up_legacy[ch],
+                "upper shoulder channel {ch}: {} <= {}",
+                up_eased[ch],
+                up_legacy[ch]
+            );
+            assert!(
+                down_eased[ch] < down_legacy[ch],
+                "lower shoulder channel {ch}: {} >= {}",
+                down_eased[ch],
+                down_legacy[ch]
+            );
+        }
+        // Base colour: rgb equals the eased tint, alpha guards match legacy.
+        for t in peaks {
+            let tint = wall_tint_rgb_flash_breath_eased(1.0, 0.2, t);
+            let col = wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, t).to_linear();
+            for (got, want) in [
+                (col.red, tint[0]),
+                (col.green, tint[1]),
+                (col.blue, tint[2]),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "base colour rgb {got} != eased tint {want} at t={t}"
+                );
+            }
+            let legacy = wall_base_color_flash_breath(1.0, 0.5, 0.2, t).to_linear();
+            for (a, b) in [
+                (col.red, legacy.red),
+                (col.green, legacy.green),
+                (col.blue, legacy.blue),
+                (col.alpha, legacy.alpha),
+            ] {
+                assert!(
+                    (a - b).abs() < 1e-5,
+                    "base colour parity failed at t={t}: {a} != {b}"
+                );
+            }
+        }
+        for alpha in [-1.0f32, 0.0, 0.5, 1.0, 2.0, f32::NAN] {
+            let eased = wall_base_color_flash_breath_eased(1.0, alpha, 0.2, crest).to_linear();
+            let legacy = wall_base_color_flash_breath(1.0, alpha, 0.2, crest).to_linear();
+            assert!(
+                (eased.alpha - legacy.alpha).abs() < 1e-6,
+                "alpha guard mismatch at alpha {alpha}: {} != {}",
+                eased.alpha,
+                legacy.alpha
+            );
+            let expect_alpha = if alpha.is_finite() {
+                alpha.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            assert!(
+                (eased.alpha - expect_alpha).abs() < 1e-6,
+                "alpha {alpha} -> {} expected {expect_alpha}",
+                eased.alpha
+            );
+        }
+        // Non-finite time with blend 0 equals the unbreathing base colour.
+        for alpha in [0.5f32, f32::NAN, -1.0, 2.0] {
+            let base = wall_base_color_flash(0.0, alpha, 0.2).to_linear();
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = wall_base_color_flash_breath_eased(0.0, alpha, 0.2, bad).to_linear();
+                for (a, b) in [
+                    (got.red, base.red),
+                    (got.green, base.green),
+                    (got.blue, base.blue),
+                    (got.alpha, base.alpha),
+                ] {
+                    assert!(
+                        (a - b).abs() < 1e-6,
+                        "bad time {bad} changed RGBA at alpha {alpha}: {a} != {b}"
+                    );
+                }
+            }
+        }
+        // Deterministic.
+        assert_eq!(
+            wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, crest),
+            wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, crest)
+        );
+        assert_eq!(
+            wall_tint_rgb_flash_breath_eased(1.0, 0.2, crest),
+            wall_tint_rgb_flash_breath_eased(1.0, 0.2, crest)
         );
     }
 }
