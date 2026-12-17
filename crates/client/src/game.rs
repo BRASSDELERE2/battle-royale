@@ -6525,6 +6525,30 @@ const RELOAD_ROLL_RAD: f32 = 0.35;
 /// frame so the muzzle drops rather than the whole gun spinning.
 const RELOAD_PITCH_RAD: f32 = 0.12;
 
+/// Advance a HUD/viewmodel countdown timer by `dt` seconds, returning the
+/// remaining time clamped to `0.0`.
+///
+/// The current timer is sanitized first: non-finite timers (`NaN`, positive
+/// or negative infinity) reset to exactly `0.0` instead of sticking or
+/// propagating, and finite timers clamp to `0.0` at the low end. A non-finite
+/// or non-positive `dt` (clock glitch, stall, or rewind) holds that
+/// sanitized current timer unchanged, so it never zeroes an active timer or
+/// grows it toward infinity. For finite positive `dt` the result is exactly
+/// `(timer - dt).max(0.0)`, matching the legacy inline decay including
+/// negative-timer clamping to `0.0` and overshoot past zero. Finite and
+/// deterministic. Pure.
+pub fn tick_timer(timer: f32, dt: f32) -> f32 {
+    let cur = if timer.is_finite() {
+        timer.max(0.0)
+    } else {
+        0.0
+    };
+    if !dt.is_finite() || dt <= 0.0 {
+        return cur;
+    }
+    (cur - dt).max(0.0)
+}
+
 /// Reload dip weight, `0.0..=1.0`, for the viewmodel animation.
 ///
 /// `reloading` is `LocalPlayer::reloading` (seconds of reload REMAINING,
@@ -7112,12 +7136,12 @@ fn update_viewmodel(
         dt,
         &local.weapon.id,
     );
-    local.muzzle_timer = (local.muzzle_timer - dt).max(0.0);
-    local.hitmarker_timer = (local.hitmarker_timer - dt).max(0.0);
+    local.muzzle_timer = tick_timer(local.muzzle_timer, dt);
+    local.hitmarker_timer = tick_timer(local.hitmarker_timer, dt);
     if local.hitmarker_timer <= 0.0 {
         local.tentative_hitmarker = false;
     }
-    local.grapple_rejected_timer = (local.grapple_rejected_timer - dt).max(0.0);
+    local.grapple_rejected_timer = tick_timer(local.grapple_rejected_timer, dt);
     // Weapon switch / pickup: recolor the shared part materials to the
     // equipped weapon's finish. Steady state is one string compare.
     if viewmodel.applied_finish.as_deref() != Some(local.weapon.id.as_str()) {
@@ -8438,6 +8462,98 @@ mod tests {
             (speed + fov_recoil_kick(0.37)).to_bits(),
             (speed + fov_recoil_kick(0.37)).to_bits()
         );
+    }
+
+    #[test]
+    fn tick_timer_counts_down_and_clamps_at_zero() {
+        // Exact binary values count down exactly.
+        assert_eq!(tick_timer(0.5, 0.25), 0.25);
+        assert_eq!(tick_timer(0.5, 0.5), 0.0);
+        // Overshoot past zero clamps to zero.
+        assert_eq!(tick_timer(0.5, 2.0), 0.0);
+        // Negative timer clamps to zero and stays there.
+        assert_eq!(tick_timer(-1.0, 0.1), 0.0);
+        // Zero timer never goes negative.
+        assert_eq!(tick_timer(0.0, 0.016), 0.0);
+        // Deterministic repeat is bit-identical.
+        for (timer, dt) in [
+            (0.5_f32, 0.25_f32),
+            (0.5, 0.5),
+            (0.5, 2.0),
+            (-1.0, 0.1),
+            (0.0, 0.016),
+        ] {
+            assert_eq!(
+                tick_timer(timer, dt).to_bits(),
+                tick_timer(timer, dt).to_bits(),
+                "timer {timer} dt {dt}"
+            );
+        }
+    }
+
+    #[test]
+    fn tick_timer_guards_non_finite_timer_and_dt() {
+        // Non-finite timers reset to exactly zero for any finite dt.
+        for timer in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for dt in [0.016_f32, 1.0_f32] {
+                let got = tick_timer(timer, dt);
+                assert_eq!(got, 0.0, "timer {timer} dt {dt}");
+                assert_eq!(got.to_bits(), 0.0_f32.to_bits(), "timer {timer} dt {dt}");
+                assert_eq!(
+                    got.to_bits(),
+                    tick_timer(timer, dt).to_bits(),
+                    "timer {timer} dt {dt}"
+                );
+            }
+        }
+        // Bad dt holds a finite active timer unchanged instead of zeroing
+        // (NaN) or growing it to infinity (negative/infinite dt).
+        for dt in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0_f32,
+            -0.25_f32,
+        ] {
+            let got = tick_timer(0.5, dt);
+            assert_eq!(got, 0.5, "dt {dt}");
+            assert_eq!(got.to_bits(), 0.5_f32.to_bits(), "dt {dt}");
+            assert_eq!(got.to_bits(), tick_timer(0.5, dt).to_bits(), "dt {dt}");
+        }
+        // Negative timers still sanitize to zero under bad dt.
+        for dt in [f32::NAN, -1.0_f32] {
+            let got = tick_timer(-2.0, dt);
+            assert_eq!(got, 0.0, "dt {dt}");
+            assert_eq!(got.to_bits(), 0.0_f32.to_bits(), "dt {dt}");
+            assert_eq!(got.to_bits(), tick_timer(-2.0, dt).to_bits(), "dt {dt}");
+        }
+    }
+
+    #[test]
+    fn tick_timer_matches_legacy_for_positive_finite_dt() {
+        for timer in [0.0_f32, 0.001, 0.25, 1.0, 5.0] {
+            for dt in [0.016_f32, 0.1, 0.5, 10.0] {
+                let got = tick_timer(timer, dt);
+                let legacy = (timer - dt).max(0.0_f32);
+                assert_eq!(
+                    got.to_bits(),
+                    legacy.to_bits(),
+                    "timer {timer} dt {dt}: {got} vs {legacy}"
+                );
+                assert!(got.is_finite(), "timer {timer} dt {dt}");
+                assert!(got >= 0.0, "timer {timer} dt {dt}");
+                assert!(got <= timer, "timer {timer} dt {dt}");
+            }
+        }
+        // Two seconds at 60 Hz drains a one-second timer to exactly zero.
+        let dt = 1.0_f32 / 60.0;
+        let mut timer = 1.0_f32;
+        for i in 0..120 {
+            timer = tick_timer(timer, dt);
+            assert!(timer.is_finite() && timer >= 0.0, "step {i}: {timer}");
+        }
+        assert_eq!(timer, 0.0);
+        assert_eq!(timer.to_bits(), 0.0_f32.to_bits());
     }
 
     #[test]
