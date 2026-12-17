@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1093)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1095)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8710,6 +8710,47 @@
   fixed-tick/audio tests pass unchanged; 2 tests added; 1046 tests on the
   #1093 branch based on 0453074, and main 1078cc7 totals 1048 client tests
   after merging both #1092 and #1093).
+- **Gamepad look gate on pointer lock and hidden menu (#1095)**: `game.rs`
+  bug fix: `camera_input` previously ran the gamepad right-stick look
+  block unconditionally, so a connected controller could rotate the
+  first-person view while the main menu/settings/controls screens were open
+  (menus keep the cursor free) and while the cursor was unlocked after
+  pressing Esc mid-match (mouse look and mouse wheel were already gated on
+  pointer lock / hidden menu; gamepad movement/fire in `fixed_tick` was
+  already gated on `menu_open`/`cam.locked`). Adds `pub const
+  GAMEPAD_LOOK_RAD_PER_S: f32 = 2.4` after `deadzone` (right-stick look
+  speed in rad/s at full deflection after deadzone rescaling, the same 2.4
+  rad/s always used), `pub fn gamepad_look_allowed(cursor_locked: bool,
+  menu_hidden: bool) -> bool` returning `cursor_locked && menu_hidden`,
+  and `pub fn gamepad_look_delta(rx: f32, ry: f32, dt: f32, allowed: bool)
+  -> (f32, f32)`: signed `(dyaw, dpitch)` radians for one frame of
+  already-deadzoned right-stick input over `dt` seconds; Bevy convention
+  rx right positive (look right decreases yaw), ry up positive (look up
+  increases pitch). Returns `(0.0, 0.0)` exactly when `allowed` is false
+  or `rx`, `ry` or `dt` is non-finite or `dt` is not positive; else
+  `(-rx * GAMEPAD_LOOK_RAD_PER_S * dt, ry * GAMEPAD_LOOK_RAD_PER_S * dt)`.
+  Samples: `(1.0, 0.0, 0.5, true)` -> `(-1.2, 0.0)`, `(-1.0, 0.0, 0.5,
+  true)` -> `(1.2, 0.0)`, `(0.0, 1.0, 0.5, true)` -> `(0.0, 1.2)`, `(0.0,
+  -0.5, 0.25, true)` -> `(0.0, -0.3)`, `(0.5, 0.5, 0.1, true)` ->
+  `(-0.12, 0.12)`; disabled, zero stick, `dt <= 0` or non-finite give
+  `(0.0, 0.0)`; bounded by `GAMEPAD_LOOK_RAD_PER_S * |dt|`, finite,
+  deterministic, pure. Runtime `camera_input` wiring: `let pad_look =
+  gamepad_look_allowed(cam.locked, menu.screen == MenuScreen::Hidden);`
+  then only when `pad_look` and a gamepad is present, `rx =
+  deadzone(pad.get(GamepadAxis::RightStickX).unwrap_or(0.0))`, `ry =
+  deadzone(pad.get(GamepadAxis::RightStickY).unwrap_or(0.0))`, `let
+  (dyaw, dpitch) = gamepad_look_delta(rx, ry, dt, true);`, and when
+  non-zero adds `cam.yaw += dyaw` and clamps `cam.pitch = (cam.pitch +
+  dpitch).clamp(-1.45, 1.45)`; the unchanged `cam.yaw =
+  wrap_yaw(cam.yaw);` remains. Mouse look/wheel/pointer-lock behaviour is
+  unchanged (gate parity with mouse look/wheel); gate comment block,
+  module-header paragraph and constant/helper docs updated. Tests
+  `gamepad_look_allowed_requires_lock_and_hidden_menu` (truth table:
+  `(true, true)` true, other three false) and
+  `gamepad_look_delta_guards_signs_and_when_allowed` (signs/sample values,
+  disabled/zero/negative-dt/non-finite guards, 100-sample bounds sweep,
+  bit-determinism) added (existing tests unchanged; 1050 tests at merge:
+  1048 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
