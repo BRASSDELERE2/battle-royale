@@ -17,14 +17,19 @@
 //! compatibility and its tests. The factor is multiplied on top of the
 //! existing taper curve and per-weapon width/life.
 //! The shared tracer material's tint is also refreshed every frame in
-//! `update_viewmodel` via the pure guarded [`tracer_shimmered_tint`] helper,
-//! which scales each `base` and `emissive` rgb channel of the unchanged
-//! [`tracer_tint`]`(weapon_id)` by [`tracer_shimmer`]`(t)` (`1.0 +
-//! TRACER_SHIMMER_AMP * sin(t * TRACER_SHIMMER_RAD_PER_S)`,
+//! `update_viewmodel` via the pure guarded [`tracer_shimmered_tint_eased`]
+//! helper, which scales each `base` and `emissive` rgb channel of the unchanged
+//! [`tracer_tint`]`(weapon_id)` by [`tracer_shimmer_eased`]`(t)`: the sine
+//! shimmer (`1.0 + TRACER_SHIMMER_AMP * sin(t * TRACER_SHIMMER_RAD_PER_S)`,
 //! [`TRACER_SHIMMER_AMP`] = 0.12, [`TRACER_SHIMMER_RAD_PER_S`] = 29.0, bounded
-//! 0.88x..=1.12x, non-finite time -> 1.0, ~0.22 s cycle), so flying streaks
-//! glimmer like hot energy; static `tracer_tint`, `tint_tracer` and
-//! `apply_weapon_finish` behavior is unchanged.
+//! 0.88x..=1.12x, non-finite time -> 1.0, ~0.22 s cycle) shaped through a
+//! cubic smoothstep so the glint lingers at its crest and trough with zero
+//! slope there and moves faster through the shoulders, matching the raw
+//! sine at the crest, trough, crossings and `t = 0`. The legacy raw
+//! [`tracer_shimmered_tint`] / [`tracer_shimmer`] helpers remain unchanged
+//! for compatibility and tests, so flying streaks glimmer like hot energy;
+//! static `tracer_tint`, `tint_tracer` and `apply_weapon_finish` behavior is
+//! unchanged.
 //!
 //! Attached grapple rope: the gizmo line from weapon tip to anchor pulses
 //! between a warm base orange and a brighter gold glow via
@@ -298,18 +303,21 @@
 //! [`muzzle_flash_life_scale`]): sniper 0.10 s, lmg 0.092 s, shotgun 0.088 s,
 //! rifle 0.08 s, smg 0.068 s. The legacy linear [`muzzle_light_intensity`]
 //! stays unchanged for compatibility and tests (with `allow(dead_code)` if
-//! clippy requires it). The live intensity is also modulated by
-//! [`muzzle_light_flicker`] of elapsed time between [`MUZZLE_LIGHT_FLICKER_MIN`]
-//! (0.82) and 1.0 at [`MUZZLE_LIGHT_FLICKER_RAD_PER_S`] (110 rad/s, about 1.4
-//! cycles across the rifle's 0.08 s flash) so the flash reads as a crisp spark
-//! rather than a smooth ramp; the peak never exceeds [`muzzle_light_intensity`],
-//! and non-finite time returns 1.0. The live light colour is also refreshed
-//! every frame in `update_viewmodel` via the pure guarded
-//! [`muzzle_light_flicker_warm_color`] helper, which pulls each sRGB channel
-//! of the unchanged [`muzzle_light_color`]`(weapon_id)` toward
+//! clippy requires it). The live intensity is also modulated by the
+//! cubic-smoothstep-eased [`muzzle_light_flicker_eased`] of elapsed time
+//! between [`MUZZLE_LIGHT_FLICKER_MIN`] (0.82) and 1.0 at
+//! [`MUZZLE_LIGHT_FLICKER_RAD_PER_S`] (110 rad/s, about 1.4 cycles across the
+//! rifle's 0.08 s flash) so the flash reads as a crisp spark rather than a
+//! smooth ramp, lingering at its crest/trough with zero slope there and
+//! moving faster through the shoulders (matching the raw sine at the crest,
+//! trough, crossings and `t = 0`); the peak never exceeds
+//! [`muzzle_light_intensity`], and non-finite time returns 1.0. The live light
+//! colour is also refreshed every frame in `update_viewmodel` via the pure
+//! guarded [`muzzle_light_flicker_warm_color_eased`] helper, which pulls each
+//! sRGB channel of the unchanged [`muzzle_light_color`]`(weapon_id)` toward
 //! [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] (warm bright near-white
 //! `[1.0, 0.93, 0.78]`) by up to [`MUZZLE_LIGHT_FLICKER_WARM_PULL`] (0.22) in
-//! sync with the flicker crest (normalized [`muzzle_light_flicker`]`(t)` 0 at
+//! sync with the eased flicker crest (eased normalized weight 0 at
 //! trough..=1 at crest), so each flash pulses warm and cools back to its
 //! weapon hue internally while keeping that hue; non-finite time returns the
 //! base colour exactly and alpha stays 1.0. The live flicker intensity and
@@ -317,14 +325,16 @@
 //! [`muzzle_light_flicker_rate_scale`]`(weapon_id)` (sniper 0.8 -> 88 rad/s,
 //! shotgun 0.85 -> 93.5, lmg 0.9 -> 99, smg 1.3 -> 143, rifle and
 //! unknown/empty ids 1.0 -> 110 rad/s), used by
-//! [`muzzle_light_flicker_for`]`(weapon_id, t)` and
-//! [`muzzle_light_flicker_warm_color_for`]`(weapon_id, t)` in
+//! [`muzzle_light_flicker_for_eased`]`(weapon_id, t)` and
+//! [`muzzle_light_flicker_warm_color_for_eased`]`(weapon_id, t)` in
 //! `update_viewmodel` so intensity flicker and tint shimmer stay in sync:
 //! heavy weapons pulse a touch lazier while the SMG strobes quicker. The
-//! static [`muzzle_light_flicker`] and [`muzzle_light_flicker_warm_color`]
-//! helpers stay unchanged (rifle and unknown/empty ids reproduce them
-//! exactly); non-finite time still falls back to 1.0 and the base colour,
-//! and the `[0.82, 1.0]` bounds and 0.22 warm pull are unchanged.
+//! legacy raw [`muzzle_light_flicker`], [`muzzle_light_flicker_warm_color`],
+//! [`muzzle_light_flicker_for`] and
+//! [`muzzle_light_flicker_warm_color_for`] helpers stay unchanged (rifle and
+//! unknown/empty ids reproduce the static ease helpers exactly); non-finite
+//! time still falls back to 1.0 and the base colour, and the `[0.82, 1.0]`
+//! bounds and 0.22 warm pull are unchanged.
 //!
 //! Map ownership: client collision/prediction, the renderer and the server
 //! all build from the shared active-map seam in `shared::voxel`, selected
@@ -1426,7 +1436,10 @@ pub fn tracer_tint(weapon_id: &str) -> TracerTint {
 /// returns 1.0 (no shimmer); otherwise `1.0 + TRACER_SHIMMER_AMP * sin(t *
 /// TRACER_SHIMMER_RAD_PER_S)`. Bounded `[1.0 - TRACER_SHIMMER_AMP, 1.0 +
 /// TRACER_SHIMMER_AMP]` (0.88..=1.12), positive, periodic with period
-/// `TAU / TRACER_SHIMMER_RAD_PER_S`, finite and deterministic. Pure.
+/// `TAU / TRACER_SHIMMER_RAD_PER_S`, finite and deterministic. Pure. Legacy
+/// raw helper kept unchanged for compatibility and tests; runtime uses
+/// [`tracer_shimmer_eased`].
+#[allow(dead_code)] // legacy raw tracer shimmer helper kept for compatibility and tests; runtime uses tracer_shimmer_eased
 pub fn tracer_shimmer(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -1440,13 +1453,62 @@ pub fn tracer_shimmer(t: f32) -> f32 {
 /// by [`tracer_shimmer`]`(t)` so the shared tracer material glimmers as
 /// streaks fly (sRGB values may reach slightly above 1.0 at the shimmer
 /// crest, like other HDR-tinted helpers in this crate). Always finite and
-/// deterministic. Pure.
+/// deterministic. Pure. Legacy raw helper kept unchanged for compatibility
+/// and tests; runtime uses [`tracer_shimmered_tint_eased`].
+#[allow(dead_code)] // legacy raw tracer tint helper kept for compatibility and tests; runtime uses tracer_shimmered_tint_eased
 pub fn tracer_shimmered_tint(weapon_id: &str, t: f32) -> TracerTint {
     let tint = tracer_tint(weapon_id);
     if !t.is_finite() {
         return tint;
     }
     let m = tracer_shimmer(t);
+    TracerTint {
+        base: [tint.base[0] * m, tint.base[1] * m, tint.base[2] * m],
+        emissive: [
+            tint.emissive[0] * m,
+            tint.emissive[1] * m,
+            tint.emissive[2] * m,
+        ],
+    }
+}
+
+/// Cubic-smoothstep-eased live tracer-tint shimmer multiplier at time `t`
+/// seconds: non-finite `t` returns 1.0 (no shimmer); otherwise the raw sine
+/// weight `w` (`0.5 + 0.5 * sin` of `t * TRACER_SHIMMER_RAD_PER_S`) is
+/// clamped to `0..=1`, shaped by the cubic smoothstep `e = w * w * (3 - 2 *
+/// w)` (zero slope at the crest and trough, faster shoulders) and mapped to
+/// `1.0 + TRACER_SHIMMER_AMP * (2.0 * e - 1.0)`. Matches [`tracer_shimmer`]
+/// at the crest, trough and crossings (including `t = 0`), so the glint
+/// lingers at its extremes and moves fastest through the middle. Bounded
+/// between `1.0 - TRACER_SHIMMER_AMP` and `1.0 + TRACER_SHIMMER_AMP`
+/// (0.88..=1.12), positive, periodic with period
+/// `TAU / TRACER_SHIMMER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn tracer_shimmer_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * TRACER_SHIMMER_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + TRACER_SHIMMER_AMP * (2.0 * e - 1.0)
+}
+
+/// Eased shimmered tracer glow scheme for `weapon_id` at time `t` seconds:
+/// non-finite `t` returns the unchanged [`tracer_tint`]`(weapon_id)` exactly;
+/// otherwise both `base` and `emissive` rgb triples are scaled componentwise
+/// by [`tracer_shimmer_eased`]`(t)` so the shared tracer material glimmers as
+/// streaks fly with the smoothstep-eased shimmer (zero slope at the crest and
+/// trough, matching [`tracer_shimmered_tint`] at the crest, trough and
+/// crossings; sRGB values may reach slightly above 1.0 at the shimmer crest,
+/// like other HDR-tinted helpers in this crate). Always finite and
+/// deterministic. Pure. The runtime viewmodel system uses this helper; the
+/// legacy [`tracer_shimmered_tint`] stays unchanged for compatibility and
+/// tests.
+pub fn tracer_shimmered_tint_eased(weapon_id: &str, t: f32) -> TracerTint {
+    let tint = tracer_tint(weapon_id);
+    if !t.is_finite() {
+        return tint;
+    }
+    let m = tracer_shimmer_eased(t);
     TracerTint {
         base: [tint.base[0] * m, tint.base[1] * m, tint.base[2] * m],
         emissive: [
@@ -1663,7 +1725,9 @@ pub const MUZZLE_LIGHT_FLICKER_WARM_PULL: f32 = 0.22;
 /// positive, periodic with `TAU / MUZZLE_LIGHT_FLICKER_RAD_PER_S`, finite
 /// and deterministic. Multiplied into [`muzzle_light_intensity`] when
 /// driving the pooled light so the flash sparkles without exceeding its
-/// peak. Pure.
+/// peak. Pure. Legacy raw helper kept unchanged for compatibility and tests;
+/// runtime uses [`muzzle_light_flicker_eased`].
+#[allow(dead_code)] // legacy raw muzzle flicker helper kept for compatibility and tests; runtime uses muzzle_light_flicker_eased
 pub fn muzzle_light_flicker(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -1682,7 +1746,10 @@ pub fn muzzle_light_flicker(t: f32) -> f32 {
 /// toward [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] with alpha 1.0, so the flash
 /// warms at its brightest flickers and returns to the per-weapon hue at
 /// troughs. Always finite, every channel bounded between the base colour and
-/// the warm target, alpha 1.0, deterministic. Pure.
+/// the warm target, alpha 1.0, deterministic. Pure. Legacy raw helper kept
+/// unchanged for compatibility and tests; runtime uses
+/// [`muzzle_light_flicker_warm_color_eased`].
+#[allow(dead_code)] // legacy raw muzzle warm-tint helper kept for compatibility and tests; runtime uses muzzle_light_flicker_warm_color_eased
 pub fn muzzle_light_flicker_warm_color(weapon_id: &str, t: f32) -> Color {
     let base = muzzle_light_color(weapon_id);
     if !t.is_finite() {
@@ -1731,7 +1798,9 @@ pub fn muzzle_light_flicker_rate_scale(weapon_id: &str) -> f32 {
 /// [`muzzle_light_flicker`]`(t)` and reproduce it exactly. Bounded
 /// `[MUZZLE_LIGHT_FLICKER_MIN, 1.0]` (0.82..=1.0), positive, periodic with
 /// per-weapon period `TAU / (MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale)`, finite
-/// and deterministic. Pure.
+/// and deterministic. Pure. Legacy raw helper kept unchanged for compatibility
+/// and tests; runtime uses [`muzzle_light_flicker_for_eased`].
+#[allow(dead_code)] // legacy raw per-weapon muzzle flicker helper kept for compatibility and tests; runtime uses muzzle_light_flicker_for_eased
 pub fn muzzle_light_flicker_for(weapon_id: &str, t: f32) -> f32 {
     let scale = muzzle_light_flicker_rate_scale(weapon_id);
     if scale == 1.0 {
@@ -1756,7 +1825,9 @@ pub fn muzzle_light_flicker_for(weapon_id: &str, t: f32) -> f32 {
 /// [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] by `MUZZLE_LIGHT_FLICKER_WARM_PULL * s`
 /// where `s` is the flicker factor normalized from its trough to its crest,
 /// alpha 1.0. Always finite, channels bounded between base and warm target,
-/// deterministic. Pure.
+/// deterministic. Pure. Legacy raw helper kept unchanged for compatibility and
+/// tests; runtime uses [`muzzle_light_flicker_warm_color_for_eased`].
+#[allow(dead_code)] // legacy raw per-weapon muzzle warm-tint helper kept for compatibility and tests; runtime uses muzzle_light_flicker_warm_color_for_eased
 pub fn muzzle_light_flicker_warm_color_for(weapon_id: &str, t: f32) -> Color {
     if muzzle_light_flicker_rate_scale(weapon_id) == 1.0 {
         return muzzle_light_flicker_warm_color(weapon_id, t);
@@ -1774,6 +1845,121 @@ pub fn muzzle_light_flicker_warm_color_for(weapon_id: &str, t: f32) -> Color {
         ((f - MUZZLE_LIGHT_FLICKER_MIN) / span).clamp(0.0, 1.0)
     };
     let k = MUZZLE_LIGHT_FLICKER_WARM_PULL * s;
+    Color::srgba(
+        b.red + (MUZZLE_LIGHT_FLICKER_WARM_RGB[0] - b.red) * k,
+        b.green + (MUZZLE_LIGHT_FLICKER_WARM_RGB[1] - b.green) * k,
+        b.blue + (MUZZLE_LIGHT_FLICKER_WARM_RGB[2] - b.blue) * k,
+        1.0,
+    )
+}
+
+/// Cubic-smoothstep-eased flicker multiplier for the muzzle `PointLight` at
+/// elapsed time `t` seconds: non-finite `t` returns 1.0; otherwise the raw
+/// sine weight `w` (`0.5 + 0.5 * sin` of `t * MUZZLE_LIGHT_FLICKER_RAD_PER_S`)
+/// is clamped to `0..=1`, shaped by the cubic smoothstep `e = w * w * (3 - 2 *
+/// w)` (zero slope at the crest and trough, faster shoulders) and mapped to
+/// `MUZZLE_LIGHT_FLICKER_MIN` plus `(1.0 - MUZZLE_LIGHT_FLICKER_MIN) * e`.
+/// Matches [`muzzle_light_flicker`] at the crest, trough and crossings
+/// (including `t = 0`), so the spark lingers at its brightest and dimmest
+/// points and moves fastest through the middle. Bounded
+/// `[MUZZLE_LIGHT_FLICKER_MIN, 1.0]` (0.82..=1.0), positive, periodic with
+/// `TAU / MUZZLE_LIGHT_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn muzzle_light_flicker_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * MUZZLE_LIGHT_FLICKER_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * e
+}
+
+/// Eased live warm-flicker colour of a weapon's muzzle `PointLight` at
+/// elapsed time `t` seconds: non-finite `t` returns the unchanged
+/// [`muzzle_light_color`]`(weapon_id)` exactly (no shimmer). Otherwise the
+/// eased normalized flicker weight `e = w * w * (3 - 2 * w)` comes from `w =
+/// 0.5 + 0.5 * sin(t * MUZZLE_LIGHT_FLICKER_RAD_PER_S)` clamped to `0..=1`
+/// (0 at trough, 1 at crest, zero slope at the extremes), `k =
+/// MUZZLE_LIGHT_FLICKER_WARM_PULL * e`, and each sRGB channel of the base
+/// colour is lerped `base + (warm - base) * k` toward
+/// [`MUZZLE_LIGHT_FLICKER_WARM_RGB`] with alpha 1.0, so the flash warms at
+/// its brightest flickers and returns to the per-weapon hue at troughs.
+/// Matches [`muzzle_light_flicker_warm_color`] at the crest, trough and
+/// crossings. Always finite, every channel bounded between the base colour and
+/// the warm target, alpha 1.0, deterministic. Pure.
+pub fn muzzle_light_flicker_warm_color_eased(weapon_id: &str, t: f32) -> Color {
+    let base = muzzle_light_color(weapon_id);
+    if !t.is_finite() {
+        return base;
+    }
+    let b = base.to_srgba();
+    let w = (0.5 + 0.5 * (t * MUZZLE_LIGHT_FLICKER_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = MUZZLE_LIGHT_FLICKER_WARM_PULL * e;
+    Color::srgba(
+        b.red + (MUZZLE_LIGHT_FLICKER_WARM_RGB[0] - b.red) * k,
+        b.green + (MUZZLE_LIGHT_FLICKER_WARM_RGB[1] - b.green) * k,
+        b.blue + (MUZZLE_LIGHT_FLICKER_WARM_RGB[2] - b.blue) * k,
+        1.0,
+    )
+}
+
+/// Tempo-aware cubic-smoothstep-eased flicker multiplier for the muzzle
+/// `PointLight` of `weapon_id` at elapsed time `t` seconds: non-finite `t`
+/// returns 1.0; rifle and unknown/empty ids delegate to
+/// [`muzzle_light_flicker_eased`]`(t)` and reproduce it exactly. Otherwise the
+/// eased weight `e = w * w * (3 - 2 * w)` comes from `w = 0.5 + 0.5 *
+/// sin(t * MUZZLE_LIGHT_FLICKER_RAD_PER_S *
+/// muzzle_light_flicker_rate_scale(weapon_id))` clamped to `0..=1`, mapped to
+/// `MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * e`, so
+/// heavy weapons flicker lazier and the SMG quicker while matching
+/// [`muzzle_light_flicker_for`] at the per-weapon crest, trough and crossings.
+/// Bounded `[MUZZLE_LIGHT_FLICKER_MIN, 1.0]` (0.82..=1.0), positive, periodic
+/// with per-weapon period `TAU / (MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale)`,
+/// finite and deterministic. Pure.
+pub fn muzzle_light_flicker_for_eased(weapon_id: &str, t: f32) -> f32 {
+    let scale = muzzle_light_flicker_rate_scale(weapon_id);
+    if scale == 1.0 {
+        return muzzle_light_flicker_eased(t);
+    }
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale;
+    let w = (0.5 + 0.5 * (t * rate).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    MUZZLE_LIGHT_FLICKER_MIN + (1.0 - MUZZLE_LIGHT_FLICKER_MIN) * e
+}
+
+/// Tempo-aware eased warm-flicker colour of `weapon_id`'s muzzle `PointLight`
+/// at elapsed time `t` seconds: identical to
+/// [`muzzle_light_flicker_warm_color_eased`] except the flicker phase comes
+/// from that weapon's tempo (`MUZZLE_LIGHT_FLICKER_RAD_PER_S *
+/// muzzle_light_flicker_rate_scale(weapon_id)`), so the warm tint shimmer
+/// stays in sync with the eased intensity flicker. Base-tempo (rifle and
+/// unknown/empty) ids delegate to the static eased helper and reproduce it
+/// exactly. Non-finite `t` returns the unchanged
+/// [`muzzle_light_color`]`(weapon_id)` exactly; otherwise the eased weight
+/// `e` (from `w * w * (3 - 2 * w)`, 0 at trough, 1 at crest) drives `k =
+/// MUZZLE_LIGHT_FLICKER_WARM_PULL * e`, and each sRGB channel of the base
+/// colour is lerped `base + (warm - base) * k` toward
+/// [`MUZZLE_LIGHT_FLICKER_WARM_RGB`], alpha 1.0. Matches
+/// [`muzzle_light_flicker_warm_color_for`] at the per-weapon crest, trough and
+/// crossings. Always finite, channels bounded between base and warm target,
+/// deterministic. Pure.
+pub fn muzzle_light_flicker_warm_color_for_eased(weapon_id: &str, t: f32) -> Color {
+    let scale = muzzle_light_flicker_rate_scale(weapon_id);
+    if scale == 1.0 {
+        return muzzle_light_flicker_warm_color_eased(weapon_id, t);
+    }
+    let base = muzzle_light_color(weapon_id);
+    if !t.is_finite() {
+        return base;
+    }
+    let b = base.to_srgba();
+    let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S * scale;
+    let w = (0.5 + 0.5 * (t * rate).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = MUZZLE_LIGHT_FLICKER_WARM_PULL * e;
     Color::srgba(
         b.red + (MUZZLE_LIGHT_FLICKER_WARM_RGB[0] - b.red) * k,
         b.green + (MUZZLE_LIGHT_FLICKER_WARM_RGB[1] - b.green) * k,
@@ -7134,12 +7320,14 @@ fn update_viewmodel(
         }
     }
     // Live tracer shimmer: refresh the shared additive tracer material's
-    // base and emissive tint every frame so flying streaks glimmer.
+    // base and emissive tint every frame so flying streaks glimmer. Runtime
+    // uses the smoothstep-eased shimmer (zero slope at crest/trough, faster
+    // shoulders); the legacy raw helper stays unchanged for tests.
     if let Some(h) = viewmodel.tracer_mat.clone() {
         tint_tracer(
             &mut materials,
             &h,
-            &tracer_shimmered_tint(&local.weapon.id, time.elapsed_secs()),
+            &tracer_shimmered_tint_eased(&local.weapon.id, time.elapsed_secs()),
         );
     }
     // Weapon switch / pickup: advance the dip/raise timer and restart it
@@ -7406,13 +7594,17 @@ fn update_viewmodel(
         if let Ok(mut pl) = lights.get_mut(light_e) {
             // Eased quadratic intensity settle: full peak at the shot, faster
             // initial falloff and zero slope as the muzzle timer reaches 0.
+            // Flicker uses the cubic-smoothstep-eased per-weapon helper so the
+            // spark lingers at crest/trough and moves faster through the
+            // shoulders (legacy raw helpers unchanged for tests).
             pl.intensity = muzzle_light_intensity_eased(&local.weapon.id, local.muzzle_timer)
-                * muzzle_light_flicker_for(&local.weapon.id, time.elapsed_secs());
-            // Warm flicker tint: sync the live light colour to the same
+                * muzzle_light_flicker_for_eased(&local.weapon.id, time.elapsed_secs());
+            // Warm flicker tint: sync the live light colour to the same eased
             // per-weapon intensity flicker tempo so flashes pulse warm at
             // crests and cool back to the weapon hue at troughs (written only
             // on change).
-            let want = muzzle_light_flicker_warm_color_for(&local.weapon.id, time.elapsed_secs());
+            let want =
+                muzzle_light_flicker_warm_color_for_eased(&local.weapon.id, time.elapsed_secs());
             if pl.color != want {
                 pl.color = want;
             }
@@ -8795,6 +8987,150 @@ mod tests {
     }
 
     #[test]
+    fn tracer_shimmer_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let amp = TRACER_SHIMMER_AMP;
+        let rate = TRACER_SHIMMER_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+
+        // Eased matches legacy at crest, trough and both crossings.
+        for t in [crest_t, trough_t, 0.0, PI / rate] {
+            assert!(
+                (tracer_shimmer_eased(t) - tracer_shimmer(t)).abs() <= 1e-6,
+                "legacy parity at {t}"
+            );
+        }
+        assert!((tracer_shimmer_eased(crest_t) - (1.0 + amp)).abs() <= 1e-5);
+        assert!((tracer_shimmer_eased(trough_t) - (1.0 - amp)).abs() <= 1e-5);
+        assert!((tracer_shimmer_eased(0.0) - 1.0).abs() <= 1e-6);
+
+        // The smoothstep shoulders move faster than the raw sine.
+        let upper_t = FRAC_PI_4 / rate;
+        let upper = tracer_shimmer_eased(upper_t);
+        let upper_legacy = tracer_shimmer(upper_t);
+        assert!(upper > upper_legacy, "{upper} <= {upper_legacy}");
+        assert!(upper <= 1.0 + amp + 1e-6);
+        let lower_t = -FRAC_PI_4 / rate;
+        let lower = tracer_shimmer_eased(lower_t);
+        let lower_legacy = tracer_shimmer(lower_t);
+        assert!(lower < lower_legacy, "{lower} >= {lower_legacy}");
+        assert!(lower >= 1.0 - amp - 1e-6);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(tracer_shimmer_eased(bad), 1.0, "{bad}");
+        }
+
+        // Sweep 0..=100 seconds stays finite, positive, bounded and
+        // deterministic.
+        for i in 0..=200 {
+            let t = i as f32 * 0.5;
+            let s = tracer_shimmer_eased(t);
+            assert_eq!(s, tracer_shimmer_eased(t), "sample {i} nondeterministic");
+            assert!(s.is_finite(), "sample {i} non-finite");
+            assert!(s > 0.0, "sample {i} non-positive");
+            assert!(
+                s >= 1.0 - amp - 1e-5 && s <= 1.0 + amp + 1e-5,
+                "sample {i} out of bounds: {s}"
+            );
+        }
+
+        for id in ["rifle", "sniper", "shotgun", "smg", "lmg", ""] {
+            let base = tracer_tint(id);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    tracer_shimmered_tint_eased(id, bad),
+                    base,
+                    "{id} bad time {bad}"
+                );
+            }
+            // Peaks and crossings: channels scale by the eased factor and
+            // match the legacy tinted helper.
+            for t in [crest_t, trough_t, 0.0, PI / rate] {
+                let got = tracer_shimmered_tint_eased(id, t);
+                let legacy = tracer_shimmered_tint(id, t);
+                let m = tracer_shimmer_eased(t);
+                for ch in 0..3 {
+                    assert!(
+                        (got.base[ch] - base.base[ch] * m).abs() <= 1e-5,
+                        "{id} @ {t} base[{ch}] {} vs {}",
+                        got.base[ch],
+                        base.base[ch] * m
+                    );
+                    assert!(
+                        (got.emissive[ch] - base.emissive[ch] * m).abs() <= 1e-5,
+                        "{id} @ {t} emissive[{ch}] {} vs {}",
+                        got.emissive[ch],
+                        base.emissive[ch] * m
+                    );
+                    assert!(
+                        (got.base[ch] - legacy.base[ch]).abs() <= 1e-5,
+                        "{id} @ {t} base[{ch}] legacy parity {} vs {}",
+                        got.base[ch],
+                        legacy.base[ch]
+                    );
+                    assert!(
+                        (got.emissive[ch] - legacy.emissive[ch]).abs() <= 1e-5,
+                        "{id} @ {t} emissive[{ch}] legacy parity {} vs {}",
+                        got.emissive[ch],
+                        legacy.emissive[ch]
+                    );
+                }
+            }
+            // Upper shoulder: eased tint sits further from the base tint in
+            // the same direction than legacy, bounded by the eased factor.
+            let eased_up = tracer_shimmered_tint_eased(id, upper_t);
+            let legacy_up = tracer_shimmered_tint(id, upper_t);
+            let m_up = tracer_shimmer_eased(upper_t);
+            for ch in 0..3 {
+                assert!(
+                    (eased_up.base[ch] - base.base[ch] * m_up).abs() <= 1e-5,
+                    "{id} upper base[{ch}]"
+                );
+                assert!(
+                    (eased_up.emissive[ch] - base.emissive[ch] * m_up).abs() <= 1e-5,
+                    "{id} upper emissive[{ch}]"
+                );
+                assert!(
+                    eased_up.base[ch] > legacy_up.base[ch],
+                    "{id} upper base[{ch}] {} <= {}",
+                    eased_up.base[ch],
+                    legacy_up.base[ch]
+                );
+                assert!(
+                    eased_up.emissive[ch] > legacy_up.emissive[ch],
+                    "{id} upper emissive[{ch}] {} <= {}",
+                    eased_up.emissive[ch],
+                    legacy_up.emissive[ch]
+                );
+            }
+            // Sweep 0..=100 seconds: finite, bounded by the scaled tint and
+            // deterministic.
+            for i in 0..=100 {
+                let t = i as f32;
+                let got = tracer_shimmered_tint_eased(id, t);
+                let m = tracer_shimmer_eased(t);
+                let again = tracer_shimmered_tint_eased(id, t);
+                assert_eq!(got, again, "{id} @ {t} nondeterministic");
+                for ch in 0..3 {
+                    assert!(
+                        got.base[ch].is_finite() && got.emissive[ch].is_finite(),
+                        "{id} @ {t} ch {ch} non-finite"
+                    );
+                    assert!(
+                        (got.base[ch] - base.base[ch] * m).abs() <= 1e-5,
+                        "{id} @ {t} base[{ch}] out of scaled bounds"
+                    );
+                    assert!(
+                        (got.emissive[ch] - base.emissive[ch] * m).abs() <= 1e-5,
+                        "{id} @ {t} emissive[{ch}] out of scaled bounds"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn muzzle_light_color_matches_tracer_base_per_weapon() {
         let rifle = muzzle_light_color("rifle").to_srgba();
         assert!((rifle.red - 1.0).abs() < 1e-3);
@@ -9156,6 +9492,166 @@ mod tests {
             );
             assert!(f > 0.0, "sweep t {t} flicker {f} not positive");
             assert_eq!(f, muzzle_light_flicker(t), "sweep t {t} nondeterministic");
+        }
+    }
+
+    #[test]
+    fn muzzle_light_flicker_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let warm = MUZZLE_LIGHT_FLICKER_WARM_RGB;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let mid = min + (1.0 - min) * 0.5;
+
+        // Eased matches legacy at crest, trough and both crossings.
+        for t in [crest_t, trough_t, 0.0, PI / rate] {
+            assert!(
+                (muzzle_light_flicker_eased(t) - muzzle_light_flicker(t)).abs() <= 1e-6,
+                "legacy parity at {t}"
+            );
+        }
+        assert!((muzzle_light_flicker_eased(crest_t) - 1.0).abs() <= 1e-5);
+        assert!((muzzle_light_flicker_eased(trough_t) - min).abs() <= 1e-5);
+        assert!((muzzle_light_flicker_eased(0.0) - mid).abs() <= 1e-5);
+
+        // The smoothstep shoulders move faster than the raw sine.
+        let upper_t = FRAC_PI_4 / rate;
+        let upper = muzzle_light_flicker_eased(upper_t);
+        let upper_legacy = muzzle_light_flicker(upper_t);
+        assert!(upper > upper_legacy, "{upper} <= {upper_legacy}");
+        assert!(upper <= 1.0 + 1e-6);
+        let lower_t = -FRAC_PI_4 / rate;
+        let lower = muzzle_light_flicker_eased(lower_t);
+        let lower_legacy = muzzle_light_flicker(lower_t);
+        assert!(lower < lower_legacy, "{lower} >= {lower_legacy}");
+        assert!(lower >= min - 1e-6);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(muzzle_light_flicker_eased(bad), 1.0, "{bad}");
+        }
+
+        // Sweep 0..=100 seconds stays finite, positive, bounded and
+        // deterministic.
+        for i in 0..=200 {
+            let t = i as f32 * 0.5;
+            let f = muzzle_light_flicker_eased(t);
+            assert_eq!(
+                f,
+                muzzle_light_flicker_eased(t),
+                "sample {i} nondeterministic"
+            );
+            assert!(f.is_finite(), "sample {i} non-finite");
+            assert!(f > 0.0, "sample {i} non-positive");
+            assert!(
+                f >= min - 1e-5 && f <= 1.0 + 1e-5,
+                "sample {i} out of bounds: {f}"
+            );
+        }
+
+        for id in ["rifle", "sniper", "shotgun", "smg", "lmg", ""] {
+            let base_color = muzzle_light_color(id);
+            let base = base_color.to_srgba();
+            let base_ch = [base.red, base.green, base.blue];
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    muzzle_light_flicker_warm_color_eased(id, bad),
+                    base_color,
+                    "{id} bad time {bad}"
+                );
+            }
+            // Peaks and crossings: per-channel legacy parity and opaque.
+            for t in [crest_t, trough_t, 0.0, PI / rate] {
+                let got = muzzle_light_flicker_warm_color_eased(id, t).to_srgba();
+                let legacy = muzzle_light_flicker_warm_color(id, t).to_srgba();
+                let got_ch = [got.red, got.green, got.blue];
+                let legacy_ch = [legacy.red, legacy.green, legacy.blue];
+                assert!((got.alpha - 1.0).abs() <= 1e-6, "{id} @ {t} alpha");
+                for ch in 0..3 {
+                    assert!(
+                        (got_ch[ch] - legacy_ch[ch]).abs() <= 1e-5,
+                        "{id} @ {t} ch {ch}: {} vs legacy {}",
+                        got_ch[ch],
+                        legacy_ch[ch]
+                    );
+                }
+            }
+            // Shoulders: eased pulls further toward warm on the positive
+            // shoulder and less far on the negative shoulder than legacy, per
+            // channel, bounded between base and warm.
+            let eased_up = muzzle_light_flicker_warm_color_eased(id, upper_t).to_srgba();
+            let legacy_up = muzzle_light_flicker_warm_color(id, upper_t).to_srgba();
+            let eased_lo = muzzle_light_flicker_warm_color_eased(id, lower_t).to_srgba();
+            let legacy_lo = muzzle_light_flicker_warm_color(id, lower_t).to_srgba();
+            let eased_up_ch = [eased_up.red, eased_up.green, eased_up.blue];
+            let legacy_up_ch = [legacy_up.red, legacy_up.green, legacy_up.blue];
+            let eased_lo_ch = [eased_lo.red, eased_lo.green, eased_lo.blue];
+            let legacy_lo_ch = [legacy_lo.red, legacy_lo.green, legacy_lo.blue];
+            for ch in 0..3 {
+                let b = base_ch[ch];
+                let w = warm[ch];
+                let lo = b.min(w) - 1e-5;
+                let hi = b.max(w) + 1e-5;
+                for (label, c) in [("up", eased_up_ch[ch]), ("lo", eased_lo_ch[ch])] {
+                    assert!(
+                        c >= lo && c <= hi,
+                        "{id} {label} ch {ch}: {c} outside [{lo}, {hi}]"
+                    );
+                }
+                if w >= b {
+                    assert!(
+                        eased_up_ch[ch] >= legacy_up_ch[ch] - 1e-6,
+                        "{id} upper ch {ch}: eased {} below legacy {} (warm >= base)",
+                        eased_up_ch[ch],
+                        legacy_up_ch[ch]
+                    );
+                    assert!(
+                        eased_lo_ch[ch] <= legacy_lo_ch[ch] + 1e-6,
+                        "{id} lower ch {ch}: eased {} above legacy {} (warm >= base)",
+                        eased_lo_ch[ch],
+                        legacy_lo_ch[ch]
+                    );
+                } else {
+                    assert!(
+                        eased_up_ch[ch] <= legacy_up_ch[ch] + 1e-6,
+                        "{id} upper ch {ch}: eased {} above legacy {} (warm < base)",
+                        eased_up_ch[ch],
+                        legacy_up_ch[ch]
+                    );
+                    assert!(
+                        eased_lo_ch[ch] >= legacy_lo_ch[ch] - 1e-6,
+                        "{id} lower ch {ch}: eased {} below legacy {} (warm < base)",
+                        eased_lo_ch[ch],
+                        legacy_lo_ch[ch]
+                    );
+                }
+            }
+            // Sweep 0..=100 seconds: finite, opaque, bounded between base and
+            // warm target per channel and deterministic.
+            for i in 0..=100 {
+                let t = i as f32;
+                let got_color = muzzle_light_flicker_warm_color_eased(id, t);
+                let got = got_color.to_srgba();
+                let again = muzzle_light_flicker_warm_color_eased(id, t).to_srgba();
+                assert!((got.alpha - 1.0).abs() <= 1e-6, "{id} @ {t} alpha");
+                let got_ch = [got.red, got.green, got.blue];
+                for ch in 0..3 {
+                    let lo = base_ch[ch].min(warm[ch]) - 1e-5;
+                    let hi = base_ch[ch].max(warm[ch]) + 1e-5;
+                    assert!(
+                        got_ch[ch].is_finite() && got_ch[ch] >= lo && got_ch[ch] <= hi,
+                        "{id} @ {t} ch {ch}: {} outside [{lo}, {hi}]",
+                        got_ch[ch]
+                    );
+                    let again_ch = [again.red, again.green, again.blue];
+                    assert_eq!(
+                        got_ch[ch].to_bits(),
+                        again_ch[ch].to_bits(),
+                        "{id} @ {t} ch {ch} nondeterministic"
+                    );
+                }
+            }
         }
     }
 
@@ -9667,6 +10163,193 @@ mod tests {
             (sniper_f - 1.0).abs() > 1e-2,
             "sniper at smg crest {sniper_f} should differ from 1.0"
         );
+    }
+
+    #[test]
+    fn muzzle_light_flicker_for_eased_scales_per_weapon_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+        let min = MUZZLE_LIGHT_FLICKER_MIN;
+        let base_rate = MUZZLE_LIGHT_FLICKER_RAD_PER_S;
+        let warm = MUZZLE_LIGHT_FLICKER_WARM_RGB;
+        for id in ["sniper", "shotgun", "lmg", "smg", "rifle", ""] {
+            let scale = muzzle_light_flicker_rate_scale(id);
+            let rate = base_rate * scale;
+            let crest_t = FRAC_PI_2 / rate;
+            let trough_t = 3.0 * FRAC_PI_2 / rate;
+            let base = muzzle_light_color(id).to_srgba();
+            let base_ch = [base.red, base.green, base.blue];
+
+            // Per-weapon peaks and crossings: eased matches legacy flicker
+            // and legacy warm colour.
+            for t in [crest_t, trough_t, 0.0, PI / rate] {
+                let f = muzzle_light_flicker_for_eased(id, t);
+                let legacy_f = muzzle_light_flicker_for(id, t);
+                assert!(
+                    (f - legacy_f).abs() <= 1e-6,
+                    "{id} @ {t} flicker {f} vs legacy {legacy_f}"
+                );
+                let got = muzzle_light_flicker_warm_color_for_eased(id, t).to_srgba();
+                let legacy = muzzle_light_flicker_warm_color_for(id, t).to_srgba();
+                let got_ch = [got.red, got.green, got.blue];
+                let legacy_ch = [legacy.red, legacy.green, legacy.blue];
+                assert!((got.alpha - 1.0).abs() <= 1e-6, "{id} @ {t} alpha");
+                for ch in 0..3 {
+                    assert!(
+                        (got_ch[ch] - legacy_ch[ch]).abs() <= 1e-5,
+                        "{id} @ {t} warm ch {ch}: {} vs legacy {}",
+                        got_ch[ch],
+                        legacy_ch[ch]
+                    );
+                }
+            }
+            assert!(
+                (muzzle_light_flicker_for_eased(id, crest_t) - 1.0).abs() <= 1e-4,
+                "{id} crest {}",
+                muzzle_light_flicker_for_eased(id, crest_t)
+            );
+            assert!(
+                (muzzle_light_flicker_for_eased(id, trough_t) - min).abs() <= 1e-4,
+                "{id} trough {}",
+                muzzle_light_flicker_for_eased(id, trough_t)
+            );
+
+            // Non-finite time guards.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    muzzle_light_flicker_for_eased(id, bad),
+                    1.0,
+                    "{id} bad time {bad}"
+                );
+                assert_eq!(
+                    muzzle_light_flicker_warm_color_for_eased(id, bad),
+                    muzzle_light_color(id),
+                    "{id} bad warm time {bad}"
+                );
+            }
+
+            // Shoulders: smoothstep flicker moves faster than raw sine, and
+            // the warm tint follows it directionally per channel.
+            let upper_t = FRAC_PI_4 / rate;
+            let lower_t = -FRAC_PI_4 / rate;
+            let up_f = muzzle_light_flicker_for_eased(id, upper_t);
+            let up_legacy_f = muzzle_light_flicker_for(id, upper_t);
+            assert!(up_f > up_legacy_f, "{id} upper {up_f} <= {up_legacy_f}");
+            assert!(up_f <= 1.0 + 1e-6);
+            let lo_f = muzzle_light_flicker_for_eased(id, lower_t);
+            let lo_legacy_f = muzzle_light_flicker_for(id, lower_t);
+            assert!(lo_f < lo_legacy_f, "{id} lower {lo_f} >= {lo_legacy_f}");
+            assert!(lo_f >= min - 1e-6);
+            let up_c = muzzle_light_flicker_warm_color_for_eased(id, upper_t).to_srgba();
+            let up_legacy_c = muzzle_light_flicker_warm_color_for(id, upper_t).to_srgba();
+            let lo_c = muzzle_light_flicker_warm_color_for_eased(id, lower_t).to_srgba();
+            let lo_legacy_c = muzzle_light_flicker_warm_color_for(id, lower_t).to_srgba();
+            let up_ch = [up_c.red, up_c.green, up_c.blue];
+            let up_legacy_ch = [up_legacy_c.red, up_legacy_c.green, up_legacy_c.blue];
+            let lo_ch = [lo_c.red, lo_c.green, lo_c.blue];
+            let lo_legacy_ch = [lo_legacy_c.red, lo_legacy_c.green, lo_legacy_c.blue];
+            for ch in 0..3 {
+                let b = base_ch[ch];
+                let w = warm[ch];
+                if w >= b {
+                    assert!(
+                        up_ch[ch] >= up_legacy_ch[ch] - 1e-6,
+                        "{id} upper ch {ch}: {} below legacy {}",
+                        up_ch[ch],
+                        up_legacy_ch[ch]
+                    );
+                    assert!(
+                        lo_ch[ch] <= lo_legacy_ch[ch] + 1e-6,
+                        "{id} lower ch {ch}: {} above legacy {}",
+                        lo_ch[ch],
+                        lo_legacy_ch[ch]
+                    );
+                } else {
+                    assert!(
+                        up_ch[ch] <= up_legacy_ch[ch] + 1e-6,
+                        "{id} upper ch {ch}: {} above legacy {}",
+                        up_ch[ch],
+                        up_legacy_ch[ch]
+                    );
+                    assert!(
+                        lo_ch[ch] >= lo_legacy_ch[ch] - 1e-6,
+                        "{id} lower ch {ch}: {} below legacy {}",
+                        lo_ch[ch],
+                        lo_legacy_ch[ch]
+                    );
+                }
+            }
+
+            // Rifle and unknown/empty ids reproduce the static eased helpers
+            // exactly.
+            if matches!(id, "rifle" | "") {
+                for t in [0.0f32, 0.007, 0.013, 0.021, 0.031, 0.5, crest_t, trough_t] {
+                    let f = muzzle_light_flicker_for_eased(id, t);
+                    let stat = muzzle_light_flicker_eased(t);
+                    assert_eq!(
+                        f.to_bits(),
+                        stat.to_bits(),
+                        "{id} @ {t} should match static eased bits"
+                    );
+                    let got = muzzle_light_flicker_warm_color_for_eased(id, t).to_srgba();
+                    let stat_c = muzzle_light_flicker_warm_color_eased(id, t).to_srgba();
+                    assert_eq!(
+                        got.red.to_bits(),
+                        stat_c.red.to_bits(),
+                        "{id} @ {t} red should match static eased bits"
+                    );
+                    assert_eq!(
+                        got.green.to_bits(),
+                        stat_c.green.to_bits(),
+                        "{id} @ {t} green should match static eased bits"
+                    );
+                    assert_eq!(
+                        got.blue.to_bits(),
+                        stat_c.blue.to_bits(),
+                        "{id} @ {t} blue should match static eased bits"
+                    );
+                }
+            }
+
+            // Per-weapon period.
+            let period = TAU / rate;
+            let a = muzzle_light_flicker_for_eased(id, 0.031);
+            let b = muzzle_light_flicker_for_eased(id, 0.031 + period);
+            assert!((a - b).abs() < 1e-3, "{id} periodic {a} vs {b}");
+
+            // Sweep 0..=100 seconds: bounded, opaque and deterministic.
+            for i in 0..=100 {
+                let t = i as f32;
+                let f = muzzle_light_flicker_for_eased(id, t);
+                assert!(
+                    f.is_finite() && f >= min - 1e-5 && f <= 1.0 + 1e-5,
+                    "{id} sweep {i} flicker {f} out of bounds"
+                );
+                assert_eq!(
+                    f.to_bits(),
+                    muzzle_light_flicker_for_eased(id, t).to_bits(),
+                    "{id} sweep {i} flicker nondeterministic"
+                );
+                let got = muzzle_light_flicker_warm_color_for_eased(id, t).to_srgba();
+                let again = muzzle_light_flicker_warm_color_for_eased(id, t).to_srgba();
+                assert!((got.alpha - 1.0).abs() <= 1e-6, "{id} sweep {i} alpha");
+                let got_ch = [got.red, got.green, got.blue];
+                let again_ch = [again.red, again.green, again.blue];
+                for ch in 0..3 {
+                    let lo = base_ch[ch].min(warm[ch]) - 1e-5;
+                    let hi = base_ch[ch].max(warm[ch]) + 1e-5;
+                    assert!(
+                        got_ch[ch].is_finite() && got_ch[ch] >= lo && got_ch[ch] <= hi,
+                        "{id} sweep {i} ch {ch}: {} outside [{lo}, {hi}]",
+                        got_ch[ch]
+                    );
+                    assert_eq!(
+                        got_ch[ch].to_bits(),
+                        again_ch[ch].to_bits(),
+                        "{id} sweep {i} ch {ch} nondeterministic"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
