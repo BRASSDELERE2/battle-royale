@@ -317,7 +317,7 @@ use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 use glam::Vec3;
-use shared::movement::{GrapplePhase, MoveState};
+use shared::movement::GrapplePhase;
 
 use crate::game::{
     LocalPlayer, VIEWMODEL_LAYER, WorldCamera, muzzle_flash_life_s, tracer_life_scale, tracer_tint,
@@ -1189,7 +1189,6 @@ impl VfxQueue {
 #[derive(Resource)]
 pub struct VfxState {
     pub rng: u32,
-    pub dust_timer: f32,
     pub frame: u32,
     pub test_vfx: bool,
     pub density_override: Option<f32>,
@@ -1204,7 +1203,6 @@ impl Default for VfxState {
     fn default() -> Self {
         Self {
             rng: 0x9e37_79b9,
-            dust_timer: 0.0,
             frame: 0,
             test_vfx: std::env::var("BR_TEST_VFX").is_ok(),
             density_override: std::env::var("BR_VFX_DENSITY")
@@ -2954,33 +2952,6 @@ fn update_vfx(
         ));
     }
 
-    // --- local footstep/slide dust (sprint or sliding, grounded) ---
-    let hspeed = Vec3::new(local.state.vel.x, 0.0, local.state.vel.z).length();
-    let sliding = local.state.move_state == MoveState::Sliding;
-    if local.state.alive
-        && local.state.grounded
-        && (sliding || (local.state.move_state == MoveState::Sprint && hspeed > 4.5))
-    {
-        state.dust_timer -= dt;
-        if state.dust_timer <= 0.0 {
-            state.dust_timer = if sliding { 0.07 } else { 0.16 };
-            let feet = local.state.pos + Vec3::Y * 0.08;
-            let n = scaled_count(if sliding { 3 } else { 2 }, density);
-            emit_burst(
-                &mut pool,
-                &mut state,
-                &mut mesh_mats,
-                feet,
-                ParticleKind::Dust,
-                n,
-                0.55,
-                1.0,
-            );
-        }
-    } else {
-        state.dust_timer = 0.0;
-    }
-
     // --- grapple attach edge spark (also catches predicted attach) ---
     let attached = local.state.grapple.phase == GrapplePhase::Attached;
     if attached && !state.was_grapple_attached {
@@ -3678,6 +3649,7 @@ fn emit_burst(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::movement::MoveState;
     use std::f32::consts::TAU;
 
     #[test]
@@ -4010,6 +3982,168 @@ mod tests {
             density_override: env_override,
             ..Default::default()
         }
+    }
+
+    fn vfx_test_local(weapon: &shared::data::WeaponDef) -> LocalPlayer {
+        let cfg = shared::config::Config::default();
+        let mut state = shared::movement::PlayerState::spawn(Vec3::ZERO, 0.0, &cfg);
+        state.grounded = true;
+        LocalPlayer {
+            state,
+            pending: shared::netcode::PendingBuffer::default(),
+            seq: 0,
+            acked_seq: 0,
+            visual_offset: Vec3::ZERO,
+            last_recon_error_m: 0.0,
+            corrections_window: 0,
+            corrections_per_sec: 0.0,
+            ammo: weapon.mag_size,
+            reloading: 0.0,
+            was_reloading: false,
+            fire_cooldown: 0.0,
+            recoil: 0.0,
+            cam_punch: 0.0,
+            hit_flinch: 0.0,
+            land_dip: 0.0,
+            slide_tilt: 0.0,
+            slide_dust_timer: 0.0,
+            dry_fire_kick: 0.0,
+            strafe_lean: 0.0,
+            muzzle_timer: 0.0,
+            hitmarker_timer: 0.0,
+            tentative_hitmarker: false,
+            low_health_warn_timer: 0.0,
+            grapple_rejected_timer: 0.0,
+            death_cause: None,
+            lobby_ready: Vec::new(),
+            lobby_total: 0,
+            lobby_state: 2,
+            match_seed: 0,
+            need_snap: false,
+            last_ack_pos: Vec3::ZERO,
+            pending_tracers: Vec::new(),
+            bob_phase: 0.0,
+            step_sched: crate::audio::FootstepScheduler::new(),
+            prev_grounded: false,
+            prev_vy: 0.0,
+            prev_move_state: MoveState::Walk,
+            prev_grapple_phase: GrapplePhase::Ready,
+            grapple_aim: None,
+            was_grapple_held: false,
+            weapon: weapon.clone(),
+            kills: 0,
+            last_hit_killed: false,
+            last_hit_damage: 0.0,
+            zone_radius: cfg.zone_start_radius,
+            token_balance: None,
+            placement_est: None,
+            match_winner: None,
+            weapon_catalog: vec![weapon.clone()],
+            owned_weapons: vec![weapon.clone()],
+            previous_weapon_id: String::new(),
+            ammo_by_weapon: std::collections::HashMap::new(),
+            loot_items: Vec::new(),
+            interact_prompt: String::new(),
+            pickup_notice: 0,
+            pickup_notice_name: String::new(),
+        }
+    }
+
+    fn vfx_test_app(local: LocalPlayer) -> App {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default());
+        app.insert_resource(local);
+        app.insert_resource(VfxQueue::default());
+        let mut assets = Assets::<StandardMaterial>::default();
+        let materials: Vec<Handle<StandardMaterial>> = (0..6)
+            .map(|_| assets.add(StandardMaterial::default()))
+            .collect();
+        app.insert_resource(assets);
+        app.insert_resource(VfxPool {
+            particles: vec![Particle::default()],
+            materials,
+            ..Default::default()
+        });
+        let weapon_id = app.world().resource::<LocalPlayer>().weapon.id.clone();
+        app.insert_resource(VfxState {
+            rng: 0x9e37_79b9,
+            frame: 0,
+            test_vfx: false,
+            density_override: Some(1.0),
+            was_grapple_attached: false,
+            applied_muzzle_weapon: Some(weapon_id),
+        });
+        app.add_systems(Update, update_vfx);
+        app
+    }
+
+    fn advance_vfx_test(app: &mut App) {
+        {
+            let mut time = app.world_mut().resource_mut::<Time>();
+            time.advance_by(std::time::Duration::from_millis(16));
+        }
+        app.update();
+    }
+
+    #[test]
+    fn update_vfx_does_not_emit_timer_dust_while_sprinting() {
+        let weapon = shared::data::WeaponDef::default();
+        let mut local = vfx_test_local(&weapon);
+        local.state.alive = true;
+        local.state.grounded = true;
+        local.state.move_state = MoveState::Sprint;
+        local.state.vel = Vec3::new(7.0, 0.0, 0.0);
+        let mut app = vfx_test_app(local);
+        advance_vfx_test(&mut app);
+        let pool = app.world().resource::<VfxPool>();
+        assert!(
+            !pool.particles[0].active,
+            "sprinting must not emit timer-driven dust from update_vfx"
+        );
+        assert_eq!(pool.particles[0].active_count, 0);
+    }
+
+    #[test]
+    fn update_vfx_does_not_emit_timer_dust_while_sliding() {
+        let weapon = shared::data::WeaponDef::default();
+        let mut local = vfx_test_local(&weapon);
+        local.state.alive = true;
+        local.state.grounded = true;
+        local.state.move_state = MoveState::Sliding;
+        local.state.slide_timer = 0.5;
+        local.state.vel = Vec3::new(8.0, 0.0, 0.0);
+        let mut app = vfx_test_app(local);
+        advance_vfx_test(&mut app);
+        let pool = app.world().resource::<VfxPool>();
+        assert!(
+            !pool.particles[0].active,
+            "sliding must not emit timer-driven dust from update_vfx"
+        );
+        assert_eq!(pool.particles[0].active_count, 0);
+    }
+
+    #[test]
+    fn update_vfx_still_drains_queued_dust_events() {
+        let weapon = shared::data::WeaponDef::default();
+        let local = vfx_test_local(&weapon);
+        let pos = Vec3::new(3.0, 1.25, -2.5);
+        let mut app = vfx_test_app(local);
+        app.world_mut()
+            .resource_mut::<VfxQueue>()
+            .dust_puff_scaled(pos, 2, 1.0);
+        assert_eq!(app.world().resource::<VfxQueue>().events.len(), 1);
+        advance_vfx_test(&mut app);
+        assert!(
+            app.world().resource::<VfxQueue>().events.is_empty(),
+            "update_vfx must drain queued events"
+        );
+        let pool = app.world().resource::<VfxPool>();
+        assert!(
+            pool.particles.iter().any(|p| {
+                p.active && matches!(p.kind, ParticleKind::Dust) && p.pos.distance(pos) <= 0.25
+            }),
+            "queued dust event must still activate a pooled particle near its position"
+        );
     }
 
     #[test]
