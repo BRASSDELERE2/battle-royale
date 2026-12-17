@@ -4522,21 +4522,35 @@ pub fn cam_punch_recovery_scale(weapon_id: &str) -> f32 {
     }
 }
 
+/// Scale a positive finite `dt` by a finite weapon-time multiplier without
+/// letting the product overflow to infinity: non-finite or non-positive `dt`
+/// is returned unchanged (so inner guards keep their existing hold behavior),
+/// and a finite positive product that overflows is capped to `f32::MAX`
+/// (still finite, so inner step/decay helpers treat it as an enormous elapsed
+/// step instead of an invalid no-op dt). Preserves exact normal products.
+/// Pure and deterministic.
+fn scale_weapon_dt(dt: f32, scale: f32) -> f32 {
+    if dt.is_finite() && dt > 0.0 {
+        (dt * scale).min(f32::MAX)
+    } else {
+        dt
+    }
+}
+
 /// Per-weapon camera punch decay: scales `dt` by
 /// [`cam_punch_recovery_scale`]`(weapon_id)` and delegates to
 /// [`punch_decay`], so every guard of `punch_decay` is preserved
 /// (non-finite `punch` -> 0.0; clamped `0.0..=1.0`; non-finite or
 /// non-positive `dt` -> clamped punch unchanged) and decay runs at
 /// `CAM_PUNCH_DECAY_PER_S * cam_punch_recovery_scale(weapon_id)` per
-/// second, floored at 0.0. Finite and deterministic. Pure. Legacy linear
-/// raw-weight decay kept unchanged for compatibility and tests; the runtime
-/// maps the display weight through [`cam_punch_weight_eased`].
+/// second, floored at 0.0. Finite positive `dt` whose scaled product
+/// overflows is capped at `f32::MAX` (still finite), so the full decay to
+/// 0.0 is applied instead of holding the punch as if `dt` were invalid;
+/// normal products remain exact. Finite and deterministic. Pure. Legacy
+/// linear raw-weight decay kept unchanged for compatibility and tests; the
+/// runtime maps the display weight through [`cam_punch_weight_eased`].
 pub fn cam_punch_decay(punch: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * cam_punch_recovery_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, cam_punch_recovery_scale(weapon_id));
     punch_decay(punch, scaled_dt)
 }
 
@@ -4654,16 +4668,15 @@ pub fn hit_flinch_recovery_scale(weapon_id: &str) -> f32 {
 /// (non-finite flinch resets to 0.0, non-finite or non-positive dt holds the
 /// clamped flinch, finite flinch clamps to 0.0..=1.0) while decaying linearly
 /// at `HIT_FLINCH_DECAY_PER_S * hit_flinch_recovery_scale(weapon_id)` per
-/// second. Rifle and unknown/empty ids reproduce [`hit_flinch_decay`]
-/// exactly. Finite and deterministic. Pure. Legacy linear raw-weight decay
-/// kept unchanged for compatibility and tests; the runtime maps the display
+/// second. Finite positive `dt` whose scaled product overflows is capped at
+/// `f32::MAX` (still finite), so the full decay to 0.0 is applied instead of
+/// holding the flinch as if `dt` were invalid; normal products remain exact.
+/// Rifle and unknown/empty ids reproduce [`hit_flinch_decay`] exactly.
+/// Finite and deterministic. Pure. Legacy linear raw-weight decay kept
+/// unchanged for compatibility and tests; the runtime maps the display
 /// weight through [`hit_flinch_weight_eased`].
 pub fn hit_flinch_decay_for(flinch: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * hit_flinch_recovery_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, hit_flinch_recovery_scale(weapon_id));
     hit_flinch_decay(flinch, scaled_dt)
 }
 
@@ -4973,15 +4986,14 @@ pub fn dry_fire_recovery_scale(weapon_id: &str) -> f32 {
 /// -> 0.0; clamped `0.0..=1.0`; non-finite or non-positive `dt` ->
 /// clamped kick unchanged) and decay runs at `DRY_FIRE_KICK_DECAY_PER_S *
 /// dry_fire_recovery_scale(weapon_id)` per second, floored at 0.0. Finite
-/// and deterministic. Pure. Legacy linear raw-weight decay kept unchanged for
+/// positive `dt` whose scaled product overflows is capped at `f32::MAX`
+/// (still finite), so the full decay to 0.0 is applied instead of holding
+/// the kick as if `dt` were invalid; normal products remain exact. Finite and
+/// deterministic. Pure. Legacy linear raw-weight decay kept unchanged for
 /// compatibility and tests; the runtime maps the display weight through
 /// [`dry_fire_weight_eased`].
 pub fn dry_fire_kick_decay_for(kick: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * dry_fire_recovery_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, dry_fire_recovery_scale(weapon_id));
     dry_fire_kick_decay(kick, scaled_dt)
 }
 
@@ -5335,16 +5347,15 @@ pub fn land_dip_recovery_scale(weapon_id: &str) -> f32 {
 /// (non-finite dip resets to 0.0, non-finite or non-positive dt holds the
 /// clamped dip, finite dip clamps to 0.0..=1.0) while decaying linearly at
 /// `LAND_DIP_DECAY_PER_S * land_dip_recovery_scale(weapon_id)` per second.
+/// Finite positive `dt` whose scaled product overflows is capped at
+/// `f32::MAX` (still finite), so the full decay to 0.0 is applied instead of
+/// holding the dip as if `dt` were invalid; normal products remain exact.
 /// Rifle and unknown/empty ids reproduce [`land_dip_decay`] exactly. Finite
 /// and deterministic. Pure. Legacy linear raw-weight decay kept unchanged
 /// for compatibility and tests; the runtime maps the display weight through
 /// [`land_dip_weight_eased`].
 pub fn land_dip_decay_for(dip: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * land_dip_recovery_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, land_dip_recovery_scale(weapon_id));
     land_dip_decay(dip, scaled_dt)
 }
 
@@ -5682,14 +5693,13 @@ pub fn strafe_lean_response_scale(weapon_id: &str) -> f32 {
 /// target or non-finite/non-positive dt holds the clamped current, clamp to
 /// `-STRAFE_ROLL_RAD..=STRAFE_ROLL_RAD`) while easing at
 /// `STRAFE_LEAN_RESPONSE_PER_S * strafe_lean_response_scale(weapon_id)` per
-/// second. Rifle and unknown/empty ids reproduce [`strafe_lean_step`]
-/// exactly. Finite and deterministic. Pure.
+/// second. Finite positive `dt` whose scaled product overflows is capped at
+/// `f32::MAX` (still finite), so the full step to the clamped target is
+/// applied instead of holding the current roll as if `dt` were invalid;
+/// normal products remain exact. Rifle and unknown/empty ids reproduce
+/// [`strafe_lean_step`] exactly. Finite and deterministic. Pure.
 pub fn strafe_lean_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * strafe_lean_response_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, strafe_lean_response_scale(weapon_id));
     strafe_lean_step(current, target, scaled_dt)
 }
 
@@ -5819,15 +5829,14 @@ pub fn viewmodel_strafe_lag_response_scale(weapon_id: &str) -> f32 {
 /// target or 0.0, non-finite target or non-finite/non-positive dt holds the
 /// clamped current, clamp to the lag range, the 1e-6 target-zero snap)
 /// while easing at `VIEWMODEL_STRAFE_LAG_RESPONSE_PER_S *
-/// viewmodel_strafe_lag_response_scale(weapon_id)` per second. Rifle and
-/// unknown/empty ids reproduce [`viewmodel_strafe_lag_step`] exactly. Finite
-/// and deterministic. Pure.
+/// viewmodel_strafe_lag_response_scale(weapon_id)` per second. Finite positive
+/// `dt` whose scaled product overflows is capped at `f32::MAX` (still
+/// finite), so the full step to the clamped target is applied instead of
+/// holding the current lag as if `dt` were invalid; normal products remain
+/// exact. Rifle and unknown/empty ids reproduce [`viewmodel_strafe_lag_step`]
+/// exactly. Finite and deterministic. Pure.
 pub fn viewmodel_strafe_lag_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * viewmodel_strafe_lag_response_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, viewmodel_strafe_lag_response_scale(weapon_id));
     viewmodel_strafe_lag_step(current, target, scaled_dt)
 }
 
@@ -5922,15 +5931,14 @@ pub fn viewmodel_sprint_response_scale(weapon_id: &str) -> f32 {
 /// [`sprint_pose_step`], preserving every guard of `sprint_pose_step`
 /// (non-finite current/target, non-finite or non-positive dt, clamps, the
 /// 1e-6 target snap) while easing at `SPRINT_POSE_RESPONSE_PER_S *
-/// viewmodel_sprint_response_scale(weapon_id)` per second. Rifle and
-/// unknown/empty ids reproduce [`sprint_pose_step`] exactly. Finite and
-/// deterministic. Pure.
+/// viewmodel_sprint_response_scale(weapon_id)` per second. Finite positive
+/// `dt` whose scaled product overflows is capped at `f32::MAX` (still
+/// finite), so the full step to the clamped target is applied instead of
+/// holding the current weight as if `dt` were invalid; normal products
+/// remain exact. Rifle and unknown/empty ids reproduce [`sprint_pose_step`]
+/// exactly. Finite and deterministic. Pure.
 pub fn sprint_pose_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * viewmodel_sprint_response_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, viewmodel_sprint_response_scale(weapon_id));
     sprint_pose_step(current, target, scaled_dt)
 }
 
@@ -6131,15 +6139,14 @@ pub fn viewmodel_air_lag_response_scale(weapon_id: &str) -> f32 {
 /// or 0.0, non-finite target or non-finite/non-positive dt holds the clamped
 /// current, clamp to the lag range, the 1e-6 target-zero snap) while easing
 /// at `VIEWMODEL_AIR_LAG_RESPONSE_PER_S *
-/// viewmodel_air_lag_response_scale(weapon_id)` per second. Rifle and
-/// unknown/empty ids reproduce [`viewmodel_air_lag_step`] exactly. Finite and
-/// deterministic. Pure.
+/// viewmodel_air_lag_response_scale(weapon_id)` per second. Finite positive
+/// `dt` whose scaled product overflows is capped at `f32::MAX` (still
+/// finite), so the full step to the clamped target is applied instead of
+/// holding the current lag as if `dt` were invalid; normal products remain
+/// exact. Rifle and unknown/empty ids reproduce [`viewmodel_air_lag_step`]
+/// exactly. Finite and deterministic. Pure.
 pub fn viewmodel_air_lag_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * viewmodel_air_lag_response_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, viewmodel_air_lag_response_scale(weapon_id));
     viewmodel_air_lag_step(current, target, scaled_dt)
 }
 
@@ -6834,15 +6841,14 @@ pub fn viewmodel_sway_response_scale(weapon_id: &str) -> f32 {
 /// (non-finite current snaps to the finite target or 0.0, non-finite target
 /// or non-finite/non-positive dt holds the current, large dt lands exactly
 /// on the target) while easing at `SWAY_RESPONSE_PER_S *
-/// viewmodel_sway_response_scale(weapon_id)` per second. Rifle and
+/// viewmodel_sway_response_scale(weapon_id)` per second. Finite positive `dt`
+/// whose scaled product overflows is capped at `f32::MAX` (still finite), so
+/// the full step to the target is applied instead of holding the current
+/// offset as if `dt` were invalid; normal products remain exact. Rifle and
 /// unknown/empty ids reproduce [`sway_step`] exactly. Finite and
 /// deterministic. Pure.
 pub fn sway_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
-    let scaled_dt = if dt.is_finite() && dt > 0.0 {
-        dt * viewmodel_sway_response_scale(weapon_id)
-    } else {
-        dt
-    };
+    let scaled_dt = scale_weapon_dt(dt, viewmodel_sway_response_scale(weapon_id));
     sway_step(current, target, scaled_dt)
 }
 
@@ -11957,6 +11963,279 @@ mod tests {
         assert_eq!(frames_to_zero("smg"), smg_frames);
         assert_eq!(frames_to_zero("rifle"), rifle_frames);
         assert_eq!(frames_to_zero("sniper"), sniper_frames);
+    }
+
+    #[test]
+    fn scale_weapon_dt_normal_guards_and_overflow_cap() {
+        // Normal finite products keep exact f32 arithmetic.
+        assert_eq!(scale_weapon_dt(0.1, 1.25), 0.125);
+        assert_eq!(scale_weapon_dt(0.02, 0.85), 0.017);
+        assert_eq!(scale_weapon_dt(0.016, 1.0), 0.016);
+        // Zero, negative and non-finite dt pass through unchanged so inner
+        // guards keep their hold/snap behavior.
+        assert_eq!(scale_weapon_dt(0.0, 1.25), 0.0);
+        assert_eq!(scale_weapon_dt(-0.5, 1.25), -0.5);
+        assert!(scale_weapon_dt(f32::NAN, 1.25).is_nan());
+        assert_eq!(scale_weapon_dt(f32::INFINITY, 1.25), f32::INFINITY);
+        assert_eq!(scale_weapon_dt(f32::NEG_INFINITY, 1.25), f32::NEG_INFINITY);
+        // Overflowing products are capped at f32::MAX, which stays finite and
+        // positive so inner step/decay helpers apply a full step.
+        assert_eq!(f32::MAX * 1.25, f32::INFINITY);
+        assert_eq!(scale_weapon_dt(f32::MAX, 1.25), f32::MAX);
+        assert_eq!(scale_weapon_dt(3.0e38, 1.25), f32::MAX);
+        assert_eq!(scale_weapon_dt(f32::MAX, 1.0), f32::MAX);
+        // A sub-unit scale does not overflow: the exact finite product is kept.
+        assert!((f32::MAX * 0.85).is_finite());
+        assert_eq!(scale_weapon_dt(f32::MAX, 0.85), f32::MAX * 0.85);
+        assert!(scale_weapon_dt(f32::MAX, 0.85) < f32::MAX);
+        // Every result is finite except NaN/Inf passthrough, and repeated
+        // calls are bit-identical.
+        for (dt, scale) in [
+            (0.1_f32, 1.25_f32),
+            (0.02, 0.85),
+            (f32::MAX, 1.25),
+            (f32::MAX, 0.85),
+            (3.0e38, 1.25),
+            (0.0, 1.25),
+            (-0.5, 1.25),
+        ] {
+            let first = scale_weapon_dt(dt, scale);
+            let second = scale_weapon_dt(dt, scale);
+            assert_eq!(first.to_bits(), second.to_bits(), "dt {dt} scale {scale}");
+            assert!(first.is_finite(), "dt {dt} scale {scale} gave {first}");
+        }
+    }
+
+    #[test]
+    fn weapon_dt_wrappers_settle_on_huge_finite_dt_overflow() {
+        let dt = f32::MAX;
+        // SMG scale 1.25 makes the raw product overflow to +inf.
+        assert_eq!(dt * 1.25, f32::INFINITY);
+        // Decays settle exactly to zero instead of holding the current value.
+        for (label, value) in [
+            ("land_dip 1.0", land_dip_decay_for(1.0, dt, "smg")),
+            ("land_dip 0.4", land_dip_decay_for(0.4, dt, "smg")),
+            ("hit_flinch 1.0", hit_flinch_decay_for(1.0, dt, "smg")),
+            ("hit_flinch 0.4", hit_flinch_decay_for(0.4, dt, "smg")),
+            ("dry_fire 1.0", dry_fire_kick_decay_for(1.0, dt, "smg")),
+            ("dry_fire 0.4", dry_fire_kick_decay_for(0.4, dt, "smg")),
+            ("cam_punch 1.0", cam_punch_decay(1.0, dt, "smg")),
+            ("cam_punch 0.4", cam_punch_decay(0.4, dt, "smg")),
+        ] {
+            assert_eq!(value, 0.0, "{label}");
+            assert!(value.is_finite(), "{label}");
+        }
+        // Easing steps land exactly on their clamped targets.
+        let strafe = strafe_lean_step_for(0.0, 0.02, dt, "smg");
+        let strafe_lag = viewmodel_strafe_lag_step_for(0.0, 0.012, dt, "smg");
+        let sprint = sprint_pose_step_for(0.0, 1.0, dt, "smg");
+        let air_lag = viewmodel_air_lag_step_for(0.0, 0.01, dt, "smg");
+        let sway = sway_step_for(0.0, 1.0, dt, "smg");
+        assert_eq!(strafe, 0.02);
+        assert_eq!(strafe_lag, 0.012);
+        assert_eq!(sprint, 1.0);
+        assert_eq!(air_lag, 0.01);
+        assert_eq!(sway, 1.0);
+        for (label, value) in [
+            ("strafe", strafe),
+            ("strafe_lag", strafe_lag),
+            ("sprint", sprint),
+            ("air_lag", air_lag),
+            ("sway", sway),
+        ] {
+            assert!(value.is_finite(), "{label} gave {value}");
+        }
+        // Non-finite dt still holds inside the inner helpers, proving the
+        // wrapper results above are full steps rather than the old no-op hold.
+        assert_eq!(strafe_lean_step(0.0, 0.02, f32::INFINITY), 0.0);
+        assert_eq!(viewmodel_strafe_lag_step(0.0, 0.012, f32::INFINITY), 0.0);
+        assert_eq!(sprint_pose_step(0.0, 1.0, f32::INFINITY), 0.0);
+        assert_eq!(viewmodel_air_lag_step(0.0, 0.01, f32::INFINITY), 0.0);
+        assert_eq!(sway_step(0.0, 1.0, f32::INFINITY), 0.0);
+        assert_eq!(land_dip_decay(0.4, f32::INFINITY), 0.4);
+        assert_eq!(hit_flinch_decay(0.4, f32::INFINITY), 0.4);
+        assert_eq!(dry_fire_kick_decay(0.4, f32::INFINITY), 0.4);
+        assert_eq!(punch_decay(0.4, f32::INFINITY), 0.4);
+        // Deterministic repeat.
+        assert_eq!(
+            land_dip_decay_for(0.4, dt, "smg").to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(
+            hit_flinch_decay_for(0.4, dt, "smg").to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(
+            dry_fire_kick_decay_for(0.4, dt, "smg").to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert_eq!(cam_punch_decay(0.4, dt, "smg").to_bits(), 0.0_f32.to_bits());
+        assert_eq!(
+            strafe_lean_step_for(0.0, 0.02, dt, "smg").to_bits(),
+            strafe.to_bits()
+        );
+        assert_eq!(
+            viewmodel_strafe_lag_step_for(0.0, 0.012, dt, "smg").to_bits(),
+            strafe_lag.to_bits()
+        );
+        assert_eq!(
+            sprint_pose_step_for(0.0, 1.0, dt, "smg").to_bits(),
+            sprint.to_bits()
+        );
+        assert_eq!(
+            viewmodel_air_lag_step_for(0.0, 0.01, dt, "smg").to_bits(),
+            air_lag.to_bits()
+        );
+        assert_eq!(sway_step_for(0.0, 1.0, dt, "smg").to_bits(), sway.to_bits());
+    }
+
+    #[test]
+    fn weapon_dt_wrappers_preserve_normal_dt_values() {
+        let dt = 0.016_f32;
+        for id in ["rifle", "sniper", "smg"] {
+            // Normal products are exact, so the wrappers match both the
+            // scaled-dt helper and the old raw dt * scale arithmetic.
+            let scales = [
+                land_dip_recovery_scale(id),
+                hit_flinch_recovery_scale(id),
+                dry_fire_recovery_scale(id),
+                cam_punch_recovery_scale(id),
+                strafe_lean_response_scale(id),
+                viewmodel_strafe_lag_response_scale(id),
+                viewmodel_sprint_response_scale(id),
+                viewmodel_air_lag_response_scale(id),
+                viewmodel_sway_response_scale(id),
+            ];
+            for scale in scales {
+                assert_eq!(
+                    scale_weapon_dt(dt, scale).to_bits(),
+                    (dt * scale).to_bits(),
+                    "id {id:?} scale {scale}"
+                );
+            }
+            let land_scale = land_dip_recovery_scale(id);
+            assert_eq!(
+                land_dip_decay_for(0.7, dt, id).to_bits(),
+                land_dip_decay(0.7, dt * land_scale).to_bits(),
+                "land_dip id {id:?}"
+            );
+            let flinch_scale = hit_flinch_recovery_scale(id);
+            assert_eq!(
+                hit_flinch_decay_for(0.7, dt, id).to_bits(),
+                hit_flinch_decay(0.7, dt * flinch_scale).to_bits(),
+                "hit_flinch id {id:?}"
+            );
+            let dry_scale = dry_fire_recovery_scale(id);
+            assert_eq!(
+                dry_fire_kick_decay_for(0.7, dt, id).to_bits(),
+                dry_fire_kick_decay(0.7, dt * dry_scale).to_bits(),
+                "dry_fire id {id:?}"
+            );
+            let punch_scale = cam_punch_recovery_scale(id);
+            assert_eq!(
+                cam_punch_decay(0.7, dt, id).to_bits(),
+                punch_decay(0.7, dt * punch_scale).to_bits(),
+                "cam_punch id {id:?}"
+            );
+            let strafe_scale = strafe_lean_response_scale(id);
+            assert_eq!(
+                strafe_lean_step_for(0.0, 0.02, dt, id).to_bits(),
+                strafe_lean_step(0.0, 0.02, dt * strafe_scale).to_bits(),
+                "strafe_lean id {id:?}"
+            );
+            let lag_scale = viewmodel_strafe_lag_response_scale(id);
+            assert_eq!(
+                viewmodel_strafe_lag_step_for(0.0, 0.012, dt, id).to_bits(),
+                viewmodel_strafe_lag_step(0.0, 0.012, dt * lag_scale).to_bits(),
+                "viewmodel_strafe_lag id {id:?}"
+            );
+            let sprint_scale = viewmodel_sprint_response_scale(id);
+            assert_eq!(
+                sprint_pose_step_for(0.0, 1.0, dt, id).to_bits(),
+                sprint_pose_step(0.0, 1.0, dt * sprint_scale).to_bits(),
+                "sprint_pose id {id:?}"
+            );
+            let air_scale = viewmodel_air_lag_response_scale(id);
+            assert_eq!(
+                viewmodel_air_lag_step_for(0.0, 0.01, dt, id).to_bits(),
+                viewmodel_air_lag_step(0.0, 0.01, dt * air_scale).to_bits(),
+                "viewmodel_air_lag id {id:?}"
+            );
+            let sway_scale = viewmodel_sway_response_scale(id);
+            assert_eq!(
+                sway_step_for(0.3, 1.0, dt, id).to_bits(),
+                sway_step(0.3, 1.0, dt * sway_scale).to_bits(),
+                "sway id {id:?}"
+            );
+            // Non-finite, zero and negative dt still delegate unchanged and
+            // reproduce each inner helper's hold exactly.
+            for bad_dt in [0.0_f32, -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scale_weapon_dt(bad_dt, 1.25).to_bits(),
+                    bad_dt.to_bits(),
+                    "guard id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    land_dip_decay_for(0.4, bad_dt, id).to_bits(),
+                    land_dip_decay(0.4, bad_dt).to_bits(),
+                    "land_dip id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    hit_flinch_decay_for(0.4, bad_dt, id).to_bits(),
+                    hit_flinch_decay(0.4, bad_dt).to_bits(),
+                    "hit_flinch id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    dry_fire_kick_decay_for(0.4, bad_dt, id).to_bits(),
+                    dry_fire_kick_decay(0.4, bad_dt).to_bits(),
+                    "dry_fire id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    cam_punch_decay(0.4, bad_dt, id).to_bits(),
+                    punch_decay(0.4, bad_dt).to_bits(),
+                    "cam_punch id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    strafe_lean_step_for(0.005, 0.02, bad_dt, id).to_bits(),
+                    strafe_lean_step(0.005, 0.02, bad_dt).to_bits(),
+                    "strafe_lean id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    viewmodel_strafe_lag_step_for(0.005, 0.012, bad_dt, id).to_bits(),
+                    viewmodel_strafe_lag_step(0.005, 0.012, bad_dt).to_bits(),
+                    "viewmodel_strafe_lag id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    sprint_pose_step_for(0.3, 1.0, bad_dt, id).to_bits(),
+                    sprint_pose_step(0.3, 1.0, bad_dt).to_bits(),
+                    "sprint_pose id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    viewmodel_air_lag_step_for(0.005, 0.01, bad_dt, id).to_bits(),
+                    viewmodel_air_lag_step(0.005, 0.01, bad_dt).to_bits(),
+                    "viewmodel_air_lag id {id:?} dt {bad_dt}"
+                );
+                assert_eq!(
+                    sway_step_for(0.3, 1.0, bad_dt, id).to_bits(),
+                    sway_step(0.3, 1.0, bad_dt).to_bits(),
+                    "sway id {id:?} dt {bad_dt}"
+                );
+            }
+            assert_eq!(land_dip_decay_for(0.4, f32::INFINITY, "smg"), 0.4);
+            assert_eq!(strafe_lean_step_for(0.005, 0.02, 0.0, "smg"), 0.005);
+            assert_eq!(sway_step_for(0.3, 1.0, f32::NAN, "smg"), 0.3);
+            // Deterministic repeat.
+            assert_eq!(
+                land_dip_decay_for(0.7, dt, id).to_bits(),
+                land_dip_decay_for(0.7, dt, id).to_bits(),
+                "repeat id {id:?}"
+            );
+            assert_eq!(
+                viewmodel_air_lag_step_for(0.0, 0.01, dt, id).to_bits(),
+                viewmodel_air_lag_step_for(0.0, 0.01, dt, id).to_bits(),
+                "repeat id {id:?}"
+            );
+        }
     }
 
     #[test]
