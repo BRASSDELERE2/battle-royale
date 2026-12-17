@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1108)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1110)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9038,6 +9038,57 @@
   `controls_lines_document_gamepad_menu_navigation` (~line 4435) added
   (existing tests pass unchanged; 1063 tests at merge: 1061 baseline +
   2).
+- **Low-shield bar pulse urgency (#1110)**: `hud.rs` adds public
+  `SHIELD_LOW_PULSE_URGENT_RAD_PER_S = 9.0` right after the unchanged
+  private `SHIELD_PULSE_RAD_PER_S = 6.0` (base 6.0 rad/s at the
+  `SHIELD_LOW_FRAC` 0.25 threshold, ~1.05 s cycle; urgent 9.0 rad/s near
+  empty shield, ~0.70 s cycle, 50% faster), joining the accelerating
+  low-health vignette pulse (#1097: 5.0 -> 7.5 rad/s), health bar/readout
+  pulse (#1101: 6.0 -> 9.0 rad/s) and LowHealth audio cadence (#1093).
+  Documented public pure `shield_low_pulse_rate_rad_per_s(shield_frac) ->
+  f32` right after `health_low_pulse_rate_rad_per_s` (~line 3432):
+  non-finite input, `shield_frac <= 0.0` (`0.0`, `-0.1`) or `shield_frac
+  > SHIELD_LOW_FRAC` (`low + 0.01`, `0.5`, `1.0`) returns
+  `SHIELD_PULSE_RAD_PER_S` (6.0 exactly, neutral fallback); low band
+  guard `0.0 < f <= SHIELD_LOW_FRAC` (inclusive threshold, depth zero
+  there, unlike health's strict `>=` exclusion); else `d = 1.0 -
+  (shield_frac / SHIELD_LOW_FRAC).clamp(0.0, 1.0)`, cubic smoothstep `s
+  = d * d * (3.0 - 2.0 * d)` and returns `6.0 + (9.0 - 6.0) * s` (`6.0 +
+  3.0 * s`). Values: `0.75 * SHIELD_LOW_FRAC` (d = 0.25, s = 0.15625) ->
+  6.46875, `0.5 * SHIELD_LOW_FRAC` -> 7.5, `0.25 * SHIELD_LOW_FRAC` (d =
+  0.75, s = 0.84375) -> 8.53125, near empty `0.01 * SHIELD_LOW_FRAC` ->
+  ~8.9991, threshold `SHIELD_LOW_FRAC` -> 6.0; bounded `6.0..=9.0`,
+  non-increasing as shield rises (faster as shield falls), continuous at
+  the threshold from below, finite, deterministic, pure. Public
+  `shield_fill_color_urgent_at(shield_frac, shield_flash, t)` right after
+  `shield_fill_color_at` (~line 6918) normalizes `shield_flash`
+  identically (non-finite -> 0.0, clamp 0..=1); while it exceeds
+  `SHIELD_FLASH_TINT_MIN` (0.05) returns `shield_flash_tint_at(t)`
+  unchanged (fresh shield-hit flash pulse stays at 10 rad/s, not
+  urgency-warped); else mirrors `shield_fill_color` (non-finite fraction
+  -> 1.0, finite clamp 0..=1; `f <= 0.0 || f > SHIELD_LOW_FRAC` ->
+  `SHIELD_COLOR`; low band pulses sRGB per channel `SHIELD_LOW_COLOR`
+  `(0.20, 0.50, 0.95)` -> `SHIELD_LOW_PULSE_COLOR` `(0.55, 0.84, 1.0)`
+  with `s = 0.5 + 0.5 * sin(t * shield_low_pulse_rate_rad_per_s(f))`),
+  alpha 1.0. Identical to `shield_fill_color_at` outside the low band, at
+  the threshold, for non-finite inputs and at `t = 0`; at the legacy base
+  crest time `PI / 12` deep/mid low shield differs by >1e-3 due to the
+  faster phase shift; flash-branch parity, palette and opacity bounds
+  unchanged; deterministic. Runtime `update_hud` (~line 8761) calls `let
+  shield_color = shield_fill_color_urgent_at(sh_frac, sh_flash, t);` in
+  place of `shield_fill_color_at(...)`, comment updated for the 6.0 ->
+  9.0 rad/s acceleration and unchanged 10 rad/s flash pulse; old
+  static-tempo `shield_fill_color_at` keeps its unchanged body/signature
+  now marked `#[allow(dead_code)]` as a compatibility helper; legacy
+  `shield_fill_color` / `shield_flash_tint_at` unchanged. Module header,
+  `SHIELD_LOW_FRAC`, `SHIELD_LOW_PULSE_COLOR`, `SHIELD_FLASH_PULSE_COLOR`,
+  `SHIELD_FLASH_TINT_MIN` and `SHIELD_PULSE_RAD_PER_S` docs updated.
+  Tests `shield_low_pulse_rate_eases_with_urgency` (~line 24805) and
+  `shield_fill_color_urgent_matches_base_and_pulses_faster_when_low`
+  (~line 24864) added (existing shield tests `shield_fill_color_*`,
+  `shield_flash_tint_at_*`, `shield_fill_color_at_*` and
+  `shield_ghost_bar_mirrors_health_ghost` pass unchanged; 1065 tests at
+  merge: 1063 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
