@@ -1744,6 +1744,102 @@ added (3):
 (~line 7729); 1133 tests at merge (1130 baseline + 3; rebased onto
 e6e7aa8).
 
+Eased HUD colour pulses (#1182): `crates/client/src/hud.rs` graphics polish:
+three HUD state-colour pulses previously fed raw sine shapes into the
+runtime -- enemy-target crosshair tick pulse (`crosshair_target_pulse_color`
+at `CROSS_TARGET_PULSE_RAD_PER_S` 3.0), compass/status outside-zone warning
+pulse (`compass_warn_pulse_color` at `COMPASS_WARN_PULSE_RAD_PER_S` 6.0) and
+grapple ready/reject line pulse (`grapple_ready_pulse_color` at
+`GRAPPLE_READY_PULSE_RAD_PER_S` 3.0 / rejection pulse inside
+`grapple_line_color` at `GRAPPLE_REJECT_PULSE_RAD_PER_S` 9.0) -- so
+crests/troughs turned sharply, continuing the same easing pattern as
+zone-wall alpha pulses (#1165), HUD resume hint/interact prompt pulses
+(#1176), atmosphere breaths (#1178) and main-menu breaths (#1180). Runtime
+now uses cubic-smoothstep-eased display curves: clamped raw sine weight `w =
+(0.5 + 0.5 * sin(t * rate)).clamp(0.0, 1.0)` eased through `e = w*w*(3 -
+2*w)` gives zero slope at crest/trough and faster shoulders while matching
+the legacy curves at crest/trough/crossings. Seven new documented pure
+public eased helpers: `crosshair_target_pulse_color_eased(t)` (~line 5090):
+non-finite `t` -> `CROSS_TARGET_COLOR` exactly; else eased weight at rate
+3.0 and per-channel sRGBA lerp `CROSS_TARGET_COLOR` ->
+`CROSS_TARGET_PULSE_COLOR` including alpha, `t = 0` midpoint `(1.0, 0.415,
+0.30, 0.975)`, alpha bounded 0.95..=1.0.
+`crosshair_color_at_eased(reloading, hit, killed, on_enemy, t)` (~line
+5137): target case uses the eased pulse; every other case delegates exactly
+to unchanged `crosshair_color`. `compass_warn_pulse_color_eased(t)` (~line
+6441): non-finite `t` -> `status_color(true)` trough fallback exactly (same
+as legacy, not midpoint); else smoothstep weight at rate 6.0 and sRGB lerp
+`status_color(true)` (1.0, 0.35, 0.25) -> `COMPASS_WARN_PULSE_COLOR` (1.0,
+0.55, 0.38), opaque, `t = 0` midpoint (1.0, 0.45, 0.315).
+`compass_color_at_eased(outside, live, t)` (~line 6483): `outside && live`
+uses the eased warning pulse, otherwise delegates to legacy `compass_color`.
+`status_color_live_at_eased(outside, live, zone_remain, t)` (~line 6568):
+`outside && live` uses the eased warning pulse, otherwise delegates to
+legacy `status_color_at`. `grapple_ready_pulse_color_eased(t)` (~line 7803):
+non-finite `t` -> `GRAPPLE_READY_COLOR` exactly; else eased weight at rate
+3.0 and sRGB lerp `GRAPPLE_READY_COLOR` -> `GRAPPLE_READY_PULSE_COLOR`,
+opaque. `grapple_line_color_at_eased(phase, rejected_timer, t)` (~line
+7849): active rejection (`rejected_timer` finite > 0) uses the eased reject
+pulse (`tt = t` if finite else 0.0, rate 9.0, smoothstep weight, sRGB lerp
+`GRAPPLE_REJECT_COLOR` -> `GRAPPLE_REJECT_PULSE_COLOR`; non-finite `t` rests
+at the midpoint exactly like legacy); non-Ready flat phases delegate to
+`grapple_line_color`; Ready without rejection uses
+`grapple_ready_pulse_color_eased(t)`. Runtime wiring `update_hud`:
+`crosshair_color_at_eased` (~line 9387), `grapple_line_color_at_eased`
+(~line 9752), `compass_color_at_eased` (~line 9850) and
+`status_color_live_at_eased` (~line 9864). Module header, function docs and
+runtime comments updated; legacy raw helpers (`crosshair_target_pulse_color`,
+`crosshair_color_at`, `compass_warn_pulse_color`, `compass_color_at`,
+`status_color_live_at`, `grapple_ready_pulse_color`, `grapple_line_color_at`)
+keep their bodies/signatures and are marked `#[allow(dead_code)]`
+compatibility/test helpers (`grapple_line_color_at` ~line 7829). Tests added
+(3):
+`crosshair_target_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 15333), `compass_warn_pulse_eased_and_wrappers_match_legacy` (~line
+21274) and `grapple_pulse_eased_matches_legacy_for_ready_and_reject` (~line
+27163); 1136 tests at merge (1133 baseline + 3; rebased onto 180fe2c).
+
+Eased zone-wall tint and height breaths (#1183):
+`crates/client/src/zone_fx.rs` graphics polish continuing the eased
+zone-wall alpha pulses (#1165): the zone wall's remaining raw breathing
+pulses -- vertical height breath (`zone_wall_height_breath` at
+`ZONE_WALL_HEIGHT_BREATH_AMP` 0.012, `ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`
+1.7) and outside danger tint breath (`wall_tint_breath_scale` at
+`ZONE_WALL_DANGER_TINT_BREATH_AMP` 0.08, `ZONE_WALL_PULSE_RAD_PER_S` 5.0;
+composed `wall_tint_rgb_flash_breath` / `wall_base_color_flash_breath`) --
+now use cubic-smoothstep-eased display curves at runtime (`w = (0.5 + 0.5 *
+sin(t * rate)).clamp(0.0, 1.0)`, `e = w*w*(3 - 2*w)`), zero slope at
+crest/trough and faster shoulders, matching the legacy raw helpers at
+crest/trough/crossings. Four new documented pure public eased helpers:
+`zone_wall_height_breath_eased(t)` (~line 308): non-finite `t` -> 1.0;
+smoothstep weight from `sin(t * 1.7)` scaled `1 + AMP * (2e - 1)` (`AMP`
+0.012), bounded 0.988..=1.012 (matches legacy at crest/trough/crossings).
+`wall_tint_breath_scale_eased(t, blend)` (~line 784): non-finite `t` ->
+1.0; `b` = finite `blend` clamped 0..=1 else 0.0; `b <= 0` -> exactly 1.0;
+otherwise smoothstep weight from `sin(t * 5.0)` scaled `1 + AMP * b * (2e -
+1)` (`AMP` 0.08), bounded 0.92..=1.08 at `b = 1` (matches legacy at
+crest/trough/crossings). `wall_tint_rgb_flash_breath_eased(blend, flash,
+t)` (~line 824): unchanged `wall_tint_rgb_flash` tint scaled per channel by
+`wall_tint_breath_scale_eased`. `wall_base_color_flash_breath_eased(blend,
+alpha, flash, t)` (~line 859): eased tint plus identical alpha guards
+(non-finite -> 1.0, finite clamped 0..=1), `Color::linear_rgba`. Runtime
+wiring `update_zone_wall`: height breath uses
+`zone_wall_height_breath_eased(time.elapsed_secs())` (~line 1061) and
+material colour uses `wall_base_color_flash_breath_eased(danger, alpha,
+flash, time.elapsed_secs())` (~line 1067); eased alpha pulse (#1165), flash
+easing, danger blend, transform/visibility/material-write guards untouched.
+Module, helper and `update_zone_wall` comments updated; legacy raw helpers
+(`zone_wall_height_breath`, `wall_tint_breath_scale`,
+`wall_tint_rgb_flash_breath`, `wall_base_color_flash_breath`) keep their
+bodies/signatures and are marked `#[allow(dead_code)]` compatibility/test
+helpers. Tests added (3):
+`zone_wall_height_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 1337), `wall_tint_breath_scale_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 2953) and `zone_wall_flash_breath_eased_parity_bounds_and_alpha_guard`
+(~line 3055); 1136 tests at merge on its base 180fe2c (1133 baseline + 3);
+main 651dfbc now carries both merged code PRs (#1182 + #1183), expected
+1139 tests.
+
 ### Test matrices and knobs
 
 ```sh
@@ -2711,11 +2807,16 @@ Working, in the current build:
   unchanged `grapple_line_color` for active rejections and the
   Attached/Cooldown phases (rejection pulse, cyan attached and slate
   cooldown unchanged) while using `grapple_ready_pulse_color(t)` only for
-  Ready without an active rejection; wired in `update_hud`'s grapple row as
-  `grapple_line_color_at(local.state.grapple.phase,
-  local.grapple_rejected_timer, t)` in place of `grapple_line_color`, with
-  the line text (`grapple_hud_line`), position, 15 px size and visibility
-  unchanged), hitmarker (the centre
+  Ready without an active rejection; since #1182 the runtime uses the
+  cubic-smoothstep-eased `grapple_ready_pulse_color_eased(t)` and
+  `grapple_line_color_at_eased(phase, rejected_timer, t)` helpers (see the
+  #1182 entry above), wired in `update_hud`'s grapple row as
+  `grapple_line_color_at_eased(local.state.grapple.phase,
+  local.grapple_rejected_timer, t)` in place of `grapple_line_color` while
+  the legacy raw `grapple_ready_pulse_color` / `grapple_line_color_at`
+  helpers stay unchanged for compatibility and tests, with the line text
+  (`grapple_hud_line`), position, 15 px size and visibility unchanged),
+  hitmarker (the centre
   `X` keeps its white body-hit / red-orange kill colours and pops its
   font size from the 34 px `HITMARKER_BASE_FONT_PX` base at hit confirm,
   settling back to 34 px on an eased quadratic curve over the 0.1 s
@@ -2877,9 +2978,13 @@ Working, in the current build:
   `TAU / 3.0`, deterministic); `crosshair_color_at(reloading, hit, killed,
   on_enemy, t)` pulses only for `!reloading && !hit && on_enemy` and
   delegates exactly to the unchanged `crosshair_color` for reloading, hit,
-  kill and normal states, wired in `update_hud` as
-  `crosshair_color_at(local.reloading > 0.0, show_hit,
-  local.last_hit_killed, on_enemy, t)` with the tick loop, gap logic,
+  kill and normal states; since #1182 the runtime uses the
+  cubic-smoothstep-eased `crosshair_target_pulse_color_eased(t)` /
+  `crosshair_color_at_eased(reloading, hit, killed, on_enemy, t)` helpers
+  (see the #1182 entry above), wired in `update_hud` as
+  `crosshair_color_at_eased(local.reloading > 0.0, show_hit,
+  local.last_hit_killed, on_enemy, t)` while the legacy raw helpers stay
+  unchanged for compatibility and tests, with the tick loop, gap logic,
   `on_enemy` raycast and every other HUD branch untouched; a pooled amber
   reload progress bar 46 px wide and
   4 px tall on a dark translucent backdrop appears 24 px below the
@@ -3968,11 +4073,13 @@ Working, in the current build:
   `compass_color_at(outside, live, t)` returns that pulse while
   `outside && live` and otherwise delegates to the unchanged
   `compass_color(outside, live)` so resting/inside strips stay exactly white.
-  The compass row branch in `update_hud` now writes `compass_color_at`
-  per frame while the cached strip text (including the `Z` marker) stays
+  The compass row branch in `update_hud` writes `compass_color_at_eased`
+  per frame (since #1182; legacy raw `compass_color_at` unchanged for
+  compatibility and tests) while the cached strip text (including the `Z`
+  marker) stays
   unchanged (`compass_line` / `compass_line_with_zone`, status-line and
   timer-warning helpers and 16 px layout unchanged), and the status line
-  below the compass now also breathes its outside-zone warning in sync with
+  below the compass also breathes its outside-zone warning in sync with
   the compass: pure guarded `status_color_live_at(outside, live,
   zone_remain, t)` returns `compass_warn_pulse_color(t)` while `outside &&
   live` (pulsing between the red-orange trough `status_color(true)` and the
@@ -3982,10 +4089,14 @@ Working, in the current build:
   deterministic, in lockstep with the compass strip warning) and every other
   combination delegates to the unchanged `status_color_at` (preserving the
   low-zone-timer warning pulse, pale-blue inside colour and flat non-live
-  outside red exactly). The status-row update in `update_hud` now calls
-  `status_color_live_at(outside_zone, local.lobby_state == 2, zone_remain,
-  t)`; `status_color`, `status_color_at`, `compass_color`, `compass_color_at`
-  and `compass_warn_pulse_color` are unchanged,
+  outside red exactly). Since #1182 the runtime uses the cubic-smoothstep
+  eased `compass_warn_pulse_color_eased(t)`, `compass_color_at_eased` and
+  `status_color_live_at_eased` helpers (see the #1182 entry above); the
+  status-row update in `update_hud` calls
+  `status_color_live_at_eased(outside_zone, local.lobby_state == 2,
+  zone_remain, t)`; `status_color`, `status_color_at`, `compass_color`,
+  `compass_color_at` and `compass_warn_pulse_color` are unchanged for
+  compatibility and tests,
   the status line
   turns red-orange with " | OUTSIDE ZONE" when
   you are past the zone radius, in the last 10 seconds before the next
@@ -4973,8 +5084,9 @@ Working, in the current build:
   `let danger = wall_danger_blend_eased(*blend);` right after the raw step
   and passes `danger` to both
   `wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)` (#1165,
-  was `wall_shimmer_alpha_blend`) and `wall_base_color_flash_breath(danger,
-  alpha, flash, time.elapsed_secs())`, so tint and pulse still transition
+  was `wall_shimmer_alpha_blend`) and (since #1183)
+  `wall_base_color_flash_breath_eased(danger, alpha, flash,
+  time.elapsed_secs())`, so tint and pulse still transition
   together, while hidden-wall handling, height breath, flash timers,
   transform writes and material change checks are untouched and the legacy
   linear helpers (`wall_danger_blend_step`, `wall_tint_rgb_blend`,
@@ -5036,9 +5148,14 @@ Working, in the current build:
   with TAU/5.0), composed by `wall_tint_rgb_flash_breath(blend, flash, t)`
   (scales the unchanged `wall_tint_rgb_flash(blend, flash)` tint per channel)
   and `wall_base_color_flash_breath(blend, alpha, flash, t)` (same alpha
-  guards as `wall_base_color_flash`, so only rgb breathes), wired in
-  `update_zone_wall`'s `want` expression as
-  `wall_base_color_flash_breath(*blend, alpha, flash, time.elapsed_secs())`;
+  guards as `wall_base_color_flash`, so only rgb breathes); since #1183 the
+  runtime uses the cubic-smoothstep-eased `wall_tint_breath_scale_eased(t,
+  blend)`, `wall_tint_rgb_flash_breath_eased(blend, flash, t)` and
+  `wall_base_color_flash_breath_eased(blend, alpha, flash, t)` helpers (see
+  the #1183 entry above), wired in `update_zone_wall`'s `want` expression as
+  `wall_base_color_flash_breath_eased(danger, alpha, flash,
+  time.elapsed_secs())`, while the legacy raw helpers stay unchanged for
+  compatibility and tests (`#[allow(dead_code)]`);
   with non-finite time or blend 0.0 the breath helpers equal their
   unchanged base helpers exactly, and the existing closing/breach flash,
   tint blend, alpha pulse, transforms, visibility and `wall_base_color_flash`
@@ -5049,7 +5166,9 @@ Working, in the current build:
   0.012`, `ZONE_WALL_HEIGHT_BREATH_RAD_PER_S = 1.7`; `1.0 + 0.012 *
   sin(t * 1.7)`, oscillating 0.988..=1.012 = +/-0.48 m over the 40 m
   wall, non-finite time -> 1.0, finite positive, periodic `TAU / 1.7`
-  ~3.7 s, deterministic) multiplied onto `transform.scale.y` in
+  ~3.7 s, deterministic); since #1183 the runtime uses the
+  cubic-smoothstep-eased `zone_wall_height_breath_eased(t)` helper (see the
+  #1183 entry above) multiplied onto `transform.scale.y` in
   `update_zone_wall` with `scale.x`/`scale.z` kept bit-exact to the
   server zone radius (horizontal boundary unchanged) and
   colour/flash/blend/alpha/timers unchanged, while geometry, visibility
