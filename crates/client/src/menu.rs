@@ -1027,13 +1027,18 @@ pub fn menu_selection_after_nav(selected: usize, count: usize, delta: i32) -> us
 /// non-Main screens. Hover/click audio semantics are shared: selection
 /// changes play one soft `UiHover` tick, actions that resolve to a real
 /// [`MenuAction`] play one `UiClick` per frame, and Back/up-down stay
-/// silent/ticks-only.
+/// silent/ticks-only. On the Credits screen ArrowLeft/ArrowRight and D-pad
+/// Left/Right flip the credits page through [`credits_page_key_dir`] /
+/// [`credits_page_step`] (clamped at both ends, same as the Prev/Next
+/// buttons) instead of firing the single Back row, while Enter/Space/South
+/// still activate Back and Esc/East/Back still leave.
 fn menu_keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     mut menu: ResMut<MenuState>,
     mut pending: ResMut<PendingAction>,
     mut audio_q: Option<ResMut<crate::audio::AudioEventQueue>>,
+    mut credits: Option<ResMut<CreditsState>>,
 ) {
     if menu.screen == MenuScreen::Hidden {
         return;
@@ -1080,6 +1085,30 @@ fn menu_keyboard(
     // per frame (even if several activation inputs fire together).
     // Esc/East/Back and up/down navigation stay silent/ticks-only.
     let mut clicked = false;
+    // Credits screen: Left/Right (keyboard arrows and gamepad D-pad) flip the
+    // credits page (clamped at the ends, same as the Prev/Next buttons)
+    // instead of firing the single Back row; Enter/Space/South still
+    // activate Back and Esc/East still back out.
+    if menu.screen == MenuScreen::Credits {
+        let dir = credits_page_key_dir(
+            keys.just_pressed(KeyCode::ArrowLeft),
+            keys.just_pressed(KeyCode::ArrowRight),
+            pad_left,
+            pad_right,
+        );
+        if dir != 0
+            && let Some(c) = credits.as_deref_mut()
+        {
+            if c.pages_cache.is_empty() {
+                c.pages_cache = credits_pages(CREDITS_PATH);
+            }
+            let next = credits_page_step(c.page, dir, c.pages_cache.len());
+            if next != c.page {
+                c.page = next;
+                clicked = true;
+            }
+        }
+    }
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) || pad_confirm {
         let action = action_for(menu.screen, menu.selected, 1);
         if action.is_some() {
@@ -1089,9 +1118,12 @@ fn menu_keyboard(
     }
     // Keyboard ArrowLeft/ArrowRight adjust Settings value rows 0..=12 only
     // via menu_arrow_row_allowed: Reset (row 13) and Back (row 14) require
-    // explicit Enter/Space confirm (Back also accepts Esc). On Main, Credits
-    // and Controls the arrow keys keep their existing row activation.
-    if keys.just_pressed(KeyCode::ArrowRight) && menu_arrow_row_allowed(menu.screen, menu.selected)
+    // explicit Enter/Space confirm (Back also accepts Esc). On Main and
+    // Controls the arrow keys keep their existing row activation (Credits
+    // arrow paging is handled above).
+    if keys.just_pressed(KeyCode::ArrowRight)
+        && menu.screen != MenuScreen::Credits
+        && menu_arrow_row_allowed(menu.screen, menu.selected)
     {
         let action = action_for(menu.screen, menu.selected, 1);
         if action.is_some() {
@@ -1099,7 +1131,10 @@ fn menu_keyboard(
         }
         pending.0 = action;
     }
-    if keys.just_pressed(KeyCode::ArrowLeft) && menu_arrow_row_allowed(menu.screen, menu.selected) {
+    if keys.just_pressed(KeyCode::ArrowLeft)
+        && menu.screen != MenuScreen::Credits
+        && menu_arrow_row_allowed(menu.screen, menu.selected)
+    {
         let action = action_for(menu.screen, menu.selected, -1);
         if action.is_some() {
             clicked = true;
@@ -1443,13 +1478,60 @@ struct MatchEndText;
 struct CreditsPageText;
 
 /// Credits pagination state (credits block only; page text is rebuilt
-/// only when the page changes).
+/// only when the page changes). `page` is shared by the pointer Prev/Next
+/// buttons and the keyboard/gamepad Left/Right paging handled in
+/// [`menu_keyboard`]; both use the same clamped step so they cannot
+/// diverge.
 #[derive(Resource, Default)]
 struct CreditsState {
+    /// Current page index (0-based). Updated by the Prev/Next pointer
+    /// buttons and by keyboard ArrowLeft/ArrowRight and gamepad D-pad
+    /// Left/Right through [`credits_page_step`], sharing the same clamped
+    /// step; `update_menu_texts` clamps the displayed page to the page
+    /// count.
     page: usize,
     /// Lazily built once (embedded text is static); empty = unbuilt.
     pages_cache: Vec<String>,
     rendered_page: Option<usize>,
+}
+
+/// Step the credits page by `dir` (sign only: positive = Next, negative =
+/// Prev, zero = no change) within `page_count` pages. Keyboard Left/Right
+/// and gamepad D-pad Left/Right once fell through to the single Credits
+/// row (Back), so keyboard/gamepad players could not flip pages; this
+/// helper and [`credits_page_key_dir`] route those inputs to the page state
+/// instead. Clamps at both ends exactly like the pointer Prev/Next button
+/// observers (`saturating_sub(1)` for Prev, `(page + 1).min(last)` for
+/// Next) instead of wrapping, and clamps an out-of-range `page` to the last
+/// page before stepping. `page_count == 0` always returns 0. Pure and
+/// deterministic.
+pub fn credits_page_step(page: usize, dir: i32, page_count: usize) -> usize {
+    if page_count == 0 {
+        return 0;
+    }
+    let last = page_count - 1;
+    let cur = page.min(last);
+    if dir > 0 {
+        cur.saturating_add(1).min(last)
+    } else if dir < 0 {
+        cur.saturating_sub(1)
+    } else {
+        cur
+    }
+}
+
+/// Combined keyboard/gamepad credits paging direction: keyboard ArrowLeft /
+/// ArrowRight and gamepad D-pad Left/Right are merged per side through
+/// [`menu_gamepad_adjust`], so left inputs give -1, right inputs give +1,
+/// and neither or both sides pressed in the same frame cancel to 0. Pure
+/// and deterministic.
+pub fn credits_page_key_dir(
+    arrow_left: bool,
+    arrow_right: bool,
+    pad_left: bool,
+    pad_right: bool,
+) -> i32 {
+    menu_gamepad_adjust(arrow_left || pad_left, arrow_right || pad_right)
 }
 
 /// Roster line block from `LobbyUpdate` data. The protocol broadcasts
@@ -5727,6 +5809,223 @@ mod tests {
     }
 
     #[test]
+    fn credits_page_step_clamps_and_guards() {
+        // Empty and single-page guards: always 0 regardless of page/dir.
+        for dir in [-1, 0, 1] {
+            for page in [0usize, 5, usize::MAX] {
+                assert_eq!(credits_page_step(page, dir, 0), 0);
+                assert_eq!(credits_page_step(page, dir, 1), 0);
+            }
+        }
+        // Three pages: clamped at both ends, no wrap.
+        assert_eq!(credits_page_step(0, -1, 3), 0);
+        assert_eq!(credits_page_step(0, 1, 3), 1);
+        assert_eq!(credits_page_step(1, 1, 3), 2);
+        assert_eq!(credits_page_step(2, 1, 3), 2);
+        assert_eq!(credits_page_step(2, -1, 3), 1);
+        assert_eq!(credits_page_step(1, -1, 3), 0);
+        assert_eq!(credits_page_step(0, 0, 3), 0);
+        assert_eq!(credits_page_step(1, 0, 3), 1);
+        assert_eq!(credits_page_step(2, 0, 3), 2);
+        // Out-of-range page is clamped to the last page first.
+        assert_eq!(credits_page_step(99, 0, 3), 2);
+        assert_eq!(credits_page_step(99, -1, 3), 1);
+        assert_eq!(credits_page_step(99, 1, 3), 2);
+        // Only the sign of dir matters.
+        assert_eq!(credits_page_step(1, 5, 3), credits_page_step(1, 1, 3));
+        assert_eq!(credits_page_step(1, -5, 3), credits_page_step(1, -1, 3));
+        assert_eq!(credits_page_step(0, i32::MAX, 3), 1);
+        assert_eq!(credits_page_step(2, i32::MAX, 3), 2);
+        assert_eq!(credits_page_step(2, i32::MIN, 3), 1);
+        // Parity with the pointer Prev/Next observers on every page.
+        let count = 5usize;
+        let last = count - 1;
+        for page in 0..=last {
+            let prev = page.saturating_sub(1);
+            let next = (page + 1).min(last);
+            assert_eq!(credits_page_step(page, -1, count), prev);
+            assert_eq!(credits_page_step(page, 1, count), next);
+        }
+        // Determinism.
+        for page in 0..4 {
+            for dir in -2..=2 {
+                assert_eq!(
+                    credits_page_step(page, dir, 4),
+                    credits_page_step(page, dir, 4)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn credits_page_key_dir_combines_keyboard_and_dpad() {
+        let dir = |al: bool, ar: bool, pl: bool, pr: bool| credits_page_key_dir(al, ar, pl, pr);
+        assert_eq!(dir(false, false, false, false), 0);
+        // Right alone (keyboard or D-pad, or both) = +1.
+        assert_eq!(dir(false, true, false, false), 1);
+        assert_eq!(dir(false, false, false, true), 1);
+        assert_eq!(dir(false, true, false, true), 1);
+        // Left alone (keyboard or D-pad, or both) = -1.
+        assert_eq!(dir(true, false, false, false), -1);
+        assert_eq!(dir(false, false, true, false), -1);
+        assert_eq!(dir(true, false, true, false), -1);
+        // Opposite sides cancel in the same frame.
+        assert_eq!(dir(true, true, false, false), 0);
+        assert_eq!(dir(false, false, true, true), 0);
+        assert_eq!(dir(false, true, true, false), 0);
+        assert_eq!(dir(true, false, false, true), 0);
+        assert_eq!(dir(true, true, true, true), 0);
+        // Determinism.
+        for al in [false, true] {
+            for ar in [false, true] {
+                for pl in [false, true] {
+                    for pr in [false, true] {
+                        assert_eq!(dir(al, ar, pl, pr), dir(al, ar, pl, pr));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_keyboard_credits_paging_does_not_back_out() {
+        use crate::audio::{AudioEventQueue, SfxEvent};
+        let pending = |app: &App| app.world().resource::<PendingAction>().0;
+        let page = |app: &App| app.world().resource::<CreditsState>().page;
+        let queue_len = |app: &App| app.world().resource::<AudioEventQueue>().len();
+        let n = credits_pages(CREDITS_PATH).len();
+        assert!(n > 1, "credits should paginate: {n}");
+
+        // ArrowRight flips pages instead of firing the single Back row;
+        // each real page change plays one UiClick and never queues an action.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowRight],
+        );
+        app.init_resource::<CreditsState>();
+        app.update();
+        assert_eq!(pending(&app), None, "ArrowRight must not queue Back");
+        assert_eq!(page(&app), 1);
+        assert_eq!(queue_len(&app), 1);
+        let cues = app.world_mut().resource_mut::<AudioEventQueue>().take_all();
+        assert_eq!(cues.len(), 1);
+        assert!(cues.iter().all(|c| c.event == SfxEvent::UiClick));
+
+        // Repeated frames advance one page at a time and clamp at the last
+        // page with no further click and no action queued.
+        for expected in 2..n {
+            app.update();
+            assert_eq!(pending(&app), None);
+            assert_eq!(page(&app), expected);
+            assert_eq!(queue_len(&app), 1, "one click for page {expected}");
+            let cues = app.world_mut().resource_mut::<AudioEventQueue>().take_all();
+            assert!(cues.iter().all(|c| c.event == SfxEvent::UiClick));
+        }
+        let before = queue_len(&app);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(pending(&app), None);
+            assert_eq!(page(&app), n - 1);
+            assert_eq!(queue_len(&app), before, "clamped ArrowRight plays no click");
+        }
+
+        // ArrowLeft pages back toward 0 and clamps there silently; fresh app
+        // already clamped at 0 stays 0 with no click and no action.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowLeft],
+        );
+        app.init_resource::<CreditsState>();
+        app.world_mut().resource_mut::<CreditsState>().page = 1;
+        app.update();
+        assert_eq!(pending(&app), None);
+        assert_eq!(page(&app), 0);
+        assert_eq!(queue_len(&app), 1);
+        let before = queue_len(&app);
+        app.update();
+        assert_eq!(pending(&app), None);
+        assert_eq!(page(&app), 0);
+        assert_eq!(queue_len(&app), before, "clamped ArrowLeft plays no click");
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowLeft],
+        );
+        app.init_resource::<CreditsState>();
+        app.update();
+        assert_eq!(pending(&app), None);
+        assert_eq!(page(&app), 0);
+        assert_eq!(queue_len(&app), 0);
+
+        // Enter/Space still activate the single Back row; Escape still backs
+        // out of Credits.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::Enter],
+        );
+        app.init_resource::<CreditsState>();
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::Escape],
+        );
+        app.init_resource::<CreditsState>();
+        app.update();
+        assert_eq!(pending(&app), Some(MenuAction::Back));
+
+        // Bare app without a CreditsState resource: Option param tolerates the
+        // missing resource, ArrowRight neither panics nor queues Back.
+        let mut app = keyboard_tick_app(
+            MenuScreen::Credits,
+            MenuScreen::Credits,
+            0,
+            &[KeyCode::ArrowRight],
+        );
+        app.update();
+        assert_eq!(
+            pending(&app),
+            None,
+            "missing CreditsState: no Back, no panic"
+        );
+
+        // Determinism: the same right-then-left sequence on fresh apps yields
+        // the same page and pending action.
+        let run = || {
+            let mut app = keyboard_tick_app(
+                MenuScreen::Credits,
+                MenuScreen::Credits,
+                0,
+                &[KeyCode::ArrowRight],
+            );
+            app.init_resource::<CreditsState>();
+            app.update();
+            {
+                let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                input.clear();
+                input.press(KeyCode::ArrowLeft);
+            }
+            app.update();
+            (page(&app), pending(&app))
+        };
+        let first = run();
+        let second = run();
+        assert_eq!(first, (0, None));
+        assert_eq!(first, second);
+    }
+
+    #[test]
     fn hover_sound_edge_truth_table() {
         assert!(hover_sound_edge(false, true, true));
         assert!(!hover_sound_edge(true, true, true));
@@ -9100,8 +9399,10 @@ mod tests {
         assert_eq!(pending(&app), Some(MenuAction::Back));
         assert_events(&mut app, &[]);
 
-        // Non-Settings parity: Main, Credits and Controls arrows still
-        // activate their rows and play one UiClick.
+        // Non-Settings parity: Main and Controls arrows still activate their
+        // rows and play one UiClick. On Credits, Left/Right page the credits
+        // instead of firing the single Back row (without a CreditsState
+        // resource the paging is a silent no-op and never queues Back).
         let mut app = keyboard_tick_app(
             MenuScreen::Main,
             MenuScreen::Main,
@@ -9119,8 +9420,8 @@ mod tests {
             &[KeyCode::ArrowLeft],
         );
         app.update();
-        assert_eq!(pending(&app), Some(MenuAction::Back));
-        assert_events(&mut app, &[SfxEvent::UiClick]);
+        assert_eq!(pending(&app), None);
+        assert_events(&mut app, &[]);
 
         let mut app = keyboard_tick_app(
             MenuScreen::Controls,
