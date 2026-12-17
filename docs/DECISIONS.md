@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1118)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1120)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9232,6 +9232,26 @@
   `gamepad_start_toggles_help_overlay_request` (~line 15429: helper truth
   table, determinism, toggle simulation) added; existing scoreboard/help
   tests unchanged; 1071 tests at merge (1069 baseline + 2).
+- **Controls screen gamepad utility info line (#1120)**: `menu.rs`
+  discoverability gap: #1118 added HUD gamepad controls (hold Select for the
+  scoreboard, press Start to toggle the help overlay) but the Controls
+  screen did not list them. `controls_lines` (~lines 214-239) now returns 19
+  fixed lines, adding one entry (~line 235) immediately after `Gamepad
+  menus: D-pad navigate / Left-Right adjust / A select / B back` (~line
+  234) and immediately before `In-game keys: ...` (~line 236): `Gamepad
+  info: Select: scoreboard / Start: help`. All existing lines/order are
+  unchanged; the doc comment (~lines 202-213) mentions the fixed gamepad
+  utility actions line matching `hud.rs` alongside the existing
+  graphics/screenshot hotkeys, gamepad gameplay actions, gamepad menu
+  navigation and fixed-order/deterministic/one-entry-per-line/read-only
+  notes. The Controls panel renders `controls_lines` joined in the
+  auto-sized `panel_node()`, so the 19 lines fit without layout changes;
+  no gameplay/HUD code changed. Existing controls_lines tests pass
+  unchanged; test `controls_lines_document_gamepad_info_line` (~line 4503:
+  exact line and tokens, placement after `Gamepad menus:` and before
+  `In-game keys:`, deterministic, single-line, custom keyboard bindings
+  leave it fixed and keep line count) added; 1072 tests at merge (1071
+  baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
