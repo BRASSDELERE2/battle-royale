@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1170)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1172)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10087,6 +10087,33 @@
   (~line 2835), `loot_highlight_lift_scale_beam_eased_bounds_and_guards`
   (~line 2936) and `loot_highlight_eased_parity_and_shimmer_unchanged` (~line
   3131); 1118 tests at merge (1115 baseline + 3; rebased onto 5b33201).
+- **Grapple marker breathing pulses eased (#1172)**: `grapple_aim.rs` graphics
+  polish: the grapple aim marker and attached-anchor marker runtime idle size
+  pulses previously fed the raw sine helpers (`grapple_aim_marker_scale`,
+  `grapple_anchor_marker_scale`) into `update_grapple_aim` /
+  `update_grapple_anchor`; runtime now maps clamped normalized phase
+  `w = (0.5 + 0.5 * sin(t * rate)).clamp(0, 1)` through cubic smoothstep
+  `e = w*w*(3 - 2w)` and re-centres `s_e = 2e - 1`, giving zero slope at crest
+  and trough and faster shoulders while matching legacy at crest/trough/
+  crossings. Adds documented public pure helpers right after the legacy
+  helpers: `grapple_aim_marker_scale_eased(t)` (~line 318; non-finite ->
+  `GRAPPLE_AIM_MARKER_SIZE_M` 0.11 exactly, else `SIZE * (1 + AMP * s_e)` with
+  rate 6.0 / amp 0.18, bounded 0.0902..=0.1298, period `TAU / 6.0`, finite,
+  deterministic) and `grapple_anchor_marker_scale_eased(t)` (~line 529;
+  non-finite -> `GRAPPLE_ANCHOR_MARKER_SIZE_M` 0.15 exactly, anchor rate 3.2 /
+  amp 0.12, bounded 0.132..=0.168, period `TAU / 3.2`). `update_grapple_aim`
+  (~line 908) wires `tf.scale =
+  Vec3::splat(grapple_aim_marker_scale_eased(t) * pop);` and
+  `update_grapple_anchor` (~line 1045) wires `tf.scale =
+  Vec3::splat(grapple_anchor_marker_scale_eased(t) * pop);`; existing eased
+  appear/attach pop, glow, spin and wobble composition stay untouched. Module
+  header and both update-system docs updated; legacy raw helpers unchanged
+  (now `#[allow(dead_code)] // legacy raw pulse helper kept for compatibility
+  and tests; runtime uses ..._eased`). Tests added (3):
+  `grapple_aim_marker_scale_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 1195), `grapple_anchor_marker_scale_eased_parity_bounds_and_non_finite`
+  (~line 1468) and `grapple_marker_pulse_eased_runtime_composes_with_eased_pop`
+  (~line 1547); 1121 tests at merge (1118 baseline + 3; rebased onto b3702c6).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

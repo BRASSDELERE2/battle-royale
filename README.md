@@ -1513,6 +1513,41 @@ header and runtime comments updated; legacy `loot_highlight_*_for`,
 (~line 2936) and `loot_highlight_eased_parity_and_shimmer_unchanged` (~line
 3131); 1118 tests at merge (1115 baseline + 3; rebased onto 5b33201).
 
+Eased grapple marker breathing pulses (#1172): `crates/client/src/grapple_aim.rs`
+graphics polish: the grapple aim marker and attached-anchor marker idle size
+pulses previously fed raw sine scales (`grapple_aim_marker_scale`,
+`grapple_anchor_marker_scale`) into the runtime, so crests/troughs turned
+sharply — the same easing pattern as the loot highlight pulse (#1170), ambient
+motes (#1168) and zone-wall pulses (#1165). Runtime now maps the clamped
+normalized raw phase `w = (0.5 + 0.5 * r).clamp(0, 1)` with
+`r = sin(t * rate)` through cubic smoothstep `e = w*w*(3 - 2*w)` and
+re-centres `s_e = 2*e - 1`, giving zero slope at crest and trough and faster
+shoulders while matching the legacy raw sine at crests, troughs and zero
+crossings. New documented public pure helpers right after the legacy helpers:
+`grapple_aim_marker_scale_eased(t)` (fn ~line 318, doc ~lines 301-317):
+non-finite `t` -> `GRAPPLE_AIM_MARKER_SIZE_M` (0.11) exactly; else
+`GRAPPLE_AIM_MARKER_SIZE_M * (1 + GRAPPLE_AIM_PULSE_AMP * s_e)` with rate 6.0
+and amp 0.18, bounded `SIZE * (1 - AMP)..=SIZE * (1 + AMP)` (about
+0.0902..=0.1298), periodic `TAU / 6.0`, finite, deterministic.
+`grapple_anchor_marker_scale_eased(t)` (fn ~line 529, doc ~lines 512-528):
+same curve with the anchor constants (`GRAPPLE_ANCHOR_MARKER_SIZE_M` 0.15,
+rate 3.2, amp 0.12), non-finite `t` -> `GRAPPLE_ANCHOR_MARKER_SIZE_M`
+exactly, bounded 0.132..=0.168, periodic `TAU / GRAPPLE_ANCHOR_PULSE_RATE`,
+finite, deterministic. Upper shoulders are pulled toward the crest and lower
+shoulders toward the trough. Runtime wiring `update_grapple_aim` (~line 908):
+`tf.scale = Vec3::splat(grapple_aim_marker_scale_eased(t) * pop);` (was legacy
+raw scale) and `update_grapple_anchor` (~line 1045):
+`tf.scale = Vec3::splat(grapple_anchor_marker_scale_eased(t) * pop);`; the
+existing eased appear/attach pop, glow, spin and wobble composition stays
+untouched. Module header and both update-system doc comments updated; legacy
+`grapple_aim_marker_scale` / `grapple_anchor_marker_scale` bodies and
+signatures unchanged (now marked `#[allow(dead_code)] // legacy raw pulse
+helper kept for compatibility and tests; runtime uses ..._eased`). Tests added
+(3): `grapple_aim_marker_scale_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 1195), `grapple_anchor_marker_scale_eased_parity_bounds_and_non_finite`
+(~line 1468) and `grapple_marker_pulse_eased_runtime_composes_with_eased_pop`
+(~line 1547); 1121 tests at merge (1118 baseline + 3; rebased onto b3702c6).
+
 ### Test matrices and knobs
 
 ```sh
@@ -5559,7 +5594,13 @@ Working, in the current build:
   server's `validate_grapple` rule; it only shows during a live match
   (hidden while dead and in the lobby, countdown and ended states), and
   its base and emissive glow pulse toward a brighter warm-white peak in
-  sync with its scale pulse and spin. On the first frame it appears for a
+  sync with its scale pulse and spin. Since #1172 its runtime idle scale pulse
+  uses the cubic-smoothstep-eased `grapple_aim_marker_scale_eased(t)` (zero
+  slope at crest/trough, matching the legacy raw sine
+  `grapple_aim_marker_scale` at peaks and crossings, bounded
+  0.0902..=0.1298, non-finite `t` returns 0.11) composed with the existing
+  eased appear pop (`grapple_aim_marker_scale_eased(t) * pop` in
+  `update_grapple_aim` ~line 908). On the first frame it appears for a
   new aim anchor the aim marker also plays a one-shot appearance scale pop
   via `grapple_aim_appear_pop_eased`: peak 1.30x
   (`GRAPPLE_AIM_APPEAR_POP_AMP = 0.30`) settling quadratically to 1.0 over
@@ -5629,7 +5670,13 @@ Working, in the current build:
   (`GrappleAnchorMarker`, 0.15 m base, slower 3.2 rad/s pulse, reverse
   spin) marks the attached anchor (lifted toward the eye by 0.03 m); it
   only shows during live matches with an alive local player and is hidden
-  otherwise, and the existing warm-gold aim marker is unchanged. In sync
+  otherwise, and the existing warm-gold aim marker is unchanged. Since #1172
+  its runtime idle scale pulse uses the same cubic-smoothstep-eased curve
+  via `grapple_anchor_marker_scale_eased(t)` (anchor rate 3.2 / amp 0.12,
+  bounded 0.132..=0.168, non-finite `t` returns 0.15) composed with the
+  existing eased attach pop (`grapple_anchor_marker_scale_eased(t) * pop` in
+  `update_grapple_anchor` ~line 1045); the legacy raw sine helpers stay
+  unchanged. In sync
   with the 1.35x eased attach scale pop from
   `grapple_anchor_attach_pop_eased(age)` (same guarded `1.0 + AMP * rest^2`
   shape over `GRAPPLE_ANCHOR_ATTACH_POP_S = 0.22` s, peak 1.35 via
