@@ -54,18 +54,23 @@
 //! tests; the shared camera bob stays independent of weapon.
 //!
 //! Viewmodel idle sway: the standing-still breathing drift comes from the
-//! runtime helper [`viewmodel_idle_sway_for_eased`], i.e. [`idle_sway_eased`]'s
-//! Lissajous offset mapped through the cubic smoothstep movement fade
-//! [`idle_sway_weight_eased`] (zero slope at standstill and at full movement,
-//! still exactly zero at sprint speed) and scaled per weapon by
+//! runtime helper [`viewmodel_idle_sway_for_breath_eased`], i.e.
+//! [`idle_sway_breath_eased`]'s Lissajous offset whose movement fade uses the
+//! cubic smoothstep [`idle_sway_weight_eased`] (zero slope at standstill and
+//! at full movement, still exactly zero at sprint speed) and whose right/up
+//! sine harmonics are mapped through a normalized signed cubic smoothstep
+//! (zero slope at each crest and trough, faster sweeps through the middle,
+//! same peaks, crossings and bounds as the raw sine), scaled per weapon by
 //! [`viewmodel_idle_scale`] (sniper steadiest, SMG liveliest, rifle baseline).
 //! The sway rate (tempo) also scales per weapon via [`viewmodel_idle_rate_scale`]
-//! through [`viewmodel_idle_sway_for_eased`] (sniper 0.8, shotgun 0.85,
+//! through [`viewmodel_idle_sway_for_breath_eased`] (sniper 0.8, shotgun 0.85,
 //! lmg 0.9, smg 1.3, rifle/unknown/empty 1.0), so heavy weapons breathe slower
 //! and calmer while the SMG drifts a touch quicker; the amplitude multiplier
-//! ([`viewmodel_idle_scale`]), the `IDLE_SWAY_*` constants and the legacy
+//! ([`viewmodel_idle_scale`]), the `IDLE_SWAY_*` constants, the legacy
 //! linear-fade [`idle_sway`] / [`viewmodel_idle_sway`] /
-//! [`viewmodel_idle_sway_for`] helpers stay unchanged for compatibility and
+//! [`viewmodel_idle_sway_for`] helpers and the raw sine eased helpers
+//! [`idle_sway_eased`] / [`viewmodel_idle_sway_eased`] /
+//! [`viewmodel_idle_sway_for_eased`] stay unchanged for compatibility and
 //! tests.
 //!
 //! Viewmodel reload animation: the mid-reload dip and view-axis roll weights
@@ -6965,7 +6970,11 @@ pub fn idle_sway(t: f32, moving_amt: f32) -> (f32, f32) {
 /// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`, and for non-finite
 /// `t` or `moving_amt`; matches [`idle_sway`] at movement `0.0`, `0.5` and
 /// `1.0`. Bounded `|right_m| <= IDLE_SWAY_AMP_M`, `|up_m| <= IDLE_SWAY_AMP_M *
-/// IDLE_SWAY_UP_FACTOR`. Finite and deterministic. Pure.
+/// IDLE_SWAY_UP_FACTOR`. Finite and deterministic. Pure. Keeps the raw sine
+/// harmonics for compatibility and tests; runtime uses the breath-eased
+/// harmonics of [`idle_sway_breath_eased`] via
+/// [`viewmodel_idle_sway_for_breath_eased`].
+#[allow(dead_code)] // legacy raw sine idle-sway helper kept for compatibility and tests
 pub fn idle_sway_eased(t: f32, moving_amt: f32) -> (f32, f32) {
     if !t.is_finite() {
         return (0.0, 0.0);
@@ -6973,6 +6982,40 @@ pub fn idle_sway_eased(t: f32, moving_amt: f32) -> (f32, f32) {
     let scale = idle_sway_weight_eased(moving_amt);
     let right_m = (t * IDLE_SWAY_RATE_X).sin() * IDLE_SWAY_AMP_M * scale;
     let up_m = (t * IDLE_SWAY_RATE_Y).sin() * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale;
+    (right_m, up_m)
+}
+
+/// Breath-eased idle breathing sway offsets `(right_m, up_m)` in the camera
+/// frame (metres) at elapsed time `t` seconds for movement amount
+/// `moving_amt` (`0.0` == standing still, `1.0` == full sprint).
+///
+/// Same Lissajous drift and movement fade as [`idle_sway_eased`], but each
+/// raw sine harmonic `r` is mapped through a normalized signed cubic
+/// smoothstep (`w = 0.5 + 0.5 * r`, `e = w * w * (3.0 - 2.0 * w)`,
+/// `s = 2.0 * e - 1.0`) so the drift lingers at each harmonic extreme with
+/// zero slope and sweeps faster through the middle, like a held breath.
+/// This is the harmonic ease the runtime viewmodel sway uses through
+/// [`viewmodel_idle_sway_for_breath_eased`]; the raw sine helpers
+/// [`idle_sway`] and [`idle_sway_eased`] stay unchanged for compatibility
+/// and tests. Matches the raw sine at each harmonic peak, trough and zero
+/// crossing (`r = +/-1` maps to `s = +/-1`, `r = 0` maps to `0`), and is
+/// exactly zero at `t == 0.0`, at `moving_amt >= 1.0` and for non-finite `t`
+/// or `moving_amt`. Bounded `|right_m| <= IDLE_SWAY_AMP_M`, `|up_m| <=
+/// IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR`. Finite and deterministic. Pure.
+pub fn idle_sway_breath_eased(t: f32, moving_amt: f32) -> (f32, f32) {
+    if !t.is_finite() {
+        return (0.0, 0.0);
+    }
+    let scale = idle_sway_weight_eased(moving_amt);
+    let ease_harmonic = |r: f32| {
+        let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+        let e = w * w * (3.0 - 2.0 * w);
+        2.0 * e - 1.0
+    };
+    let right_s = ease_harmonic((t * IDLE_SWAY_RATE_X).sin());
+    let up_s = ease_harmonic((t * IDLE_SWAY_RATE_Y).sin());
+    let right_m = right_s * IDLE_SWAY_AMP_M * scale;
+    let up_m = up_s * IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * scale;
     (right_m, up_m)
 }
 
@@ -7013,10 +7056,27 @@ pub fn viewmodel_idle_sway(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f3
 /// exactly zero at `t == 0.0` and at `moving_amt >= 1.0`; otherwise bounded
 /// `|right_m| <= IDLE_SWAY_AMP_M * 1.5`, `|up_m| <= IDLE_SWAY_AMP_M *
 /// IDLE_SWAY_UP_FACTOR * 1.5`. Finite and deterministic. Pure. Uses the base
-/// idle rates; [`viewmodel_idle_sway_for_eased`] is the runtime variant that
-/// also scales the rate per weapon.
+/// idle rates and the raw sine harmonics; runtime uses
+/// [`viewmodel_idle_sway_for_breath_eased`] with smoothstep-eased harmonics.
+#[allow(dead_code)] // legacy raw sine idle-sway helper kept for compatibility and tests
 pub fn viewmodel_idle_sway_eased(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
     let (right_m, up_m) = idle_sway_eased(t, moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
+/// Per-weapon breath-eased idle breathing sway offsets `(right_m, up_m)` in
+/// metres: [`idle_sway_breath_eased`]`(t, moving_amt)` multiplied
+/// componentwise by [`viewmodel_idle_scale`]`(weapon_id)`. Preserves every
+/// guard of `idle_sway_breath_eased`: non-finite `t` or non-finite
+/// `moving_amt` -> `(0.0, 0.0)`, exactly zero at `t == 0.0` and at
+/// `moving_amt >= 1.0`; otherwise bounded `|right_m| <= IDLE_SWAY_AMP_M * 1.5`,
+/// `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR * 1.5`. Finite and
+/// deterministic. Pure. Uses the base idle rates;
+/// [`viewmodel_idle_sway_for_breath_eased`] is the runtime variant that also
+/// scales the rate per weapon.
+pub fn viewmodel_idle_sway_breath_eased(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
+    let (right_m, up_m) = idle_sway_breath_eased(t, moving_amt);
     let scale = viewmodel_idle_scale(weapon_id);
     (right_m * scale, up_m * scale)
 }
@@ -7070,12 +7130,44 @@ pub fn viewmodel_idle_sway_for(t: f32, moving_amt: f32, weapon_id: &str) -> (f32
 /// `(0.0, 0.0)`, exactly zero at `t == 0.0` and at `moving_amt >= 1.0`;
 /// bounded `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)`
 /// and `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
-/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure.
+/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure. Keeps
+/// the raw sine harmonics for compatibility and tests; runtime uses the
+/// smoothstep-eased harmonics of [`viewmodel_idle_sway_for_breath_eased`].
+#[allow(dead_code)] // legacy raw sine idle-sway helper kept for compatibility and tests
 pub fn viewmodel_idle_sway_for_eased(t: f32, moving_amt: f32, weapon_id: &str) -> (f32, f32) {
     if viewmodel_idle_rate_scale(weapon_id) == 1.0 {
         return viewmodel_idle_sway_eased(t, moving_amt, weapon_id);
     }
     let (right_m, up_m) = idle_sway_eased(t * viewmodel_idle_rate_scale(weapon_id), moving_amt);
+    let scale = viewmodel_idle_scale(weapon_id);
+    (right_m * scale, up_m * scale)
+}
+
+/// Per-weapon breath-eased idle breathing sway offsets `(right_m, up_m)` in
+/// metres with the per-weapon rate: delegates exactly to
+/// [`viewmodel_idle_sway_breath_eased`] when
+/// `viewmodel_idle_rate_scale(weapon_id) == 1.0` (rifle/unknown/empty);
+/// otherwise evaluates [`idle_sway_breath_eased`]`(t *
+/// viewmodel_idle_rate_scale(weapon_id), moving_amt)` and multiplies
+/// componentwise by [`viewmodel_idle_scale`]`(weapon_id)`. This is the
+/// runtime viewmodel idle sway helper: smoothstep-eased movement fade plus
+/// smoothstep-eased right/up sway harmonics, while the legacy raw sine
+/// helpers stay unchanged for compatibility and tests. Preserves every guard
+/// of `idle_sway_breath_eased`: non-finite `t` or non-finite `moving_amt` ->
+/// `(0.0, 0.0)`, exactly zero at `t == 0.0` and at `moving_amt >= 1.0`;
+/// bounded `|right_m| <= IDLE_SWAY_AMP_M * viewmodel_idle_scale(weapon_id)`
+/// and `|up_m| <= IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR *
+/// viewmodel_idle_scale(weapon_id)`. Finite and deterministic. Pure.
+pub fn viewmodel_idle_sway_for_breath_eased(
+    t: f32,
+    moving_amt: f32,
+    weapon_id: &str,
+) -> (f32, f32) {
+    if viewmodel_idle_rate_scale(weapon_id) == 1.0 {
+        return viewmodel_idle_sway_breath_eased(t, moving_amt, weapon_id);
+    }
+    let (right_m, up_m) =
+        idle_sway_breath_eased(t * viewmodel_idle_rate_scale(weapon_id), moving_amt);
     let scale = viewmodel_idle_scale(weapon_id);
     (right_m * scale, up_m * scale)
 }
@@ -7270,13 +7362,16 @@ fn update_viewmodel(
     // still, eased through the cubic smoothstep movement fade
     // `idle_sway_weight_eased` (zero slope at standstill and at full
     // movement, exactly zero at `bob_amt == 1.0` where the walk bob above
-    // dominates). Amplitude scales per weapon too (heavy guns steadier, SMG
-    // livelier), and the rate (tempo) scales per weapon as well (heavy guns
-    // breathe slower/calmer, SMG a touch quicker; rifle/unknown keep the base
-    // rate bit-identically); still exactly zero at `bob_amt == 1.0` and
+    // dominates) and through a normalized signed cubic smoothstep on each
+    // sway harmonic (zero slope at each crest and trough, faster sweeps
+    // through the middle, same peaks, crossings and bounds as the raw sine).
+    // Amplitude scales per weapon too (heavy guns steadier, SMG livelier),
+    // and the rate (tempo) scales per weapon as well (heavy guns breathe
+    // slower/calmer, SMG a touch quicker; rifle/unknown keep the base rate
+    // bit-identically); still exactly zero at `bob_amt == 1.0` and
     // `t == 0.0`, so sprint poses and the first frame are unchanged.
     let (idle_r, idle_u) =
-        viewmodel_idle_sway_for_eased(time.elapsed_secs(), bob_amt, &local.weapon.id);
+        viewmodel_idle_sway_for_breath_eased(time.elapsed_secs(), bob_amt, &local.weapon.id);
     // Reload animation: `dip` is a 0 -> 1 -> 0 hump over the reload
     // window (see `reload_dip`) and `roll` is the matching view-axis cant
     // (see `reload_roll`). Both scale per weapon via `viewmodel_reload_pose`
@@ -13192,6 +13287,519 @@ mod tests {
         let (br, bu) = viewmodel_idle_sway_for_eased(0.73, 0.3, "smg");
         assert_eq!(ar.to_bits(), br.to_bits());
         assert_eq!(au.to_bits(), bu.to_bits());
+    }
+
+    #[test]
+    fn idle_sway_breath_eased_matches_legacy_at_harmonic_peaks_and_guards_non_finite() {
+        use std::f32::consts::PI;
+        let amp = IDLE_SWAY_AMP_M;
+        let up_amp = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR;
+        for moving in [0.0_f32, 0.5_f32] {
+            let weight = idle_sway_weight_eased(moving);
+            // Right harmonic: crest, trough and zero crossings match the
+            // legacy raw-sine eased helper.
+            let right_crest = (PI * 0.5) / IDLE_SWAY_RATE_X;
+            let right_trough = (PI * 1.5) / IDLE_SWAY_RATE_X;
+            let at_crest = idle_sway_breath_eased(right_crest, moving);
+            let legacy_crest = idle_sway_eased(right_crest, moving);
+            assert!(
+                (at_crest.0 - legacy_crest.0).abs() < 1e-6,
+                "m {moving} right crest {} vs {}",
+                at_crest.0,
+                legacy_crest.0
+            );
+            assert!(
+                (at_crest.0 - amp * weight).abs() < 1e-6,
+                "m {moving} right crest amplitude {} vs {}",
+                at_crest.0,
+                amp * weight
+            );
+            assert!(
+                at_crest.0 > 0.0,
+                "m {moving} right crest sign {}",
+                at_crest.0
+            );
+            let at_trough = idle_sway_breath_eased(right_trough, moving);
+            let legacy_trough = idle_sway_eased(right_trough, moving);
+            assert!(
+                (at_trough.0 - legacy_trough.0).abs() < 1e-6,
+                "m {moving} right trough {} vs {}",
+                at_trough.0,
+                legacy_trough.0
+            );
+            assert!(
+                (at_trough.0 + amp * weight).abs() < 1e-6,
+                "m {moving} right trough amplitude {} vs {}",
+                at_trough.0,
+                -amp * weight
+            );
+            assert!(
+                at_trough.0 < 0.0,
+                "m {moving} right trough sign {}",
+                at_trough.0
+            );
+            for t in [0.0_f32, PI / IDLE_SWAY_RATE_X] {
+                let breath = idle_sway_breath_eased(t, moving);
+                let legacy = idle_sway_eased(t, moving);
+                assert!(
+                    (breath.0 - legacy.0).abs() < 1e-6 && breath.0.abs() < 1e-6,
+                    "m {moving} right crossing t {t} {} vs {}",
+                    breath.0,
+                    legacy.0
+                );
+            }
+            // Up harmonic: crest, trough and zero crossings.
+            let up_crest = (PI * 0.5) / IDLE_SWAY_RATE_Y;
+            let up_trough = (PI * 1.5) / IDLE_SWAY_RATE_Y;
+            let at_up_crest = idle_sway_breath_eased(up_crest, moving);
+            let legacy_up_crest = idle_sway_eased(up_crest, moving);
+            assert!(
+                (at_up_crest.1 - legacy_up_crest.1).abs() < 1e-6,
+                "m {moving} up crest {} vs {}",
+                at_up_crest.1,
+                legacy_up_crest.1
+            );
+            assert!(
+                (at_up_crest.1 - up_amp * weight).abs() < 1e-6,
+                "m {moving} up crest amplitude {} vs {}",
+                at_up_crest.1,
+                up_amp * weight
+            );
+            assert!(
+                at_up_crest.1 > 0.0,
+                "m {moving} up crest sign {}",
+                at_up_crest.1
+            );
+            let at_up_trough = idle_sway_breath_eased(up_trough, moving);
+            let legacy_up_trough = idle_sway_eased(up_trough, moving);
+            assert!(
+                (at_up_trough.1 - legacy_up_trough.1).abs() < 1e-6,
+                "m {moving} up trough {} vs {}",
+                at_up_trough.1,
+                legacy_up_trough.1
+            );
+            assert!(
+                (at_up_trough.1 + up_amp * weight).abs() < 1e-6,
+                "m {moving} up trough amplitude {} vs {}",
+                at_up_trough.1,
+                -up_amp * weight
+            );
+            assert!(
+                at_up_trough.1 < 0.0,
+                "m {moving} up trough sign {}",
+                at_up_trough.1
+            );
+            for t in [0.0_f32, PI / IDLE_SWAY_RATE_Y] {
+                let breath = idle_sway_breath_eased(t, moving);
+                let legacy = idle_sway_eased(t, moving);
+                assert!(
+                    (breath.1 - legacy.1).abs() < 1e-6 && breath.1.abs() < 1e-6,
+                    "m {moving} up crossing t {t} {} vs {}",
+                    breath.1,
+                    legacy.1
+                );
+            }
+            // Shoulders sweep faster through the middle: the signed strict
+            // smoothstep overshoots the raw sine at PI/4 and 7PI/4, while
+            // staying within the scaled amplitude envelope.
+            let shoulder = PI * 0.25;
+            let lower_shoulder = PI * 1.75;
+            let right_shoulder = idle_sway_breath_eased(shoulder / IDLE_SWAY_RATE_X, moving);
+            let legacy_right_shoulder = idle_sway_eased(shoulder / IDLE_SWAY_RATE_X, moving);
+            assert!(
+                right_shoulder.0 > legacy_right_shoulder.0,
+                "m {moving} right shoulder {} vs {}",
+                right_shoulder.0,
+                legacy_right_shoulder.0
+            );
+            assert!(
+                right_shoulder.0 <= amp * weight + 1e-9,
+                "m {moving} right shoulder bound {}",
+                right_shoulder.0
+            );
+            let right_lower = idle_sway_breath_eased(lower_shoulder / IDLE_SWAY_RATE_X, moving);
+            let legacy_right_lower = idle_sway_eased(lower_shoulder / IDLE_SWAY_RATE_X, moving);
+            assert!(
+                right_lower.0 < legacy_right_lower.0,
+                "m {moving} right lower shoulder {} vs {}",
+                right_lower.0,
+                legacy_right_lower.0
+            );
+            assert!(
+                right_lower.0 >= -amp * weight - 1e-9,
+                "m {moving} right lower bound {}",
+                right_lower.0
+            );
+            let up_shoulder = idle_sway_breath_eased(shoulder / IDLE_SWAY_RATE_Y, moving);
+            let legacy_up_shoulder = idle_sway_eased(shoulder / IDLE_SWAY_RATE_Y, moving);
+            assert!(
+                up_shoulder.1 > legacy_up_shoulder.1,
+                "m {moving} up shoulder {} vs {}",
+                up_shoulder.1,
+                legacy_up_shoulder.1
+            );
+            assert!(
+                up_shoulder.1 <= up_amp * weight + 1e-9,
+                "m {moving} up shoulder bound {}",
+                up_shoulder.1
+            );
+            let up_lower = idle_sway_breath_eased(lower_shoulder / IDLE_SWAY_RATE_Y, moving);
+            let legacy_up_lower = idle_sway_eased(lower_shoulder / IDLE_SWAY_RATE_Y, moving);
+            assert!(
+                up_lower.1 < legacy_up_lower.1,
+                "m {moving} up lower shoulder {} vs {}",
+                up_lower.1,
+                legacy_up_lower.1
+            );
+            assert!(
+                up_lower.1 >= -up_amp * weight - 1e-9,
+                "m {moving} up lower bound {}",
+                up_lower.1
+            );
+        }
+        // Guards: non-finite time, full movement, non-finite movement and t=0.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(idle_sway_breath_eased(bad_t, 0.0), (0.0, 0.0), "t {bad_t}");
+        }
+        for bad_m in [1.0_f32, 99.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(idle_sway_breath_eased(2.5, bad_m), (0.0, 0.0), "m {bad_m}");
+        }
+        assert_eq!(idle_sway_breath_eased(0.0, 0.0), (0.0, 0.0), "t0 rest");
+        assert_eq!(idle_sway_breath_eased(0.0, 0.5), (0.0, 0.0), "t0 half");
+        // Bounds and determinism across a 0..=100 s sweep.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            for moving in [0.0_f32, 0.25, 0.5, 0.75] {
+                let (r, u) = idle_sway_breath_eased(t, moving);
+                assert!(
+                    r.is_finite() && u.is_finite(),
+                    "t {t} m {moving} ({r}, {u})"
+                );
+                assert!(r.abs() <= amp + 1e-9, "t {t} m {moving} right {r}");
+                assert!(u.abs() <= up_amp + 1e-9, "t {t} m {moving} up {u}");
+                let (r2, u2) = idle_sway_breath_eased(t, moving);
+                assert_eq!(r.to_bits(), r2.to_bits(), "t {t} m {moving} right bits");
+                assert_eq!(u.to_bits(), u2.to_bits(), "t {t} m {moving} up bits");
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_idle_sway_breath_eased_per_weapon_rates_and_bounds() {
+        use std::f32::consts::PI;
+        let amp = IDLE_SWAY_AMP_M;
+        let up_amp = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR;
+        for id in ["rifle", "sniper", "shotgun", "lmg", "smg", ""] {
+            let rs = viewmodel_idle_rate_scale(id);
+            let scale = viewmodel_idle_scale(id);
+            // Componentwise amplitude scaling and per-weapon rate composition.
+            for (t, moving) in [(0.73_f32, 0.0_f32), (1.9, 0.25), (4.2, 0.5)] {
+                let (base_r, base_u) = idle_sway_breath_eased(t, moving);
+                let (r, u) = viewmodel_idle_sway_breath_eased(t, moving, id);
+                assert!(
+                    (r - base_r * scale).abs() < 1e-6,
+                    "{id} t {t} m {moving} amplitude right {r} vs {}",
+                    base_r * scale
+                );
+                assert!(
+                    (u - base_u * scale).abs() < 1e-6,
+                    "{id} t {t} m {moving} amplitude up {u} vs {}",
+                    base_u * scale
+                );
+                let (rate_r, rate_u) = idle_sway_breath_eased(t * rs, moving);
+                let (fr, fu) = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                assert!(
+                    (fr - rate_r * scale).abs() < 1e-6,
+                    "{id} t {t} m {moving} rate right {fr} vs {}",
+                    rate_r * scale
+                );
+                assert!(
+                    (fu - rate_u * scale).abs() < 1e-6,
+                    "{id} t {t} m {moving} rate up {fu} vs {}",
+                    rate_u * scale
+                );
+                if rs == 1.0 {
+                    let base = viewmodel_idle_sway_breath_eased(t, moving, id);
+                    assert_eq!(fr.to_bits(), base.0.to_bits(), "{id} rate-1 right bits");
+                    assert_eq!(fu.to_bits(), base.1.to_bits(), "{id} rate-1 up bits");
+                }
+            }
+            // Parity with the legacy raw-sine runtime helper at per-weapon
+            // harmonic peaks and zero crossings.
+            let rate_x = rs * IDLE_SWAY_RATE_X;
+            let rate_y = rs * IDLE_SWAY_RATE_Y;
+            for moving in [0.0_f32, 0.5_f32] {
+                for (t, positive) in [((PI * 0.5) / rate_x, true), ((PI * 1.5) / rate_x, false)] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.0 - legacy.0).abs() < 1e-6,
+                        "{id} m {moving} right {} vs {}",
+                        breath.0,
+                        legacy.0
+                    );
+                    assert!(
+                        (breath.0 > 0.0) == positive && breath.0 != 0.0,
+                        "{id} m {moving} right sign {}",
+                        breath.0
+                    );
+                }
+                for t in [0.0_f32, PI / rate_x] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.0 - legacy.0).abs() < 1e-6 && breath.0.abs() < 1e-6,
+                        "{id} m {moving} right crossing t {t} {} vs {}",
+                        breath.0,
+                        legacy.0
+                    );
+                }
+                for (t, positive) in [((PI * 0.5) / rate_y, true), ((PI * 1.5) / rate_y, false)] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.1 - legacy.1).abs() < 1e-6,
+                        "{id} m {moving} up {} vs {}",
+                        breath.1,
+                        legacy.1
+                    );
+                    assert!(
+                        (breath.1 > 0.0) == positive && breath.1 != 0.0,
+                        "{id} m {moving} up sign {}",
+                        breath.1
+                    );
+                }
+                for t in [0.0_f32, PI / rate_y] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.1 - legacy.1).abs() < 1e-6 && breath.1.abs() < 1e-6,
+                        "{id} m {moving} up crossing t {t} {} vs {}",
+                        breath.1,
+                        legacy.1
+                    );
+                }
+                // Shoulders sweep faster than the raw sine on both axes.
+                let shoulder = PI * 0.25;
+                let lower_shoulder = PI * 1.75;
+                let right_shoulder =
+                    viewmodel_idle_sway_for_breath_eased(shoulder / rate_x, moving, id);
+                let legacy_right_shoulder =
+                    viewmodel_idle_sway_for_eased(shoulder / rate_x, moving, id);
+                assert!(
+                    right_shoulder.0 > legacy_right_shoulder.0,
+                    "{id} m {moving} right shoulder {} vs {}",
+                    right_shoulder.0,
+                    legacy_right_shoulder.0
+                );
+                let right_lower =
+                    viewmodel_idle_sway_for_breath_eased(lower_shoulder / rate_x, moving, id);
+                let legacy_right_lower =
+                    viewmodel_idle_sway_for_eased(lower_shoulder / rate_x, moving, id);
+                assert!(
+                    right_lower.0 < legacy_right_lower.0,
+                    "{id} m {moving} right lower {} vs {}",
+                    right_lower.0,
+                    legacy_right_lower.0
+                );
+                let up_shoulder =
+                    viewmodel_idle_sway_for_breath_eased(shoulder / rate_y, moving, id);
+                let legacy_up_shoulder =
+                    viewmodel_idle_sway_for_eased(shoulder / rate_y, moving, id);
+                assert!(
+                    up_shoulder.1 > legacy_up_shoulder.1,
+                    "{id} m {moving} up shoulder {} vs {}",
+                    up_shoulder.1,
+                    legacy_up_shoulder.1
+                );
+                let up_lower =
+                    viewmodel_idle_sway_for_breath_eased(lower_shoulder / rate_y, moving, id);
+                let legacy_up_lower =
+                    viewmodel_idle_sway_for_eased(lower_shoulder / rate_y, moving, id);
+                assert!(
+                    up_lower.1 < legacy_up_lower.1,
+                    "{id} m {moving} up lower {} vs {}",
+                    up_lower.1,
+                    legacy_up_lower.1
+                );
+            }
+            // Guards and bounds across a 0..=100 s sweep.
+            let max_right = amp * scale + 1e-9;
+            let max_up = up_amp * scale + 1e-9;
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_idle_sway_breath_eased(bad_t, 0.0, id),
+                    (0.0, 0.0),
+                    "{id} t {bad_t}"
+                );
+                assert_eq!(
+                    viewmodel_idle_sway_for_breath_eased(bad_t, 0.0, id),
+                    (0.0, 0.0),
+                    "{id} for t {bad_t}"
+                );
+            }
+            for bad_m in [1.0_f32, 2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    viewmodel_idle_sway_breath_eased(2.5, bad_m, id),
+                    (0.0, 0.0),
+                    "{id} m {bad_m}"
+                );
+                assert_eq!(
+                    viewmodel_idle_sway_for_breath_eased(2.5, bad_m, id),
+                    (0.0, 0.0),
+                    "{id} for m {bad_m}"
+                );
+            }
+            assert_eq!(
+                viewmodel_idle_sway_for_breath_eased(0.0, 0.0, id),
+                (0.0, 0.0),
+                "{id} t0"
+            );
+            for i in 0..=1000 {
+                let t = i as f32 * 0.1;
+                for moving in [0.0_f32, 0.25, 0.5] {
+                    let (r, u) = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    assert!(
+                        r.is_finite() && u.is_finite(),
+                        "{id} t {t} m {moving} ({r}, {u})"
+                    );
+                    assert!(r.abs() <= max_right, "{id} t {t} m {moving} right {r}");
+                    assert!(u.abs() <= max_up, "{id} t {t} m {moving} up {u}");
+                    let (r2, u2) = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    assert_eq!(r.to_bits(), r2.to_bits(), "{id} t {t} right bits");
+                    assert_eq!(u.to_bits(), u2.to_bits(), "{id} t {t} up bits");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn viewmodel_idle_sway_breath_runtime_composition_and_zero_guards() {
+        use std::f32::consts::PI;
+        let amp = IDLE_SWAY_AMP_M;
+        let up_amp = IDLE_SWAY_AMP_M * IDLE_SWAY_UP_FACTOR;
+        let ids = ["sniper", "shotgun", "lmg", "rifle", "smg", "", "unknown"];
+        for id in ids {
+            let rs = viewmodel_idle_rate_scale(id);
+            let scale = viewmodel_idle_scale(id);
+            // Runtime bob_amt is clamped to 0..=1; full movement and bad
+            // movement values vanish exactly.
+            for bob in [1.0_f32, 1.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for elapsed in [0.0_f32, 1.3, 12.7] {
+                    assert_eq!(
+                        viewmodel_idle_sway_for_breath_eased(elapsed, bob, id),
+                        (0.0, 0.0),
+                        "{id} bob {bob} elapsed {elapsed}"
+                    );
+                }
+            }
+            // First frame at elapsed 0 is exactly the rest pose.
+            assert_eq!(
+                viewmodel_idle_sway_for_breath_eased(0.0, 0.0, id),
+                (0.0, 0.0),
+                "{id} t0"
+            );
+            // Standstill sample times: finite and bounded.
+            for elapsed in [0.05_f32, 0.37, 1.3, 2.9, 7.4] {
+                let (r, u) = viewmodel_idle_sway_for_breath_eased(elapsed, 0.0, id);
+                assert!(r.is_finite() && u.is_finite(), "{id} elapsed {elapsed}");
+                assert!(
+                    r.abs() <= amp * scale + 1e-9,
+                    "{id} elapsed {elapsed} right {r}"
+                );
+                assert!(
+                    u.abs() <= up_amp * scale + 1e-9,
+                    "{id} elapsed {elapsed} up {u}"
+                );
+            }
+            let rate_x = rs * IDLE_SWAY_RATE_X;
+            let rate_y = rs * IDLE_SWAY_RATE_Y;
+            for moving in [0.0_f32, 0.25, 0.5] {
+                let weight = idle_sway_weight_eased(moving);
+                // Parity with the legacy raw-sine runtime helper at each
+                // harmonic's peaks and zero crossings.
+                for t in [
+                    (PI * 0.5) / rate_x,
+                    (PI * 1.5) / rate_x,
+                    PI / rate_x,
+                    0.0_f32,
+                ] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.0 - legacy.0).abs() < 1e-6,
+                        "{id} t {t} m {moving} right {} vs {}",
+                        breath.0,
+                        legacy.0
+                    );
+                }
+                for t in [
+                    (PI * 0.5) / rate_y,
+                    (PI * 1.5) / rate_y,
+                    PI / rate_y,
+                    0.0_f32,
+                ] {
+                    let breath = viewmodel_idle_sway_for_breath_eased(t, moving, id);
+                    let legacy = viewmodel_idle_sway_for_eased(t, moving, id);
+                    assert!(
+                        (breath.1 - legacy.1).abs() < 1e-6,
+                        "{id} t {t} m {moving} up {} vs {}",
+                        breath.1,
+                        legacy.1
+                    );
+                }
+                // Legacy raw helpers still report full raw-sine peaks.
+                let raw_crest = viewmodel_idle_sway_for_eased((PI * 0.5) / rate_x, moving, id);
+                assert!(
+                    (raw_crest.0 - amp * scale * weight).abs() < 1e-5,
+                    "{id} m {moving} legacy crest {} vs {}",
+                    raw_crest.0,
+                    amp * scale * weight
+                );
+                let raw_trough = viewmodel_idle_sway_for_eased((PI * 1.5) / rate_x, moving, id);
+                assert!(
+                    (raw_trough.0 + amp * scale * weight).abs() < 1e-5,
+                    "{id} m {moving} legacy trough {} vs {}",
+                    raw_trough.0,
+                    -amp * scale * weight
+                );
+                let (base_legacy_crest, _) = idle_sway_eased((PI * 0.5) / IDLE_SWAY_RATE_X, moving);
+                assert!(
+                    (base_legacy_crest - amp * weight).abs() < 1e-5,
+                    "m {moving} idle_sway_eased crest {} vs {}",
+                    base_legacy_crest,
+                    amp * weight
+                );
+                let (raw_linear_crest, _) = idle_sway((PI * 0.5) / IDLE_SWAY_RATE_X, moving);
+                assert!(
+                    (raw_linear_crest - amp * (1.0 - moving)).abs() < 1e-5,
+                    "m {moving} idle_sway crest {} vs {}",
+                    raw_linear_crest,
+                    amp * (1.0 - moving)
+                );
+            }
+            // Determinism, finiteness and bounds across a 0..=120 s sweep.
+            for i in 0..=1200 {
+                let elapsed = i as f32 * 0.1;
+                let (r, u) = viewmodel_idle_sway_for_breath_eased(elapsed, 0.0, id);
+                let again = viewmodel_idle_sway_for_breath_eased(elapsed, 0.0, id);
+                assert!(r.is_finite() && u.is_finite(), "{id} elapsed {elapsed}");
+                assert!(
+                    r.abs() <= amp * scale + 1e-9,
+                    "{id} elapsed {elapsed} right {r}"
+                );
+                assert!(
+                    u.abs() <= up_amp * scale + 1e-9,
+                    "{id} elapsed {elapsed} up {u}"
+                );
+                assert_eq!(
+                    r.to_bits(),
+                    again.0.to_bits(),
+                    "{id} elapsed {elapsed} right"
+                );
+                assert_eq!(u.to_bits(), again.1.to_bits(), "{id} elapsed {elapsed} up");
+            }
+        }
     }
 
     #[test]
