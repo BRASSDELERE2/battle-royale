@@ -71,9 +71,11 @@
 //! multiply the unchanged [`sun_pulse_scale`] / [`sun_pulse_tint`] base
 //! values by the flicker; `pulse_sun_disc` uses the `_at` wrappers so
 //! the glare glints like a hot light source. The disc's translation and
-//! orientation (and the dome and cloud layers) stay untouched, so the
-//! glare subtly shimmers and warms without visibly moving the sun; a
-//! non-finite clock still falls back to neutral tint and resting scale.
+//! orientation (and the cloud layers) stay untouched, so the glare subtly
+//! shimmers and warms without visibly moving the sun; the dome is untouched
+//! by the sun pulse and instead breathes independently via
+//! [`breathe_sky_dome`]; a non-finite clock still falls back to neutral
+//! tint and resting scale.
 //!
 //! Warm glare crest: the live sun-disc tint is warmed at each fast
 //! glare-flicker crest via the pure guarded [`sun_glare_warm_tint_at`]
@@ -162,7 +164,31 @@
 //! 1.0. Drift, mesh data, the high layer, dome and sun disc stay
 //! untouched.
 //!
+//! Sky-dome breathing: the gradient dome entity ([`SkyDome`]) has its
+//! shared `StandardMaterial` `base_color` gently tinted every frame by
+//! [`breathe_sky_dome`] using the pure guarded [`sky_dome_tint`] helper
+//! at [`SKY_DOME_BREATH_RAD_PER_S`] (0.23 rad/s, ~27.3 s per cycle,
+//! incommensurate with the cloud float/sway/tint rates so the dome
+//! breathes independently of the clouds). The tint is a subtle linear-HDR
+//! multiplier around neutral white: it drifts from a slightly dimmer,
+//! cooler trough ([`SKY_DOME_TINT_COOL_RGB`], about -1.5% red and -0.8%
+//! green with blue fixed at 1.0) to a slightly brighter, warmer crest
+//! ([`SKY_DOME_TINT_WARM_RGB`], about +1.5% red and +0.8% green with blue
+//! fixed at 1.0); the midpoint of cool and warm is exactly neutral white
+//! `[1.0, 1.0, 1.0]`, matching the static `Color::WHITE` spawn base
+//! colour so the dome returns to neutral at the sine zero crossings.
+//! Zero preset dependence: one material base-colour write on the single
+//! dome entity, no extra pass, shader or uniform. The dome vertex colours
+//! still carry the horizon/zenith/sun-glow gradient and are only
+//! multiplied by this subtle tint, so the warm/cool drift stays synced
+//! conceptually with the sun pulse, the cloud/cloud-layer breaths and the
+//! fog tint layers of the atmosphere while nothing moves. Non-finite
+//! time returns exact neutral `[1.0, 1.0, 1.0]`; mesh, transform, sun
+//! disc, clouds, fog and vertex colours stay untouched.
+//!
 //! Wiring (see `render::install`): `crate::sky::install(&mut app);`
+//! registers the spawn system plus the per-frame cloud drift, sun pulse
+//! and dome/cloud breath systems.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -486,7 +512,9 @@ fn spawn_sky_when_fog_ready(
     let sun_dir = crate::render::SUN_POSITION.normalize_or_zero();
 
     let material = materials.add(StandardMaterial {
-        base_color: Color::WHITE, // vertex colours carry the gradient
+        // Vertex colours carry the gradient; this neutral base colour is
+        // gently tinted every frame by `breathe_sky_dome`.
+        base_color: Color::WHITE,
         unlit: true,
         fog_enabled: false, // load-bearing, see module docs
         cull_mode: None,    // rendered from inside
@@ -513,6 +541,7 @@ fn spawn_sky_when_fog_ready(
         NotShadowCaster,
         NotShadowReceiver,
         NoFrustumCulling,
+        SkyDome,
         Name::new("SkyDome"),
     ));
     // Crisp sun disc + warm halo on top of the dome's baked glow. The
@@ -603,6 +632,11 @@ pub struct CloudLayerHigh;
 /// [`pulse_sun_disc`]).
 #[derive(Component)]
 pub struct SunDisc;
+
+/// Marker for the gradient sky-dome mesh (gently tinted by
+/// [`breathe_sky_dome`]).
+#[derive(Component)]
+pub struct SkyDome;
 
 /// Uniform scale for the sun-disc entity at time `t` (seconds):
 /// `1.0 + SUN_PULSE_AMP * sin(t * SUN_PULSE_RATE)`, bounded
@@ -858,6 +892,23 @@ pub const LOW_CLOUD_TINT_RAD_PER_S: f32 = 0.45;
 /// with [`low_cloud_tint`]'s 0.45 rad/s cycle, so the solid low clouds thin
 /// slightly when neutral and thicken as they warm.
 pub const LOW_CLOUD_BREATH_MIN_ALPHA: f32 = 0.90;
+/// Angular rate (radians per second) of the sky dome's subtle breathing
+/// tint: one full cool -> warm -> cool cycle takes
+/// `TAU / SKY_DOME_BREATH_RAD_PER_S` (~27.3 s at 0.23 rad/s),
+/// incommensurate with the cloud float/sway/tint rates so the dome
+/// breathes independently.
+pub const SKY_DOME_BREATH_RAD_PER_S: f32 = 0.23;
+/// Linear-HDR RGB multiplier on the sky-dome material at the breath
+/// trough (s = 0): slightly dimmer and cooler than neutral white, with
+/// the blue channel fixed at 1.0 ([`sky_dome_tint`]). Its midpoint with
+/// [`SKY_DOME_TINT_WARM_RGB`] is exactly `[1.0, 1.0, 1.0]`.
+pub const SKY_DOME_TINT_COOL_RGB: [f32; 3] = [0.985, 0.992, 1.0];
+/// Linear-HDR RGB multiplier on the sky-dome material at the breath
+/// crest (s = 1): slightly brighter and warmer than neutral white, with
+/// the blue channel fixed at 1.0 ([`sky_dome_tint`]). Its midpoint with
+/// [`SKY_DOME_TINT_COOL_RGB`] is exactly `[1.0, 1.0, 1.0]`, matching
+/// the static `Color::WHITE` dome material base colour.
+pub const SKY_DOME_TINT_WARM_RGB: [f32; 3] = [1.015, 1.008, 1.0];
 /// Width of the drift wrap band around the arena centre in metres
 /// (the offset wraps into -160..160 m).
 pub const CLOUD_DRIFT_WRAP_SPAN_M: f32 = 320.0;
@@ -1202,6 +1253,28 @@ pub fn cloud_sway_z(t: f32, amp: f32, rate: f32) -> f32 {
     amp * (t * rate).cos()
 }
 
+/// Linear-HDR RGB tint multiplier for the gradient sky-dome material at
+/// time `t` seconds: non-finite `t` returns the exact neutral rest tint
+/// `[1.0, 1.0, 1.0]`; otherwise `s = 0.5 + 0.5 * sin(t *
+/// SKY_DOME_BREATH_RAD_PER_S)` interpolates each channel from
+/// [`SKY_DOME_TINT_COOL_RGB`] (s = 0, trough) to
+/// [`SKY_DOME_TINT_WARM_RGB`] (s = 1, crest). Always finite, positive
+/// and bounded per channel between cool and warm (about +/-1.5% red and
+/// +/-0.8% green; the blue channel stays fixed at 1.0), exactly neutral
+/// at `t = 0` and the sine zero crossings, periodic with period
+/// `TAU / SKY_DOME_BREATH_RAD_PER_S` (~27.3 s), deterministic. Pure.
+pub fn sky_dome_tint(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return [1.0, 1.0, 1.0];
+    }
+    let s = 0.5 + 0.5 * (t * SKY_DOME_BREATH_RAD_PER_S).sin();
+    [
+        SKY_DOME_TINT_COOL_RGB[0] + (SKY_DOME_TINT_WARM_RGB[0] - SKY_DOME_TINT_COOL_RGB[0]) * s,
+        SKY_DOME_TINT_COOL_RGB[1] + (SKY_DOME_TINT_WARM_RGB[1] - SKY_DOME_TINT_COOL_RGB[1]) * s,
+        SKY_DOME_TINT_COOL_RGB[2] + (SKY_DOME_TINT_WARM_RGB[2] - SKY_DOME_TINT_COOL_RGB[2]) * s,
+    ]
+}
+
 /// Eastward drift with a gentle wind gust, wrapped over a 320 m span
 /// around the arena centre: the low layer drifts at
 /// [`LOW_CLOUD_DRIFT_MPS`] (0.4 m/s) with a gust of amplitude
@@ -1313,6 +1386,36 @@ fn pulse_sun_disc(
     }
 }
 
+/// Gently breathe the gradient sky dome: tint the shared
+/// [`StandardMaterial`] `base_color` of every [`SkyDome`] entity by
+/// [`sky_dome_tint`] at the current elapsed time — a subtle linear-HDR
+/// multiplier around neutral white drifting between the slightly
+/// dimmer/cooler trough and the slightly brighter/warmer crest at
+/// 0.23 rad/s (~27.3 s per cycle). Non-finite time yields exact neutral
+/// `[1.0, 1.0, 1.0]`. Only the material base colour is written, and only
+/// when it actually changed; the dome mesh/vertex colours, transform,
+/// sun disc, clouds and fog stay untouched. Uses
+/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
+/// without an asset plugin never panic.
+fn breathe_sky_dome(
+    time: Res<Time>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    domes: Query<&MeshMaterial3d<StandardMaterial>, With<SkyDome>>,
+) {
+    let t = time.elapsed_secs();
+    let tint = sky_dome_tint(t);
+    let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
+    if let Some(mats) = materials.as_deref_mut() {
+        for mat_handle in &domes {
+            if let Some(mut mat) = mats.get_mut(&mat_handle.0)
+                && mat.base_color != want
+            {
+                mat.base_color = want;
+            }
+        }
+    }
+}
+
 /// Gently breathe the high wispy cloud layer: pulse the shared
 /// [`StandardMaterial`] base colour of every [`CloudLayerHigh`] entity
 /// by [`high_cloud_alpha`] at the current elapsed time (72%..100% at
@@ -1382,6 +1485,7 @@ pub fn install(app: &mut App) {
         (
             drift_clouds,
             pulse_sun_disc,
+            breathe_sky_dome,
             breathe_high_clouds,
             breathe_low_clouds,
         ),
@@ -2709,6 +2813,150 @@ mod tests {
             "sweep should reach near the trough, min was {min_seen}"
         );
         assert!(min_seen >= 0.89);
+    }
+
+    #[test]
+    fn sky_dome_tint_bounded_periodic_and_guards() {
+        let rate = SKY_DOME_BREATH_RAD_PER_S;
+        let cool = SKY_DOME_TINT_COOL_RGB;
+        let warm = SKY_DOME_TINT_WARM_RGB;
+        assert!(
+            (rate - 0.23).abs() < 1e-6,
+            "dome breath rate should be 0.23 rad/s, got {rate}"
+        );
+        for i in 0..3 {
+            let mid = (cool[i] + warm[i]) * 0.5;
+            assert!(
+                (mid - 1.0).abs() < 1e-6,
+                "cool/warm midpoint channel {i} should be 1.0, got {mid}"
+            );
+        }
+        // Non-finite time returns the exact neutral rest tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                sky_dome_tint(bad),
+                [1.0, 1.0, 1.0],
+                "non-finite t={bad} should rest at neutral white"
+            );
+        }
+        // t = 0 sits at the neutral midpoint of the sine.
+        let at_zero = sky_dome_tint(0.0);
+        for (i, &v) in at_zero.iter().enumerate() {
+            assert!(
+                (v - 1.0).abs() < 1e-6,
+                "t=0 channel {i} should be 1.0, got {v}"
+            );
+        }
+        // Crest and trough of the sine.
+        let crest_t = PI / (2.0 * rate);
+        let trough_t = 3.0 * PI / (2.0 * rate);
+        let at_crest = sky_dome_tint(crest_t);
+        let at_trough = sky_dome_tint(trough_t);
+        for i in 0..3 {
+            assert!(
+                (at_crest[i] - warm[i]).abs() < 1e-6,
+                "crest channel {i} should be warm {}, got {}",
+                warm[i],
+                at_crest[i]
+            );
+            assert!(
+                (at_trough[i] - cool[i]).abs() < 1e-6,
+                "trough channel {i} should be cool {}, got {}",
+                cool[i],
+                at_trough[i]
+            );
+        }
+        // Periodic with period TAU / rate.
+        let period = TAU / rate;
+        let shifted = sky_dome_tint(1.7 + period);
+        let base = sky_dome_tint(1.7);
+        for i in 0..3 {
+            assert!(
+                (shifted[i] - base[i]).abs() < 1e-5,
+                "tint not periodic, channel {i}: {} vs {}",
+                shifted[i],
+                base[i]
+            );
+        }
+        // 100-sample sweep: finite, bounded per channel, blue fixed at 1.0.
+        for i in 0..100 {
+            let t = i as f32 * 0.1;
+            let tint = sky_dome_tint(t);
+            for (c, &v) in tint.iter().enumerate() {
+                let lo = cool[c].min(warm[c]) - 1e-5;
+                let hi = cool[c].max(warm[c]) + 1e-5;
+                assert!(v.is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&v),
+                    "tint channel {c} out of bounds at t={t}: {v}"
+                );
+            }
+            assert!(
+                (tint[2] - 1.0).abs() < 1e-6,
+                "blue channel should stay 1.0 at t={t}: {}",
+                tint[2]
+            );
+        }
+        // Deterministic: repeated calls are bit-identical.
+        assert_eq!(
+            sky_dome_tint(0.73).map(f32::to_bits),
+            sky_dome_tint(0.73).map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn sky_dome_tint_midpoint_and_formula_match() {
+        let rate = SKY_DOME_BREATH_RAD_PER_S;
+        let cool = SKY_DOME_TINT_COOL_RGB;
+        let warm = SKY_DOME_TINT_WARM_RGB;
+        for t in [-2.0f32, -0.4, 0.0, 0.5, 1.7, 4.2, 9.0] {
+            let s = 0.5 + 0.5 * (t * rate).sin();
+            let tint = sky_dome_tint(t);
+            for i in 0..3 {
+                let expected = cool[i] + (warm[i] - cool[i]) * s;
+                assert!(
+                    (tint[i] - expected).abs() < 1e-6,
+                    "channel {i} at t={t}: {} vs expected {expected}",
+                    tint[i]
+                );
+            }
+        }
+        // 200-sample sweep: channels positive, in (0, 2), and each channel's
+        // deviation from neutral bounded by the configured amplitudes.
+        for i in 0..200 {
+            let t = i as f32 * 0.15;
+            let tint = sky_dome_tint(t);
+            for (c, &v) in tint.iter().enumerate() {
+                assert!(
+                    v.is_finite() && v > 0.0,
+                    "non-finite or non-positive channel {c} at t={t}: {v}"
+                );
+                assert!(
+                    (0.0..=2.0).contains(&v),
+                    "channel {c} out of [0, 2] at t={t}: {v}"
+                );
+            }
+            assert!(
+                (tint[0] - 1.0).abs() <= 0.015 + 1e-6,
+                "red deviation too large at t={t}: {}",
+                tint[0]
+            );
+            assert!(
+                (tint[1] - 1.0).abs() <= 0.008 + 1e-6,
+                "green deviation too large at t={t}: {}",
+                tint[1]
+            );
+            assert!(
+                (tint[2] - 1.0).abs() <= 1e-6,
+                "blue deviation too large at t={t}: {}",
+                tint[2]
+            );
+        }
+        // Determinism at an arbitrary sample time.
+        assert_eq!(
+            sky_dome_tint(2.1).map(f32::to_bits),
+            sky_dome_tint(2.1).map(f32::to_bits)
+        );
     }
 
     #[test]
