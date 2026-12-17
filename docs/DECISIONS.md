@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1103)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1106)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8934,6 +8934,68 @@
   `controls_lines_document_wheel_and_graphics_hotkeys` pass unchanged
   (existing gamepad line verbatim). 1057 tests at merge (1056 baseline +
   1).
+- **Critical alert cues skip variation (#1105)**: `audio.rs` bug fix:
+  `SfxEvent::takes_variation` (~lines 363-378) excluded only loops,
+  `VictoryStinger`, `DefeatStinger` and `Countdown`, so the critical
+  warning cues `SfxEvent::LowHealth` (repeated low-health bong,
+  accelerating cadence from #1093) and `SfxEvent::ZoneWarning` (zone
+  shrink warning; both mapped to `sfx/bong_001.ogg`, ~lines 1438/1441)
+  took random pitch/gain jitter (±5% pitch / ±1 dB gain) and variant
+  picks on each play, so repeated warnings could sound slightly
+  different and harder to recognise. `takes_variation` now also excludes
+  `SfxEvent::LowHealth` and `SfxEvent::ZoneWarning`: frequent one-shots
+  only, not loops, stingers or critical alert cues, which must stay
+  immediately recognisable with exact neutral pitch/gain and variant 0
+  so repeated warnings sound identical. `VariationTracker::next`
+  (~lines 1010-1017) is unchanged: its early return for non-varying
+  events yields `Variation { pitch_mult: 1.0, gain_db: 0.0, variant: 0
+  }` without consuming RNG or updating the `last` no-repeat history map,
+  so LowHealth/ZoneWarning always return exact neutral variation, leave
+  `rng_state` untouched and do not perturb other events' variation
+  history. `is_looping`, `is_loud`, `base_priority` (LowHealth Critical,
+  ZoneWarning High), `variation_for`, `Variation` and `VariationTracker`
+  logic for all other events unchanged. Docs on `takes_variation` and
+  `VariationTracker`/`next` (~lines 990-1009) updated. Tests
+  `critical_alert_cues_skip_variation` (~line 2846: !takes_variation,
+  not looping, priority kept, exact (1.0, 0.0, 0) and unchanged
+  rng_state 0x1234_5678, repeated calls identical; footstep still varies
+  pitch 0.95..=1.05, gain -1..=1, variant below 5) and
+  `variation_tracker_keeps_alert_cues_consistent` (~line 2887: after
+  seeding with footsteps, alert cues return neutral and leave rng state
+  unchanged; following footstep still varies; two fresh trackers with
+  seed 0xDEAD_BEEF over the same interleaved sequence give identical
+  results and final rng states) added (existing
+  `variation_ranges_deterministic_no_repeat` and all audio tests pass
+  unchanged; 1059 tests at merge: 1057 baseline + 2).
+- **Gamepad pickup prompt hint (#1106)**: `game.rs` usability gap: the
+  HUD loot prompt always showed `[E] Pick up ...` even when a controller
+  was connected, although #1099 added gamepad North (Y) pickup. Adds
+  public pure `loot_pickup_prompt_hint(def: &shared::data::WeaponDef,
+  gamepad_connected: bool) -> String` right after the unchanged
+  `loot_pickup_prompt` (~line 971): `false` returns
+  `loot_pickup_prompt(def)` unchanged (`[E] Pick up ...`); `true` returns
+  the same prompt with the single leading `[E]` prefix replaced by
+  `[E / Y]` (`replacen("[E]", "[E / Y]", 1)`). All guards/normalisation
+  are inherited from `loot_pickup_prompt` (trimmed name, id fallback,
+  damage * pellets, reload/headshot sanitisation); output is single-line
+  deterministic ASCII. Runtime `fixed_tick` (~line 2837) computes `let
+  pad_connected = gamepads.iter().next().is_some();` and, inside
+  `can_interact` with loot in `LOOT_PICKUP_RANGE_M`, sets
+  `local.interact_prompt = loot_pickup_prompt_hint(&local.weapon_def(wid),
+  pad_connected)`; keyboard-only players keep `[E] Pick up ...`,
+  controller-connected players see `[E / Y] Pick up ...`; pickup input
+  (`interact_input_pressed`), range gate and menu/alive gates unchanged.
+  Module header (~lines 272-280) and `fixed_tick` comments updated. Tests
+  `loot_pickup_prompt_hint_shows_gamepad_y_only_when_connected` (~line
+  19292: exact legacy/with-pad strings, `false` equals
+  `loot_pickup_prompt`, `true` equals `replacen`, Y only when connected,
+  single-line ASCII/determinism, empty-name/NaN/negative guard case
+  inheriting sanitisation) and
+  `loot_pickup_prompt_hint_matches_catalog_weapons` (~line 19353: every
+  catalog weapon false branch equals base, true branch equals `replacen`,
+  starts `[E / Y] Pick up `, single-line, deterministic, 4 chars longer)
+  added (existing pickup prompt tests pass unchanged; 1061 tests at
+  merge: 1059 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

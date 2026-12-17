@@ -4705,6 +4705,54 @@ Working, in the current build:
   (`game.rs` untouched). Test `controls_lines_document_gamepad_actions`
   (~line 4340) added (existing tests unchanged; 1057 tests at merge: 1056
   baseline + 1).
+- Critical alert cues skip variation (#1105): `crates/client/src/audio.rs`
+  `SfxEvent::takes_variation` (~lines 363-378) previously excluded only
+  loops, `VictoryStinger`, `DefeatStinger` and `Countdown`, so the
+  critical warning cues `SfxEvent::LowHealth` (repeated low-health bong,
+  accelerating cadence from #1093) and `SfxEvent::ZoneWarning` (zone
+  shrink warning; both mapped to `sfx/bong_001.ogg`, ~lines 1438/1441)
+  still took random pitch/gain jitter (±5% pitch / ±1 dB gain) and
+  variant picks on each play, so repeated warnings could sound slightly
+  different and harder to recognise. The match now also excludes
+  `SfxEvent::LowHealth` and `SfxEvent::ZoneWarning`: frequent one-shots
+  only, not loops, stingers or critical alert cues, which must stay
+  immediately recognisable with exact neutral pitch/gain and variant 0
+  so repeated warnings sound identical. `VariationTracker::next`
+  (~lines 1010-1017) already returns early for non-varying events with
+  exact neutral variation (pitch 1.0, gain 0.0 dB, variant 0) without
+  consuming RNG or touching the `last` no-repeat history map, so
+  LowHealth/ZoneWarning always return neutral, leave `rng_state`
+  untouched and do not perturb other events' variation history;
+  `is_looping`, `is_loud`, `base_priority` (LowHealth Critical,
+  ZoneWarning High), `variation_for`, `Variation` and
+  `VariationTracker` logic for all other events are unchanged.
+  Module/helper docs (`takes_variation`, `VariationTracker` and `next`,
+  ~lines 990-1009) updated. Tests `critical_alert_cues_skip_variation`
+  (~line 2846) and `variation_tracker_keeps_alert_cues_consistent`
+  (~line 2887) added (existing
+  `variation_ranges_deterministic_no_repeat` and all audio tests pass
+  unchanged; 1059 tests at merge: 1057 baseline + 2).
+- Gamepad pickup prompt hint (#1106): `crates/client/src/game.rs` adds
+  public pure `loot_pickup_prompt_hint(def, gamepad_connected)` right
+  after the unchanged `loot_pickup_prompt` (~lines 963-980): `false`
+  returns `loot_pickup_prompt(def)` unchanged (`[E] Pick up ...`); `true`
+  returns the same prompt with the single leading `[E]` prefix replaced
+  by `[E / Y]` (`replacen("[E]", "[E / Y]", 1)`), so controller players
+  can discover gamepad North (Y on Xbox) pickup. All guards and
+  normalisation are inherited from `loot_pickup_prompt` (trimmed name,
+  id fallback, damage * pellets, reload/headshot sanitisation); output is
+  always single-line deterministic ASCII. Runtime `fixed_tick` (~line
+  2837) computes `pad_connected = gamepads.iter().next().is_some()` and
+  builds `local.interact_prompt` through
+  `loot_pickup_prompt_hint(&local.weapon_def(wid), pad_connected)` when
+  `can_interact` and loot is in range, so controller-connected players
+  see `[E / Y] Pick up ...` while keyboard-only players keep `[E] Pick up
+  ...`; pickup input, range and menu/alive gates unchanged.
+  Module/helper/`fixed_tick` comments updated; tests
+  `loot_pickup_prompt_hint_shows_gamepad_y_only_when_connected` (~line
+  19292) and `loot_pickup_prompt_hint_matches_catalog_weapons` (~line
+  19353) added (existing pickup prompt tests pass unchanged; 1061 tests
+  at merge: 1059 baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
