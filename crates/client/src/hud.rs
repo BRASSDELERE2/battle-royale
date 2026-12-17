@@ -650,7 +650,10 @@
 //! - Cursor-unlocked resume hint: pressing Esc in a live match unlocks the
 //!   cursor (`CameraState.locked == false`) and the next left click relocks
 //!   it; one pre-spawned pooled root text node ([`ResumeHint`], hidden by
-//!   default) shows `CLICK TO CAPTURE MOUSE` only while a live match is
+//!   default) shows `CLICK TO CAPTURE MOUSE` on keyboard/mouse-only setups
+//!   and `CLICK OR PRESS A TO CAPTURE MOUSE` when a controller is connected
+//!   (the next left click still relocks, and gamepad South (A) recaptures
+//!   too), selected via [`resume_hint_text`], only while a live match is
 //!   running, the local player is alive, the cursor is unlocked, and neither
 //!   a menu screen nor the F10 HUD toggle is hiding the HUD
 //!   ([`resume_hint_visible`]). While visible its warm amber
@@ -3241,6 +3244,20 @@ pub fn resume_hint_color(t: f32) -> Color {
         RESUME_HINT_RGB[2],
         resume_hint_alpha(t),
     )
+}
+
+/// Label of the cursor-unlocked resume hint: `"CLICK TO CAPTURE MOUSE"` when
+/// no gamepad is connected (`gamepad_connected == false`, so keyboard/mouse
+/// setups keep the original prompt) and `"CLICK OR PRESS A TO CAPTURE MOUSE"`
+/// when a controller is connected (`gamepad_connected == true`): a left click
+/// still relocks the cursor, and gamepad South (A) recaptures it too. Pure,
+/// deterministic and single-line.
+pub fn resume_hint_text(gamepad_connected: bool) -> &'static str {
+    if gamepad_connected {
+        "CLICK OR PRESS A TO CAPTURE MOUSE"
+    } else {
+        "CLICK TO CAPTURE MOUSE"
+    }
 }
 
 /// Text of the H toggled in-game help overlay, with the rebindable movement
@@ -8110,6 +8127,9 @@ fn spawn_hud(mut commands: Commands) {
     // Cursor-unlocked resume hint: shown when Esc releases the mouse in a
     // live match; hidden by update_resume_hint otherwise. Root node (no
     // parent panel) so the F10/menu panel gate never hides it implicitly.
+    // Initial label is the keyboard/mouse default; update_resume_hint swaps
+    // it to the gamepad variant via resume_hint_text on the first Update
+    // frame whenever a controller is connected.
     let e = text_node(
         &mut commands,
         "CLICK TO CAPTURE MOUSE",
@@ -9484,13 +9504,21 @@ type WorldCameraQuery<'w, 's> = Query<
 /// the elapsed time (non-finite time falls back to full opacity). The colour
 /// write also runs while hidden and is harmless there; the visibility rule
 /// is unchanged.
+/// The label is selected via [`resume_hint_text`] from controller presence
+/// (`gamepads.iter().next().is_some()`): connected gamepads get
+/// `CLICK OR PRESS A TO CAPTURE MOUSE`, while an empty `Query<&Gamepad>`
+/// (keyboard/mouse-only setups and headless/test apps without gamepad
+/// entities) keeps `CLICK TO CAPTURE MOUSE`. The text is only rewritten when
+/// it differs from the selected label, so steady-state frames do no string
+/// allocation.
 fn update_resume_hint(
     time: Res<Time>,
     cam: Option<Res<CameraState>>,
     local: Option<Res<LocalPlayer>>,
     menu: Option<Res<crate::menu::MenuState>>,
     hud: Option<Res<HudState>>,
-    mut hints: Query<(&mut Visibility, &mut TextColor), With<ResumeHint>>,
+    gamepads: Query<&Gamepad>,
+    mut hints: Query<(&mut Visibility, &mut TextColor, &mut Text), With<ResumeHint>>,
 ) {
     let menu_open = menu
         .as_deref()
@@ -9502,13 +9530,17 @@ fn update_resume_hint(
         .map_or((false, false), |l| (l.lobby_state == 2, l.state.alive));
     let visible = resume_hint_visible(menu_open, hud_hidden, locked, live, alive);
     let color = resume_hint_color(time.elapsed_secs());
-    for (mut vis, mut text_color) in &mut hints {
+    let label = resume_hint_text(gamepads.iter().next().is_some());
+    for (mut vis, mut text_color, mut text) in &mut hints {
         *vis = if visible {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
         text_color.0 = color;
+        if **text != label {
+            **text = label.to_string();
+        }
     }
 }
 
@@ -26867,6 +26899,39 @@ mod tests {
             }
             assert_eq!(a, resume_hint_color(t), "t={t} not deterministic");
         }
+    }
+
+    #[test]
+    fn resume_hint_text_switches_for_gamepad() {
+        let keyboard = resume_hint_text(false);
+        let pad = resume_hint_text(true);
+        // Keyboard/mouse-only setups keep the exact original prompt.
+        assert_eq!(keyboard, "CLICK TO CAPTURE MOUSE");
+        // A connected controller advertises gamepad South (A) recapture
+        // alongside the existing left-click prompt.
+        assert_eq!(pad, "CLICK OR PRESS A TO CAPTURE MOUSE");
+        assert_ne!(pad, keyboard);
+        for (label, name) in [(keyboard, "keyboard"), (pad, "gamepad")] {
+            for needle in ["CLICK", "CAPTURE MOUSE"] {
+                assert!(label.contains(needle), "{name} label missing {needle:?}");
+            }
+            assert!(
+                !label.contains('\n') && !label.contains('\r'),
+                "{name} multiline"
+            );
+        }
+        assert!(pad.contains("PRESS A"));
+        // The gamepad variant only splices in " OR PRESS A".
+        assert_eq!(pad.len(), keyboard.len() + " OR PRESS A".len());
+        assert_eq!(pad.len(), keyboard.len() + 11);
+        // Deterministic: repeated calls agree.
+        for _ in 0..8 {
+            assert_eq!(resume_hint_text(false), keyboard);
+            assert_eq!(resume_hint_text(true), pad);
+        }
+        // Safe to print (no control characters beyond the spaces).
+        assert!(pad.chars().all(|c| c.is_ascii_graphic() || c == ' '));
+        assert!(keyboard.chars().all(|c| c.is_ascii_graphic() || c == ' '));
     }
 
     #[test]
