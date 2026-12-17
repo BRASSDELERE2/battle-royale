@@ -57,25 +57,30 @@
 //! Danger pulse and warm danger tint: while the local player is outside the
 //! zone cylinder ([`is_outside_zone`], horizontal XZ distance past the
 //! radius, matching the server), the wall material's base-colour alpha is
-//! modulated by [`wall_alpha_pulse`] between [`ZONE_WALL_PULSE_MIN_ALPHA`]
-//! and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`], and its base-colour rgb is
-//! multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so the electric-blue vertex
-//! colour shifts to a warm orange-red danger glow. Both the rgb shift and
-//! the alpha pulse strength are driven by the same raw danger blend over
-//! [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade) instead of
-//! snapping at the boundary, mapped through the smoothstep
+//! modulated at runtime by [`wall_alpha_pulse_eased`] between
+//! [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`],
+//! and its base-colour rgb is multiplied by [`ZONE_WALL_DANGER_TINT_RGB`] so
+//! the electric-blue vertex colour shifts to a warm orange-red danger glow.
+//! Both the rgb shift and the alpha pulse strength are driven by the same raw
+//! danger blend over [`ZONE_WALL_DANGER_FADE_PER_S`] (full 0.25 s cross-fade)
+//! instead of snapping at the boundary, mapped through the smoothstep
 //! [`wall_danger_blend_eased`] at runtime so the transition eases in and out
 //! with zero slope at both ends: the pulse strength interpolates from the
 //! gentle inside breath toward the strong outside pulse via
-//! [`wall_shimmer_alpha_blend`] in sync with the tint (boolean
-//! [`wall_shimmer_alpha`] keeps the unblended endpoints); the raw blend step
-//! ignores non-finite or non-positive `dt` and clamps non-finite/out-of-range
-//! blend state so the tint and alpha can never receive NaN or inf. Inside
-//! the zone the wall breathes gently via [`wall_inside_pulse`] between
-//! [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0 at
-//! [`ZONE_WALL_INSIDE_RAD_PER_S`] and the blend eases back to electric blue;
-//! non-finite time stays steady at 1.0. The alpha multiplier composes with
-//! the baked vertex-alpha fade, so the top-to-ground gradient is preserved.
+//! [`wall_shimmer_alpha_blend_eased`] in sync with the tint (boolean
+//! [`wall_shimmer_alpha`] keeps the unblended legacy endpoints); the raw
+//! blend step ignores non-finite or non-positive `dt` and clamps
+//! non-finite/out-of-range blend state so the tint and alpha can never
+//! receive NaN or inf. Inside the zone the wall breathes gently via
+//! [`wall_inside_pulse_eased`] between [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0
+//! at [`ZONE_WALL_INSIDE_RAD_PER_S`] and the blend eases back to electric
+//! blue; non-finite time stays steady at 1.0. The runtime alpha display
+//! curves apply cubic smoothstep easing (`s * s * (3.0 - 2.0 * s)`) to the
+//! raw sine phase so the pulses have zero slope at their crest and trough,
+//! while the legacy raw helpers [`wall_alpha_pulse`], [`wall_inside_pulse`]
+//! and [`wall_shimmer_alpha_blend`] stay unchanged for compatibility and
+//! tests. The alpha multiplier composes with the baked vertex-alpha fade, so
+//! the top-to-ground gradient is preserved.
 //!
 //! Danger tint breath: while the local player is outside the zone the linear
 //! RGB tint multiplier from [`wall_tint_rgb_flash`] also breathes per channel
@@ -88,7 +93,8 @@
 //! wired in `update_zone_wall`, which passes the smoothstep-mapped
 //! [`wall_danger_blend_eased`] value as the runtime blend; at blend 0.0
 //! (inside the zone) the multiplier is exactly 1.0 so the safe wall is
-//! unchanged, and alpha stays the shimmer pulse.
+//! unchanged, and alpha stays the smoothstep-eased shimmer pulse from
+//! [`wall_shimmer_alpha_blend_eased`].
 //!
 //! Closing flash: when the zone radius shrinks while the wall is shown,
 //! `update_zone_wall` tops up a `ZONE_WALL_CLOSE_FLASH_S` (0.6 s) countdown;
@@ -99,8 +105,8 @@
 //! so the flash holds near its peak briefly and eases smoothly to zero with
 //! zero slope at both ends. [`wall_tint_rgb_flash`] /
 //! [`wall_base_color_flash`] multiply the linear RGB tint by `1.0 + flash`
-//! (composing with the neutral/danger blend) while alpha stays the shimmer
-//! pulse. The flash stays at peak while the radius keeps shrinking and
+//! (composing with the neutral/danger blend) while alpha stays the
+//! smoothstep-eased shimmer pulse. The flash stays at peak while the radius keeps shrinking and
 //! decays after it stops; hidden walls reset the tracking; all guards fall
 //! back to no flash. The legacy linear [`wall_close_flash`] stays unchanged
 //! for compatibility and tests.
@@ -393,6 +399,85 @@ pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32 {
     inside + (outside - inside) * b
 }
 
+/// Smoothstep-eased outside-zone danger pulse for the wall material alpha:
+/// `1.0` while the local player is inside the zone (`outside == false`) or
+/// when `t` is non-finite; otherwise the raw sine phase `s = 0.5 + 0.5 *
+/// sin(t * ZONE_WALL_PULSE_RAD_PER_S)` (clamped into `0.0..=1.0`) is mapped
+/// through the cubic smoothstep `e = s * s * (3.0 - 2.0 * s)` and scaled
+/// between [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0. Easing the phase gives the
+/// pulse zero slope at its crest and trough so the wall lingers briefly at
+/// full brightness and at its dimmest instead of snapping through them, and
+/// makes it rise faster along the upper shoulder than the legacy sine curve.
+/// Matches [`wall_alpha_pulse`] exactly at the crest (`s = 1`), trough
+/// (`s = 0`) and midpoint crossings (`s = 0.5`), where smoothstep equals the
+/// identity, and is bounded `[ZONE_WALL_PULSE_MIN_ALPHA, 1.0]`, finite,
+/// periodic with `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic, and pure.
+/// The legacy [`wall_alpha_pulse`] stays unchanged for compatibility and
+/// tests; `update_zone_wall` uses this eased runtime helper.
+pub fn wall_alpha_pulse_eased(t: f32, outside: bool) -> f32 {
+    if !outside || !t.is_finite() {
+        return 1.0;
+    }
+    let s = (0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = s * s * (3.0 - 2.0 * s);
+    ZONE_WALL_PULSE_MIN_ALPHA + (1.0 - ZONE_WALL_PULSE_MIN_ALPHA) * e
+}
+
+/// Smoothstep-eased subtle inside-zone breath for the wall material alpha:
+/// `1.0` for non-finite `t`; otherwise the raw sine phase `s = 0.5 + 0.5 *
+/// sin(t * ZONE_WALL_INSIDE_RAD_PER_S)` (clamped into `0.0..=1.0`) is mapped
+/// through the cubic smoothstep `e = s * s * (3.0 - 2.0 * s)` and scaled
+/// between [`ZONE_WALL_INSIDE_MIN_ALPHA`] and 1.0. Just like the eased
+/// danger pulse, the smoothstep gives the gentle safe-zone breath zero slope
+/// at its crest and trough so it eases in and out softly instead of turning
+/// sharply. Matches [`wall_inside_pulse`] exactly at the crest, trough and
+/// midpoint crossings (`s` = 1, 0, 0.5, where smoothstep equals the
+/// identity), and is bounded `[ZONE_WALL_INSIDE_MIN_ALPHA, 1.0]`, finite,
+/// periodic with `TAU / ZONE_WALL_INSIDE_RAD_PER_S`, deterministic, and pure.
+/// The legacy [`wall_inside_pulse`] stays unchanged for compatibility and
+/// tests; `update_zone_wall` uses this eased runtime helper.
+pub fn wall_inside_pulse_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let s = (0.5 + 0.5 * (t * ZONE_WALL_INSIDE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = s * s * (3.0 - 2.0 * s);
+    ZONE_WALL_INSIDE_MIN_ALPHA + (1.0 - ZONE_WALL_INSIDE_MIN_ALPHA) * e
+}
+
+/// Smoothstep-eased blended wall alpha multiplier at time `t` for danger
+/// blend `blend`: same guards and blend semantics as
+/// [`wall_shimmer_alpha_blend`], but interpolating the eased pulses
+/// [`wall_inside_pulse_eased`] and [`wall_alpha_pulse_eased`] instead of the
+/// legacy sines. Non-finite `t` returns `1.0`; non-finite `blend` falls back
+/// to `0.0` (inside eased breath) and finite values clamp into `0.0..=1.0`.
+/// At blend `0.0` returns [`wall_inside_pulse_eased`]`(t)`, at `1.0` returns
+/// [`wall_alpha_pulse_eased`]`(t, true)`, and linearly interpolates the two
+/// eased multipliers in between. Always finite, bounded
+/// `[min(ZONE_WALL_PULSE_MIN_ALPHA, ZONE_WALL_INSIDE_MIN_ALPHA), 1.0]`,
+/// deterministic, and pure. The legacy [`wall_shimmer_alpha_blend`] stays
+/// unchanged for compatibility and tests; `update_zone_wall` uses this eased
+/// runtime helper.
+pub fn wall_shimmer_alpha_blend_eased(t: f32, blend: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let b = if blend.is_finite() {
+        blend.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let inside = wall_inside_pulse_eased(t);
+    if b <= 0.0 {
+        return inside;
+    }
+    let outside = wall_alpha_pulse_eased(t, true);
+    if b >= 1.0 {
+        return outside;
+    }
+    inside + (outside - inside) * b
+}
+
 /// Brightness boost of the zone-wall closing flash for remaining
 /// `timer` seconds: `0.0` for non-positive or non-finite `timer`;
 /// otherwise `ZONE_WALL_CLOSE_FLASH_AMP * (timer /
@@ -530,9 +615,10 @@ pub fn wall_danger_blend_step(current: f32, outside: bool, dt: f32) -> f32 {
 /// (`0.75` -> `0.84375`), and is symmetric about `0.5`. Monotone
 /// non-decreasing, bounded `0.0..=1.0`, finite and deterministic. Pure.
 /// `update_zone_wall` maps the raw stepped blend from
-/// [`wall_danger_blend_step`] through this helper and feeds the result to
-/// [`wall_shimmer_alpha_blend`] and [`wall_base_color_flash_breath`]; the
-/// linear helpers themselves stay unchanged for compatibility and tests.
+/// [`wall_danger_blend_step`] through this helper and feeds the result to the
+/// smoothstep-eased runtime pulse helper [`wall_shimmer_alpha_blend_eased`]
+/// and [`wall_base_color_flash_breath`]; the linear helpers and the legacy
+/// raw pulse helpers themselves stay unchanged for compatibility and tests.
 pub fn wall_danger_blend_eased(blend: f32) -> f32 {
     if !blend.is_finite() {
         return 0.0;
@@ -726,10 +812,15 @@ pub fn spawn_zone_wall(
 /// non-finite/out-of-range state is clamped), then mapped through the
 /// smoothstep [`wall_danger_blend_eased`] so the transition eases in and out
 /// with zero slope at both ends. The eased tint and pulse are rendered
-/// through [`wall_base_color_blend`] and [`wall_shimmer_alpha_blend`] with
-/// that smoothstep-mapped danger value, so entering and leaving the zone
-/// transitions tint and pulse in sync while the raw `Local<f32>` keeps the
-/// original linear step timing and target.
+/// through [`wall_base_color_flash_breath`] and the smoothstep-eased
+/// [`wall_shimmer_alpha_blend_eased`] with that smoothstep-mapped danger
+/// value, so entering and leaving the zone transitions tint and pulse in sync
+/// while the raw `Local<f32>` keeps the original linear step timing and
+/// target. The runtime pulse helpers [`wall_alpha_pulse_eased`] and
+/// [`wall_inside_pulse_eased`] ease the raw sine phase through cubic
+/// smoothstep so the breathing has zero slope at crest and trough; the legacy
+/// raw helpers [`wall_alpha_pulse`], [`wall_inside_pulse`] and
+/// [`wall_shimmer_alpha_blend`] stay unchanged for compatibility and tests.
 /// While the wall is shown and the zone radius decreases between shown
 /// frames (by more than [`ZONE_WALL_CLOSE_EPS_M`]), a per-system countdown
 /// `Local<f32>` is topped up to [`ZONE_WALL_CLOSE_FLASH_S`] and decays
@@ -737,7 +828,7 @@ pub fn spawn_zone_wall(
 /// the smoothstep `t * t * (3.0 - 2.0 * t)` into a brightness boost applied
 /// with [`wall_base_color_flash`], so the linear RGB tint is multiplied by
 /// `1.0 + flash` on top of the neutral/danger blend while alpha stays the
-/// shimmer pulse. The eased flash holds near peak briefly while the radius
+/// smoothstep-eased shimmer pulse. The eased flash holds near peak briefly while the radius
 /// keeps shrinking and eases smoothly out over 0.6 s after it stops; hidden
 /// walls reset the radius tracking and timer. Separately, an independent
 /// breach flash tracks the local player's previous outside state in a
@@ -829,8 +920,10 @@ pub fn update_zone_wall(
         wall_close_flash_eased(*close_timer),
         wall_breach_flash_eased(*breach_timer),
     );
+    // Runtime alpha uses the smoothstep-eased pulses so crest and trough have
+    // zero slope; the legacy raw pulse helpers stay unchanged for tests.
     let alpha = if scale.is_some() {
-        wall_shimmer_alpha_blend(time.elapsed_secs(), danger)
+        wall_shimmer_alpha_blend_eased(time.elapsed_secs(), danger)
     } else {
         1.0
     };
@@ -1417,6 +1510,170 @@ mod tests {
                 wall_shimmer_alpha_blend(t, b1),
                 wall_shimmer_alpha_blend(t, b2)
             );
+        }
+    }
+
+    #[test]
+    fn wall_alpha_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let w = ZONE_WALL_PULSE_RAD_PER_S;
+        let t_crest = FRAC_PI_2 / w;
+        let t_trough = 3.0 * FRAC_PI_2 / w;
+        let t_cross0 = 0.0f32;
+        let t_cross_half = std::f32::consts::PI / w;
+        // Smoothstep equals the identity at s = 1, 0 and 0.5, so the eased
+        // curve matches the legacy sine at crest, trough and crossings.
+        for &t in &[t_crest, t_trough, t_cross0, t_cross_half] {
+            let eased = wall_alpha_pulse_eased(t, true);
+            let legacy = wall_alpha_pulse(t, true);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "eased {eased} != legacy {legacy} at t={t}"
+            );
+        }
+        assert!((wall_alpha_pulse_eased(t_crest, true) - 1.0).abs() < 1e-6);
+        assert!((wall_alpha_pulse_eased(t_trough, true) - ZONE_WALL_PULSE_MIN_ALPHA).abs() < 1e-6);
+        // Upper shoulder (sin(PI/4) ~ 0.7071, raw s ~ 0.8536, eased e ~ 0.942):
+        // eased pulse rises faster than the legacy sine yet stays <= 1.0.
+        let t_shoulder = std::f32::consts::FRAC_PI_4 / w;
+        let eased_shoulder = wall_alpha_pulse_eased(t_shoulder, true);
+        let legacy_shoulder = wall_alpha_pulse(t_shoulder, true);
+        assert!(
+            eased_shoulder > legacy_shoulder,
+            "eased {eased_shoulder} should exceed legacy {legacy_shoulder} on the upper shoulder"
+        );
+        assert!(eased_shoulder <= 1.0);
+        // Inside the zone the wall stays steady at 1.0 for any time.
+        for t in [0.0, 0.37, 1.0, 12.5, -3.0, t_crest, t_trough] {
+            assert_eq!(wall_alpha_pulse_eased(t, false), 1.0);
+        }
+        // Non-finite time is steady 1.0 on both sides.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_alpha_pulse_eased(bad, true), 1.0);
+            assert_eq!(wall_alpha_pulse_eased(bad, false), 1.0);
+        }
+        // Sweep 0..=100: finite, bounded, deterministic.
+        for i in 0..=100 {
+            let t = i as f32;
+            let a = wall_alpha_pulse_eased(t, true);
+            assert!(a.is_finite(), "non-finite eased pulse at t={t}");
+            assert!(
+                (ZONE_WALL_PULSE_MIN_ALPHA..=1.0).contains(&a),
+                "eased pulse {a} out of range at t={t}"
+            );
+            assert_eq!(a, wall_alpha_pulse_eased(t, true));
+        }
+    }
+
+    #[test]
+    fn wall_inside_pulse_eased_bounds_and_guards() {
+        let w = ZONE_WALL_INSIDE_RAD_PER_S;
+        let t_crest = FRAC_PI_2 / w;
+        let t_trough = 3.0 * FRAC_PI_2 / w;
+        let t_cross0 = 0.0f32;
+        let t_cross_half = std::f32::consts::PI / w;
+        for &t in &[t_crest, t_trough, t_cross0, t_cross_half] {
+            let eased = wall_inside_pulse_eased(t);
+            let legacy = wall_inside_pulse(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "eased {eased} != legacy {legacy} at t={t}"
+            );
+        }
+        assert!((wall_inside_pulse_eased(t_crest) - 1.0).abs() < 1e-6);
+        assert!((wall_inside_pulse_eased(t_trough) - ZONE_WALL_INSIDE_MIN_ALPHA).abs() < 1e-6);
+        // Upper shoulder: eased breath exceeds the legacy sine, capped at 1.0.
+        let t_shoulder = std::f32::consts::FRAC_PI_4 / w;
+        let eased_shoulder = wall_inside_pulse_eased(t_shoulder);
+        let legacy_shoulder = wall_inside_pulse(t_shoulder);
+        assert!(
+            eased_shoulder > legacy_shoulder,
+            "eased {eased_shoulder} should exceed legacy {legacy_shoulder} on the upper shoulder"
+        );
+        assert!(eased_shoulder <= 1.0);
+        // Non-finite time is steady 1.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_inside_pulse_eased(bad), 1.0);
+        }
+        // Sweep 0..=200: finite, bounded, deterministic.
+        for i in 0..=200 {
+            let t = i as f32;
+            let a = wall_inside_pulse_eased(t);
+            assert!(a.is_finite(), "non-finite eased breath at t={t}");
+            assert!(
+                (ZONE_WALL_INSIDE_MIN_ALPHA..=1.0).contains(&a),
+                "eased breath {a} out of range at t={t}"
+            );
+            assert_eq!(a, wall_inside_pulse_eased(t));
+        }
+    }
+
+    #[test]
+    fn wall_shimmer_alpha_blend_eased_blends_bounds_and_guards() {
+        let t = 0.7f32;
+        let inside = wall_inside_pulse_eased(t);
+        let outside = wall_alpha_pulse_eased(t, true);
+        // Non-finite time returns exactly 1.0 for any blend, including NaN.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for blend in [0.0f32, 0.5, 1.0, f32::NAN] {
+                assert_eq!(wall_shimmer_alpha_blend_eased(bad_t, blend), 1.0);
+            }
+        }
+        // Non-finite blend falls back to the eased inside breath.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wall_shimmer_alpha_blend_eased(t, bad), inside);
+        }
+        // Endpoints and midpoint interpolation of the eased pulses.
+        assert_eq!(wall_shimmer_alpha_blend_eased(t, 0.0), inside);
+        assert_eq!(wall_shimmer_alpha_blend_eased(t, 1.0), outside);
+        let mid = 0.5 * (inside + outside);
+        assert!((wall_shimmer_alpha_blend_eased(t, 0.5) - mid).abs() < 1e-6);
+        // Out-of-range blends clamp to the endpoint multipliers.
+        assert_eq!(wall_shimmer_alpha_blend_eased(t, -1.0), inside);
+        assert_eq!(wall_shimmer_alpha_blend_eased(t, 2.0), outside);
+        // Parity with the legacy blend helper at pulse crest/trough/crossings of
+        // whichever pulse the endpoint selects (both pulses coincide at t = 0).
+        let ow = ZONE_WALL_PULSE_RAD_PER_S;
+        let iw = ZONE_WALL_INSIDE_RAD_PER_S;
+        let outside_parity = [
+            FRAC_PI_2 / ow,
+            3.0 * FRAC_PI_2 / ow,
+            0.0,
+            std::f32::consts::PI / ow,
+        ];
+        for &tp in &outside_parity {
+            let eased = wall_shimmer_alpha_blend_eased(tp, 1.0);
+            let legacy = wall_shimmer_alpha_blend(tp, 1.0);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "outside parity at t={tp}: eased {eased} legacy {legacy}"
+            );
+        }
+        let inside_parity = [
+            FRAC_PI_2 / iw,
+            3.0 * FRAC_PI_2 / iw,
+            0.0,
+            std::f32::consts::PI / iw,
+        ];
+        for &tp in &inside_parity {
+            let eased = wall_shimmer_alpha_blend_eased(tp, 0.0);
+            let legacy = wall_shimmer_alpha_blend(tp, 0.0);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "inside parity at t={tp}: eased {eased} legacy {legacy}"
+            );
+        }
+        // Sweep time and blend: finite, bounded in [0.65, 1.0], deterministic.
+        for i in 0..=100 {
+            let ts = i as f32;
+            for blend in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+                let a = wall_shimmer_alpha_blend_eased(ts, blend);
+                assert!(a.is_finite(), "non-finite eased blend at t={ts} b={blend}");
+                assert!(
+                    (ZONE_WALL_PULSE_MIN_ALPHA..=1.0).contains(&a),
+                    "eased blend {a} out of range at t={ts} b={blend}"
+                );
+                assert_eq!(a, wall_shimmer_alpha_blend_eased(ts, blend));
+            }
         }
     }
 
