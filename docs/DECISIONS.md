@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1159)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1161)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -786,7 +786,8 @@
   `net.player_id == Some(winner_id)`. Movement and grapple edge cues (#449):
   `entered_move_state(prev, cur, wanted)` = `cur == wanted && prev != wanted`
   plays `Mantle` on entering `MoveState::Mantling`, and `SlideEnd` plays on
-  leaving `MoveState::Sliding`; `grapple_fire_edge(prev_held, held, phase)`
+  leaving `MoveState::Sliding` (alive-gated through `slide_end_cue` by
+  #1161, see the #1161 bullet); `grapple_fire_edge(prev_held, held, phase)`
   = `!prev_held && held && phase == GrapplePhase::Ready` plays
   `GrappleFire` on the rising local grapple input edge while ready;
   `grapple_released(prev, now)` = `prev == Attached && now != Attached`
@@ -9903,6 +9904,37 @@
   `Gamepad info:` lines exact-unchanged, custom keyboard bindings keep the
   corrected fixed mapping, determinism) added; 1102 tests at merge (1101
   baseline + 1; rebased onto f8a41e9).
+- **Slide-end cue suppressed while dead (#1161)**: `game.rs` bug fix: the
+  shared movement dead-step forces `move_state` from `Sliding` to `Dead`
+  when a player dies mid-slide, so the raw edge `prev_move_state ==
+  MoveState::Sliding && predicted.move_state != MoveState::Sliding` was
+  true on the death tick and `fixed_tick` pushed `SfxEvent::SlideEnd`
+  (cloth foley) while dead — analogous to the death-cancelled reload
+  audio fixed in #1143 (timer cancel in #1132). Adds documented public
+  pure `slide_end_cue(prev: MoveState, now: MoveState, alive: bool) ->
+  bool` (~lines 2621-2635, at ~line 2633 right after
+  `entered_move_state`): returns `alive && prev == MoveState::Sliding &&
+  now != MoveState::Sliding`, so dead players never emit `SlideEnd`
+  (Sliding -> Dead silent, all dead pairs false), alive exits from
+  `Sliding` (Walk/Sprint/Airborne/Mantling, even Dead with `alive = true`
+  in the pure helper) emit, and Sliding -> Sliding or non-slide pairs do
+  not. Pure deterministic. `fixed_tick` (~lines 3237-3247, comment)
+  wires `if slide_end_cue(local.prev_move_state, predicted.move_state,
+  local.state.alive) { audio_q.push_event(SfxEvent::SlideEnd); }`;
+  `local.prev_move_state = predicted.move_state;` (~line 3318) is still
+  unconditional, so after a death cancel prev is `Dead` and no stale edge
+  fires `SlideEnd` on respawn. Alive slide ends are unchanged;
+  `entered_move_state`, `grapple_released` (death stays an intentional
+  `GrappleRelease` case), reload cues and other audio untouched. Tests
+  `slide_end_cue_suppresses_dead_cancel_and_keeps_alive_edges` (~line
+  13640: alive exit/silent table, all state pairs with `alive = false`
+  false including Sliding -> Dead, determinism) and
+  `death_mid_slide_cancel_emits_no_slide_end_and_updates_prev_state`
+  (~line 13684: alive cancel emits, death mid-slide Sliding -> Dead
+  silent while old raw edge is true, prev updated to Dead, respawn edges
+  from Dead silent, alive natural-end parity) added; existing tests
+  unchanged; 1104 tests at merge (1102 baseline + 2; no rebase needed at
+  d302745).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

@@ -982,7 +982,9 @@ in-flight reload 1.0 cleared to 0.0 on the death tick emits `None`;
 `was_reloading` resets false; next alive tick emits `None` with no phantom
 `ReloadEnd`; alive cancel and alive natural completion still emit
 `Some(false)`; stale alive-to-dead edge suppressed) added; existing tests
-unchanged; 1091 tests at merge (1089 baseline + 2).
+unchanged; 1091 tests at merge (1089 baseline + 2). The same dead-state
+audio gate was later applied to the slide-end cloth foley in #1161 below
+(see the #1161 entry).
 
 Help overlay toggle gated to gameplay (#1145): #1118 made gamepad Start
 (just-pressed) toggle the in-game help overlay alongside the rebindable
@@ -1273,6 +1275,45 @@ increasing token indices, adjacent `Gamepad actions:`/`Gamepad menus:`/
 `Gamepad info:` lines exact-unchanged, custom keyboard bindings keep the
 corrected fixed mapping, determinism) added; 1102 tests at merge (1101
 baseline + 1; rebased onto f8a41e9).
+
+Slide-end cue suppressed while dead (#1161): `crates/client/src/game.rs`
+bug fix: the shared movement dead-step forces `move_state` from `Sliding`
+to `Dead` when a player dies mid-slide, so on that fixed tick the raw
+condition `local.prev_move_state == MoveState::Sliding &&
+predicted.move_state != MoveState::Sliding` was true and `fixed_tick`
+pushed `SfxEvent::SlideEnd` (cloth foley, `sfx/rpg_cloth{1..4}.ogg` per
+#472) while the player was dead — a dead-state audio cue analogous to the
+death-cancelled reload audio fixed in #1143 (and the timer cancel in
+#1132). Adds documented public pure `slide_end_cue(prev: MoveState, now:
+MoveState, alive: bool) -> bool` (~lines 2621-2635, function at ~line
+2633 right after `entered_move_state`): returns `alive && prev ==
+MoveState::Sliding && now != MoveState::Sliding`. Dead players never emit
+`SlideEnd` (Sliding -> Dead and every dead pair return false); alive
+players leaving `Sliding` for Walk/Sprint/Airborne/Mantling (even Dead
+with `alive = true` in the pure helper) return true; Sliding -> Sliding
+and non-slide pairs return false. Pure and deterministic. Runtime wiring
+in `fixed_tick` (~lines 3237-3247, explanatory comment): `if
+slide_end_cue(local.prev_move_state, predicted.move_state,
+local.state.alive) { audio_q.push_event(SfxEvent::SlideEnd); }`;
+`local.prev_move_state = predicted.move_state;` (~line 3318) is still
+updated unconditionally, so after a death cancel the previous state is
+`Dead` and no stale edge fires `SlideEnd` on respawn. Alive slide ends
+(releasing slide, stopping, natural slide end and transitions to another
+alive move state) still play as before; `entered_move_state`,
+`grapple_released` (death remains a documented intentional
+`GrappleRelease` case), `grapple_ready`/`grapple_attached`, the reload
+audio gate (`reload_audio_transition`, #1143) and other audio are
+untouched; no existing docs claimed `SlideEnd` played on death cancel.
+Tests `slide_end_cue_suppresses_dead_cancel_and_keeps_alive_edges` (~line
+13640: alive exit table to Walk/Sprint/Airborne/Mantling/Dead true,
+Sliding -> Sliding and non-slide pairs false, all 36 state pairs with
+`alive = false` false including Sliding -> Dead, repeated-call
+determinism) and `death_mid_slide_cancel_emits_no_slide_end_and_updates_prev_state`
+(~line 13684: alive cancel emits, death mid-slide Sliding -> Dead silent
+while the old raw edge is still true, prev updated to Dead, every respawn
+edge from Dead silent, alive natural-end parity and staying-in-Sliding
+silence) added; existing tests unchanged; 1104 tests at merge (1102
+baseline + 2; no rebase needed at d302745).
 
 ### Test matrices and knobs
 
