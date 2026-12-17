@@ -3642,16 +3642,44 @@ pub fn shield_low_pulse_rate_rad_per_s(shield_frac: f32) -> f32 {
     SHIELD_PULSE_RAD_PER_S + (SHIELD_LOW_PULSE_URGENT_RAD_PER_S - SHIELD_PULSE_RAD_PER_S) * s
 }
 
+/// Guarded sine of `t * rate` for the damage-vignette pulses: any
+/// non-finite `t`, or finite `t` whose `t * rate` product overflows to
+/// infinity, behaves like `t = 0.0` and returns `sin(0) = 0.0` (the
+/// documented non-finite-time midpoint fallback). Otherwise returns
+/// `(t * rate).sin()`, bit-identical to the previous finite behavior.
+/// Pure and deterministic.
+fn guarded_vignette_phase_sin(t: f32, rate: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
+    let phase = t * rate;
+    if phase.is_finite() { phase.sin() } else { 0.0 }
+}
+
 /// Red vignette alpha: damage flash decays in `flash`; below the low-HP
 /// threshold a slow pulse driven by the legacy linear depth ramp. Pure
-/// (unit-tested). Legacy linear helper kept unchanged for compatibility and
-/// tests; runtime `update_hud` uses `vignette_alpha_urgent`.
+/// (unit-tested). Sanitises inputs (non-finite hp -> 1.0, flash -> 0.0,
+/// t -> 0.0; finite values clamped to 0..=1), and a huge finite `t` whose
+/// `t * 5.0` phase overflows behaves like `t = 0.0` (midpoint pulse
+/// sin = 0), so the result is always finite, never NaN. Legacy linear
+/// helper behavior is otherwise unchanged for compatibility and tests;
+/// runtime `update_hud` uses `vignette_alpha_urgent`.
 #[allow(dead_code)] // legacy linear low-health vignette depth kept for compatibility and tests; runtime uses low_health_depth_eased
 fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
-    let flash_a = flash.clamp(0.0, 1.0) * 0.35;
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let flash = if flash.is_finite() {
+        flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let flash_a = flash * 0.35;
     let low_a = if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = 1.0 - (hp_frac / LOW_HP_FRAC).clamp(0.0, 1.0);
-        (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin())
+        (0.10 + 0.22 * depth) * (0.75 + 0.25 * guarded_vignette_phase_sin(t, 5.0))
     } else {
         0.0
     };
@@ -3667,16 +3695,30 @@ fn vignette_alpha(hp_frac: f32, flash: f32, t: f32) -> f32 {
 /// false) `low_a` stays `0.0`, so the `0.10` pulse floor never applies at or
 /// above the threshold, at zero health or for non-finite input. Inside it,
 /// `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * sin(t * 5.0))` and the
-/// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. Pure, finite,
-/// deterministic. Runtime `update_hud` now uses `vignette_alpha_urgent`,
-/// which keeps this shape but accelerates the pulse tempo with urgency; this
-/// eased helper stays unchanged for compatibility and tests.
+/// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. Sanitises inputs
+/// (non-finite hp -> 1.0, flash -> 0.0, t -> 0.0; finite values clamped to
+/// 0..=1), and a huge finite `t` whose `t * 5.0` phase overflows behaves like
+/// `t = 0.0` (midpoint pulse sin = 0), so the result is always finite, never
+/// NaN. Pure, finite, deterministic. Runtime `update_hud` now uses
+/// `vignette_alpha_urgent`, which keeps this shape but accelerates the pulse
+/// tempo with urgency; this eased helper stays unchanged for compatibility
+/// and tests.
 #[allow(dead_code)] // eased fixed-rate vignette helper kept unchanged for compatibility and tests; runtime uses vignette_alpha_urgent
 fn vignette_alpha_eased(hp_frac: f32, flash: f32, t: f32) -> f32 {
-    let flash_a = flash.clamp(0.0, 1.0) * 0.35;
+    let hp_frac = if hp_frac.is_finite() {
+        hp_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let flash = if flash.is_finite() {
+        flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let flash_a = flash * 0.35;
     let low_a = if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = low_health_depth_eased(hp_frac);
-        (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin())
+        (0.10 + 0.22 * depth) * (0.75 + 0.25 * guarded_vignette_phase_sin(t, 5.0))
     } else {
         0.0
     };
@@ -3699,7 +3741,9 @@ fn vignette_alpha_eased(hp_frac: f32, flash: f32, t: f32) -> f32 {
 /// stays `0.0`, so the `0.10` pulse floor never applies at or above the
 /// threshold, at zero health or for non-finite input. Inside it,
 /// `low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * sin(phase))` and the
-/// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. Pure, finite,
+/// return is `flash_a.max(low_a).clamp(0.0, 0.5)`. A huge finite `t` whose
+/// `t * rate` phase overflows behaves like `t = 0.0` (midpoint pulse
+/// sin = 0), so the result is always finite, never NaN. Pure, finite,
 /// deterministic.
 fn vignette_alpha_urgent(hp_frac: f32, flash: f32, t: f32) -> f32 {
     let hp_frac = if hp_frac.is_finite() {
@@ -3712,12 +3756,11 @@ fn vignette_alpha_urgent(hp_frac: f32, flash: f32, t: f32) -> f32 {
     } else {
         0.0
     };
-    let t = if t.is_finite() { t } else { 0.0 };
     let flash_a = flash * 0.35;
     let low_a = if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = low_health_depth_eased(hp_frac);
-        let phase = t * low_health_pulse_rate_rad_per_s(hp_frac);
-        (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase.sin())
+        let phase_sin = guarded_vignette_phase_sin(t, low_health_pulse_rate_rad_per_s(hp_frac));
+        (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase_sin)
     } else {
         0.0
     };
@@ -3736,7 +3779,9 @@ fn vignette_alpha_urgent(hp_frac: f32, flash: f32, t: f32) -> f32 {
 /// `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)` using the same
 /// `low_a` and `flash_a` as [`vignette_alpha`]: at a fresh hit flash that
 /// dominates the low pulse the weight is 0 (pure red), decaying to `pulse`
-/// once the flash is gone. Pure, finite, bounded 0..=1, deterministic.
+/// once the flash is gone. A huge finite `t` whose `t * 5.0` phase overflows
+/// behaves like `t = 0.0` (midpoint pulse sin = 0), so the channels are
+/// always finite, never NaN. Pure, finite, bounded 0..=1, deterministic.
 /// Uses the legacy linear low-health depth ramp and stays unchanged for
 /// compatibility and tests; runtime `update_hud` uses
 /// [`vignette_red_tint_urgent`].
@@ -3756,8 +3801,9 @@ pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let mut tint = VIGNETTE_RED_RGB;
     if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = 1.0 - (hp_frac / LOW_HP_FRAC).clamp(0.0, 1.0);
-        let pulse = 0.5 + 0.5 * (t * 5.0).sin();
-        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let phase_sin = guarded_vignette_phase_sin(t, 5.0);
+        let pulse = 0.5 + 0.5 * phase_sin;
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase_sin);
         let flash_a = flash * 0.35;
         let w = if low_a > 0.0 {
             pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
@@ -3782,7 +3828,9 @@ pub fn vignette_red_tint(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
 /// legacy linear ramp. At the midpoint `0.5 * LOW_HP_FRAC` the eased depth
 /// (`0.5`) equals the legacy depth, so the tint matches [`vignette_red_tint`]
 /// exactly; nearer the threshold the warm crest is weaker and nearer death
-/// it is stronger. Pure, finite, bounded 0..=1, deterministic. Runtime
+/// it is stronger. A huge finite `t` whose `t * 5.0` phase overflows behaves
+/// like `t = 0.0` (midpoint pulse sin = 0), so the channels are always
+/// finite, never NaN. Pure, finite, bounded 0..=1, deterministic. Runtime
 /// `update_hud` now uses [`vignette_red_tint_urgent`], which accelerates the
 /// pulse tempo with urgency; this eased fixed-rate helper stays unchanged for
 /// compatibility and tests.
@@ -3802,8 +3850,9 @@ pub fn vignette_red_tint_eased(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let mut tint = VIGNETTE_RED_RGB;
     if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = low_health_depth_eased(hp_frac);
-        let pulse = 0.5 + 0.5 * (t * 5.0).sin();
-        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let phase_sin = guarded_vignette_phase_sin(t, 5.0);
+        let pulse = 0.5 + 0.5 * phase_sin;
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase_sin);
         let flash_a = flash * 0.35;
         let w = if low_a > 0.0 {
             pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
@@ -3830,8 +3879,10 @@ pub fn vignette_red_tint_eased(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
 /// same weight `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)`. Outside
 /// the low-HP range or for non-finite hp it matches
 /// [`vignette_red_tint_eased`] exactly (flat red base), and at `t = 0.0`
-/// (sin 0 = 0) it matches the eased helper too. Pure, finite, bounded 0..=1,
-/// deterministic.
+/// (sin 0 = 0) it matches the eased helper too. A huge finite `t` whose
+/// `t * rate` phase overflows behaves like `t = 0.0` (midpoint pulse
+/// sin = 0), so the channels are always finite, never NaN. Pure, finite,
+/// bounded 0..=1, deterministic.
 pub fn vignette_red_tint_urgent(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let hp_frac = if hp_frac.is_finite() {
         hp_frac.clamp(0.0, 1.0)
@@ -3847,9 +3898,9 @@ pub fn vignette_red_tint_urgent(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
     let mut tint = VIGNETTE_RED_RGB;
     if hp_frac < LOW_HP_FRAC && hp_frac > 0.0 {
         let depth = low_health_depth_eased(hp_frac);
-        let phase = t * low_health_pulse_rate_rad_per_s(hp_frac);
-        let pulse = 0.5 + 0.5 * phase.sin();
-        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase.sin());
+        let phase_sin = guarded_vignette_phase_sin(t, low_health_pulse_rate_rad_per_s(hp_frac));
+        let pulse = 0.5 + 0.5 * phase_sin;
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase_sin);
         let flash_a = flash * 0.35;
         let w = if low_a > 0.0 {
             pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
@@ -10587,6 +10638,344 @@ mod tests {
             let a = vignette_alpha(0.1, 0.0, t);
             assert!(a > 0.05 && a <= 0.5, "low-hp pulse t={t} a={a}");
         }
+    }
+
+    #[test]
+    fn vignette_alpha_helpers_guard_non_finite_and_huge_inputs() {
+        let hps = [0.1f32, 0.2, LOW_HP_FRAC * 0.5, 1.0];
+        let flashes = [
+            0.0f32,
+            0.5,
+            2.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let times = [
+            0.0f32,
+            0.37,
+            f32::MAX,
+            f32::MIN,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let sanitize_flash = |flash: f32| {
+            if flash.is_finite() {
+                flash.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        for hp in hps {
+            for flash in flashes {
+                let sanitized_flash = sanitize_flash(flash);
+                for t in times {
+                    let a = vignette_alpha(hp, flash, t);
+                    let eased = vignette_alpha_eased(hp, flash, t);
+                    assert!(
+                        a.is_finite() && (0.0..=0.5).contains(&a),
+                        "vignette_alpha hp={hp} flash={flash} t={t} -> {a}"
+                    );
+                    assert!(
+                        eased.is_finite() && (0.0..=0.5).contains(&eased),
+                        "vignette_alpha_eased hp={hp} flash={flash} t={t} -> {eased}"
+                    );
+                    if !t.is_finite() || t == f32::MAX || t == f32::MIN {
+                        let base = vignette_alpha(hp, sanitized_flash, 0.0);
+                        let base_eased = vignette_alpha_eased(hp, sanitized_flash, 0.0);
+                        assert_eq!(
+                            a.to_bits(),
+                            base.to_bits(),
+                            "legacy bad t hp={hp} flash={flash} t={t}"
+                        );
+                        assert_eq!(
+                            eased.to_bits(),
+                            base_eased.to_bits(),
+                            "eased bad t hp={hp} flash={flash} t={t}"
+                        );
+                    }
+                    if !flash.is_finite() {
+                        let zero_flash = vignette_alpha(hp, 0.0, t);
+                        let zero_flash_eased = vignette_alpha_eased(hp, 0.0, t);
+                        assert_eq!(
+                            a.to_bits(),
+                            zero_flash.to_bits(),
+                            "legacy bad flash hp={hp} flash={flash} t={t}"
+                        );
+                        assert_eq!(
+                            eased.to_bits(),
+                            zero_flash_eased.to_bits(),
+                            "eased bad flash hp={hp} flash={flash} t={t}"
+                        );
+                    }
+                }
+            }
+        }
+        // The old code returned NaN for low HP with bad flash and time.
+        assert!(vignette_alpha(0.1, f32::NAN, f32::NAN).is_finite());
+        assert!(vignette_alpha_eased(0.1, f32::NAN, f32::NAN).is_finite());
+
+        // Normal finite inputs keep the legacy formulas bit-near.
+        let hp = 0.1f32;
+        let flash = 0.2f32;
+        let t = 0.37f32;
+        let flash_a = flash.clamp(0.0, 1.0) * 0.35;
+        let depth = 1.0 - (hp / LOW_HP_FRAC).clamp(0.0, 1.0);
+        let legacy_low = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let legacy_expected = flash_a.max(legacy_low).clamp(0.0, 0.5);
+        let eased_depth = low_health_depth_eased(hp);
+        let eased_low = (0.10 + 0.22 * eased_depth) * (0.75 + 0.25 * (t * 5.0).sin());
+        let eased_expected = flash_a.max(eased_low).clamp(0.0, 0.5);
+        assert!((vignette_alpha(hp, flash, t) - legacy_expected).abs() < 1e-6);
+        assert!((vignette_alpha_eased(hp, flash, t) - eased_expected).abs() < 1e-6);
+        // Deterministic repeat.
+        assert_eq!(
+            vignette_alpha(hp, flash, t).to_bits(),
+            vignette_alpha(hp, flash, t).to_bits()
+        );
+        assert_eq!(
+            vignette_alpha_eased(hp, flash, t).to_bits(),
+            vignette_alpha_eased(hp, flash, t).to_bits()
+        );
+    }
+
+    #[test]
+    fn vignette_red_tint_helpers_guard_non_finite_and_huge_inputs() {
+        let hps = [0.1f32, 0.2, LOW_HP_FRAC * 0.5, 1.0];
+        let flashes = [
+            0.0f32,
+            0.5,
+            2.0,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let times = [
+            0.0f32,
+            0.37,
+            f32::MAX,
+            f32::MIN,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let sanitize_flash = |flash: f32| {
+            if flash.is_finite() {
+                flash.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        for hp in hps {
+            for flash in flashes {
+                let sanitized_flash = sanitize_flash(flash);
+                for t in times {
+                    let legacy = vignette_red_tint(hp, flash, t);
+                    let eased = vignette_red_tint_eased(hp, flash, t);
+                    let urgent = vignette_red_tint_urgent(hp, flash, t);
+                    for (name, tint) in [("legacy", legacy), ("eased", eased), ("urgent", urgent)] {
+                        assert!(
+                            tint.iter()
+                                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                            "{name} tint {tint:?} hp={hp} flash={flash} t={t}"
+                        );
+                    }
+                    if !t.is_finite() || t == f32::MAX || t == f32::MIN {
+                        let base_legacy = vignette_red_tint(hp, sanitized_flash, 0.0);
+                        let base_eased = vignette_red_tint_eased(hp, sanitized_flash, 0.0);
+                        let base_urgent = vignette_red_tint_urgent(hp, sanitized_flash, 0.0);
+                        for i in 0..3 {
+                            assert_eq!(
+                                legacy[i].to_bits(),
+                                base_legacy[i].to_bits(),
+                                "legacy bad t hp={hp} flash={flash} t={t} i={i}"
+                            );
+                            assert_eq!(
+                                eased[i].to_bits(),
+                                base_eased[i].to_bits(),
+                                "eased bad t hp={hp} flash={flash} t={t} i={i}"
+                            );
+                            assert_eq!(
+                                urgent[i].to_bits(),
+                                base_urgent[i].to_bits(),
+                                "urgent bad t hp={hp} flash={flash} t={t} i={i}"
+                            );
+                        }
+                    }
+                    if !flash.is_finite() {
+                        let zero_legacy = vignette_red_tint(hp, 0.0, t);
+                        let zero_eased = vignette_red_tint_eased(hp, 0.0, t);
+                        let zero_urgent = vignette_red_tint_urgent(hp, 0.0, t);
+                        for i in 0..3 {
+                            assert_eq!(
+                                legacy[i].to_bits(),
+                                zero_legacy[i].to_bits(),
+                                "legacy bad flash hp={hp} flash={flash} t={t} i={i}"
+                            );
+                            assert_eq!(
+                                eased[i].to_bits(),
+                                zero_eased[i].to_bits(),
+                                "eased bad flash hp={hp} flash={flash} t={t} i={i}"
+                            );
+                            assert_eq!(
+                                urgent[i].to_bits(),
+                                zero_urgent[i].to_bits(),
+                                "urgent bad flash hp={hp} flash={flash} t={t} i={i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Normal finite inputs keep the documented formulas within 1e-6.
+        let hp = 0.1f32;
+        let flash = 0.2f32;
+        let t = 0.37f32;
+        let flash_a = flash.clamp(0.0, 1.0) * 0.35;
+        let expected_tint = |depth: f32, phase_sin: f32| {
+            let pulse = 0.5 + 0.5 * phase_sin;
+            let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * phase_sin);
+            let w = if low_a > 0.0 {
+                pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            [0, 1, 2].map(|i| {
+                VIGNETTE_RED_RGB[i] + (VIGNETTE_LOW_PULSE_RGB[i] - VIGNETTE_RED_RGB[i]) * w
+            })
+        };
+        let legacy_depth = 1.0 - (hp / LOW_HP_FRAC).clamp(0.0, 1.0);
+        let eased_depth = low_health_depth_eased(hp);
+        let legacy_expected = expected_tint(legacy_depth, (t * 5.0).sin());
+        let eased_expected = expected_tint(eased_depth, (t * 5.0).sin());
+        let urgent_sin = (t * low_health_pulse_rate_rad_per_s(hp)).sin();
+        let urgent_expected = expected_tint(eased_depth, urgent_sin);
+        let legacy = vignette_red_tint(hp, flash, t);
+        let eased = vignette_red_tint_eased(hp, flash, t);
+        let urgent = vignette_red_tint_urgent(hp, flash, t);
+        for i in 0..3 {
+            assert!((legacy[i] - legacy_expected[i]).abs() < 1e-6);
+            assert!((eased[i] - eased_expected[i]).abs() < 1e-6);
+            assert!((urgent[i] - urgent_expected[i]).abs() < 1e-6);
+        }
+        // Deterministic repeat.
+        assert_eq!(legacy, vignette_red_tint(hp, flash, t));
+        assert_eq!(eased, vignette_red_tint_eased(hp, flash, t));
+        assert_eq!(urgent, vignette_red_tint_urgent(hp, flash, t));
+    }
+
+    #[test]
+    fn vignette_alpha_urgent_and_rgba_helpers_guard_huge_time() {
+        let bad_times = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+        ];
+        let zero = vignette_alpha_urgent(0.1, 0.0, 0.0);
+        assert_eq!(
+            vignette_alpha_urgent(0.1, 0.0, f32::MAX).to_bits(),
+            zero.to_bits()
+        );
+        for t in bad_times {
+            let a = vignette_alpha_urgent(0.1, 0.0, t);
+            assert!(
+                a.is_finite() && (0.0..=0.5).contains(&a),
+                "alpha urgent bad t={t} -> {a}"
+            );
+            assert_eq!(
+                a.to_bits(),
+                zero.to_bits(),
+                "alpha urgent bad t={t} should match t=0"
+            );
+        }
+        let depth = low_health_depth_eased(0.1);
+        let rate = low_health_pulse_rate_rad_per_s(0.1);
+        let low_a = (0.10 + 0.22 * depth) * (0.75 + 0.25 * (0.37f32 * rate).sin());
+        let expected = low_a.max(0.0).clamp(0.0, 0.5);
+        let got = vignette_alpha_urgent(0.1, 0.0, 0.37);
+        assert!(
+            (got - expected).abs() < 1e-6,
+            "got={got} expected={expected}"
+        );
+        assert_eq!(
+            got.to_bits(),
+            vignette_alpha_urgent(0.1, 0.0, 0.37).to_bits()
+        );
+
+        let hps = [0.1f32, 0.0, 1.0, f32::NAN];
+        let flashes = [0.0f32, 1.0, f32::NAN, f32::INFINITY];
+        let shield_flashes = [0.0f32, 1.0, f32::NAN, f32::INFINITY];
+        let times = [
+            0.0f32,
+            0.37,
+            f32::MAX,
+            f32::MIN,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for hp in hps {
+            for hp_flash in flashes {
+                for shield_flash in shield_flashes {
+                    let base_legacy = vignette_rgba(hp, hp_flash, shield_flash, 0.0);
+                    let base_eased = vignette_rgba_eased(hp, hp_flash, shield_flash, 0.0);
+                    let base_urgent = vignette_rgba_urgent(hp, hp_flash, shield_flash, 0.0);
+                    for t in times {
+                        let legacy = vignette_rgba(hp, hp_flash, shield_flash, t);
+                        let eased = vignette_rgba_eased(hp, hp_flash, shield_flash, t);
+                        let urgent = vignette_rgba_urgent(hp, hp_flash, shield_flash, t);
+                        for (name, rgba) in
+                            [("legacy", legacy), ("eased", eased), ("urgent", urgent)]
+                        {
+                            assert!(
+                                rgba.iter()
+                                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                                "{name} rgba {rgba:?} hp={hp} hf={hp_flash} sf={shield_flash} t={t}"
+                            );
+                            assert!(
+                                (0.0..=0.5).contains(&rgba[3]),
+                                "{name} alpha {} out of range hp={hp} hf={hp_flash} sf={shield_flash} t={t}",
+                                rgba[3]
+                            );
+                        }
+                        if !t.is_finite() || t == f32::MAX || t == f32::MIN {
+                            for (name, rgba, base) in [
+                                ("legacy", legacy, base_legacy),
+                                ("eased", eased, base_eased),
+                                ("urgent", urgent, base_urgent),
+                            ] {
+                                for i in 0..4 {
+                                    assert_eq!(
+                                        rgba[i].to_bits(),
+                                        base[i].to_bits(),
+                                        "{name} bad t channel {i} hp={hp} hf={hp_flash} sf={shield_flash} t={t}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Deterministic repeat over the rgba helpers, including huge time.
+        assert_eq!(
+            vignette_rgba(0.1, 0.0, 0.0, f32::MAX),
+            vignette_rgba(0.1, 0.0, 0.0, f32::MAX)
+        );
+        assert_eq!(
+            vignette_rgba_eased(0.1, 0.0, 0.0, f32::MIN),
+            vignette_rgba_eased(0.1, 0.0, 0.0, f32::MIN)
+        );
+        assert_eq!(
+            vignette_rgba_urgent(0.1, 0.0, 0.0, f32::MAX),
+            vignette_rgba_urgent(0.1, 0.0, 0.0, f32::MAX)
+        );
     }
 
     #[test]
