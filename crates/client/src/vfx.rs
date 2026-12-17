@@ -119,15 +119,16 @@
 //! the same floor at `t = 0` (`0.13`) as the legacy linear
 //! [`muzzle_flash_size`] (kept unchanged for compatibility and tests), but
 //! shrinks faster right after the shot and feathers into the floor with zero
-//! slope at expiry. The quad size is also multiplied by
-//! a fast flicker [`muzzle_flash_flicker`]`(t)` (`1.0 +
-//! MUZZLE_FLASH_FLICKER_AMP * sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`,
-//! `MUZZLE_FLASH_FLICKER_AMP = 0.08`, `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0`,
+//! slope at expiry. The quad size is also multiplied by a fast flicker whose
+//! runtime curve is the cubic-smoothstep-eased [`muzzle_flash_flicker_eased`]`(t)`
+//! (`MUZZLE_FLASH_FLICKER_AMP = 0.08`, `MUZZLE_FLASH_FLICKER_RAD_PER_S = 47.0`,
 //! bounded 0.92x..=1.08x, non-finite time maps to 1.0) in `update_muzzle`, so
-//! each shot's flash crackles and shimmers while it grows. Both the light and
-//! the quads normalize their decay over the per-weapon window
-//! [`crate::game::muzzle_flash_life_s`], so heavy guns flash a little longer
-//! while the SMG's flash is snappier.
+//! each shot's flash crackles and shimmers while it grows, lingering at the
+//! crest and trough with zero slope and snapping faster through the crossings.
+//! The legacy raw sine helper [`muzzle_flash_flicker`] stays unchanged for
+//! compatibility and tests. Both the light and the quads normalize their decay
+//! over the per-weapon window [`crate::game::muzzle_flash_life_s`], so heavy
+//! guns flash a little longer while the SMG's flash is snappier.
 //!
 //! Impact bursts: the pooled chip/dust burst left at a bullet hit carries a
 //! per-weapon `size_scale` (see [`impact_burst_scale`]) through
@@ -1268,13 +1269,16 @@ pub const MUZZLE_FLASH_BASE_SCALE: f32 = 0.13;
 pub const MUZZLE_FLASH_GROW_SCALE: f32 = 0.09;
 
 /// Fractional amplitude of the muzzle-flash flicker: the flash quads' size
-/// is multiplied by `muzzle_flash_flicker(t)` swinging between `1.0 - AMP`
-/// (0.92x) and `1.0 + AMP` (1.08x), so each shot's flash crackles and
-/// shimmers while it burns instead of growing at a perfectly smooth rate.
+/// is multiplied by the runtime eased `muzzle_flash_flicker_eased(t)` (the
+/// legacy raw `muzzle_flash_flicker(t)` stays unchanged for compatibility and
+/// tests) swinging between `1.0 - AMP` (0.92x) and `1.0 + AMP` (1.08x), so
+/// each shot's flash crackles and shimmers while it burns instead of growing
+/// at a perfectly smooth rate.
 pub const MUZZLE_FLASH_FLICKER_AMP: f32 = 0.08;
 
 /// Angular rate (radians per second) of the muzzle-flash flicker: a fast
-/// ~7.5-cycle-per-second shimmer at 47 rad/s.
+/// ~7.5-cycle-per-second shimmer at 47 rad/s, shared by the runtime eased
+/// `muzzle_flash_flicker_eased` helper and the legacy raw helper.
 pub const MUZZLE_FLASH_FLICKER_RAD_PER_S: f32 = 47.0;
 
 /// Per-weapon muzzle-flash size multiplier, keyed by weapon id: sniper 1.45,
@@ -1437,17 +1441,40 @@ pub fn muzzle_flash_size_eased(t01: f32, weapon_id: &str) -> f32 {
     (MUZZLE_FLASH_BASE_SCALE + MUZZLE_FLASH_GROW_SCALE * t * t) * muzzle_flash_scale(weapon_id)
 }
 
-/// Muzzle-flash flicker multiplier at time `t` seconds: non-finite `t`
-/// returns 1.0 (no flicker); otherwise `1.0 + MUZZLE_FLASH_FLICKER_AMP *
+/// Legacy raw muzzle-flash flicker multiplier at time `t` seconds: non-finite
+/// `t` returns 1.0 (no flicker); otherwise `1.0 + MUZZLE_FLASH_FLICKER_AMP *
 /// sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)`. Bounded
 /// `[1.0 - MUZZLE_FLASH_FLICKER_AMP, 1.0 + MUZZLE_FLASH_FLICKER_AMP]`
 /// (0.92..=1.08), positive, periodic with period
 /// `TAU / MUZZLE_FLASH_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+/// Kept unchanged for compatibility and tests; the runtime visual system uses
+/// the smoothstep-eased [`muzzle_flash_flicker_eased`] instead.
+#[allow(dead_code)] // legacy raw flicker helper kept for compatibility and tests; runtime uses muzzle_flash_flicker_eased
 pub fn muzzle_flash_flicker(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
     1.0 + MUZZLE_FLASH_FLICKER_AMP * (t * MUZZLE_FLASH_FLICKER_RAD_PER_S).sin()
+}
+
+/// Runtime eased muzzle-flash flicker multiplier at time `t` seconds.
+/// Non-finite `t` returns 1.0 (no flicker); otherwise the sine wave is mapped
+/// to `w = 0.5 + 0.5 * sin(t * MUZZLE_FLASH_FLICKER_RAD_PER_S)` clamped to
+/// `[0, 1]`, eased with the cubic smoothstep `e = w * w * (3 - 2w)`, and
+/// returned as `1.0 + MUZZLE_FLASH_FLICKER_AMP * (2e - 1)`. This has zero
+/// slope at the crest and trough and a faster shoulder through the crossings,
+/// while matching the legacy raw [`muzzle_flash_flicker`] at the crest, trough
+/// and crossings (`t = 0` maps to 1.0). Bounded
+/// `[1.0 - MUZZLE_FLASH_FLICKER_AMP, 1.0 + MUZZLE_FLASH_FLICKER_AMP]`
+/// (0.92..=1.08), positive, periodic with period
+/// `TAU / MUZZLE_FLASH_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn muzzle_flash_flicker_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * MUZZLE_FLASH_FLICKER_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + MUZZLE_FLASH_FLICKER_AMP * (2.0 * e - 1.0)
 }
 
 impl VfxState {
@@ -3175,7 +3202,9 @@ fn update_muzzle(
     // Deterministic per-flash jitter from the frame counter at fire time:
     // spin the cross by an angle that varies with recent frames.
     let spin = (state.frame.wrapping_mul(37) % 360) as f32 * 0.01;
-    let flicker = muzzle_flash_flicker(now);
+    // Eased flicker: cubic smoothstep curve lingers at crest/trough with zero
+    // slope and snaps faster through crossings; legacy raw helper is unchanged.
+    let flicker = muzzle_flash_flicker_eased(now);
     // Eased quadratic size settle: same shot-time peak and expiry floor as
     // the legacy linear curve, shrinking faster right after the shot and
     // feathering into the floor with zero slope at expiry.
@@ -8277,6 +8306,187 @@ mod tests {
             sniper_base * muzzle_flash_flicker(crest),
             "deterministic"
         );
+    }
+
+    #[test]
+    fn muzzle_flash_flicker_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let rate = MUZZLE_FLASH_FLICKER_RAD_PER_S;
+        let amp = MUZZLE_FLASH_FLICKER_AMP;
+        assert!((amp - 0.08).abs() < 1e-6, "amp {amp}");
+        assert!((rate - 47.0).abs() < 1e-6, "rate {rate}");
+        let crest = std::f32::consts::FRAC_PI_2 / rate;
+        let trough = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing = std::f32::consts::PI / rate;
+        for t in [crest, trough, 0.0_f32, crossing] {
+            let eased = muzzle_flash_flicker_eased(t);
+            let legacy = muzzle_flash_flicker(t);
+            assert!(
+                (eased - legacy).abs() < 1e-6,
+                "t={t}: eased {eased} vs legacy {legacy}"
+            );
+        }
+        assert!(
+            (muzzle_flash_flicker_eased(crest) - (1.0 + amp)).abs() < 1e-6,
+            "crest {} vs {}",
+            muzzle_flash_flicker_eased(crest),
+            1.0 + amp
+        );
+        assert!(
+            (muzzle_flash_flicker_eased(trough) - (1.0 - amp)).abs() < 1e-6,
+            "trough {} vs {}",
+            muzzle_flash_flicker_eased(trough),
+            1.0 - amp
+        );
+        for t in [0.0_f32, crossing] {
+            assert!(
+                (muzzle_flash_flicker_eased(t) - 1.0).abs() < 1e-6,
+                "crossing t={t}: {} vs 1.0",
+                muzzle_flash_flicker_eased(t)
+            );
+        }
+        // Shoulders: smoothstep pushes the curve outward past the raw sine
+        // while staying inside the amplitude bounds.
+        let upper = std::f32::consts::FRAC_PI_4 / rate;
+        let lower = -std::f32::consts::FRAC_PI_4 / rate;
+        let eased_upper = muzzle_flash_flicker_eased(upper);
+        let legacy_upper = muzzle_flash_flicker(upper);
+        assert!(
+            eased_upper > legacy_upper && eased_upper <= 1.0 + amp + 1e-6,
+            "upper shoulder eased {eased_upper} vs legacy {legacy_upper}"
+        );
+        let eased_lower = muzzle_flash_flicker_eased(lower);
+        let legacy_lower = muzzle_flash_flicker(lower);
+        assert!(
+            eased_lower < legacy_lower && eased_lower >= 1.0 - amp - 1e-6,
+            "lower shoulder eased {eased_lower} vs legacy {legacy_lower}"
+        );
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                muzzle_flash_flicker_eased(t),
+                1.0,
+                "non-finite t={t} must fall back to 1.0"
+            );
+        }
+        for i in 0..=2000 {
+            let t = i as f32 * 0.05;
+            let v = muzzle_flash_flicker_eased(t);
+            assert!(v.is_finite(), "t={t}: non-finite {v}");
+            assert!(v > 0.0, "t={t}: non-positive {v}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&v),
+                "t={t}: {v} outside 0.92..=1.08"
+            );
+            assert_eq!(v, muzzle_flash_flicker_eased(t), "t={t}: non-deterministic");
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_flicker_eased_composes_with_size_eased_quads() {
+        let rate = MUZZLE_FLASH_FLICKER_RAD_PER_S;
+        let amp = MUZZLE_FLASH_FLICKER_AMP;
+        let crest = std::f32::consts::FRAC_PI_2 / rate;
+        let trough = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing = std::f32::consts::PI / rate;
+        // Legacy raw helper still returns its original sine values.
+        assert!(
+            (muzzle_flash_flicker(crest) - (1.0 + amp)).abs() < 1e-5,
+            "legacy crest {} vs {}",
+            muzzle_flash_flicker(crest),
+            1.0 + amp
+        );
+        assert!(
+            (muzzle_flash_flicker(trough) - (1.0 - amp)).abs() < 1e-5,
+            "legacy trough {} vs {}",
+            muzzle_flash_flicker(trough),
+            1.0 - amp
+        );
+        let ids = ["rifle", "sniper", "shotgun", "smg", "lmg", ""];
+        for id in ids {
+            for t01 in [0.0_f32, 0.25, 0.5, 1.0] {
+                let size = muzzle_flash_size_eased(t01, id);
+                for now in [crest, trough, crossing, 0.0_f32, 0.7] {
+                    let s = size * muzzle_flash_flicker_eased(now);
+                    assert!(
+                        s.is_finite() && s > 0.0,
+                        "{id} t01={t01} now={now}: bad composed {s}"
+                    );
+                    let lo = size * (1.0 - amp) - 1e-6;
+                    let hi = size * (1.0 + amp) + 1e-6;
+                    assert!(
+                        s >= lo && s <= hi,
+                        "{id} t01={t01} now={now}: {s} outside {lo}..={hi}"
+                    );
+                    if now == crest {
+                        assert!(
+                            (s - size * (1.0 + amp)).abs() < 1e-6,
+                            "{id} t01={t01}: crest {s} vs {}",
+                            size * (1.0 + amp)
+                        );
+                    } else if now == trough {
+                        assert!(
+                            (s - size * (1.0 - amp)).abs() < 1e-6,
+                            "{id} t01={t01}: trough {s} vs {}",
+                            size * (1.0 - amp)
+                        );
+                    } else if now == 0.0 {
+                        assert!(
+                            (s - size).abs() < 1e-6,
+                            "{id} t01={t01}: neutral {s} vs {size}"
+                        );
+                    }
+                    assert_eq!(
+                        s.to_bits(),
+                        (size * muzzle_flash_flicker_eased(now)).to_bits(),
+                        "{id} t01={t01} now={now}: non-deterministic"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn muzzle_flash_flicker_eased_preserves_period_and_bounds() {
+        let amp = MUZZLE_FLASH_FLICKER_AMP;
+        let rate = MUZZLE_FLASH_FLICKER_RAD_PER_S;
+        let period = TAU / rate;
+        for t in [0.0_f32, 0.13, 0.7, 1.9] {
+            let a = muzzle_flash_flicker_eased(t);
+            let b = muzzle_flash_flicker_eased(t + period);
+            assert!((a - b).abs() < 1e-4, "period t={t}: {a} vs {b}");
+            for v in [a, b] {
+                assert!(
+                    (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&v),
+                    "t={t}: {v} outside 0.92..=1.08"
+                );
+            }
+            // 1.3 periods equals 0.3 periods: an integer number of cycles
+            // cancels out while 0.3 cycles remains.
+            let c = muzzle_flash_flicker_eased(t + 1.3 * period);
+            let d = muzzle_flash_flicker_eased(t + 0.3 * period);
+            assert!((c - d).abs() < 1e-4, "1.3-period shift t={t}: {c} vs {d}");
+        }
+        for i in 0..=2000 {
+            let t = i as f32 * 0.05;
+            let v = muzzle_flash_flicker_eased(t);
+            assert!(v.is_finite(), "t={t}: non-finite {v}");
+            assert!(v > 0.0, "t={t}: non-positive {v}");
+            assert!(
+                (1.0 - amp - 1e-6..=1.0 + amp + 1e-6).contains(&v),
+                "t={t}: {v} outside 0.92..=1.08"
+            );
+            assert_eq!(v, muzzle_flash_flicker_eased(t), "t={t}: non-deterministic");
+        }
+        let crest = std::f32::consts::FRAC_PI_2 / rate;
+        let trough = 3.0 * std::f32::consts::FRAC_PI_2 / rate;
+        let crossing = std::f32::consts::PI / rate;
+        for t in [crest, trough, 0.0_f32, crossing] {
+            assert!(
+                (muzzle_flash_flicker_eased(t) - muzzle_flash_flicker(t)).abs() < 1e-6,
+                "legacy parity t={t}: {} vs {}",
+                muzzle_flash_flicker_eased(t),
+                muzzle_flash_flicker(t)
+            );
+        }
     }
 
     #[test]
