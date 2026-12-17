@@ -270,6 +270,15 @@ pub fn zone_wall_visible(lobby_state: u8, radius: f32) -> bool {
     lobby_state == 2 && radius.is_finite() && radius > 0.0
 }
 
+/// Guarded sine of `t * rate`: returns `0.0` when `t * rate` is non-finite
+/// (huge finite `t` whose product overflows to infinity), otherwise
+/// `(t * rate).sin()`. Keeps every existing finite-phase value bit-identical
+/// and maps overflow to the neutral phase (sin 0 = 0) so callers stay finite.
+fn guarded_time_sin(t: f32, rate: f32) -> f32 {
+    let phase = t * rate;
+    if phase.is_finite() { phase.sin() } else { 0.0 }
+}
+
 /// Legacy raw vertical height-breath scale factor for the zone boundary wall
 /// at time `t` seconds: non-finite `t` returns 1.0 (resting height); otherwise
 /// `1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * sin(t *
@@ -277,15 +286,17 @@ pub fn zone_wall_visible(lobby_state: u8, radius: f32) -> bool {
 /// between 0.988 and 1.012 (~±0.48 m over the 40 m wall). Always finite and
 /// positive, bounded `[1.0 - ZONE_WALL_HEIGHT_BREATH_AMP, 1.0 +
 /// ZONE_WALL_HEIGHT_BREATH_AMP]`, periodic with `TAU /
-/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S` (~3.7 s), deterministic. Pure. Kept
-/// unchanged for compatibility and tests; `update_zone_wall` uses the
-/// smoothstep-eased [`zone_wall_height_breath_eased`] runtime helper instead.
+/// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S` (~3.7 s), deterministic. Pure. Finite
+/// timestamps whose `t * rate` product overflows to infinity also fall back
+/// to the neutral resting height (NaN-free). Kept unchanged for compatibility
+/// and tests; `update_zone_wall` uses the smoothstep-eased
+/// [`zone_wall_height_breath_eased`] runtime helper instead.
 #[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn zone_wall_height_breath(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
-    1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S).sin()
+    1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * guarded_time_sin(t, ZONE_WALL_HEIGHT_BREATH_RAD_PER_S)
 }
 
 /// Smoothstep-eased vertical height-breath scale factor for the zone boundary
@@ -304,12 +315,14 @@ pub fn zone_wall_height_breath(t: f32) -> f32 {
 /// ZONE_WALL_HEIGHT_BREATH_RAD_PER_S`, deterministic. Pure. Multiplied onto
 /// `transform.scale.y` in `update_zone_wall` (leaving `scale.x`/`scale.z`
 /// exactly at the radius), so the wall's top edge gently breathes while its
-/// horizontal boundary never moves.
+/// horizontal boundary never moves. Finite timestamps whose `t * rate`
+/// product overflows to infinity also fall back to the neutral resting height
+/// (NaN-free).
 pub fn zone_wall_height_breath_eased(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
-    let r = (t * ZONE_WALL_HEIGHT_BREATH_RAD_PER_S).sin();
+    let r = guarded_time_sin(t, ZONE_WALL_HEIGHT_BREATH_RAD_PER_S);
     let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     1.0 + ZONE_WALL_HEIGHT_BREATH_AMP * (2.0 * e - 1.0)
@@ -395,24 +408,27 @@ pub fn is_outside_zone(pos: Vec3, centre: Vec3, radius: f32) -> bool {
 /// (steady) while the local player is inside the zone or the time is
 /// non-finite; while outside, a smooth sine pulse between
 /// [`ZONE_WALL_PULSE_MIN_ALPHA`] and 1.0 at [`ZONE_WALL_PULSE_RAD_PER_S`].
-/// Multiplies the baked vertex alpha, so the wall fade toward its top
-/// stays intact.
+/// Finite timestamps whose `t * rate` product overflows to infinity also fall
+/// back to the neutral steady value (NaN-free). Multiplies the baked vertex
+/// alpha, so the wall fade toward its top stays intact.
 pub fn wall_alpha_pulse(t: f32, outside: bool) -> f32 {
-    if !outside || !t.is_finite() {
+    if !outside || !t.is_finite() || !(t * ZONE_WALL_PULSE_RAD_PER_S).is_finite() {
         return 1.0;
     }
-    let s = 0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin();
+    let s = 0.5 + 0.5 * guarded_time_sin(t, ZONE_WALL_PULSE_RAD_PER_S);
     ZONE_WALL_PULSE_MIN_ALPHA + (1.0 - ZONE_WALL_PULSE_MIN_ALPHA) * s
 }
 
 /// Alpha multiplier of the subtle inside-zone breath: 1.0 for non-finite
 /// time, otherwise a slow smooth sine between [`ZONE_WALL_INSIDE_MIN_ALPHA`]
-/// and 1.0 at [`ZONE_WALL_INSIDE_RAD_PER_S`]. Pure and deterministic.
+/// and 1.0 at [`ZONE_WALL_INSIDE_RAD_PER_S`]. Finite timestamps whose
+/// `t * rate` product overflows to infinity also fall back to the neutral
+/// steady value (NaN-free). Pure and deterministic.
 pub fn wall_inside_pulse(t: f32) -> f32 {
-    if !t.is_finite() {
+    if !t.is_finite() || !(t * ZONE_WALL_INSIDE_RAD_PER_S).is_finite() {
         return 1.0;
     }
-    let s = 0.5 + 0.5 * (t * ZONE_WALL_INSIDE_RAD_PER_S).sin();
+    let s = 0.5 + 0.5 * guarded_time_sin(t, ZONE_WALL_INSIDE_RAD_PER_S);
     ZONE_WALL_INSIDE_MIN_ALPHA + (1.0 - ZONE_WALL_INSIDE_MIN_ALPHA) * s
 }
 
@@ -457,12 +473,14 @@ pub fn wall_shimmer_alpha_blend(t: f32, blend: f32) -> f32 {
 /// identity, and is bounded `[ZONE_WALL_PULSE_MIN_ALPHA, 1.0]`, finite,
 /// periodic with `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic, and pure.
 /// The legacy [`wall_alpha_pulse`] stays unchanged for compatibility and
-/// tests; `update_zone_wall` uses this eased runtime helper.
+/// tests; `update_zone_wall` uses this eased runtime helper. Finite
+/// timestamps whose `t * rate` product overflows to infinity also fall back
+/// to the neutral steady value (NaN-free).
 pub fn wall_alpha_pulse_eased(t: f32, outside: bool) -> f32 {
-    if !outside || !t.is_finite() {
+    if !outside || !t.is_finite() || !(t * ZONE_WALL_PULSE_RAD_PER_S).is_finite() {
         return 1.0;
     }
-    let s = (0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let s = (0.5 + 0.5 * guarded_time_sin(t, ZONE_WALL_PULSE_RAD_PER_S)).clamp(0.0, 1.0);
     let e = s * s * (3.0 - 2.0 * s);
     ZONE_WALL_PULSE_MIN_ALPHA + (1.0 - ZONE_WALL_PULSE_MIN_ALPHA) * e
 }
@@ -479,12 +497,14 @@ pub fn wall_alpha_pulse_eased(t: f32, outside: bool) -> f32 {
 /// identity), and is bounded `[ZONE_WALL_INSIDE_MIN_ALPHA, 1.0]`, finite,
 /// periodic with `TAU / ZONE_WALL_INSIDE_RAD_PER_S`, deterministic, and pure.
 /// The legacy [`wall_inside_pulse`] stays unchanged for compatibility and
-/// tests; `update_zone_wall` uses this eased runtime helper.
+/// tests; `update_zone_wall` uses this eased runtime helper. Finite
+/// timestamps whose `t * rate` product overflows to infinity also fall back
+/// to the neutral steady value (NaN-free).
 pub fn wall_inside_pulse_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    if !t.is_finite() || !(t * ZONE_WALL_INSIDE_RAD_PER_S).is_finite() {
         return 1.0;
     }
-    let s = (0.5 + 0.5 * (t * ZONE_WALL_INSIDE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let s = (0.5 + 0.5 * guarded_time_sin(t, ZONE_WALL_INSIDE_RAD_PER_S)).clamp(0.0, 1.0);
     let e = s * s * (3.0 - 2.0 * s);
     ZONE_WALL_INSIDE_MIN_ALPHA + (1.0 - ZONE_WALL_INSIDE_MIN_ALPHA) * e
 }
@@ -748,8 +768,10 @@ pub fn wall_base_color_flash(blend: f32, alpha: f32, flash: f32) -> Color {
 /// danger (blend 1.0) at the same angular rate as the outside alpha pulse,
 /// and exactly 1.0 at blend 0.0 so the safe inside wall never shimmers in
 /// colour. Always finite, bounded `[1.0 - AMP, 1.0 + AMP]`, periodic with
-/// `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic. Pure. Kept unchanged for
-/// compatibility and tests; `update_zone_wall` uses the smoothstep-eased
+/// `TAU / ZONE_WALL_PULSE_RAD_PER_S`, deterministic. Pure. Finite timestamps
+/// whose `t * rate` product overflows to infinity also fall back to the
+/// neutral unbreathing value (NaN-free). Kept unchanged for compatibility and
+/// tests; `update_zone_wall` uses the smoothstep-eased
 /// [`wall_tint_breath_scale_eased`] runtime helper instead.
 #[allow(dead_code)] // legacy raw zone-wall helper kept for compatibility and tests
 pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
@@ -761,7 +783,7 @@ pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
     } else {
         0.0
     };
-    1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()
+    1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * guarded_time_sin(t, ZONE_WALL_PULSE_RAD_PER_S)
 }
 
 /// Smoothstep-eased RGB brightness multiplier for the zone-wall danger-tint
@@ -779,7 +801,9 @@ pub fn wall_tint_breath_scale(t: f32, blend: f32) -> f32 {
 /// breathes between 0.92x and 1.08x at full danger (blend 1.0) at
 /// [`ZONE_WALL_PULSE_RAD_PER_S`], and is always finite, bounded `[1.0 - AMP,
 /// 1.0 + AMP]`, periodic with `TAU / ZONE_WALL_PULSE_RAD_PER_S`,
-/// deterministic. Pure. `update_zone_wall` uses this eased runtime helper via
+/// deterministic. Pure. Finite timestamps whose `t * rate` product overflows
+/// to infinity also fall back to the neutral unbreathing value (NaN-free).
+/// `update_zone_wall` uses this eased runtime helper via
 /// [`wall_base_color_flash_breath_eased`].
 pub fn wall_tint_breath_scale_eased(t: f32, blend: f32) -> f32 {
     if !t.is_finite() {
@@ -793,7 +817,7 @@ pub fn wall_tint_breath_scale_eased(t: f32, blend: f32) -> f32 {
     if b <= 0.0 {
         return 1.0;
     }
-    let w = (0.5 + 0.5 * (t * ZONE_WALL_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let w = (0.5 + 0.5 * guarded_time_sin(t, ZONE_WALL_PULSE_RAD_PER_S)).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     1.0 + ZONE_WALL_DANGER_TINT_BREATH_AMP * b * (2.0 * e - 1.0)
 }
@@ -3202,6 +3226,114 @@ mod tests {
         assert_eq!(
             wall_tint_rgb_flash_breath_eased(1.0, 0.2, crest),
             wall_tint_rgb_flash_breath_eased(1.0, 0.2, crest)
+        );
+    }
+
+    #[test]
+    fn zone_wall_height_breaths_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            let raw = zone_wall_height_breath(bad);
+            let eased = zone_wall_height_breath_eased(bad);
+            assert!(raw.is_finite() && eased.is_finite());
+            assert_eq!(raw, 1.0);
+            assert_eq!(eased, 1.0);
+        }
+        let lo = 1.0 - ZONE_WALL_HEIGHT_BREATH_AMP;
+        let hi = 1.0 + ZONE_WALL_HEIGHT_BREATH_AMP;
+        for huge in [1.0e38f32, -1.0e38, 2.5e38, -2.5e38] {
+            let raw = zone_wall_height_breath(huge);
+            let eased = zone_wall_height_breath_eased(huge);
+            assert!(raw.is_finite() && (lo..=hi).contains(&raw));
+            assert!(eased.is_finite() && (lo..=hi).contains(&eased));
+        }
+        assert_eq!(zone_wall_height_breath(0.0), 1.0);
+        assert_eq!(zone_wall_height_breath_eased(0.0), 1.0);
+        for t in [0.4f32, 1.2] {
+            let raw = zone_wall_height_breath(t);
+            let eased = zone_wall_height_breath_eased(t);
+            assert!(raw.is_finite() && (lo..=hi).contains(&raw));
+            assert!(eased.is_finite() && (lo..=hi).contains(&eased));
+        }
+        assert_eq!(
+            zone_wall_height_breath(f32::MAX),
+            zone_wall_height_breath(f32::MAX)
+        );
+        assert_eq!(
+            zone_wall_height_breath_eased(f32::MIN),
+            zone_wall_height_breath_eased(f32::MIN)
+        );
+    }
+
+    #[test]
+    fn wall_alpha_and_inside_pulses_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            assert_eq!(wall_alpha_pulse(bad, true), 1.0);
+            assert_eq!(wall_alpha_pulse_eased(bad, true), 1.0);
+            assert_eq!(wall_alpha_pulse(bad, false), 1.0);
+            // The inside breath rate is below 1.0, so no finite f32 timestamp
+            // can overflow its phase product; it stays finite and bounded.
+            for v in [wall_inside_pulse(bad), wall_inside_pulse_eased(bad)] {
+                assert!(v.is_finite());
+                assert!((ZONE_WALL_INSIDE_MIN_ALPHA..=1.0).contains(&v));
+            }
+        }
+        let inside = wall_inside_pulse(0.0);
+        assert!(inside.is_finite());
+        assert!((ZONE_WALL_INSIDE_MIN_ALPHA..=1.0).contains(&inside));
+        let outside = wall_alpha_pulse(0.0, true);
+        assert!(outside.is_finite());
+        assert!((ZONE_WALL_PULSE_MIN_ALPHA..=1.0).contains(&outside));
+        assert_eq!(wall_inside_pulse(f32::MAX), wall_inside_pulse(f32::MAX));
+        assert_eq!(
+            wall_alpha_pulse_eased(f32::MIN, true),
+            wall_alpha_pulse_eased(f32::MIN, true)
+        );
+    }
+
+    #[test]
+    fn wall_tint_breaths_and_colors_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            assert_eq!(wall_tint_breath_scale(bad, 1.0), 1.0);
+            assert_eq!(wall_tint_breath_scale_eased(bad, 1.0), 1.0);
+            let base_tint = wall_tint_rgb_flash(1.0, 0.2);
+            let raw_tint = wall_tint_rgb_flash_breath(1.0, 0.2, bad);
+            let eased_tint = wall_tint_rgb_flash_breath_eased(1.0, 0.2, bad);
+            for ((raw_ch, eased_ch), base_ch) in
+                raw_tint.iter().zip(eased_tint.iter()).zip(base_tint.iter())
+            {
+                assert_eq!(*raw_ch, *base_ch);
+                assert_eq!(*eased_ch, *base_ch);
+                assert!(raw_ch.is_finite() && eased_ch.is_finite());
+            }
+            let base = wall_base_color_flash(1.0, 0.5, 0.2).to_linear();
+            for col in [
+                wall_base_color_flash_breath(1.0, 0.5, 0.2, bad).to_linear(),
+                wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, bad).to_linear(),
+            ] {
+                for (a, b) in [
+                    (col.red, base.red),
+                    (col.green, base.green),
+                    (col.blue, base.blue),
+                    (col.alpha, base.alpha),
+                ] {
+                    assert!(a.is_finite(), "non-finite channel at bad time {bad}");
+                    assert!(
+                        (a - b).abs() < 1e-6,
+                        "bad time {bad} changed RGBA: {a} != {b}"
+                    );
+                }
+            }
+            let blended = wall_shimmer_alpha_blend_eased(bad, 0.5);
+            assert!(blended.is_finite());
+            assert!((0.0..=1.0).contains(&blended));
+        }
+        assert_eq!(
+            wall_tint_breath_scale_eased(f32::MAX, 1.0),
+            wall_tint_breath_scale_eased(f32::MAX, 1.0)
+        );
+        assert_eq!(
+            wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, f32::MIN),
+            wall_base_color_flash_breath_eased(1.0, 0.5, 0.2, f32::MIN)
         );
     }
 }
