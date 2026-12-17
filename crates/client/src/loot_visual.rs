@@ -487,16 +487,30 @@ pub fn loot_highlight_wobble_scale(highlighted: bool) -> f32 {
     }
 }
 
+/// Guarded sine of an already-multiplied pulse phase: `None` when `t` is
+/// non-finite or `phase` is non-finite (huge finite `t` whose `t * rate`
+/// product overflows to infinity), otherwise `Some(phase.sin())`. Taking the
+/// phase as a parameter lets callers keep the exact legacy multiplication
+/// order/rounding for normal timestamps while mapping overflow to the
+/// non-finite fallback. Pure and deterministic.
+fn guarded_loot_phase_sin(t: f32, phase: f32) -> Option<f32> {
+    if !t.is_finite() || !phase.is_finite() {
+        return None;
+    }
+    Some(phase.sin())
+}
+
 /// Smooth highlight breath at time `t`: a sine of angular rate
 /// [`LOOT_HIGHLIGHT_PULSE_RATE`] scaled to `+/-` [`LOOT_HIGHLIGHT_PULSE_AMP`],
-/// so the result is bounded in `[-AMP, AMP]`. Non-finite `t` returns 0.0
-/// (no pulse, caller falls back to the static highlight scale).
+/// so the result is bounded in `[-AMP, AMP]`. Non-finite `t`, or a finite `t`
+/// whose multiplied phase overflows to infinity, returns 0.0 (no pulse, caller
+/// falls back to the static highlight scale); never NaN.
 #[allow(dead_code)] // weapon-agnostic baseline API kept for compatibility and tests
 pub fn loot_highlight_pulse(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_loot_phase_sin(t, t * LOOT_HIGHLIGHT_PULSE_RATE) else {
         return 0.0;
-    }
-    (t * LOOT_HIGHLIGHT_PULSE_RATE).sin() * LOOT_HIGHLIGHT_PULSE_AMP
+    };
+    sin * LOOT_HIGHLIGHT_PULSE_AMP
 }
 
 /// Upward hover lift (metres) for a slot at time `t`: non-highlighted slots
@@ -626,7 +640,8 @@ pub fn loot_highlight_amp_scale(weapon_id: &str) -> f32 {
     }
 }
 
-/// Per-weapon highlight breath at time `t`: non-finite `t` returns 0.0;
+/// Per-weapon highlight breath at time `t`: non-finite `t`, or a finite `t`
+/// whose multiplied phase overflows to infinity, returns 0.0 (never NaN);
 /// otherwise `(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin()
 /// * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)`. Bounded
 /// in `[-(AMP * amp), AMP * amp]`; rifle/unknown/empty ids reproduce
@@ -634,12 +649,13 @@ pub fn loot_highlight_amp_scale(weapon_id: &str) -> f32 {
 /// for compatibility and tests; runtime uses [`loot_highlight_pulse_for_eased`].
 #[allow(dead_code)] // legacy raw highlight helper kept for compatibility and tests
 pub fn loot_highlight_pulse_for(weapon_id: &str, t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_loot_phase_sin(
+        t,
+        t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id),
+    ) else {
         return 0.0;
-    }
-    (t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin()
-        * LOOT_HIGHLIGHT_PULSE_AMP
-        * loot_highlight_amp_scale(weapon_id)
+    };
+    sin * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)
 }
 
 /// Per-weapon upward hover lift (metres): non-highlighted slots return
@@ -686,7 +702,9 @@ pub fn loot_highlight_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32)
 }
 
 /// Per-weapon cubic-smoothstep-eased highlight breath at time `t`: non-finite
-/// `t` returns 0.0 (the same resting fallback as the legacy raw helper).
+/// `t`, or a finite `t` whose multiplied phase overflows to infinity, returns
+/// 0.0 (the same resting fallback as the legacy raw helper); never NaN, so
+/// wrapped lift/scale/beam helpers fall back to their static base values.
 /// Otherwise the raw sine
 /// `r = sin(t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id))`
 /// is normalized to `w = 0.5 + 0.5 * r` in `0..=1`, mapped through the cubic
@@ -697,10 +715,12 @@ pub fn loot_highlight_beam_scale_for(weapon_id: &str, highlighted: bool, t: f32)
 /// has zero slope at crest and trough and faster shoulders, and is periodic,
 /// finite and deterministic. Pure.
 pub fn loot_highlight_pulse_for_eased(weapon_id: &str, t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(r) = guarded_loot_phase_sin(
+        t,
+        t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id),
+    ) else {
         return 0.0;
-    }
-    let r = (t * LOOT_HIGHLIGHT_PULSE_RATE * loot_highlight_rate_scale(weapon_id)).sin();
+    };
     let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     (2.0 * e - 1.0) * LOOT_HIGHLIGHT_PULSE_AMP * loot_highlight_amp_scale(weapon_id)
@@ -1592,6 +1612,264 @@ mod tests {
         for t in [0.0, crest, trough, 0.4, 1.3, f32::NAN, f32::INFINITY] {
             assert_eq!(loot_highlight_scale_at(false, t), 1.0);
             assert_eq!(loot_highlight_lift(false, t), 0.0);
+        }
+    }
+
+    #[test]
+    fn loot_highlight_pulse_helpers_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            let pulse = loot_highlight_pulse(bad);
+            assert_eq!(pulse, 0.0, "pulse {pulse} not zero at t={bad}");
+            assert_eq!(loot_highlight_pulse(bad), loot_highlight_pulse(f32::NAN));
+
+            let lift_on = loot_highlight_lift(true, bad);
+            assert_eq!(lift_on, LOOT_HIGHLIGHT_LIFT_M);
+            assert_eq!(lift_on, loot_highlight_lift(true, f32::NAN));
+            assert!(lift_on.is_finite(), "lift {lift_on} not finite at t={bad}");
+            let lift_off = loot_highlight_lift(false, bad);
+            assert_eq!(lift_off, 0.0);
+            assert_eq!(lift_off, loot_highlight_lift(false, f32::NAN));
+            assert!(lift_off.is_finite());
+
+            let scale_on = loot_highlight_scale_at(true, bad);
+            assert!((scale_on - loot_highlight_scale(true)).abs() < 1e-6);
+            assert_eq!(scale_on, loot_highlight_scale_at(true, f32::NAN));
+            assert!(
+                scale_on.is_finite(),
+                "scale {scale_on} not finite at t={bad}"
+            );
+            let scale_off = loot_highlight_scale_at(false, bad);
+            assert_eq!(scale_off, 1.0);
+            assert_eq!(scale_off, loot_highlight_scale_at(false, f32::NAN));
+            assert!(scale_off.is_finite());
+
+            let beam_on = loot_highlight_beam_scale_at(true, bad);
+            let base_beam = loot_highlight_beam_scale(true);
+            for c in 0..3 {
+                assert!((beam_on[c] - base_beam[c]).abs() < 1e-6);
+            }
+            let nan_beam = loot_highlight_beam_scale_at(true, f32::NAN);
+            for c in 0..3 {
+                assert_eq!(beam_on[c], nan_beam[c]);
+                assert!(beam_on[c].is_finite());
+            }
+            let beam_off = loot_highlight_beam_scale_at(false, bad);
+            assert_eq!(beam_off, Vec3::ONE);
+            assert_eq!(beam_off, loot_highlight_beam_scale_at(false, f32::NAN));
+
+            // Deterministic on repeat.
+            assert_eq!(loot_highlight_pulse(bad), pulse);
+            assert_eq!(loot_highlight_lift(true, bad), lift_on);
+            assert_eq!(loot_highlight_scale_at(true, bad), scale_on);
+            assert_eq!(loot_highlight_beam_scale_at(true, bad), beam_on);
+        }
+    }
+
+    #[test]
+    fn loot_highlight_per_weapon_helpers_guard_finite_phase_overflow() {
+        let base_beam = loot_highlight_beam_scale(true);
+        for weapon_id in ["rifle", "sniper", "lmg", "shotgun", "smg"] {
+            for bad in [f32::MAX, f32::MIN] {
+                let pulse = loot_highlight_pulse_for(weapon_id, bad);
+                assert_eq!(
+                    pulse, 0.0,
+                    "pulse {pulse} not zero for {weapon_id} at t={bad}"
+                );
+                assert_eq!(pulse, loot_highlight_pulse_for(weapon_id, f32::NAN));
+                let eased = loot_highlight_pulse_for_eased(weapon_id, bad);
+                assert_eq!(
+                    eased, 0.0,
+                    "eased {eased} not zero for {weapon_id} at t={bad}"
+                );
+                assert_eq!(eased, loot_highlight_pulse_for_eased(weapon_id, f32::NAN));
+
+                let lift_on = loot_highlight_lift_for(weapon_id, true, bad);
+                assert_eq!(lift_on, LOOT_HIGHLIGHT_LIFT_M);
+                assert_eq!(lift_on, loot_highlight_lift_for(weapon_id, true, f32::NAN));
+                assert!(lift_on.is_finite());
+                let lift_off = loot_highlight_lift_for(weapon_id, false, bad);
+                assert_eq!(lift_off, 0.0);
+                assert_eq!(
+                    lift_off,
+                    loot_highlight_lift_for(weapon_id, false, f32::NAN)
+                );
+                assert!(lift_off.is_finite());
+
+                let scale_on = loot_highlight_scale_for(weapon_id, true, bad);
+                assert!((scale_on - loot_highlight_scale(true)).abs() < 1e-6);
+                assert_eq!(
+                    scale_on,
+                    loot_highlight_scale_for(weapon_id, true, f32::NAN)
+                );
+                assert!(scale_on.is_finite());
+                let scale_off = loot_highlight_scale_for(weapon_id, false, bad);
+                assert_eq!(scale_off, 1.0);
+                assert_eq!(
+                    scale_off,
+                    loot_highlight_scale_for(weapon_id, false, f32::NAN)
+                );
+                assert!(scale_off.is_finite());
+
+                let beam_on = loot_highlight_beam_scale_for(weapon_id, true, bad);
+                let nan_beam = loot_highlight_beam_scale_for(weapon_id, true, f32::NAN);
+                for c in 0..3 {
+                    assert!((beam_on[c] - base_beam[c]).abs() < 1e-6);
+                    assert_eq!(beam_on[c], nan_beam[c]);
+                    assert!(beam_on[c].is_finite());
+                }
+                let beam_off = loot_highlight_beam_scale_for(weapon_id, false, bad);
+                assert_eq!(beam_off, Vec3::ONE);
+                assert_eq!(
+                    beam_off,
+                    loot_highlight_beam_scale_for(weapon_id, false, f32::NAN)
+                );
+
+                let eased_lift_on = loot_highlight_lift_for_eased(weapon_id, true, bad);
+                assert_eq!(eased_lift_on, LOOT_HIGHLIGHT_LIFT_M);
+                assert_eq!(
+                    eased_lift_on,
+                    loot_highlight_lift_for_eased(weapon_id, true, f32::NAN)
+                );
+                assert!(eased_lift_on.is_finite());
+                let eased_lift_off = loot_highlight_lift_for_eased(weapon_id, false, bad);
+                assert_eq!(eased_lift_off, 0.0);
+                assert_eq!(
+                    eased_lift_off,
+                    loot_highlight_lift_for_eased(weapon_id, false, f32::NAN)
+                );
+                assert!(eased_lift_off.is_finite());
+
+                let eased_scale_on = loot_highlight_scale_for_eased(weapon_id, true, bad);
+                assert!((eased_scale_on - loot_highlight_scale(true)).abs() < 1e-6);
+                assert_eq!(
+                    eased_scale_on,
+                    loot_highlight_scale_for_eased(weapon_id, true, f32::NAN)
+                );
+                assert!(eased_scale_on.is_finite());
+                let eased_scale_off = loot_highlight_scale_for_eased(weapon_id, false, bad);
+                assert_eq!(eased_scale_off, 1.0);
+                assert_eq!(
+                    eased_scale_off,
+                    loot_highlight_scale_for_eased(weapon_id, false, f32::NAN)
+                );
+                assert!(eased_scale_off.is_finite());
+
+                let eased_beam_on = loot_highlight_beam_scale_for_eased(weapon_id, true, bad);
+                let eased_nan_beam = loot_highlight_beam_scale_for_eased(weapon_id, true, f32::NAN);
+                for c in 0..3 {
+                    assert!((eased_beam_on[c] - base_beam[c]).abs() < 1e-6);
+                    assert_eq!(eased_beam_on[c], eased_nan_beam[c]);
+                    assert!(eased_beam_on[c].is_finite());
+                }
+                let eased_beam_off = loot_highlight_beam_scale_for_eased(weapon_id, false, bad);
+                assert_eq!(eased_beam_off, Vec3::ONE);
+                assert_eq!(
+                    eased_beam_off,
+                    loot_highlight_beam_scale_for_eased(weapon_id, false, f32::NAN)
+                );
+
+                // Deterministic on repeat.
+                assert_eq!(loot_highlight_pulse_for(weapon_id, bad), pulse);
+                assert_eq!(loot_highlight_pulse_for_eased(weapon_id, bad), eased);
+                assert_eq!(loot_highlight_lift_for(weapon_id, true, bad), lift_on);
+                assert_eq!(loot_highlight_scale_for(weapon_id, true, bad), scale_on);
+                assert_eq!(loot_highlight_beam_scale_for(weapon_id, true, bad), beam_on);
+                assert_eq!(
+                    loot_highlight_lift_for_eased(weapon_id, true, bad),
+                    eased_lift_on
+                );
+                assert_eq!(
+                    loot_highlight_scale_for_eased(weapon_id, true, bad),
+                    eased_scale_on
+                );
+                assert_eq!(
+                    loot_highlight_beam_scale_for_eased(weapon_id, true, bad),
+                    eased_beam_on
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loot_highlight_helpers_preserve_normal_finite_phase_values() {
+        let t = 0.37_f32;
+        let pulse = loot_highlight_pulse(t);
+        let legacy_pulse = (t * LOOT_HIGHLIGHT_PULSE_RATE).sin() * LOOT_HIGHLIGHT_PULSE_AMP;
+        assert!((pulse - legacy_pulse).abs() < 1e-6);
+        assert!(pulse.is_finite());
+
+        let lift = loot_highlight_lift(true, t);
+        let expected_lift =
+            LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse(t) / LOOT_HIGHLIGHT_PULSE_AMP);
+        assert!((lift - expected_lift).abs() < 1e-6);
+        assert!(lift.is_finite());
+
+        let scale = loot_highlight_scale_at(true, t);
+        let expected_scale = loot_highlight_scale(true) * (1.0 + loot_highlight_pulse(t));
+        assert!((scale - expected_scale).abs() < 1e-6);
+        assert!(scale.is_finite());
+
+        let beam = loot_highlight_beam_scale_at(true, t);
+        let expected_beam = loot_highlight_beam_scale(true) * (1.0 + loot_highlight_pulse(t));
+        for c in 0..3 {
+            assert!((beam[c] - expected_beam[c]).abs() < 1e-6);
+            assert!(beam[c].is_finite());
+        }
+
+        for weapon_id in ["rifle", "sniper", "smg"] {
+            let rate = loot_highlight_rate_scale(weapon_id);
+            let amp_scale = loot_highlight_amp_scale(weapon_id);
+            let raw_sin = (t * LOOT_HIGHLIGHT_PULSE_RATE * rate).sin();
+
+            let pulse_for = loot_highlight_pulse_for(weapon_id, t);
+            let legacy_pulse_for =
+                (t * LOOT_HIGHLIGHT_PULSE_RATE * rate).sin() * LOOT_HIGHLIGHT_PULSE_AMP * amp_scale;
+            assert!((pulse_for - legacy_pulse_for).abs() < 1e-6);
+            assert!(pulse_for.is_finite());
+
+            let w = (0.5 + 0.5 * raw_sin).clamp(0.0, 1.0);
+            let e = w * w * (3.0 - 2.0 * w);
+            let legacy_eased = (2.0 * e - 1.0) * LOOT_HIGHLIGHT_PULSE_AMP * amp_scale;
+            let eased = loot_highlight_pulse_for_eased(weapon_id, t);
+            assert!((eased - legacy_eased).abs() < 1e-6);
+            assert!(eased.is_finite());
+
+            let amp = LOOT_HIGHLIGHT_PULSE_AMP * amp_scale;
+            let expected_scale_for_eased =
+                loot_highlight_scale(true) * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t));
+            let scale_for_eased = loot_highlight_scale_for_eased(weapon_id, true, t);
+            assert!((scale_for_eased - expected_scale_for_eased).abs() < 1e-6);
+            assert!(scale_for_eased.is_finite());
+
+            let expected_lift_for_eased =
+                LOOT_HIGHLIGHT_LIFT_M * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t) / amp);
+            let lift_for_eased = loot_highlight_lift_for_eased(weapon_id, true, t);
+            assert!((lift_for_eased - expected_lift_for_eased).abs() < 1e-6);
+            assert!(lift_for_eased.is_finite());
+
+            let expected_beam_for_eased = loot_highlight_beam_scale(true)
+                * (1.0 + loot_highlight_pulse_for_eased(weapon_id, t));
+            let beam_for_eased = loot_highlight_beam_scale_for_eased(weapon_id, true, t);
+            for c in 0..3 {
+                assert!((beam_for_eased[c] - expected_beam_for_eased[c]).abs() < 1e-6);
+                assert!(beam_for_eased[c].is_finite());
+            }
+
+            // Deterministic on repeat.
+            assert_eq!(loot_highlight_pulse_for(weapon_id, t), pulse_for);
+            assert_eq!(loot_highlight_pulse_for_eased(weapon_id, t), eased);
+            assert_eq!(
+                loot_highlight_scale_for_eased(weapon_id, true, t),
+                scale_for_eased
+            );
+            assert_eq!(
+                loot_highlight_lift_for_eased(weapon_id, true, t),
+                lift_for_eased
+            );
+            assert_eq!(
+                loot_highlight_beam_scale_for_eased(weapon_id, true, t),
+                beam_for_eased
+            );
         }
     }
 
