@@ -4402,12 +4402,17 @@ fn user_base_fov(setting_deg: f32) -> f32 {
 
 /// One frame of FOV smoothing: step `current` toward `target` with a
 /// frame-rate-independent factor, never overshooting. `dt <= 0` is a
-/// no-op; a non-finite `current` snaps to the target so a bad value
-/// cannot stick, while a non-finite target or `dt` leaves a finite
-/// `current` unchanged.
+/// no-op; a non-finite `current` snaps to a finite target so a bad value
+/// cannot stick, and resolves to [`WORLD_FOV_RAD`] when the target is also
+/// non-finite, while a non-finite target or `dt` leaves a finite `current`
+/// unchanged.
 fn fov_step(current: f32, target: f32, dt: f32) -> f32 {
     if !current.is_finite() {
-        return target;
+        return if target.is_finite() {
+            target
+        } else {
+            WORLD_FOV_RAD
+        };
     }
     if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
         return current;
@@ -4434,9 +4439,10 @@ pub fn fov_response_scale(weapon_id: &str) -> f32 {
 
 /// Per-weapon FOV smoothing step: scales positive finite `dt` by
 /// [`fov_response_scale`]`(weapon_id)` and delegates to [`fov_step`],
-/// preserving every guard of `fov_step` (non-finite current snaps to the
-/// target, non-finite target or non-finite/non-positive dt leaves a finite
-/// current unchanged) while easing at `FOV_RESPONSE_PER_S *
+/// preserving every guard of `fov_step` (non-finite current snaps to a
+/// finite target or falls back to [`WORLD_FOV_RAD`] when the target is also
+/// non-finite, non-finite target or non-finite/non-positive dt leaves a
+/// finite current unchanged) while easing at `FOV_RESPONSE_PER_S *
 /// fov_response_scale(weapon_id)` per second. Rifle and unknown/empty ids
 /// reproduce [`fov_step`] exactly. Finite and deterministic. Pure.
 pub fn fov_step_for(current: f32, target: f32, dt: f32, weapon_id: &str) -> f32 {
@@ -5403,13 +5409,18 @@ pub fn slide_tilt_target(move_state: MoveState) -> f32 {
 /// [`SLIDE_TILT_RESPONSE_PER_S`], clamped to `0.0..=1.0`.
 ///
 /// A non-finite `current` snaps to `target` clamped to `0.0..=1.0` so a bad
-/// value cannot stick. A non-finite `target` or `dt`, or `dt <= 0.0`,
-/// leaves `current` unchanged (clamped to `0.0..=1.0`). Otherwise the step
-/// factor is `(dt * SLIDE_TILT_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large
-/// `dt` lands exactly on `target` without overshooting.
+/// value cannot stick, and resolves to `0.0` when the target is also
+/// non-finite. A non-finite `target` or `dt`, or `dt <= 0.0`, leaves
+/// `current` unchanged (clamped to `0.0..=1.0`). Otherwise the step factor
+/// is `(dt * SLIDE_TILT_RESPONSE_PER_S).clamp(0.0, 1.0)`, so a large `dt`
+/// lands exactly on `target` without overshooting.
 pub fn slide_tilt_step(current: f32, target: f32, dt: f32) -> f32 {
     if !current.is_finite() {
-        return target.clamp(0.0, 1.0);
+        return if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
     }
     if !target.is_finite() || !dt.is_finite() || dt <= 0.0 {
         return current.clamp(0.0, 1.0);
@@ -5437,7 +5448,8 @@ pub fn slide_tilt_response_scale(weapon_id: &str) -> f32 {
 /// Per-weapon slide camera-tilt easing step: scales positive finite `dt` by
 /// [`slide_tilt_response_scale`]`(weapon_id)` and delegates to
 /// [`slide_tilt_step`], preserving every guard of `slide_tilt_step`
-/// (non-finite current snaps to the clamped target, non-finite target or
+/// (non-finite current snaps to the clamped target or falls back to `0.0`
+/// when the target is also non-finite, non-finite target or
 /// non-finite/non-positive dt holds the clamped current, result clamped to
 /// 0.0..=1.0) while easing at `SLIDE_TILT_RESPONSE_PER_S *
 /// slide_tilt_response_scale(weapon_id)` per second. Rifle and unknown/empty
@@ -8619,6 +8631,108 @@ mod tests {
         let got_tracer_base = materials.get(&tracer).unwrap().base_color.to_srgba();
         assert!((got_tracer_base.red - smg_tint.base[0]).abs() < 1e-3);
         assert_ne!(smg_tint.base, shotgun_tint.base);
+    }
+
+    #[test]
+    fn fov_step_non_finite_current_and_target_resolves_to_base() {
+        assert!(WORLD_FOV_RAD.is_finite() && WORLD_FOV_RAD > 0.0);
+        for current in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            // A finite target still snaps through unchanged.
+            assert_eq!(fov_step(current, 0.9, 0.016), 0.9, "current {current}");
+            assert_eq!(
+                fov_step_for(current, 0.9, 0.016, "sniper"),
+                0.9,
+                "current {current}"
+            );
+            // A non-finite target with a non-finite current resolves to the
+            // finite default world FOV instead of propagating bad values.
+            for target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = fov_step(current, target, 0.016);
+                assert_eq!(got, WORLD_FOV_RAD, "current {current} target {target}");
+                assert!(got.is_finite() && got > 0.0);
+                assert_eq!(
+                    fov_step_for(current, target, 0.016, "sniper"),
+                    WORLD_FOV_RAD,
+                    "current {current} target {target}"
+                );
+                // Deterministic repeat returns bit-identical values.
+                assert_eq!(
+                    got.to_bits(),
+                    fov_step(current, target, 0.016).to_bits(),
+                    "current {current} target {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slide_tilt_step_non_finite_current_and_target_resolves_finite() {
+        for current in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                slide_tilt_step(current, 0.35, 0.016),
+                0.35,
+                "current {current}"
+            );
+            assert_eq!(
+                slide_tilt_step(current, 2.0, 0.016),
+                1.0,
+                "current {current}"
+            );
+            assert_eq!(
+                slide_tilt_step(current, -1.0, 0.016),
+                0.0,
+                "current {current}"
+            );
+            assert_eq!(
+                slide_tilt_step_for(current, 0.35, 0.016, "sniper"),
+                0.35,
+                "current {current}"
+            );
+            assert_eq!(
+                slide_tilt_step_for(current, 2.0, 0.016, "sniper"),
+                1.0,
+                "current {current}"
+            );
+            assert_eq!(
+                slide_tilt_step_for(current, -1.0, 0.016, "sniper"),
+                0.0,
+                "current {current}"
+            );
+            for target in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = slide_tilt_step(current, target, 0.016);
+                assert_eq!(got, 0.0, "current {current} target {target}");
+                assert_eq!(
+                    got.to_bits(),
+                    0.0_f32.to_bits(),
+                    "current {current} target {target}"
+                );
+                assert_eq!(
+                    slide_tilt_step_for(current, target, 0.016, "sniper"),
+                    0.0,
+                    "current {current} target {target}"
+                );
+                assert_eq!(
+                    got.to_bits(),
+                    slide_tilt_step(current, target, 0.016).to_bits(),
+                    "current {current} target {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_finite_snap_steps_keep_finite_behavior() {
+        let fov = fov_step(0.5, 1.5, 0.016);
+        assert!(fov.is_finite(), "fov {fov}");
+        assert!(fov > 0.5 && fov < 1.5, "fov {fov}");
+        assert_eq!(fov_step(0.5, f32::NAN, 0.016), 0.5);
+        assert_eq!(fov_step(0.5, 1.5, -1.0), 0.5);
+        assert_eq!(slide_tilt_step(0.25, 1.0, 1.0), 1.0);
+        assert_eq!(slide_tilt_step(0.25, f32::NAN, 0.016), 0.25);
+        assert_eq!(slide_tilt_step(2.0, 0.5, 0.0), 1.0);
+        let tilt = slide_tilt_step(0.25, 2.0, 0.016);
+        assert!((0.0..=1.0).contains(&tilt), "tilt {tilt}");
+        assert!(tilt > 0.25 && tilt < 1.0, "tilt {tilt}");
     }
 
     #[test]
