@@ -36,8 +36,13 @@
 //! non-finite time -> 1.0) layered onto the RGB channels by
 //! [`grapple_rope_color_at`], which multiplies the unchanged
 //! [`grapple_rope_color`]`(t)` sRGB channels by the flicker while keeping alpha
-//! (non-finite time returns the base colour); `draw_grapple` now calls
-//! [`grapple_rope_color_at`].
+//! (non-finite time returns the base colour). At runtime `draw_grapple` calls
+//! [`grapple_rope_color_at_eased`], which composes the cubic-smoothstep-eased
+//! pulse [`grapple_rope_color_eased`] and flicker [`grapple_rope_flicker_eased`]
+//! helpers so the rope lingers at its warm crest/trough and hums sharply
+//! through the shoulders (zero slope at crest and trough, same peaks,
+//! crossings and bounds as the legacy raw helpers); the legacy raw helpers
+//! remain unchanged for compatibility and tests.
 //!
 //! Viewmodel walk bob: the first-person weapon's horizontal and vertical bob
 //! offsets come from [`viewmodel_bob_offsets_eased`], whose amplitude is
@@ -7515,6 +7520,7 @@ pub const GRAPPLE_ROPE_FLICKER_RAD_PER_S: f32 = 23.0;
 /// sin(t * GRAPPLE_ROPE_PULSE_RAD_PER_S)` interpolates per sRGB channel
 /// from GRAPPLE_ROPE_BASE_COLOR (s = 0) to GRAPPLE_ROPE_GLOW_COLOR (s = 1).
 /// Non-finite `t` returns the base colour. Always opaque and finite.
+#[allow(dead_code)] // legacy raw grapple rope helper kept for compatibility and tests; runtime uses grapple_rope_color_at_eased
 pub fn grapple_rope_color(t: f32) -> Color {
     if !t.is_finite() {
         return GRAPPLE_ROPE_BASE_COLOR;
@@ -7535,6 +7541,7 @@ pub fn grapple_rope_color(t: f32) -> Color {
 /// Bounded `[1.0 - GRAPPLE_ROPE_FLICKER_AMP, 1.0 + GRAPPLE_ROPE_FLICKER_AMP]`
 /// (0.93..=1.07), positive, periodic with period
 /// `TAU / GRAPPLE_ROPE_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+#[allow(dead_code)] // legacy raw grapple rope helper kept for compatibility and tests; runtime uses grapple_rope_flicker_eased
 pub fn grapple_rope_flicker(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -7550,6 +7557,7 @@ pub fn grapple_rope_flicker(t: f32) -> f32 {
 /// base helper); otherwise always finite and deterministic (sRGB channels
 /// may reach slightly above 1.0 at the flicker crest, like other HDR-tinted
 /// helpers in this crate). Pure.
+#[allow(dead_code)] // legacy raw grapple rope helper kept for compatibility and tests; runtime uses grapple_rope_color_at_eased
 pub fn grapple_rope_color_at(t: f32) -> Color {
     if !t.is_finite() {
         return GRAPPLE_ROPE_BASE_COLOR;
@@ -7559,6 +7567,73 @@ pub fn grapple_rope_color_at(t: f32) -> Color {
     Color::srgba(base.red * f, base.green * f, base.blue * f, base.alpha)
 }
 
+/// Cubic-smoothstep-eased pulsing colour for the attached grapple rope line
+/// at time `t` seconds: `w = 0.5 + 0.5 * sin(t *
+/// GRAPPLE_ROPE_PULSE_RAD_PER_S)` is clamped to `0..=1`, shaped by the
+/// cubic smoothstep `e = w * w * (3 - 2 * w)` (zero slope at the crest and
+/// trough, faster shoulders), then used to interpolate per sRGB channel from
+/// [`GRAPPLE_ROPE_BASE_COLOR`] (e = 0) to [`GRAPPLE_ROPE_GLOW_COLOR`] (e = 1).
+/// Matches [`grapple_rope_color`] at the crest, trough and crossings
+/// (including the midpoint at `t = 0`), stays bounded between the two
+/// endpoint colours, and is periodic with period `TAU / 6.0`. Non-finite `t`
+/// returns [`GRAPPLE_ROPE_BASE_COLOR`] exactly. Always opaque, finite and
+/// deterministic. Pure.
+pub fn grapple_rope_color_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_ROPE_BASE_COLOR;
+    }
+    let w = (0.5 + 0.5 * (t * GRAPPLE_ROPE_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lo = GRAPPLE_ROPE_BASE_COLOR.to_srgba();
+    let hi = GRAPPLE_ROPE_GLOW_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * e,
+        lo.green + (hi.green - lo.green) * e,
+        lo.blue + (hi.blue - lo.blue) * e,
+    )
+}
+
+/// Cubic-smoothstep-eased secondary energy flicker multiplier for the
+/// attached grapple rope at time `t` seconds: non-finite `t` returns 1.0 (no
+/// flicker); otherwise `w = 0.5 + 0.5 * sin(t *
+/// GRAPPLE_ROPE_FLICKER_RAD_PER_S)` is clamped to `0..=1`, shaped by the
+/// cubic smoothstep `e = w * w * (3 - 2 * w)` and mapped to `1.0 +
+/// GRAPPLE_ROPE_FLICKER_AMP * (2 * e - 1.0)`. Matches [`grapple_rope_flicker`]
+/// at the crest, trough and crossings (including `t = 0`), so the hum lingers
+/// at its extremes and moves fastest through the middle. Bounded
+/// `[1.0 - GRAPPLE_ROPE_FLICKER_AMP, 1.0 + GRAPPLE_ROPE_FLICKER_AMP]`
+/// (0.93..=1.07), positive, periodic with period
+/// `TAU / GRAPPLE_ROPE_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
+pub fn grapple_rope_flicker_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let w = (0.5 + 0.5 * (t * GRAPPLE_ROPE_FLICKER_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    1.0 + GRAPPLE_ROPE_FLICKER_AMP * (2.0 * e - 1.0)
+}
+
+/// Final runtime colour for the attached grapple rope line at time `t`
+/// seconds: each sRGB RGB channel of [`grapple_rope_color_eased`]`(t)`
+/// multiplied by [`grapple_rope_flicker_eased`]`(t)`, with the colour's alpha
+/// preserved, so the smoothstep-eased warm base-to-glow pulse also carries a
+/// quick eased energy hum. Non-finite `t` returns [`GRAPPLE_ROPE_BASE_COLOR`]
+/// exactly (same fallback as the base helper); otherwise always finite and
+/// deterministic (sRGB channels may reach slightly above 1.0 at the flicker
+/// crest, like the legacy [`grapple_rope_color_at`]). Pure.
+pub fn grapple_rope_color_at_eased(t: f32) -> Color {
+    if !t.is_finite() {
+        return GRAPPLE_ROPE_BASE_COLOR;
+    }
+    let base = grapple_rope_color_eased(t).to_srgba();
+    let f = grapple_rope_flicker_eased(t);
+    Color::srgba(base.red * f, base.green * f, base.blue * f, base.alpha)
+}
+
+/// Draws the attached grapple rope gizmo line from the world camera's weapon
+/// tip to the anchor, coloured each frame by the smoothstep-eased runtime
+/// helper [`grapple_rope_color_at_eased`] (eased pulse and flicker; the
+/// legacy raw helpers remain unchanged for compatibility and tests).
 fn draw_grapple(
     mut gizmos: bevy::gizmos::gizmos::Gizmos,
     local: Res<LocalPlayer>,
@@ -7584,7 +7659,7 @@ fn draw_grapple(
     gizmos.line(
         weapon_tip(cam_tf),
         local.state.grapple.anchor,
-        grapple_rope_color_at(time.elapsed_secs()),
+        grapple_rope_color_at_eased(time.elapsed_secs()),
     );
 }
 
@@ -19884,6 +19959,251 @@ mod tests {
 
         for t in [0.0f32, 0.13, 0.31, 0.5, 1.0, crest, trough] {
             assert_eq!(grapple_rope_color_at(t), grapple_rope_color_at(t));
+        }
+    }
+
+    #[test]
+    fn grapple_rope_color_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let base = GRAPPLE_ROPE_BASE_COLOR.to_srgba();
+        let glow = GRAPPLE_ROPE_GLOW_COLOR.to_srgba();
+        let rate = GRAPPLE_ROPE_PULSE_RAD_PER_S;
+
+        let channel_close = |a: Color, b: Color, tol: f32| {
+            let (a, b) = (a.to_srgba(), b.to_srgba());
+            (a.red - b.red).abs() <= tol
+                && (a.green - b.green).abs() <= tol
+                && (a.blue - b.blue).abs() <= tol
+        };
+
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        // Eased matches legacy at crest, trough and both crossings.
+        for t in [crest_t, trough_t, 0.0, PI / rate] {
+            assert!(
+                channel_close(grapple_rope_color_eased(t), grapple_rope_color(t), 1e-5),
+                "legacy parity at {t}"
+            );
+        }
+        assert!(channel_close(
+            grapple_rope_color_eased(crest_t),
+            GRAPPLE_ROPE_GLOW_COLOR,
+            1e-4
+        ));
+        assert!(channel_close(
+            grapple_rope_color_eased(trough_t),
+            GRAPPLE_ROPE_BASE_COLOR,
+            1e-4
+        ));
+        let mid = grapple_rope_color_eased(0.0).to_srgba();
+        assert!((mid.red - (base.red + glow.red) * 0.5).abs() <= 1e-5);
+        assert!((mid.green - (base.green + glow.green) * 0.5).abs() <= 1e-5);
+        assert!((mid.blue - (base.blue + glow.blue) * 0.5).abs() <= 1e-5);
+
+        // The smoothstep shoulders move faster: on the rising shoulder the
+        // eased colour sits at or above legacy and below glow; on the
+        // falling shoulder it sits at or below legacy and above base.
+        let upper = grapple_rope_color_eased(FRAC_PI_4 / rate).to_srgba();
+        let upper_legacy = grapple_rope_color(FRAC_PI_4 / rate).to_srgba();
+        for (eased, legacy, hi, label) in [
+            (upper.red, upper_legacy.red, glow.red, "upper red"),
+            (upper.green, upper_legacy.green, glow.green, "upper green"),
+            (upper.blue, upper_legacy.blue, glow.blue, "upper blue"),
+        ] {
+            assert!(eased >= legacy - 1e-6, "{label}: {eased} < {legacy}");
+            assert!(eased <= hi + 1e-6, "{label}: {eased} > {hi}");
+        }
+        let lower = grapple_rope_color_eased(-FRAC_PI_4 / rate).to_srgba();
+        let lower_legacy = grapple_rope_color(-FRAC_PI_4 / rate).to_srgba();
+        for (eased, legacy, lo, label) in [
+            (lower.red, lower_legacy.red, base.red, "lower red"),
+            (lower.green, lower_legacy.green, base.green, "lower green"),
+            (lower.blue, lower_legacy.blue, base.blue, "lower blue"),
+        ] {
+            assert!(eased <= legacy + 1e-6, "{label}: {eased} > {legacy}");
+            assert!(eased >= lo - 1e-6, "{label}: {eased} < {lo}");
+        }
+
+        // Non-finite times fall back to the base colour exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_rope_color_eased(bad),
+                GRAPPLE_ROPE_BASE_COLOR,
+                "{bad}"
+            );
+        }
+
+        // Sweep 106 seconds stays finite, opaque, bounded by the endpoint
+        // colours, and deterministic.
+        let min_r = base.red.min(glow.red);
+        let max_r = base.red.max(glow.red);
+        let min_g = base.green.min(glow.green);
+        let max_g = base.green.max(glow.green);
+        let min_b = base.blue.min(glow.blue);
+        let max_b = base.blue.max(glow.blue);
+        for i in 0..=200 {
+            let t = i as f32 * 0.53;
+            let c = grapple_rope_color_eased(t);
+            assert_eq!(
+                c,
+                grapple_rope_color_eased(t),
+                "sample {i} not deterministic"
+            );
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "sample {i} non-finite"
+            );
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "sample {i} not opaque");
+            assert!(c.red >= min_r - 1e-5 && c.red <= max_r + 1e-5);
+            assert!(c.green >= min_g - 1e-5 && c.green <= max_g + 1e-5);
+            assert!(c.blue >= min_b - 1e-5 && c.blue <= max_b + 1e-5);
+        }
+    }
+
+    #[test]
+    fn grapple_rope_flicker_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let amp = GRAPPLE_ROPE_FLICKER_AMP;
+        let rate = GRAPPLE_ROPE_FLICKER_RAD_PER_S;
+
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        // Eased matches legacy at crest, trough and both crossings.
+        for t in [crest_t, trough_t, 0.0, PI / rate] {
+            assert!(
+                (grapple_rope_flicker_eased(t) - grapple_rope_flicker(t)).abs() <= 1e-6,
+                "legacy parity at {t}"
+            );
+        }
+        assert!((grapple_rope_flicker_eased(crest_t) - (1.0 + amp)).abs() <= 1e-5);
+        assert!((grapple_rope_flicker_eased(trough_t) - (1.0 - amp)).abs() <= 1e-5);
+        assert!((grapple_rope_flicker_eased(0.0) - 1.0).abs() <= 1e-6);
+
+        // The smoothstep shoulders move faster than the raw sine.
+        let upper = grapple_rope_flicker_eased(FRAC_PI_4 / rate);
+        let upper_legacy = grapple_rope_flicker(FRAC_PI_4 / rate);
+        assert!(upper > upper_legacy, "{upper} <= {upper_legacy}");
+        assert!(upper <= 1.0 + amp + 1e-6);
+        let lower = grapple_rope_flicker_eased(-FRAC_PI_4 / rate);
+        let lower_legacy = grapple_rope_flicker(-FRAC_PI_4 / rate);
+        assert!(lower < lower_legacy, "{lower} >= {lower_legacy}");
+        assert!(lower >= 1.0 - amp - 1e-6);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(grapple_rope_flicker_eased(bad), 1.0, "{bad}");
+        }
+
+        // Sweep 106 seconds stays finite, positive, in bounds and
+        // deterministic.
+        for i in 0..=200 {
+            let t = i as f32 * 0.53;
+            let f = grapple_rope_flicker_eased(t);
+            assert_eq!(
+                f,
+                grapple_rope_flicker_eased(t),
+                "sample {i} not deterministic"
+            );
+            assert!(f.is_finite(), "sample {i} non-finite");
+            assert!(f > 0.0, "sample {i} non-positive");
+            assert!(
+                f >= 1.0 - amp - 1e-5 && f <= 1.0 + amp + 1e-5,
+                "sample {i} out of bounds: {f}"
+            );
+        }
+    }
+
+    #[test]
+    fn grapple_rope_color_at_eased_composes_eased_pulse_and_flicker() {
+        use std::f32::consts::FRAC_PI_2;
+        let base = GRAPPLE_ROPE_BASE_COLOR.to_srgba();
+        let glow = GRAPPLE_ROPE_GLOW_COLOR.to_srgba();
+        let amp = GRAPPLE_ROPE_FLICKER_AMP;
+        let pulse_crest = FRAC_PI_2 / GRAPPLE_ROPE_PULSE_RAD_PER_S;
+        let pulse_trough = 3.0 * pulse_crest;
+        let flicker_crest = FRAC_PI_2 / GRAPPLE_ROPE_FLICKER_RAD_PER_S;
+        let flicker_trough = 3.0 * flicker_crest;
+
+        let samples = [
+            0.0f32,
+            pulse_crest,
+            pulse_trough,
+            flicker_crest,
+            flicker_trough,
+            0.7,
+        ];
+        for t in samples {
+            let live = grapple_rope_color_at_eased(t).to_srgba();
+            let eased = grapple_rope_color_eased(t).to_srgba();
+            let f = grapple_rope_flicker_eased(t);
+            assert!((live.red - eased.red * f).abs() <= 1e-5, "red at {t}");
+            assert!((live.green - eased.green * f).abs() <= 1e-5, "green at {t}");
+            assert!((live.blue - eased.blue * f).abs() <= 1e-5, "blue at {t}");
+            assert!((live.alpha - eased.alpha).abs() <= 1e-6, "alpha at {t}");
+            assert!((live.alpha - 1.0).abs() <= 1e-6, "opaque at {t}");
+            assert!(
+                live.red.is_finite() && live.green.is_finite() && live.blue.is_finite(),
+                "finite at {t}"
+            );
+        }
+
+        // At the pulse crest and trough the composed colour is the endpoint
+        // colour scaled by the eased flicker.
+        let f_crest = grapple_rope_flicker_eased(pulse_crest);
+        let live_crest = grapple_rope_color_at_eased(pulse_crest).to_srgba();
+        assert!((live_crest.red - glow.red * f_crest).abs() <= 1e-5);
+        assert!((live_crest.green - glow.green * f_crest).abs() <= 1e-5);
+        assert!((live_crest.blue - glow.blue * f_crest).abs() <= 1e-5);
+        let f_trough = grapple_rope_flicker_eased(pulse_trough);
+        let live_trough = grapple_rope_color_at_eased(pulse_trough).to_srgba();
+        assert!((live_trough.red - base.red * f_trough).abs() <= 1e-5);
+        assert!((live_trough.green - base.green * f_trough).abs() <= 1e-5);
+        assert!((live_trough.blue - base.blue * f_trough).abs() <= 1e-5);
+
+        // At t = 0 both raw sines are zero, so eased and legacy parity holds.
+        let eased0 = grapple_rope_color_at_eased(0.0).to_srgba();
+        let legacy0 = grapple_rope_color_at(0.0).to_srgba();
+        assert!((eased0.red - legacy0.red).abs() <= 1e-5);
+        assert!((eased0.green - legacy0.green).abs() <= 1e-5);
+        assert!((eased0.blue - legacy0.blue).abs() <= 1e-5);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                grapple_rope_color_at_eased(bad),
+                GRAPPLE_ROPE_BASE_COLOR,
+                "{bad}"
+            );
+        }
+
+        // Sweep 106 seconds stays finite, positive, within the flicker-scaled
+        // endpoint bounds, opaque and deterministic.
+        let lo = 1.0 - amp;
+        let hi = 1.0 + amp;
+        for i in 0..=200 {
+            let t = i as f32 * 0.53;
+            let c = grapple_rope_color_at_eased(t);
+            assert_eq!(
+                c,
+                grapple_rope_color_at_eased(t),
+                "sample {i} not deterministic"
+            );
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "sample {i} non-finite"
+            );
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "sample {i} not opaque");
+            for (v, b, g, label) in [
+                (c.red, base.red, glow.red, "red"),
+                (c.green, base.green, glow.green, "green"),
+                (c.blue, base.blue, glow.blue, "blue"),
+            ] {
+                assert!(v > 0.0, "sample {i} {label} not positive: {v}");
+                assert!(
+                    v >= b.min(g) * lo - 1e-5 && v <= b.max(g) * hi + 1e-5,
+                    "sample {i} {label} out of bounds: {v}"
+                );
+            }
         }
     }
 
