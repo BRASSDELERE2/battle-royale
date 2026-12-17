@@ -1083,6 +1083,34 @@ fn cycle_volume(current: f32, dir: i32) -> f32 {
     next.clamp(0.0, 1.0)
 }
 
+/// Read the persisted linear 0..1 volume field for `kind` from `p`.
+/// Maps each [`VolumeKind`] to its matching `PersistedSettings` field so
+/// menu volume actions can still update settings when the live
+/// `AudioSettings` resource is absent (headless or failed audio init).
+fn volume_setting(p: &PersistedSettings, kind: VolumeKind) -> f32 {
+    match kind {
+        VolumeKind::Master => p.master,
+        VolumeKind::Music => p.music,
+        VolumeKind::Sfx => p.sfx,
+        VolumeKind::Ui => p.ui,
+        VolumeKind::Ambience => p.ambience,
+    }
+}
+
+/// Write the persisted linear 0..1 volume field for `kind` on `p`. Pairs
+/// with [`volume_setting`] so volume actions persist with or without the
+/// live `AudioSettings` resource. Stores `v` verbatim (no clamping here;
+/// [`PersistedSettings::sanitize`] handles range/NaN cleanup on save).
+fn set_volume_setting(p: &mut PersistedSettings, kind: VolumeKind, v: f32) {
+    match kind {
+        VolumeKind::Master => p.master = v,
+        VolumeKind::Music => p.music = v,
+        VolumeKind::Sfx => p.sfx = v,
+        VolumeKind::Ui => p.ui = v,
+        VolumeKind::Ambience => p.ambience = v,
+    }
+}
+
 fn cycle_in_list<T: Copy + PartialEq>(
     list: &[T],
     current: T,
@@ -1209,16 +1237,18 @@ fn handle_menu_action(
             changed = true;
         }
         MenuAction::Volume(kind, dir) => {
+            // Fall back to the persisted value when the optional
+            // AudioSettings resource is absent so the row still steps
+            // and saves. With audio present, live bus and persisted
+            // field stay in lockstep.
+            let cur = audio
+                .as_deref()
+                .map(|a| a.bus_volume(kind.bus()))
+                .unwrap_or_else(|| volume_setting(&user.persisted, kind));
+            let next = cycle_volume(cur, dir);
+            set_volume_setting(&mut user.persisted, kind, next);
             if let Some(a) = audio.as_deref_mut() {
-                let next = cycle_volume(a.bus_volume(kind.bus()), dir);
                 a.set_bus_volume(kind.bus(), next);
-                match kind {
-                    VolumeKind::Master => user.persisted.master = next,
-                    VolumeKind::Music => user.persisted.music = next,
-                    VolumeKind::Sfx => user.persisted.sfx = next,
-                    VolumeKind::Ui => user.persisted.ui = next,
-                    VolumeKind::Ambience => user.persisted.ambience = next,
-                }
             }
             changed = true;
         }
@@ -4121,6 +4151,214 @@ mod tests {
         assert_eq!(cycle_volume(1.0, 1), 0.0);
         assert_eq!(cycle_volume(0.0, -1), 1.0);
         assert_eq!(cycle_volume(0.5, 1), 0.6);
+    }
+
+    #[test]
+    fn volume_setting_helpers_cover_all_kinds() {
+        let kinds = [
+            VolumeKind::Master,
+            VolumeKind::Music,
+            VolumeKind::Sfx,
+            VolumeKind::Ui,
+            VolumeKind::Ambience,
+        ];
+        let p = PersistedSettings::default();
+        assert_eq!(volume_setting(&p, VolumeKind::Master), 1.0);
+        assert_eq!(volume_setting(&p, VolumeKind::Music), 0.25);
+        assert_eq!(volume_setting(&p, VolumeKind::Sfx), 1.0);
+        assert_eq!(volume_setting(&p, VolumeKind::Ui), 0.8);
+        assert_eq!(volume_setting(&p, VolumeKind::Ambience), 0.35);
+        // Deterministic reads.
+        for kind in kinds {
+            assert_eq!(volume_setting(&p, kind), volume_setting(&p, kind));
+        }
+        // Setter touches only the matching field, round-trips, and stores
+        // its value verbatim (sanitize, not the setter, handles range/NaN).
+        for kind in kinds {
+            let mut q = PersistedSettings::default();
+            set_volume_setting(&mut q, kind, 0.4);
+            assert_eq!(volume_setting(&q, kind), 0.4);
+            for other in kinds {
+                if other != kind {
+                    assert_eq!(
+                        volume_setting(&q, other),
+                        volume_setting(&p, other),
+                        "setting {kind:?} must not move {other:?}"
+                    );
+                }
+            }
+            assert_eq!(q.version, p.version);
+            assert_eq!(q.quality, p.quality);
+            assert_eq!(q.aa, p.aa);
+            assert_eq!(q.render_scale, p.render_scale);
+            assert_eq!(q.fullscreen, p.fullscreen);
+            assert_eq!(q.res_w, p.res_w);
+            assert_eq!(q.res_h, p.res_h);
+            assert_eq!(q.mouse_sensitivity, p.mouse_sensitivity);
+            assert_eq!(q.world_fov_deg, p.world_fov_deg);
+            assert_eq!(q.vfx_density, p.vfx_density);
+            let mut n = PersistedSettings::default();
+            set_volume_setting(&mut n, kind, f32::NAN);
+            assert!(volume_setting(&n, kind).is_nan());
+            let mut hi = PersistedSettings::default();
+            set_volume_setting(&mut hi, kind, 1.5);
+            assert_eq!(volume_setting(&hi, kind), 1.5);
+        }
+    }
+
+    #[test]
+    fn volume_action_persists_without_audio_resource() {
+        let dir = std::env::temp_dir().join(format!(
+            "br-menu-test-{}-volume-no-audio",
+            std::process::id()
+        ));
+        let path = dir.join("settings.ron");
+        let mut app = App::new();
+        assert!(
+            app.world().get_resource::<AudioSettings>().is_none(),
+            "test must exercise the audio-less handler path"
+        );
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings::default(),
+            path: path.clone(),
+        });
+        app.insert_resource(RuntimeSync::default());
+        app.add_systems(Update, handle_menu_action);
+        let send = |app: &mut App, kind: VolumeKind, dir: i32| {
+            app.insert_resource(PendingAction(Some(MenuAction::Volume(kind, dir))));
+            app.update();
+            assert_eq!(
+                app.world().resource::<PendingAction>().0,
+                None,
+                "volume action must be consumed"
+            );
+        };
+        let mut expected = PersistedSettings::default();
+        for (kind, from, to) in [
+            (VolumeKind::Master, 1.0f32, 0.9f32),
+            (VolumeKind::Music, 0.25, 0.15),
+            (VolumeKind::Sfx, 1.0, 0.9),
+            (VolumeKind::Ui, 0.8, 0.7),
+            (VolumeKind::Ambience, 0.35, 0.25),
+        ] {
+            assert_eq!(volume_setting(&expected, kind), from);
+            assert_eq!(to, cycle_volume(from, -1));
+            let before = expected.clone();
+            send(&mut app, kind, -1);
+            let got = app.world().resource::<UserSettings>().persisted.clone();
+            assert_eq!(volume_setting(&got, kind), to, "{kind:?} must step");
+            for other in [
+                VolumeKind::Master,
+                VolumeKind::Music,
+                VolumeKind::Sfx,
+                VolumeKind::Ui,
+                VolumeKind::Ambience,
+            ] {
+                if other != kind {
+                    assert_eq!(
+                        volume_setting(&got, other),
+                        volume_setting(&before, other),
+                        "{kind:?} must not move {other:?}"
+                    );
+                }
+            }
+            set_volume_setting(&mut expected, kind, to);
+            assert_eq!(got, expected);
+            assert_eq!(load_persisted(&path), expected, "change must be saved");
+        }
+        // +1 on a mid value: Music 0.25 -> 0.35.
+        app.world_mut()
+            .resource_mut::<UserSettings>()
+            .persisted
+            .music = 0.25;
+        expected.music = 0.25;
+        send(&mut app, VolumeKind::Music, 1);
+        expected.music = cycle_volume(0.25, 1);
+        assert_eq!(expected.music, 0.35);
+        let got = app.world().resource::<UserSettings>().persisted.clone();
+        assert_eq!(got, expected);
+        assert_eq!(load_persisted(&path), expected);
+        assert_eq!(
+            setting_value_text(SettingKind::Music, Some(&got), None, None),
+            "35%"
+        );
+        // Wrap: Master 1.0 with +1 wraps to 0.0.
+        app.world_mut()
+            .resource_mut::<UserSettings>()
+            .persisted
+            .master = 1.0;
+        expected.master = 1.0;
+        send(&mut app, VolumeKind::Master, 1);
+        expected.master = 0.0;
+        let got = app.world().resource::<UserSettings>().persisted.clone();
+        assert_eq!(volume_setting(&got, VolumeKind::Master), 0.0);
+        assert_eq!(got, expected);
+        assert_eq!(load_persisted(&path), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn volume_action_updates_audio_and_persisted_together() {
+        let dir =
+            std::env::temp_dir().join(format!("br-menu-test-{}-volume-audio", std::process::id()));
+        let path = dir.join("settings.ron");
+        let mut app = App::new();
+        app.insert_resource(MenuState {
+            screen: MenuScreen::Settings,
+            ..Default::default()
+        });
+        app.insert_resource(UserSettings {
+            persisted: PersistedSettings {
+                sfx: 0.5,
+                ..Default::default()
+            },
+            path: path.clone(),
+        });
+        app.insert_resource(RuntimeSync::default());
+        let mut audio = AudioSettings::default();
+        audio.set_bus_volume(AudioBus::Sfx, 0.5);
+        app.insert_resource(audio);
+        app.add_systems(Update, handle_menu_action);
+        let send = |app: &mut App, dir: i32| {
+            app.insert_resource(PendingAction(Some(MenuAction::Volume(
+                VolumeKind::Sfx,
+                dir,
+            ))));
+            app.update();
+            assert_eq!(
+                app.world().resource::<PendingAction>().0,
+                None,
+                "volume action must be consumed"
+            );
+        };
+        let defaults = AudioSettings::default();
+        let mut expected = PersistedSettings {
+            sfx: 0.5,
+            ..Default::default()
+        };
+        let mut expected_sfx = 0.5f32;
+        for (dir, next) in [(1, 0.6f32), (1, 0.7), (-1, 0.6)] {
+            expected_sfx = cycle_volume(expected_sfx, dir);
+            assert_eq!(expected_sfx, next);
+            send(&mut app, dir);
+            expected.sfx = expected_sfx;
+            let a = app.world().resource::<AudioSettings>();
+            assert_eq!(a.bus_volume(AudioBus::Sfx), expected_sfx);
+            assert_eq!(a.master, defaults.master);
+            assert_eq!(a.music, defaults.music);
+            assert_eq!(a.ui, defaults.ui);
+            assert_eq!(a.ambience, defaults.ambience);
+            let got = app.world().resource::<UserSettings>().persisted.clone();
+            assert_eq!(got, expected);
+            assert_eq!(load_persisted(&path), expected);
+        }
+        assert_eq!(expected_sfx, 0.6);
+        assert_eq!(expected.sfx, 0.6);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
