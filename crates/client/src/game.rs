@@ -6862,20 +6862,24 @@ pub fn viewmodel_lag_scale(weapon_id: &str) -> f32 {
 
 /// Per-weapon scaled viewmodel lag offset (metres) for `offset` (strafe or
 /// airborne lag): non-finite `offset` yields `0.0`, otherwise
-/// `offset * viewmodel_lag_scale(weapon_id)`. Exactly `0.0` at rest. Finite
-/// and deterministic. Pure.
+/// `offset * viewmodel_lag_scale(weapon_id)` with normal values exact. Huge
+/// finite offsets whose scaled product overflows saturate at `f32::MAX` /
+/// `-f32::MAX` (always finite, never infinity). Exactly `0.0` at rest.
+/// Finite and deterministic. Pure.
 pub fn viewmodel_lag_offset(offset: f32, weapon_id: &str) -> f32 {
     if !offset.is_finite() {
         return 0.0;
     }
-    offset * viewmodel_lag_scale(weapon_id)
+    (offset * viewmodel_lag_scale(weapon_id)).clamp(-f32::MAX, f32::MAX)
 }
 
 /// Per-weapon scaled look-sway offsets `(right_m, up_m)`: each component
 /// passed through [`viewmodel_lag_offset`], so non-finite components yield
-/// `0.0`, rest zeros stay exactly zero, and outputs are bounded
-/// `|right_m| <= SWAY_MAX_M * 1.5`, `|up_m| <= SWAY_MAX_M * 1.5`. Finite and
-/// deterministic. Pure.
+/// `0.0`, rest zeros stay exactly zero, and components remain finite for
+/// every input: extreme finite components whose scaled product overflows
+/// saturate at `f32::MAX` / `-f32::MAX`, while normal values are exact. For
+/// sway-clamped inputs outputs are bounded `|right_m| <= SWAY_MAX_M * 1.5`,
+/// `|up_m| <= SWAY_MAX_M * 1.5`. Finite and deterministic. Pure.
 pub fn viewmodel_sway_offsets(sway_x: f32, sway_y: f32, weapon_id: &str) -> (f32, f32) {
     (
         viewmodel_lag_offset(sway_x, weapon_id),
@@ -11240,6 +11244,96 @@ mod tests {
             let b = viewmodel_sway_offsets(0.02, -0.015, id);
             assert_eq!(a.0.to_bits(), b.0.to_bits(), "{id} right");
             assert_eq!(a.1.to_bits(), b.1.to_bits(), "{id} up");
+        }
+    }
+
+    #[test]
+    fn viewmodel_lag_offset_saturates_finite_overflow() {
+        for id in ["sniper", "lmg", "shotgun", "smg", "rifle", ""] {
+            let scale = viewmodel_lag_scale(id);
+            let pos = viewmodel_lag_offset(f32::MAX, id);
+            assert!(pos.is_finite(), "{id} max finite");
+            assert!(pos > 0.0 && pos <= f32::MAX, "{id} max {pos}");
+            if scale > 1.0 {
+                assert_eq!(pos, f32::MAX, "{id} max saturates");
+            } else {
+                assert_eq!(pos, f32::MAX * scale, "{id} max exact product");
+            }
+            let neg = viewmodel_lag_offset(-f32::MAX, id);
+            assert!(neg.is_finite() && neg < 0.0, "{id} -max {neg}");
+            assert_eq!(neg, -pos, "{id} sign symmetric");
+            assert_eq!(
+                viewmodel_lag_offset(f32::MAX, id).to_bits(),
+                pos.to_bits(),
+                "{id} deterministic"
+            );
+        }
+        assert_eq!(viewmodel_lag_offset(3.0e38, "sniper"), f32::MAX);
+    }
+
+    #[test]
+    fn viewmodel_sway_offsets_saturate_extreme_finite_axes() {
+        for id in ["sniper", "smg", "rifle"] {
+            let scale = viewmodel_lag_scale(id);
+            let (x, y) = viewmodel_sway_offsets(f32::MAX, -f32::MAX, id);
+            assert!(x.is_finite() && y.is_finite(), "{id} extreme finite");
+            assert!(x > 0.0 && y < 0.0, "{id} signs {x} {y}");
+            if scale > 1.0 {
+                assert_eq!(x, f32::MAX, "{id} x saturates");
+                assert_eq!(y, -f32::MAX, "{id} y saturates");
+            } else {
+                assert_eq!(x, f32::MAX * scale, "{id} x exact");
+                assert_eq!(y, -(f32::MAX * scale), "{id} y exact");
+            }
+            let (mx, my) = viewmodel_sway_offsets(f32::MAX, 0.01, id);
+            assert!(mx.is_finite(), "{id} mixed finite");
+            if scale > 1.0 {
+                assert_eq!(mx, f32::MAX, "{id} mixed saturates");
+            }
+            assert_eq!(my, viewmodel_lag_offset(0.01, id), "{id} mixed normal");
+            assert_eq!(
+                viewmodel_sway_offsets(f32::NAN, f32::INFINITY, id),
+                (0.0, 0.0),
+                "{id} nonfinite"
+            );
+            let a = viewmodel_sway_offsets(f32::MAX, -f32::MAX, id);
+            let b = viewmodel_sway_offsets(f32::MAX, -f32::MAX, id);
+            assert_eq!(a.0.to_bits(), b.0.to_bits(), "{id} deterministic x");
+            assert_eq!(a.1.to_bits(), b.1.to_bits(), "{id} deterministic y");
+        }
+    }
+
+    #[test]
+    fn viewmodel_lag_offset_preserves_normal_values() {
+        let ids = ["sniper", "lmg", "shotgun", "smg", "rifle", "", "unknown"];
+        for id in ids {
+            let scale = viewmodel_lag_scale(id);
+            for off in [0.0_f32, -0.0, 0.004, -0.012, 0.035] {
+                let got = viewmodel_lag_offset(off, id);
+                assert!(got.is_finite(), "{id} {off} finite");
+                assert_eq!(
+                    got.to_bits(),
+                    (off * scale).to_bits(),
+                    "{id} {off} bits {} vs {}",
+                    got,
+                    off * scale
+                );
+            }
+            let (rx, ry) = viewmodel_sway_offsets(0.02, -0.015, id);
+            assert_eq!(
+                rx.to_bits(),
+                viewmodel_lag_offset(0.02, id).to_bits(),
+                "{id} right bits"
+            );
+            assert_eq!(
+                ry.to_bits(),
+                viewmodel_lag_offset(-0.015, id).to_bits(),
+                "{id} up bits"
+            );
+            let a = viewmodel_sway_offsets(0.02, -0.015, id);
+            let b = viewmodel_sway_offsets(0.02, -0.015, id);
+            assert_eq!(a.0.to_bits(), b.0.to_bits(), "{id} deterministic right");
+            assert_eq!(a.1.to_bits(), b.1.to_bits(), "{id} deterministic up");
         }
     }
 
