@@ -37,8 +37,12 @@
 //! tests) and slowly spins about Y for readability. In sync with that scale
 //! pulse, the
 //! additive base and emissive colours breathe from warm gold toward a
-//! brighter warm-white peak via [`grapple_aim_glow`] (both driven by the same
-//! sine phase), so the marker shimmers more readably against grappleable
+//! brighter warm-white peak via the cubic smoothstep-eased
+//! [`grapple_aim_glow_eased`] at runtime (both driven by the same sine phase,
+//! with zero slope at the crest and trough, faster shoulders, and parity with
+//! the legacy raw [`grapple_aim_glow`] at the crest, trough and zero
+//! crossings; the legacy raw helper stays unchanged for compatibility and
+//! tests), so the marker shimmers more readably against grappleable
 //! surfaces. On the first frame it appears for a new aim anchor it also plays
 //! a brief one-shot scale pop ([`grapple_aim_appear_pop_eased`]): 1.30x
 //! settling quadratically (`1.0 + AMP * (1 - t)^2`) back to rest over
@@ -84,7 +88,11 @@
 //! [`GRAPPLE_AIM_OFFSET_M`] with [`grapple_aim_marker_pos`] so it never
 //! z-fights the anchor surface. To read distinctly from the warm-gold aim
 //! marker and the warm-orange rope, it uses a cool cyan/ice-blue glow
-//! ([`grapple_anchor_glow`]) with a slower, calmer size pulse
+//! (the cubic smoothstep-eased [`grapple_anchor_glow_eased`] at runtime, with
+//! zero slope at the crest and trough, faster shoulders, and parity with the
+//! legacy raw [`grapple_anchor_glow`] at the crest, trough and zero crossings;
+//! the legacy raw helper stays unchanged for compatibility and tests) with a
+//! slower, calmer size pulse
 //! ([`grapple_anchor_marker_scale_eased`] at runtime, a cubic smoothstep-eased
 //! curve with zero slope at the crest and trough, matching the legacy raw sine
 //! [`grapple_anchor_marker_scale`] at the peaks and zero crossings while the
@@ -466,6 +474,7 @@ pub fn grapple_aim_appear_spin_boost_eased(age: f32) -> f32 {
 /// `GRAPPLE_AIM_GLOW_*` (at s=1), in sync with the scale pulse. Non-finite
 /// `t` returns the base colours (s = 0). Always finite; base and glow
 /// components are positive.
+#[allow(dead_code)] // legacy raw grapple glow helper kept for compatibility and tests; runtime uses grapple_aim_glow_eased
 pub fn grapple_aim_glow(t: f32) -> ([f32; 3], [f32; 3]) {
     if !t.is_finite() {
         return (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE);
@@ -476,6 +485,42 @@ pub fn grapple_aim_glow(t: f32) -> ([f32; 3], [f32; 3]) {
             base[0] + (glow[0] - base[0]) * s,
             base[1] + (glow[1] - base[1]) * s,
             base[2] + (glow[2] - base[2]) * s,
+        ]
+    };
+    (
+        lerp(GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_GLOW_RGB),
+        lerp(GRAPPLE_AIM_BASE_EMISSIVE, GRAPPLE_AIM_GLOW_EMISSIVE),
+    )
+}
+
+/// Eased pulsing glow colours `(base_rgb, emissive_rgb)` for the grapple aim
+/// marker at time `t`, used by `update_grapple_aim` for the runtime glow
+/// pulse: non-finite `t` returns `(GRAPPLE_AIM_BASE_RGB,
+/// GRAPPLE_AIM_BASE_EMISSIVE)` exactly; otherwise
+/// `w = (0.5 + 0.5 * sin(t * GRAPPLE_AIM_PULSE_RATE)).clamp(0.0, 1.0)`,
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, and each channel is
+/// interpolated from `GRAPPLE_AIM_BASE_*` to `GRAPPLE_AIM_GLOW_*` by `e` for
+/// both the base and emissive tuples. Smoothstep easing flattens the sine
+/// shoulders so the glow settles into the crest and trough with zero slope
+/// while matching the legacy raw sine helper [`grapple_aim_glow`] at the
+/// crest (`e = 1` -> glow tuples), trough (`e = 0` -> base tuples) and zero
+/// crossings (`e = 0.5` -> midpoint, including t = 0); the upper shoulder is
+/// pulled toward the glow target and the lower shoulder toward the base. The
+/// legacy raw helper stays unchanged for compatibility and tests while the
+/// runtime uses this eased one. Always finite and positive, bounded per
+/// channel between the base and glow values, periodic with period `TAU /
+/// GRAPPLE_AIM_PULSE_RATE`, deterministic. Pure.
+pub fn grapple_aim_glow_eased(t: f32) -> ([f32; 3], [f32; 3]) {
+    if !t.is_finite() {
+        return (GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE);
+    }
+    let w = (0.5 + 0.5 * (t * GRAPPLE_AIM_PULSE_RATE).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lerp = |base: [f32; 3], glow: [f32; 3]| {
+        [
+            base[0] + (glow[0] - base[0]) * e,
+            base[1] + (glow[1] - base[1]) * e,
+            base[2] + (glow[2] - base[2]) * e,
         ]
     };
     (
@@ -740,6 +785,7 @@ pub fn grapple_anchor_attach_spin_boost_eased(age: f32) -> f32 {
 /// interpolates each channel from `GRAPPLE_ANCHOR_BASE_*` (s=0) to
 /// `GRAPPLE_ANCHOR_GLOW_*` (s=1). Non-finite `t` returns the base colours.
 /// Always finite; base and glow components are positive.
+#[allow(dead_code)] // legacy raw grapple glow helper kept for compatibility and tests; runtime uses grapple_anchor_glow_eased
 pub fn grapple_anchor_glow(t: f32) -> ([f32; 3], [f32; 3]) {
     if !t.is_finite() {
         return (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE);
@@ -750,6 +796,42 @@ pub fn grapple_anchor_glow(t: f32) -> ([f32; 3], [f32; 3]) {
             base[0] + (glow[0] - base[0]) * s,
             base[1] + (glow[1] - base[1]) * s,
             base[2] + (glow[2] - base[2]) * s,
+        ]
+    };
+    (
+        lerp(GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_GLOW_RGB),
+        lerp(GRAPPLE_ANCHOR_BASE_EMISSIVE, GRAPPLE_ANCHOR_GLOW_EMISSIVE),
+    )
+}
+
+/// Eased pulsing glow colours `(base_rgb, emissive_rgb)` for the
+/// attached-anchor marker at time `t`, used by `update_grapple_anchor` for the
+/// runtime glow pulse: non-finite `t` returns `(GRAPPLE_ANCHOR_BASE_RGB,
+/// GRAPPLE_ANCHOR_BASE_EMISSIVE)` exactly; otherwise
+/// `w = (0.5 + 0.5 * sin(t * GRAPPLE_ANCHOR_PULSE_RATE)).clamp(0.0, 1.0)`,
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, and each channel is
+/// interpolated from `GRAPPLE_ANCHOR_BASE_*` to `GRAPPLE_ANCHOR_GLOW_*` by
+/// `e` for both the base and emissive tuples. Smoothstep easing flattens the
+/// sine shoulders so the glow settles into the crest and trough with zero
+/// slope while matching the legacy raw sine helper [`grapple_anchor_glow`] at
+/// the crest (`e = 1` -> glow tuples), trough (`e = 0` -> base tuples) and
+/// zero crossings (`e = 0.5` -> midpoint, including t = 0); the upper shoulder
+/// is pulled toward the glow target and the lower shoulder toward the base.
+/// The legacy raw helper stays unchanged for compatibility and tests while
+/// the runtime uses this eased one. Always finite and positive, bounded per
+/// channel between the base and glow values, periodic with period `TAU /
+/// GRAPPLE_ANCHOR_PULSE_RATE`, deterministic. Pure.
+pub fn grapple_anchor_glow_eased(t: f32) -> ([f32; 3], [f32; 3]) {
+    if !t.is_finite() {
+        return (GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE);
+    }
+    let w = (0.5 + 0.5 * (t * GRAPPLE_ANCHOR_PULSE_RATE).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lerp = |base: [f32; 3], glow: [f32; 3]| {
+        [
+            base[0] + (glow[0] - base[0]) * e,
+            base[1] + (glow[1] - base[1]) * e,
+            base[2] + (glow[2] - base[2]) * e,
         ]
     };
     (
@@ -844,8 +926,11 @@ pub fn spawn_grapple_aim_marker(
 /// cubic smoothstep-eased [`grapple_aim_marker_scale_eased`] (zero slope at
 /// crest and trough; the legacy raw sine [`grapple_aim_marker_scale`] stays
 /// unchanged for compatibility and tests). In sync with the scale pulse it
-/// spins about Y and pulses its material glow ([`grapple_aim_glow`]) from warm
-/// gold toward a brighter warm-white peak. On the first frame the marker appears
+/// spins about Y and pulses its material glow from warm gold toward a brighter
+/// warm-white peak via the cubic smoothstep-eased [`grapple_aim_glow_eased`]
+/// (zero slope at crest and trough, faster shoulders, matching the legacy raw
+/// sine [`grapple_aim_glow`] at the crest, trough and zero crossings; the
+/// legacy raw helper stays unchanged for compatibility and tests). On the first frame the marker appears
 /// for a new aim anchor it also plays a one-shot appearance scale pop: the
 /// scale is multiplied by [`grapple_aim_appear_pop_eased`], starting at 1.30x
 /// and settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
@@ -901,7 +986,7 @@ pub fn update_grapple_aim(
         let glow_boost = grapple_aim_appear_glow_eased(*appear_age);
         let spin_boost = grapple_aim_appear_spin_boost_eased(*appear_age);
         let t = time.elapsed_secs();
-        let (rgb, em) = grapple_aim_glow(t);
+        let (rgb, em) = grapple_aim_glow_eased(t);
         for (mut tf, mut vis, mat_handle) in &mut marker {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
             tf.rotation = Quat::from_rotation_y(t * GRAPPLE_AIM_SPIN_RATE + spin_boost);
@@ -977,7 +1062,11 @@ pub fn spawn_grapple_anchor_marker(
 /// ([`grapple_anchor_marker_scale_eased`], the cubic smoothstep-eased idle
 /// breathing pulse with zero slope at crest and trough; the legacy raw sine
 /// [`grapple_anchor_marker_scale`] stays unchanged for compatibility and
-/// tests) and cyan/ice-blue glow ([`grapple_anchor_glow`]). On a fresh attach (first
+/// tests) and cyan/ice-blue glow via the cubic smoothstep-eased
+/// [`grapple_anchor_glow_eased`] (zero slope at crest and trough, faster
+/// shoulders, matching the legacy raw sine [`grapple_anchor_glow`] at the
+/// crest, trough and zero crossings; the legacy raw helper stays unchanged for
+/// compatibility and tests). On a fresh attach (first
 /// frame for a new anchor) it also plays a one-shot scale pop: the scale is
 /// multiplied by [`grapple_anchor_attach_pop_eased`], starting at 1.35x and
 /// settling quadratically (`1.0 + AMP * (1 - t)^2`) back to 1.0 over
@@ -1035,7 +1124,7 @@ pub fn update_grapple_anchor(
         let (wobble_x, wobble_z) = grapple_anchor_attach_wobble_eased(*attach_age);
         let spin_boost = grapple_anchor_attach_spin_boost_eased(*attach_age);
         let t = time.elapsed_secs();
-        let (rgb, em) = grapple_anchor_glow(t);
+        let (rgb, em) = grapple_anchor_glow_eased(t);
         let glow_boost = grapple_anchor_attach_glow_eased(*attach_age);
         for (mut tf, mut vis, mat_handle) in &mut markers {
             tf.translation = grapple_aim_marker_pos(anchor, eye, GRAPPLE_AIM_OFFSET_M);
@@ -1372,6 +1461,142 @@ mod tests {
 
         // Deterministic.
         assert_eq!(grapple_aim_glow(1.234), grapple_aim_glow(1.234));
+    }
+
+    #[test]
+    fn grapple_aim_glow_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let rate = GRAPPLE_AIM_PULSE_RATE;
+        let t_crest = FRAC_PI_2 / rate;
+        let t_trough = 1.5 * PI / rate;
+        let t_cross = PI / rate;
+        let t_zero = 0.0f32;
+
+        // Parity with the legacy raw glow at crest, trough, crossing and zero.
+        for t in [t_crest, t_trough, t_cross, t_zero] {
+            let (e_rgb, e_em) = grapple_aim_glow_eased(t);
+            let (l_rgb, l_em) = grapple_aim_glow(t);
+            for c in 0..3 {
+                assert!(
+                    (e_rgb[c] - l_rgb[c]).abs() < 1e-5,
+                    "t={t} rgb[{c}] eased {} vs legacy {}",
+                    e_rgb[c],
+                    l_rgb[c]
+                );
+                assert!(
+                    (e_em[c] - l_em[c]).abs() < 1e-5,
+                    "t={t} em[{c}] eased {} vs legacy {}",
+                    e_em[c],
+                    l_em[c]
+                );
+            }
+        }
+
+        // Crest equals the glow tuples, trough equals the base tuples, and
+        // t = 0 sits at the midpoint of base and glow.
+        let (rgb_hi, em_hi) = grapple_aim_glow_eased(t_crest);
+        let (rgb_lo, em_lo) = grapple_aim_glow_eased(t_trough);
+        let (rgb_mid, em_mid) = grapple_aim_glow_eased(t_zero);
+        for c in 0..3 {
+            assert!((rgb_hi[c] - GRAPPLE_AIM_GLOW_RGB[c]).abs() < 1e-5);
+            assert!((em_hi[c] - GRAPPLE_AIM_GLOW_EMISSIVE[c]).abs() < 1e-5);
+            assert!((rgb_lo[c] - GRAPPLE_AIM_BASE_RGB[c]).abs() < 1e-5);
+            assert!((em_lo[c] - GRAPPLE_AIM_BASE_EMISSIVE[c]).abs() < 1e-5);
+            let mid_rgb = 0.5 * (GRAPPLE_AIM_BASE_RGB[c] + GRAPPLE_AIM_GLOW_RGB[c]);
+            let mid_em = 0.5 * (GRAPPLE_AIM_BASE_EMISSIVE[c] + GRAPPLE_AIM_GLOW_EMISSIVE[c]);
+            assert!((rgb_mid[c] - mid_rgb).abs() < 1e-5, "rgb_mid {rgb_mid:?}");
+            assert!((em_mid[c] - mid_em).abs() < 1e-5, "em_mid {em_mid:?}");
+        }
+
+        let flatten = |rgb: [f32; 3], em: [f32; 3]| [rgb[0], rgb[1], rgb[2], em[0], em[1], em[2]];
+        let base = flatten(GRAPPLE_AIM_BASE_RGB, GRAPPLE_AIM_BASE_EMISSIVE);
+        let glow = flatten(GRAPPLE_AIM_GLOW_RGB, GRAPPLE_AIM_GLOW_EMISSIVE);
+
+        // Upper shoulder (sin ~ +0.707): smoothstep pulls toward the glow
+        // target per channel and stays bounded between base and glow.
+        let t_up = PI / 4.0 / rate;
+        let (ur, ue) = grapple_aim_glow_eased(t_up);
+        let (lr, le) = grapple_aim_glow(t_up);
+        let up_eased = flatten(ur, ue);
+        let up_legacy = flatten(lr, le);
+        for c in 0..6 {
+            let toward_glow = if glow[c] >= base[c] {
+                up_eased[c] >= up_legacy[c]
+            } else {
+                up_eased[c] <= up_legacy[c]
+            };
+            assert!(
+                toward_glow,
+                "upper shoulder c={c} eased {} vs legacy {}",
+                up_eased[c], up_legacy[c]
+            );
+            let lo = base[c].min(glow[c]) - 1e-5;
+            let hi = base[c].max(glow[c]) + 1e-5;
+            assert!(
+                up_eased[c] >= lo && up_eased[c] <= hi,
+                "upper shoulder c={c} {} out of [{lo}, {hi}]",
+                up_eased[c]
+            );
+        }
+
+        // Lower shoulder (sin ~ -0.707): smoothstep pulls the opposite way,
+        // toward the base, and stays bounded between base and glow.
+        let t_down = -PI / 4.0 / rate;
+        let (dr, de) = grapple_aim_glow_eased(t_down);
+        let (lr, le) = grapple_aim_glow(t_down);
+        let down_eased = flatten(dr, de);
+        let down_legacy = flatten(lr, le);
+        for c in 0..6 {
+            let toward_base = if glow[c] >= base[c] {
+                down_eased[c] <= down_legacy[c]
+            } else {
+                down_eased[c] >= down_legacy[c]
+            };
+            assert!(
+                toward_base,
+                "lower shoulder c={c} eased {} vs legacy {}",
+                down_eased[c], down_legacy[c]
+            );
+            let lo = base[c].min(glow[c]) - 1e-5;
+            let hi = base[c].max(glow[c]) + 1e-5;
+            assert!(
+                down_eased[c] >= lo && down_eased[c] <= hi,
+                "lower shoulder c={c} {} out of [{lo}, {hi}]",
+                down_eased[c]
+            );
+        }
+
+        // Non-finite time returns the base tuples exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (rgb, em) = grapple_aim_glow_eased(bad);
+            assert_eq!(rgb, GRAPPLE_AIM_BASE_RGB);
+            assert_eq!(em, GRAPPLE_AIM_BASE_EMISSIVE);
+        }
+
+        // Periodic with period TAU / rate.
+        let period = TAU / rate;
+        let (pr, pe) = grapple_aim_glow_eased(0.73);
+        let (qr, qe) = grapple_aim_glow_eased(0.73 + period);
+        for c in 0..3 {
+            assert!((pr[c] - qr[c]).abs() < 1e-4);
+            assert!((pe[c] - qe[c]).abs() < 1e-4);
+        }
+
+        // Sweep t 0..=100: finite positive, bounded per channel, deterministic.
+        for i in 0..=1000 {
+            let t = i as f32 * 0.1;
+            let (rgb, em) = grapple_aim_glow_eased(t);
+            let all = flatten(rgb, em);
+            for (c, v) in all.into_iter().enumerate() {
+                assert!(v.is_finite() && v > 0.0, "bad component {c}={v} at t={t}");
+                let lo = base[c].min(glow[c]) - 1e-5;
+                let hi = base[c].max(glow[c]) + 1e-5;
+                assert!(
+                    v >= lo && v <= hi,
+                    "component {c}={v} out of [{lo}, {hi}] at t={t}"
+                );
+            }
+            assert_eq!((rgb, em), grapple_aim_glow_eased(t));
+        }
     }
 
     #[test]
@@ -2908,6 +3133,233 @@ mod tests {
         }
         // Deterministic.
         assert_eq!(grapple_anchor_glow(1.234), grapple_anchor_glow(1.234));
+    }
+
+    #[test]
+    fn grapple_anchor_glow_eased_matches_legacy_and_bounds() {
+        let rate = GRAPPLE_ANCHOR_PULSE_RATE;
+        let t_crest = FRAC_PI_2 / rate;
+        let t_trough = 1.5 * PI / rate;
+        let t_cross = PI / rate;
+        let t_zero = 0.0f32;
+
+        // Parity with the legacy raw glow at crest, trough, crossing and zero.
+        for t in [t_crest, t_trough, t_cross, t_zero] {
+            let (e_rgb, e_em) = grapple_anchor_glow_eased(t);
+            let (l_rgb, l_em) = grapple_anchor_glow(t);
+            for c in 0..3 {
+                assert!(
+                    (e_rgb[c] - l_rgb[c]).abs() < 1e-5,
+                    "t={t} rgb[{c}] eased {} vs legacy {}",
+                    e_rgb[c],
+                    l_rgb[c]
+                );
+                assert!(
+                    (e_em[c] - l_em[c]).abs() < 1e-5,
+                    "t={t} em[{c}] eased {} vs legacy {}",
+                    e_em[c],
+                    l_em[c]
+                );
+            }
+        }
+
+        // Crest equals the glow tuples, trough equals the base tuples, and
+        // t = 0 sits at the midpoint of base and glow.
+        let (rgb_hi, em_hi) = grapple_anchor_glow_eased(t_crest);
+        let (rgb_lo, em_lo) = grapple_anchor_glow_eased(t_trough);
+        let (rgb_mid, em_mid) = grapple_anchor_glow_eased(t_zero);
+        for c in 0..3 {
+            assert!((rgb_hi[c] - GRAPPLE_ANCHOR_GLOW_RGB[c]).abs() < 1e-5);
+            assert!((em_hi[c] - GRAPPLE_ANCHOR_GLOW_EMISSIVE[c]).abs() < 1e-5);
+            assert!((rgb_lo[c] - GRAPPLE_ANCHOR_BASE_RGB[c]).abs() < 1e-5);
+            assert!((em_lo[c] - GRAPPLE_ANCHOR_BASE_EMISSIVE[c]).abs() < 1e-5);
+            let mid_rgb = 0.5 * (GRAPPLE_ANCHOR_BASE_RGB[c] + GRAPPLE_ANCHOR_GLOW_RGB[c]);
+            let mid_em = 0.5 * (GRAPPLE_ANCHOR_BASE_EMISSIVE[c] + GRAPPLE_ANCHOR_GLOW_EMISSIVE[c]);
+            assert!((rgb_mid[c] - mid_rgb).abs() < 1e-5, "rgb_mid {rgb_mid:?}");
+            assert!((em_mid[c] - mid_em).abs() < 1e-5, "em_mid {em_mid:?}");
+        }
+
+        let flatten = |rgb: [f32; 3], em: [f32; 3]| [rgb[0], rgb[1], rgb[2], em[0], em[1], em[2]];
+        let base = flatten(GRAPPLE_ANCHOR_BASE_RGB, GRAPPLE_ANCHOR_BASE_EMISSIVE);
+        let glow = flatten(GRAPPLE_ANCHOR_GLOW_RGB, GRAPPLE_ANCHOR_GLOW_EMISSIVE);
+
+        // Upper shoulder (sin ~ +0.707): smoothstep pulls toward the glow
+        // target per channel and stays bounded between base and glow.
+        let t_up = PI / 4.0 / rate;
+        let (ur, ue) = grapple_anchor_glow_eased(t_up);
+        let (lr, le) = grapple_anchor_glow(t_up);
+        let up_eased = flatten(ur, ue);
+        let up_legacy = flatten(lr, le);
+        for c in 0..6 {
+            let toward_glow = if glow[c] >= base[c] {
+                up_eased[c] >= up_legacy[c]
+            } else {
+                up_eased[c] <= up_legacy[c]
+            };
+            assert!(
+                toward_glow,
+                "upper shoulder c={c} eased {} vs legacy {}",
+                up_eased[c], up_legacy[c]
+            );
+            let lo = base[c].min(glow[c]) - 1e-5;
+            let hi = base[c].max(glow[c]) + 1e-5;
+            assert!(
+                up_eased[c] >= lo && up_eased[c] <= hi,
+                "upper shoulder c={c} {} out of [{lo}, {hi}]",
+                up_eased[c]
+            );
+        }
+
+        // Lower shoulder (sin ~ -0.707): smoothstep pulls the opposite way,
+        // toward the base, and stays bounded between base and glow.
+        let t_down = -PI / 4.0 / rate;
+        let (dr, de) = grapple_anchor_glow_eased(t_down);
+        let (lr, le) = grapple_anchor_glow(t_down);
+        let down_eased = flatten(dr, de);
+        let down_legacy = flatten(lr, le);
+        for c in 0..6 {
+            let toward_base = if glow[c] >= base[c] {
+                down_eased[c] <= down_legacy[c]
+            } else {
+                down_eased[c] >= down_legacy[c]
+            };
+            assert!(
+                toward_base,
+                "lower shoulder c={c} eased {} vs legacy {}",
+                down_eased[c], down_legacy[c]
+            );
+            let lo = base[c].min(glow[c]) - 1e-5;
+            let hi = base[c].max(glow[c]) + 1e-5;
+            assert!(
+                down_eased[c] >= lo && down_eased[c] <= hi,
+                "lower shoulder c={c} {} out of [{lo}, {hi}]",
+                down_eased[c]
+            );
+        }
+
+        // Non-finite time returns the base tuples exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (rgb, em) = grapple_anchor_glow_eased(bad);
+            assert_eq!(rgb, GRAPPLE_ANCHOR_BASE_RGB);
+            assert_eq!(em, GRAPPLE_ANCHOR_BASE_EMISSIVE);
+        }
+
+        // Periodic with period TAU / rate.
+        let period = TAU / rate;
+        let (pr, pe) = grapple_anchor_glow_eased(0.73);
+        let (qr, qe) = grapple_anchor_glow_eased(0.73 + period);
+        for c in 0..3 {
+            assert!((pr[c] - qr[c]).abs() < 1e-4);
+            assert!((pe[c] - qe[c]).abs() < 1e-4);
+        }
+
+        // Sweep t 0..=120: finite positive, bounded per channel, deterministic.
+        for i in 0..=1200 {
+            let t = i as f32 * 0.1;
+            let (rgb, em) = grapple_anchor_glow_eased(t);
+            let all = flatten(rgb, em);
+            for (c, v) in all.into_iter().enumerate() {
+                assert!(v.is_finite() && v > 0.0, "bad component {c}={v} at t={t}");
+                let lo = base[c].min(glow[c]) - 1e-5;
+                let hi = base[c].max(glow[c]) + 1e-5;
+                assert!(
+                    v >= lo && v <= hi,
+                    "component {c}={v} out of [{lo}, {hi}] at t={t}"
+                );
+            }
+            assert_eq!((rgb, em), grapple_anchor_glow_eased(t));
+        }
+    }
+
+    #[test]
+    fn grapple_glow_eased_runtime_composes_with_eased_glow_boost() {
+        let aim_peak = 1.0 + GRAPPLE_AIM_APPEAR_GLOW_AMP;
+        let anchor_peak = 1.0 + GRAPPLE_ANCHOR_ATTACH_GLOW_AMP;
+        assert!((grapple_aim_appear_glow_eased(0.0) - aim_peak).abs() < 1e-5);
+        assert_eq!(grapple_aim_appear_glow_eased(GRAPPLE_AIM_APPEAR_POP_S), 1.0);
+        assert!((grapple_anchor_attach_glow_eased(0.0) - anchor_peak).abs() < 1e-5);
+        assert_eq!(
+            grapple_anchor_attach_glow_eased(GRAPPLE_ANCHOR_ATTACH_POP_S),
+            1.0
+        );
+
+        let aim_settled_boost = grapple_aim_appear_glow_eased(GRAPPLE_AIM_APPEAR_POP_S * 1.5);
+        let aim_peak_boost = grapple_aim_appear_glow_eased(0.0);
+        let anchor_settled_boost =
+            grapple_anchor_attach_glow_eased(GRAPPLE_ANCHOR_ATTACH_POP_S * 1.5);
+        let anchor_peak_boost = grapple_anchor_attach_glow_eased(0.0);
+        assert_eq!(aim_settled_boost, 1.0);
+        assert_eq!(anchor_settled_boost, 1.0);
+
+        for i in 0..=800 {
+            let t = i as f32 * 0.1;
+            let (aim_rgb, aim_em) = grapple_aim_glow_eased(t);
+            let (anchor_rgb, anchor_em) = grapple_anchor_glow_eased(t);
+            for c in 0..3 {
+                // Settled boost is exactly 1.0: composed channels equal the
+                // eased glow channels exactly.
+                let settled_aim_rgb = aim_rgb[c] * aim_settled_boost;
+                let settled_aim_em = aim_em[c] * aim_settled_boost;
+                assert_eq!(settled_aim_rgb, aim_rgb[c]);
+                assert_eq!(settled_aim_em, aim_em[c]);
+                let settled_anchor_rgb = anchor_rgb[c] * anchor_settled_boost;
+                let settled_anchor_em = anchor_em[c] * anchor_settled_boost;
+                assert_eq!(settled_anchor_rgb, anchor_rgb[c]);
+                assert_eq!(settled_anchor_em, anchor_em[c]);
+
+                // Peak boost equals 1 + AMP: composed channels equal eased
+                // glow * (1 + AMP) within 1e-5.
+                let peak_aim_rgb = aim_rgb[c] * aim_peak_boost;
+                let peak_aim_em = aim_em[c] * aim_peak_boost;
+                assert!((peak_aim_rgb - aim_rgb[c] * aim_peak).abs() < 1e-5);
+                assert!((peak_aim_em - aim_em[c] * aim_peak).abs() < 1e-5);
+                let peak_anchor_rgb = anchor_rgb[c] * anchor_peak_boost;
+                let peak_anchor_em = anchor_em[c] * anchor_peak_boost;
+                assert!((peak_anchor_rgb - anchor_rgb[c] * anchor_peak).abs() < 1e-5);
+                assert!((peak_anchor_em - anchor_em[c] * anchor_peak).abs() < 1e-5);
+
+                for v in [
+                    settled_aim_rgb,
+                    settled_aim_em,
+                    peak_aim_rgb,
+                    peak_aim_em,
+                    settled_anchor_rgb,
+                    settled_anchor_em,
+                    peak_anchor_rgb,
+                    peak_anchor_em,
+                ] {
+                    assert!(
+                        v.is_finite() && v > 0.0,
+                        "bad composed channel {v} at t={t} c={c}"
+                    );
+                }
+            }
+            // Determinism.
+            assert_eq!((aim_rgb, aim_em), grapple_aim_glow_eased(t));
+            assert_eq!((anchor_rgb, anchor_em), grapple_anchor_glow_eased(t));
+        }
+
+        // Legacy raw glow helpers still return legacy crest/trough values.
+        let (lr, le) = grapple_aim_glow(FRAC_PI_2 / GRAPPLE_AIM_PULSE_RATE);
+        for c in 0..3 {
+            assert!((lr[c] - GRAPPLE_AIM_GLOW_RGB[c]).abs() < 1e-5);
+            assert!((le[c] - GRAPPLE_AIM_GLOW_EMISSIVE[c]).abs() < 1e-5);
+        }
+        let (lr, le) = grapple_aim_glow(1.5 * PI / GRAPPLE_AIM_PULSE_RATE);
+        for c in 0..3 {
+            assert!((lr[c] - GRAPPLE_AIM_BASE_RGB[c]).abs() < 1e-5);
+            assert!((le[c] - GRAPPLE_AIM_BASE_EMISSIVE[c]).abs() < 1e-5);
+        }
+        let (lr, le) = grapple_anchor_glow(FRAC_PI_2 / GRAPPLE_ANCHOR_PULSE_RATE);
+        for c in 0..3 {
+            assert!((lr[c] - GRAPPLE_ANCHOR_GLOW_RGB[c]).abs() < 1e-5);
+            assert!((le[c] - GRAPPLE_ANCHOR_GLOW_EMISSIVE[c]).abs() < 1e-5);
+        }
+        let (lr, le) = grapple_anchor_glow(1.5 * PI / GRAPPLE_ANCHOR_PULSE_RATE);
+        for c in 0..3 {
+            assert!((lr[c] - GRAPPLE_ANCHOR_BASE_RGB[c]).abs() < 1e-5);
+            assert!((le[c] - GRAPPLE_ANCHOR_BASE_EMISSIVE[c]).abs() < 1e-5);
+        }
     }
 
     #[test]
