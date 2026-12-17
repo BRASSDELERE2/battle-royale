@@ -66,7 +66,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `Shift` | sprint |
 | `C` | slide |
 | Right mouse or `F` | grapple (hold) |
-| Left mouse | fire |
+| Left mouse / gamepad RT (RB) | fire (automatic weapons also fire while held since #1151; semi-auto fires on press only) |
 | `R` | reload (server-synced per-weapon timer; running a magazine dry auto-reloads; manual reload is ignored while dead since #1128 and an in-flight reload timer is cancelled on death since #1132) |
 | `F1` | netcode debug overlay (gameplay only — ignored while any menu screen is open since #1149) |
 | `F2` / `F3` / `F4` | quality preset / anti-aliasing mode / sharpening |
@@ -113,7 +113,10 @@ overlay itself now lists the controller bindings too (#1124): the 7-line
 the final `gfx:` line unchanged and inserts two fixed gamepad lines
 immediately before `gfx:`: `pad: LeftStick move  RightStick look  RB fire
   LB grapple  LT sprint  A jump  B slide  X reload  Y pick up` and `pad:
-D-pad Left/Right cycle weapons  Select scoreboard  Start help`. Since
+D-pad Left/Right cycle weapons  Select scoreboard  Start help`. The fixed
+`RB fire` label is unchanged; since #1151 holding gamepad RT also sustains
+automatic fire for automatic weapons (semi-auto still fires only on press;
+see the #1151 entry below). Since
 #1139 its pointer line starts `click: lock mouse (or pad A)  Esc:
 unlock`, so controller players see that gamepad South (A) also
 locks/recaptures the pointer; the rest of line 3 and lines 0-2/4-6 are
@@ -1064,6 +1067,41 @@ flips, a menu-open press preserves visibility and the close plus gameplay
 press flips back) added; existing tests unchanged; 1096 tests at merge
 (1095 baseline + 1; rebased onto dfee5ad).
 
+Gamepad trigger held auto-fire for automatic weapons (#1151):
+`crates/client/src/game.rs` bug fix: gamepad RightTrigger was sampled only
+as a just-pressed edge (`pad_fire_edge`), and `want_fire` checked only
+`mouse.pressed(MouseButton::Left)` for automatic weapons, so holding RT with
+an automatic weapon (e.g. the default rifle, `automatic: true`) fired one
+shot per trigger press instead of sustained automatic fire; mouse and
+semi-auto behavior were unchanged. Adds documented public pure
+`fire_wanted(fire_edge: bool, automatic: bool, mouse_held: bool, pad_held:
+bool) -> bool` (~lines 2583-2585, right after `reload_audio_transition`):
+returns `fire_edge || (automatic && (mouse_held || pad_held))`. A fresh edge
+always wants to fire (subject to the existing cooldown/ammo/reload/alive/
+pointer-lock gates); automatic weapons also fire while mouse LMB or gamepad
+RT is held; semi-auto ignores both holds; dry-fire uses only `fire_edge`
+(via `dry_fire_edge`), so holding an automatic trigger on an empty or
+reloading weapon stays silent. Runtime wiring in `fixed_tick`: input
+sampling (~lines 3092-3126) adds `let mut pad_fire_held = false;` beside
+`pad_fire_edge` and inside the gamepad block sets `pad_fire_held =
+pad.pressed(GamepadButton::RightTrigger) ||
+pad.get(GamepadButton::RightTrigger).unwrap_or(0.0) > 0.3` (digital-or-
+analog, mirroring sprint LT), with both `pad_fire_edge` and `pad_fire_held`
+cleared while dead and while `menu_open`; the fire block (~lines 3297-3315)
+computes `let fire_edge = mouse.just_pressed(MouseButton::Left) ||
+pad_fire_edge;` and `let want_fire = fire_wanted(fire_edge,
+local.weapon.automatic, mouse.pressed(MouseButton::Left), pad_fire_held);`
+before the unchanged `cam.locked` / alive / cooldown / reload / `ammo > 0`
+gates, and the dry-fire block (~line 3434) still receives only `fire_edge`.
+Fire comment and module-header gamepad action docs (~lines 399-407)
+updated. Test `fire_wanted_holds_automatic_on_gamepad` (~line 12120: edge
+truth table; semi-auto ignores all holds; automatic pad/mouse hold cases;
+determinism across all 16 input combinations; 4-tick held-RT simulation
+yields 4 fire requests, held mouse 4, semi-auto 1; edge false + RT held
+wants fire but `dry_fire_edge` is false so dry-fire stays silent) added;
+existing tests unchanged; 1097 tests at merge (1096 baseline + 1; rebased
+onto 31fc05e).
+
 ### Test matrices and knobs
 
 ```sh
@@ -1325,7 +1363,9 @@ Working, in the current build:
   mouse-wheel weapon cycling, the in-game F2/F3/F4/F5/F6 graphics hotkeys
   (quality, AA, CAS, wireframe, fog), F7 mute, F8 audio debug, F10 HUD
   toggle, F11 fullscreen, and F12: screenshot) plus the gamepad mapping
-  (sticks move/look, RB fire tap, LB grapple, LT sprint, A jump, B slide)
+  (sticks move/look, RB fire tap (the label still says `RB fire (tap)`;
+  holding RT now also auto-fires automatic weapons since #1151), LB
+  grapple, LT sprint, A jump, B slide)
   and the fixed gamepad actions line (`Gamepad actions: X reload / Y pick
   up / D-pad Left/Right cycle weapons`, right after the gamepad mapping
   entry) plus the gamepad menus line (`Gamepad menus: D-pad navigate /

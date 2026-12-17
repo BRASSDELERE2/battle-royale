@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1149)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1151)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9731,6 +9731,40 @@
   gameplay press flips, a menu-open press preserves visibility and close
   plus gameplay press flips back) added; existing tests unchanged; 1096
   tests at merge (1095 baseline + 1; rebased onto dfee5ad).
+- **Gamepad trigger hold auto-fire for automatic weapons (#1151)**:
+  `game.rs` bug fix: gamepad RightTrigger was sampled only as a
+  just-pressed edge (`pad_fire_edge`), and `want_fire` checked only
+  `mouse.pressed(MouseButton::Left)` for automatic weapons, so holding RT
+  with an automatic weapon (default rifle `automatic: true`) fired one shot
+  per trigger press instead of sustained automatic fire; mouse and
+  semi-auto behavior unchanged. Adds documented public pure
+  `fire_wanted(fire_edge: bool, automatic: bool, mouse_held: bool,
+  pad_held: bool) -> bool` (~lines 2583-2585, right after
+  `reload_audio_transition`): returns `fire_edge || (automatic &&
+  (mouse_held || pad_held))`. A fresh edge always wants to fire (subject to
+  the existing cooldown/ammo/reload/alive/pointer-lock gates); automatic
+  weapons also fire while mouse LMB or gamepad RT is held; semi-auto
+  ignores both holds; dry-fire uses only `fire_edge` via `dry_fire_edge`,
+  so holding an automatic trigger on an empty or reloading weapon stays
+  silent. `fixed_tick` input sampling (~lines 3092-3126) adds
+  `let mut pad_fire_held = false;` beside `pad_fire_edge` and sets
+  `pad_fire_held = pad.pressed(GamepadButton::RightTrigger) ||
+  pad.get(GamepadButton::RightTrigger).unwrap_or(0.0) > 0.3`
+  (digital-or-analog, mirroring sprint) inside the gamepad block, clearing
+  both `pad_fire_edge` and `pad_fire_held` while dead and while
+  `menu_open`; the fire block (~lines 3297-3315) computes `let fire_edge =
+  mouse.just_pressed(MouseButton::Left) || pad_fire_edge;` and `let
+  want_fire = fire_wanted(fire_edge, local.weapon.automatic,
+  mouse.pressed(MouseButton::Left), pad_fire_held);` before the unchanged
+  `cam.locked` / alive / cooldown / reload / `ammo > 0` gates, and the
+  dry-fire block (~line 3434) still receives only `fire_edge`. Fire comment
+  and module-header gamepad action docs (~lines 399-407) updated. Test
+  `fire_wanted_holds_automatic_on_gamepad` (~line 12120: edge truth table;
+  semi-auto ignores all holds; automatic pad/mouse hold cases; determinism
+  across all 16 input combinations; 4-tick held-RT simulation yields 4 fire
+  requests, held mouse 4, semi-auto 1; edge false + RT held wants fire but
+  `dry_fire_edge` is false so dry-fire stays silent) added; existing tests
+  unchanged; 1097 tests at merge (1096 baseline + 1; rebased onto 31fc05e).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
