@@ -19,13 +19,20 @@
 //! [`health_line_color_at`] helpers keep the static 6.0 rad/s low-health
 //! pulse for compatibility and tests); the shield fill also pulses
 //! deep-blue to bright-cyan when shield is low, see [`shield_fill_color`],
-//! and a fresh shield hit's flash colour breathes while it decays, pulsing
-//! each sRGB channel between [`SHIELD_FLASH_COLOR`] (trough) and
-//! [`SHIELD_FLASH_PULSE_COLOR`] (icy crest) at
+//! and at runtime its low-shield pulse tempo accelerates with urgency via
+//! [`shield_low_pulse_rate_rad_per_s`] from [`SHIELD_PULSE_RAD_PER_S`]
+//! (6.0 rad/s, ~1.05 s per cycle) at the threshold toward
+//! [`SHIELD_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s, ~0.70 s per cycle) near
+//! empty shield through [`shield_fill_color_urgent_at`] (the legacy
+//! [`shield_fill_color_at`] keeps the static 6.0 rad/s low-shield pulse for
+//! compatibility and tests), and a fresh shield hit's flash colour breathes
+//! while it decays, pulsing each sRGB channel between [`SHIELD_FLASH_COLOR`]
+//! (trough) and [`SHIELD_FLASH_PULSE_COLOR`] (icy crest) at
 //! [`SHIELD_FLASH_PULSE_RAD_PER_S`] (10 rad/s, ~0.63 s) via the pure guarded
-//! [`shield_flash_tint_at`] helper; [`shield_fill_color_at`] uses that pulse
-//! when the normalized flash exceeds `SHIELD_FLASH_TINT_MIN` and otherwise
-//! delegates to the unchanged [`shield_fill_color`]),
+//! [`shield_flash_tint_at`] helper; the `shield_fill_color_at` /
+//! `shield_fill_color_urgent_at` helpers use that pulse when the normalized
+//! flash exceeds `SHIELD_FLASH_TINT_MIN` and otherwise fall back to the
+//! low-shield / normal fill colour),
 //! ammo counter +
 //! reload bar, dynamic spread crosshair (ticks tint red-orange while the
 //! aim ray intersects a live enemy, and that enemy-target tint gently
@@ -113,7 +120,13 @@
 //! rad/s, ~1.05 s per cycle) at the threshold rising to
 //! [`HEALTH_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s, ~0.70 s per cycle) near
 //! death, so the bar and readout throb in step with the vignette pulse and
-//! LowHealth audio warning. The eased `vignette_rgba_eased` /
+//! LowHealth audio warning. The shield fill follows the same pattern through
+//! [`shield_fill_color_urgent_at`] and
+//! [`shield_low_pulse_rate_rad_per_s`]: base [`SHIELD_PULSE_RAD_PER_S`] (6.0
+//! rad/s, ~1.05 s per cycle) at the [`SHIELD_LOW_FRAC`] threshold rising to
+//! [`SHIELD_LOW_PULSE_URGENT_RAD_PER_S`] (9.0 rad/s, ~0.70 s per cycle) near
+//! empty shield, while a fresh shield-hit flash pulse stays at
+//! [`SHIELD_FLASH_PULSE_RAD_PER_S`]. The eased `vignette_rgba_eased` /
 //! `vignette_alpha_eased` / [`vignette_red_tint_eased`] twins and the legacy
 //! pure display helpers remain unchanged for compatibility and tests.
 //!
@@ -1112,8 +1125,8 @@ const SHIELD_FLASH_DECAY_PER_S: f32 = 2.5;
 const SHIELD_HIT_DROP: f32 = 0.5;
 /// Shield fill: fresh shield-hit flash threshold compared at runtime against
 /// the eased display weight ([`hud_flash_weight_eased`] of `shield_flash`);
-/// above this [`shield_fill_color_at`] / [`shield_fill_color`] show the
-/// pulsing flash tint.
+/// above this [`shield_fill_color_at`] / [`shield_fill_color_urgent_at`] /
+/// [`shield_fill_color`] show the pulsing flash tint.
 const SHIELD_FLASH_TINT_MIN: f32 = 0.05;
 const SHIELD_COLOR: Color = Color::srgb(0.35, 0.75, 1.0);
 const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
@@ -1121,7 +1134,8 @@ const SHIELD_FLASH_COLOR: Color = Color::srgb(0.55, 0.85, 1.0);
 /// the eased runtime display weight (`hud_flash_weight_eased(shield_flash)`)
 /// exceeds `SHIELD_FLASH_TINT_MIN` the shield fill breathes per sRGB
 /// channel between [`SHIELD_FLASH_COLOR`] (trough) and this colour (crest)
-/// via [`shield_flash_tint_at`] and [`shield_fill_color_at`].
+/// via [`shield_flash_tint_at`], [`shield_fill_color_at`] and
+/// [`shield_fill_color_urgent_at`].
 pub const SHIELD_FLASH_PULSE_COLOR: Color = Color::srgb(0.78, 0.94, 1.0);
 /// Angular rate (radians per second) of the fresh shield-hit flash pulse:
 /// ~0.63 s per cycle at 10 rad/s (`TAU / 10.0`).
@@ -1129,15 +1143,36 @@ pub const SHIELD_FLASH_PULSE_RAD_PER_S: f32 = 10.0;
 const SHIELD_GHOST_COLOR: Color = Color::srgb(0.82, 0.95, 1.0);
 /// Low-shield warning threshold as a fraction of max shield: when shield is
 /// above 0 and at or below a quarter, the shield fill pulses to echo the
-/// low-ammo warning.
+/// low-ammo warning. At runtime the pulse tempo accelerates as shield drains
+/// from this threshold (base [`SHIELD_PULSE_RAD_PER_S`], 6.0 rad/s) toward
+/// empty shield ([`SHIELD_LOW_PULSE_URGENT_RAD_PER_S`], 9.0 rad/s) via
+/// [`shield_low_pulse_rate_rad_per_s`] / [`shield_fill_color_urgent_at`].
 pub const SHIELD_LOW_FRAC: f32 = 0.25;
 /// Shield fill: deep blue at the resting (dark) end of the low-shield pulse.
 const SHIELD_LOW_COLOR: Color = Color::srgb(0.20, 0.50, 0.95);
-/// Shield fill: brighter cyan-white at the peak of the low-shield pulse.
+/// Shield fill: brighter cyan-white at the peak of the low-shield pulse; the
+/// pulse tempo between this crest and [`SHIELD_LOW_COLOR`] accelerates from
+/// [`SHIELD_PULSE_RAD_PER_S`] toward [`SHIELD_LOW_PULSE_URGENT_RAD_PER_S`]
+/// as shield drains.
 const SHIELD_LOW_PULSE_COLOR: Color = Color::srgb(0.55, 0.84, 1.0);
-/// Angular rate (radians per second) of the low-shield bar pulse: one full
-/// deep-blue -> bright-cyan -> deep-blue cycle takes `2*PI / 6.0` (~1.05 s).
+/// Angular rate (radians per second) of the low-shield bar pulse at the
+/// [`SHIELD_LOW_FRAC`] threshold: one full deep-blue -> bright-cyan ->
+/// deep-blue cycle takes `2*PI / 6.0` (~1.05 s). Runtime `update_hud`
+/// accelerates the pulse as shield drains toward
+/// [`SHIELD_LOW_PULSE_URGENT_RAD_PER_S`] via
+/// [`shield_low_pulse_rate_rad_per_s`] (in step with the accelerating
+/// low-health bar/readout/vignette urgency); outside the low-shield band (and
+/// for invalid input) the pulse phase stays at this base rate. The legacy
+/// [`shield_fill_color_at`] / [`shield_fill_color`] helpers keep this fixed
+/// tempo for compatibility and tests.
 const SHIELD_PULSE_RAD_PER_S: f32 = 6.0;
+/// Urgent angular rate (radians per second) of the low-shield bar pulse near
+/// empty shield: 9.0 rad/s (50% faster than [`SHIELD_PULSE_RAD_PER_S`],
+/// ~0.70 s per cycle), so the shield fill throbs faster as shield approaches
+/// zero, in step with the accelerating low-health bar/readout/vignette
+/// urgency. Reached through [`shield_low_pulse_rate_rad_per_s`] using the
+/// cubic smoothstep urgency depth as shield drains below [`SHIELD_LOW_FRAC`].
+pub const SHIELD_LOW_PULSE_URGENT_RAD_PER_S: f32 = 9.0;
 /// Health fill: fresh damage flash threshold compared at runtime against the
 /// eased display weight ([`hud_flash_weight_eased`] of the linearly decaying
 /// raw hit flash); while it is above this the health fill shows the
@@ -3374,6 +3409,33 @@ pub fn health_low_pulse_rate_rad_per_s(hp_frac: f32) -> f32 {
     }
     let depth = low_health_depth_eased(hp_frac);
     HEALTH_PULSE_RAD_PER_S + (HEALTH_LOW_PULSE_URGENT_RAD_PER_S - HEALTH_PULSE_RAD_PER_S) * depth
+}
+
+/// Angular rate (radians per second) of the low-shield shield bar pulse at
+/// shield fraction `shield_frac`, accelerating with urgency as shield drains.
+///
+/// Returns [`SHIELD_PULSE_RAD_PER_S`] (6.0, the legacy base rate) exactly for
+/// non-finite input, at or below zero shield, at the [`SHIELD_LOW_FRAC`]
+/// threshold (urgency depth zero there) and above it (empty, invalid or
+/// outside the low-shield band: the pulse phase stays at the base tempo).
+/// Inside the low-shield band (`0.0 < f < SHIELD_LOW_FRAC`) the rate is
+/// `SHIELD_PULSE_RAD_PER_S + (SHIELD_LOW_PULSE_URGENT_RAD_PER_S -
+/// SHIELD_PULSE_RAD_PER_S) * depth` (= `6.0 + 3.0 * depth`), where
+/// `d = (1.0 - (f / SHIELD_LOW_FRAC).clamp(0.0, 1.0))` and
+/// `depth = d * d * (3.0 - 2.0 * d)` is the cubic smoothstep urgency depth:
+/// continuous at the threshold (depth zero), `0.75 * SHIELD_LOW_FRAC` ->
+/// `6.46875`, `0.5 * SHIELD_LOW_FRAC` -> `7.5`, `0.25 * SHIELD_LOW_FRAC` ->
+/// `8.53125`, approaching `9.0` near empty shield. Always bounded `6.0..=9.0`,
+/// non-increasing as `shield_frac` rises (faster as shield falls), finite,
+/// deterministic and pure. Runtime `update_hud` uses this through
+/// [`shield_fill_color_urgent_at`].
+pub fn shield_low_pulse_rate_rad_per_s(shield_frac: f32) -> f32 {
+    if !shield_frac.is_finite() || shield_frac <= 0.0 || shield_frac > SHIELD_LOW_FRAC {
+        return SHIELD_PULSE_RAD_PER_S;
+    }
+    let d = 1.0 - (shield_frac / SHIELD_LOW_FRAC).clamp(0.0, 1.0);
+    let s = d * d * (3.0 - 2.0 * d);
+    SHIELD_PULSE_RAD_PER_S + (SHIELD_LOW_PULSE_URGENT_RAD_PER_S - SHIELD_PULSE_RAD_PER_S) * s
 }
 
 /// Red vignette alpha: damage flash decays in `flash`; below the low-HP
@@ -6814,13 +6876,17 @@ pub fn shield_flash_tint_at(t: f32) -> Color {
     )
 }
 
-/// Shield fill colour with a breathing fresh-hit flash: normalizes
-/// `shield_flash` exactly like [`shield_fill_color`] (non-finite -> 0.0,
-/// clamp 0..=1); while it exceeds `SHIELD_FLASH_TINT_MIN` returns
-/// [`shield_flash_tint_at`]`(t)` (the pulsing flash colour), otherwise
-/// delegates to the unchanged [`shield_fill_color`]`(shield_frac, flash,
-/// t)` so the low-shield breathing pulse and normal colour are preserved
-/// exactly. Always opaque, finite, deterministic. Pure.
+/// Shield fill colour with a breathing fresh-hit flash and the legacy
+/// static-tempo low-shield pulse: normalizes `shield_flash` exactly like
+/// [`shield_fill_color`] (non-finite -> 0.0, clamp 0..=1); while it exceeds
+/// `SHIELD_FLASH_TINT_MIN` returns [`shield_flash_tint_at`]`(t)` (the
+/// pulsing flash colour), otherwise delegates to the unchanged
+/// [`shield_fill_color`]`(shield_frac, flash, t)` so the low-shield
+/// breathing pulse and normal colour are preserved exactly. Always opaque,
+/// finite, deterministic. Pure. Compatibility helper kept unchanged for
+/// compatibility and tests; runtime `update_hud` uses
+/// [`shield_fill_color_urgent_at`].
+#[allow(dead_code)] // legacy static-tempo runtime helper kept for compatibility and tests; runtime uses shield_fill_color_urgent_at
 pub fn shield_fill_color_at(shield_frac: f32, shield_flash: f32, t: f32) -> Color {
     let flash = if shield_flash.is_finite() {
         shield_flash.clamp(0.0, 1.0)
@@ -6831,6 +6897,51 @@ pub fn shield_fill_color_at(shield_frac: f32, shield_flash: f32, t: f32) -> Colo
         return shield_flash_tint_at(t);
     }
     shield_fill_color(shield_frac, flash, t)
+}
+
+/// Shield bar fill colour with a breathing fresh-hit flash and an urgent,
+/// accelerating low-shield pulse: normalizes `shield_flash` exactly like
+/// [`shield_fill_color_at`] (non-finite -> 0.0, clamp 0..=1); while it
+/// exceeds `SHIELD_FLASH_TINT_MIN` returns [`shield_flash_tint_at`]`(t)`
+/// unchanged (the fresh-hit flash pulse stays at
+/// [`SHIELD_FLASH_PULSE_RAD_PER_S`] and is not urgency-warped). Otherwise
+/// mirrors [`shield_fill_color`]`(shield_frac, flash, t)` sanitisation and
+/// branches (non-finite fraction -> full 1.0, clamp 0..=1; empty shield
+/// `f <= 0.0` or above [`SHIELD_LOW_FRAC`] -> normal [`SHIELD_COLOR`]),
+/// except the low-shield pulse phase uses
+/// [`shield_low_pulse_rate_rad_per_s`]`(f)` so `s = 0.5 + 0.5 * sin(t *
+/// rate)` accelerates from 6.0 rad/s at the threshold toward 9.0 rad/s near
+/// empty shield in step with the low-health bar/readout/vignette urgency.
+/// Identical to [`shield_fill_color_at`] outside the low-shield band and for
+/// non-finite inputs; at t = 0 the low band starts at the channel midpoint.
+/// Always opaque, finite, deterministic. Pure.
+pub fn shield_fill_color_urgent_at(shield_frac: f32, shield_flash: f32, t: f32) -> Color {
+    let flash = if shield_flash.is_finite() {
+        shield_flash.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if flash > SHIELD_FLASH_TINT_MIN {
+        return shield_flash_tint_at(t);
+    }
+    let f = if shield_frac.is_finite() {
+        shield_frac.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if f <= 0.0 || f > SHIELD_LOW_FRAC {
+        return SHIELD_COLOR;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let s = 0.5 + 0.5 * (tt * shield_low_pulse_rate_rad_per_s(f)).sin();
+    let lo = SHIELD_LOW_COLOR.to_srgba();
+    let hi = SHIELD_LOW_PULSE_COLOR.to_srgba();
+    Color::srgba(
+        lo.red + (hi.red - lo.red) * s,
+        lo.green + (hi.green - lo.green) * s,
+        lo.blue + (hi.blue - lo.blue) * s,
+        1.0,
+    )
 }
 
 /// Health fill colour for the HUD bar:
@@ -8641,10 +8752,13 @@ fn update_hud(
     let hp_color = health_fill_color_urgent_at(hp_frac, hp_flash, t);
     // Shield fill breathes icy blue to icy-white while a shield hit is fresh
     // (eased display weight sh_flash above SHIELD_FLASH_TINT_MIN, so a raw
-    // flash of 0.1 settles early); otherwise it pulses deep-blue to
-    // bright-cyan when shield is low and settles back to the spawn colour
-    // SHIELD_COLOR.
-    let shield_color = shield_fill_color_at(sh_frac, sh_flash, t);
+    // flash of 0.1 settles early; the fresh-hit flash pulse stays at 10 rad/s
+    // SHIELD_FLASH_PULSE_RAD_PER_S, not urgency-warped); otherwise it pulses
+    // deep-blue to bright-cyan when shield is low and settles back to the
+    // spawn colour SHIELD_COLOR. That low-shield pulse tempo accelerates as
+    // shield drains via shield_low_pulse_rate_rad_per_s (6.0 -> 9.0 rad/s),
+    // in step with the accelerating low-health bar/readout/vignette urgency.
+    let shield_color = shield_fill_color_urgent_at(sh_frac, sh_flash, t);
     // The ammo-panel bar fill heats up along the cubic smoothstep-eased
     // reload colour ramp while reloading (zero slope at empty/full progress),
     // synced with the crosshair reload bar.
@@ -24685,6 +24799,205 @@ mod tests {
             !srgba_close(SHIELD_LOW_COLOR, SHIELD_FLASH_COLOR, 1e-6),
             "low-shield trough should differ from hit flash"
         );
+    }
+
+    #[test]
+    fn shield_low_pulse_rate_eases_with_urgency() {
+        let base = SHIELD_PULSE_RAD_PER_S;
+        let urgent = SHIELD_LOW_PULSE_URGENT_RAD_PER_S;
+        let low = SHIELD_LOW_FRAC;
+        assert!((base - 6.0).abs() <= 1e-6, "base={base}");
+        assert!((urgent - 9.0).abs() <= 1e-6, "urgent={urgent}");
+        assert!(urgent > base, "urgent={urgent} base={base}");
+        assert!((low - 0.25).abs() <= 1e-6, "low={low}");
+        // Non-finite, empty and over-threshold inputs keep the base rate.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let r = shield_low_pulse_rate_rad_per_s(bad);
+            assert_eq!(r, base, "bad={bad}");
+        }
+        for shield in [0.0f32, -0.1] {
+            let r = shield_low_pulse_rate_rad_per_s(shield);
+            assert_eq!(r, base, "shield={shield}");
+        }
+        for shield in [low + 0.01, 0.5, 1.0] {
+            let r = shield_low_pulse_rate_rad_per_s(shield);
+            assert_eq!(r, base, "shield={shield}");
+        }
+        // At the inclusive threshold the urgency depth is zero -> base rate.
+        let at_threshold = shield_low_pulse_rate_rad_per_s(low);
+        assert!((at_threshold - base).abs() <= 1e-6, "at={at_threshold}");
+        // Low band: cubic smoothstep ease from base toward urgent.
+        let r75 = shield_low_pulse_rate_rad_per_s(low * 0.75);
+        assert!((r75 - 6.46875).abs() <= 1e-5, "r75={r75}");
+        let r50 = shield_low_pulse_rate_rad_per_s(low * 0.5);
+        assert!((r50 - 7.5).abs() <= 1e-5, "r50={r50}");
+        let r25 = shield_low_pulse_rate_rad_per_s(low * 0.25);
+        assert!((r25 - 8.53125).abs() <= 1e-5, "r25={r25}");
+        let near_empty = shield_low_pulse_rate_rad_per_s(low * 0.01);
+        assert!(
+            near_empty >= urgent - 1e-2 && near_empty <= urgent + 1e-6,
+            "near_empty={near_empty}"
+        );
+        // Sweep the low band: finite, bounded, non-increasing as shield rises.
+        let mut prev = f32::INFINITY;
+        for i in 1..=100 {
+            let shield = low * i as f32 / 100.0;
+            let r = shield_low_pulse_rate_rad_per_s(shield);
+            assert!(r.is_finite(), "shield={shield} r={r}");
+            assert!(
+                r >= base - 1e-5 && r <= urgent + 1e-5,
+                "shield={shield} r={r}"
+            );
+            assert!(
+                r <= prev + 1e-6,
+                "shield={shield} r={r} rose above prev={prev}"
+            );
+            prev = r;
+        }
+        // Deterministic.
+        let a = shield_low_pulse_rate_rad_per_s(low * 0.37);
+        let b = shield_low_pulse_rate_rad_per_s(low * 0.37);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn shield_fill_color_urgent_matches_base_and_pulses_faster_when_low() {
+        use std::f32::consts::PI;
+        let low = SHIELD_LOW_FRAC;
+        let base = SHIELD_PULSE_RAD_PER_S;
+        let crest_t = PI / (2.0 * base);
+        let deep = low * 0.25;
+        let mid = low * 0.5;
+        // Parity outside the low-shield band, at the threshold and for
+        // non-finite fractions.
+        for frac in [
+            0.0f32,
+            -0.1,
+            low,
+            low + 0.01,
+            low * 1.5,
+            1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for t in [0.0f32, 0.31, crest_t] {
+                let urgent = shield_fill_color_urgent_at(frac, 0.0, t);
+                let legacy = shield_fill_color_at(frac, 0.0, t);
+                assert!(
+                    srgba_close(urgent, legacy, 1e-6),
+                    "frac={frac} t={t} urgent={urgent:?} legacy={legacy:?}"
+                );
+            }
+        }
+        // Fresh-hit flash branch stays on the 10 rad/s flash pulse.
+        for flash in [0.2f32, 1.0] {
+            for t in [0.0f32, 0.31, crest_t] {
+                let tint = shield_flash_tint_at(t);
+                let urgent = shield_fill_color_urgent_at(deep, flash, t);
+                assert!(
+                    srgba_close(urgent, tint, 1e-6),
+                    "flash={flash} t={t} urgent={urgent:?} tint={tint:?}"
+                );
+            }
+        }
+        // At t = 0 the deep low-shield pulse matches the static helpers
+        // (phase 0).
+        assert!(srgba_close(
+            shield_fill_color_urgent_at(deep, 0.0, 0.0),
+            shield_fill_color(deep, 0.0, 0.0),
+            1e-6
+        ));
+        let total_diff = |a: Color, b: Color| -> f32 {
+            let (a, b) = (a.to_srgba(), b.to_srgba());
+            (a.red - b.red).abs()
+                + (a.green - b.green).abs()
+                + (a.blue - b.blue).abs()
+                + (a.alpha - b.alpha).abs()
+        };
+        // At the legacy base crest time the urgent pulse has shifted phase.
+        let urgent_fill = shield_fill_color_urgent_at(deep, 0.0, crest_t);
+        let legacy_at = shield_fill_color_at(deep, 0.0, crest_t);
+        let legacy_plain = shield_fill_color(deep, 0.0, crest_t);
+        assert!(
+            total_diff(urgent_fill, legacy_at) > 1e-3,
+            "urgent={urgent_fill:?} legacy_at={legacy_at:?}"
+        );
+        assert!(
+            total_diff(urgent_fill, legacy_plain) > 1e-3,
+            "urgent={urgent_fill:?} legacy_plain={legacy_plain:?}"
+        );
+        // Midpoint rate 7.5 differs from base 6.0 at the base crest time too.
+        let mid_urgent = shield_fill_color_urgent_at(mid, 0.0, crest_t);
+        let mid_legacy = shield_fill_color_at(mid, 0.0, crest_t);
+        assert!(
+            total_diff(mid_urgent, mid_legacy) > 1e-3,
+            "mid urgent={mid_urgent:?} legacy={mid_legacy:?}"
+        );
+        // Urgent outputs stay finite, opaque and inside the low palette.
+        let lo = SHIELD_LOW_COLOR.to_srgba();
+        let hi = SHIELD_LOW_PULSE_COLOR.to_srgba();
+        let check_bounded = |c: Color, label: &str| {
+            let c = c.to_srgba();
+            assert!(
+                c.red.is_finite() && c.green.is_finite() && c.blue.is_finite(),
+                "{label}: non-finite {c:?}"
+            );
+            assert!((c.alpha - 1.0).abs() <= 1e-6, "{label}: alpha {}", c.alpha);
+            for (ch, a, b) in [
+                (c.red, lo.red.min(hi.red), lo.red.max(hi.red)),
+                (c.green, lo.green.min(hi.green), lo.green.max(hi.green)),
+                (c.blue, lo.blue.min(hi.blue), lo.blue.max(hi.blue)),
+            ] {
+                assert!(
+                    (0.0..=1.0 + 1e-5).contains(&ch),
+                    "{label}: channel out of range {ch}"
+                );
+                assert!(
+                    ch >= a - 1e-5 && ch <= b + 1e-5,
+                    "{label}: channel {ch} outside palette {a}..={b}"
+                );
+            }
+        };
+        for i in 1..=20 {
+            let frac = low * i as f32 / 20.0;
+            for t in [0.0f32, 0.17, 0.5, 1.3, 2.7] {
+                check_bounded(
+                    shield_fill_color_urgent_at(frac, 0.0, t),
+                    &format!("sweep frac={frac} t={t}"),
+                );
+            }
+        }
+        // Guards: non-finite t/flash/frac keep outputs finite and bounded.
+        for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check_bounded(
+                shield_fill_color_urgent_at(deep, 0.0, bad_t),
+                &format!("bad_t={bad_t}"),
+            );
+        }
+        for bad_flash in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check_bounded(
+                shield_fill_color_urgent_at(deep, bad_flash, 0.37),
+                &format!("bad_flash={bad_flash}"),
+            );
+        }
+        for bad_frac in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for t in [0.0f32, 0.37, crest_t] {
+                check_bounded(
+                    shield_fill_color_urgent_at(bad_frac, 0.0, t),
+                    &format!("bad_frac={bad_frac} t={t}"),
+                );
+            }
+        }
+        // Deterministic bits for all channels (pulse and flash branches).
+        for (flash, label) in [(0.0f32, "pulse"), (0.5, "flash")] {
+            let a = shield_fill_color_urgent_at(deep, flash, 0.37).to_srgba();
+            let b = shield_fill_color_urgent_at(deep, flash, 0.37).to_srgba();
+            assert_eq!(a.red.to_bits(), b.red.to_bits(), "{label} red");
+            assert_eq!(a.green.to_bits(), b.green.to_bits(), "{label} green");
+            assert_eq!(a.blue.to_bits(), b.blue.to_bits(), "{label} blue");
+            assert_eq!(a.alpha.to_bits(), b.alpha.to_bits(), "{label} alpha");
+        }
     }
 
     #[test]
