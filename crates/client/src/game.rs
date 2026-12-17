@@ -331,6 +331,18 @@
 //! sprint-speed threshold via [`FOOTSTEP_SPRINT_SPEED_MPS`] and
 //! [`footstep_sprinting`].
 //!
+//! Low-health warning cadence: the one-time crossing cue from
+//! [`crossed_into_low_health`] fires on the authoritative damage ack that
+//! drops health to or below [`LOW_HEALTH_FRAC`] while alive. While the local
+//! player stays alive in that low band, `fixed_tick` drives
+//! [`LocalPlayer::low_health_warn_timer`] through [`low_health_warn_step`] and
+//! re-emits `SfxEvent::LowHealth` on the interval from
+//! [`low_health_warn_interval_s`], which eases (cubic smoothstep) from
+//! [`LOW_HEALTH_WARN_SLOW_S`] (2.4 s at the 30% threshold) down to
+//! [`LOW_HEALTH_WARN_FAST_S`] (0.8 s near death) as health falls, so the
+//! reminder accelerates with urgency; the timer clears outside the band and
+//! on death, and the initial crossing cue still plays first.
+//!
 //! Clock offset: [`NetClient`] keeps a local median-of-last-5 Ping/Pong
 //! estimate of RTT and server-clock offset (`rtt_samples_ms`,
 //! `clock_offsets_s`, see `server_now_estimate`). The shared
@@ -735,6 +747,14 @@ pub struct LocalPlayer {
     pub muzzle_timer: f32,
     pub hitmarker_timer: f32,
     pub tentative_hitmarker: bool,
+    /// Seconds remaining until the next periodic low-health warning cue:
+    /// driven each fixed tick by [`low_health_warn_step`] while the local
+    /// player is alive in the low-health band (below [`LOW_HEALTH_FRAC`]),
+    /// reloading the current interval from [`low_health_warn_interval_s`] on
+    /// each re-emitted `SfxEvent::LowHealth`; `0.0` when not in the low band
+    /// or dead (the one-time crossing cue from [`crossed_into_low_health`]
+    /// still fires on the damage ack that enters the band).
+    pub low_health_warn_timer: f32,
     pub grapple_rejected_timer: f32,
     pub death_cause: Option<String>,
     pub lobby_ready: Vec<u16>,
@@ -1948,6 +1968,7 @@ pub fn install(app: &mut App) {
             muzzle_timer: 0.0,
             hitmarker_timer: 0.0,
             tentative_hitmarker: false,
+            low_health_warn_timer: 0.0,
             grapple_rejected_timer: 0.0,
             death_cause: None,
             lobby_ready: Vec::new(),
@@ -2427,6 +2448,21 @@ pub fn grapple_aim_anchor(
 /// up with the HUD vignette/color threshold.
 pub const LOW_HEALTH_FRAC: f32 = 0.30;
 
+/// Periodic low-health warning interval (seconds) at the 30% threshold: the
+/// slowest cadence, used when the player has only just entered the low band.
+/// While alive in the low band the reminder re-emits `SfxEvent::LowHealth` on
+/// the interval from [`low_health_warn_interval_s`], accelerating from this
+/// value down to [`LOW_HEALTH_WARN_FAST_S`] as health falls; the initial
+/// crossing cue from [`crossed_into_low_health`] stays unchanged and plays
+/// first.
+pub const LOW_HEALTH_WARN_SLOW_S: f32 = 2.4;
+
+/// Periodic low-health warning interval (seconds) near death: the fastest
+/// cadence, approached with zero slope as health nears zero (alive) via the
+/// cubic smoothstep in [`low_health_warn_interval_s`]. See
+/// [`LOW_HEALTH_WARN_SLOW_S`].
+pub const LOW_HEALTH_WARN_FAST_S: f32 = 0.8;
+
 /// Shield feedback cue selected from a local shield drop between two
 /// authoritative values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2471,6 +2507,61 @@ pub fn crossed_into_low_health(prev: f32, now: f32, max_health: f32) -> bool {
     }
     let threshold = max_health * LOW_HEALTH_FRAC;
     prev > threshold && now <= threshold && now > 0.0
+}
+
+/// Seconds between periodic low-health warning cues for a health fraction
+/// `hp_frac` while alive in the low-health band (`0.0 < hp_frac <=
+/// LOW_HEALTH_FRAC`). Returns `0.0` for dead, invalid or above-band fractions
+/// (non-finite, `hp_frac <= 0.0` or `hp_frac > LOW_HEALTH_FRAC`; the dead /
+/// exact-zero guard is discontinuous with the near-zero alive interval by
+/// design, like the other low-health helpers). Inside the band the urgency
+/// `d = 1.0 - hp_frac / LOW_HEALTH_FRAC` is mapped through the cubic
+/// smoothstep `s = d * d * (3.0 - 2.0 * d)` and interpolated linearly between
+/// [`LOW_HEALTH_WARN_SLOW_S`] (2.4 s at the threshold) and
+/// [`LOW_HEALTH_WARN_FAST_S`] (0.8 s near death), with zero slope at both
+/// ends, so the periodic `SfxEvent::LowHealth` reminder accelerates as health
+/// falls (the interval is non-decreasing as `hp_frac` rises, bounded by
+/// `LOW_HEALTH_WARN_FAST_S..=LOW_HEALTH_WARN_SLOW_S`). Pure, finite and
+/// deterministic.
+pub fn low_health_warn_interval_s(hp_frac: f32) -> f32 {
+    if !hp_frac.is_finite() || hp_frac <= 0.0 || hp_frac > LOW_HEALTH_FRAC {
+        return 0.0;
+    }
+    let d = 1.0 - (hp_frac / LOW_HEALTH_FRAC).clamp(0.0, 1.0);
+    let s = d * d * (3.0 - 2.0 * d);
+    LOW_HEALTH_WARN_SLOW_S + (LOW_HEALTH_WARN_FAST_S - LOW_HEALTH_WARN_SLOW_S) * s
+}
+
+/// Advance the periodic low-health warning countdown `timer` by `dt` seconds
+/// for a health fraction `hp_frac`, returning `(next_timer, emit)`. Outside
+/// the low band, when dead or for non-finite hp the timer clears to `0.0` and
+/// never emits. In band the countdown uses the current interval from
+/// [`low_health_warn_interval_s`]: a non-finite or non-positive `timer`
+/// starts a fresh full interval (so entering the band never duplicates the
+/// crossing cue immediately), an oversized timer clamps to the current
+/// interval (when health has fallen further and the cadence sped up), and
+/// non-finite or non-positive `dt` is treated as `0.0`. When
+/// the countdown reaches or passes zero it emits `true` once and reloads the
+/// full current interval (so a very large `dt` emits only once per call).
+/// Pure, finite, deterministic; the returned timer is always in
+/// `0.0..=interval` in band and `0.0` outside it.
+pub fn low_health_warn_step(timer: f32, hp_frac: f32, dt: f32) -> (f32, bool) {
+    let interval = low_health_warn_interval_s(hp_frac);
+    if interval <= 0.0 {
+        return (0.0, false);
+    }
+    let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+    let t = if timer.is_finite() && timer > 0.0 {
+        timer.min(interval)
+    } else {
+        interval
+    };
+    let next = t - dt;
+    if next <= 0.0 {
+        (interval, true)
+    } else {
+        (next, false)
+    }
 }
 
 /// Pixels of pixel-unit scroll (touchpad / precision wheel) that count
@@ -2601,6 +2692,21 @@ fn fixed_tick(
         None => {}
     }
     local.was_reloading = local.reloading > 0.0;
+
+    // Periodic low-health warning cadence: the one-time crossing cue above
+    // fires on the damage ack; while still alive in the low band this timer
+    // re-emits LowHealth, accelerating from SLOW to FAST as health falls.
+    let max_hp = world.cfg.max_health;
+    let hp_frac = if max_hp.is_finite() && max_hp > 0.0 && local.state.alive {
+        (local.state.health / max_hp).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (warn_timer, warn_now) = low_health_warn_step(local.low_health_warn_timer, hp_frac, dt);
+    local.low_health_warn_timer = warn_timer;
+    if warn_now {
+        audio_q.push_event(SfxEvent::LowHealth);
+    }
 
     // Weapon switching (1/2/3 slots, Q = previous) and floor-loot
     // pickup (E). These are requests only: the server validates
@@ -3136,7 +3242,11 @@ fn net_recv(
                 // Authoritative local damage cues. A shield break plays only
                 // ShieldBreak (not ShieldDamage too); health damage and
                 // crossing into low health can both fire on the same ack, so
-                // the hit thud and low-health warning layer together.
+                // the hit thud and low-health warning layer together. The
+                // crossing cue below is the first warning; while the player
+                // stays alive in the low band, `fixed_tick` keeps re-emitting
+                // LowHealth on the accelerating cadence from
+                // `low_health_warn_interval_s`.
                 match shield_drop_cue(prev_sh, local.state.shield) {
                     Some(ShieldCue::Break) => audio_q.push_event(SfxEvent::ShieldBreak),
                     Some(ShieldCue::Damage) => audio_q.push_event(SfxEvent::ShieldDamage),
@@ -12885,6 +12995,109 @@ mod tests {
         // fraction as the HUD vignette/colour warning (hud.rs); drift would
         // desync audio from what the player sees.
         assert_eq!(LOW_HEALTH_FRAC, crate::hud::LOW_HP_FRAC);
+    }
+
+    #[test]
+    fn low_health_warn_interval_eases_with_urgency() {
+        let slow = LOW_HEALTH_WARN_SLOW_S;
+        let fast = LOW_HEALTH_WARN_FAST_S;
+        let low = LOW_HEALTH_FRAC;
+        assert!((slow - 2.4).abs() < 1e-6);
+        assert!((fast - 0.8).abs() < 1e-6);
+        assert!(slow > fast);
+        assert!((low - 0.30).abs() < 1e-6);
+        // Non-finite, dead and above-band fractions are silent (0.0).
+        for hp in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(low_health_warn_interval_s(hp), 0.0);
+        }
+        for hp in [0.0f32, -0.1] {
+            assert_eq!(low_health_warn_interval_s(hp), 0.0);
+        }
+        for hp in [low + 0.01, 0.5, 1.0] {
+            assert_eq!(low_health_warn_interval_s(hp), 0.0);
+        }
+        // Endpoints and mid-band points of the cubic smoothstep ramp.
+        assert!((low_health_warn_interval_s(low) - slow).abs() < 1e-5);
+        assert!((low_health_warn_interval_s(low * 0.75) - 2.15).abs() < 1e-5);
+        assert!((low_health_warn_interval_s(low * 0.5) - 1.6).abs() < 1e-5);
+        assert!((low_health_warn_interval_s(low * 0.25) - 1.05).abs() < 1e-5);
+        // Zero slope at both ends: near-threshold stays near slow, near-death
+        // stays near fast.
+        let near_top = low_health_warn_interval_s(low * 0.99);
+        assert!(near_top <= slow + 1e-6);
+        assert!(near_top >= slow - 1e-2);
+        let near_bottom = low_health_warn_interval_s(low * 0.01);
+        assert!(near_bottom >= fast - 1e-6);
+        assert!(near_bottom <= fast + 1e-2);
+        // Sweep from near-death to the threshold: finite, bounded and
+        // non-decreasing as health rises (the cadence accelerates as health
+        // falls, so the interval never grows when health drops).
+        let mut prev = 0.0f32;
+        for i in 0..100 {
+            let hp = low * (i + 1) as f32 / 100.0;
+            let v = low_health_warn_interval_s(hp);
+            assert!(v.is_finite());
+            assert!((fast - 1e-5..=slow + 1e-5).contains(&v));
+            assert!(v >= prev - 1e-6);
+            prev = v;
+        }
+        // Deterministic and pure.
+        let a = low_health_warn_interval_s(low * 0.37);
+        let b = low_health_warn_interval_s(low * 0.37);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn low_health_warn_step_cadence_and_guards() {
+        let low = LOW_HEALTH_FRAC;
+        let slow = LOW_HEALTH_WARN_SLOW_S;
+        let fast = LOW_HEALTH_WARN_FAST_S;
+        assert!(slow > fast);
+        let hp = low * 0.5f32; // interval 1.6 s
+        let (t, emit) = low_health_warn_step(0.0, hp, 0.1);
+        assert!((t - 1.5).abs() < 1e-5 && !emit);
+        let (t, emit) = low_health_warn_step(1.5, hp, 0.7);
+        assert!((t - 0.8).abs() < 1e-5 && !emit);
+        let (t, emit) = low_health_warn_step(0.8, hp, 0.7);
+        assert!((t - 0.1).abs() < 1e-5 && !emit);
+        let (t, emit) = low_health_warn_step(0.9, hp, 0.95);
+        assert!((t - 1.6).abs() < 1e-5 && emit);
+        // Exact boundary: reaching zero emits and reloads the full interval.
+        let (t, emit) = low_health_warn_step(0.5, hp, 0.5);
+        assert!((t - 1.6).abs() < 1e-5 && emit);
+        // Invalid dt is treated as zero.
+        let (t, emit) = low_health_warn_step(1.2, hp, f32::NAN);
+        assert!((t - 1.2).abs() < 1e-5 && !emit);
+        let (t, emit) = low_health_warn_step(1.2, hp, -0.5);
+        assert!((t - 1.2).abs() < 1e-5 && !emit);
+        // Non-finite or oversized timers start from the current interval.
+        let (t, emit) = low_health_warn_step(f32::NAN, hp, 0.1);
+        assert!((t - 1.5).abs() < 1e-5 && !emit);
+        let (t, emit) = low_health_warn_step(10.0, hp, 0.1);
+        assert!((t - 1.5).abs() < 1e-5 && !emit);
+        // Outside the band, dead or non-finite hp clears the timer.
+        let (t, emit) = low_health_warn_step(5.0, low + 0.05, 1.0);
+        assert_eq!((t, emit), (0.0, false));
+        let (t, emit) = low_health_warn_step(5.0, 0.0, 1.0);
+        assert_eq!((t, emit), (0.0, false));
+        let (t, emit) = low_health_warn_step(5.0, f32::NAN, 1.0);
+        assert_eq!((t, emit), (0.0, false));
+        // Near death the cadence is faster (interval 1.05 s at 25% of low).
+        let (t, emit) = low_health_warn_step(0.3, low * 0.25, 0.35);
+        assert!((t - 1.05).abs() < 1e-5 && emit);
+        // Healing up keeps counting the remaining timer down under the slower
+        // current interval (0.5 < 2.4, so it is not stretched).
+        let (t, emit) = low_health_warn_step(0.5, low, 0.1);
+        assert!((t - 0.4).abs() < 1e-5 && !emit);
+        // A timer larger than the current interval clamps to it (e.g. after
+        // health falls further and the cadence speeds up).
+        let (t, emit) = low_health_warn_step(2.0, low * 0.25, 0.1);
+        assert!((t - 0.95).abs() < 1e-5 && !emit);
+        // Deterministic and pure.
+        let (a, a_emit) = low_health_warn_step(0.9, hp, 0.3);
+        let (b, b_emit) = low_health_warn_step(0.9, hp, 0.3);
+        assert_eq!(a.to_bits(), b.to_bits());
+        assert_eq!(a_emit, b_emit);
     }
 
     #[test]
