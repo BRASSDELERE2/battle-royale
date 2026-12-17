@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1130)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1132)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9371,6 +9371,39 @@
   once and after `F12 screenshot`, tokens `D-pad navigate`/`A select`/`B
   back`, no CR/LF, determinism, `ends_with("Pad: D-pad navigate | A select
   | B back")`) added; 1078 tests at merge (1077 baseline + 1).
+- **Cancel in-flight reload prediction on death (#1132)**: `game.rs`
+  gameplay bug: #1128 blocked starting manual reloads while dead, but a
+  reload already in progress at death still counted down in the
+  `fixed_tick` Timers block and could complete while dead, setting
+  `local.ammo = local.weapon.mag_size` (stale predicted ammo/refill while
+  dead). Adds documented public pure `reloading_after_death(reloading:
+  f32, alive: bool) -> f32` (~line 2499, right after
+  `manual_reload_allowed`): if `!alive || !reloading.is_finite()` returns
+  exactly `0.0`, else `reloading.max(0.0)`; dead clears any in-flight
+  timer (including non-finite/negative values) to exactly `0.0`, alive
+  preserves finite positive timers and clamps negatives to `0.0`, clearing
+  NaN/infinities defensively. Pure deterministic. `fixed_tick` (~lines
+  2816-2828) runs
+  `local.reloading = reloading_after_death(local.reloading, local.state.alive);`
+  immediately before the unchanged `if local.reloading > 0.0` decrement
+  and `local.ammo = local.weapon.mag_size` refill, so while dead the timer
+  clears to `0.0` and never refills `local.ammo` on the death tick; the
+  existing `reload_transition` edge (`~lines 2873-2878`, `local.was_reloading`
+  -> not reloading) emits `ReloadEnd` once, matching a weapon-switch
+  cancel. Auto-reload (`should_auto_reload`), manual reload
+  (`manual_reload_allowed`/`reload_input_pressed`), transition/audio
+  helpers and `was_reloading` handling unchanged; module header and
+  `fixed_tick` comments updated. Tests
+  `reloading_after_death_clears_dead_timers_and_guards` (~line 11958:
+  alive 1.5 -> 1.5, 0.0 -> 0.0, -0.2 -> 0.0, 1e9 -> 1e9; dead
+  1.5/0.0/-0.2 -> 0.0; non-finite `[NAN, INFINITY, NEG_INFINITY]` alive or
+  dead -> 0.0; determinism bits) and
+  `dead_player_reload_timer_cannot_refill_ammo` (~line 11983: simulates
+  the Timers block; dead start reloading 1.0, ammo 0, mag 30 -> one step
+  clears timer and ammo stays 0 over 20 steps; alive contrast reloading
+  1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt 0.5 -> 0.0 ammo
+  30; dead mid-reload clears 1.0 -> 0.0; deterministic) added (existing
+  tests unchanged); 1080 tests at merge (1078 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
