@@ -2372,7 +2372,14 @@ fn aim_dir(yaw: f32, pitch: f32) -> Vec3 {
     Vec3::new(-sy * cp, pitch.sin(), -cy * cp)
 }
 
+/// Wraps a yaw angle in radians into `-PI..=PI`.
+/// Finite values are reduced modulo a full turn and keep their exact
+/// existing behavior. Non-finite values (NaN, positive infinity, or
+/// negative infinity) fall back to `0.0` instead of staying poisoned.
 fn wrap_yaw(yaw: f32) -> f32 {
+    if !yaw.is_finite() {
+        return 0.0;
+    }
     let t = yaw.rem_euclid(std::f32::consts::TAU);
     if t > std::f32::consts::PI {
         t - std::f32::consts::TAU
@@ -2443,6 +2450,34 @@ pub fn gamepad_look_delta(rx: f32, ry: f32, dt: f32, allowed: bool) -> (f32, f32
         -rx * GAMEPAD_LOOK_RAD_PER_S * dt,
         ry * GAMEPAD_LOOK_RAD_PER_S * dt,
     )
+}
+
+/// Signed `(dyaw, dpitch)` in radians for one frame of accumulated
+/// `MouseMotion` delta `(dx, dy)` scaled by `MOUSE_SENS` and the settings
+/// `sens_mult`. Under Bevy's `MouseMotion` delta convention matching the
+/// existing code, moving the mouse right decreases yaw (negative `dyaw`) and
+/// moving it up decreases pitch (negative `dpitch`); negating the products
+/// yields the deltas the caller adds to yaw and pitch. `sens_mult` is used
+/// only when finite and positive, otherwise it falls back to `1.0` (matching
+/// the persisted-sensitivity filter behavior). Returns `(0.0, 0.0)` exactly
+/// when `dx` or `dy` is non-finite, or when either finite product overflows
+/// to a non-finite value, so a bad frame cannot poison the camera angles.
+/// Pure and deterministic.
+pub fn mouse_look_delta(dx: f32, dy: f32, sens_mult: f32) -> (f32, f32) {
+    let sens_mult = if sens_mult.is_finite() && sens_mult > 0.0 {
+        sens_mult
+    } else {
+        1.0
+    };
+    if !dx.is_finite() || !dy.is_finite() {
+        return (0.0, 0.0);
+    }
+    let dyaw = -(dx * MOUSE_SENS * sens_mult);
+    let dpitch = -(dy * MOUSE_SENS * sens_mult);
+    if !dyaw.is_finite() || !dpitch.is_finite() {
+        return (0.0, 0.0);
+    }
+    (dyaw, dpitch)
 }
 
 /// Manual reload input edge from keyboard R (`key_reload`) and gamepad West
@@ -6248,10 +6283,10 @@ fn camera_input(
         let sens_mult = user_settings
             .as_deref()
             .map(|u| u.persisted.mouse_sensitivity)
-            .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(1.0);
-        cam.yaw -= delta.x * MOUSE_SENS * sens_mult;
-        cam.pitch = (cam.pitch - delta.y * MOUSE_SENS * sens_mult).clamp(-1.45, 1.45);
+        let (dyaw, dpitch) = mouse_look_delta(delta.x, delta.y, sens_mult);
+        cam.yaw += dyaw;
+        cam.pitch = (cam.pitch + dpitch).clamp(-1.45, 1.45);
     }
     // Mouse wheel: only while pointer-locked in gameplay (menu hidden),
     // mirroring the mouse-look gate above. Notches accumulate in
@@ -12578,6 +12613,89 @@ mod tests {
         let b = gamepad_look_delta(0.37, -0.42, 0.016, true);
         assert_eq!(a.0.to_bits(), b.0.to_bits());
         assert_eq!(a.1.to_bits(), b.1.to_bits());
+    }
+
+    #[test]
+    fn mouse_look_delta_guards_non_finite_and_overflow() {
+        // Non-finite deltas on either axis are ignored exactly.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(mouse_look_delta(bad, 0.5, 1.0), (0.0, 0.0));
+            assert_eq!(mouse_look_delta(0.5, bad, 1.0), (0.0, 0.0));
+        }
+        // Finite input whose scaled product overflows to infinity is ignored.
+        assert_eq!(mouse_look_delta(f32::MAX, 0.0, 1e38), (0.0, 0.0));
+        assert_eq!(mouse_look_delta(0.0, f32::MAX, 1e38), (0.0, 0.0));
+        // Pure and deterministic: repeated calls are bit-identical.
+        let a = mouse_look_delta(f32::MAX, 0.0, 1e38);
+        let b = mouse_look_delta(f32::MAX, 0.0, 1e38);
+        assert_eq!(a.0.to_bits(), b.0.to_bits());
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
+        assert_eq!(a, (0.0, 0.0));
+    }
+
+    #[test]
+    fn mouse_look_delta_scales_and_sanitizes_sensitivity() {
+        let (dx, dy) = (100.0_f32, -50.0);
+        let base = mouse_look_delta(dx, dy, 1.0);
+        let expect_yaw = -(dx * MOUSE_SENS * 1.0);
+        let expect_pitch = -(dy * MOUSE_SENS * 1.0);
+        // Same expression order as the legacy camera path: exact bits.
+        assert_eq!(base.0.to_bits(), expect_yaw.to_bits());
+        assert_eq!(base.1.to_bits(), expect_pitch.to_bits());
+        // Parity within 1e-12 as well.
+        assert!((base.0 - expect_yaw).abs() <= 1e-12);
+        assert!((base.1 - expect_pitch).abs() <= 1e-12);
+        // Doubling sensitivity doubles both deltas.
+        let doubled = mouse_look_delta(dx, dy, 2.0);
+        assert_eq!(doubled.0.to_bits(), (expect_yaw * 2.0).to_bits());
+        assert_eq!(doubled.1.to_bits(), (expect_pitch * 2.0).to_bits());
+        // Invalid sensitivities fall back to the same result as 1.0.
+        for bad_sens in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = mouse_look_delta(dx, dy, bad_sens);
+            assert_eq!(got.0.to_bits(), base.0.to_bits());
+            assert_eq!(got.1.to_bits(), base.1.to_bits());
+        }
+        // Zero delta yields zero components.
+        let zero = mouse_look_delta(0.0, 0.0, 1.0);
+        assert_eq!(zero.0, 0.0);
+        assert_eq!(zero.1, 0.0);
+        // Pure and deterministic: repeated calls are bit-identical.
+        let a = mouse_look_delta(37.25, -18.5, 0.8);
+        let b = mouse_look_delta(37.25, -18.5, 0.8);
+        assert_eq!(a.0.to_bits(), b.0.to_bits());
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
+    }
+
+    #[test]
+    fn wrap_yaw_guards_non_finite_and_wraps_finite() {
+        // Non-finite yaw falls back exactly to 0.0.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(wrap_yaw(bad), 0.0);
+        }
+        // Finite behavior is preserved.
+        assert_eq!(wrap_yaw(0.0), 0.0);
+        assert_eq!(
+            wrap_yaw(std::f32::consts::FRAC_PI_2),
+            std::f32::consts::FRAC_PI_2
+        );
+        assert!(
+            (wrap_yaw(-std::f32::consts::FRAC_PI_2) + std::f32::consts::FRAC_PI_2).abs() <= 1e-6
+        );
+        assert_eq!(wrap_yaw(std::f32::consts::PI), std::f32::consts::PI);
+        assert!(
+            (wrap_yaw(1.5 * std::f32::consts::PI) - (-0.5 * std::f32::consts::PI)).abs() <= 1e-6
+        );
+        assert!(wrap_yaw(std::f32::consts::TAU).abs() <= 1e-6);
+        assert!(wrap_yaw(-std::f32::consts::TAU).abs() <= 1e-6);
+        // Pure and deterministic: repeated calls agree.
+        for angle in [
+            0.0,
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+            f32::NAN,
+        ] {
+            assert_eq!(wrap_yaw(angle).to_bits(), wrap_yaw(angle).to_bits());
+        }
     }
 
     #[test]
