@@ -107,8 +107,11 @@
 //! (`hp_frac <= NAMEPLATE_LOW_HP`) pulse red-orange per sRGB channel between
 //! [`NAMEPLATE_LOW_COLOR`] and a brighter crest
 //! [`NAMEPLATE_LOW_PULSE_COLOR`] at [`NAMEPLATE_LOW_PULSE_RAD_PER_S`] rad/s
-//! via [`nameplate_color_at`] (a touch faster than the health bar/readout
-//! low-HP warning cadence).
+//! via the cubic-smoothstep-eased runtime helper
+//! [`nameplate_color_at_eased`] (zero slope at crest and trough, faster
+//! shoulders; a touch faster than the health bar/readout low-HP warning
+//! cadence), while the legacy raw [`nameplate_color_at`] stays unchanged for
+//! compatibility and tests.
 //! Every remote is checked each frame and the nearest [`NAMEPLATE_SLOTS`]
 //! visible candidates fill the pool (`nearest_nameplate_ids`), so low-id
 //! far/off-screen/occluded remotes cannot starve nearer high-id players.
@@ -6176,7 +6179,9 @@ pub fn nameplate_color(hp_frac: f32) -> Color {
 /// [`NAMEPLATE_LOW_COLOR`] and [`NAMEPLATE_LOW_PULSE_COLOR`] with
 /// `s = 0.5 + 0.5 * sin(t * NAMEPLATE_LOW_PULSE_RAD_PER_S)` (non-finite `t`
 /// treated as 0.0 -> midpoint). Always opaque, finite and deterministic.
-/// Pure.
+/// Pure. Legacy raw pulse curve kept for compatibility and tests; runtime
+/// `update_nameplates` uses [`nameplate_color_at_eased`].
+#[allow(dead_code)] // legacy raw nameplate pulse helper kept for compatibility and tests
 pub fn nameplate_color_at(hp_frac: f32, t: f32) -> Color {
     let f = if hp_frac.is_nan() {
         1.0
@@ -6194,6 +6199,44 @@ pub fn nameplate_color_at(hp_frac: f32, t: f32) -> Color {
         lo.red + (hi.red - lo.red) * s,
         lo.green + (hi.green - lo.green) * s,
         lo.blue + (hi.blue - lo.blue) * s,
+    )
+}
+
+/// Eased time-animated nameplate colour used by the runtime
+/// `update_nameplates`.
+///
+/// Same guards as [`nameplate_color_at`]: high/mid health nameplates keep
+/// their flat colour (`nameplate_color(hp_frac)`), low-health labels
+/// (`hp_frac <= NAMEPLATE_LOW_HP`, same NaN/clamp guards as
+/// `nameplate_color`) pulse per sRGB channel between
+/// [`NAMEPLATE_LOW_COLOR`] and [`NAMEPLATE_LOW_PULSE_COLOR`], and non-finite
+/// `t` is treated as 0.0 (midpoint). The raw sine weight
+/// `w = 0.5 + 0.5 * sin(t * NAMEPLATE_LOW_PULSE_RAD_PER_S)` clamped to
+/// `0.0..=1.0` is reshaped by the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`
+/// (zero slope at crest and trough, faster shoulders) and used to lerp each
+/// sRGB channel. Matches the legacy raw [`nameplate_color_at`] at crest,
+/// trough and midpoint crossings, while the legacy helper stays unchanged for
+/// compatibility and tests. Always opaque, finite, bounded per channel,
+/// periodic with TAU / NAMEPLATE_LOW_PULSE_RAD_PER_S and deterministic.
+/// Pure.
+pub fn nameplate_color_at_eased(hp_frac: f32, t: f32) -> Color {
+    let f = if hp_frac.is_nan() {
+        1.0
+    } else {
+        hp_frac.clamp(0.0, 1.0)
+    };
+    if f > NAMEPLATE_LOW_HP {
+        return nameplate_color(hp_frac);
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * NAMEPLATE_LOW_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let lo = NAMEPLATE_LOW_COLOR.to_srgba();
+    let hi = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+    Color::srgb(
+        lo.red + (hi.red - lo.red) * e,
+        lo.green + (hi.green - lo.green) * e,
+        lo.blue + (hi.blue - lo.blue) * e,
     )
 }
 
@@ -9960,11 +10003,12 @@ fn update_hud(
 /// [`nearest_nameplate_ids`] (distance ascending, ties by lower id), so
 /// low-id remotes that are far, off-screen or occluded can no longer starve
 /// nearer high-id players of a nameplate. Then one pass over the
-/// pool writes `left`/`top`, colour ([`nameplate_color_at`] at the elapsed
-/// `Time` on health / `cfg.max_health`, so low-HP labels pulse red-orange
-/// while high/mid stay flat, with alpha faded by the eased cubic-smoothstep
-/// [`nameplate_far_alpha_eased`] through [`nameplate_with_alpha`]; the
-/// legacy linear [`nameplate_far_alpha`] stays unchanged for compatibility
+/// pool writes `left`/`top`, colour ([`nameplate_color_at_eased`] at the
+/// elapsed `Time` on health / `cfg.max_health`, so low-HP labels pulse
+/// red-orange on a cubic-smoothstep display curve while high/mid stay flat,
+/// with alpha faded by the eased cubic-smoothstep [`nameplate_far_alpha_eased`]
+/// through [`nameplate_with_alpha`]; the legacy raw [`nameplate_color_at`]
+/// and legacy linear [`nameplate_far_alpha`] stay unchanged for compatibility
 /// and tests), visibility, and rebuilds the label string via
 /// [`nameplate_label_with_shield`] (`#id  hp+shield  NNm` when shield > 0,
 /// else `#id  hp  NNm`) only when the slot's id, health, shield or rounded
@@ -10248,7 +10292,7 @@ fn update_nameplates(
                 left: c.left,
                 top: c.top,
                 color: nameplate_with_alpha(
-                    nameplate_color_at(hp_frac, t),
+                    nameplate_color_at_eased(hp_frac, t),
                     nameplate_far_alpha_eased(c.dist),
                 ),
             });
@@ -12916,6 +12960,383 @@ mod tests {
             );
             assert_eq!(got, nameplate_color_at(0.1, t), "t={t} not deterministic");
         }
+    }
+
+    #[test]
+    fn nameplate_color_at_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        use std::f32::consts::{PI, TAU};
+
+        let lo = NAMEPLATE_LOW_COLOR.to_srgba();
+        let hi = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+        let rate = NAMEPLATE_LOW_PULSE_RAD_PER_S;
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+        let period = TAU / rate;
+        let lo_rgb = [lo.red, lo.green, lo.blue];
+        let hi_rgb = [hi.red, hi.green, hi.blue];
+        let mid = [
+            (lo_rgb[0] + hi_rgb[0]) * 0.5,
+            (lo_rgb[1] + hi_rgb[1]) * 0.5,
+            (lo_rgb[2] + hi_rgb[2]) * 0.5,
+        ];
+        let rgba = |c: Color| {
+            let c = c.to_srgba();
+            [c.red, c.green, c.blue, c.alpha]
+        };
+
+        for hp_frac in [0.0f32, 0.1, 0.25] {
+            // Crest, trough and midpoint crossings match the legacy raw
+            // helper within float tolerance on every channel.
+            for t in [0.0f32, crest, PI / rate, trough] {
+                let e = rgba(nameplate_color_at_eased(hp_frac, t));
+                let l = rgba(nameplate_color_at(hp_frac, t));
+                for (k, (&g, &w)) in e.iter().zip(l.iter()).enumerate() {
+                    assert!(
+                        (g - w).abs() <= 1e-5,
+                        "hp={hp_frac} t={t} ch{k}: eased {g} vs legacy {w}"
+                    );
+                }
+                assert!((e[3] - 1.0).abs() <= 1e-6, "hp={hp_frac} t={t} alpha");
+            }
+            // Landmarks: t=0 midpoint, crest = pulse colour, trough = low.
+            let c0 = rgba(nameplate_color_at_eased(hp_frac, 0.0));
+            let cc = rgba(nameplate_color_at_eased(hp_frac, crest));
+            let ct = rgba(nameplate_color_at_eased(hp_frac, trough));
+            for (k, (&x, &m)) in c0.iter().zip(&mid).enumerate().take(3) {
+                assert!(
+                    (x - m).abs() <= 1e-5,
+                    "hp={hp_frac} t=0 ch{k}: {x} vs midpoint {m}"
+                );
+            }
+            for (k, (&x, &hi_k)) in cc.iter().zip(&hi_rgb).enumerate() {
+                assert!(
+                    (x - hi_k).abs() <= 1e-5,
+                    "hp={hp_frac} crest ch{k}: {x} vs {hi_k}"
+                );
+            }
+            for (k, (&x, &lo_k)) in ct.iter().zip(&lo_rgb).enumerate() {
+                assert!(
+                    (x - lo_k).abs() <= 1e-5,
+                    "hp={hp_frac} trough ch{k}: {x} vs {lo_k}"
+                );
+            }
+
+            // Upper shoulder (midpoint -> crest): the smoothstep is above the
+            // raw sine weight, so eased channels sit closer to the crest than
+            // legacy, still bounded between low and pulse.
+            let upper = 0.25 * PI / rate;
+            let ue = rgba(nameplate_color_at_eased(hp_frac, upper));
+            let ul = rgba(nameplate_color_at(hp_frac, upper));
+            for (k, ((&ue_k, &ul_k), (&lo_k, &hi_k))) in ue
+                .iter()
+                .zip(&ul)
+                .zip(lo_rgb.iter().zip(&hi_rgb))
+                .enumerate()
+            {
+                let min = lo_k.min(hi_k);
+                let max = lo_k.max(hi_k);
+                assert!(
+                    (min - 1e-5..=max + 1e-5).contains(&ue_k),
+                    "hp={hp_frac} upper ch{k}: {ue_k} out of [{min}, {max}]"
+                );
+                if (hi_k - lo_k).abs() > 1e-4 {
+                    assert!(
+                        (hi_k - ue_k).abs() < (hi_k - ul_k).abs(),
+                        "hp={hp_frac} upper ch{k}: eased {ue_k} should be closer to crest than legacy {ul_k}"
+                    );
+                }
+            }
+
+            // Lower shoulder (crossing -> trough): smoothstep is below the
+            // raw sine weight, so eased channels sit closer to the low trough
+            // than legacy, still bounded between low and pulse.
+            let lower = 1.25 * PI / rate;
+            let le = rgba(nameplate_color_at_eased(hp_frac, lower));
+            let ll = rgba(nameplate_color_at(hp_frac, lower));
+            for (k, ((&le_k, &ll_k), (&lo_k, &hi_k))) in le
+                .iter()
+                .zip(&ll)
+                .zip(lo_rgb.iter().zip(&hi_rgb))
+                .enumerate()
+            {
+                let min = lo_k.min(hi_k);
+                let max = lo_k.max(hi_k);
+                assert!(
+                    (min - 1e-5..=max + 1e-5).contains(&le_k),
+                    "hp={hp_frac} lower ch{k}: {le_k} out of [{min}, {max}]"
+                );
+                if (hi_k - lo_k).abs() > 1e-4 {
+                    assert!(
+                        (le_k - lo_k).abs() < (ll_k - lo_k).abs(),
+                        "hp={hp_frac} lower ch{k}: eased {le_k} should be closer to trough than legacy {ll_k}"
+                    );
+                }
+            }
+
+            // Non-finite times guard to t=0 -> legacy midpoint parity.
+            for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let e = rgba(nameplate_color_at_eased(hp_frac, t));
+                let l = rgba(nameplate_color_at(hp_frac, t));
+                for (k, (&g, &w)) in e.iter().zip(l.iter()).enumerate() {
+                    assert!(
+                        (g - w).abs() <= 1e-5,
+                        "hp={hp_frac} t={t} ch{k}: {g} vs legacy {w}"
+                    );
+                }
+                for (k, (&x, &m)) in e.iter().zip(&mid).enumerate().take(3) {
+                    assert!(
+                        (x - m).abs() <= 1e-5,
+                        "hp={hp_frac} t={t} ch{k}: {x} vs midpoint {m}"
+                    );
+                }
+                assert!((e[3] - 1.0).abs() <= 1e-6, "hp={hp_frac} t={t} alpha");
+            }
+
+            // Periodic with TAU / rate.
+            for &t in &[0.0f32, 0.11, crest, trough, 2.3] {
+                let a = rgba(nameplate_color_at_eased(hp_frac, t));
+                let b = rgba(nameplate_color_at_eased(hp_frac, t + period));
+                for (k, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
+                    assert!(
+                        (x - y).abs() <= 1e-4,
+                        "hp={hp_frac} t={t} ch{k}: {x} vs {y}"
+                    );
+                }
+            }
+        }
+
+        // Sweep t 0..=100: finite, opaque, bounded between low and pulse per
+        // channel, deterministic.
+        for i in 0..=100 {
+            let t = i as f32 * 0.73;
+            let got = nameplate_color_at_eased(0.1, t);
+            let c = got.to_srgba();
+            let ch = [c.red, c.green, c.blue, c.alpha];
+            for (k, (&x, (&lo_k, &hi_k))) in ch
+                .iter()
+                .zip(lo_rgb.iter().zip(&hi_rgb))
+                .enumerate()
+                .take(3)
+            {
+                let min = lo_k.min(hi_k);
+                let max = lo_k.max(hi_k);
+                assert!(x.is_finite(), "t={t} ch{k}={x}");
+                assert!(
+                    (min - 1e-5..=max + 1e-5).contains(&x),
+                    "t={t} ch{k}={x} out of [{min}, {max}]"
+                );
+            }
+            assert!(
+                ch[3].is_finite() && (ch[3] - 1.0).abs() <= 1e-6,
+                "t={t} alpha {}",
+                ch[3]
+            );
+            assert_eq!(
+                got,
+                nameplate_color_at_eased(0.1, t),
+                "t={t} not deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn nameplate_color_at_eased_preserves_high_mid_and_nan_hp() {
+        use std::f32::consts::PI;
+
+        let rate = NAMEPLATE_LOW_PULSE_RAD_PER_S;
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+        let crossing = PI / rate;
+        let rgba = |c: Color| {
+            let c = c.to_srgba();
+            [c.red, c.green, c.blue, c.alpha]
+        };
+
+        // Above the low threshold (including NaN -> full and +inf -> full)
+        // the eased helper is flat and exactly matches nameplate_color and
+        // the legacy helper at finite and non-finite times.
+        for hp_frac in [0.26f32, 0.5, 1.0, f32::NAN, f32::INFINITY] {
+            let flat = rgba(nameplate_color(hp_frac));
+            for t in [
+                0.0f32,
+                0.3,
+                crest,
+                trough,
+                1.7,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ] {
+                let got = nameplate_color_at_eased(hp_frac, t);
+                let g = rgba(got);
+                let legacy = rgba(nameplate_color_at(hp_frac, t));
+                for (k, (&x, (&f, &l))) in g.iter().zip(flat.iter().zip(&legacy)).enumerate() {
+                    assert!(
+                        (x - f).abs() <= 1e-6,
+                        "hp={hp_frac} t={t} ch{k}: {x} vs flat {f}"
+                    );
+                    assert!(
+                        (x - l).abs() <= 1e-6,
+                        "hp={hp_frac} t={t} ch{k}: {x} vs legacy {l}"
+                    );
+                }
+                assert!(
+                    (g[3] - 1.0).abs() <= 1e-6,
+                    "hp={hp_frac} t={t} alpha {}",
+                    g[3]
+                );
+                assert_eq!(
+                    got,
+                    nameplate_color_at_eased(hp_frac, t),
+                    "hp={hp_frac} t={t} not deterministic"
+                );
+            }
+        }
+
+        // The 0.25 boundary is low health: it pulses away from the flat low
+        // colour at crest and matches legacy at crest/trough/crossings.
+        let low = NAMEPLATE_LOW_COLOR.to_srgba();
+        let pulse = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+        let flat_boundary = nameplate_color(0.25).to_srgba();
+        let boundary_crest = nameplate_color_at_eased(0.25, crest).to_srgba();
+        assert!(
+            (boundary_crest.green - flat_boundary.green).abs() > 1e-3
+                || (boundary_crest.blue - flat_boundary.blue).abs() > 1e-3,
+            "boundary 0.25 should pulse away from flat low colour"
+        );
+        assert!((flat_boundary.green - low.green).abs() <= 1e-6);
+        assert!((boundary_crest.green - pulse.green).abs() <= 1e-5);
+        assert!((nameplate_color_at_eased(0.25, trough).to_srgba().blue - low.blue).abs() <= 1e-5);
+        for t in [0.0f32, crest, crossing, trough] {
+            let e = rgba(nameplate_color_at_eased(0.25, t));
+            let l = rgba(nameplate_color_at(0.25, t));
+            for (k, (&g, &w)) in e.iter().zip(l.iter()).enumerate() {
+                assert!(
+                    (g - w).abs() <= 1e-5,
+                    "boundary t={t} ch{k}: {g} vs legacy {w}"
+                );
+            }
+        }
+
+        // Negative health clamps to the low band and pulses like hp 0.0.
+        for t in [0.0f32, 0.4, crest, trough, f32::NAN] {
+            let neg = rgba(nameplate_color_at_eased(-0.5, t));
+            let zero = rgba(nameplate_color_at_eased(0.0, t));
+            for (k, (&n, &z)) in neg.iter().zip(zero.iter()).enumerate() {
+                assert!((n - z).abs() <= 1e-6, "-0.5 t={t} ch{k}: {n} vs hp 0.0 {z}");
+            }
+        }
+        for t in [0.0f32, crest, crossing, trough, f32::NAN, f32::INFINITY] {
+            let e = rgba(nameplate_color_at_eased(-0.5, t));
+            let l = rgba(nameplate_color_at(-0.5, t));
+            for (k, (&g, &w)) in e.iter().zip(l.iter()).enumerate() {
+                assert!(
+                    (g - w).abs() <= 1e-5,
+                    "neg hp t={t} ch{k}: {g} vs legacy {w}"
+                );
+            }
+        }
+        assert_eq!(
+            nameplate_color_at_eased(-0.5, 0.4),
+            nameplate_color_at_eased(-0.5, 0.4),
+            "neg hp not deterministic"
+        );
+    }
+
+    #[test]
+    fn nameplate_color_at_eased_runtime_alpha_composition() {
+        use std::f32::consts::{PI, TAU};
+
+        let rate = NAMEPLATE_LOW_PULSE_RAD_PER_S;
+        let crest = 0.5 * PI / rate;
+        let trough = 1.5 * PI / rate;
+        let crossing = PI / rate;
+        let period = TAU / rate;
+        let times = [0.0f32, crest, crossing, trough];
+        let dists = [10.0f32, 40.0, 60.0, 80.0, 100.0, f32::NAN];
+        let rgba = |c: Color| {
+            let c = c.to_srgba();
+            [c.red, c.green, c.blue, c.alpha]
+        };
+
+        // Runtime composition: eased colour through nameplate_with_alpha with
+        // the eased distance fade matches legacy colour composition at peaks
+        // and crossings, with alpha pinned to nameplate_far_alpha_eased.
+        for hp_frac in [0.1f32, 0.25, 0.6] {
+            for dist in dists {
+                let alpha = nameplate_far_alpha_eased(dist);
+                for t in times {
+                    let eased = nameplate_with_alpha(nameplate_color_at_eased(hp_frac, t), alpha);
+                    let legacy = nameplate_with_alpha(nameplate_color_at(hp_frac, t), alpha);
+                    let e = rgba(eased);
+                    let l = rgba(legacy);
+                    for (k, (&g, &w)) in e.iter().zip(l.iter()).enumerate() {
+                        assert!(
+                            (g - w).abs() <= 1e-5,
+                            "hp={hp_frac} dist={dist} t={t} ch{k}: {g} vs {w}"
+                        );
+                    }
+                    assert!(
+                        (e[3] - alpha).abs() <= 1e-6,
+                        "hp={hp_frac} dist={dist} t={t}: alpha {} vs {alpha}",
+                        e[3]
+                    );
+                }
+            }
+        }
+
+        // Sweep t 0..=100: finite channels in 0..=1, alpha pinned, periodic
+        // and deterministic.
+        for i in 0..=100 {
+            let t = i as f32 * 0.53;
+            let dist = 35.0 + i as f32 * 0.7;
+            let alpha = nameplate_far_alpha_eased(dist);
+            let got = nameplate_with_alpha(nameplate_color_at_eased(0.1, t), alpha);
+            let e = rgba(got);
+            for (k, &x) in e.iter().enumerate() {
+                assert!(x.is_finite(), "t={t} ch{k}={x}");
+                assert!((0.0..=1.0).contains(&x), "t={t} ch{k}={x}");
+            }
+            assert!(
+                (e[3] - alpha).abs() <= 1e-6,
+                "t={t}: alpha {} vs {alpha}",
+                e[3]
+            );
+            let periodic = rgba(nameplate_with_alpha(
+                nameplate_color_at_eased(0.1, t + period),
+                alpha,
+            ));
+            for (k, (&x, &y)) in e.iter().zip(periodic.iter()).enumerate() {
+                assert!((x - y).abs() <= 1e-4, "t={t} ch{k}: {x} vs {y}");
+            }
+            assert_eq!(
+                got,
+                nameplate_with_alpha(nameplate_color_at_eased(0.1, t), alpha),
+                "t={t} not deterministic"
+            );
+        }
+
+        // The legacy raw helper still returns the raw crest/trough pulse.
+        let pulse = NAMEPLATE_LOW_PULSE_COLOR.to_srgba();
+        let low = NAMEPLATE_LOW_COLOR.to_srgba();
+        let legacy_crest = nameplate_color_at(0.1, crest).to_srgba();
+        let legacy_trough = nameplate_color_at(0.1, trough).to_srgba();
+        for (g, w) in [
+            (legacy_crest.red, pulse.red),
+            (legacy_crest.green, pulse.green),
+            (legacy_crest.blue, pulse.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-4, "legacy crest: {g} vs {w}");
+        }
+        for (g, w) in [
+            (legacy_trough.red, low.red),
+            (legacy_trough.green, low.green),
+            (legacy_trough.blue, low.blue),
+        ] {
+            assert!((g - w).abs() <= 1e-4, "legacy trough: {g} vs {w}");
+        }
+        assert!((legacy_crest.alpha - 1.0).abs() <= 1e-6);
+        assert!((legacy_trough.alpha - 1.0).abs() <= 1e-6);
     }
 
     #[test]
