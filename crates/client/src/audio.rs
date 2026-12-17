@@ -1060,6 +1060,20 @@ struct VoiceEntry {
     seq: u64,
 }
 
+/// Sanitizes a listener distance (metres) before voice-pool admission.
+///
+/// Returns `None` for non-finite distances (NaN or either infinity), which
+/// admission rejects as out of range. Finite distances are clamped to at
+/// least zero, so negative values (including `-0.0`) become `0.0` and
+/// non-negative values are returned unchanged.
+pub fn sanitize_voice_dist(dist: f32) -> Option<f32> {
+    if !dist.is_finite() {
+        None
+    } else {
+        Some(dist.max(0.0))
+    }
+}
+
 /// Pure voice-stealing logic (plan: caps 32/64 total, per-category caps,
 /// steal by priority, then distance, then age). No Bevy types involved.
 #[derive(Debug)]
@@ -1145,6 +1159,9 @@ impl VoicePool {
     /// only if strictly better than the victim: higher priority, or equal
     /// priority and closer. Otherwise it is dropped.
     pub fn admit(&mut self, event: SfxEvent, priority: Priority, dist: f32) -> AdmitResult {
+        let Some(dist) = sanitize_voice_dist(dist) else {
+            return AdmitResult::Dropped(DropReason::OutOfRange);
+        };
         let range = event.max_range_m();
         if range > 0.0 && dist >= range {
             return AdmitResult::Dropped(DropReason::OutOfRange);
@@ -2787,6 +2804,101 @@ mod tests {
             AdmitResult::Stole { evicted, .. } => assert_ne!(evicted, a),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn sanitize_voice_dist_guards_non_finite_and_clamps_negative() {
+        for value in [0.0_f32, 5.5, 1e6] {
+            assert_eq!(
+                sanitize_voice_dist(value).map(f32::to_bits),
+                Some(value.to_bits())
+            );
+        }
+        for negative in [-0.0_f32, -3.0, -0.001] {
+            let sanitized = sanitize_voice_dist(negative).expect("finite negative is sanitized");
+            assert_eq!(sanitized.to_bits(), 0.0_f32.to_bits());
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sanitize_voice_dist(bad), None);
+        }
+        // Deterministic on repeated calls.
+        for value in [0.0_f32, -0.0, 5.5, -3.0, f32::NAN, f32::INFINITY] {
+            let first = sanitize_voice_dist(value).map(f32::to_bits);
+            let second = sanitize_voice_dist(value).map(f32::to_bits);
+            assert_eq!(first, second);
+        }
+    }
+
+    #[test]
+    fn voice_pool_admit_rejects_non_finite_distances() {
+        let mut pool = VoicePool::new(4);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                pool.admit(SfxEvent::GrappleFire, Priority::High, bad),
+                AdmitResult::Dropped(DropReason::OutOfRange)
+            );
+            assert_eq!(pool.active_count(), 0);
+        }
+        assert!(matches!(
+            pool.admit(SfxEvent::GrappleFire, Priority::High, 5.0),
+            AdmitResult::Admitted(_)
+        ));
+        // Range-0 events (2D/global) still reject non-finite distances.
+        let mut ambience_pool = VoicePool::new(4);
+        assert_eq!(
+            ambience_pool.admit(
+                SfxEvent::AmbienceLoop {
+                    area: AmbienceArea::Outdoor,
+                },
+                Priority::Low,
+                f32::NAN,
+            ),
+            AdmitResult::Dropped(DropReason::OutOfRange)
+        );
+        assert_eq!(
+            ambience_pool.admit(SfxEvent::MenuMusicLoop, Priority::High, f32::NAN),
+            AdmitResult::Dropped(DropReason::OutOfRange)
+        );
+        assert_eq!(ambience_pool.active_count(), 0);
+    }
+
+    #[test]
+    fn voice_pool_admit_clamps_negative_distance_for_ranking() {
+        // Clamped -5.0 equals the existing 0.0 distance, so it does not
+        // strictly beat it and is dropped by the total cap.
+        let mut pool = VoicePool::new(1);
+        assert!(matches!(
+            pool.admit(SfxEvent::UiClick, Priority::Normal, 0.0),
+            AdmitResult::Admitted(_)
+        ));
+        assert_eq!(
+            pool.admit(SfxEvent::UiClick, Priority::Normal, -5.0),
+            AdmitResult::Dropped(DropReason::TotalCap)
+        );
+        assert_eq!(pool.active_count(), 1);
+        // Clamped -5.0 is closer than 3.0, so it steals the existing voice.
+        let mut pool = VoicePool::new(1);
+        let existing = match pool.admit(SfxEvent::UiClick, Priority::Normal, 3.0) {
+            AdmitResult::Admitted(id) => id,
+            other => panic!("{other:?}"),
+        };
+        match pool.admit(SfxEvent::UiClick, Priority::Normal, -5.0) {
+            AdmitResult::Stole { evicted, .. } => assert_eq!(evicted, existing),
+            other => panic!("expected steal, got {other:?}"),
+        }
+        // NaN is rejected even at higher priority instead of stealing.
+        let mut pool = VoicePool::new(1);
+        let existing = match pool.admit(SfxEvent::UiClick, Priority::Normal, 0.0) {
+            AdmitResult::Admitted(id) => id,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            pool.admit(SfxEvent::UiClick, Priority::High, f32::NAN),
+            AdmitResult::Dropped(DropReason::OutOfRange)
+        );
+        assert_eq!(pool.active_count(), 1);
+        assert!(pool.release(existing));
+        assert_eq!(pool.active_count(), 0);
     }
 
     #[test]
