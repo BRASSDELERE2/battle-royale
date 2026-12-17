@@ -58,8 +58,11 @@
 //! `vignette_rgba_eased` twins and the legacy linear [`vignette_alpha`] /
 //! [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
 //! compatibility and tests), weapon equip toast, death
-//! screen, F1 debug, help overlay (toggled by the rebindable help key or
-//! gamepad Start just-pressed via [`help_toggle_requested`]; the seven-line
+//! screen, F1 debug, help overlay (toggled only during gameplay — with no
+//! menu screen open — by the rebindable help key or gamepad Start
+//! just-pressed, combining inputs via [`help_toggle_requested`] and gating
+//! on the menu state via [`help_toggle_in_game`] so presses while a menu is
+//! open never flip the hidden help state; the seven-line
 //! overlay lists keyboard/mouse and utility keys on its first four lines — its
 //! pointer line notes `click: lock mouse (or pad A)  Esc: unlock`, so mouse
 //! click and gamepad South (A) both lock/recapture the pointer while Esc
@@ -3343,6 +3346,20 @@ pub fn help_overlay_text(bindings: &KeyBindings) -> String {
 /// Pure (unit-tested).
 pub fn help_toggle_requested(key_help: bool, pad_start: bool) -> bool {
     key_help || pad_start
+}
+
+/// Menu-gated help overlay toggle used by `update_hud`: help toggles only
+/// during gameplay, i.e. when no menu screen is open. Fixes the bug where
+/// pressing the help key or gamepad Start while the pause/main/settings menu
+/// was open invisibly flipped `hud.help_visible`, so closing the menu
+/// unexpectedly revealed (or failed to reveal) the help overlay. Combines
+/// the keyboard and gamepad edge inputs through [`help_toggle_requested`]
+/// and suppresses the request completely while `menu_open` is true.
+/// `update_hud` flips `hud.help_visible` only when this returns true, so
+/// while a menu is open the existing visibility is preserved (hidden by the
+/// menu gate and restored as-is when the menu closes). Pure and deterministic.
+pub fn help_toggle_in_game(key_help: bool, pad_start: bool, menu_open: bool) -> bool {
+    !menu_open && help_toggle_requested(key_help, pad_start)
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -8432,9 +8449,10 @@ fn update_hud(
     // OR the player toggled the HUD off with F10.
     let hide_hud = !hud_visible(menu_open, hud.hud_hidden);
     // Gamepad edges for the scoreboard and help overlay (first gamepad, if
-    // any): Select held shows the scoreboard, Start just-pressed toggles
-    // help. Headless/test Apps with no gamepad entity see `None`, so the
-    // keyboard paths behave exactly as before.
+    // any): Select held shows the scoreboard, Start just-pressed requests a
+    // help toggle during gameplay (gated to no open menu via
+    // `help_toggle_in_game`). Headless/test Apps with no gamepad entity see
+    // `None`, so the keyboard paths behave exactly as before.
     let pad = gamepads.iter().next();
     let pad_select_held = pad.is_some_and(|p| p.pressed(GamepadButton::Select));
     let pad_start = pad.is_some_and(|p| p.just_pressed(GamepadButton::Start));
@@ -8457,8 +8475,10 @@ fn update_hud(
         hud.debug_visible = !hud.debug_visible;
     }
     // Help overlay toggled by the rebindable help key or gamepad Start
-    // just-pressed (`help_toggle_requested`).
-    if help_toggle_requested(keys.just_pressed(bindings.help), pad_start) {
+    // just-pressed only during gameplay: gated to no open menu via
+    // `help_toggle_in_game`, so pressing H or Start while a menu is open
+    // does not flip `hud.help_visible`.
+    if help_toggle_in_game(keys.just_pressed(bindings.help), pad_start, menu_open) {
         hud.help_visible = !hud.help_visible;
     }
     hud.frames += 1;
@@ -15542,6 +15562,77 @@ mod tests {
             help_visible = !help_visible;
         }
         assert!(!help_visible, "help key closes help");
+    }
+
+    #[test]
+    fn help_toggle_blocked_while_menu_open() {
+        // While a menu is open, every key/Start combination is suppressed.
+        for key in [false, true] {
+            for start in [false, true] {
+                assert!(
+                    !help_toggle_in_game(key, start, true),
+                    "menu open must suppress help toggle: key={key} start={start}"
+                );
+                assert_eq!(
+                    help_toggle_in_game(key, start, false),
+                    help_toggle_requested(key, start),
+                    "gameplay parity with help_toggle_requested: key={key} start={start}"
+                );
+                let expected = matches!((key, start), (true, false) | (false, true) | (true, true));
+                assert_eq!(
+                    help_toggle_in_game(key, start, false),
+                    expected,
+                    "gameplay toggle result: key={key} start={start}"
+                );
+                // Deterministic: repeated calls agree for every input triple.
+                for _ in 0..4 {
+                    for menu_open in [false, true] {
+                        assert_eq!(
+                            help_toggle_in_game(key, start, menu_open),
+                            help_toggle_in_game(key, start, menu_open),
+                            "key={key} start={start} menu_open={menu_open}"
+                        );
+                    }
+                }
+            }
+        }
+        // Mirrors runtime `if help_toggle_in_game(..) { hud.help_visible = !.. }`.
+        let mut help_visible = false;
+        // Menu open: Start then H are both ignored (no hidden state flip).
+        if help_toggle_in_game(false, true, true) {
+            help_visible = !help_visible;
+        }
+        if help_toggle_in_game(true, false, true) {
+            help_visible = !help_visible;
+        }
+        assert!(!help_visible, "menu-open inputs must not flip help state");
+        // Contrast: the old ungated request would have flipped during the menu.
+        assert!(
+            help_toggle_requested(false, true),
+            "old ungated Start request is true during menu"
+        );
+        // Gameplay: Start opens help.
+        if help_toggle_in_game(false, true, false) {
+            help_visible = !help_visible;
+        }
+        assert!(help_visible, "gameplay Start opens help");
+        // Menu opened (no toggle): preserved while hidden by the menu gate.
+        assert!(help_visible);
+        // Menu-open Start leaves the preserved state untouched.
+        if help_toggle_in_game(false, true, true) {
+            help_visible = !help_visible;
+        }
+        assert!(
+            help_visible,
+            "menu-open Start must not flip preserved help state"
+        );
+        // Menu closed: help restored as-is.
+        assert!(help_visible);
+        // Gameplay H closes help.
+        if help_toggle_in_game(true, false, false) {
+            help_visible = !help_visible;
+        }
+        assert!(!help_visible, "gameplay help key closes help");
     }
 
     #[test]
