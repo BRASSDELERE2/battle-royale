@@ -3990,14 +3990,38 @@ fn net_recv(
     }
 }
 
+/// Parse a raw `BR_AUTO_READY` environment value into an auto-ready flag.
+///
+/// A missing value (`None`) disables auto-ready. A present value is trimmed
+/// of leading and trailing Unicode whitespace, then matches truthy values
+/// case-insensitively: `1`, `true`, `yes`, or `on`. Every other value,
+/// including empty or whitespace-only strings, `0`, `false`, `no`, `off`,
+/// `2`, and arbitrary text, returns `false` so manual Play is kept. Pure and
+/// deterministic.
+pub fn auto_ready_enabled_for(raw: Option<&str>) -> bool {
+    match raw {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            trimmed == "1"
+                || trimmed.eq_ignore_ascii_case("true")
+                || trimmed.eq_ignore_ascii_case("yes")
+                || trimmed.eq_ignore_ascii_case("on")
+        }
+        None => false,
+    }
+}
+
 /// One-shot lobby Ready: Play in menu.rs sets `play_pressed` (and clears
 /// `ready_sent`); send exactly one reliable Ready per Play press. The
 /// server's LobbyUpdate reply fills in the counts (handled in `net_recv`).
 fn menu_ready_tick(mut menu: ResMut<MenuState>, mut net: ResMut<NetClient>) {
-    // BR_AUTO_READY=1 (smoke tests): behave as if Play was clicked, so a
-    // headless client joins the lobby ready queue without UI input.
+    // BR_AUTO_READY (smoke tests): truthy values 1/true/yes/on
+    // (case-insensitive) behave as if Play was clicked, so a headless client
+    // joins the lobby ready queue without UI input. Missing, falsey, or
+    // other values keep manual Play.
     static AUTO_READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let auto = *AUTO_READY.get_or_init(|| std::env::var("BR_AUTO_READY").is_ok());
+    let auto = *AUTO_READY
+        .get_or_init(|| auto_ready_enabled_for(std::env::var("BR_AUTO_READY").ok().as_deref()));
     if auto {
         menu.play_pressed = true;
     }
@@ -12652,6 +12676,62 @@ mod tests {
         assert_eq!(cycle_weapon_index(3, 3, -1), None);
         assert_eq!(cycle_weapon_index(3, 1, 0), None);
         assert_eq!(cycle_weapon_index(3, 0, 0), None);
+    }
+
+    #[test]
+    fn auto_ready_enabled_for_accepts_truthy_values() {
+        for raw in [
+            "1", "true", "TRUE", "True", "yes", "YES", "on", "On", " true ", "\ttrue\n", "1 ",
+        ] {
+            let first = auto_ready_enabled_for(Some(raw));
+            assert!(first, "raw {raw:?}");
+            // Deterministic repeat.
+            assert_eq!(auto_ready_enabled_for(Some(raw)), first);
+            assert!(first);
+        }
+    }
+
+    #[test]
+    fn auto_ready_enabled_for_rejects_missing_falsey_and_other_values() {
+        assert!(!auto_ready_enabled_for(None));
+        assert!(!auto_ready_enabled_for(None));
+        for raw in [
+            "", "   ", "0", "false", "FALSE", "no", "off", "2", "-1", "enabled", "auto", "truthy",
+            "ye", "onn",
+        ] {
+            let first = auto_ready_enabled_for(Some(raw));
+            assert!(!first, "raw {raw:?}");
+            // Deterministic repeat.
+            assert_eq!(auto_ready_enabled_for(Some(raw)), first);
+            assert!(!first);
+        }
+    }
+
+    #[test]
+    fn auto_ready_enabled_for_is_case_insensitive_and_deterministic() {
+        for (lower, mixed) in [
+            ("true", "TrUe"),
+            ("TRUE", "true"),
+            ("yes", "yEs"),
+            ("YES", "Yes"),
+            ("on", "oN"),
+            ("ON", "On"),
+        ] {
+            let a = auto_ready_enabled_for(Some(lower));
+            let b = auto_ready_enabled_for(Some(mixed));
+            assert!(a, "lower {lower:?}");
+            assert!(b, "mixed {mixed:?}");
+            assert_eq!(a, b);
+            assert_eq!(auto_ready_enabled_for(Some(lower)), a);
+            assert_eq!(auto_ready_enabled_for(Some(mixed)), b);
+        }
+        let spaced_mixed = auto_ready_enabled_for(Some("  TrUe  "));
+        assert!(spaced_mixed);
+        assert_eq!(auto_ready_enabled_for(Some("  TrUe  ")), spaced_mixed);
+        let spaced_falsey = auto_ready_enabled_for(Some("  FaLsE  "));
+        assert!(!spaced_falsey);
+        assert_eq!(auto_ready_enabled_for(Some("  FaLsE  ")), spaced_falsey);
+        assert!(!spaced_falsey);
     }
 
     #[test]
