@@ -26,16 +26,22 @@
 //! wireframe, pale-blue fog; unknown/empty text stays white). The toast fades
 //! out over its last [`RENDER_TOAST_FADE_S`] seconds along a cubic smoothstep
 //! via the pure guarded runtime helpers [`render_toast_alpha_eased`] and
-//! [`render_toast_pulse_alpha_eased`] (zero velocity at the start and end of
-//! the fade tail, same hold/midpoint/endpoints as the legacy linear
+//! [`render_toast_pulse_alpha_breath_eased`] (zero velocity at the start and
+//! end of the fade tail, same hold/midpoint/endpoints as the legacy linear
 //! [`render_toast_alpha`] / [`render_toast_pulse_alpha`], which stay
 //! unchanged for compatibility/tests) with a gentle breathing alpha pulse
-//! ([`render_toast_pulse_alpha_eased`], [`RENDER_TOAST_PULSE_MIN`] trough at
-//! [`RENDER_TOAST_PULSE_RAD_PER_S`]).
+//! ([`render_toast_pulse_alpha_breath_eased`]: its `sin` breathing phase is
+//! shaped by a cubic smoothstep with zero slope at crest and trough, easing
+//! between [`RENDER_TOAST_PULSE_MIN`] and `1.0` at
+//! [`RENDER_TOAST_PULSE_RAD_PER_S`]; the legacy raw-phase
+//! [`render_toast_pulse_alpha_eased`] also stays unchanged for
+//! compatibility/tests).
 //! The tint also gently brightens toward white in sync with the pulse via
-//! [`render_toast_tint_at`] ([`RENDER_TOAST_TINT_CREST_PULL`] = 0.35: base
-//! kind colour unchanged at the trough, 35% lighter toward white at the
-//! crest; non-finite time returns the base tint).
+//! [`render_toast_tint_at_eased`] ([`RENDER_TOAST_TINT_CREST_PULL`] = 0.35:
+//! base kind colour unchanged at the trough, 35% lighter toward white at the
+//! crest, smoothstep-eased so the tint settles at crest and trough with zero
+//! slope; the raw-phase [`render_toast_tint_at`] stays unchanged for
+//! compatibility/tests; non-finite time returns the base tint).
 //! Its font size also pops at arm time, from the 18 px base
 //! ([`RENDER_TOAST_BASE_FONT_PX`]) up to 21.96 px (factor 1.22,
 //! [`RENDER_TOAST_POP_SCALE_AMP`]), settling back to 18 px over
@@ -883,6 +889,32 @@ pub fn render_toast_alpha_eased(timer: f32) -> f32 {
     f * f * (3.0 - 2.0 * f)
 }
 
+/// Eased animated alpha for the graphics hotkey confirmation toast with a
+/// smoothstep-shaped breathing phase (the runtime helper): the smoothstep
+/// fade envelope [`render_toast_alpha_eased`]`(timer)` multiplied by a
+/// breathing factor in [`RENDER_TOAST_PULSE_MIN`, 1.0] driven by the raw
+/// breath wave `w = (0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S))
+/// .clamp(0.0, 1.0)` shaped through the cubic smoothstep
+/// `e = w * w * (3.0 - 2.0 * w)`, yielding
+/// `base * (MIN + (1.0 - MIN) * e)` (non-finite `t` uses `0.0`, i.e.
+/// `w = 0.5` -> `e = 0.5` midpoint factor, matching the raw helper). Zero
+/// slope at crest and trough, faster shoulders between; matches
+/// [`render_toast_pulse_alpha_eased`] exactly at crest, trough and crossings.
+/// Returns `0.0` when the envelope is zero (hidden/expired/invalid), so it
+/// always respects the fade tail and is bounded `0.0..=1.0` (within
+/// `[base * MIN, base]`). Periodic with `TAU / RENDER_TOAST_PULSE_RAD_PER_S`,
+/// finite and deterministic. Pure.
+pub fn render_toast_pulse_alpha_breath_eased(timer: f32, t: f32) -> f32 {
+    let base = render_toast_alpha_eased(timer);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let tt = if t.is_finite() { t } else { 0.0 };
+    let w = (0.5 + 0.5 * (tt * RENDER_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    base * (RENDER_TOAST_PULSE_MIN + (1.0 - RENDER_TOAST_PULSE_MIN) * e)
+}
+
 /// Eased animated alpha for the graphics hotkey confirmation toast: the
 /// smoothstep fade envelope [`render_toast_alpha_eased`]`(timer)`
 /// multiplied by a breathing factor in [`RENDER_TOAST_PULSE_MIN`, 1.0]
@@ -890,8 +922,10 @@ pub fn render_toast_alpha_eased(timer: f32) -> f32 {
 /// (non-finite `t` uses `0.0` -> midpoint factor). Returns `0.0` when the
 /// envelope is zero (hidden/expired/invalid), so it always respects the
 /// fade tail and is bounded `0.0..=1.0`. Finite and deterministic. Pure.
-/// The runtime drives the live node with this helper; the legacy linear
-/// [`render_toast_pulse_alpha`] stays unchanged for compatibility/tests.
+/// This raw-phase helper stays unchanged for compatibility/tests; the
+/// runtime drives the live node with [`render_toast_pulse_alpha_breath_eased`]
+/// instead.
+#[allow(dead_code)] // legacy raw-phase render-toast helper kept for compatibility and tests
 pub fn render_toast_pulse_alpha_eased(timer: f32, t: f32) -> f32 {
     let base = render_toast_alpha_eased(timer);
     if base <= 0.0 {
@@ -1110,6 +1144,35 @@ pub fn render_toast_tint_rgb(text: &str) -> [f32; 3] {
 }
 
 /// Text tint RGB for the graphics hotkey toast line `text` at time `t`
+/// seconds with a smoothstep-shaped breathing phase (the runtime helper):
+/// the setting-kind base tint [`render_toast_tint_rgb`]`(text)` gently
+/// brightens toward white `[1.0, 1.0, 1.0]` in sync with
+/// [`render_toast_pulse_alpha_breath_eased`]. The raw breath wave
+/// `w = (0.5 + 0.5 * sin(t * RENDER_TOAST_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`
+/// is shaped through the cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, and
+/// each channel is `base + (1.0 - base) * RENDER_TOAST_TINT_CREST_PULL * e`,
+/// so at the pulse trough the base kind colour is unchanged and at the crest
+/// it is 35% lighter, with zero slope at crest and trough and faster
+/// shoulders; crest, trough, t=0 midpoint and crossings match
+/// [`render_toast_tint_at`]. Non-finite `t` returns the base tint exactly.
+/// Always finite, every channel in `0.0..=1.0`, periodic with
+/// `TAU / RENDER_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+pub fn render_toast_tint_at_eased(text: &str, t: f32) -> [f32; 3] {
+    let base = render_toast_tint_rgb(text);
+    if !t.is_finite() {
+        return base;
+    }
+    let w = (0.5 + 0.5 * (t * RENDER_TOAST_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    let e = w * w * (3.0 - 2.0 * w);
+    let k = RENDER_TOAST_TINT_CREST_PULL * e;
+    [
+        base[0] + (1.0 - base[0]) * k,
+        base[1] + (1.0 - base[1]) * k,
+        base[2] + (1.0 - base[2]) * k,
+    ]
+}
+
+/// Text tint RGB for the graphics hotkey toast line `text` at time `t`
 /// seconds: the setting-kind base tint [`render_toast_tint_rgb`]`(text)`
 /// gently brightens toward white `[1.0, 1.0, 1.0]` in sync with
 /// [`render_toast_pulse_alpha`] via `s = 0.5 + 0.5 * sin(t *
@@ -1118,6 +1181,9 @@ pub fn render_toast_tint_rgb(text: &str) -> [f32; 3] {
 /// colour is unchanged and at the crest it is 35% lighter. Non-finite `t`
 /// returns the base tint exactly. Always finite, every channel in `0.0..=1.0`,
 /// periodic with `TAU / RENDER_TOAST_PULSE_RAD_PER_S`, deterministic. Pure.
+/// This raw-phase helper stays unchanged for compatibility/tests; the
+/// runtime drives the live node with [`render_toast_tint_at_eased`] instead.
+#[allow(dead_code)] // legacy raw-phase render-toast helper kept for compatibility and tests
 pub fn render_toast_tint_at(text: &str, t: f32) -> [f32; 3] {
     let base = render_toast_tint_rgb(text);
     if !t.is_finite() {
@@ -1180,11 +1246,13 @@ fn spawn_render_toast(mut commands: Commands) {
 /// Update: count down the render toast timer, show the pooled text node with
 /// the armed line while visible, tint it per setting kind
 /// ([`render_toast_tint_rgb`]) with a gentle tint breath synced to the pulse
-/// ([`render_toast_tint_at`]), and fade its alpha out over the final
-/// [`RENDER_TOAST_FADE_S`] seconds along a cubic smoothstep with a gentle
-/// breathing alpha pulse ([`render_toast_pulse_alpha_eased`], eased over
-/// [`render_toast_alpha_eased`]) driven by elapsed time (the legacy linear
-/// [`render_toast_pulse_alpha`] stays unchanged for compatibility/tests). Its font size also
+/// ([`render_toast_tint_at_eased`], smoothstep-eased breath phase), and fade
+/// its alpha out over the final [`RENDER_TOAST_FADE_S`] seconds along a cubic
+/// smoothstep with a gentle breathing alpha pulse
+/// ([`render_toast_pulse_alpha_breath_eased`], eased over
+/// [`render_toast_alpha_eased`]) driven by elapsed time (the raw-phase
+/// helper [`render_toast_pulse_alpha_eased`] and [`render_toast_tint_at`]
+/// stay unchanged for compatibility/tests). Its font size also
 /// pops at arm time via the eased quadratic
 /// [`render_toast_font_size_eased`] (18 px up to ~22 px settling back
 /// quadratically over [`RENDER_TOAST_POP_S`], matching the arm peak/rest of
@@ -1225,14 +1293,16 @@ fn update_render_toast(
         toast.timer = 0.0;
     }
     let t = time.elapsed_secs();
-    let alpha = render_toast_pulse_alpha_eased(toast.timer, t);
+    let alpha = render_toast_pulse_alpha_breath_eased(toast.timer, t);
     if alpha <= 0.0 {
         for (_, mut vis, _, _, _) in &mut nodes {
             *vis = Visibility::Hidden;
         }
         return;
     }
-    let tint = render_toast_tint_at(&toast.text, t);
+    // Smoothstep-eased breathing tint synced to the eased alpha breath; the
+    // raw-phase render_toast_tint_at stays unchanged for compatibility/tests.
+    let tint = render_toast_tint_at_eased(&toast.text, t);
     let next_size = FontSize::Px(
         render_toast_font_size_eased(toast.timer)
             * render_toast_exit_shrink_scale_eased(toast.timer),
@@ -4662,6 +4732,93 @@ mod tests {
     }
 
     #[test]
+    fn render_toast_pulse_breath_eased_matches_legacy_and_bounds() {
+        use std::f32::consts::PI;
+
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        let pmin = RENDER_TOAST_PULSE_MIN;
+        assert!(rate.is_finite() && rate > 0.0);
+        assert!(pmin > 0.0 && pmin < 1.0);
+
+        let crest_t = PI / 2.0 / rate;
+        let trough_t = 3.0 * PI / 2.0 / rate;
+        let crossings = [0.0_f32, PI / rate];
+        let upper_t = PI / 4.0 / rate;
+        let lower_t = 5.0 * PI / 4.0 / rate;
+
+        for timer in [RENDER_TOAST_S, 0.5, 0.1, 0.0, f32::NAN] {
+            let base = render_toast_alpha_eased(timer);
+            if base <= 0.0 {
+                for t in [0.0, crest_t, trough_t, upper_t, lower_t, f32::NAN] {
+                    assert_eq!(render_toast_pulse_alpha_breath_eased(timer, t), 0.0);
+                    assert_eq!(render_toast_pulse_alpha_eased(timer, t), 0.0);
+                }
+                continue;
+            }
+
+            // Matches the raw-phase legacy helper at crest, trough and crossings.
+            for t in [crest_t, trough_t, crossings[0], crossings[1]] {
+                let eased = render_toast_pulse_alpha_breath_eased(timer, t);
+                let legacy = render_toast_pulse_alpha_eased(timer, t);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "timer {timer} t {t}: eased {eased} vs legacy {legacy}"
+                );
+            }
+
+            // Smoothstep shoulders: brighter than raw sine on the upper
+            // shoulder, dimmer on the lower shoulder, always within bounds.
+            let upper_legacy = render_toast_pulse_alpha_eased(timer, upper_t);
+            let upper_eased = render_toast_pulse_alpha_breath_eased(timer, upper_t);
+            assert!(
+                upper_eased > upper_legacy && upper_eased <= base,
+                "timer {timer}: upper {upper_eased} vs {upper_legacy}, base {base}"
+            );
+            let lower_legacy = render_toast_pulse_alpha_eased(timer, lower_t);
+            let lower_eased = render_toast_pulse_alpha_breath_eased(timer, lower_t);
+            assert!(
+                lower_eased < lower_legacy && lower_eased >= base * pmin,
+                "timer {timer}: lower {lower_eased} vs {lower_legacy}, floor {}",
+                base * pmin
+            );
+
+            // Non-finite t falls back to tt = 0 (midpoint), matching legacy.
+            let mid = base * (pmin + (1.0 - pmin) * 0.5);
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let eased = render_toast_pulse_alpha_breath_eased(timer, bad_t);
+                let legacy = render_toast_pulse_alpha_eased(timer, bad_t);
+                assert!(
+                    (eased - legacy).abs() < 1e-6,
+                    "bad t {bad_t}: {eased} vs {legacy}"
+                );
+                assert!(
+                    (eased - mid).abs() < 1e-6,
+                    "bad t {bad_t}: {eased} vs mid {mid}"
+                );
+            }
+        }
+
+        // Sweep t 0..=100: finite, bounded [base * MIN, base], deterministic.
+        let base = render_toast_alpha_eased(RENDER_TOAST_S);
+        let lower = base * pmin - 1e-6;
+        let upper = base + 1e-6;
+        for i in 0..=2000 {
+            let t = i as f32 * 0.05;
+            let alpha = render_toast_pulse_alpha_breath_eased(RENDER_TOAST_S, t);
+            assert!(alpha.is_finite(), "non-finite at t {t}");
+            assert!(
+                (lower..=upper).contains(&alpha),
+                "out of bounds at t {t}: {alpha}"
+            );
+            assert_eq!(
+                alpha.to_bits(),
+                render_toast_pulse_alpha_breath_eased(RENDER_TOAST_S, t).to_bits(),
+                "nondeterministic at t {t}"
+            );
+        }
+    }
+
+    #[test]
     fn render_toast_font_size_matches_spawn_base() {
         let base = RENDER_TOAST_BASE_FONT_PX;
         let amp = RENDER_TOAST_POP_SCALE_AMP;
@@ -5846,6 +6003,237 @@ mod tests {
             render_toast_tint_at("FOG DENSE", crest_t).map(f32::to_bits),
             fog.map(f32::to_bits)
         );
+    }
+
+    #[test]
+    fn render_toast_tint_eased_matches_legacy_and_bounds() {
+        use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+        let pull = RENDER_TOAST_TINT_CREST_PULL;
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let upper_t = PI / 4.0 / rate;
+        let lower_t = 5.0 * PI / 4.0 / rate;
+        let period = TAU / rate;
+
+        for text in [
+            "QUALITY HIGH",
+            "AA TAA",
+            "CAS ON",
+            "WIREFRAME OFF",
+            "FOG DENSE",
+            "",
+            "junk",
+        ] {
+            let base = render_toast_tint_rgb(text);
+            let crest: [f32; 3] = [
+                base[0] + (1.0 - base[0]) * pull,
+                base[1] + (1.0 - base[1]) * pull,
+                base[2] + (1.0 - base[2]) * pull,
+            ];
+            let midpoint: [f32; 3] = [
+                base[0] + (1.0 - base[0]) * pull * 0.5,
+                base[1] + (1.0 - base[1]) * pull * 0.5,
+                base[2] + (1.0 - base[2]) * pull * 0.5,
+            ];
+
+            // Non-finite time returns the base tint exactly.
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let got = render_toast_tint_at_eased(text, bad_t);
+                for c in 0..3 {
+                    assert_eq!(
+                        got[c].to_bits(),
+                        base[c].to_bits(),
+                        "text={text:?} bad_t={bad_t} c={c}"
+                    );
+                }
+            }
+
+            // Crest, trough, crossings and t=0 match legacy within 1e-6.
+            for t in [crest_t, trough_t, 0.0, PI / rate] {
+                let eased = render_toast_tint_at_eased(text, t);
+                let legacy = render_toast_tint_at(text, t);
+                for c in 0..3 {
+                    assert!(
+                        (eased[c] - legacy[c]).abs() < 1e-6,
+                        "text={text:?} t={t} c={c}: eased {} vs legacy {}",
+                        eased[c],
+                        legacy[c]
+                    );
+                }
+            }
+
+            // Explicit endpoints: trough is base, crest is base + (1-base)*pull,
+            // t=0 is the midpoint.
+            for c in 0..3 {
+                let trough = render_toast_tint_at_eased(text, trough_t)[c];
+                let at_crest = render_toast_tint_at_eased(text, crest_t)[c];
+                let at_zero = render_toast_tint_at_eased(text, 0.0)[c];
+                assert!(
+                    (trough - base[c]).abs() < 1e-6,
+                    "text={text:?} c={c} trough {trough}"
+                );
+                assert!(
+                    (at_crest - crest[c]).abs() < 1e-6,
+                    "text={text:?} c={c} crest {at_crest} vs {}",
+                    crest[c]
+                );
+                assert!(
+                    (at_zero - midpoint[c]).abs() < 1e-6,
+                    "text={text:?} c={c} midpoint {at_zero} vs {}",
+                    midpoint[c]
+                );
+            }
+
+            // Upper shoulder channels >= legacy and <= crest; lower shoulder
+            // channels <= legacy and >= base.
+            let upper_eased = render_toast_tint_at_eased(text, upper_t);
+            let upper_legacy = render_toast_tint_at(text, upper_t);
+            let lower_eased = render_toast_tint_at_eased(text, lower_t);
+            let lower_legacy = render_toast_tint_at(text, lower_t);
+            for c in 0..3 {
+                assert!(
+                    upper_eased[c] >= upper_legacy[c] - 1e-6 && upper_eased[c] <= crest[c] + 1e-6,
+                    "text={text:?} c={c} upper {} legacy {} crest {}",
+                    upper_eased[c],
+                    upper_legacy[c],
+                    crest[c]
+                );
+                assert!(
+                    lower_eased[c] <= lower_legacy[c] + 1e-6 && lower_eased[c] >= base[c] - 1e-6,
+                    "text={text:?} c={c} lower {} legacy {} base {}",
+                    lower_eased[c],
+                    lower_legacy[c],
+                    base[c]
+                );
+            }
+
+            // Sweep t 0..=100: finite, within [base, crest] subset 0..=1,
+            // deterministic, periodic.
+            for i in 0..=2000 {
+                let t = i as f32 * 0.05;
+                let rgb = render_toast_tint_at_eased(text, t);
+                let again = render_toast_tint_at_eased(text, t);
+                for c in 0..3 {
+                    let v = rgb[c];
+                    assert!(v.is_finite(), "non-finite text={text:?} t={t} c={c}: {v}");
+                    assert!(
+                        v >= base[c] - 1e-6 && v <= crest[c] + 1e-6,
+                        "out of range text={text:?} t={t} c={c}: {v}"
+                    );
+                    assert!(
+                        (0.0..=1.0).contains(&v),
+                        "outside 0..=1 text={text:?} t={t} c={c}: {v}"
+                    );
+                    assert_eq!(v.to_bits(), again[c].to_bits(), "text={text:?} t={t} c={c}");
+                }
+            }
+            for t in [0.05_f32, 0.2] {
+                let a = render_toast_tint_at_eased(text, t);
+                let b = render_toast_tint_at_eased(text, t + period);
+                for c in 0..3 {
+                    assert!(
+                        (a[c] - b[c]).abs() < 1e-4,
+                        "period drift text={text:?} t={t} c={c}: {} vs {}",
+                        a[c],
+                        b[c]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_toast_breath_eased_runtime_composition() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let rate = RENDER_TOAST_PULSE_RAD_PER_S;
+        let pmin = RENDER_TOAST_PULSE_MIN;
+        let crest_t = FRAC_PI_2 / rate;
+        let trough_t = 3.0 * FRAC_PI_2 / rate;
+        let key_times = [crest_t, trough_t, 0.0, PI / rate];
+        let texts = ["QUALITY HIGH", "AA TAA", "FOG DENSE", ""];
+
+        for timer in [RENDER_TOAST_S, 0.5, 0.1] {
+            let base = render_toast_alpha_eased(timer);
+            let lower = base * pmin - 1e-6;
+            let upper = base + 1e-6;
+            for text in texts {
+                // Sweep: alpha within [base * MIN, base]; composed sRGBA colour
+                // carries the eased tint RGB and the eased pulse alpha.
+                for i in 0..100 {
+                    let t = i as f32 * 0.05;
+                    let alpha = render_toast_pulse_alpha_breath_eased(timer, t);
+                    let tint = render_toast_tint_at_eased(text, t);
+                    assert!(alpha.is_finite(), "alpha non-finite timer {timer} t {t}");
+                    assert!(
+                        (lower..=upper).contains(&alpha),
+                        "alpha out of bounds timer {timer} t {t}: {alpha}"
+                    );
+                    let color = Color::srgba(tint[0], tint[1], tint[2], alpha).to_srgba();
+                    assert!((color.red - tint[0]).abs() < 1e-5);
+                    assert!((color.green - tint[1]).abs() < 1e-5);
+                    assert!((color.blue - tint[2]).abs() < 1e-5);
+                    assert!((color.alpha - alpha).abs() < 1e-5);
+                    // Determinism.
+                    assert_eq!(
+                        alpha.to_bits(),
+                        render_toast_pulse_alpha_breath_eased(timer, t).to_bits()
+                    );
+                    assert_eq!(
+                        tint.map(f32::to_bits),
+                        render_toast_tint_at_eased(text, t).map(f32::to_bits)
+                    );
+                }
+
+                // Parity with the legacy raw-phase composition at crest,
+                // trough, crossings and t=0.
+                for t in key_times {
+                    let alpha = render_toast_pulse_alpha_breath_eased(timer, t);
+                    let tint = render_toast_tint_at_eased(text, t);
+                    let legacy_alpha = render_toast_pulse_alpha_eased(timer, t);
+                    let legacy_tint = render_toast_tint_at(text, t);
+                    let color = Color::srgba(tint[0], tint[1], tint[2], alpha).to_srgba();
+                    let legacy =
+                        Color::srgba(legacy_tint[0], legacy_tint[1], legacy_tint[2], legacy_alpha)
+                            .to_srgba();
+                    assert!((color.red - legacy.red).abs() < 1e-5);
+                    assert!((color.green - legacy.green).abs() < 1e-5);
+                    assert!((color.blue - legacy.blue).abs() < 1e-5);
+                    assert!((color.alpha - legacy.alpha).abs() < 1e-5);
+                }
+            }
+        }
+
+        // Zero timer hides the toast regardless of t.
+        for t in [0.0, crest_t, trough_t, 0.37] {
+            assert_eq!(render_toast_pulse_alpha_breath_eased(0.0, t), 0.0);
+        }
+
+        // Legacy raw-phase helpers still return their raw values at crest and
+        // trough (unchanged behavior); eased differs from them on the shoulder.
+        let upper_t = PI / 4.0 / rate;
+        let raw_crest = render_toast_pulse_alpha_eased(RENDER_TOAST_S, crest_t);
+        let raw_trough = render_toast_pulse_alpha_eased(RENDER_TOAST_S, trough_t);
+        assert!((raw_crest - 1.0).abs() < 1e-5, "raw crest {raw_crest}");
+        assert!((raw_trough - pmin).abs() < 1e-5, "raw trough {raw_trough}");
+        assert!(
+            render_toast_pulse_alpha_breath_eased(RENDER_TOAST_S, upper_t)
+                > render_toast_pulse_alpha_eased(RENDER_TOAST_S, upper_t)
+        );
+        let raw_tint_crest = render_toast_tint_at("QUALITY HIGH", crest_t);
+        let raw_tint_trough = render_toast_tint_at("QUALITY HIGH", trough_t);
+        let base_rgb = render_toast_tint_rgb("QUALITY HIGH");
+        for c in 0..3 {
+            assert!((raw_tint_trough[c] - base_rgb[c]).abs() < 1e-6);
+            assert!(
+                (raw_tint_crest[c]
+                    - (base_rgb[c] + (1.0 - base_rgb[c]) * RENDER_TOAST_TINT_CREST_PULL))
+                    .abs()
+                    < 1e-6
+            );
+        }
     }
 
     fn handle_keys_app(keys: &[KeyCode], with_toast: bool) -> App {
