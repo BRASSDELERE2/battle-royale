@@ -72,28 +72,38 @@
 //! [`mote_sway_tempo`]`(index, t)` evaluates the same Lissajous sway as
 //! [`mote_sway`] with angular rate `MOTE_SWAY_RATE_RAD_PER_S * scale`, so
 //! neighbouring motes meander at staggered rates instead of one shared tempo.
-//! The live runtime path [`mote_position_tempo`]`(index, camera, t)` layers
-//! [`mote_drift_scale`] drift, the per-mote tempo sway and the shared
-//! [`mote_gust`] before wrapping and fading; legacy constant-sway
-//! [`mote_position_at`] and [`mote_sway`] stay unchanged for compatibility and
-//! tests.
+//! The live runtime path [`mote_position_tempo_eased`]`(index, camera, t)`
+//! layers [`mote_drift_scale`] drift, the smoothstep-eased per-mote tempo sway
+//! from [`mote_sway_tempo_eased`] and the smoothstep-eased shared
+//! [`mote_gust_eased`] before wrapping and fading. Easing each motion harmonic
+//! through a cubic smoothstep over its normalized value keeps zero slope at
+//! the peaks and troughs (motes linger at each turn) while sweeping faster
+//! through the middle, still matching the raw motion at every peak, trough and
+//! zero crossing. Legacy raw [`mote_position_tempo`], constant-sway
+//! [`mote_position_at`], [`mote_sway_tempo`], [`mote_sway`] and [`mote_gust`]
+//! stay unchanged for compatibility and tests.
 //!
 //! Per-mote drift pace: each mote's linear drift term `MOTE_DRIFT_MPS * t` is
 //! scaled uniformly along the drift vector by a deterministic per-index factor
 //! from [`mote_drift_scale`] in [`MOTE_DRIFT_SCALE_MIN`, `MOTE_DRIFT_SCALE_MAX`]
 //! (0.75..=1.25, hashed from the index with SplitMix64 `hash_unit`), so
 //! neighbouring motes slide past one another gradually instead of holding
-//! formation. The live path layers this drift with the per-mote tempo sway in
-//! [`mote_position_tempo`], while the base [`mote_position`] keeps the constant
-//! 1.0 drift and [`mote_position_at`] keeps the legacy constant-tempo sway for
-//! compatibility and tests. Shared gust, wrap, fade and twinkle/size/tint stay
-//! unchanged; non-finite inputs are guarded exactly as before.
+//! formation. The live path layers this drift with the eased per-mote tempo
+//! sway and eased shared gust in [`mote_position_tempo_eased`], while the base
+//! [`mote_position`] keeps the constant 1.0 drift, [`mote_position_at`] keeps
+//! the legacy constant-tempo sway and [`mote_position_tempo`] keeps the raw
+//! motion phases for compatibility and tests. Wrap, fade and
+//! twinkle/size/tint stay unchanged; non-finite inputs are guarded exactly as
+//! before.
 //!
 //! Shared gust: all motes also share one slow wind-gust offset from
 //! [`mote_gust`]`(t)`: amplitude [`MOTE_GUST_AMP_M`] (0.22 m) on X with
 //! smaller bounded Y (25%, [`MOTE_GUST_Y_FACTOR`]) and Z (35%,
 //! [`MOTE_GUST_Z_FACTOR`]) harmonics at [`MOTE_GUST_RAD_PER_S`] (0.32 rad/s,
-//! ~19.6 s cycle). The gust is added before wrapping so the whole cloud surges
+//! ~19.6 s cycle). The live runtime uses the smoothstep-eased
+//! [`mote_gust_eased`]`(t)`, which shares the raw gust's bounds, period and
+//! peak/trough/crossing values but eases with zero slope at each harmonic's
+//! extremes. The gust is added before wrapping so the whole cloud surges
 //! gently together while the per-mote sway keeps motes out of phase;
 //! non-finite time contributes zero gust.
 //!
@@ -373,7 +383,10 @@ pub fn mote_sway_rate_scale(index: usize) -> f32 {
 /// pure. The X harmonic repeats with the per-mote period
 /// `TAU / (MOTE_SWAY_RATE_RAD_PER_S * scale)`; because the Y and Z harmonics
 /// run at 0.8x and 1.1x that rate (4/5 and 11/10), the full vector repeats
-/// every ten X periods.
+/// every ten X periods. The live runtime uses the smoothstep-eased
+/// [`mote_sway_tempo_eased`] instead (zero slope at each harmonic's extremes,
+/// faster sweeps through the middle); the raw [`mote_sway_tempo`] stays
+/// unchanged for compatibility and tests.
 pub fn mote_sway_tempo(index: usize, t: f32) -> Vec3 {
     if !t.is_finite() {
         return Vec3::ZERO;
@@ -389,6 +402,37 @@ pub fn mote_sway_tempo(index: usize, t: f32) -> Vec3 {
     ) * MOTE_SWAY_AMP_M
 }
 
+/// Smoothstep-eased per-mote tempo sway offset (metres) at time `t` (seconds),
+/// used by the live runtime through [`mote_position_tempo_eased`]. Zero for
+/// non-finite `t`; otherwise uses the same rate
+/// `t * MOTE_SWAY_RATE_RAD_PER_S * mote_sway_rate_scale(index)` and the same
+/// per-axis phases and axis factors as [`mote_sway_tempo`], but maps each raw
+/// harmonic value `r` (the X/Y sines and the Z cosine) through
+/// `w = (0.5 + 0.5 * r).clamp(0.0, 1.0)`, `e = smoothstep01(w)`, `s = 2.0 * e -
+/// 1.0`, returning `Vec3::new(s_x, s_y * MOTE_SWAY_Y_SCALE, s_z) *
+/// MOTE_SWAY_AMP_M`. The cubic smoothstep gives each harmonic zero slope at
+/// its peaks and troughs (motes linger there) while sweeping faster through
+/// the middle; the eased values still match [`mote_sway_tempo`] at every raw
+/// extreme (`r = +/-1` maps to `s = +/-1`) and zero crossing (`r = 0` maps to
+/// `s = 0`). Bounded `|x|, |z| <= MOTE_SWAY_AMP_M` and
+/// `|y| <= MOTE_SWAY_AMP_M * MOTE_SWAY_Y_SCALE`, periodic per per-mote sway
+/// rate, finite, deterministic and pure. The legacy raw [`mote_sway_tempo`]
+/// stays unchanged for compatibility and tests.
+pub fn mote_sway_tempo_eased(index: usize, t: f32) -> Vec3 {
+    if !t.is_finite() {
+        return Vec3::ZERO;
+    }
+    let rate = t * MOTE_SWAY_RATE_RAD_PER_S * mote_sway_rate_scale(index);
+    let px = hash_unit(index, 0x55_00) * std::f32::consts::TAU;
+    let py = hash_unit(index, 0x56_00) * std::f32::consts::TAU;
+    let pz = hash_unit(index, 0x57_00) * std::f32::consts::TAU;
+    Vec3::new(
+        eased_harmonic((rate + px).sin()),
+        eased_harmonic((rate * 0.8 + py).sin()) * MOTE_SWAY_Y_SCALE,
+        eased_harmonic((rate * 1.1 + pz).cos()),
+    ) * MOTE_SWAY_AMP_M
+}
+
 /// Shared wind-gust offset (metres) at time `t` (seconds), identical for
 /// every mote: zero for non-finite `t`; otherwise with `p = t *
 /// MOTE_GUST_RAD_PER_S`, returns `Vec3::new(p.sin(), (p * 2.0 + 0.7).sin() *
@@ -396,7 +440,9 @@ pub fn mote_sway_tempo(index: usize, t: f32) -> Vec3 {
 /// MOTE_GUST_AMP_M`. Bounded `|x| <= MOTE_GUST_AMP_M`, `|y| <=
 /// MOTE_GUST_AMP_M * MOTE_GUST_Y_FACTOR`, and
 /// `|z| <= MOTE_GUST_AMP_M * MOTE_GUST_Z_FACTOR`, periodic with period
-/// `TAU / MOTE_GUST_RAD_PER_S`, finite and deterministic. Pure.
+/// `TAU / MOTE_GUST_RAD_PER_S`, finite and deterministic. Pure. The live
+/// runtime uses the smoothstep-eased [`mote_gust_eased`] instead; the raw
+/// [`mote_gust`] stays unchanged for compatibility and tests.
 pub fn mote_gust(t: f32) -> Vec3 {
     if !t.is_finite() {
         return Vec3::ZERO;
@@ -409,10 +455,49 @@ pub fn mote_gust(t: f32) -> Vec3 {
     ) * MOTE_GUST_AMP_M
 }
 
+/// Smoothstep-eased shared wind-gust offset (metres) at time `t` (seconds),
+/// identical for every mote and used by the live runtime through
+/// [`mote_position_tempo_eased`]. Zero for non-finite `t`; otherwise with `p =
+/// t * MOTE_GUST_RAD_PER_S` applies the same harmonic easing as
+/// [`mote_sway_tempo_eased`] (raw `r` maps through `w = (0.5 + 0.5 * r)`,
+/// cubic `smoothstep01(w)` and `s = 2.0 * e - 1.0`) to each of `p.sin()`,
+/// `(p * 2.0 + 0.7).sin()` and `(p * 3.0 + 1.9).sin()`, then returns
+/// `Vec3::new(s_x, s_y * MOTE_GUST_Y_FACTOR, s_z * MOTE_GUST_Z_FACTOR) *
+/// MOTE_GUST_AMP_M`. The gust therefore eases with zero slope into and out of
+/// each harmonic's peaks and troughs and sweeps faster through the middle
+/// while matching [`mote_gust`] at every peak, trough and zero crossing.
+/// Bounded `|x| <= MOTE_GUST_AMP_M`, `|y| <= MOTE_GUST_AMP_M *
+/// MOTE_GUST_Y_FACTOR`, `|z| <= MOTE_GUST_AMP_M * MOTE_GUST_Z_FACTOR`,
+/// periodic with period `TAU / MOTE_GUST_RAD_PER_S`, finite, deterministic and
+/// pure. The legacy raw [`mote_gust`] stays unchanged for compatibility and
+/// tests.
+pub fn mote_gust_eased(t: f32) -> Vec3 {
+    if !t.is_finite() {
+        return Vec3::ZERO;
+    }
+    let p = t * MOTE_GUST_RAD_PER_S;
+    Vec3::new(
+        eased_harmonic(p.sin()),
+        eased_harmonic((p * 2.0 + 0.7).sin()) * MOTE_GUST_Y_FACTOR,
+        eased_harmonic((p * 3.0 + 1.9).sin()) * MOTE_GUST_Z_FACTOR,
+    ) * MOTE_GUST_AMP_M
+}
+
 /// Smoothstep on `[0, 1]` (clamped input), used for the distance fade.
 fn smoothstep01(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Cubic-smoothstep easing of a raw harmonic value `r` (nominally in
+/// `-1..=1`): normalizes `w = (0.5 + 0.5 * r).clamp(0.0, 1.0)`, applies
+/// [`smoothstep01`] to get `e`, and maps back to `s = 2.0 * e - 1.0`. Shared
+/// by [`mote_sway_tempo_eased`] and [`mote_gust_eased`] so every eased motion
+/// harmonic has zero slope at its extremes and matches the raw value at
+/// `-1`, `0` and `+1`.
+fn eased_harmonic(r: f32) -> f32 {
+    let w = (0.5 + 0.5 * r).clamp(0.0, 1.0);
+    2.0 * smoothstep01(w) - 1.0
 }
 
 /// Opacity of a mote `dist` metres from the camera: 1.0 at or inside
@@ -660,8 +745,11 @@ pub fn mote_tint_tempo_eased(index: usize, t: f32) -> [f32; 3] {
 
 /// Shared wrapping/fade math for [`mote_position_with_drift`] and
 /// [`mote_position_tempo`]: sums the fixed offset, the drift term scaled by
-/// `drift_scale`, the supplied `sway` offset and the shared gust, then wraps
-/// each axis into the camera-centred box and fades by distance.
+/// `drift_scale`, the supplied `sway` offset and the shared raw [`mote_gust`],
+/// then wraps each axis into the camera-centred box and fades by distance.
+/// Legacy raw motion path kept unchanged for compatibility and tests; the
+/// live runtime uses [`mote_position_with_sway_eased`].
+#[allow(dead_code)] // legacy raw mote motion helper kept for compatibility and tests
 fn mote_position_with_sway(
     index: usize,
     camera: Vec3,
@@ -685,6 +773,33 @@ fn mote_position_with_sway(
     (pos, mote_alpha(dist))
 }
 
+/// Eased counterpart to [`mote_position_with_sway`]: identical offset, drift,
+/// wrap and fade math, but layers the smoothstep-eased [`mote_gust_eased`]
+/// instead of the raw [`mote_gust`]. The supplied `sway` is expected to be
+/// already eased by the caller (see [`mote_position_tempo_eased`]).
+fn mote_position_with_sway_eased(
+    index: usize,
+    camera: Vec3,
+    t: f32,
+    drift_scale: f32,
+    sway: Vec3,
+) -> (Vec3, f32) {
+    let camera = if camera.is_finite() {
+        camera
+    } else {
+        Vec3::ZERO
+    };
+    let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    let raw = mote_offset(index) + MOTE_DRIFT_MPS * (t * drift_scale) + sway + mote_gust_eased(t);
+    let pos = Vec3::new(
+        wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+        wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+        wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+    );
+    let dist = (pos - camera).length();
+    (pos, mote_alpha(dist))
+}
+
 /// Shared position/opacity math for [`mote_position`] and
 /// [`mote_position_at`]: drift term scaled by `drift_scale` and the baseline
 /// constant-tempo [`mote_sway`].
@@ -695,7 +810,7 @@ fn mote_position_with_drift(index: usize, camera: Vec3, t: f32, drift_scale: f32
 
 /// World position and opacity of mote `index` at time `t` (seconds) for a
 /// camera at `camera`: the constant-drift baseline used by compatibility
-/// callers and tests (the live path uses [`mote_position_tempo`]).
+/// callers and tests (the live path uses [`mote_position_tempo_eased`]).
 ///
 /// The mote drifts from its fixed offset along [`MOTE_DRIFT_MPS`], layers the
 /// gentle per-mote [`mote_sway`] offset and the shared [`mote_gust`] offset on
@@ -715,7 +830,7 @@ pub fn mote_position(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
 /// scaled uniformly by [`mote_drift_scale`]`(index)` so each mote drifts at
 /// its own deterministic pace while still wrapping around the camera-centred
 /// box and fading before the wrap edges. Uses the constant-tempo
-/// [`mote_sway`]; the live path uses [`mote_position_tempo`]. Non-finite `t`
+/// [`mote_sway`]; the live path uses [`mote_position_tempo_eased`]. Non-finite `t`
 /// is treated as 0.0 and a non-finite `camera` as `Vec3::ZERO`; always finite
 /// and deterministic in `(index, camera, t)`. Pure.
 #[allow(dead_code)] // constant-sway live API kept for compatibility and tests; runtime uses mote_position_tempo
@@ -734,7 +849,10 @@ pub fn mote_position_at(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
 /// with [`wrap_axis`] and faded by [`mote_alpha`] of the distance from
 /// `camera`. Non-finite `t` is treated as 0.0 and a non-finite `camera` as
 /// `Vec3::ZERO`; always finite and deterministic in `(index, camera, t)`.
-/// Pure.
+/// Pure. The live runtime uses the smoothstep-eased
+/// [`mote_position_tempo_eased`] instead; this raw-phase helper stays
+/// unchanged for compatibility and tests.
+#[allow(dead_code)] // legacy raw mote motion helper kept for compatibility and tests
 pub fn mote_position_tempo(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
     let t_s = if t.is_finite() { t.max(0.0) } else { 0.0 };
     mote_position_with_sway(
@@ -743,6 +861,30 @@ pub fn mote_position_tempo(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
         t,
         mote_drift_scale(index),
         mote_sway_tempo(index, t_s),
+    )
+}
+
+/// Live per-mote world position and opacity at time `t` for a camera at
+/// `camera`, the smoothstep-eased counterpart to [`mote_position_tempo`]:
+/// drift is scaled by [`mote_drift_scale`]`(index)` as before, sway comes
+/// from the smoothstep-eased [`mote_sway_tempo_eased`]`(index, t)` and the
+/// shared gust from [`mote_gust_eased`]`(t)`, so both motion harmonics ease
+/// with zero slope into and out of their extremes and sweep faster through the
+/// middle (matching the raw values at peaks, troughs and zero crossings). The
+/// offset-plus-drift-plus-sway-plus-gust sum is wrapped per axis into the
+/// camera-centred [`MOTE_BOX_HALF`] box with [`wrap_axis`] and faded by
+/// [`mote_alpha`] of the distance from `camera`. Non-finite `t` is treated as
+/// 0.0 and a non-finite `camera` as `Vec3::ZERO`; always finite and
+/// deterministic in `(index, camera, t)`. Pure. The legacy raw
+/// [`mote_position_tempo`] stays unchanged for compatibility and tests.
+pub fn mote_position_tempo_eased(index: usize, camera: Vec3, t: f32) -> (Vec3, f32) {
+    let t_s = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    mote_position_with_sway_eased(
+        index,
+        camera,
+        t,
+        mote_drift_scale(index),
+        mote_sway_tempo_eased(index, t_s),
     )
 }
 
@@ -838,9 +980,15 @@ fn spawn_motes(
 /// step with that alpha and tint breath, each cube's half-edge is scaled by
 /// [`mote_size_scale_tempo_eased`] (`MOTE_SIZE_TWINKLE_MIN`..=1.0), so a
 /// dimmer mote is also a slightly smaller, cooler speck shimmering at its own
-/// tempo. The legacy raw tempo helpers [`mote_twinkle_tempo`],
-/// [`mote_size_scale_tempo`] and [`mote_tint_tempo`] remain unchanged for
-/// compatibility and tests. Hidden in the lobby/countdown/match-over, before
+/// tempo. Each mote's centre comes from the smoothstep-eased
+/// [`mote_position_tempo_eased`] (drift scaled by [`mote_drift_scale`] plus
+/// the eased per-mote tempo sway [`mote_sway_tempo_eased`] and eased shared
+/// gust [`mote_gust_eased`], wrapped and faded), so the sway and gust
+/// harmonics ease with zero slope into and out of their extremes. The legacy
+/// raw helpers [`mote_twinkle_tempo`], [`mote_size_scale_tempo`],
+/// [`mote_tint_tempo`], [`mote_position_tempo`], [`mote_sway_tempo`] and
+/// [`mote_gust`] remain unchanged for compatibility and tests. Hidden in the
+/// lobby/countdown/match-over, before
 /// the game resources exist, and before the world camera spawns.
 ///
 /// `Option<Res<LocalPlayer>>` and an empty camera query are handled without
@@ -881,7 +1029,7 @@ fn update_motes(
         .zip(sizes.iter_mut())
         .enumerate()
     {
-        let (pos, a) = mote_position_tempo(index, camera, t);
+        let (pos, a) = mote_position_tempo_eased(index, camera, t);
         *centre = pos;
         *alpha = a * mote_twinkle_tempo_eased(index, t);
         *size = mote_size_scale_tempo_eased(index, t);
@@ -2627,6 +2775,399 @@ mod tests {
                         "mote {index} legacy tint ch {ch} {value} out of bounds at t={t}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn mote_sway_tempo_eased_matches_legacy_at_harmonic_peaks_and_guards_non_finite() {
+        let amp = MOTE_SWAY_AMP_M;
+        let y_max = amp * MOTE_SWAY_Y_SCALE;
+        let pi = std::f32::consts::PI;
+        for index in [0usize, 7] {
+            let scale = mote_sway_rate_scale(index);
+            let base = MOTE_SWAY_RATE_RAD_PER_S * scale;
+            let px = hash_unit(index, 0x55_00) * TAU;
+            let py = hash_unit(index, 0x56_00) * TAU;
+            let pz = hash_unit(index, 0x57_00) * TAU;
+            for k in [0.0f32, 1.0] {
+                // X harmonic: sin(base * t + px).
+                for (label, angle, expected) in [
+                    ("peak", FRAC_PI_2, amp),
+                    ("trough", 3.0 * FRAC_PI_2, -amp),
+                    ("root0", 0.0, 0.0),
+                    ("root1", pi, 0.0),
+                ] {
+                    let t = (angle + TAU * k - px) / base;
+                    let eased = mote_sway_tempo_eased(index, t);
+                    let legacy = mote_sway_tempo(index, t);
+                    assert!(
+                        (eased.x - legacy.x).abs() < 1e-5,
+                        "mote {index} x {label} k={k} eased {} != legacy {}",
+                        eased.x,
+                        legacy.x
+                    );
+                    assert!(
+                        (eased.x - expected).abs() < 1e-5,
+                        "mote {index} x {label} k={k} eased {} should be {expected}",
+                        eased.x
+                    );
+                }
+                // Y harmonic: sin(0.8 * base * t + py) * MOTE_SWAY_Y_SCALE.
+                let y_rate = 0.8 * base;
+                for (label, angle, expected) in [
+                    ("peak", FRAC_PI_2, y_max),
+                    ("trough", 3.0 * FRAC_PI_2, -y_max),
+                    ("root0", 0.0, 0.0),
+                    ("root1", pi, 0.0),
+                ] {
+                    let t = (angle + TAU * k - py) / y_rate;
+                    let eased = mote_sway_tempo_eased(index, t);
+                    let legacy = mote_sway_tempo(index, t);
+                    assert!(
+                        (eased.y - legacy.y).abs() < 1e-5,
+                        "mote {index} y {label} k={k} eased {} != legacy {}",
+                        eased.y,
+                        legacy.y
+                    );
+                    assert!(
+                        (eased.y - expected).abs() < 1e-5,
+                        "mote {index} y {label} k={k} eased {} should be {expected}",
+                        eased.y
+                    );
+                }
+                // Z harmonic: cos(1.1 * base * t + pz).
+                let z_rate = 1.1 * base;
+                for (label, angle, expected) in [
+                    ("peak", 0.0, amp),
+                    ("trough", pi, -amp),
+                    ("root0", FRAC_PI_2, 0.0),
+                    ("root1", 3.0 * FRAC_PI_2, 0.0),
+                ] {
+                    let t = (angle + TAU * k - pz) / z_rate;
+                    let eased = mote_sway_tempo_eased(index, t);
+                    let legacy = mote_sway_tempo(index, t);
+                    assert!(
+                        (eased.z - legacy.z).abs() < 1e-5,
+                        "mote {index} z {label} k={k} eased {} != legacy {}",
+                        eased.z,
+                        legacy.z
+                    );
+                    assert!(
+                        (eased.z - expected).abs() < 1e-5,
+                        "mote {index} z {label} k={k} eased {} should be {expected}",
+                        eased.z
+                    );
+                }
+                // Shoulder: easing overtakes the raw sine on the upper half
+                // of the rise while staying inside the amplitude bound.
+                let shoulder_t = (pi * 0.25 + TAU * k - px) / base;
+                let eased = mote_sway_tempo_eased(index, shoulder_t);
+                let legacy = mote_sway_tempo(index, shoulder_t);
+                assert!(
+                    eased.x > legacy.x,
+                    "mote {index} k={k} eased shoulder x {} should exceed legacy {}",
+                    eased.x,
+                    legacy.x
+                );
+                assert!(
+                    eased.x <= amp + 1e-5,
+                    "mote {index} k={k} eased shoulder x {} exceeds {amp}",
+                    eased.x
+                );
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    mote_sway_tempo_eased(index, bad),
+                    Vec3::ZERO,
+                    "mote {index} eased sway at bad t={bad} should be zero"
+                );
+            }
+        }
+
+        for index in [0usize, 3, 7, 17, MOTE_COUNT - 1] {
+            for step in 0..=600 {
+                let t = 120.0 * step as f32 / 600.0;
+                let s = mote_sway_tempo_eased(index, t);
+                assert!(
+                    s.is_finite(),
+                    "mote {index} eased sway at t={t} not finite: {s:?}"
+                );
+                assert!(
+                    s.x.abs() <= amp + 1e-6,
+                    "mote {index} eased sway x {} at t={t}",
+                    s.x
+                );
+                assert!(
+                    s.z.abs() <= amp + 1e-6,
+                    "mote {index} eased sway z {} at t={t}",
+                    s.z
+                );
+                assert!(
+                    s.y.abs() <= y_max + 1e-6,
+                    "mote {index} eased sway y {} at t={t}",
+                    s.y
+                );
+                let again = mote_sway_tempo_eased(index, t);
+                assert_eq!(s.x.to_bits(), again.x.to_bits());
+                assert_eq!(s.y.to_bits(), again.y.to_bits());
+                assert_eq!(s.z.to_bits(), again.z.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn mote_gust_eased_matches_legacy_at_harmonic_peaks_and_guards_non_finite() {
+        let amp = MOTE_GUST_AMP_M;
+        let y_max = amp * MOTE_GUST_Y_FACTOR;
+        let z_max = amp * MOTE_GUST_Z_FACTOR;
+        let rate = MOTE_GUST_RAD_PER_S;
+        let pi = std::f32::consts::PI;
+        for k in [0.0f32, 1.0] {
+            // X harmonic: sin(p).
+            for (label, angle, expected) in [
+                ("peak", FRAC_PI_2, amp),
+                ("trough", 3.0 * FRAC_PI_2, -amp),
+                ("root0", 0.0, 0.0),
+                ("root1", pi, 0.0),
+            ] {
+                let t = (angle + TAU * k) / rate;
+                let eased = mote_gust_eased(t);
+                let legacy = mote_gust(t);
+                assert!(
+                    (eased.x - legacy.x).abs() < 1e-5,
+                    "gust x {label} k={k} eased {} != legacy {}",
+                    eased.x,
+                    legacy.x
+                );
+                assert!(
+                    (eased.x - expected).abs() < 1e-5,
+                    "gust x {label} k={k} eased {} should be {expected}",
+                    eased.x
+                );
+            }
+            // Y harmonic: sin(2p + 0.7) * MOTE_GUST_Y_FACTOR.
+            for (label, angle, expected) in [
+                ("peak", FRAC_PI_2, y_max),
+                ("trough", 3.0 * FRAC_PI_2, -y_max),
+                ("root0", 0.0, 0.0),
+                ("root1", pi, 0.0),
+            ] {
+                let t = ((angle + TAU * k - 0.7) * 0.5) / rate;
+                let eased = mote_gust_eased(t);
+                let legacy = mote_gust(t);
+                assert!(
+                    (eased.y - legacy.y).abs() < 1e-5,
+                    "gust y {label} k={k} eased {} != legacy {}",
+                    eased.y,
+                    legacy.y
+                );
+                assert!(
+                    (eased.y - expected).abs() < 1e-5,
+                    "gust y {label} k={k} eased {} should be {expected}",
+                    eased.y
+                );
+            }
+            // Z harmonic: sin(3p + 1.9) * MOTE_GUST_Z_FACTOR.
+            for (label, angle, expected) in [
+                ("peak", FRAC_PI_2, z_max),
+                ("trough", 3.0 * FRAC_PI_2, -z_max),
+                ("root0", 0.0, 0.0),
+                ("root1", pi, 0.0),
+            ] {
+                let t = ((angle + TAU * k - 1.9) / 3.0) / rate;
+                let eased = mote_gust_eased(t);
+                let legacy = mote_gust(t);
+                assert!(
+                    (eased.z - legacy.z).abs() < 1e-5,
+                    "gust z {label} k={k} eased {} != legacy {}",
+                    eased.z,
+                    legacy.z
+                );
+                assert!(
+                    (eased.z - expected).abs() < 1e-5,
+                    "gust z {label} k={k} eased {} should be {expected}",
+                    eased.z
+                );
+            }
+            // Shoulder: eased gust x overtakes the raw sine at p = PI/4.
+            let shoulder_t = (pi * 0.25 + TAU * k) / rate;
+            let eased = mote_gust_eased(shoulder_t);
+            let legacy = mote_gust(shoulder_t);
+            assert!(
+                eased.x > legacy.x,
+                "gust k={k} eased shoulder x {} should exceed legacy {}",
+                eased.x,
+                legacy.x
+            );
+            assert!(
+                eased.x <= amp + 1e-5,
+                "gust k={k} eased shoulder x {} exceeds {amp}",
+                eased.x
+            );
+        }
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                mote_gust_eased(bad),
+                Vec3::ZERO,
+                "eased gust at bad t={bad} should be zero"
+            );
+        }
+
+        let period = TAU / rate;
+        for t in [0.0f32, 0.7, 3.3, 11.1] {
+            let shifted = mote_gust_eased(t + period);
+            assert!(
+                (shifted - mote_gust_eased(t)).length() < 1e-4,
+                "eased gust not periodic at t={t}: {shifted:?} vs {:?}",
+                mote_gust_eased(t)
+            );
+        }
+
+        for step in 0..=1000 {
+            let t = 200.0 * step as f32 / 1000.0;
+            let g = mote_gust_eased(t);
+            assert!(g.is_finite(), "eased gust not finite at t={t}: {g:?}");
+            assert!(g.x.abs() <= amp + 1e-6, "eased gust x {} at t={t}", g.x);
+            assert!(g.y.abs() <= y_max + 1e-6, "eased gust y {} at t={t}", g.y);
+            assert!(g.z.abs() <= z_max + 1e-6, "eased gust z {} at t={t}", g.z);
+            let again = mote_gust_eased(t);
+            assert_eq!(g.x.to_bits(), again.x.to_bits());
+            assert_eq!(g.y.to_bits(), again.y.to_bits());
+            assert_eq!(g.z.to_bits(), again.z.to_bits());
+        }
+    }
+
+    #[test]
+    fn mote_position_tempo_eased_wraps_fades_and_matches_formula() {
+        let indices = [0usize, 5, 17, MOTE_COUNT - 1];
+        let cameras = [Vec3::ZERO, Vec3::new(3.0, -1.0, 2.5), Vec3::NAN];
+        let times = [0.0f32, 0.7, 5.0, f32::NAN, -2.0];
+        for index in indices {
+            for camera in cameras {
+                let cam = if camera.is_finite() {
+                    camera
+                } else {
+                    Vec3::ZERO
+                };
+                for t in times {
+                    let t_s = if t.is_finite() { t.max(0.0) } else { 0.0 };
+                    let raw = mote_offset(index)
+                        + MOTE_DRIFT_MPS * (t_s * mote_drift_scale(index))
+                        + mote_sway_tempo_eased(index, t_s)
+                        + mote_gust_eased(t_s);
+                    let expected = Vec3::new(
+                        wrap_axis(raw.x, cam.x, MOTE_BOX_HALF.x),
+                        wrap_axis(raw.y, cam.y, MOTE_BOX_HALF.y),
+                        wrap_axis(raw.z, cam.z, MOTE_BOX_HALF.z),
+                    );
+                    let expected_alpha = mote_alpha((expected - cam).length());
+                    let (p, a) = mote_position_tempo_eased(index, camera, t);
+                    assert!(
+                        p.is_finite() && a.is_finite(),
+                        "mote {index} camera {camera:?} t={t} not finite: {p:?}, {a}"
+                    );
+                    assert!(
+                        (0.0..=1.0).contains(&a),
+                        "mote {index} camera {camera:?} t={t} alpha {a} out of range"
+                    );
+                    assert!(
+                        (p - expected).length() < 1e-4,
+                        "mote {index} camera {camera:?} t={t}: {p:?} != expected {expected:?}"
+                    );
+                    assert!(
+                        (a - expected_alpha).abs() < 1e-5,
+                        "mote {index} camera {camera:?} t={t} alpha {a} != expected {expected_alpha}"
+                    );
+                    assert!(
+                        (p.x - cam.x).abs() <= MOTE_BOX_HALF.x + 1e-3,
+                        "mote {index} t={t} x off box: {p:?} vs cam {cam:?}"
+                    );
+                    assert!(
+                        (p.y - cam.y).abs() <= MOTE_BOX_HALF.y + 1e-3,
+                        "mote {index} t={t} y off box: {p:?} vs cam {cam:?}"
+                    );
+                    assert!(
+                        (p.z - cam.z).abs() <= MOTE_BOX_HALF.z + 1e-3,
+                        "mote {index} t={t} z off box: {p:?} vs cam {cam:?}"
+                    );
+                    let (p_again, a_again) = mote_position_tempo_eased(index, camera, t);
+                    assert_eq!(p.x.to_bits(), p_again.x.to_bits());
+                    assert_eq!(p.y.to_bits(), p_again.y.to_bits());
+                    assert_eq!(p.z.to_bits(), p_again.z.to_bits());
+                    assert_eq!(a.to_bits(), a_again.to_bits());
+                }
+                // Non-finite and negative times both clamp to t = 0.
+                let (p0, a0) = mote_position_tempo_eased(index, camera, 0.0);
+                let (p_nan, a_nan) = mote_position_tempo_eased(index, camera, f32::NAN);
+                let (p_neg, a_neg) = mote_position_tempo_eased(index, camera, -2.0);
+                assert_eq!(p_nan.x.to_bits(), p0.x.to_bits());
+                assert_eq!(p_nan.y.to_bits(), p0.y.to_bits());
+                assert_eq!(p_nan.z.to_bits(), p0.z.to_bits());
+                assert_eq!(a_nan.to_bits(), a0.to_bits());
+                assert_eq!(p_neg.x.to_bits(), p0.x.to_bits());
+                assert_eq!(p_neg.y.to_bits(), p0.y.to_bits());
+                assert_eq!(p_neg.z.to_bits(), p0.z.to_bits());
+                assert_eq!(a_neg.to_bits(), a0.to_bits());
+            }
+        }
+
+        // Legacy raw helper still returns its raw-phase result at t = 0.7.
+        let camera = Vec3::new(1.0, 2.0, -3.0);
+        let t = 0.7f32;
+        for index in [0usize, 5, 17] {
+            let raw = mote_offset(index)
+                + MOTE_DRIFT_MPS * (t * mote_drift_scale(index))
+                + mote_sway_tempo(index, t)
+                + mote_gust(t);
+            let expected = Vec3::new(
+                wrap_axis(raw.x, camera.x, MOTE_BOX_HALF.x),
+                wrap_axis(raw.y, camera.y, MOTE_BOX_HALF.y),
+                wrap_axis(raw.z, camera.z, MOTE_BOX_HALF.z),
+            );
+            let (p, a) = mote_position_tempo(index, camera, t);
+            assert!(
+                (p - expected).length() < 1e-4,
+                "legacy mote {index} at t={t}: {p:?} != expected {expected:?}"
+            );
+            let expected_alpha = mote_alpha((p - camera).length());
+            assert!(
+                (a - expected_alpha).abs() < 1e-5,
+                "legacy mote {index} alpha {a} != expected {expected_alpha}"
+            );
+        }
+
+        // Determinism and bounds sweep over the whole pool.
+        for index in 0..MOTE_COUNT {
+            for step in 0..=160 {
+                let t = 80.0 * step as f32 / 160.0;
+                let (p, a) = mote_position_tempo_eased(index, camera, t);
+                assert!(
+                    p.is_finite() && a.is_finite(),
+                    "mote {index} at t={t} not finite: {p:?}, {a}"
+                );
+                assert!(
+                    (0.0..=1.0).contains(&a),
+                    "mote {index} at t={t} alpha {a} out of range"
+                );
+                assert!(
+                    (p.x - camera.x).abs() <= MOTE_BOX_HALF.x + 1e-3,
+                    "mote {index} at t={t} x off box: {p:?}"
+                );
+                assert!(
+                    (p.y - camera.y).abs() <= MOTE_BOX_HALF.y + 1e-3,
+                    "mote {index} at t={t} y off box: {p:?}"
+                );
+                assert!(
+                    (p.z - camera.z).abs() <= MOTE_BOX_HALF.z + 1e-3,
+                    "mote {index} at t={t} z off box: {p:?}"
+                );
+                let (p_again, a_again) = mote_position_tempo_eased(index, camera, t);
+                assert_eq!(p.x.to_bits(), p_again.x.to_bits());
+                assert_eq!(p.y.to_bits(), p_again.y.to_bits());
+                assert_eq!(p.z.to_bits(), p_again.z.to_bits());
+                assert_eq!(a.to_bits(), a_again.to_bits());
             }
         }
     }
