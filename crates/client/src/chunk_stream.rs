@@ -167,6 +167,26 @@ pub const LOW_VIEW_DISTANCE_M: f32 = 150.0;
 /// Load→unload hysteresis in chunks (× [`CHUNK_WORLD_SIZE`] = 16 m).
 const HYSTERESIS_CHUNKS: i32 = 2;
 
+/// Derive the chunk unload radius from a load radius (in chunks):
+/// `max(load_radius_chunks, 1) + HYSTERESIS_CHUNKS`.
+///
+/// Historically the unload radius was computed as a plain
+/// `load_radius_chunks + HYSTERESIS_CHUNKS`. For huge finite view
+/// distances the float-to-int radius cast saturates at `i32::MAX`, so
+/// that addition overflowed: panicking with "attempt to add with
+/// overflow" in debug builds and wrapping to a negative unload radius
+/// in release builds. This helper clamps non-positive load radii to
+/// the minimum load radius of 1 chunk and uses `saturating_add` so the
+/// result sits at `i32::MAX` instead of overflowing, never panics, and
+/// can never wrap negative.
+///
+/// Pure and deterministic: the same input always yields the same
+/// output, and the result is always at least
+/// `load_radius_chunks.max(1)`.
+pub fn unload_radius_for(load_radius_chunks: i32) -> i32 {
+    load_radius_chunks.max(1).saturating_add(HYSTERESIS_CHUNKS)
+}
+
 /// Derive a streaming config from a preset view distance in metres
 /// (plan.md quality preset table: Low 150 m / Medium 250 m /
 /// High 400 m — the values of
@@ -179,9 +199,18 @@ const HYSTERESIS_CHUNKS: i32 = 2;
 /// | 400 | 50 | 52 | [133, 267, 400] |
 ///
 /// Load radius is `ceil(view / CHUNK_WORLD_SIZE)` chunks, unload is
-/// load + [`HYSTERESIS_CHUNKS`], and LOD boundaries are
-/// `[round(view/3), round(2·view/3), view]`. At 150 m this
+/// derived via [`unload_radius_for`] (load + [`HYSTERESIS_CHUNKS`]
+/// with saturation at `i32::MAX`), and LOD boundaries are
+/// `[round(view/3), round((view/3)·2), view]`. At 150 m this
 /// reproduces the original Low defaults exactly.
+///
+/// Huge finite view distances (for example `1e12`, `1e30`, or
+/// `f32::MAX`) saturate `load_radius_chunks` and then the unload
+/// radius at `i32::MAX` without integer overflow, panic, or a negative
+/// unload radius. The mid LOD boundary is computed as `(view / 3) * 2`
+/// rather than `2 * view / 3` so that the intermediate product cannot
+/// overflow to `f32::INFINITY`; all three LOD boundaries stay finite
+/// and non-decreasing. Normal presets are unchanged.
 ///
 /// Non-finite (NaN/±∞), zero, or negative input falls back to the
 /// 150 m Low defaults ([`LOW_VIEW_DISTANCE_M`]) rather than
@@ -195,8 +224,8 @@ pub fn config_for_view_distance(view_distance_m: f32) -> ChunkStreamConfig {
     let load_radius_chunks = ((view / CHUNK_WORLD_SIZE).ceil() as i32).max(1);
     ChunkStreamConfig {
         load_radius_chunks,
-        unload_radius_chunks: load_radius_chunks + HYSTERESIS_CHUNKS,
-        lod_distances_m: [(view / 3.0).round(), (2.0 * view / 3.0).round(), view],
+        unload_radius_chunks: unload_radius_for(load_radius_chunks),
+        lod_distances_m: [(view / 3.0).round(), ((view / 3.0) * 2.0).round(), view],
         hysteresis_m: HYSTERESIS_CHUNKS as f32 * CHUNK_WORLD_SIZE, // 16 m
         check_interval_s: 0.25,
     }
@@ -1310,6 +1339,122 @@ mod tests {
                 low,
                 "invalid view {view} must fall back to Low defaults"
             );
+        }
+    }
+
+    #[test]
+    fn unload_radius_for_saturates_instead_of_overflowing() {
+        // Normal radii add the hysteresis without clamping.
+        assert_eq!(unload_radius_for(1), 3);
+        assert_eq!(unload_radius_for(19), 21);
+        assert_eq!(unload_radius_for(32), 34);
+        assert_eq!(unload_radius_for(50), 52);
+
+        // Non-positive load radii clamp to the minimum load radius (1).
+        assert_eq!(unload_radius_for(0), 3);
+        assert_eq!(unload_radius_for(-7), 3);
+        assert_eq!(unload_radius_for(i32::MIN), 3);
+
+        // Near the max, the result saturates instead of overflowing.
+        assert_eq!(unload_radius_for(i32::MAX - 2), i32::MAX);
+        assert_eq!(unload_radius_for(i32::MAX - 1), i32::MAX);
+        assert_eq!(unload_radius_for(i32::MAX), i32::MAX);
+
+        // Deterministic and never below the clamped load radius.
+        for input in [
+            i32::MIN,
+            -7,
+            0,
+            1,
+            19,
+            32,
+            50,
+            i32::MAX - 2,
+            i32::MAX - 1,
+            i32::MAX,
+        ] {
+            let a = unload_radius_for(input);
+            let b = unload_radius_for(input);
+            assert_eq!(a, b, "unload_radius_for({input}) must be deterministic");
+            assert!(
+                a >= input.max(1),
+                "unload_radius_for({input}) = {a} must be at least the clamped load radius"
+            );
+            assert!(a >= 1, "unload_radius_for({input}) must stay positive");
+        }
+    }
+
+    #[test]
+    fn config_for_view_distance_huge_finite_saturates_without_overflow() {
+        for view in [1.0e12_f32, 1.0e30, f32::MAX] {
+            let cfg = config_for_view_distance(view);
+            assert!(
+                cfg.load_radius_chunks >= 1,
+                "load radius for {view} must stay positive"
+            );
+            assert_eq!(
+                cfg.unload_radius_chunks,
+                unload_radius_for(cfg.load_radius_chunks),
+                "unload radius for {view} must compose with the helper"
+            );
+            assert!(
+                cfg.unload_radius_chunks >= cfg.load_radius_chunks,
+                "unload radius for {view} must be at least the load radius"
+            );
+            assert!(
+                cfg.unload_radius_chunks >= 1,
+                "unload radius for {view} must stay positive"
+            );
+            let [near, mid, far] = cfg.lod_distances_m;
+            assert!(near.is_finite(), "near LOD for {view} must be finite");
+            assert!(mid.is_finite(), "mid LOD for {view} must be finite");
+            assert!(far.is_finite(), "far LOD for {view} must be finite");
+            assert!(
+                near <= mid && mid <= far,
+                "LOD boundaries for {view} must be non-decreasing"
+            );
+            assert_eq!(far, view);
+            assert_eq!(near, (view / 3.0).round());
+            assert_eq!(mid, ((view / 3.0) * 2.0).round());
+            assert_eq!(cfg.hysteresis_m, 16.0);
+            assert_eq!(cfg.check_interval_s, 0.25);
+            // Determinism.
+            assert_eq!(cfg, config_for_view_distance(view));
+        }
+
+        // f32::MAX saturates both radii and keeps the mid LOD finite.
+        let max = config_for_view_distance(f32::MAX);
+        assert_eq!(max.load_radius_chunks, i32::MAX);
+        assert_eq!(max.unload_radius_chunks, i32::MAX);
+        assert!(max.lod_distances_m.iter().all(|d| d.is_finite()));
+        let mid = max.lod_distances_m[1];
+        assert!(mid.is_finite());
+        assert!(
+            (mid - 2.268e38).abs() < 1.0e36,
+            "mid LOD at f32::MAX should be about 2.268e38, got {mid}"
+        );
+    }
+
+    #[test]
+    fn config_for_view_distance_composes_with_helpers_for_sample_views() {
+        for view in [150.0_f32, 250.0, 400.0, 1000.0, 1.0e12] {
+            let expected_load = ((view / CHUNK_WORLD_SIZE).ceil() as i32).max(1);
+            let cfg = config_for_view_distance(view);
+            assert_eq!(
+                cfg.load_radius_chunks, expected_load,
+                "load radius for {view}"
+            );
+            assert_eq!(
+                cfg.unload_radius_chunks,
+                unload_radius_for(expected_load),
+                "unload radius for {view}"
+            );
+            assert_eq!(
+                cfg.lod_distances_m,
+                [(view / 3.0).round(), ((view / 3.0) * 2.0).round(), view],
+                "LOD boundaries for {view}"
+            );
+            assert_eq!(cfg, config_for_view_distance(view));
         }
     }
 
