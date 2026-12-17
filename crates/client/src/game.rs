@@ -2843,13 +2843,22 @@ pub fn wheel_notches(delta_y: f32, line_unit: bool) -> i32 {
 /// negative = previous, wrapping 0 back to `len - 1`). Returns `None`
 /// when there is nothing to cycle (`len <= 1`), `cur` is out of range,
 /// `dir` is zero, or the step would land back on `cur`. The magnitude
-/// of `dir` is ignored: exactly one slot step per call regardless of
-/// how many notches accumulated.
+/// of `dir` is ignored: every positive value steps one slot forward and
+/// every negative value steps one slot backward regardless of how many
+/// notches accumulated. The step uses branch wrapping rather than `i32`
+/// casts or modular arithmetic, so any `usize` length and valid index
+/// work without overflow, truncation, or panics.
 pub fn cycle_weapon_index(len: usize, cur: usize, dir: i32) -> Option<usize> {
     if len <= 1 || cur >= len || dir == 0 {
         return None;
     }
-    let next = (cur as i32 + dir.signum()).rem_euclid(len as i32) as usize;
+    let next = if dir > 0 {
+        if cur + 1 == len { 0 } else { cur + 1 }
+    } else if cur == 0 {
+        len - 1
+    } else {
+        cur - 1
+    };
     (next != cur).then_some(next)
 }
 
@@ -12622,6 +12631,90 @@ mod tests {
         assert_eq!(cycle_weapon_index(len, 2, next), Some(0));
         assert_eq!(cycle_weapon_index(len, 1, next), Some(2));
         assert_eq!(cycle_weapon_index(len, 1, prev), Some(0));
+    }
+
+    #[test]
+    fn cycle_weapon_index_handles_large_usize_lengths_without_overflow() {
+        let cur = i32::MAX as usize;
+        let len = cur + 2;
+        assert_eq!(cycle_weapon_index(len, cur, 1), Some(cur + 1));
+        assert_eq!(cycle_weapon_index(len, len - 1, 1), Some(0));
+        assert_eq!(cycle_weapon_index(len, 0, -1), Some(len - 1));
+        assert_eq!(cycle_weapon_index(len, cur, -1), Some(cur - 1));
+        let max_len = usize::MAX;
+        assert_eq!(cycle_weapon_index(max_len, max_len - 1, 1), Some(0));
+        assert_eq!(cycle_weapon_index(max_len, 0, -1), Some(max_len - 1));
+        assert_eq!(
+            cycle_weapon_index(max_len, usize::MAX / 2, 1),
+            Some(usize::MAX / 2 + 1)
+        );
+        assert_eq!(
+            cycle_weapon_index(max_len, usize::MAX / 2, -1),
+            Some(usize::MAX / 2 - 1)
+        );
+        // Pure and deterministic: repeated calls agree.
+        let first = cycle_weapon_index(len, cur, 1);
+        assert_eq!(cycle_weapon_index(len, cur, 1), first);
+        assert_eq!(cycle_weapon_index(len, cur, 1), Some(cur + 1));
+    }
+
+    #[test]
+    fn cycle_weapon_index_extreme_dir_magnitudes_still_step_one_slot() {
+        for len in [2usize, 3, 5] {
+            for cur in 0..len {
+                for dir in [1, 2, i32::MAX, 1_000_000] {
+                    assert_eq!(
+                        cycle_weapon_index(len, cur, dir),
+                        cycle_weapon_index(len, cur, 1)
+                    );
+                }
+                for dir in [-1, -2, i32::MIN, -1_000_000] {
+                    assert_eq!(
+                        cycle_weapon_index(len, cur, dir),
+                        cycle_weapon_index(len, cur, -1)
+                    );
+                }
+                // Pure and deterministic: repeated calls agree.
+                let first = cycle_weapon_index(len, cur, i32::MAX);
+                assert_eq!(cycle_weapon_index(len, cur, i32::MAX), first);
+                assert_eq!(
+                    cycle_weapon_index(len, cur, i32::MIN),
+                    cycle_weapon_index(len, cur, -1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cycle_weapon_index_normal_lengths_wrap_all_positions() {
+        for len in [2usize, 3, 7, 19] {
+            for cur in 0..len {
+                assert_eq!(cycle_weapon_index(len, cur, 1), Some((cur + 1) % len));
+                assert_eq!(
+                    cycle_weapon_index(len, cur, -1),
+                    Some((cur + len - 1) % len)
+                );
+            }
+        }
+        // Guard cases still return None: empty, single slot, out-of-range
+        // index, and zero direction.
+        for len in [0usize, 1] {
+            for dir in [1, -1] {
+                assert_eq!(cycle_weapon_index(len, 0, dir), None);
+            }
+        }
+        for len in [2usize, 3, 7, 19] {
+            for dir in [1, -1] {
+                assert_eq!(cycle_weapon_index(len, len, dir), None);
+            }
+            for cur in 0..len {
+                assert_eq!(cycle_weapon_index(len, cur, 0), None);
+            }
+        }
+        // Pure and deterministic: repeated calls agree.
+        let first = cycle_weapon_index(7, 3, 1);
+        assert_eq!(cycle_weapon_index(7, 3, 1), first);
+        assert_eq!(cycle_weapon_index(7, 0, -1), Some(6));
     }
 
     #[test]
