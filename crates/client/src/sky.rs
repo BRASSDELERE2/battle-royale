@@ -150,11 +150,16 @@
 //!
 //! High cloud breathing: the high layer's shared `StandardMaterial`
 //! base colour is pulsed every frame by [`breathe_high_clouds`] using
-//! [`high_cloud_alpha`] — a subtle 72%..100% breathing at 0.6 rad/s
-//! ([`HIGH_CLOUD_BREATH_MIN_ALPHA`], [`HIGH_CLOUD_BREATH_RAD_PER_S`]) —
-//! and [`high_cloud_tint`], which warms the RGB channels in sync from
-//! neutral white at the trough to a subtle sunlit tint at the crest
-//! ([`HIGH_CLOUD_TINT_NEUTRAL_RGB`], [`HIGH_CLOUD_TINT_WARM_RGB`]).
+//! the cubic-smoothstep-eased [`high_cloud_alpha_eased`] — a subtle
+//! 72%..100% breathing at 0.6 rad/s ([`HIGH_CLOUD_BREATH_MIN_ALPHA`],
+//! [`HIGH_CLOUD_BREATH_RAD_PER_S`]) — and [`high_cloud_tint_eased`],
+//! which warms the RGB channels in sync from neutral white at the trough
+//! to a subtle sunlit tint at the crest ([`HIGH_CLOUD_TINT_NEUTRAL_RGB`],
+//! [`HIGH_CLOUD_TINT_WARM_RGB`]). The easing maps the raw sine weight
+//! `w` through `w * w * (3.0 - 2.0 * w)` (zero slope at crest and trough,
+//! faster shoulders, equal to the raw weight at crest, trough and zero
+//! crossings); the legacy raw helpers [`high_cloud_alpha`] and
+//! [`high_cloud_tint`] stay unchanged for compatibility and tests.
 //! Because the mesh vertex alpha (0.55-0.72) multiplies the material
 //! base alpha, the wispy layer's effective opacity gently waxes and
 //! wanes independently of the low layer, while the dome and sun disc stay
@@ -162,25 +167,32 @@
 //!
 //! Low cloud breathing: the low layer's shared `StandardMaterial` base
 //! colour is gently tinted and breathed every frame by
-//! [`breathe_low_clouds`] using [`low_cloud_tint`] — a slower, slightly
-//! stronger warm breath at 0.45 rad/s ([`LOW_CLOUD_TINT_RAD_PER_S`],
-//! ~13.96 s per cycle) from neutral white at the trough to a subtle
-//! sunlit warm at the crest ([`LOW_CLOUD_TINT_NEUTRAL_RGB`],
-//! [`LOW_CLOUD_TINT_WARM_RGB`]) — and [`low_cloud_alpha`], which breathes
-//! the material alpha in the same slow phase between
-//! [`LOW_CLOUD_BREATH_MIN_ALPHA`] (0.90) at the neutral/cool trough and
-//! 1.0 at the warm crest, so the solid clouds read as sun-warmed at
-//! sunset, thin slightly when neutral and thicken/warm at the crest
-//! without ever vanishing. Non-finite time returns neutral white at alpha
-//! 1.0. Drift, mesh data, the high layer, dome and sun disc stay
+//! [`breathe_low_clouds`] using the cubic-smoothstep-eased
+//! [`low_cloud_tint_eased`] — a slower, slightly stronger warm breath at
+//! 0.45 rad/s ([`LOW_CLOUD_TINT_RAD_PER_S`], ~13.96 s per cycle) from
+//! neutral white at the trough to a subtle sunlit warm at the crest
+//! ([`LOW_CLOUD_TINT_NEUTRAL_RGB`], [`LOW_CLOUD_TINT_WARM_RGB`]) — and
+//! [`low_cloud_alpha_eased`], which breathes the material alpha in the
+//! same slow phase between [`LOW_CLOUD_BREATH_MIN_ALPHA`] (0.90) at the
+//! neutral/cool trough and 1.0 at the warm crest, so the solid clouds
+//! read as sun-warmed at sunset, thin slightly when neutral and
+//! thicken/warm at the crest without ever vanishing. Both eased helpers
+//! apply the same cubic-smoothstep weight easing as the high layer (zero
+//! slope at crest and trough, faster shoulders, matching the raw weight
+//! at crest, trough and zero crossings); the legacy raw helpers
+//! [`low_cloud_tint`] and [`low_cloud_alpha`] stay unchanged for
+//! compatibility and tests. Non-finite time returns neutral white at
+//! alpha 1.0. Drift, mesh data, the high layer, dome and sun disc stay
 //! untouched.
 //!
 //! Sky-dome breathing: the gradient dome entity ([`SkyDome`]) has its
 //! shared `StandardMaterial` `base_color` gently tinted every frame by
-//! [`breathe_sky_dome`] using the pure guarded [`sky_dome_tint`] helper
-//! at [`SKY_DOME_BREATH_RAD_PER_S`] (0.23 rad/s, ~27.3 s per cycle,
-//! incommensurate with the cloud float/sway/tint rates so the dome
-//! breathes independently of the clouds). The tint is a subtle linear-HDR
+//! [`breathe_sky_dome`] using the pure guarded cubic-smoothstep-eased
+//! [`sky_dome_tint_eased`] helper at [`SKY_DOME_BREATH_RAD_PER_S`] (0.23
+//! rad/s, ~27.3 s per cycle, incommensurate with the cloud
+//! float/sway/tint rates so the dome breathes independently of the
+//! clouds); the legacy raw [`sky_dome_tint`] stays unchanged for
+//! compatibility and tests. The tint is a subtle linear-HDR
 //! multiplier around neutral white: it drifts from a slightly dimmer,
 //! cooler trough ([`SKY_DOME_TINT_COOL_RGB`], about -1.5% red and -0.8%
 //! green with blue fixed at 1.0) to a slightly brighter, warmer crest
@@ -850,10 +862,25 @@ pub fn sun_glare_warm_tint_at_eased(t: f32) -> [f32; 3] {
     ]
 }
 
+/// Raw sine breath weight for a slow sky breath at time `t` seconds and
+/// angular `rate` radians/second, mapped through cubic smoothstep:
+/// `w = 0.5 + 0.5 * sin(t * rate)` (clamped to 0..=1 defensively) and
+/// `e = w * w * (3.0 - 2.0 * w)`. Zero slope at crest (`w = 1`) and trough
+/// (`w = 0`), symmetric `e(0.5) = 0.5`, equal to `w` at crest, trough and
+/// the sine zero crossings, with faster shoulders than the raw weight.
+/// Callers guard non-finite `t`.
+fn smoothstep_breath_weight(t: f32, rate: f32) -> f32 {
+    let w = (0.5 + 0.5 * (t * rate).sin()).clamp(0.0, 1.0);
+    w * w * (3.0 - 2.0 * w)
+}
+
 /// Base-alpha multiplier for the high wispy cloud layer at time `t`
 /// (seconds): `s = 0.5 + 0.5 * sin(t * HIGH_CLOUD_BREATH_RAD_PER_S)`,
 /// returned as `HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - MIN) * s` (bounded
 /// 0.72..=1.0). Non-finite `t` returns 1.0 (resting full opacity). Pure.
+/// Legacy raw helper kept unchanged for compatibility and tests; runtime
+/// uses [`high_cloud_alpha_eased`].
+#[allow(dead_code)] // legacy raw sky breath helper kept for compatibility and tests
 pub fn high_cloud_alpha(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
@@ -862,13 +889,33 @@ pub fn high_cloud_alpha(t: f32) -> f32 {
     HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - HIGH_CLOUD_BREATH_MIN_ALPHA) * s
 }
 
+/// Eased base-alpha multiplier for the high wispy cloud layer at time `t`
+/// seconds for the runtime path: non-finite `t` returns 1.0 (resting full
+/// opacity); otherwise the raw sine weight `w = 0.5 + 0.5 * sin(t *
+/// HIGH_CLOUD_BREATH_RAD_PER_S)` is clamped to 0..=1 and mapped through
+/// cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`, returning
+/// `HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - MIN) * e` (bounded 0.72..=1.0).
+/// Zero slope at crest and trough, faster shoulders, and equal to the raw
+/// weight at crest, trough and zero crossings, so it matches the unchanged
+/// legacy [`high_cloud_alpha`] at those points while softening the breath.
+/// Always finite and deterministic. Pure.
+pub fn high_cloud_alpha_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let e = smoothstep_breath_weight(t, HIGH_CLOUD_BREATH_RAD_PER_S);
+    HIGH_CLOUD_BREATH_MIN_ALPHA + (1.0 - HIGH_CLOUD_BREATH_MIN_ALPHA) * e
+}
+
 /// Linear RGB tint multiplier for the high wispy cloud layer at time `t`
 /// (seconds): `s = 0.5 + 0.5 * sin(t * HIGH_CLOUD_BREATH_RAD_PER_S)`
 /// interpolates each channel from [`HIGH_CLOUD_TINT_NEUTRAL_RGB`] (s = 0,
 /// trough) to [`HIGH_CLOUD_TINT_WARM_RGB`] (s = 1, crest), in sync with
 /// [`high_cloud_alpha`]'s breath. Non-finite `t` returns the neutral tint.
 /// Always finite, bounded between neutral and warm per channel, and
-/// `r >= g >= b`. Pure.
+/// `r >= g >= b`. Pure. Legacy raw helper kept unchanged for compatibility
+/// and tests; runtime uses [`high_cloud_tint_eased`].
+#[allow(dead_code)] // legacy raw sky breath helper kept for compatibility and tests
 pub fn high_cloud_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return HIGH_CLOUD_TINT_NEUTRAL_RGB;
@@ -884,12 +931,39 @@ pub fn high_cloud_tint(t: f32) -> [f32; 3] {
     ]
 }
 
+/// Eased linear RGB tint multiplier for the high wispy cloud layer at time
+/// `t` seconds for the runtime path: non-finite `t` returns
+/// [`HIGH_CLOUD_TINT_NEUTRAL_RGB`]; otherwise `e` is the cubic-smoothstep
+/// eased breath weight (same phase as [`high_cloud_alpha_eased`]) and
+/// interpolates each channel from neutral (e = 0, trough) to warm (e = 1,
+/// crest). Zero slope at crest and trough, faster shoulders, and matches
+/// the unchanged legacy [`high_cloud_tint`] at crest, trough and zero
+/// crossings while softening the breath. Always finite, bounded between
+/// neutral and warm per channel, `r >= g >= b`, deterministic. Pure.
+pub fn high_cloud_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return HIGH_CLOUD_TINT_NEUTRAL_RGB;
+    }
+    let e = smoothstep_breath_weight(t, HIGH_CLOUD_BREATH_RAD_PER_S);
+    [
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[0]
+            + (HIGH_CLOUD_TINT_WARM_RGB[0] - HIGH_CLOUD_TINT_NEUTRAL_RGB[0]) * e,
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[1]
+            + (HIGH_CLOUD_TINT_WARM_RGB[1] - HIGH_CLOUD_TINT_NEUTRAL_RGB[1]) * e,
+        HIGH_CLOUD_TINT_NEUTRAL_RGB[2]
+            + (HIGH_CLOUD_TINT_WARM_RGB[2] - HIGH_CLOUD_TINT_NEUTRAL_RGB[2]) * e,
+    ]
+}
+
 /// Linear RGB tint multiplier for the solid low cloud layer at time `t`
 /// (seconds): `s = 0.5 + 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)`
 /// interpolates each channel from [`LOW_CLOUD_TINT_NEUTRAL_RGB`] (s = 0,
 /// trough) to [`LOW_CLOUD_TINT_WARM_RGB`] (s = 1, crest). Non-finite `t`
 /// returns the neutral tint. Always finite, with components bounded
-/// between neutral and warm and `r >= g >= b`. Pure.
+/// between neutral and warm and `r >= g >= b`. Pure. Legacy raw helper
+/// kept unchanged for compatibility and tests; runtime uses
+/// [`low_cloud_tint_eased`].
+#[allow(dead_code)] // legacy raw sky breath helper kept for compatibility and tests
 pub fn low_cloud_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return LOW_CLOUD_TINT_NEUTRAL_RGB;
@@ -905,6 +979,31 @@ pub fn low_cloud_tint(t: f32) -> [f32; 3] {
     ]
 }
 
+/// Eased linear RGB tint multiplier for the solid low cloud layer at time
+/// `t` seconds for the runtime path: non-finite `t` returns
+/// [`LOW_CLOUD_TINT_NEUTRAL_RGB`]; otherwise `e` is the cubic-smoothstep
+/// eased breath weight from `sin(t * LOW_CLOUD_TINT_RAD_PER_S)` (same
+/// phase as [`low_cloud_alpha_eased`]) and interpolates each channel from
+/// neutral (e = 0, trough) to warm (e = 1, crest). Zero slope at crest and
+/// trough, faster shoulders, and matches the unchanged legacy
+/// [`low_cloud_tint`] at crest, trough and zero crossings while softening
+/// the breath. Always finite, bounded between neutral and warm per
+/// channel, `r >= g >= b`, deterministic. Pure.
+pub fn low_cloud_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return LOW_CLOUD_TINT_NEUTRAL_RGB;
+    }
+    let e = smoothstep_breath_weight(t, LOW_CLOUD_TINT_RAD_PER_S);
+    [
+        LOW_CLOUD_TINT_NEUTRAL_RGB[0]
+            + (LOW_CLOUD_TINT_WARM_RGB[0] - LOW_CLOUD_TINT_NEUTRAL_RGB[0]) * e,
+        LOW_CLOUD_TINT_NEUTRAL_RGB[1]
+            + (LOW_CLOUD_TINT_WARM_RGB[1] - LOW_CLOUD_TINT_NEUTRAL_RGB[1]) * e,
+        LOW_CLOUD_TINT_NEUTRAL_RGB[2]
+            + (LOW_CLOUD_TINT_WARM_RGB[2] - LOW_CLOUD_TINT_NEUTRAL_RGB[2]) * e,
+    ]
+}
+
 /// Base-alpha multiplier for the low cloud layer at time `t` (seconds):
 /// non-finite `t` returns 1.0 (resting full opacity); otherwise `s = 0.5 +
 /// 0.5 * sin(t * LOW_CLOUD_TINT_RAD_PER_S)` (same phase as
@@ -913,13 +1012,33 @@ pub fn low_cloud_tint(t: f32) -> [f32; 3] {
 /// i.e. 0.90 at the cool neutral trough rising to 1.0 at the warm crest.
 /// Always finite and positive, bounded `[LOW_CLOUD_BREATH_MIN_ALPHA, 1.0]`
 /// (0.90..=1.0), periodic with `TAU / LOW_CLOUD_TINT_RAD_PER_S` (~13.96 s),
-/// deterministic. Pure.
+/// deterministic. Pure. Legacy raw helper kept unchanged for compatibility
+/// and tests; runtime uses [`low_cloud_alpha_eased`].
+#[allow(dead_code)] // legacy raw sky breath helper kept for compatibility and tests
 pub fn low_cloud_alpha(t: f32) -> f32 {
     if !t.is_finite() {
         return 1.0;
     }
     let s = 0.5 + 0.5 * (t * LOW_CLOUD_TINT_RAD_PER_S).sin();
     LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - LOW_CLOUD_BREATH_MIN_ALPHA) * s
+}
+
+/// Eased base-alpha multiplier for the low cloud layer at time `t` seconds
+/// for the runtime path: non-finite `t` returns 1.0 (resting full opacity);
+/// otherwise the raw sine weight `w = 0.5 + 0.5 * sin(t *
+/// LOW_CLOUD_TINT_RAD_PER_S)` is clamped to 0..=1 and mapped through cubic
+/// smoothstep `e = w * w * (3.0 - 2.0 * w)`, returning
+/// `LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - MIN) * e` (bounded 0.90..=1.0 in
+/// the same phase as [`low_cloud_tint_eased`]). Zero slope at crest and
+/// trough, faster shoulders, and matches the unchanged legacy
+/// [`low_cloud_alpha`] at crest, trough and zero crossings while softening
+/// the breath. Always finite, positive and deterministic. Pure.
+pub fn low_cloud_alpha_eased(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let e = smoothstep_breath_weight(t, LOW_CLOUD_TINT_RAD_PER_S);
+    LOW_CLOUD_BREATH_MIN_ALPHA + (1.0 - LOW_CLOUD_BREATH_MIN_ALPHA) * e
 }
 
 /// Eastward drift speed of the low cloud layer in m/s.
@@ -1378,6 +1497,9 @@ pub fn cloud_sway_z(t: f32, amp: f32, rate: f32) -> f32 {
 /// +/-0.8% green; the blue channel stays fixed at 1.0), exactly neutral
 /// at `t = 0` and the sine zero crossings, periodic with period
 /// `TAU / SKY_DOME_BREATH_RAD_PER_S` (~27.3 s), deterministic. Pure.
+/// Legacy raw helper kept unchanged for compatibility and tests; runtime
+/// uses [`sky_dome_tint_eased`].
+#[allow(dead_code)] // legacy raw sky breath helper kept for compatibility and tests
 pub fn sky_dome_tint(t: f32) -> [f32; 3] {
     if !t.is_finite() {
         return [1.0, 1.0, 1.0];
@@ -1387,6 +1509,31 @@ pub fn sky_dome_tint(t: f32) -> [f32; 3] {
         SKY_DOME_TINT_COOL_RGB[0] + (SKY_DOME_TINT_WARM_RGB[0] - SKY_DOME_TINT_COOL_RGB[0]) * s,
         SKY_DOME_TINT_COOL_RGB[1] + (SKY_DOME_TINT_WARM_RGB[1] - SKY_DOME_TINT_COOL_RGB[1]) * s,
         SKY_DOME_TINT_COOL_RGB[2] + (SKY_DOME_TINT_WARM_RGB[2] - SKY_DOME_TINT_COOL_RGB[2]) * s,
+    ]
+}
+
+/// Eased linear-HDR RGB tint multiplier for the gradient sky-dome material
+/// at time `t` seconds for the runtime path: non-finite `t` returns exact
+/// neutral `[1.0, 1.0, 1.0]`; otherwise the raw sine weight
+/// `w = 0.5 + 0.5 * sin(t * SKY_DOME_BREATH_RAD_PER_S)` is clamped to 0..=1
+/// and mapped through cubic smoothstep `e = w * w * (3.0 - 2.0 * w)`,
+/// interpolating
+/// each channel from [`SKY_DOME_TINT_COOL_RGB`] (e = 0, trough) to
+/// [`SKY_DOME_TINT_WARM_RGB`] (e = 1, crest). Zero slope at crest and
+/// trough, faster shoulders, and matches the unchanged legacy
+/// [`sky_dome_tint`] at crest, trough and zero crossings (`t = 0` is
+/// exactly neutral `[1.0, 1.0, 1.0]`). Always finite, positive and bounded
+/// per channel between cool and warm; the blue channel stays exactly 1.0,
+/// deterministic. Pure.
+pub fn sky_dome_tint_eased(t: f32) -> [f32; 3] {
+    if !t.is_finite() {
+        return [1.0, 1.0, 1.0];
+    }
+    let e = smoothstep_breath_weight(t, SKY_DOME_BREATH_RAD_PER_S);
+    [
+        SKY_DOME_TINT_COOL_RGB[0] + (SKY_DOME_TINT_WARM_RGB[0] - SKY_DOME_TINT_COOL_RGB[0]) * e,
+        SKY_DOME_TINT_COOL_RGB[1] + (SKY_DOME_TINT_WARM_RGB[1] - SKY_DOME_TINT_COOL_RGB[1]) * e,
+        SKY_DOME_TINT_COOL_RGB[2] + (SKY_DOME_TINT_WARM_RGB[2] - SKY_DOME_TINT_COOL_RGB[2]) * e,
     ]
 }
 
@@ -1505,23 +1652,25 @@ fn pulse_sun_disc(
 }
 
 /// Gently breathe the gradient sky dome: tint the shared
-/// [`StandardMaterial`] `base_color` of every [`SkyDome`] entity by
-/// [`sky_dome_tint`] at the current elapsed time — a subtle linear-HDR
-/// multiplier around neutral white drifting between the slightly
-/// dimmer/cooler trough and the slightly brighter/warmer crest at
-/// 0.23 rad/s (~27.3 s per cycle). Non-finite time yields exact neutral
-/// `[1.0, 1.0, 1.0]`. Only the material base colour is written, and only
-/// when it actually changed; the dome mesh/vertex colours, transform,
-/// sun disc, clouds and fog stay untouched. Uses
-/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
-/// without an asset plugin never panic.
+/// [`StandardMaterial`] `base_color` of every [`SkyDome`] entity by the
+/// cubic-smoothstep-eased [`sky_dome_tint_eased`] at the current elapsed
+/// time — a subtle linear-HDR multiplier around neutral white drifting
+/// between the slightly dimmer/cooler trough and the slightly
+/// brighter/warmer crest at 0.23 rad/s (~27.3 s per cycle) with zero
+/// slope at crest and trough and faster shoulders; the legacy raw
+/// [`sky_dome_tint`] stays unchanged for compatibility and tests.
+/// Non-finite time yields exact neutral `[1.0, 1.0, 1.0]`. Only the
+/// material base colour is written, and only when it actually changed;
+/// the dome mesh/vertex colours, transform, sun disc, clouds and fog stay
+/// untouched. Uses `Option<ResMut<Assets<StandardMaterial>>>` so
+/// headless/test Apps without an asset plugin never panic.
 fn breathe_sky_dome(
     time: Res<Time>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     domes: Query<&MeshMaterial3d<StandardMaterial>, With<SkyDome>>,
 ) {
     let t = time.elapsed_secs();
-    let tint = sky_dome_tint(t);
+    let tint = sky_dome_tint_eased(t);
     let want = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0);
     if let Some(mats) = materials.as_deref_mut() {
         for mat_handle in &domes {
@@ -1535,24 +1684,28 @@ fn breathe_sky_dome(
 }
 
 /// Gently breathe the high wispy cloud layer: pulse the shared
-/// [`StandardMaterial`] base colour of every [`CloudLayerHigh`] entity
-/// by [`high_cloud_alpha`] at the current elapsed time (72%..100% at
-/// 0.6 rad/s), together with [`high_cloud_tint`], which warms the RGB
-/// channels in sync from neutral white at the trough to a subtle sunlit
-/// tint at the crest. Non-finite time yields the neutral white tint at
-/// alpha 1.0, identical to the previous behaviour for invalid time. The
-/// mesh vertex colours already carry alpha 0.55-0.72, so the effective
-/// opacity scales with this multiplier. Only the material base colour
-/// is written, and only when it actually changed; mesh data, the low
-/// layer's own breath, dome and sun disc stay untouched.
+/// [`StandardMaterial`] base colour of every [`CloudLayerHigh`] entity by
+/// the cubic-smoothstep-eased [`high_cloud_alpha_eased`] at the current
+/// elapsed time (72%..100% at 0.6 rad/s), together with
+/// [`high_cloud_tint_eased`], which warms the RGB channels in sync from
+/// neutral white at the trough to a subtle sunlit tint at the crest; both
+/// ease the raw sine weight with zero slope at crest and trough and faster
+/// shoulders while the legacy raw [`high_cloud_alpha`] and
+/// [`high_cloud_tint`] stay unchanged for compatibility and tests.
+/// Non-finite time yields the neutral white tint at alpha 1.0, identical
+/// to the previous behaviour for invalid time. The mesh vertex colours
+/// already carry alpha 0.55-0.72, so the effective opacity scales with
+/// this multiplier. Only the material base colour is written, and only
+/// when it actually changed; mesh data, the low layer's own breath, dome
+/// and sun disc stay untouched.
 fn breathe_high_clouds(
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     high: Query<&MeshMaterial3d<StandardMaterial>, With<CloudLayerHigh>>,
 ) {
     let t = time.elapsed_secs();
-    let alpha = high_cloud_alpha(t);
-    let tint = high_cloud_tint(t);
+    let alpha = high_cloud_alpha_eased(t);
+    let tint = high_cloud_tint_eased(t);
     let want = Color::srgba(tint[0], tint[1], tint[2], alpha);
     for mat_handle in &high {
         if let Some(mut mat) = materials.get_mut(&mat_handle.0)
@@ -1564,26 +1717,29 @@ fn breathe_high_clouds(
 }
 
 /// Gently breathe the low cloud layer: tint and breathe the shared
-/// [`StandardMaterial`] base colour of every [`CloudLayer`] entity by
-/// [`low_cloud_tint`] at the current elapsed time (neutral white at the
-/// trough to a subtle sunlit warm at the crest, 0.45 rad/s) together
-/// with [`low_cloud_alpha`], which pulses the material alpha in the same
-/// phase between 90% at the neutral trough and 100% at the warm crest so
-/// the solid clouds thin slightly when neutral and thicken as they warm.
-/// Non-finite time yields the neutral white tint at alpha 1.0, identical
-/// to the previous behaviour for invalid time. Only the material base
-/// colour is written, and only when it actually changed; mesh data,
-/// drift, the high layer, dome and sun disc stay untouched. Uses
-/// `Option<ResMut<Assets<StandardMaterial>>>` so headless/test Apps
-/// without an asset plugin never panic.
+/// [`StandardMaterial`] base colour of every [`CloudLayer`] entity by the
+/// cubic-smoothstep-eased [`low_cloud_tint_eased`] at the current elapsed
+/// time (neutral white at the trough to a subtle sunlit warm at the
+/// crest, 0.45 rad/s) together with [`low_cloud_alpha_eased`], which
+/// pulses the material alpha in the same phase between 90% at the neutral
+/// trough and 100% at the warm crest so the solid clouds thin slightly
+/// when neutral and thicken as they warm. Both ease the raw sine weight
+/// with zero slope at crest and trough and faster shoulders; the legacy
+/// raw [`low_cloud_tint`] and [`low_cloud_alpha`] stay unchanged for
+/// compatibility and tests. Non-finite time yields the neutral white tint
+/// at alpha 1.0, identical to the previous behaviour for invalid time.
+/// Only the material base colour is written, and only when it actually
+/// changed; mesh data, drift, the high layer, dome and sun disc stay
+/// untouched. Uses `Option<ResMut<Assets<StandardMaterial>>>` so
+/// headless/test Apps without an asset plugin never panic.
 fn breathe_low_clouds(
     time: Res<Time>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     low: Query<&MeshMaterial3d<StandardMaterial>, With<CloudLayer>>,
 ) {
     let t = time.elapsed_secs();
-    let tint = low_cloud_tint(t);
-    let alpha = low_cloud_alpha(t);
+    let tint = low_cloud_tint_eased(t);
+    let alpha = low_cloud_alpha_eased(t);
     let want = Color::srgba(tint[0], tint[1], tint[2], alpha);
     if let Some(mats) = materials.as_deref_mut() {
         for mat_handle in &low {
@@ -3291,6 +3447,455 @@ mod tests {
             sky_dome_tint(2.1).map(f32::to_bits),
             sky_dome_tint(2.1).map(f32::to_bits)
         );
+    }
+
+    #[test]
+    fn high_cloud_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let rate = HIGH_CLOUD_BREATH_RAD_PER_S;
+        let neutral = HIGH_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = HIGH_CLOUD_TINT_WARM_RGB;
+        let min_a = HIGH_CLOUD_BREATH_MIN_ALPHA;
+        let crest = PI / 2.0 / rate;
+        let trough = 3.0 * PI / 2.0 / rate;
+        let crossings = [0.0f32, PI / rate];
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest, trough, crossings[0], crossings[1]] {
+            let alpha = high_cloud_alpha_eased(t);
+            let raw_alpha = high_cloud_alpha(t);
+            assert!(
+                (alpha - raw_alpha).abs() < 1e-5,
+                "alpha parity at t={t}: {alpha} vs {raw_alpha}"
+            );
+            let tint = high_cloud_tint_eased(t);
+            let raw_tint = high_cloud_tint(t);
+            for c in 0..3 {
+                assert!(
+                    (tint[c] - raw_tint[c]).abs() < 1e-5,
+                    "tint parity at t={t} channel {c}: {} vs {}",
+                    tint[c],
+                    raw_tint[c]
+                );
+            }
+            assert_eq!(alpha, high_cloud_alpha_eased(t));
+            assert_eq!(tint, high_cloud_tint_eased(t));
+        }
+
+        // Crest is full opacity and warm; trough is trough alpha and neutral:
+        // alpha and tint breathe in phase (both at max/min together).
+        let crest_alpha = high_cloud_alpha_eased(crest);
+        let trough_alpha = high_cloud_alpha_eased(trough);
+        assert!(
+            (crest_alpha - 1.0).abs() < 1e-5,
+            "crest alpha {crest_alpha}"
+        );
+        assert!(
+            (trough_alpha - min_a).abs() < 1e-5,
+            "trough alpha {trough_alpha}"
+        );
+        let crest_tint = high_cloud_tint_eased(crest);
+        let trough_tint = high_cloud_tint_eased(trough);
+        for c in 0..3 {
+            assert!(
+                (crest_tint[c] - warm[c]).abs() < 1e-5,
+                "crest tint channel {c} should be warm: {}",
+                crest_tint[c]
+            );
+            assert!(
+                (trough_tint[c] - neutral[c]).abs() < 1e-5,
+                "trough tint channel {c} should be neutral: {}",
+                trough_tint[c]
+            );
+        }
+
+        // t = 0 sits at the midpoint of the breath range.
+        let mid = (min_a + 1.0) * 0.5;
+        assert!((high_cloud_alpha_eased(0.0) - mid).abs() < 1e-5);
+        let zero_tint = high_cloud_tint_eased(0.0);
+        let mid_tint = [1.03f32, 1.005, 0.97];
+        for c in 0..3 {
+            assert!(
+                (zero_tint[c] - mid_tint[c]).abs() < 1e-5,
+                "t=0 tint channel {c} midpoint mismatch: {} vs {}",
+                zero_tint[c],
+                mid_tint[c]
+            );
+        }
+
+        // Upper shoulder: eased weight is above the raw weight, so alpha is
+        // brighter and each tint channel moves closer to warm without
+        // overshooting it.
+        let upper = PI / 4.0 / rate;
+        let eased_upper = high_cloud_alpha_eased(upper);
+        let raw_upper = high_cloud_alpha(upper);
+        assert!(
+            eased_upper > raw_upper,
+            "eased upper shoulder {eased_upper} not above raw {raw_upper}"
+        );
+        let eased_upper_tint = high_cloud_tint_eased(upper);
+        let raw_upper_tint = high_cloud_tint(upper);
+        for c in 0..3 {
+            assert!(
+                (eased_upper_tint[c] - warm[c]).abs() <= (raw_upper_tint[c] - warm[c]).abs(),
+                "upper shoulder channel {c} not closer to warm"
+            );
+            let lo = raw_upper_tint[c].min(warm[c]) - 1e-6;
+            let hi = raw_upper_tint[c].max(warm[c]) + 1e-6;
+            assert!(
+                (lo..=hi).contains(&eased_upper_tint[c]),
+                "upper shoulder channel {c} overshoots: {}",
+                eased_upper_tint[c]
+            );
+        }
+
+        // Lower shoulder: eased weight is below the raw weight, so alpha is
+        // dimmer and each tint channel moves closer to neutral without
+        // overshooting it.
+        let lower = 5.0 * PI / 4.0 / rate;
+        let eased_lower = high_cloud_alpha_eased(lower);
+        let raw_lower = high_cloud_alpha(lower);
+        assert!(
+            eased_lower < raw_lower,
+            "eased lower shoulder {eased_lower} not below raw {raw_lower}"
+        );
+        let eased_lower_tint = high_cloud_tint_eased(lower);
+        let raw_lower_tint = high_cloud_tint(lower);
+        for c in 0..3 {
+            assert!(
+                (eased_lower_tint[c] - neutral[c]).abs() <= (raw_lower_tint[c] - neutral[c]).abs(),
+                "lower shoulder channel {c} not closer to neutral"
+            );
+            let lo = raw_lower_tint[c].min(neutral[c]) - 1e-6;
+            let hi = raw_lower_tint[c].max(neutral[c]) + 1e-6;
+            assert!(
+                (lo..=hi).contains(&eased_lower_tint[c]),
+                "lower shoulder channel {c} overshoots: {}",
+                eased_lower_tint[c]
+            );
+        }
+
+        // Non-finite time falls back to resting full opacity and neutral tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(high_cloud_alpha_eased(bad), 1.0);
+            assert_eq!(high_cloud_tint_eased(bad), neutral);
+        }
+
+        // Sweep 0..=200 s: finite, bounded, warm-ordered, deterministic.
+        for i in 0..=200 {
+            let t = i as f32;
+            let alpha = high_cloud_alpha_eased(t);
+            let tint = high_cloud_tint_eased(t);
+            assert!(alpha.is_finite(), "non-finite alpha at t={t}: {alpha}");
+            assert!(
+                (min_a - 1e-5..=1.0 + 1e-5).contains(&alpha),
+                "alpha out of bounds at t={t}: {alpha}"
+            );
+            for c in 0..3 {
+                let lo = neutral[c].min(warm[c]) - 1e-5;
+                let hi = neutral[c].max(warm[c]) + 1e-5;
+                assert!(tint[c].is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&tint[c]),
+                    "tint channel {c} out of bounds at t={t}: {}",
+                    tint[c]
+                );
+            }
+            assert!(
+                tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6,
+                "tint not r >= g >= b at t={t}: {tint:?}"
+            );
+            assert_eq!(alpha, high_cloud_alpha_eased(t));
+            assert_eq!(tint, high_cloud_tint_eased(t));
+        }
+    }
+
+    #[test]
+    fn low_cloud_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let rate = LOW_CLOUD_TINT_RAD_PER_S;
+        let neutral = LOW_CLOUD_TINT_NEUTRAL_RGB;
+        let warm = LOW_CLOUD_TINT_WARM_RGB;
+        let min_a = LOW_CLOUD_BREATH_MIN_ALPHA;
+        let crest = PI / 2.0 / rate;
+        let trough = 3.0 * PI / 2.0 / rate;
+        let crossings = [0.0f32, PI / rate];
+
+        // Parity with the legacy raw helpers at crest, trough and crossings.
+        for t in [crest, trough, crossings[0], crossings[1]] {
+            let alpha = low_cloud_alpha_eased(t);
+            let raw_alpha = low_cloud_alpha(t);
+            assert!(
+                (alpha - raw_alpha).abs() < 1e-5,
+                "alpha parity at t={t}: {alpha} vs {raw_alpha}"
+            );
+            let tint = low_cloud_tint_eased(t);
+            let raw_tint = low_cloud_tint(t);
+            for c in 0..3 {
+                assert!(
+                    (tint[c] - raw_tint[c]).abs() < 1e-5,
+                    "tint parity at t={t} channel {c}: {} vs {}",
+                    tint[c],
+                    raw_tint[c]
+                );
+            }
+            assert_eq!(alpha, low_cloud_alpha_eased(t));
+            assert_eq!(tint, low_cloud_tint_eased(t));
+        }
+
+        // Crest is full opacity and warm; trough is trough alpha and neutral.
+        let crest_alpha = low_cloud_alpha_eased(crest);
+        let trough_alpha = low_cloud_alpha_eased(trough);
+        assert!(
+            (crest_alpha - 1.0).abs() < 1e-5,
+            "crest alpha {crest_alpha}"
+        );
+        assert!(
+            (trough_alpha - min_a).abs() < 1e-5,
+            "trough alpha {trough_alpha}"
+        );
+        let crest_tint = low_cloud_tint_eased(crest);
+        let trough_tint = low_cloud_tint_eased(trough);
+        for c in 0..3 {
+            assert!(
+                (crest_tint[c] - warm[c]).abs() < 1e-5,
+                "crest tint channel {c} should be warm: {}",
+                crest_tint[c]
+            );
+            assert!(
+                (trough_tint[c] - neutral[c]).abs() < 1e-5,
+                "trough tint channel {c} should be neutral: {}",
+                trough_tint[c]
+            );
+        }
+
+        // t = 0 sits at the midpoint of the breath range.
+        let mid = (min_a + 1.0) * 0.5;
+        assert!((low_cloud_alpha_eased(0.0) - mid).abs() < 1e-5);
+        let zero_tint = low_cloud_tint_eased(0.0);
+        let mid_tint = [1.025f32, 0.995, 0.95];
+        for c in 0..3 {
+            assert!(
+                (zero_tint[c] - mid_tint[c]).abs() < 1e-5,
+                "t=0 tint channel {c} midpoint mismatch: {} vs {}",
+                zero_tint[c],
+                mid_tint[c]
+            );
+        }
+
+        // Upper shoulder: eased weight above raw weight -> brighter alpha and
+        // tint closer to warm (without overshooting) per channel.
+        let upper = PI / 4.0 / rate;
+        let eased_upper = low_cloud_alpha_eased(upper);
+        let raw_upper = low_cloud_alpha(upper);
+        assert!(
+            eased_upper > raw_upper,
+            "eased upper shoulder {eased_upper} not above raw {raw_upper}"
+        );
+        let eased_upper_tint = low_cloud_tint_eased(upper);
+        let raw_upper_tint = low_cloud_tint(upper);
+        for c in 0..3 {
+            assert!(
+                (eased_upper_tint[c] - warm[c]).abs() <= (raw_upper_tint[c] - warm[c]).abs(),
+                "upper shoulder channel {c} not closer to warm"
+            );
+            let lo = raw_upper_tint[c].min(warm[c]) - 1e-6;
+            let hi = raw_upper_tint[c].max(warm[c]) + 1e-6;
+            assert!(
+                (lo..=hi).contains(&eased_upper_tint[c]),
+                "upper shoulder channel {c} overshoots: {}",
+                eased_upper_tint[c]
+            );
+        }
+
+        // Lower shoulder: eased weight below raw weight -> dimmer alpha and
+        // tint closer to neutral (without overshooting) per channel.
+        let lower = 5.0 * PI / 4.0 / rate;
+        let eased_lower = low_cloud_alpha_eased(lower);
+        let raw_lower = low_cloud_alpha(lower);
+        assert!(
+            eased_lower < raw_lower,
+            "eased lower shoulder {eased_lower} not below raw {raw_lower}"
+        );
+        let eased_lower_tint = low_cloud_tint_eased(lower);
+        let raw_lower_tint = low_cloud_tint(lower);
+        for c in 0..3 {
+            assert!(
+                (eased_lower_tint[c] - neutral[c]).abs() <= (raw_lower_tint[c] - neutral[c]).abs(),
+                "lower shoulder channel {c} not closer to neutral"
+            );
+            let lo = raw_lower_tint[c].min(neutral[c]) - 1e-6;
+            let hi = raw_lower_tint[c].max(neutral[c]) + 1e-6;
+            assert!(
+                (lo..=hi).contains(&eased_lower_tint[c]),
+                "lower shoulder channel {c} overshoots: {}",
+                eased_lower_tint[c]
+            );
+        }
+
+        // Non-finite time falls back to resting full opacity and neutral tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(low_cloud_alpha_eased(bad), 1.0);
+            assert_eq!(low_cloud_tint_eased(bad), neutral);
+        }
+
+        // Sweep 0..=200 s: finite, bounded, warm-ordered, deterministic.
+        for i in 0..=200 {
+            let t = i as f32;
+            let alpha = low_cloud_alpha_eased(t);
+            let tint = low_cloud_tint_eased(t);
+            assert!(alpha.is_finite(), "non-finite alpha at t={t}: {alpha}");
+            assert!(
+                (min_a - 1e-5..=1.0 + 1e-5).contains(&alpha),
+                "alpha out of bounds at t={t}: {alpha}"
+            );
+            for c in 0..3 {
+                let lo = neutral[c].min(warm[c]) - 1e-5;
+                let hi = neutral[c].max(warm[c]) + 1e-5;
+                assert!(tint[c].is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&tint[c]),
+                    "tint channel {c} out of bounds at t={t}: {}",
+                    tint[c]
+                );
+            }
+            assert!(
+                tint[0] >= tint[1] - 1e-6 && tint[1] >= tint[2] - 1e-6,
+                "tint not r >= g >= b at t={t}: {tint:?}"
+            );
+            assert_eq!(alpha, low_cloud_alpha_eased(t));
+            assert_eq!(tint, low_cloud_tint_eased(t));
+        }
+    }
+
+    #[test]
+    fn sky_dome_breath_eased_matches_legacy_at_peaks_and_guards_non_finite() {
+        let rate = SKY_DOME_BREATH_RAD_PER_S;
+        let cool = SKY_DOME_TINT_COOL_RGB;
+        let warm = SKY_DOME_TINT_WARM_RGB;
+        let crest = PI / (2.0 * rate);
+        let trough = 3.0 * PI / (2.0 * rate);
+        let crossings = [0.0f32, PI / rate];
+
+        // Parity with the legacy raw helper at crest, trough and crossings.
+        for t in [crest, trough, crossings[0], crossings[1]] {
+            let tint = sky_dome_tint_eased(t);
+            let raw = sky_dome_tint(t);
+            for c in 0..3 {
+                assert!(
+                    (tint[c] - raw[c]).abs() < 1e-6,
+                    "tint parity at t={t} channel {c}: {} vs {}",
+                    tint[c],
+                    raw[c]
+                );
+            }
+            assert_eq!(tint, sky_dome_tint_eased(t));
+        }
+
+        // Crest is warm, trough is cool, and t = 0 is exactly neutral.
+        let crest_tint = sky_dome_tint_eased(crest);
+        let trough_tint = sky_dome_tint_eased(trough);
+        for c in 0..3 {
+            assert!(
+                (crest_tint[c] - warm[c]).abs() < 1e-6,
+                "crest channel {c} should be warm {}, got {}",
+                warm[c],
+                crest_tint[c]
+            );
+            assert!(
+                (trough_tint[c] - cool[c]).abs() < 1e-6,
+                "trough channel {c} should be cool {}, got {}",
+                cool[c],
+                trough_tint[c]
+            );
+        }
+        assert_eq!(sky_dome_tint_eased(0.0), [1.0, 1.0, 1.0]);
+        assert_eq!(crest_tint[2], 1.0);
+        assert_eq!(trough_tint[2], 1.0);
+
+        // Upper shoulder: eased r/g above raw r/g and not past warm; blue
+        // stays exactly 1.0.
+        let upper = PI / 4.0 / rate;
+        let eased_upper = sky_dome_tint_eased(upper);
+        let raw_upper = sky_dome_tint(upper);
+        for c in 0..2 {
+            assert!(
+                eased_upper[c] > raw_upper[c],
+                "eased upper shoulder channel {c} {} not above raw {}",
+                eased_upper[c],
+                raw_upper[c]
+            );
+            assert!(
+                eased_upper[c] <= warm[c] + 1e-6,
+                "eased upper shoulder channel {c} overshoots warm: {}",
+                eased_upper[c]
+            );
+        }
+        assert_eq!(eased_upper[2], 1.0);
+
+        // Lower shoulder: eased r/g below raw r/g and not past cool; blue
+        // stays exactly 1.0.
+        let lower = 5.0 * PI / 4.0 / rate;
+        let eased_lower = sky_dome_tint_eased(lower);
+        let raw_lower = sky_dome_tint(lower);
+        for c in 0..2 {
+            assert!(
+                eased_lower[c] < raw_lower[c],
+                "eased lower shoulder channel {c} {} not below raw {}",
+                eased_lower[c],
+                raw_lower[c]
+            );
+            assert!(
+                eased_lower[c] >= cool[c] - 1e-6,
+                "eased lower shoulder channel {c} undershoots cool: {}",
+                eased_lower[c]
+            );
+        }
+        assert_eq!(eased_lower[2], 1.0);
+
+        // Non-finite time returns the exact neutral rest tint.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(sky_dome_tint_eased(bad), [1.0, 1.0, 1.0]);
+        }
+
+        // Sweep 0..=300 s: finite, bounded per channel, blue fixed, deterministic.
+        for i in 0..=300 {
+            let t = i as f32;
+            let tint = sky_dome_tint_eased(t);
+            for (c, &v) in tint.iter().enumerate() {
+                let lo = cool[c].min(warm[c]) - 1e-5;
+                let hi = cool[c].max(warm[c]) + 1e-5;
+                assert!(v.is_finite(), "non-finite tint at t={t}");
+                assert!(
+                    (lo..=hi).contains(&v),
+                    "tint channel {c} out of bounds at t={t}: {v}"
+                );
+            }
+            assert_eq!(tint[2], 1.0);
+            assert_eq!(tint, sky_dome_tint_eased(t));
+        }
+        assert_eq!(
+            sky_dome_tint_eased(2.1).map(f32::to_bits),
+            sky_dome_tint_eased(2.1).map(f32::to_bits)
+        );
+
+        // Composed runtime consistency: at crest/trough the eased tint
+        // equals the endpoint the dome material is driven toward.
+        for (t, endpoint) in [(crest, warm), (trough, cool)] {
+            let tint = sky_dome_tint_eased(t);
+            for c in 0..3 {
+                assert!(
+                    (tint[c] - endpoint[c]).abs() < 1e-6,
+                    "runtime endpoint mismatch at t={t} channel {c}: {} vs {}",
+                    tint[c],
+                    endpoint[c]
+                );
+            }
+            let got = Color::linear_rgba(tint[0], tint[1], tint[2], 1.0).to_linear();
+            let want = Color::linear_rgba(endpoint[0], endpoint[1], endpoint[2], 1.0).to_linear();
+            assert!((got.red - want.red).abs() < 1e-6);
+            assert!((got.green - want.green).abs() < 1e-6);
+            assert!((got.blue - want.blue).abs() < 1e-6);
+            assert_eq!(got.alpha, 1.0);
+        }
     }
 
     #[test]
