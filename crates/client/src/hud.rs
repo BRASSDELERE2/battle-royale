@@ -75,8 +75,12 @@
 //! Y pick up, then
 //! D-pad Left/Right cycle weapons / Select scoreboard / Start help — and
 //! closes with the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
-//! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
-//! screenshot; the F1 debug block also reports live graphics state via
+//! mute and audio debug gizmos — plus the F10 clean-screenshot HUD toggle
+//! (gameplay-only — with no menu screen open — via [`hud_toggle_in_game`],
+//! so F10 presses while a menu is open never flip the hidden HUD state and
+//! the existing hidden state is preserved as-is when the menu closes),
+//! F11 fullscreen and F12 screenshot; the F1 debug block also reports live
+//! graphics state via
 //! [`debug_gfx_line`] and live audio state via [`debug_audio_line`] — `audio
 //! mute <on|off> gizmos <on|off>` for F7 master mute / F8 audio debug gizmos),
 //! projected remote-player
@@ -1554,7 +1558,9 @@ pub struct HudState {
     debug_visible: bool,
     help_visible: bool,
     /// Whether the whole in-game HUD is hidden by the F10 toggle (for clean
-    /// screenshots). Reset to false on startup; toggled only by F10.
+    /// screenshots). Reset to false on startup; toggled only by F10 during
+    /// gameplay (no menu screen open, via [`hud_toggle_in_game`]), so F10
+    /// presses while a menu is open leave this state unchanged.
     pub hud_hidden: bool,
     refresh_timer: f32,
     frames: u32,
@@ -3242,7 +3248,8 @@ pub fn scoreboard_view_held(tab_held: bool, pad_select_held: bool) -> bool {
 /// Combined HUD visibility rule: the in-game HUD (panels, texts, crosshair,
 /// kill feed, banners, vignette, debug/help overlays and nameplates) is shown
 /// only when no menu screen is open and the player has not toggled it off
-/// with F10. Pure (unit-tested).
+/// with F10 (a gameplay-only, menu-gated toggle via [`hud_toggle_in_game`]).
+/// Pure (unit-tested).
 pub fn hud_visible(menu_open: bool, hud_hidden: bool) -> bool {
     !(menu_open || hud_hidden)
 }
@@ -3379,6 +3386,24 @@ pub fn help_toggle_in_game(key_help: bool, pad_start: bool, menu_open: bool) -> 
 /// raw key edge exactly. Pure and deterministic.
 pub fn debug_toggle_in_game(key_debug: bool, menu_open: bool) -> bool {
     !menu_open && key_debug
+}
+
+/// Menu-gated F10 HUD-hide toggle used by `update_hud`: the clean-screenshot
+/// F10 toggle flips `hud.hud_hidden` only during gameplay, i.e. when no menu
+/// screen is open. Fixes the bug where pressing F10 while the pause/main/
+/// settings menu was open invisibly flipped `hud.hud_hidden` (the HUD is
+/// already hidden by the menu gate while a menu is open), so closing the
+/// menu unexpectedly showed the HUD hidden (or failed to restore it), which
+/// persisted into the gameplay gates that read `hud.hud_hidden` such as the
+/// resume hint and reload bar. Suppresses the request completely while
+/// `menu_open` is true; `update_hud` flips `hud.hud_hidden` only when this
+/// returns true, so while a menu is open the existing hidden state is
+/// preserved (hidden by the menu gate and restored as-is when the menu
+/// closes) and with no menu open the result matches the raw F10 key edge
+/// exactly (all existing gameplay F10 behavior is preserved). Pure and
+/// deterministic.
+pub fn hud_toggle_in_game(key_f10: bool, menu_open: bool) -> bool {
+    !menu_open && key_f10
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -8455,18 +8480,20 @@ fn update_hud(
     } else if dt.is_finite() && dt > 0.0 {
         hud.death_fade_timer = (hud.death_fade_timer + dt).min(DEATH_FADE_S);
     }
-    // F10: hide/show the whole in-game HUD so players can take clean
-    // screenshots; pressing F10 again restores it.
-    if keys.just_pressed(KeyCode::F10) {
-        hud.hud_hidden = !hud.hud_hidden;
-    }
     // Menu gate: HUD panels + sibling texts hide while any menu screen
     // is open (in-game HUD must not render over the main/settings UI).
     let menu_open = menu
         .as_deref()
         .is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);
+    // F10: hide/show the whole in-game HUD so players can take clean
+    // screenshots; pressing F10 again restores it. Gameplay-only via
+    // `hud_toggle_in_game` (no open menu) so pressing F10 in a menu does
+    // not invisibly flip `hud_hidden` for after the menu closes.
+    if hud_toggle_in_game(keys.just_pressed(KeyCode::F10), menu_open) {
+        hud.hud_hidden = !hud.hud_hidden;
+    }
     // Combined hide gate for every HUD element in this system: any menu open
-    // OR the player toggled the HUD off with F10.
+    // OR the player toggled the HUD off with F10 during gameplay.
     let hide_hud = !hud_visible(menu_open, hud.hud_hidden);
     // Gamepad edges for the scoreboard and help overlay (first gamepad, if
     // any): Select held shows the scoreboard, Start just-pressed requests a
@@ -15745,6 +15772,98 @@ mod tests {
             assert_eq!(
                 debug_visible, initial,
                 "gameplay debug press flips back: initial={initial}"
+            );
+        }
+    }
+
+    #[test]
+    fn hud_toggle_blocked_while_menu_open() {
+        // Truth table: HUD toggle fires only with F10 pressed and no menu
+        // open.
+        assert!(!hud_toggle_in_game(false, false), "no key, no menu");
+        assert!(!hud_toggle_in_game(true, true), "key in menu suppressed");
+        assert!(!hud_toggle_in_game(false, true), "no key in menu");
+        assert!(hud_toggle_in_game(true, false), "key during gameplay");
+        // Exhaustive gameplay parity and menu suppression for both key values.
+        for key in [false, true] {
+            assert_eq!(
+                hud_toggle_in_game(key, false),
+                key,
+                "gameplay parity with the raw F10 edge: key={key}"
+            );
+            assert!(
+                !hud_toggle_in_game(key, true),
+                "menu open must suppress HUD toggle: key={key}"
+            );
+            // Deterministic: repeated calls agree for every input pair.
+            for _ in 0..4 {
+                for menu_open in [false, true] {
+                    assert_eq!(
+                        hud_toggle_in_game(key, menu_open),
+                        hud_toggle_in_game(key, menu_open),
+                        "key={key} menu_open={menu_open}"
+                    );
+                }
+            }
+        }
+        // Mirrors runtime
+        // `if hud_toggle_in_game(..) { hud.hud_hidden = !.. }`, starting from
+        // both the false default and a previously hidden HUD.
+        for initial in [false, true] {
+            let mut hud_hidden = initial;
+            // Menu open: an F10 press is ignored (no hidden state flip).
+            if hud_toggle_in_game(true, true) {
+                hud_hidden = !hud_hidden;
+            }
+            assert_eq!(
+                hud_hidden, initial,
+                "menu-open F10 press must not flip state: initial={initial}"
+            );
+            // Two menu-open presses in a row also leave the state unchanged
+            // (no double hidden flip toggling).
+            if hud_toggle_in_game(true, true) {
+                hud_hidden = !hud_hidden;
+            }
+            if hud_toggle_in_game(true, true) {
+                hud_hidden = !hud_hidden;
+            }
+            assert_eq!(
+                hud_hidden, initial,
+                "two menu-open F10 presses must not toggle: initial={initial}"
+            );
+            // Contrast: the old ungated `if keys.just_pressed(F10)` toggle
+            // flipped unconditionally, including while in the menu.
+            let mut ungated = initial;
+            ungated = !ungated;
+            assert_eq!(
+                ungated, !initial,
+                "ungated toggle flips during menu: initial={initial}"
+            );
+            // Gameplay F10 press flips the HUD hidden state.
+            if hud_toggle_in_game(true, false) {
+                hud_hidden = !hud_hidden;
+            }
+            assert_eq!(
+                hud_hidden, !initial,
+                "gameplay F10 press flips state: initial={initial}"
+            );
+            // Menu-open press preserves the existing hidden state while the
+            // HUD is hidden by the menu gate.
+            if hud_toggle_in_game(true, true) {
+                hud_hidden = !hud_hidden;
+            }
+            assert_eq!(
+                hud_hidden, !initial,
+                "menu-open press preserves existing state: initial={initial}"
+            );
+            // Menu closed: restored as-is, then a gameplay F10 press flips
+            // back.
+            if hud_toggle_in_game(true, false) {
+                hud_hidden = !hud_hidden;
+            }
+            assert_eq!(
+                hud_hidden, initial,
+                "gameplay F10 press flips back: initial={initial}"
             );
         }
     }
