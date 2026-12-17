@@ -1994,14 +1994,55 @@ pub const MUZZLE_SMOKE_SPAWN_POP_S: f32 = 0.05;
 /// [`muzzle_smoke_spawn_pop_eased`].
 pub const MUZZLE_SMOKE_SPAWN_POP_AMP: f32 = 0.20;
 
+/// Returns the unit forward direction used for casing ejection.
+///
+/// Non-finite or zero/near-zero directions (squared length at or below
+/// `1e-12`, including underflowed tiny finite directions) fall back to
+/// `Vec3::NEG_Z`. Huge finite directions whose squared length overflows to
+/// infinity are rescaled by their largest absolute component and then
+/// normalized so the result stays finite and unit length. Pure and
+/// deterministic.
+pub fn casing_aim_dir(aim_dir: Vec3) -> Vec3 {
+    if !aim_dir.is_finite() {
+        return Vec3::NEG_Z;
+    }
+    let len_sq = aim_dir.length_squared();
+    if len_sq.is_finite() {
+        if len_sq > 1e-12 {
+            let n = aim_dir.normalize();
+            if n.is_finite() && n.length_squared() > 0.5 {
+                return n;
+            }
+        }
+        return Vec3::NEG_Z;
+    }
+    // Overflow fallback: rescale by the largest absolute component so the
+    // squared length stays in a safe range, then normalize.
+    let scale = aim_dir.x.abs().max(aim_dir.y.abs()).max(aim_dir.z.abs());
+    if !scale.is_finite() || scale <= 0.0 {
+        return Vec3::NEG_Z;
+    }
+    let scaled = aim_dir / scale;
+    let scaled_len_sq = scaled.length_squared();
+    if scaled_len_sq.is_finite() && scaled_len_sq > 1e-12 {
+        let n = scaled.normalize();
+        if n.is_finite() && n.length_squared() > 0.5 {
+            return n;
+        }
+    }
+    Vec3::NEG_Z
+}
+
 /// Compute the world-space (local offset, initial velocity) for a brass
 /// casing ejected by a shot fired along `aim_dir`.
 ///
 /// The basis is derived from `aim_dir`: `right = aim x ref_up` and
 /// `up = right x aim`, with `ref_up = +Y`, or `+Z` when `aim` is nearly
 /// parallel to world up so the cross product never degenerates. Zero,
-/// non-finite or near-zero aim directions fall back to `-Z` forward (which
-/// yields `+X` right and `+Y` up). For `aim = -Z`:
+/// non-finite or near-zero aim directions fall back to `-Z` forward, and
+/// huge finite aim directions are rescaled safely instead of overflowing to
+/// NaN (which yields `+X` right and `+Y` up for the `-Z` fallback). For
+/// `aim = -Z`:
 ///
 /// - offset = right * 0.22 - up * 0.16 + aim * 0.45  (muzzle-right, below
 ///   the sight line and slightly ahead of the eye)
@@ -2010,11 +2051,7 @@ pub const MUZZLE_SMOKE_SPAWN_POP_AMP: f32 = 0.20;
 ///
 /// Pure and deterministic, so it is unit-tested directly.
 pub fn casing_eject(aim_dir: Vec3) -> (Vec3, Vec3) {
-    let aim = if aim_dir.is_finite() && aim_dir.length_squared() > 1e-12 {
-        aim_dir.normalize()
-    } else {
-        Vec3::NEG_Z
-    };
+    let aim = casing_aim_dir(aim_dir);
     // Guard straight-up/down aim: aim x Y vanishes there, so use +Z as the
     // reference up axis instead and rebuild an orthonormal right/up pair.
     let ref_up = if aim.cross(Vec3::Y).length_squared() < 1e-6 {
@@ -4161,6 +4198,105 @@ mod tests {
     fn casing_eject_is_deterministic() {
         for aim in [Vec3::NEG_Z, Vec3::Y, Vec3::new(0.3, 0.8, -0.52)] {
             assert_eq!(casing_eject(aim), casing_eject(aim));
+        }
+    }
+
+    #[test]
+    fn casing_eject_huge_finite_aims_stay_finite_and_preserve_direction() {
+        let huge_cases = [
+            (Vec3::new(f32::MAX, 0.0, 0.0), Vec3::X),
+            (Vec3::new(0.0, f32::MAX, 0.0), Vec3::Y),
+            (
+                Vec3::new(f32::MAX, f32::MAX, 0.0),
+                Vec3::new(1.0, 1.0, 0.0).normalize(),
+            ),
+            (Vec3::new(-1.0e20, 0.0, 0.0), Vec3::NEG_X),
+        ];
+        let expected_speed = (3.2f32 * 3.2 + 1.9 * 1.9 + 0.5 * 0.5).sqrt();
+        let expected_offset = (0.22f32 * 0.22 + 0.16 * 0.16 + 0.45 * 0.45).sqrt();
+        for (huge, expected_unit) in huge_cases {
+            let (off, vel) = casing_eject(huge);
+            let (eoff, evel) = casing_eject(expected_unit);
+            assert!(
+                off.is_finite(),
+                "offset not finite for huge aim {huge:?}: {off}"
+            );
+            assert!(
+                vel.is_finite(),
+                "velocity not finite for huge aim {huge:?}: {vel}"
+            );
+            assert!(
+                (off - eoff).length() < 1e-4,
+                "offset drift for huge aim {huge:?}: {off} vs {eoff}"
+            );
+            assert!(
+                (vel - evel).length() < 1e-4,
+                "velocity drift for huge aim {huge:?}: {vel} vs {evel}"
+            );
+            assert!((off.length() - expected_offset).abs() < 1e-3);
+            assert!((vel.length() - expected_speed).abs() < 1e-3);
+            assert_eq!(casing_eject(huge), (off, vel));
+        }
+        let (off_up, vel_up) = casing_eject(Vec3::new(0.0, f32::MAX, 0.0));
+        let (expected_off_up, expected_vel_up) = casing_eject(Vec3::Y);
+        assert!((off_up - expected_off_up).length() < 1e-4);
+        assert!((vel_up - expected_vel_up).length() < 1e-4);
+        let (off_down, vel_down) = casing_eject(Vec3::new(0.0, f32::MIN, 0.0));
+        let (expected_off_down, expected_vel_down) = casing_eject(Vec3::NEG_Y);
+        assert!((off_down - expected_off_down).length() < 1e-4);
+        assert!((vel_down - expected_vel_down).length() < 1e-4);
+    }
+
+    #[test]
+    fn casing_aim_dir_guards_degenerate_and_near_zero_tiny_aims() {
+        let degenerate = [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+            Vec3::new(1.0e-30, 0.0, 0.0),
+            Vec3::new(0.0, 1.0e-20, 0.0),
+        ];
+        for aim in degenerate {
+            assert_eq!(casing_aim_dir(aim), Vec3::NEG_Z, "aim {aim:?}");
+            let (off, vel) = casing_eject(aim);
+            let (eoff, evel) = casing_eject(Vec3::NEG_Z);
+            assert_eq!(off, eoff, "offset mismatch for aim {aim:?}");
+            assert_eq!(vel, evel, "velocity mismatch for aim {aim:?}");
+            assert_eq!(casing_eject(aim), casing_eject(Vec3::NEG_Z));
+            assert!(off.is_finite() && vel.is_finite());
+        }
+    }
+
+    #[test]
+    fn casing_aim_dir_normalizes_extreme_finite_dirs_and_preserves_normal_parity() {
+        let huge = [
+            Vec3::new(f32::MAX, 0.0, 0.0),
+            Vec3::new(f32::MAX, f32::MAX, 0.0),
+            Vec3::new(-1.0e20, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, f32::MIN),
+        ];
+        for dir in huge {
+            let n = casing_aim_dir(dir);
+            assert!(n.is_finite(), "non-finite aim dir for {dir:?}: {n}");
+            assert!(
+                (n.length() - 1.0).abs() < 1e-4,
+                "non-unit aim dir for {dir:?}: {n}"
+            );
+            assert_eq!(casing_aim_dir(dir), n);
+        }
+        let normal = [
+            Vec3::new(0.3, 0.8, -0.52),
+            Vec3::new(-0.7, -0.2, 0.68),
+            Vec3::X,
+            Vec3::Y,
+            Vec3::NEG_Z,
+        ];
+        for dir in normal {
+            let expected = dir.normalize();
+            let got = casing_aim_dir(dir);
+            assert_eq!(got.to_array(), expected.to_array(), "aim dir {dir:?}");
+            assert_eq!(casing_aim_dir(dir).to_array(), got.to_array());
         }
     }
 
