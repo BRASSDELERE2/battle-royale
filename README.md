@@ -73,7 +73,7 @@ positions hash. Two runs with the same seed print the same hash.
 | `F5` / `F6` | wireframe / fog |
 | `F7` | mute toggle |
 | `F8` | audio debug gizmos |
-| `F10` | hide/show the whole HUD (clean screenshots) |
+| `F10` | hide/show the whole HUD (clean screenshots; gameplay only — ignored while any menu screen is open since #1153) |
 | `F11` | toggle fullscreen/windowed on every screen (reapplies the persisted window mode and resolution immediately and saves settings) |
 | `F12` | numbered screenshot to `screenshots/shot_NNNN.png` |
 | `H` | help overlay (gameplay only — ignored while any menu screen is open since #1145) |
@@ -94,7 +94,9 @@ keeps the keyboard label). While visible its warm amber `[1.0, 0.88, 0.45]`
 colour gently breathes its alpha between 0.65 and 1.0 at 3.0 rad/s
 (non-finite time rests at full opacity), and it stays hidden when the
 cursor is captured, the player is dead, the match is not live, a menu is
-open, or the F10 HUD toggle is off (visibility rules unchanged).
+open, or the F10 HUD toggle is off (visibility rules unchanged; since #1153
+the F10 toggle itself is gated to gameplay, so a menu-open F10 press no
+longer flips `hud.hud_hidden` for after the menu closes).
 
 In-match, a controller can open the scoreboard and toggle the help overlay
 too (#1118): holding gamepad Select shows the scoreboard alongside keyboard
@@ -131,7 +133,14 @@ is gated the same way: `update_hud` uses `debug_toggle_in_game(key_debug,
 menu_open) == (!menu_open && key_debug)` (~line 3380), so pressing the
 debug key while any menu screen is open no longer invisibly flips
 `hud.debug_visible`; existing visibility is preserved across menu
-open/close. See the #1149 entry below.
+open/close. See the #1149 entry below. Since #1153 the F10 clean-screenshot
+HUD toggle is gated the same way: `update_hud` uses
+`hud_toggle_in_game(keys.just_pressed(KeyCode::F10), menu_open) ==
+(!menu_open && key_f10)` (~line 3405), with `menu_open` moved above the F10
+block (~lines 8485-8487), so pressing F10 while any menu screen is open no
+longer invisibly flips `hud.hud_hidden`; existing hidden state is preserved
+while the menu is open and restored as-is on close. See the #1153 entry
+below.
 
 Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
@@ -1101,6 +1110,44 @@ yields 4 fire requests, held mouse 4, semi-auto 1; edge false + RT held
 wants fire but `dry_fire_edge` is false so dry-fire stays silent) added;
 existing tests unchanged; 1097 tests at merge (1096 baseline + 1; rebased
 onto 31fc05e).
+
+F10 HUD-hide toggle gated to gameplay (#1153): exact analogue of the
+#1145 help overlay and #1149 debug overlay menu gates. `update_hud` toggled
+`hud.hud_hidden` on the raw `if keys.just_pressed(KeyCode::F10)` edge even
+while a menu screen was open, but the HUD is already hidden by the menu gate
+while any menu is open, so pressing F10 (the clean-screenshot HUD hide/show
+toggle) in a menu invisibly flipped `hud.hud_hidden`; closing the menu then
+unexpectedly showed the HUD hidden (or failed to restore it), and the state
+persisted into the gameplay gates that read `hud.hud_hidden` (`hud_visible`,
+resume hint, reload bar). `crates/client/src/hud.rs` adds documented public
+pure `hud_toggle_in_game(key_f10: bool, menu_open: bool) -> bool`
+(~lines 3391-3407, right after `debug_toggle_in_game` ~line 3387): returns
+`!menu_open && key_f10`; any open menu suppresses the toggle completely, and
+during gameplay it matches the raw F10 key edge exactly (pure,
+deterministic). Runtime wiring in `update_hud`: the existing `let menu_open
+= menu.as_deref().is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);`
+(~lines 8485-8487) was moved above the F10 block (single definition kept,
+menu gate unchanged), and the F10 block (~lines 8488-8494) is now `if
+hud_toggle_in_game(keys.just_pressed(KeyCode::F10), menu_open) {
+hud.hud_hidden = !hud.hud_hidden; }`. `hide_hud = !hud_visible(menu_open,
+hud.hud_hidden)` (~line 8497) is unchanged; while a menu is open the existing
+`hud_hidden` is preserved (hidden by the menu gate, restored as-is when the
+menu closes) with no hidden state flip; the `hud_hidden: false` default is
+unchanged and gameplay F10 behavior is unchanged. Module header docs,
+`HudState::hud_hidden` field doc, `hud_visible` doc, and the `update_hud`
+F10/hide-gate comments updated; no other helpers/gates touched. Test
+`hud_toggle_blocked_while_menu_open` (~line 15780, right after existing
+`debug_toggle_blocked_while_menu_open` ~line 15689: truth table
+`(false,false)=false`, `(true,true)=false`, `(false,true)=false`,
+`(true,false)=true`; exhaustive gameplay parity
+`hud_toggle_in_game(key, false) == key` and menu suppression; determinism
+for every input pair; runtime-mirroring state simulation
+`if hud_toggle_in_game(..) { hud.hud_hidden = !.. }` from both
+`hud_hidden=false` and `true` where menu-open presses leave state unchanged,
+a gameplay press flips, a menu-open press preserves, two menu-open presses
+in a row do not toggle, the old ungated flip contrast flips, and a gameplay
+press flips back) added; existing tests unchanged; 1098 tests at merge (1097
+baseline + 1; rebased onto 4d70923).
 
 ### Test matrices and knobs
 
@@ -2826,7 +2873,8 @@ Working, in the current build:
   mute, audio debug) (7 lines total since #1124; it was 5 before, with
   `gfx:` added as the fifth line); F10 hides and restores the entire HUD (panels, feed,
   banners, toasts, vignette, crosshair and nameplates) for clean
-  screenshots.
+  screenshots (gameplay only — ignored while a menu screen is open since
+  #1153).
   A "ZONE SHRINKING | R{radius}m" banner appears for ~2.5 s whenever the
   server drops the zone radius (`ZONE_BANNER_S = 2.5`), its alpha gently
   breathing between 78% and 100% of its smoothstep-eased fade envelope at

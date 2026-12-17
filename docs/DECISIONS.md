@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1151)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1153)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9765,6 +9765,41 @@
   requests, held mouse 4, semi-auto 1; edge false + RT held wants fire but
   `dry_fire_edge` is false so dry-fire stays silent) added; existing tests
   unchanged; 1097 tests at merge (1096 baseline + 1; rebased onto 31fc05e).
+- **F10 HUD-hide toggle gated to gameplay (#1153)**: `hud.rs` bug fix,
+  exact analogue of #1145 and #1149: `update_hud` toggled `hud.hud_hidden`
+  on the raw `if keys.just_pressed(KeyCode::F10)` edge even while a menu
+  screen was open. The HUD is already hidden by the menu gate while any menu
+  is open, so pressing F10 (the clean-screenshot HUD hide/show toggle) in a
+  menu invisibly flipped `hud_hidden`, and closing the menu then unexpectedly
+  showed the HUD hidden (or failed to restore it), persisted into the
+  gameplay gates that read `hud.hud_hidden` (`hud_visible`, resume hint,
+  reload bar). Adds documented public pure
+  `hud_toggle_in_game(key_f10: bool, menu_open: bool) -> bool` (~lines
+  3391-3407, right after `debug_toggle_in_game` ~line 3387): returns
+  `!menu_open && key_f10`, so any open menu suppresses the toggle completely
+  while gameplay matches the raw F10 key edge exactly; pure and
+  deterministic. `update_hud` moved the existing `let menu_open =
+  menu.as_deref().is_some_and(|m| m.screen != crate::menu::MenuScreen::Hidden);`
+  (~lines 8485-8487) above the F10 block (single definition kept) and wires
+  `if hud_toggle_in_game(keys.just_pressed(KeyCode::F10), menu_open) {
+  hud.hud_hidden = !hud.hud_hidden; }` (~lines 8488-8494). `hide_hud =
+  !hud_visible(menu_open, hud.hud_hidden)` (~line 8497) is unchanged; while a
+  menu is open the existing `hud_hidden` is preserved (hidden by the menu
+  gate, restored as-is on close) with no hidden state flip; the
+  `hud_hidden: false` default and gameplay F10 behavior are unchanged.
+  Module header docs, `HudState::hud_hidden` field doc, `hud_visible` doc and
+  `update_hud` F10/hide-gate comments updated; no other helpers/gates
+  touched. Test `hud_toggle_blocked_while_menu_open` (~line 15780, right
+  after existing `debug_toggle_blocked_while_menu_open` ~line 15689: truth
+  table `(false,false)=false`, `(true,true)=false`, `(false,true)=false`,
+  `(true,false)=true`; exhaustive gameplay parity
+  `hud_toggle_in_game(key, false) == key` and menu suppression; determinism
+  for every input pair; runtime-mirroring state simulation from both
+  `hud_hidden=false` and `true` where menu-open presses leave state
+  unchanged, a gameplay press flips, a menu-open press preserves, two
+  menu-open presses in a row do not toggle, the ungated-flip contrast flips,
+  and a gameplay press flips back) added; existing tests unchanged; 1098
+  tests at merge (1097 baseline + 1; rebased onto 4d70923).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
