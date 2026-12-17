@@ -4035,10 +4035,26 @@ fn vignette_rgba_urgent(hp_frac: f32, hp_flash: f32, shield_flash: f32, t: f32) 
     }
 }
 
-/// Big countdown number from time spent in lobby state 1. Pure.
+/// Big countdown number from time spent in lobby state 1, pure and
+/// deterministic. Non-finite (`NaN`, positive or negative infinity) or
+/// non-positive `total` values return `1` without panicking. For a finite
+/// positive `total`, a `NaN` or negative `elapsed` is treated as `0.0`
+/// (starting at the full countdown), and positive infinite or huge `elapsed`
+/// yields `1` (finished). Otherwise the result is `ceil(total - elapsed)`
+/// clamped to `1..=ceil(total)`, saturating at [`u32::MAX`] for huge finite
+/// totals without wrapping through integer casts.
 fn countdown_num(elapsed: f32, total: f32) -> u32 {
-    let remain = (total - elapsed.max(0.0)).ceil() as i64;
-    remain.clamp(1, total.ceil() as i64).max(1) as u32
+    if !total.is_finite() || total <= 0.0 {
+        return 1;
+    }
+    let elapsed = if elapsed.is_nan() || elapsed < 0.0 {
+        0.0
+    } else {
+        elapsed
+    };
+    let cap = total.ceil().min(u32::MAX as f32);
+    let remain = (total - elapsed).ceil();
+    remain.clamp(1.0, cap) as u32
 }
 
 /// Font size (px) for the big centre countdown number at remaining pop
@@ -11055,6 +11071,56 @@ mod tests {
         assert_eq!(countdown_num(1.2, COUNTDOWN_S), 2);
         assert_eq!(countdown_num(2.9, COUNTDOWN_S), 1);
         assert_eq!(countdown_num(99.0, COUNTDOWN_S), 1);
+    }
+
+    #[test]
+    fn countdown_num_guards_invalid_totals_without_panicking() {
+        for bad in [
+            0.0f32,
+            -0.0,
+            -0.5,
+            -5.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            for _ in 0..2 {
+                assert_eq!(countdown_num(0.0, bad), 1, "total={bad}");
+                assert_eq!(countdown_num(1.5, bad), 1, "total={bad}");
+                assert_eq!(countdown_num(99.0, bad), 1, "total={bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn countdown_num_handles_non_finite_and_negative_elapsed() {
+        for _ in 0..2 {
+            assert_eq!(countdown_num(f32::NAN, 3.0), 3);
+            assert_eq!(countdown_num(f32::NEG_INFINITY, 3.0), 3);
+            assert_eq!(countdown_num(-5.0, 3.0), 3);
+            assert_eq!(countdown_num(0.5, 3.0), 3);
+            assert_eq!(countdown_num(1.2, 3.0), 2);
+            assert_eq!(countdown_num(2.0, 3.0), 1);
+            assert_eq!(countdown_num(2.9, 3.0), 1);
+            assert_eq!(countdown_num(f32::INFINITY, 3.0), 1);
+            assert_eq!(countdown_num(f32::MAX, 3.0), 1);
+            assert_eq!(countdown_num(0.0, 3.9), 4);
+            assert_eq!(countdown_num(0.9, 3.9), 3);
+            assert_eq!(countdown_num(1.0, 3.9), 3);
+            assert_eq!(countdown_num(0.0, 0.2), 1);
+        }
+    }
+
+    #[test]
+    fn countdown_num_saturates_huge_totals_without_wrapping() {
+        for _ in 0..2 {
+            assert_eq!(countdown_num(0.0, 1.0e20), u32::MAX);
+            assert_eq!(countdown_num(0.0, f32::MAX), u32::MAX);
+            assert_eq!(countdown_num(1.0, f32::MAX), u32::MAX);
+            assert_eq!(countdown_num(f32::MAX, f32::MAX), 1);
+            assert_eq!(countdown_num(0.0, u32::MAX as f32), u32::MAX);
+            assert_eq!(countdown_num(0.0, 100_000.0), 100_000);
+        }
     }
 
     #[test]
