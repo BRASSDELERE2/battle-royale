@@ -1339,6 +1339,132 @@ pub struct ProcessedCue {
     pub voice_id: u64,
 }
 
+/// Asset path (relative to the Bevy assets dir) for an event and its
+/// variation `variant`, mapped to the downloaded CC0/CC-BY files in
+/// `assets/sfx/` (see docs/ASSETS_DOWNLOADED.md). Every variant selects a
+/// file that exists in `assets/sfx/` while still varying playback. Events
+/// with no suitable downloaded sound return `None` and stay silent rather
+/// than faking audio: looping slide/grapple/zone cues and unmapped
+/// ambience areas. Surface/weapon candidates are the nearest honest
+/// neighbours (stone/dirt footsteps = concrete pack files, metal = light
+/// metal impacts, movement/grapple foley = RPG Audio cloth/knife/metal
+/// clicks); audition against the real thing when better packs land.
+pub fn asset_path_for(event: SfxEvent, variant: u8) -> Option<String> {
+    let v = variant;
+    let n5 = |prefix: &str| format!("sfx/{}_{:03}.ogg", prefix, v % 5);
+    let n4 = |prefix: &str| format!("sfx/{}_{:03}.ogg", prefix, v % 4 + 1);
+    let tick = ["sfx/tick_001.ogg", "sfx/tick_002.ogg", "sfx/tick_004.ogg"][v as usize % 3];
+    // Two-alternate foley pairs in `assets/sfx/` are named without a
+    // numeric suffix for the first file and with a `2` suffix for the
+    // second (for example `rpg_knifeSlice.ogg` / `rpg_knifeSlice2.ogg`).
+    let pair = |base: &str, alt: &str| {
+        if v.is_multiple_of(2) {
+            base.to_string()
+        } else {
+            alt.to_string()
+        }
+    };
+    let file: String = match event {
+        SfxEvent::Footstep { surface, .. } => match surface {
+            Surface::Grass => n5("footstep_grass"),
+            Surface::Wood => n5("footstep_wood"),
+            // Stone/metal: genuine labelled CC0 sets (round-3 assets,
+            // Fantozzi stone x6 / Thimras metal x6, audition pending).
+            Surface::Stone => format!("sfx/footstep_stone_{:03}.ogg", v % 6),
+            // Dirt: Kenney RPG Audio footsteps (unlabelled surface in
+            // source; closest soft-ground candidate, audition pending).
+            Surface::Dirt => format!("sfx/rpg_footstep{:02}.ogg", v % 10),
+            Surface::Metal => format!("sfx/footstep_metal_{:03}.ogg", v % 6),
+        },
+        // RPG Audio candidates (cloth/weapon foley, not dedicated
+        // grapple recordings): whoosh = knife slice, attach = metal
+        // click, slide/mantle = cloth. Audition pending.
+        SfxEvent::Jump => "sfx/rpg_cloth3.ogg".into(),
+        SfxEvent::SlideStart => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
+        // Slide-end cloth foley candidate (same cloth family as
+        // SlideStart; audition pending).
+        SfxEvent::SlideEnd => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
+        SfxEvent::Mantle => "sfx/rpg_clothBelt.ogg".into(),
+        SfxEvent::GrappleFire => pair("sfx/rpg_knifeSlice.ogg", "sfx/rpg_knifeSlice2.ogg"),
+        // Rope-travel whoosh candidate (same knife-slice pack as
+        // GrappleFire; audition pending).
+        SfxEvent::GrappleRopeTravel => pair("sfx/rpg_knifeSlice.ogg", "sfx/rpg_knifeSlice2.ogg"),
+        SfxEvent::GrappleAttach => "sfx/rpg_metalClick.ogg".into(),
+        SfxEvent::GrappleRelease => "sfx/rpg_dropLeather.ogg".into(),
+        // Subtle ready tick candidate (audition pending).
+        SfxEvent::GrappleCooldownReady => "sfx/tick_001.ogg".into(),
+        SfxEvent::LandSoft => n5("impactSoft_medium"),
+        SfxEvent::LandHard => n5("impactSoft_heavy"),
+        // Round-3 whiz-by recordings (Freesound, per-page licenses in
+        // MANIFEST.csv; audition pending).
+        SfxEvent::BulletWhiz => match v % 6 {
+            0 => "sfx/bullet_whizby_real_000.ogg".into(),
+            1 => "sfx/bullet_whizby_subsonic_000.ogg".into(),
+            2 => "sfx/bullet_whizby_cgeffex_000.ogg".into(),
+            3 => "sfx/bullet_whizby_kmoon_002.ogg".into(),
+            4 => "sfx/bullet_whizby_kmoon_003.ogg".into(),
+            _ => "sfx/bullet_whizby_kmoon_004.ogg".into(),
+        },
+        // Outdoor loops only: no verified small-room/large-hall loop
+        // was found in round 3 (see assets/MISSING.md) — those stay
+        // silent rather than mislabelled outdoor audio.
+        SfxEvent::AmbienceLoop {
+            area: AmbienceArea::Outdoor,
+        } => pair(
+            "sfx/ambience_wind_loop.ogg",
+            "sfx/ambience_crickets_loop.ogg",
+        ),
+        SfxEvent::MenuMusicLoop => "sfx/music_menu_loop.ogg".into(),
+        // Loops and unmapped ambience areas stay silent until suitable
+        // loop recordings land (SlideEnd, GrappleRopeTravel and
+        // GrappleCooldownReady map to candidates above).
+        SfxEvent::SlideLoop
+        | SfxEvent::GrapplePullLoop
+        | SfxEvent::ZoneShrinkLoop
+        | SfxEvent::AmbienceLoop { .. } => return None,
+        SfxEvent::WeaponFire { weapon, .. } => match weapon {
+            WeaponKind::Rifle | WeaponKind::Smg => n5("gunshot_rifle_sks"),
+            // Shotgun has two downloaded takes (000/001); sidearm has four
+            // (000..=003); wrap through only those existing files.
+            WeaponKind::Shotgun => format!("sfx/gunshot_shotgun_{:03}.ogg", v % 2),
+            WeaponKind::Sniper => n5("gunshot_sniper_mosin"),
+            WeaponKind::Sidearm => format!("sfx/gunshot_sidearm_cz52_{:03}.ogg", v % 4),
+        },
+        SfxEvent::DryFire => "sfx/click_001.ogg".into(),
+        SfxEvent::ReloadStart => "sfx/rpg_metalLatch.ogg".into(),
+        SfxEvent::ReloadEnd => "sfx/rpg_metalClick.ogg".into(),
+        SfxEvent::Equip => format!("sfx/rpg_drawKnife{}.ogg", v % 3 + 1),
+        SfxEvent::Impact => n5("impactWood_medium"),
+        SfxEvent::HitMarker => tick.into(),
+        SfxEvent::Headshot => "sfx/tick_004.ogg".into(),
+        SfxEvent::ShieldDamage => n5("impactGlass_light"),
+        SfxEvent::ShieldBreak => "sfx/glass_001.ogg".into(),
+        SfxEvent::HealthDamage => n5("impactPunch_medium"),
+        // Critical alerts play with neutral pitch/gain and variant 0 (no
+        // variation), so each needs its own asset to stay distinguishable
+        // by ear: LowHealth keeps the bong while ZoneWarning uses the
+        // distinct error tone.
+        SfxEvent::LowHealth => "sfx/bong_001.ogg".into(),
+        SfxEvent::KillConfirm => n4("confirmation"),
+        SfxEvent::Death => "sfx/jingles_HIT15.ogg".into(),
+        SfxEvent::ZoneWarning => "sfx/error_001.ogg".into(),
+        SfxEvent::Countdown => "sfx/tick_002.ogg".into(),
+        SfxEvent::VictoryStinger => "sfx/jingles_STEEL07.ogg".into(),
+        SfxEvent::DefeatStinger => "sfx/jingles_NES00.ogg".into(),
+        SfxEvent::Pickup { .. } => format!("sfx/pluck_{:03}.ogg", v % 2 + 1),
+        SfxEvent::LootDrop => n4("drop"),
+        // Click recordings are 1-based (click_001..=click_005).
+        SfxEvent::UiClick => format!("sfx/click_{:03}.ogg", v % 5 + 1),
+        SfxEvent::UiHover => tick.into(),
+        SfxEvent::TokenGain => pair("sfx/rpg_handleCoins.ogg", "sfx/rpg_handleCoins2.ogg"),
+        SfxEvent::PurchaseSuccess => n4("confirmation"),
+        SfxEvent::PurchaseFail => n4("error"),
+        SfxEvent::ShopRotate => format!("sfx/switch_{:03}.ogg", v % 2 + 1),
+        SfxEvent::SkinUnlock { .. } => "sfx/confirmation_001.ogg".into(),
+    };
+    Some(file)
+}
+
 impl ProcessedCue {
     pub fn lowpass_hz(&self) -> f32 {
         lowpass_hz(self.lowpass_norm)
@@ -1346,117 +1472,9 @@ impl ProcessedCue {
 
     /// Asset path (relative to the Bevy assets dir) for playback, mapped
     /// to the downloaded CC0/CC-BY files in `assets/sfx/` (see
-    /// docs/ASSETS_DOWNLOADED.md). Events with no suitable downloaded
-    /// sound return `None` and stay silent rather than faking audio:
-    /// looping slide/grapple/zone cues and unmapped ambience areas.
-    /// Surface/weapon candidates are the nearest honest neighbours
-    /// (stone/dirt footsteps = concrete pack files, metal = light metal
-    /// impacts, movement/grapple foley = RPG Audio cloth/knife/metal
-    /// clicks); audition against the real thing when better packs land.
+    /// docs/ASSETS_DOWNLOADED.md). Delegates to [`asset_path_for`].
     pub fn asset_path(&self) -> Option<String> {
-        let v = self.variant;
-        let n5 = |prefix: &str| format!("sfx/{}_{:03}.ogg", prefix, v % 5);
-        let n4 = |prefix: &str| format!("sfx/{}_{:03}.ogg", prefix, v % 4 + 1);
-        let tick = ["sfx/tick_001.ogg", "sfx/tick_002.ogg", "sfx/tick_004.ogg"][v as usize % 3];
-        let file: String = match self.event {
-            SfxEvent::Footstep { surface, .. } => match surface {
-                Surface::Grass => n5("footstep_grass"),
-                Surface::Wood => n5("footstep_wood"),
-                // Stone/metal: genuine labelled CC0 sets (round-3 assets,
-                // Fantozzi stone x6 / Thimras metal x6, audition pending).
-                Surface::Stone => format!("sfx/footstep_stone_{:03}.ogg", v % 6),
-                // Dirt: Kenney RPG Audio footsteps (unlabelled surface in
-                // source; closest soft-ground candidate, audition pending).
-                Surface::Dirt => format!("sfx/rpg_footstep{:02}.ogg", v % 10),
-                Surface::Metal => format!("sfx/footstep_metal_{:03}.ogg", v % 6),
-            },
-            // RPG Audio candidates (cloth/weapon foley, not dedicated
-            // grapple recordings): whoosh = knife slice, attach = metal
-            // click, slide/mantle = cloth. Audition pending.
-            SfxEvent::Jump => "sfx/rpg_cloth3.ogg".into(),
-            SfxEvent::SlideStart => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
-            // Slide-end cloth foley candidate (same cloth family as
-            // SlideStart; audition pending).
-            SfxEvent::SlideEnd => format!("sfx/rpg_cloth{}.ogg", v % 4 + 1),
-            SfxEvent::Mantle => "sfx/rpg_clothBelt.ogg".into(),
-            SfxEvent::GrappleFire => format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1),
-            // Rope-travel whoosh candidate (same knife-slice pack as
-            // GrappleFire; audition pending).
-            SfxEvent::GrappleRopeTravel => format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1),
-            SfxEvent::GrappleAttach => "sfx/rpg_metalClick.ogg".into(),
-            SfxEvent::GrappleRelease => "sfx/rpg_dropLeather.ogg".into(),
-            // Subtle ready tick candidate (audition pending).
-            SfxEvent::GrappleCooldownReady => "sfx/tick_001.ogg".into(),
-            SfxEvent::LandSoft => n5("impactSoft_medium"),
-            SfxEvent::LandHard => n5("impactSoft_heavy"),
-            // Round-3 whiz-by recordings (Freesound, per-page licenses in
-            // MANIFEST.csv; audition pending).
-            SfxEvent::BulletWhiz => match v % 6 {
-                0 => "sfx/bullet_whizby_real_000.ogg".into(),
-                1 => "sfx/bullet_whizby_subsonic_000.ogg".into(),
-                2 => "sfx/bullet_whizby_cgeffex_000.ogg".into(),
-                3 => "sfx/bullet_whizby_kmoon_002.ogg".into(),
-                4 => "sfx/bullet_whizby_kmoon_003.ogg".into(),
-                _ => "sfx/bullet_whizby_kmoon_004.ogg".into(),
-            },
-            // Outdoor loops only: no verified small-room/large-hall loop
-            // was found in round 3 (see assets/MISSING.md) — those stay
-            // silent rather than mislabelled outdoor audio.
-            SfxEvent::AmbienceLoop {
-                area: AmbienceArea::Outdoor,
-            } => {
-                if v.is_multiple_of(2) {
-                    "sfx/ambience_wind_loop.ogg".into()
-                } else {
-                    "sfx/ambience_crickets_loop.ogg".into()
-                }
-            }
-            SfxEvent::MenuMusicLoop => "sfx/music_menu_loop.ogg".into(),
-            // Loops and unmapped ambience areas stay silent until suitable
-            // loop recordings land (SlideEnd, GrappleRopeTravel and
-            // GrappleCooldownReady map to candidates above).
-            SfxEvent::SlideLoop
-            | SfxEvent::GrapplePullLoop
-            | SfxEvent::ZoneShrinkLoop
-            | SfxEvent::AmbienceLoop { .. } => return None,
-            SfxEvent::WeaponFire { weapon, .. } => match weapon {
-                WeaponKind::Rifle | WeaponKind::Smg => n5("gunshot_rifle_sks"),
-                WeaponKind::Shotgun => n5("gunshot_shotgun"),
-                WeaponKind::Sniper => n5("gunshot_sniper_mosin"),
-                WeaponKind::Sidearm => n5("gunshot_sidearm_cz52"),
-            },
-            SfxEvent::DryFire => "sfx/click_001.ogg".into(),
-            SfxEvent::ReloadStart => "sfx/rpg_metalLatch.ogg".into(),
-            SfxEvent::ReloadEnd => "sfx/rpg_metalClick.ogg".into(),
-            SfxEvent::Equip => format!("sfx/rpg_drawKnife{}.ogg", v % 3 + 1),
-            SfxEvent::Impact => n5("impactWood_medium"),
-            SfxEvent::HitMarker => tick.into(),
-            SfxEvent::Headshot => "sfx/tick_004.ogg".into(),
-            SfxEvent::ShieldDamage => n5("impactGlass_light"),
-            SfxEvent::ShieldBreak => "sfx/glass_001.ogg".into(),
-            SfxEvent::HealthDamage => n5("impactPunch_medium"),
-            // Critical alerts play with neutral pitch/gain and variant 0 (no
-            // variation), so each needs its own asset to stay distinguishable
-            // by ear: LowHealth keeps the bong while ZoneWarning uses the
-            // distinct error tone.
-            SfxEvent::LowHealth => "sfx/bong_001.ogg".into(),
-            SfxEvent::KillConfirm => n4("confirmation"),
-            SfxEvent::Death => "sfx/jingles_HIT15.ogg".into(),
-            SfxEvent::ZoneWarning => "sfx/error_001.ogg".into(),
-            SfxEvent::Countdown => "sfx/tick_002.ogg".into(),
-            SfxEvent::VictoryStinger => "sfx/jingles_STEEL07.ogg".into(),
-            SfxEvent::DefeatStinger => "sfx/jingles_NES00.ogg".into(),
-            SfxEvent::Pickup { .. } => format!("sfx/pluck_{:03}.ogg", v % 2 + 1),
-            SfxEvent::LootDrop => n4("drop"),
-            SfxEvent::UiClick => n5("click"),
-            SfxEvent::UiHover => tick.into(),
-            SfxEvent::TokenGain => format!("sfx/rpg_handleCoins{}.ogg", v % 2 + 1),
-            SfxEvent::PurchaseSuccess => n4("confirmation"),
-            SfxEvent::PurchaseFail => n4("error"),
-            SfxEvent::ShopRotate => format!("sfx/switch_{:03}.ogg", v % 2 + 1),
-            SfxEvent::SkinUnlock { .. } => "sfx/confirmation_001.ogg".into(),
-        };
-        Some(file)
+        asset_path_for(self.event, self.variant)
     }
 }
 
@@ -2813,6 +2831,229 @@ mod tests {
     }
 
     #[test]
+    fn grapple_and_token_assets_choose_existing_recordings() {
+        for event in [
+            SfxEvent::GrappleFire,
+            SfxEvent::GrappleRopeTravel,
+            SfxEvent::TokenGain,
+        ] {
+            let (base, alt) = match event {
+                SfxEvent::TokenGain => ("sfx/rpg_handleCoins.ogg", "sfx/rpg_handleCoins2.ogg"),
+                _ => ("sfx/rpg_knifeSlice.ogg", "sfx/rpg_knifeSlice2.ogg"),
+            };
+            let mut seen_base = false;
+            let mut seen_alt = false;
+            for v in 0..=8u8 {
+                let path = asset_path_for(event, v).expect("event maps to an asset");
+                assert!(
+                    path == base || path == alt,
+                    "{event:?} variant {v} produced {path}"
+                );
+                assert!(!path.contains("knifeSlice1"), "{path}");
+                assert!(!path.contains("handleCoins1"), "{path}");
+                let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+                assert!(
+                    assets.join(&path).exists(),
+                    "{event:?} variant {v} missing {}",
+                    assets.join(&path).display()
+                );
+                if path == base {
+                    seen_base = true;
+                } else {
+                    seen_alt = true;
+                }
+            }
+            assert!(
+                seen_base && seen_alt,
+                "{event:?} should reach both alternates"
+            );
+        }
+    }
+
+    #[test]
+    fn click_and_weapon_fire_variants_respect_available_files() {
+        for v in 0..=8u8 {
+            let click = asset_path_for(SfxEvent::UiClick, v).expect("UiClick maps");
+            let index: u8 = click
+                .strip_prefix("sfx/click_")
+                .and_then(|rest| rest.strip_suffix(".ogg"))
+                .and_then(|digits| digits.parse().ok())
+                .unwrap_or_else(|| panic!("unexpected click path {click}"));
+            assert!((1..=5).contains(&index), "click index {index} for {click}");
+            assert_eq!(click, format!("sfx/click_{:03}.ogg", v % 5 + 1));
+
+            for far in [false, true] {
+                let shotgun = asset_path_for(
+                    SfxEvent::WeaponFire {
+                        weapon: WeaponKind::Shotgun,
+                        far,
+                    },
+                    v,
+                )
+                .expect("Shotgun maps");
+                assert!(
+                    shotgun == "sfx/gunshot_shotgun_000.ogg"
+                        || shotgun == "sfx/gunshot_shotgun_001.ogg",
+                    "{shotgun}"
+                );
+                assert_eq!(shotgun, format!("sfx/gunshot_shotgun_{:03}.ogg", v % 2));
+
+                let sidearm = asset_path_for(
+                    SfxEvent::WeaponFire {
+                        weapon: WeaponKind::Sidearm,
+                        far,
+                    },
+                    v,
+                )
+                .expect("Sidearm maps");
+                let sidearm_index: u8 = sidearm
+                    .strip_prefix("sfx/gunshot_sidearm_cz52_")
+                    .and_then(|rest| rest.strip_suffix(".ogg"))
+                    .and_then(|digits| digits.parse().ok())
+                    .unwrap_or_else(|| panic!("unexpected sidearm path {sidearm}"));
+                assert!(
+                    sidearm_index <= 3,
+                    "sidearm index {sidearm_index} for {sidearm}"
+                );
+                assert_eq!(
+                    sidearm,
+                    format!("sfx/gunshot_sidearm_cz52_{:03}.ogg", v % 4)
+                );
+
+                for weapon in [WeaponKind::Rifle, WeaponKind::Smg, WeaponKind::Sniper] {
+                    let path = asset_path_for(SfxEvent::WeaponFire { weapon, far }, v)
+                        .expect("weapon maps");
+                    let suffix = path
+                        .strip_suffix(".ogg")
+                        .and_then(|rest| rest.rsplit('_').next())
+                        .expect("numeric suffix");
+                    let index: u8 = suffix.parse().expect("numeric suffix");
+                    assert!(index <= 4, "{weapon:?} index {index} for {path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_mapped_event_asset_paths_exist_in_assets_dir() {
+        let mut events = Vec::new();
+        for surface in [
+            Surface::Stone,
+            Surface::Metal,
+            Surface::Dirt,
+            Surface::Grass,
+            Surface::Wood,
+        ] {
+            for sprint in [false, true] {
+                events.push(SfxEvent::Footstep { surface, sprint });
+            }
+        }
+        events.extend([
+            SfxEvent::LandSoft,
+            SfxEvent::LandHard,
+            SfxEvent::Jump,
+            SfxEvent::SlideStart,
+            SfxEvent::SlideLoop,
+            SfxEvent::SlideEnd,
+            SfxEvent::Mantle,
+            SfxEvent::GrappleFire,
+            SfxEvent::GrappleRopeTravel,
+            SfxEvent::GrappleAttach,
+            SfxEvent::GrapplePullLoop,
+            SfxEvent::GrappleRelease,
+            SfxEvent::GrappleCooldownReady,
+        ]);
+        for weapon in [
+            WeaponKind::Rifle,
+            WeaponKind::Smg,
+            WeaponKind::Shotgun,
+            WeaponKind::Sniper,
+            WeaponKind::Sidearm,
+        ] {
+            for far in [false, true] {
+                events.push(SfxEvent::WeaponFire { weapon, far });
+            }
+        }
+        events.extend([
+            SfxEvent::DryFire,
+            SfxEvent::ReloadStart,
+            SfxEvent::ReloadEnd,
+            SfxEvent::Equip,
+            SfxEvent::Impact,
+            SfxEvent::BulletWhiz,
+            SfxEvent::HitMarker,
+            SfxEvent::Headshot,
+            SfxEvent::ShieldDamage,
+            SfxEvent::ShieldBreak,
+            SfxEvent::HealthDamage,
+            SfxEvent::LowHealth,
+            SfxEvent::KillConfirm,
+            SfxEvent::Death,
+            SfxEvent::ZoneWarning,
+            SfxEvent::ZoneShrinkLoop,
+            SfxEvent::Countdown,
+            SfxEvent::VictoryStinger,
+            SfxEvent::DefeatStinger,
+        ]);
+        for rarity in [
+            Rarity::Common,
+            Rarity::Rare,
+            Rarity::Epic,
+            Rarity::Legendary,
+        ] {
+            events.push(SfxEvent::Pickup { rarity });
+            events.push(SfxEvent::SkinUnlock { rarity });
+        }
+        events.extend([
+            SfxEvent::LootDrop,
+            SfxEvent::UiClick,
+            SfxEvent::UiHover,
+            SfxEvent::TokenGain,
+            SfxEvent::PurchaseSuccess,
+            SfxEvent::PurchaseFail,
+            SfxEvent::ShopRotate,
+        ]);
+        for area in [
+            AmbienceArea::Outdoor,
+            AmbienceArea::SmallRoom,
+            AmbienceArea::LargeHall,
+        ] {
+            events.push(SfxEvent::AmbienceLoop { area });
+        }
+        events.push(SfxEvent::MenuMusicLoop);
+
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut mapped_count = 0usize;
+        for event in events {
+            let expected_none = matches!(
+                event,
+                SfxEvent::SlideLoop
+                    | SfxEvent::GrapplePullLoop
+                    | SfxEvent::ZoneShrinkLoop
+                    | SfxEvent::AmbienceLoop {
+                        area: AmbienceArea::SmallRoom | AmbienceArea::LargeHall
+                    }
+            );
+            for v in 0..=5u8 {
+                match asset_path_for(event, v) {
+                    Some(path) => {
+                        assert!(!expected_none, "{event:?} variant {v} should stay silent");
+                        mapped_count += 1;
+                        let full = assets_dir.join(&path);
+                        assert!(
+                            full.exists(),
+                            "{event:?} variant {v} points to missing file {}",
+                            full.display()
+                        );
+                    }
+                    None => assert!(expected_none, "{event:?} variant {v} unexpectedly silent"),
+                }
+            }
+        }
+        assert!(mapped_count > 0);
+    }
+
+    #[test]
     fn variation_ranges_deterministic_no_repeat() {
         let ev = footstep(Surface::Wood, true);
         let mut state_a = 0x1234_5678u64;
@@ -3261,7 +3502,11 @@ mod tests {
                 .asset_path()
                 .expect("GrappleRopeTravel maps to a candidate");
             assert!(rope.contains("rpg_knifeSlice"), "{rope}");
-            assert_eq!(rope, format!("sfx/rpg_knifeSlice{}.ogg", v % 2 + 1));
+            if v % 2 == 0 {
+                assert_eq!(rope, "sfx/rpg_knifeSlice.ogg");
+            } else {
+                assert_eq!(rope, "sfx/rpg_knifeSlice2.ogg");
+            }
         }
         assert_eq!(
             processed(SfxEvent::GrappleCooldownReady, 0)
