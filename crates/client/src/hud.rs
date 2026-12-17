@@ -59,8 +59,12 @@
 //! [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
 //! compatibility and tests), weapon equip toast, death
 //! screen, F1 debug, help overlay (toggled by the rebindable help key or
-//! gamepad Start just-pressed via [`help_toggle_requested`]; the overlay
-//! lists the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
+//! gamepad Start just-pressed via [`help_toggle_requested`]; the seven-line
+//! overlay lists keyboard/mouse and utility keys on its first four lines, two
+//! fixed gamepad lines next — LeftStick move / RightStick look / RB fire /
+//! LB grapple / LT sprint / A jump / B slide / X reload / Y pick up, then
+//! D-pad Left/Right cycle weapons / Select scoreboard / Start help — and
+//! closes with the F2-F8 graphics/audio hotkeys — quality, AA, CAS, wireframe, fog,
 //! mute and audio debug gizmos — plus F10 HUD, F11 fullscreen and F12
 //! screenshot; the F1 debug block also reports live graphics state via
 //! [`debug_gfx_line`] and live audio state via [`debug_audio_line`] — `audio
@@ -3271,14 +3275,19 @@ pub fn resume_hint_text(gamepad_connected: bool) -> &'static str {
     }
 }
 
-/// Text of the H toggled in-game help overlay, with the rebindable movement
-/// and action keys spliced in from `bindings`. The fixed utility-key line
-/// lists `F10: HUD  F11: fullscreen  F12: screenshot` in that order, and the
-/// final line lists the graphics/audio hotkeys `F2 quality  F3 AA  F4 CAS
-/// F5 wireframe  F6 fog  F7 mute  F8 audio debug` in that order. Pure.
+/// Text of the H toggled in-game help overlay (7 newline-separated lines),
+/// with the rebindable movement and action keys spliced in from `bindings`.
+/// Lines 0-3 hold the keyboard/mouse controls and fixed utility keys; the
+/// fixed utility-key line lists `F10: HUD  F11: fullscreen  F12: screenshot`
+/// in that order. Lines 4-5 are the fixed gamepad controls: `pad: LeftStick
+/// move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide
+/// X reload  Y pick up`, then `pad: D-pad Left/Right cycle weapons  Select
+/// scoreboard  Start help`. The final line (line 6) lists the graphics/audio
+/// hotkeys `F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8
+/// audio debug` in that order. Pure.
 pub fn help_overlay_text(bindings: &KeyBindings) -> String {
     format!(
-        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
+        "move {:?}/{:?}/{:?}/{:?}  jump {:?}  slide {:?}  sprint {:?}\ngrapple RMB/{:?}  fire LMB  reload {:?}\nweapons 1/2/3  Q: prev weapon  E: pick up loot  hold Tab: scoreboard\nclick: lock mouse  Esc: unlock  {:?}: debug  {:?}: help  F10: HUD  F11: fullscreen  F12: screenshot\npad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up\npad: D-pad Left/Right cycle weapons  Select scoreboard  Start help\ngfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug",
         bindings.forward,
         bindings.back,
         bindings.left,
@@ -22882,12 +22891,12 @@ mod tests {
         assert!(custom_text.contains("jump KeyJ"));
         assert!(custom_text.contains("F2: help"));
         assert!(custom_text.contains("F11: fullscreen"));
-        // The overlay is five newline-separated lines with no CR bytes.
+        // The overlay is seven newline-separated lines with no CR bytes.
         assert!(!text.contains('\r'));
         let lines: Vec<&str> = text.split('\n').collect();
-        assert_eq!(lines.len(), 5, "help overlay lines: {lines:?}");
+        assert_eq!(lines.len(), 7, "help overlay lines: {lines:?}");
         // Final line lists the graphics/audio hotkeys F2-F8 in order.
-        let gfx_line = lines[4];
+        let gfx_line = lines[6];
         assert!(gfx_line.starts_with("gfx: F2 quality"));
         let tokens = [
             "gfx: F2 quality",
@@ -22911,9 +22920,78 @@ mod tests {
         assert!(lines[3].contains("F11: fullscreen"));
         assert!(lines[3].contains("F12: screenshot"));
         assert!(!lines[3].contains("F2 quality"));
-        // Custom bindings also keep the five-line layout and graphics line.
+        // Custom bindings also keep the seven-line layout and graphics line.
         assert!(!custom_text.contains('\r'));
-        assert_eq!(custom_text.split('\n').count(), 5);
+        assert_eq!(custom_text.split('\n').count(), 7);
+        assert!(custom_text.ends_with(
+            "gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug"
+        ));
+    }
+
+    #[test]
+    fn help_overlay_text_lists_gamepad_controls() {
+        let text = help_overlay_text(&KeyBindings::default());
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 7, "help overlay lines: {lines:?}");
+        // Two fixed gamepad lines sit immediately before the final gfx line.
+        assert_eq!(
+            lines[4],
+            "pad: LeftStick move  RightStick look  RB fire  LB grapple  LT sprint  A jump  B slide  X reload  Y pick up"
+        );
+        assert_eq!(
+            lines[5],
+            "pad: D-pad Left/Right cycle weapons  Select scoreboard  Start help"
+        );
+        let pad_move_tokens = [
+            "LeftStick move",
+            "RightStick look",
+            "RB fire",
+            "LB grapple",
+            "LT sprint",
+            "A jump",
+            "B slide",
+            "X reload",
+            "Y pick up",
+        ];
+        let mut prev = 0usize;
+        for token in pad_move_tokens {
+            let pos = lines[4]
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token:?} in {:?}", lines[4]));
+            assert!(pos >= prev, "{token:?} out of order in {:?}", lines[4]);
+            prev = pos;
+        }
+        assert!(lines[4].find("X reload").unwrap() < lines[4].find("Y pick up").unwrap());
+        let pad_menu_tokens = [
+            "D-pad Left/Right cycle weapons",
+            "Select scoreboard",
+            "Start help",
+        ];
+        let mut prev = 0usize;
+        for token in pad_menu_tokens {
+            let pos = lines[5]
+                .find(token)
+                .unwrap_or_else(|| panic!("missing {token:?} in {:?}", lines[5]));
+            assert!(pos >= prev, "{token:?} out of order in {:?}", lines[5]);
+            prev = pos;
+        }
+        assert!(lines[5].find("Select scoreboard").unwrap() < lines[5].find("Start help").unwrap());
+        assert!(lines[6].starts_with("gfx: F2 quality"));
+        assert!(!text.contains('\r'));
+        // Deterministic across repeated calls.
+        assert_eq!(text, help_overlay_text(&KeyBindings::default()));
+        // Custom bindings keep the fixed gamepad lines and the final gfx line.
+        let custom = KeyBindings {
+            jump: KeyCode::KeyJ,
+            help: KeyCode::F2,
+            ..KeyBindings::default()
+        };
+        let custom_text = help_overlay_text(&custom);
+        let custom_lines: Vec<&str> = custom_text.split('\n').collect();
+        assert_eq!(custom_lines.len(), 7);
+        assert_eq!(custom_lines[4], lines[4]);
+        assert_eq!(custom_lines[5], lines[5]);
+        assert!(custom_lines[6].starts_with("gfx: F2 quality"));
         assert!(custom_text.ends_with(
             "gfx: F2 quality  F3 AA  F4 CAS  F5 wireframe  F6 fog  F7 mute  F8 audio debug"
         ));
