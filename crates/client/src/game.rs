@@ -3797,7 +3797,11 @@ fn net_recv(
                         if len2 > 1e-6 {
                             let t = ((eye - origin).dot(seg) / len2).clamp(0.0, 1.0);
                             let closest = origin + seg * t;
-                            if t > 0.0 && t < 1.0 && closest.distance(eye) < 1.6 {
+                            if t > 0.0
+                                && t < 1.0
+                                && closest.distance(eye) < 1.6
+                                && !remote_shot_hits_local(origin, end, local.state.pos)
+                            {
                                 audio_q.push(AudioCue::at(SfxEvent::BulletWhiz, closest));
                             }
                         }
@@ -4149,6 +4153,36 @@ fn spawn_remote(commands: &mut Commands, assets: &RemoteAssets, id: u16) -> Opti
         arm_l,
         arm_r,
     })
+}
+
+/// Returns true when a remote shot segment from `origin` to `end` strikes the
+/// local player's approximated body hitbox whose feet are at `feet`.
+///
+/// The hitbox is approximated as a sphere of radius 0.55 m centered 0.9 m
+/// above the feet, using a strict less-than comparison to match the local
+/// fire path's remote-hit test. The closest point on the segment to that
+/// center is clamped to the segment endpoints, so a shot whose segment ends
+/// inside the radius still counts as a hit.
+///
+/// Returns false when any input is non-finite, when the segment length is
+/// non-finite or degenerate (at most 1e-6 squared), or when the closest
+/// point or center is non-finite. Pure and deterministic.
+pub fn remote_shot_hits_local(origin: Vec3, end: Vec3, feet: Vec3) -> bool {
+    if !origin.is_finite() || !end.is_finite() || !feet.is_finite() {
+        return false;
+    }
+    let seg = end - origin;
+    let len2 = seg.length_squared();
+    if !len2.is_finite() || len2 <= 1e-6 {
+        return false;
+    }
+    let center = feet + Vec3::new(0.0, 0.9, 0.0);
+    let t = ((center - origin).dot(seg) / len2).clamp(0.0, 1.0);
+    let closest = origin + seg * t;
+    if !closest.is_finite() || !center.is_finite() {
+        return false;
+    }
+    closest.distance(center) < 0.55
 }
 
 #[allow(clippy::too_many_arguments)] // Bevy system params (ECS-injected; grouping needs a SystemParam refactor)
@@ -8116,6 +8150,112 @@ mod tests {
                 );
                 prev = got;
             }
+        }
+    }
+
+    #[test]
+    fn remote_shot_hits_local_detects_body_and_near_misses() {
+        let feet = Vec3::ZERO;
+        // Straight through the body center at 0.9 m above the feet.
+        let through = (Vec3::new(-5.0, 0.9, 0.0), Vec3::new(5.0, 0.9, 0.0));
+        assert!(remote_shot_hits_local(through.0, through.1, feet));
+        // Horizontal parallel shots straddle the 0.55 m radius in z.
+        let near = (Vec3::new(-5.0, 0.9, 0.54), Vec3::new(5.0, 0.9, 0.54));
+        let miss = (Vec3::new(-5.0, 0.9, 0.56), Vec3::new(5.0, 0.9, 0.56));
+        let boundary = (Vec3::new(-5.0, 0.9, 0.55), Vec3::new(5.0, 0.9, 0.55));
+        assert!(remote_shot_hits_local(near.0, near.1, feet));
+        assert!(!remote_shot_hits_local(miss.0, miss.1, feet));
+        assert!(!remote_shot_hits_local(boundary.0, boundary.1, feet));
+        // Vertical shot through the body center.
+        assert!(remote_shot_hits_local(
+            Vec3::new(0.0, -5.0, 0.0),
+            Vec3::new(0.0, 5.0, 0.0),
+            feet
+        ));
+        // Deterministic across repeated calls.
+        for _ in 0..3 {
+            assert!(remote_shot_hits_local(through.0, through.1, feet));
+            assert!(remote_shot_hits_local(near.0, near.1, feet));
+            assert!(!remote_shot_hits_local(miss.0, miss.1, feet));
+            assert!(!remote_shot_hits_local(boundary.0, boundary.1, feet));
+        }
+    }
+
+    #[test]
+    fn remote_shot_hits_local_clamps_to_segment_endpoints_and_guards_degenerate() {
+        let feet = Vec3::ZERO;
+        let start = Vec3::new(-5.0, 0.9, 0.0);
+        // Segment ends 0.5 m from the body center: clamped endpoint is a hit.
+        assert!(remote_shot_hits_local(
+            start,
+            Vec3::new(-0.5, 0.9, 0.0),
+            feet
+        ));
+        // Segment ends 0.6 m from the body center: clamped endpoint misses.
+        assert!(!remote_shot_hits_local(
+            start,
+            Vec3::new(-0.6, 0.9, 0.0),
+            feet
+        ));
+        // Segment entirely far from the player.
+        assert!(!remote_shot_hits_local(
+            Vec3::new(10.0, 10.0, 10.0),
+            Vec3::new(20.0, 10.0, 10.0),
+            feet
+        ));
+        // Degenerate segment of zero length is never a hit, even at center.
+        let center = Vec3::new(0.0, 0.9, 0.0);
+        assert!(!remote_shot_hits_local(center, center, feet));
+        // Deterministic across repeated calls.
+        for _ in 0..3 {
+            assert!(remote_shot_hits_local(
+                start,
+                Vec3::new(-0.5, 0.9, 0.0),
+                feet
+            ));
+            assert!(!remote_shot_hits_local(
+                start,
+                Vec3::new(-0.6, 0.9, 0.0),
+                feet
+            ));
+            assert!(!remote_shot_hits_local(center, center, feet));
+        }
+    }
+
+    #[test]
+    fn remote_shot_hits_local_guards_non_finite_and_overflow() {
+        let feet = Vec3::ZERO;
+        let good_origin = Vec3::new(-5.0, 0.9, 0.0);
+        let good_end = Vec3::new(5.0, 0.9, 0.0);
+        // NaN and infinities in any argument are rejected.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bad_v = Vec3::new(bad, 0.0, 0.0);
+            assert!(!remote_shot_hits_local(bad_v, good_end, feet));
+            assert!(!remote_shot_hits_local(good_origin, bad_v, feet));
+            assert!(!remote_shot_hits_local(good_origin, good_end, bad_v));
+            let bad_y = Vec3::new(0.0, bad, 0.0);
+            assert!(!remote_shot_hits_local(bad_y, good_end, feet));
+            assert!(!remote_shot_hits_local(good_origin, bad_y, feet));
+            assert!(!remote_shot_hits_local(good_origin, good_end, bad_y));
+        }
+        // Huge finite coordinates overflow the segment length squared.
+        let huge_origin = Vec3::new(-f32::MAX, 0.0, 0.0);
+        let huge_end = Vec3::new(f32::MAX, 0.0, 0.0);
+        assert!(!remote_shot_hits_local(huge_origin, huge_end, feet));
+        let huge_feet = Vec3::splat(f32::MAX);
+        assert!(!remote_shot_hits_local(
+            Vec3::new(-1.0e38, 0.9, 0.0),
+            Vec3::new(1.0e38, 0.9, 0.0),
+            huge_feet
+        ));
+        // Ordinary finite hit and miss cases stay deterministic.
+        for _ in 0..3 {
+            assert!(remote_shot_hits_local(good_origin, good_end, feet));
+            assert!(!remote_shot_hits_local(
+                Vec3::new(-5.0, 0.9, 2.0),
+                Vec3::new(5.0, 0.9, 2.0),
+                feet
+            ));
         }
     }
 
