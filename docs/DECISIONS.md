@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1176)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1178)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10172,6 +10172,45 @@
   `interact_prompt_color_eased_matches_legacy_at_peaks_and_guards_non_finite`
   (~line 23165); 1127 tests at merge (1124 baseline + 3; rebased onto
   2759fd1).
+- **Atmosphere fog and daylight breaths eased (#1178)**: `render.rs` graphics
+  polish: the fog span/tint breath (`fog_breath_scale`, `fog_breath_span`,
+  `fog_color_at`) and daylight sun/ambient tint breath (`sun_color_at`,
+  `ambient_color_at`) previously fed raw sine shapes into `breathe_fog` /
+  `breathe_daylight`; runtime now maps clamped normalized phase `w = (0.5 +
+  0.5 * sin(t * rate)).clamp(0.0, 1.0)` through cubic smoothstep `e =
+  w*w*(3 - 2*w)`, giving zero slope at crest/trough and faster shoulders
+  while matching legacy at crest/trough/crossings. Adds documented public
+  pure eased fog helpers right after `fog_color_at` (~lines 621-697):
+  `fog_breath_scale_eased(t)` (~line 633; non-finite -> 1.0, else `1.0 +
+  FOG_BREATH_AMP * (2e - 1)`, bounded 0.985..=1.015 at rate 0.31),
+  `fog_breath_span_eased(start, end, t)` (~line 653; same base-span
+  sanitisation/ordering as legacy, both endpoints scaled by the eased scale,
+  non-finite `t` returns sanitised base span) and `fog_color_at_eased(t)`
+  (~line 682; non-finite -> static midpoint `(0.72, 0.80, 0.90)`, else sRGB
+  lerp `FOG_TINT_COOL_RGB` -> `FOG_TINT_WARM_RGB` with `e`, `t = 0`
+  midpoint `e = 0.5`). Adds documented public pure eased daylight helpers
+  right after `ambient_color_at` (~lines 1320-1400): `sun_color_at_eased(t)`
+  (~line 1359; non-finite -> `sun_color()`, else `SUN_LIGHT_COOL_RGB` ->
+  `SUN_LIGHT_WARM_RGB` lerp with `e` at `SUN_LIGHT_BREATH_RAD_PER_S` 0.37)
+  and `ambient_color_at_eased(t)` (~line 1384; non-finite ->
+  `ambient_color()`, else `AMBIENT_LIGHT_COOL_RGB` -> `AMBIENT_LIGHT_WARM_RGB`
+  lerp with `e` at `AMBIENT_LIGHT_BREATH_RAD_PER_S` 0.27); both midpoints
+  at `t = 0` equal their static base. Runtime wiring: `breathe_daylight`
+  (~lines 2794, 2799) uses `sun_color_at_eased(t)` /
+  `ambient_color_at_eased(t)` (illuminance/brightness/transforms
+  unchanged); `breathe_fog` (~lines 2814-2815) uses
+  `fog_breath_span_eased(start, end, t)` / `fog_color_at_eased(t)` (linear
+  falloff only). Module header, constant/helper docs updated; legacy raw
+  helpers unchanged (all five `#[allow(dead_code)] // legacy raw fog/daylight
+  atmosphere helper kept for compatibility and tests; runtime uses
+  ..._eased`). Shoulder checks are directional per channel (fog blue, sun
+  green/blue, ambient blue move opposite to warm). Tests added (3):
+  `fog_breath_eased_scale_and_span_match_legacy_at_peaks_and_guard_non_finite`
+  (~line 3525), `fog_color_at_eased_parity_bounds_and_non_finite` (~line
+  3625) and
+  `daylight_colors_eased_match_legacy_at_peaks_and_guard_non_finite`
+  (~line 4189); 1130 tests at merge (1127 baseline + 3; rebased onto
+  aea6735).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
