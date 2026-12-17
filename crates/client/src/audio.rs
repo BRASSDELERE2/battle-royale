@@ -68,6 +68,7 @@
 use bevy::gizmos::prelude::Gizmos;
 use bevy::prelude::*;
 use bevy_seedling::prelude::*;
+use glam::IVec3;
 use shared::{MoveState, PlayerState, QualityPreset, Rarity, WorldQuery};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -814,6 +815,29 @@ impl Default for ListenerState {
     }
 }
 
+/// [`WorldQuery`] adapter over the shared static [`shared::voxel::VoxelGrid`]
+/// handle. Delegates every query to the inner grid so [`AudioWorld`] can run
+/// the default voxel-DDA raycast without copying the grid storage.
+struct SharedVoxelWorld(Arc<shared::voxel::VoxelGrid>);
+
+impl WorldQuery for SharedVoxelWorld {
+    fn is_solid(&self, voxel: IVec3) -> bool {
+        self.0.is_solid(voxel)
+    }
+
+    fn is_no_grapple(&self, voxel: IVec3) -> bool {
+        self.0.is_no_grapple(voxel)
+    }
+
+    fn palette_at(&self, voxel: IVec3) -> u8 {
+        self.0.palette_at(voxel)
+    }
+
+    fn voxel_size(&self) -> f32 {
+        self.0.voxel_size()
+    }
+}
+
 /// Shared voxel world for occlusion DDA, settable after merge by the
 /// game/render agents (`world.set_world(voxel_grid)`). `None` = no
 /// occlusion (all sources treated as unoccluded).
@@ -825,6 +849,15 @@ pub struct AudioWorld {
 impl AudioWorld {
     pub fn set_world(&mut self, world: impl WorldQuery + Send + Sync + 'static) {
         self.inner = Some(Arc::new(world));
+    }
+
+    /// Attach the shared static voxel grid for occlusion raycasts.
+    ///
+    /// Clones the [`Arc`] handle shared with [`crate::render::WorldGrid`],
+    /// so the grid storage is never copied. Replaces any previously attached
+    /// world; the one-time attach path uses the internal `attach_shared_world`.
+    pub fn set_shared_world(&mut self, grid: Arc<shared::voxel::VoxelGrid>) {
+        self.inner = Some(Arc::new(SharedVoxelWorld(grid)));
     }
 
     pub fn clear(&mut self) {
@@ -1756,12 +1789,38 @@ fn spawn_audio_listener(mut commands: Commands) {
     ));
 }
 
+/// Attach the shared static voxel grid to `audio_world` once, if it has no
+/// world yet and the [`crate::render::WorldGrid`] resource is present.
+///
+/// Returns `true` only when this call installed the shared grid. An existing
+/// world (for example a custom test world set with [`AudioWorld::set_world`])
+/// is left untouched, and a missing grid resource is a no-op. After the first
+/// attach this is a cheap `has_world()` short-circuit with no allocation.
+fn attach_shared_world(
+    audio_world: &mut AudioWorld,
+    grid: Option<&crate::render::WorldGrid>,
+) -> bool {
+    if audio_world.has_world() {
+        return false;
+    }
+    let Some(grid) = grid else {
+        return false;
+    };
+    audio_world.set_shared_world(grid.0.clone());
+    true
+}
+
 fn sync_listener_from_camera(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<Camera3d>>,
     mut listener: ResMut<ListenerState>,
     mut query: Query<&mut Transform, With<AudioListenerTag>>,
+    mut audio_world: Option<ResMut<AudioWorld>>,
+    grid: Option<Res<crate::render::WorldGrid>>,
 ) {
+    if let Some(audio_world) = audio_world.as_deref_mut() {
+        attach_shared_world(audio_world, grid.as_deref());
+    }
     if let Some(cam) = cameras.iter().next() {
         let t = cam.compute_transform();
         let dt = time.delta_secs();
@@ -2709,6 +2768,115 @@ mod tests {
         }
         // 3 frames in a row, same source: cache serves frames 2-3.
         assert_eq!(world.0.get(), 1, "raycasts: {}", world.0.get());
+    }
+
+    /// Small 10 x 4 x 4 m test grid with a solid wall slab spanning voxels
+    /// x = 20..=24 (5.0 m to 6.25 m), y = 0..16, z = 0..=7 (0.0 m to 2.0 m).
+    /// A ray at z = 0.5 m crosses the wall; a ray at z = 3.0 m is clear.
+    fn walled_grid() -> shared::voxel::VoxelGrid {
+        let mut grid = shared::voxel::VoxelGrid::empty(IVec3::new(40, 16, 16));
+        for x in 20..=24 {
+            for y in 0..16 {
+                for z in 0..=7 {
+                    grid.set(IVec3::new(x, y, z), 1);
+                }
+            }
+        }
+        grid
+    }
+
+    #[test]
+    fn shared_world_attaches_and_occludes() {
+        let grid = Arc::new(walled_grid());
+        let mut audio_world = AudioWorld::default();
+        assert!(!audio_world.has_world());
+        assert!(audio_world.query().is_none());
+        assert!(!audio_world.is_occluded(Vec3::new(0.5, 1.6, 0.5), Vec3::new(7.0, 1.6, 0.5)));
+
+        audio_world.set_shared_world(grid.clone());
+        assert!(audio_world.has_world());
+        let world = audio_world.query().expect("shared world attached");
+        assert_eq!(world.voxel_size(), shared::voxel::VOXEL_SIZE);
+        assert!(world.is_solid(IVec3::new(20, 6, 2)));
+        assert!(!world.is_solid(IVec3::new(10, 6, 2)));
+        assert_eq!(world.palette_at(IVec3::new(20, 6, 2)), 1);
+        assert!(!world.is_no_grapple(IVec3::new(20, 6, 2)));
+
+        assert!(audio_world.is_occluded(Vec3::new(0.5, 1.6, 0.5), Vec3::new(7.0, 1.6, 0.5)));
+        assert!(!audio_world.is_occluded(Vec3::new(0.5, 1.6, 3.0), Vec3::new(7.0, 1.6, 3.0)));
+    }
+
+    #[test]
+    fn attach_shared_world_once_and_preserves_existing_world() {
+        let grid_arc = Arc::new(walled_grid());
+        let grid_res = crate::render::WorldGrid(grid_arc.clone());
+
+        // Missing grid resource is a no-op.
+        let mut audio_world = AudioWorld::default();
+        assert!(!attach_shared_world(&mut audio_world, None));
+        assert!(!audio_world.has_world());
+
+        // First call attaches the shared Arc (no grid copy) and reports true.
+        assert!(attach_shared_world(&mut audio_world, Some(&grid_res)));
+        assert!(audio_world.has_world());
+        assert!(Arc::strong_count(&grid_arc) >= 3);
+        assert!(audio_world.is_occluded(Vec3::new(0.5, 1.6, 0.5), Vec3::new(7.0, 1.6, 0.5)));
+
+        // Subsequent calls are no-ops.
+        assert!(!attach_shared_world(&mut audio_world, Some(&grid_res)));
+
+        // A custom world set before the helper runs is not overwritten.
+        struct CustomWorld;
+        impl WorldQuery for CustomWorld {
+            fn is_solid(&self, _voxel: IVec3) -> bool {
+                true
+            }
+            fn voxel_size(&self) -> f32 {
+                2.0
+            }
+        }
+        let mut custom = AudioWorld::default();
+        custom.set_world(CustomWorld);
+        assert!(!attach_shared_world(&mut custom, Some(&grid_res)));
+        let world = custom.query().expect("custom world kept");
+        assert_eq!(world.voxel_size(), 2.0);
+        assert!(world.is_solid(IVec3::new(0, 0, 0)));
+        // The shared grid is empty at that cell, proving the custom world was
+        // not replaced by the shared one.
+        assert!(!grid_res.0.is_solid(IVec3::new(0, 0, 0)));
+    }
+
+    #[test]
+    fn shared_world_composes_with_manager_occlusion() {
+        let grid = Arc::new(walled_grid());
+        let mut audio_world = AudioWorld::default();
+        audio_world.set_shared_world(grid);
+        let world = audio_world.query().expect("shared world attached");
+        let settings = AudioSettings::competitive();
+
+        let wall_source = Vec3::new(0.5, 1.6, 0.5);
+        let wall_listener = listener_at(Vec3::new(7.0, 1.6, 0.5));
+        let mut wall_mgr = SpatialVoiceManager::default();
+        let mut wall_q = VecDeque::new();
+        wall_q.push_back(AudioCue::from_source(SfxEvent::Death, 7, wall_source));
+        let out_wall = wall_mgr.process(wall_q, &wall_listener, Some(world), &settings, 1.0 / 60.0);
+        assert_eq!(out_wall.cues.len(), 1);
+        assert!(out_wall.cues[0].occluded);
+        assert!(out_wall.cues[0].lowpass_norm < 1.0);
+
+        let clear_source = Vec3::new(0.5, 1.6, 3.0);
+        let clear_listener = listener_at(Vec3::new(7.0, 1.6, 3.0));
+        let mut clear_mgr = SpatialVoiceManager::default();
+        let mut clear_q = VecDeque::new();
+        clear_q.push_back(AudioCue::from_source(SfxEvent::Death, 7, clear_source));
+        let out_clear =
+            clear_mgr.process(clear_q, &clear_listener, Some(world), &settings, 1.0 / 60.0);
+        assert_eq!(out_clear.cues.len(), 1);
+        assert!(!out_clear.cues[0].occluded);
+        assert!(out_clear.cues[0].lowpass_norm > out_wall.cues[0].lowpass_norm);
+        assert!(out_wall.cues[0].lowpass_hz() < out_clear.cues[0].lowpass_hz());
+        let ratio = out_wall.cues[0].gain / out_clear.cues[0].gain;
+        assert!((ratio - OCCLUDED_GAIN).abs() < 0.05, "ratio {ratio}");
     }
 
     #[test]
