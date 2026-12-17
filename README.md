@@ -164,8 +164,9 @@ returns `next_pressed as i32 - prev_pressed as i32` (`+1` D-pad Right
 next, `-1` D-pad Left previous, `0` when neither or both edges arrive).
 In `fixed_tick` reload reads `GamepadButton::West` and keeps the
 ammo-below-mag / not-reloading guards (since #1128 folded together with
-the alive requirement into `manual_reload_allowed`, and since #1132 an
-in-flight reload timer is cancelled on death via `reloading_after_death`;
+the alive requirement into `manual_reload_allowed`, since #1132 an
+in-flight reload timer is cancelled on death via `reloading_after_death`,
+and since #1143 that death cancel is silent via `reload_audio_transition`;
 see below), `local.reloading = weapon.reload_s`,
 `ReliableClientEvent::Reload`, auto-reload and audio unchanged; pickup
 reads `GamepadButton::North` inside `can_interact` with the same
@@ -679,7 +680,12 @@ determinism bits) and `dead_player_reload_timer_cannot_refill_ammo`
 0, mag 30 -> one step clears timer and ammo stays 0 over 20 steps; alive
 contrast reloading 1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt
 0.5 -> 0.0 ammo 30; dead mid-reload clears 1.0 -> 0.0; deterministic)
-added; existing tests unchanged; 1080 tests at merge (1078 baseline + 2).
+added; existing tests unchanged; 1080 tests at merge (1078 baseline + 2). That death cancel still emitted `ReloadEnd`
+once through the unchanged `reload_transition` edge; #1143 below gates the
+reload audio cues on alive via `reload_audio_transition` so the death
+cancel clears silently with no `ReloadEnd` cue while `was_reloading` still
+resets unconditionally (no phantom `ReloadEnd` on respawn; see the #1143
+entry below).
 
 Low-ammo pulse urgency (#1134): the low-ammo warning pulse tempo stayed
 fixed per weapon across the whole low band (from the quarter-magazine
@@ -705,12 +711,13 @@ Bounded `1.0..=1.5`, non-increasing as ammo rises toward the threshold,
 continuous at the threshold, finite, deterministic and pure. Runtime
 wiring in `update_hud` computes `let ammo_t = t *
 ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);` (~line
-8895, right after `low_ammo`) and passes `ammo_t` instead of raw `t` to
-the three low-ammo colour calls: `ammo_bar_color_for_eased` (~line 8918,
-ammo-panel bar fill), `ammo_sub_color_for` (~line 9322, ammo subline)
-and `weapon_slots_color_for` (~line 9355, weapon slot strip). The reload
-branch ignores `t`; healthy/not-low colours are unchanged; the big ammo
-counter, interact-prompt breathing pulse, crosshair, health, shield,
+8907, right after `low_ammo`) and originally passed `ammo_t` instead of
+raw `t` to three of the four low-ammo colour calls: `ammo_bar_color_for_eased` (~line 8936,
+ammo-panel bar fill), `ammo_sub_color_for` (~line 9341, ammo subline)
+and `weapon_slots_color_for` (~line 9374, weapon slot strip); the big
+central ammo counter (`ammo_color_for`) was missed until #1142 below.
+The reload branch ignores `t`; healthy/not-low colours are unchanged;
+the interact-prompt breathing pulse, crosshair, health, shield,
 vignette and fonts keep raw `t`; per-weapon pulse rate scales stay
 inside the colour helpers; the pure colour helpers
 (`ammo_bar_low_color_for`, `ammo_bar_color_for_eased`,
@@ -718,13 +725,16 @@ inside the colour helpers; the pure colour helpers
 base helpers) keep their raw-`t` behavior unchanged. Module docs,
 `AMMO_PULSE_RAD_PER_S` / `AMMO_LOW_PULSE_URGENT_SCALE` docs and
 `update_hud` comments updated. Tests
-`ammo_pulse_urgency_scale_guards_and_values` (~line 28480: all value
+`ammo_pulse_urgency_scale_guards_and_values` (~line 28564: all value
 cases, thresholds, bounds, monotonic sweep and determinism) and
-`ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28540:
+`ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28624:
 urgency-scaled phase changes the ammo subline/weapon slots/ammo bar
 colours at low ammo vs raw `t`, while threshold and healthy parity hold)
 added (existing tests unchanged); 1082 tests at merge (1080 baseline +
-2).
+2). The missed fourth call site (big central ammo counter digits) is
+fixed in #1142 below, so all four low-ammo colour calls now receive
+`ammo_t` (test `ammo_urgency_accelerates_big_ammo_counter_phase`; 1089
+tests at merge).
 
 Gamepad D-pad adjust guard (#1135): the #1108 gamepad menu path ran
 `action_for(screen, selected, pad_adj)` whenever D-pad Left/Right was
@@ -856,6 +866,78 @@ Sfx, Ui, Ambience map to their matching AudioBus) and
 `setting_value_text_formats_ui_and_ambience` (~line 4302: persisted
 defaults 80%/35%, persisted overrides 50%/40%, live AudioSettings 20%/60%
 wins, deterministic) added; 1088 tests at merge (1085 baseline + 3).
+
+Big ammo counter urgency wiring fix (#1142): #1134 added `ammo_t = t *
+ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size)` and passed
+it to three low-ammo colour calls (`ammo_bar_color_for_eased` for the
+ammo-panel bar, `ammo_sub_color_for` for the ammo subline and
+`weapon_slots_color_for` for the weapon-slot strip), but missed the
+fourth low-ammo colour call, the big central ammo counter
+(`ammo_color_for`), which still received raw `t`; the big digits did not
+accelerate near an empty magazine like the other three HUD elements.
+`crates/client/src/hud.rs` fixes the runtime wiring in `update_hud`'s big
+ammo branch (~lines 9293-9307): the big ammo colour block now calls
+`c.0 = ammo_color_for(local.reloading > 0.0, low_ammo,
+local.state.alive, ammo_t, &local.weapon.id);` (~line 9300-9306; the
+phase argument at ~line 9304 was raw `t`), and the branch comment notes
+the per-frame low-ammo pulse tempo accelerates near empty via `ammo_t =
+t * ammo_pulse_urgency_scale` matching the ammo-panel bar, subline and
+weapon slots, while the reloading amber and healthy white branches ignore
+phase time. The `ammo_t` formula (~line 8907) is unchanged, the other
+three call sites are unchanged (bar ~line 8936, subline ~line 9341,
+slots ~line 9374), and all four pure colour helpers
+(`ammo_color_for`, `ammo_sub_color_for`, `weapon_slots_color_for`,
+`ammo_bar_color_for_eased`) still take raw `t` and are unchanged.
+Docs and comments corrected from "three low-ammo pulsing elements" to all
+four -- big central ammo counter digits, ammo panel bar, ammo subline,
+weapon slot strip -- in the module header low-ammo section (~lines
+177-184), `AMMO_PULSE_RAD_PER_S` / `AMMO_LOW_PULSE_URGENT_SCALE` docs
+(~lines 1256-1277), `ammo_pulse_urgency_scale` docs (~lines 5460-5472),
+the `update_hud` `ammo_t` comment (~lines 8901-8907) and the branch
+comments. Test `ammo_urgency_accelerates_big_ammo_counter_phase`
+(~line 28738: empty mag 0/30 at base rifle crest time `t = PI/2/7`,
+`ammo_time = t * scale0` advances past raw `t` and the
+`ammo_color_for(false, true, true, ..., "rifle")` colours differ by
+`> 1e-3`; threshold ammo 7/30 gives scale 1.0, bit-exact raw `t` and
+colour parity; reloading branch and healthy/not-low branch ignore phase
+time with parity vs raw `t`; deterministic repeated colour; per-weapon
+sanity sniper/smg using each weapon's own crest rate) added; existing
+tests unchanged; 1089 tests at merge (1088 baseline + 1).
+
+Dead reload-cue suppression (#1143): #1132 cancelled the in-flight reload
+timer on death via `reloading_after_death`, but the unchanged
+`reload_transition` edge then emitted `ReloadEnd` while dead (a metal
+click on death, and any stale alive-to-dead edge could do the same).
+`crates/client/src/game.rs` adds documented public pure
+`reload_audio_transition(was_reloading: bool, reloading: f32, alive:
+bool) -> Option<bool>` (~line 2557, right after `reload_transition`):
+while `!alive` it returns `None` (suppressing the death-cancel `ReloadEnd`
+cue and any stale alive-to-dead edge); while alive it returns
+`reload_transition(was_reloading, reloading)` exactly, so reload starts,
+natural completion, weapon-switch cancels and server AmmoUpdate /
+WeaponState resyncs emit `ReloadStart` / `ReloadEnd` as before. Pure and
+deterministic; `reload_transition` itself (~line 2541) is unchanged.
+Runtime wiring in `fixed_tick`'s reload audio block (~lines 2906-2911):
+`match reload_audio_transition(local.was_reloading, local.reloading,
+local.state.alive) { Some(true) => audio_q.push_event(SfxEvent::ReloadStart),
+Some(false) => audio_q.push_event(SfxEvent::ReloadEnd), None => {} }`;
+`local.was_reloading = local.reloading > 0.0;` (~line 2911) is still
+updated unconditionally, so a death-cleared timer resets the tracked flag
+and no phantom `ReloadEnd` fires on respawn. Auto/manual reload starts,
+alive reload finish, weapon-switch cancel, server sync cues and
+`reloading_after_death` (~line 2850) are unchanged. Module header,
+`LocalPlayer.was_reloading` doc and `reloading_after_death` / `fixed_tick`
+comments updated. Tests `reload_audio_transition_suppresses_dead_cues`
+(~line 12097: full alive edge table start, in-progress, idle, end and NaN
+with exact `reload_transition` parity and expected edges; dead always
+`None` even for edges that would be `Some(true)`/`Some(false)` alive;
+repeated determinism) and
+`death_cancelled_reload_emits_no_audio_and_resets_was_flag` (~line 12136:
+in-flight reload 1.0 cleared to 0.0 on the death tick emits `None`;
+`was_reloading` resets false; next alive tick emits `None` with no phantom
+`ReloadEnd`; alive cancel and alive natural completion still emit
+`Some(false)`; stale alive-to-dead edge suppressed) added; existing tests
+unchanged; 1091 tests at merge (1089 baseline + 2).
 
 ### Test matrices and knobs
 
@@ -1538,10 +1620,12 @@ Working, in the current build:
   non-Main screens, with the same hover/click audio semantics. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
-  magazine is low, and since #1134 the ammo-panel bar, subline and
-  weapon-slot strip readouts below accelerate their low-ammo pulse tempo
-  up to 1.5x as ammo approaches empty (the big ammo counter keeps raw
-  time); see the #1134 entry above, and the low-ammo subline appends
+  magazine is low, and since #1134 the low-ammo pulse tempo accelerates
+  up to 1.5x as ammo approaches empty -- since #1142 across all four
+  low-ammo colour calls: the big central ammo counter digits
+  (`ammo_color_for`), the ammo-panel bar, the subline and the
+  weapon-slot strip readouts below; see the #1134 and #1142 entries
+  above, and the low-ammo subline appends
   `R: RELOAD` while
   live, alive and not already reloading; since #1112 a connected controller
   instead sees `R / X: RELOAD` (gamepad West/X reload), while keyboard-only
@@ -1726,12 +1810,15 @@ Working, in the current build:
   non-increasing as ammo rises, continuous at the threshold) provide a
   runtime tempo multiplier that `update_hud` folds into
   `let ammo_t = t * ammo_pulse_urgency_scale(local.ammo,
-  local.weapon.mag_size);` and passes to the ammo-panel bar, ammo subline
-  and weapon-slot strip low-ammo colour calls, so those three pulse phases
-  accelerate near empty while the pure colour helpers still take raw
-  `t`, the per-weapon rate scale is unchanged, and the big ammo counter,
-  interact prompt, crosshair, health, shield, vignette and fonts keep raw
-  `t`; see the #1134 entry above); while the floor-loot
+  local.weapon.mag_size);` and passes to all four low-ammo colour calls:
+  the ammo-panel bar (`ammo_bar_color_for_eased`), the big central ammo
+  counter digits (`ammo_color_for`, wired in #1142 after #1134 missed
+  it), the ammo subline (`ammo_sub_color_for`) and the weapon-slot strip
+  (`weapon_slots_color_for`), so all four pulse phases accelerate near
+  empty while the pure colour helpers still take raw `t` (reloading and
+  healthy branches ignore phase time), the per-weapon rate scale is
+  unchanged, and the interact prompt, crosshair, health, shield, vignette
+  and fonts keep raw `t`; see the #1134 and #1142 entries above); while the floor-loot
   interact prompt is present on the bottom-right ammo subline
   (`local.interact_prompt` non-empty) the subline colour switches to a
   gentle breathing pulse between `INTERACT_PROMPT_BASE_RGB = [0.78, 0.90,

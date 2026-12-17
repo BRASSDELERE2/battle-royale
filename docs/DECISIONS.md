@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1140)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1143)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9407,7 +9407,10 @@
   clears timer and ammo stays 0 over 20 steps; alive contrast reloading
   1.0, ammo 0, mag 30 with dt 0.5 -> 0.5 ammo 0 then dt 0.5 -> 0.0 ammo
   30; dead mid-reload clears 1.0 -> 0.0; deterministic) added (existing
-  tests unchanged); 1080 tests at merge (1078 baseline + 2).
+  tests unchanged); 1080 tests at merge (1078 baseline + 2). The death
+  cancel's `ReloadEnd` was later suppressed by #1143 (see the #1143 bullet
+  below: `reload_audio_transition` returns `None` while dead while
+  `was_reloading` still resets unconditionally).
 - **Low-ammo pulse urgency (#1134)**: `hud.rs` completes the urgent
   warning pulse family (low-health vignette #1097, health bar/readout
   #1101, LowHealth audio cadence #1093, low-shield bar #1110): the
@@ -9431,23 +9434,26 @@
   0 -> 1.5, 5 -> 1.0 + 0.5 * s (~1.0991), 8 -> 1.0, 1 in (1.4, 1.5);
   bounded 1.0..=1.5, non-increasing as ammo rises toward the threshold,
   continuous at the threshold, finite, deterministic and pure. Runtime
-  wiring in `update_hud` (~lines 8888-8895) computes `let ammo_t = t *
+  wiring in `update_hud` (~lines 8900-8907) computes `let ammo_t = t *
   ammo_pulse_urgency_scale(local.ammo, local.weapon.mag_size);` right
-  after `low_ammo` and passes `ammo_t` instead of raw `t` to the three
-  low-ammo colour calls: `ammo_bar_color_for_eased` (~line 8918,
-  ammo-panel bar fill), `ammo_sub_color_for` (~line 9322, ammo subline)
-  and `weapon_slots_color_for` (~line 9355, weapon slot strip). The
-  reload branch ignores `t`; healthy/not-low colours unchanged; the big
-  ammo counter, interact prompt, crosshair, health, shield, vignette and
-  fonts keep raw `t`; per-weapon pulse rate scales stay inside the
-  colour helpers; the pure colour helpers (`ammo_bar_low_color_for`,
-  `ammo_bar_color_for_eased`, `ammo_sub_color_for`,
-  `weapon_slots_color_for`, `ammo_color_for` and base helpers) keep
-  their raw-`t` behavior unchanged. Module docs, `AMMO_PULSE_RAD_PER_S` /
-  `AMMO_LOW_PULSE_URGENT_SCALE` docs and `update_hud` comments updated.
-  Tests `ammo_pulse_urgency_scale_guards_and_values` (~line 28480: all
-  value cases/thresholds/bounds/monotonic sweep/determinism) and
-  `ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28540:
+  after `low_ammo` and originally passed `ammo_t` instead of raw `t` to
+  three of the four low-ammo colour calls: `ammo_bar_color_for_eased`
+  (~line 8936, ammo-panel bar fill), `ammo_sub_color_for` (~line 9341,
+  ammo subline) and `weapon_slots_color_for` (~line 9374, weapon slot
+  strip); the big central ammo counter (`ammo_color_for`) was missed here
+  and still received raw `t` until #1142, which passes `ammo_t` there too
+  (see the #1142 bullet below). The reload branch ignores `t`;
+  healthy/not-low colours unchanged; the interact prompt, crosshair,
+  health, shield, vignette and fonts keep raw `t`; per-weapon pulse rate
+  scales stay inside the colour helpers; the pure colour helpers
+  (`ammo_bar_low_color_for`, `ammo_bar_color_for_eased`,
+  `ammo_sub_color_for`, `weapon_slots_color_for`, `ammo_color_for` and
+  base helpers) keep their raw-`t` behavior unchanged. Module docs,
+  `AMMO_PULSE_RAD_PER_S` / `AMMO_LOW_PULSE_URGENT_SCALE` docs and
+  `update_hud` comments updated. Tests
+  `ammo_pulse_urgency_scale_guards_and_values` (~line 28564: all value
+  cases/thresholds/bounds/monotonic sweep/determinism) and
+  `ammo_pulse_urgency_accelerates_low_ammo_phase` (~line 28624:
   urgency-scaled phase changes the ammo subline/weapon slots/ammo bar
   colours at low ammo vs raw `t`, while threshold/healthy parity holds)
   added (existing tests unchanged); 1082 tests at merge (1080 baseline +
@@ -9558,6 +9564,71 @@
   defaults 80%/35%, persisted overrides 50%/40%, live AudioSettings
   20%/60% wins, deterministic) added; 1088 tests at merge (1085 baseline
   + 3).
+- **Big ammo counter urgency wiring fix (#1142)**: `hud.rs` bug fix/gap:
+  #1134 added `ammo_t = t * ammo_pulse_urgency_scale(local.ammo,
+  local.weapon.mag_size)` and passed it to three low-ammo colour calls
+  (`ammo_bar_color_for_eased`, `ammo_sub_color_for`,
+  `weapon_slots_color_for`) but missed the fourth low-ammo colour call,
+  the big central ammo counter (`ammo_color_for`), which still received
+  raw `t`, so the big digits did not accelerate near an empty magazine
+  like the other three HUD elements. `update_hud`'s big ammo branch
+  (~lines 9293-9307) now calls `c.0 = ammo_color_for(local.reloading >
+  0.0, low_ammo, local.state.alive, ammo_t, &local.weapon.id);` (~lines
+  9300-9306; the phase argument at ~line 9304 was raw `t`), with the
+  comment updated: per-frame low-ammo pulse tempo accelerates near empty
+  via `ammo_t = t * ammo_pulse_urgency_scale` matching the ammo-panel
+  bar, subline and weapon slots, while the reloading amber and healthy
+  white branches ignore phase time. The `ammo_t` formula (~line 8907) and
+  the other three call sites are unchanged (bar ~line 8936, subline
+  ~line 9341, slots ~line 9374); all four pure colour helpers
+  (`ammo_color_for`, `ammo_sub_color_for`, `weapon_slots_color_for`,
+  `ammo_bar_color_for_eased`) still take raw `t` and are unchanged. Docs
+  and comments corrected from "three low-ammo pulsing elements" to all
+  four (big central ammo counter digits, ammo panel bar, ammo subline,
+  weapon slot strip) in the module header (~lines 177-184),
+  `AMMO_PULSE_RAD_PER_S` / `AMMO_LOW_PULSE_URGENT_SCALE` docs (~lines
+  1256-1277), `ammo_pulse_urgency_scale` docs (~lines 5460-5472), the
+  `update_hud` `ammo_t` comment (~lines 8901-8907) and the branch
+  comments. Test `ammo_urgency_accelerates_big_ammo_counter_phase`
+  (~line 28738: empty mag 0/30 at base rifle crest time `t = PI/2/7`,
+  `ammo_time = t * scale0` advances past raw `t` and the
+  `ammo_color_for(false, true, true, ..., "rifle")` colours differ by
+  `> 1e-3`; threshold 7/30 scale 1.0 gives bit-exact raw `t` and colour
+  parity; reloading and healthy/not-low branches ignore phase time with
+  parity vs raw `t`; deterministic repeated colour; per-weapon sanity
+  sniper/smg using each weapon's own crest rate) added (existing tests
+  unchanged); 1089 tests at merge (1088 baseline + 1).
+- **Dead reload-cue suppression (#1143)**: `game.rs` bug fix: after #1132
+  cleared the in-flight reload timer on death via `reloading_after_death`,
+  the unchanged `reload_transition` edge emitted `ReloadEnd` while dead (a
+  metal click on death; any stale alive-to-dead edge could too). Adds
+  documented public pure `reload_audio_transition(was_reloading: bool,
+  reloading: f32, alive: bool) -> Option<bool>` (~line 2557, right after
+  `reload_transition`): returns `None` when `!alive` (suppressing the
+  death-cancel cue and stale alive-to-dead edges), else
+  `reload_transition(was_reloading, reloading)` exactly, so alive reload
+  starts, natural completion, weapon-switch cancels and server
+  AmmoUpdate / WeaponState resyncs emit `ReloadStart` / `ReloadEnd` as
+  before. Pure deterministic; `reload_transition` unchanged (~line 2541).
+  `fixed_tick`'s reload audio block (~lines 2906-2911) matches
+  `reload_audio_transition(local.was_reloading, local.reloading,
+  local.state.alive)` to `SfxEvent::ReloadStart` / `SfxEvent::ReloadEnd` /
+  no-op; `local.was_reloading = local.reloading > 0.0;` (~line 2911) is
+  still unconditionally updated so death clears the flag and no phantom
+  `ReloadEnd` fires on respawn. `reloading_after_death` (~line 2850),
+  auto/manual reload starts, alive finish/cancel and server sync cues are
+  unchanged. Module header, `LocalPlayer.was_reloading` doc and
+  `reloading_after_death` / `fixed_tick` comments updated. Tests
+  `reload_audio_transition_suppresses_dead_cues` (~line 12097: alive edge
+  table start/in-progress/idle/end/NaN matches `reload_transition` and
+  expected edges; dead always `None` even for edges that are `Some` alive;
+  repeated determinism) and
+  `death_cancelled_reload_emits_no_audio_and_resets_was_flag` (~line
+  12136: dead in-flight reload 1.0 cleared to 0.0 emits `None`;
+  `was_reloading` resets false; next alive tick emits `None` no phantom
+  `ReloadEnd`; alive cancel and natural completion still emit
+  `Some(false)`; stale alive-to-dead edge suppressed) added (existing
+  tests unchanged); 1091 tests at merge (1089 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
