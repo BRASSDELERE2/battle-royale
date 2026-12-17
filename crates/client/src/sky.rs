@@ -329,7 +329,36 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// linear RGB), plus a baked warm glow toward `sun_dir`.
 /// Channels may exceed 1.0 near the sun (HDR vertex colour, tonemapped
 /// like the rest of the scene).
+///
+/// Non-finite inputs are sanitised before any colour math: a non-finite
+/// `dir` falls back to `Vec3::NEG_Z`, each non-finite `horizon` channel
+/// falls back to `0.0`, and a non-finite `sun_dir` falls back to the zero
+/// vector (producing no sun glow). Degenerate inputs therefore never
+/// produce NaN/Inf vertex colours.
 pub fn sky_color(dir: Vec3, sun_dir: Vec3, horizon: [f32; 3]) -> [f32; 4] {
+    let dir = if dir.is_finite() { dir } else { Vec3::NEG_Z };
+    let sun_dir = if sun_dir.is_finite() {
+        sun_dir
+    } else {
+        Vec3::ZERO
+    };
+    let horizon = [
+        if horizon[0].is_finite() {
+            horizon[0]
+        } else {
+            0.0
+        },
+        if horizon[1].is_finite() {
+            horizon[1]
+        } else {
+            0.0
+        },
+        if horizon[2].is_finite() {
+            horizon[2]
+        } else {
+            0.0
+        },
+    ];
     let y = dir.y.clamp(-1.0, 1.0);
     let base = if y >= 0.0 {
         if y < MID_SKY_Y {
@@ -1657,6 +1686,110 @@ mod tests {
         // Saturates at the 0.82x step.
         let deep = sky_color(Vec3::new(0.0, -1.0, 0.0), sun, HORIZON);
         assert!((luminance(deep) - luminance(at) * BELOW_HORIZON_DARKENING).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sky_color_guards_non_finite_direction() {
+        let expected = sky_color(Vec3::NEG_Z, Vec3::Y, HORIZON);
+        for dir in [
+            Vec3::new(f32::NAN, 0.5, -0.5),
+            Vec3::new(0.0, f32::INFINITY, 0.0),
+            Vec3::new(0.0, -0.5, f32::NEG_INFINITY),
+            Vec3::splat(f32::NAN),
+        ] {
+            let c = sky_color(dir, Vec3::Y, HORIZON);
+            assert!(
+                c.iter().all(|x| x.is_finite()),
+                "non-finite channel for dir {dir}: {c:?}"
+            );
+            assert_eq!(c[3], 1.0, "alpha for dir {dir}");
+            for i in 0..4 {
+                assert!(
+                    (c[i] - expected[i]).abs() < 1e-6,
+                    "channel {i} for dir {dir}: {} vs {}",
+                    c[i],
+                    expected[i]
+                );
+            }
+            let repeat = sky_color(dir, Vec3::Y, HORIZON);
+            assert_eq!(c, repeat, "non-deterministic result for dir {dir}");
+        }
+    }
+
+    #[test]
+    fn sky_color_guards_non_finite_horizon_channels() {
+        for channel in 0..3 {
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut horizon = HORIZON;
+                horizon[channel] = bad;
+                let mut sanitized = HORIZON;
+                sanitized[channel] = 0.0;
+                let c = sky_color(Vec3::NEG_Z, Vec3::Y, horizon);
+                let expected = sky_color(Vec3::NEG_Z, Vec3::Y, sanitized);
+                assert!(
+                    c.iter().all(|x| x.is_finite()),
+                    "non-finite channel for horizon[{channel}]={bad}: {c:?}"
+                );
+                assert_eq!(c[3], 1.0, "alpha for horizon[{channel}]={bad}");
+                for i in 0..4 {
+                    assert!(
+                        (c[i] - expected[i]).abs() < 1e-6,
+                        "channel {i} for horizon[{channel}]={bad}: {} vs {}",
+                        c[i],
+                        expected[i]
+                    );
+                }
+                let repeat = sky_color(Vec3::NEG_Z, Vec3::Y, horizon);
+                assert_eq!(
+                    c, repeat,
+                    "non-deterministic result for horizon[{channel}]={bad}"
+                );
+            }
+        }
+        let all_nan = sky_color(Vec3::NEG_Z, Vec3::Y, [f32::NAN; 3]);
+        let zeros = sky_color(Vec3::NEG_Z, Vec3::Y, [0.0; 3]);
+        assert!(all_nan.iter().all(|x| x.is_finite()));
+        assert_eq!(all_nan[3], 1.0);
+        for i in 0..4 {
+            assert!(
+                (all_nan[i] - zeros[i]).abs() < 1e-6,
+                "channel {i} for all-NaN horizon: {} vs {}",
+                all_nan[i],
+                zeros[i]
+            );
+        }
+        assert_eq!(
+            all_nan,
+            sky_color(Vec3::NEG_Z, Vec3::Y, [f32::NAN; 3]),
+            "non-deterministic all-NaN horizon result"
+        );
+    }
+
+    #[test]
+    fn sky_color_guards_non_finite_sun_direction() {
+        let expected = sky_color(Vec3::NEG_Z, Vec3::ZERO, HORIZON);
+        for sun in [
+            Vec3::splat(f32::NAN),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+        ] {
+            let c = sky_color(Vec3::NEG_Z, sun, HORIZON);
+            assert!(
+                c.iter().all(|x| x.is_finite()),
+                "non-finite channel for sun {sun}: {c:?}"
+            );
+            assert_eq!(c[3], 1.0, "alpha for sun {sun}");
+            for i in 0..4 {
+                assert!(
+                    (c[i] - expected[i]).abs() < 1e-6,
+                    "channel {i} for sun {sun}: {} vs {}",
+                    c[i],
+                    expected[i]
+                );
+            }
+            let repeat = sky_color(Vec3::NEG_Z, sun, HORIZON);
+            assert_eq!(c, repeat, "non-deterministic result for sun {sun}");
+        }
     }
 
     #[test]
