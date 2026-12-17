@@ -565,6 +565,14 @@ pub fn fog_breath_scale(t: f32) -> f32 {
     1.0 + FOG_BREATH_AMP * (t * FOG_BREATH_RAD_PER_S).sin()
 }
 
+/// Scale one sanitised non-negative finite fog endpoint by the positive
+/// finite breath factor `k`, capping an overflowing product at `f32::MAX`
+/// so the span stays finite and ordered. Normal products are bit-identical.
+/// Pure and deterministic.
+fn scaled_fog_bound(base: f32, k: f32) -> f32 {
+    (base * k).min(f32::MAX)
+}
+
 /// Breathing linear fog span derived from `(start, end)` at elapsed time `t`.
 /// Legacy raw helper kept unchanged for compatibility/tests; runtime
 /// `breathe_fog` uses [`fog_breath_span_eased`]. The base span is sanitised
@@ -572,7 +580,10 @@ pub fn fog_breath_scale(t: f32) -> f32 {
 /// below-start `end` clamps to the sanitised start, so the output is always
 /// finite, non-negative, and ordered `start <= end`. Both endpoints then
 /// scale together by [`fog_breath_scale`]`(t)`, keeping their ratio and
-/// ordering; non-finite `t` returns the sanitised base span unchanged.
+/// ordering; non-finite `t` returns the sanitised base span unchanged. Huge
+/// finite endpoints whose scaled product overflows are capped at `f32::MAX`
+/// so the returned span remains finite, non-negative, and ordered (never
+/// `inf` or NaN).
 #[allow(dead_code)] // legacy raw fog atmosphere helper kept for compatibility and tests; runtime uses fog_breath_span_eased
 pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
     let base_start = if start.is_finite() {
@@ -586,7 +597,10 @@ pub fn fog_breath_span(start: f32, end: f32, t: f32) -> (f32, f32) {
         base_start
     };
     let k = fog_breath_scale(t);
-    (base_start * k, base_end * k)
+    (
+        scaled_fog_bound(base_start, k),
+        scaled_fog_bound(base_end, k),
+    )
 }
 
 /// Synced breathing fog haze tint at elapsed time `t` seconds: per-channel
@@ -647,9 +661,11 @@ pub fn fog_breath_scale_eased(t: f32) -> f32 {
 /// finite, non-negative, and ordered `start <= end`), then both endpoints
 /// scale together by [`fog_breath_scale_eased`]`(t)`, preserving their ratio
 /// and ordering. Non-finite `t` returns the sanitised base span unchanged
-/// (the eased scale is exactly `1.0`). Matches the legacy raw
-/// [`fog_breath_span`] at crest, trough, and crossings while easing smoothly
-/// into and out of the extremes. Pure and deterministic.
+/// (the eased scale is exactly `1.0`). Huge finite endpoints whose scaled
+/// product overflows are capped at `f32::MAX` so the returned span remains
+/// finite, non-negative, and ordered (never `inf` or NaN). Matches the legacy
+/// raw [`fog_breath_span`] at crest, trough, and crossings while easing
+/// smoothly into and out of the extremes. Pure and deterministic.
 pub fn fog_breath_span_eased(start: f32, end: f32, t: f32) -> (f32, f32) {
     let base_start = if start.is_finite() {
         start.max(0.0)
@@ -662,7 +678,10 @@ pub fn fog_breath_span_eased(start: f32, end: f32, t: f32) -> (f32, f32) {
         base_start
     };
     let k = fog_breath_scale_eased(t);
-    (base_start * k, base_end * k)
+    (
+        scaled_fog_bound(base_start, k),
+        scaled_fog_bound(base_end, k),
+    )
 }
 
 /// Eased (cubic smoothstep) variant of [`fog_color_at`] driving the live fog
@@ -3619,6 +3638,177 @@ mod tests {
                 assert_eq!(b.to_bits(), d.to_bits());
             }
         }
+    }
+
+    #[test]
+    fn fog_breath_span_huge_finite_endpoints_stay_finite() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest_t = FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        let trough_t = -FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        assert!(fog_breath_scale(crest_t) > 1.0);
+        assert!(fog_breath_scale(trough_t) < 1.0);
+        let inputs = [
+            (f32::MAX, f32::MAX),
+            (f32::MAX / 2.0, f32::MAX),
+            (1.0e38, 2.0e38),
+            (3.0e38, 3.0e38),
+        ];
+        for (start, end) in inputs {
+            let (a, b) = fog_breath_span(start, end, crest_t);
+            assert!(
+                a.is_finite() && b.is_finite(),
+                "crest finite for {start},{end}: {a},{b}"
+            );
+            assert!(a >= 0.0 && b >= 0.0, "crest non-negative: {a},{b}");
+            assert!(a <= b, "crest ordered for {start},{end}: {a} <= {b}");
+            assert_eq!(
+                (a, b),
+                fog_breath_span(start, end, crest_t),
+                "crest deterministic for {start},{end}"
+            );
+            let (ta, tb) = fog_breath_span(start, end, trough_t);
+            assert!(
+                ta.is_finite() && tb.is_finite(),
+                "trough finite for {start},{end}: {ta},{tb}"
+            );
+            assert!(ta >= 0.0 && tb >= 0.0, "trough non-negative: {ta},{tb}");
+            assert!(ta <= tb, "trough ordered for {start},{end}: {ta} <= {tb}");
+            assert_eq!(
+                (ta, tb),
+                fog_breath_span(start, end, trough_t),
+                "trough deterministic for {start},{end}"
+            );
+        }
+        assert_eq!(
+            fog_breath_span(f32::MAX, f32::MAX, crest_t),
+            (f32::MAX, f32::MAX)
+        );
+        let (s, e) = fog_breath_span(f32::MAX / 2.0, f32::MAX, crest_t);
+        assert!(s.is_finite() && (0.0..f32::MAX).contains(&s));
+        assert_eq!(e, f32::MAX);
+        let (s3, e3) = fog_breath_span(3.0e38, 3.0e38, crest_t);
+        assert!(s3.is_finite() && e3.is_finite() && s3 >= 0.0 && s3 <= e3);
+    }
+
+    #[test]
+    fn fog_breath_span_eased_huge_finite_endpoints_stay_finite() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest_t = FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        let trough_t = -FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        assert!(fog_breath_scale_eased(crest_t) > 1.0);
+        assert!(fog_breath_scale_eased(trough_t) < 1.0);
+        let inputs = [
+            (f32::MAX, f32::MAX),
+            (f32::MAX / 2.0, f32::MAX),
+            (1.0e38, 2.0e38),
+            (3.0e38, 3.0e38),
+        ];
+        for (start, end) in inputs {
+            let (a, b) = fog_breath_span_eased(start, end, crest_t);
+            assert!(
+                a.is_finite() && b.is_finite(),
+                "eased crest finite for {start},{end}: {a},{b}"
+            );
+            assert!(a >= 0.0 && b >= 0.0, "eased crest non-negative: {a},{b}");
+            assert!(a <= b, "eased crest ordered for {start},{end}: {a} <= {b}");
+            assert_eq!(
+                (a, b),
+                fog_breath_span_eased(start, end, crest_t),
+                "eased crest deterministic for {start},{end}"
+            );
+            let (ta, tb) = fog_breath_span_eased(start, end, trough_t);
+            assert!(
+                ta.is_finite() && tb.is_finite(),
+                "eased trough finite for {start},{end}: {ta},{tb}"
+            );
+            assert!(
+                ta >= 0.0 && tb >= 0.0,
+                "eased trough non-negative: {ta},{tb}"
+            );
+            assert!(
+                ta <= tb,
+                "eased trough ordered for {start},{end}: {ta} <= {tb}"
+            );
+            assert_eq!(
+                (ta, tb),
+                fog_breath_span_eased(start, end, trough_t),
+                "eased trough deterministic for {start},{end}"
+            );
+        }
+        assert_eq!(
+            fog_breath_span_eased(f32::MAX, f32::MAX, crest_t),
+            (f32::MAX, f32::MAX)
+        );
+        let (a, b) = fog_breath_span_eased(1.0e38, 2.0e38, crest_t);
+        assert!(a.is_finite() && b.is_finite() && a >= 0.0 && a <= b);
+        assert!(a > 0.0 && a < f32::MAX && b > 0.0 && b < f32::MAX);
+        let (ca, cb) = fog_breath_span_eased(1.0e38, f32::MAX, crest_t);
+        assert!(ca.is_finite() && (0.0..f32::MAX).contains(&ca));
+        assert_eq!(cb, f32::MAX);
+        let (ta, tb) = fog_breath_span_eased(1.0e38, 2.0e38, trough_t);
+        assert!(ta.is_finite() && tb.is_finite() && ta >= 0.0 && ta <= tb);
+        let (ls, le) = fog_breath_span(10.0, 100.0, crest_t);
+        let (es, ee) = fog_breath_span_eased(10.0, 100.0, crest_t);
+        assert!(
+            (es - ls).abs() < 1e-4,
+            "eased/legacy crest start {es} vs {ls}"
+        );
+        assert!(
+            (ee - le).abs() < 1e-4,
+            "eased/legacy crest end {ee} vs {le}"
+        );
+    }
+
+    #[test]
+    fn fog_breath_span_normal_values_and_sanitization_unchanged() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let crest_t = FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        let trough_t = -FRAC_PI_2 / FOG_BREATH_RAD_PER_S;
+        for (start, end) in [(10.0, 100.0), (0.0, 150.0), (60.0, 60.0)] {
+            for t in [0.0, 0.5, crest_t, trough_t] {
+                let k = fog_breath_scale(t);
+                let (a, b) = fog_breath_span(start, end, t);
+                assert!(
+                    (a - start * k).abs() < 1e-4,
+                    "start legacy formula {start},{end} t={t}: {a}"
+                );
+                assert!(
+                    (b - end * k).abs() < 1e-4,
+                    "end legacy formula {start},{end} t={t}: {b}"
+                );
+                assert!(a.is_finite() && b.is_finite() && a >= 0.0 && a <= b);
+                assert_eq!((a, b), fog_breath_span(start, end, t));
+            }
+        }
+        let k = fog_breath_scale(crest_t);
+        let (nan_start_a, nan_start_b) = fog_breath_span(f32::NAN, 10.0, crest_t);
+        assert_eq!(nan_start_a, 0.0);
+        assert!((nan_start_b - 10.0 * k).abs() < 1e-4);
+
+        let (nan_end_a, nan_end_b) = fog_breath_span(10.0, f32::NAN, crest_t);
+        assert!((nan_end_a - 10.0 * k).abs() < 1e-4);
+        assert_eq!(nan_end_b, nan_end_a);
+
+        let (neg_start_a, neg_start_b) = fog_breath_span(-5.0, 10.0, 0.0);
+        assert_eq!(neg_start_a, 0.0);
+        assert_eq!(neg_start_b, 10.0);
+
+        let (neg_end_a, neg_end_b) = fog_breath_span(60.0, -1.0, 0.0);
+        assert_eq!((neg_end_a, neg_end_b), (60.0, 60.0));
+
+        for (start, end) in [(f32::MAX, f32::MAX), (f32::MAX / 2.0, f32::MAX)] {
+            for bad_t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let (a, b) = fog_breath_span(start, end, bad_t);
+                assert_eq!((a, b), (start, end), "non-finite t={bad_t}");
+            }
+        }
+        assert_eq!(
+            fog_breath_span(f32::MAX, f32::MAX, f32::NAN),
+            (f32::MAX, f32::MAX)
+        );
     }
 
     #[test]
