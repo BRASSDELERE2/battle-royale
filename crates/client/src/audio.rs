@@ -361,12 +361,19 @@ impl SfxEvent {
     }
 
     /// Whether variation (pitch/gain jitter) applies: frequent one-shots
-    /// only, not loops or stingers (plan Variation rules).
+    /// only, not loops, stingers, or critical alert cues
+    /// (`VictoryStinger`, `DefeatStinger`, `Countdown`, `LowHealth`,
+    /// `ZoneWarning`), which must stay immediately recognisable with exact
+    /// neutral pitch/gain and variant 0 so repeated warnings sound identical.
     pub fn takes_variation(&self) -> bool {
         !self.is_looping()
             && !matches!(
                 self,
-                SfxEvent::VictoryStinger | SfxEvent::DefeatStinger | SfxEvent::Countdown
+                SfxEvent::VictoryStinger
+                    | SfxEvent::DefeatStinger
+                    | SfxEvent::Countdown
+                    | SfxEvent::LowHealth
+                    | SfxEvent::ZoneWarning
             )
     }
 
@@ -982,6 +989,10 @@ pub struct Variation {
 
 /// Stateful variation tracker: guarantees the same `(pitch, gain)` pair is
 /// never returned twice in a row for the same event (plan Variation rules).
+/// Events where [`SfxEvent::takes_variation`] is false (loops, stingers,
+/// countdown, and the critical alert cues `LowHealth`/`ZoneWarning`) bypass
+/// the tracker entirely: they return exact neutral variation (pitch 1.0,
+/// gain 0.0 dB, variant 0) without consuming RNG or updating history.
 #[derive(Debug, Default)]
 pub struct VariationTracker {
     last: HashMap<SfxEvent, (f32, f32)>,
@@ -992,6 +1003,10 @@ impl VariationTracker {
         Self::default()
     }
 
+    /// Resolve the next variation for `event`. Non-varying events return
+    /// neutral variation and leave `rng_state` (and the no-repeat history)
+    /// untouched; all other events sample pitch/gain/variant and record the
+    /// pitch/gain pair so it does not repeat back-to-back.
     pub fn next(&mut self, event: &SfxEvent, rng_state: &mut u64) -> Variation {
         if *event == SfxEvent::MenuMusicLoop || !event.takes_variation() {
             return Variation {
@@ -2825,6 +2840,107 @@ mod tests {
         let mut s = 7u64;
         let v = tracker.next(&SfxEvent::MenuMusicLoop, &mut s);
         assert_eq!((v.pitch_mult, v.gain_db), (1.0, 0.0));
+    }
+
+    #[test]
+    fn critical_alert_cues_skip_variation() {
+        let seed = 0x1234_5678u64;
+        for (ev, expected_priority) in [
+            (SfxEvent::LowHealth, Priority::Critical),
+            (SfxEvent::ZoneWarning, Priority::High),
+        ] {
+            assert!(!ev.takes_variation(), "alert cue {ev:?} took variation");
+            assert!(!ev.is_looping(), "alert cue {ev:?} must stay one-shot");
+            assert_eq!(ev.base_priority(), expected_priority);
+
+            let mut tracker = VariationTracker::new();
+            let mut state = seed;
+            let first = tracker.next(&ev, &mut state);
+            assert_eq!(first.pitch_mult, 1.0);
+            assert_eq!(first.gain_db, 0.0);
+            assert_eq!(first.variant, 0);
+            assert_eq!(state, seed, "alert cue {ev:?} consumed RNG");
+
+            let second = tracker.next(&ev, &mut state);
+            assert_eq!(second, first);
+            assert_eq!(second.pitch_mult, 1.0);
+            assert_eq!(second.gain_db, 0.0);
+            assert_eq!(second.variant, 0);
+            assert_eq!(state, seed, "repeated alert cue {ev:?} consumed RNG");
+        }
+
+        // Contrast: an ordinary one-shot still takes variation.
+        let ev = footstep(Surface::Wood, true);
+        assert!(ev.takes_variation());
+        let mut state = seed;
+        let v = VariationTracker::new().next(&ev, &mut state);
+        assert!(
+            (0.95..=1.05).contains(&v.pitch_mult),
+            "pitch {}",
+            v.pitch_mult
+        );
+        assert!((-1.0..=1.0).contains(&v.gain_db), "gain {}", v.gain_db);
+        assert!(v.variant < 5);
+    }
+
+    #[test]
+    fn variation_tracker_keeps_alert_cues_consistent() {
+        let wood = footstep(Surface::Wood, true);
+        let mut tracker = VariationTracker::new();
+        let mut state = 0x0BAD_F00Du64;
+        for _ in 0..3 {
+            let _ = tracker.next(&wood, &mut state);
+        }
+        let seeded_state = state;
+        assert_ne!(seeded_state, 0x0BAD_F00Du64);
+
+        for ev in [SfxEvent::LowHealth, SfxEvent::ZoneWarning] {
+            let v = tracker.next(&ev, &mut state);
+            assert_eq!(
+                (v.pitch_mult, v.gain_db, v.variant),
+                (1.0, 0.0, 0),
+                "alert cue {ev:?} must stay neutral"
+            );
+            assert_eq!(state, seeded_state, "alert cue {ev:?} must not consume RNG");
+        }
+
+        // A following footstep still varies normally.
+        let after = tracker.next(&wood, &mut state);
+        assert!(wood.takes_variation());
+        assert!(
+            (0.95..=1.05).contains(&after.pitch_mult),
+            "pitch {}",
+            after.pitch_mult
+        );
+        assert!(
+            (-1.0..=1.0).contains(&after.gain_db),
+            "gain {}",
+            after.gain_db
+        );
+        assert!(after.variant < 5);
+        assert_ne!(state, seeded_state);
+
+        // Determinism: identical seed + event sequence -> identical output.
+        let sequence = [
+            SfxEvent::LowHealth,
+            SfxEvent::ZoneWarning,
+            wood,
+            SfxEvent::LowHealth,
+            wood,
+            SfxEvent::ZoneWarning,
+        ];
+        let mut trackers = [VariationTracker::new(), VariationTracker::new()];
+        let mut states = [0xDEAD_BEEFu64; 2];
+        for ev in &sequence {
+            let va = trackers[0].next(ev, &mut states[0]);
+            let vb = trackers[1].next(ev, &mut states[1]);
+            assert_eq!(va.pitch_mult.to_bits(), vb.pitch_mult.to_bits());
+            assert_eq!(va.gain_db.to_bits(), vb.gain_db.to_bits());
+            assert_eq!(va.variant, vb.variant);
+            assert_eq!(va, vb);
+            assert_eq!(states[0], states[1]);
+        }
+        assert_eq!(states[0], states[1]);
     }
 
     #[test]
