@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1143)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1145)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9517,7 +9517,8 @@
   fullscreen, F12 screenshot), lines 0-2, fixed gamepad lines 4-5 and the
   final gfx line 6 are byte-identical. Module header help-overlay docs
   (~lines 61-72) updated; `help_toggle_requested`, `update_hud`, overlay
-  spawn node and gameplay unchanged. Existing tests
+  spawn node and gameplay unchanged (the help toggle is later menu-gated
+  via `help_toggle_in_game` in #1145). Existing tests
   `help_text_mentions_fullscreen_key` (~line 22937) and
   `help_overlay_text_lists_gamepad_controls` (~line 22999) pass unchanged;
   test `help_overlay_text_mentions_gamepad_pointer_lock` (~line 23068:
@@ -9629,6 +9630,38 @@
   `ReloadEnd`; alive cancel and natural completion still emit
   `Some(false)`; stale alive-to-dead edge suppressed) added (existing
   tests unchanged); 1091 tests at merge (1089 baseline + 2).
+- **Help overlay toggle gated to gameplay (#1145)**: `hud.rs` bug fix:
+  `update_hud` fed the combined `help_toggle_requested(key_help,
+  pad_start)` (keyboard help key or gamepad Start just-pressed) straight
+  into `hud.help_visible = !hud.help_visible` even while a menu screen was
+  open. HUD panels are hidden by the menu gate while any menu is open, so
+  pressing H or gamepad Start in a menu invisibly flipped `help_visible`,
+  and closing the menu then unexpectedly revealed (or failed to reveal)
+  the help overlay; gamepad Start is documented as help only during
+  gameplay. Adds documented public pure
+  `help_toggle_in_game(key_help: bool, pad_start: bool, menu_open: bool)
+  -> bool` (~lines 3351-3363, right after `help_toggle_requested`):
+  returns `!menu_open && help_toggle_requested(key_help, pad_start)`, so
+  any open menu suppresses the toggle completely while gameplay matches
+  `help_toggle_requested` exactly; combining inputs through that helper
+  keeps it runtime-used. `update_hud` (~line 8481) now wires `if
+  help_toggle_in_game(keys.just_pressed(bindings.help), pad_start,
+  menu_open) { hud.help_visible = !hud.help_visible; }`, with `menu_open`
+  computed at ~lines 8445-8447 as `menu.as_deref().is_some_and(|m| m.screen
+  != crate::menu::MenuScreen::Hidden)`. While a menu is open the existing
+  `help_visible` is preserved (hidden by the menu gate, restored as-is on
+  close) with no hidden state flip; `help_toggle_requested` (~line 3347),
+  help text/scoreboard/F10/debug systems are unchanged. Module header docs
+  (~lines 61-65) and nearby gamepad-edge/toggle comments (~lines 8451-8455,
+  8477-8480) updated for the gameplay-only gate. Test
+  `help_toggle_blocked_while_menu_open` (~line 15568, right after existing
+  `gamepad_start_toggles_help_overlay_request` ~line 15532: all four
+  (key, Start) pairs suppressed with `menu_open` true, gameplay parity
+  with `help_toggle_requested` and exact truth table, determinism,
+  runtime-mirroring state simulation where menu-open Start/H leave help
+  false, gameplay Start opens, menu-open Start preserves open state and
+  gameplay H closes) added; existing `gamepad_start_toggles_help_overlay_
+  request` unchanged; 1092 tests at merge (1091 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
