@@ -58,7 +58,11 @@
 //! `vignette_rgba_eased` twins and the legacy linear [`vignette_alpha`] /
 //! [`vignette_red_tint`] / `vignette_rgba` helpers stay unchanged for
 //! compatibility and tests), weapon equip toast, death
-//! screen, F1 debug, help overlay (toggled only during gameplay — with no
+//! screen, F1 debug (toggled by the rebindable debug key only during
+//! gameplay — with no menu screen open — via [`debug_toggle_in_game`], so
+//! presses while a menu is open never flip the hidden debug state and the
+//! existing visibility is preserved as-is when the menu closes), help overlay
+//! (toggled only during gameplay — with no
 //! menu screen open — by the rebindable help key or gamepad Start
 //! just-pressed, combining inputs via [`help_toggle_requested`] and gating
 //! on the menu state via [`help_toggle_in_game`] so presses while a menu is
@@ -3360,6 +3364,21 @@ pub fn help_toggle_requested(key_help: bool, pad_start: bool) -> bool {
 /// menu gate and restored as-is when the menu closes). Pure and deterministic.
 pub fn help_toggle_in_game(key_help: bool, pad_start: bool, menu_open: bool) -> bool {
     !menu_open && help_toggle_requested(key_help, pad_start)
+}
+
+/// Menu-gated debug overlay toggle used by `update_hud`: the debug overlay
+/// (default key F1, rebindable) toggles only during gameplay, i.e. when no
+/// menu screen is open. Fixes the bug where pressing the debug key while the
+/// pause/main/settings menu was open invisibly flipped `hud.debug_visible`
+/// (the overlay itself is hidden by the menu gate), so closing the menu
+/// unexpectedly revealed (or failed to reveal) the debug overlay. Suppresses
+/// the request completely while `menu_open` is true; `update_hud` flips
+/// `hud.debug_visible` only when this returns true, so while a menu is open
+/// the existing visibility is preserved (hidden by the menu gate and restored
+/// as-is when the menu closes) and with no menu open the result matches the
+/// raw key edge exactly. Pure and deterministic.
+pub fn debug_toggle_in_game(key_debug: bool, menu_open: bool) -> bool {
+    !menu_open && key_debug
 }
 
 /// Finite, non-negative display value: NaN, infinities and negatives
@@ -8176,7 +8195,8 @@ fn spawn_hud(mut commands: Commands) {
         Color::srgb(0.75, 0.9, 1.0),
     );
     commands.entity(e).insert(StatusText);
-    // Top-right: debug overlay (F1) + kill feed under it.
+    // Top-right: debug overlay (F1; toggled by the rebindable debug key only
+    // during gameplay — no open menu) + kill feed under it.
     let e = text_node(
         &mut commands,
         "debug",
@@ -8471,7 +8491,10 @@ fn update_hud(
             Visibility::Inherited
         };
     }
-    if keys.just_pressed(bindings.debug) {
+    // Debug overlay toggled by the rebindable debug key (default F1) only
+    // during gameplay: gated to no open menu via `debug_toggle_in_game`, so
+    // pressing it while a menu is open does not flip `hud.debug_visible`.
+    if debug_toggle_in_game(keys.just_pressed(bindings.debug), menu_open) {
         hud.debug_visible = !hud.debug_visible;
     }
     // Help overlay toggled by the rebindable help key or gamepad Start
@@ -15633,6 +15656,97 @@ mod tests {
             help_visible = !help_visible;
         }
         assert!(!help_visible, "gameplay help key closes help");
+    }
+
+    #[test]
+    fn debug_toggle_blocked_while_menu_open() {
+        // Truth table: debug toggle fires only with the key pressed and no
+        // menu open.
+        assert!(!debug_toggle_in_game(false, false), "no key, no menu");
+        assert!(!debug_toggle_in_game(true, true), "key in menu suppressed");
+        assert!(!debug_toggle_in_game(false, true), "no key in menu");
+        assert!(debug_toggle_in_game(true, false), "key during gameplay");
+        // Exhaustive gameplay parity and menu suppression for both key values.
+        for key in [false, true] {
+            assert_eq!(
+                debug_toggle_in_game(key, false),
+                key,
+                "gameplay parity with the raw key edge: key={key}"
+            );
+            assert!(
+                !debug_toggle_in_game(key, true),
+                "menu open must suppress debug toggle: key={key}"
+            );
+            // Deterministic: repeated calls agree for every input pair.
+            for _ in 0..4 {
+                for menu_open in [false, true] {
+                    assert_eq!(
+                        debug_toggle_in_game(key, menu_open),
+                        debug_toggle_in_game(key, menu_open),
+                        "key={key} menu_open={menu_open}"
+                    );
+                }
+            }
+        }
+        // Mirrors runtime
+        // `if debug_toggle_in_game(..) { hud.debug_visible = !.. }`, starting
+        // from both the true default and a previously hidden overlay.
+        for initial in [true, false] {
+            let mut debug_visible = initial;
+            // Menu open: a debug press is ignored (no hidden state flip).
+            if debug_toggle_in_game(true, true) {
+                debug_visible = !debug_visible;
+            }
+            assert_eq!(
+                debug_visible, initial,
+                "menu-open debug press must not flip state: initial={initial}"
+            );
+            // Two menu-open presses also leave the state unchanged (no
+            // hidden double-flip toggling).
+            if debug_toggle_in_game(true, true) {
+                debug_visible = !debug_visible;
+            }
+            if debug_toggle_in_game(true, true) {
+                debug_visible = !debug_visible;
+            }
+            assert_eq!(
+                debug_visible, initial,
+                "two menu-open debug presses must not toggle: initial={initial}"
+            );
+            // Contrast: the old ungated `if keys.just_pressed(debug)` toggle
+            // flipped unconditionally, including while in the menu.
+            let mut ungated = initial;
+            ungated = !ungated;
+            assert_eq!(
+                ungated, !initial,
+                "ungated toggle flips during menu: initial={initial}"
+            );
+            // Gameplay debug press flips the overlay.
+            if debug_toggle_in_game(true, false) {
+                debug_visible = !debug_visible;
+            }
+            assert_eq!(
+                debug_visible, !initial,
+                "gameplay debug press flips state: initial={initial}"
+            );
+            // Menu-open press preserves the existing visibility while hidden
+            // by the menu gate.
+            if debug_toggle_in_game(true, true) {
+                debug_visible = !debug_visible;
+            }
+            assert_eq!(
+                debug_visible, !initial,
+                "menu-open press preserves existing visibility: initial={initial}"
+            );
+            // Menu closed: restored as-is, then gameplay press flips back.
+            if debug_toggle_in_game(true, false) {
+                debug_visible = !debug_visible;
+            }
+            assert_eq!(
+                debug_visible, initial,
+                "gameplay debug press flips back: initial={initial}"
+            );
+        }
     }
 
     #[test]
