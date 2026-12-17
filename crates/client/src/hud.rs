@@ -148,8 +148,12 @@
 //!   the authoritative counts; reload duration from the weapon def). In a
 //!   live match, while the local player is alive, not reloading, and the
 //!   magazine is low (at or below a quarter, at least 1), the ammo subline
-//!   also appends `" | R: RELOAD"` ([`ammo_reload_hint`]) so the pulsing red
-//!   counter tells new players which key reloads. The subline colour keys off
+//!   also appends `" | R: RELOAD"` on keyboard-only setups and
+//!   `" | R / X: RELOAD"` when a controller is connected (gamepad West/X
+//!   reload from #1099), via [`ammo_reload_hint_for`], so the pulsing red
+//!   counter tells new players which key or button reloads (the unchanged
+//!   [`ammo_reload_hint`] stays for compatibility/tests and backs the new
+//!   helper). The subline colour keys off
 //!   the same ammo state ([`ammo_sub_color`] / [`ammo_sub_color_for`]): warm
 //!   amber [`AMMO_RELOAD_COLOR`] while reloading, the same red-orange
 //!   low-ammo pulse while alive on a low magazine, and otherwise the resting
@@ -734,6 +738,7 @@
 //!   [`nameplate_far_alpha_eased`] (legacy linear [`nameplate_far_alpha`]
 //!   kept for compatibility and tests).
 
+use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
@@ -7205,6 +7210,31 @@ pub fn ammo_reload_hint(live: bool, reloading: bool, low_ammo: bool, alive: bool
     }
 }
 
+/// Ammo-subline reload suffix that also accounts for a connected controller.
+/// Delegates the guard to unchanged [`ammo_reload_hint`]: the keyboard-only
+/// hint (`" | R: RELOAD"`) is unchanged when no gamepad is connected, while a
+/// connected controller (`gamepad_connected`) also shows the gamepad West
+/// (Xbox X) manual reload binding as `" | R / X: RELOAD"`. Returns empty when
+/// the [`ammo_reload_hint`] conditions are not met (not live, dead, already
+/// reloading, or magazine not low) for both input devices. Deterministic pure.
+pub fn ammo_reload_hint_for(
+    live: bool,
+    reloading: bool,
+    low_ammo: bool,
+    alive: bool,
+    gamepad_connected: bool,
+) -> &'static str {
+    let base = ammo_reload_hint(live, reloading, low_ammo, alive);
+    if base.is_empty() {
+        return base;
+    }
+    if gamepad_connected {
+        " | R / X: RELOAD"
+    } else {
+        base
+    }
+}
+
 /// Single-line HUD weapon-slot strip for the owned weapons in slot order:
 /// each slot is `{slot} {NAME} {ammo}` with a 1-based slot number, the
 /// weapon name trimmed and upper-cased (falling back to the trimmed and
@@ -8172,6 +8202,11 @@ fn update_hud(
     quality: Option<Res<crate::render::QualitySettings>>,
     audio: Option<Res<crate::audio::AudioSettings>>,
     audio_stats: Option<Res<crate::audio::AudioStats>>,
+    // Presence check only: `ammo_reload_hint_for` appends the gamepad
+    // West/X reload binding to the ammo subline when a controller is
+    // connected. Headless/test Apps with no gamepad entity see an empty
+    // query. Read-only, so it needs no ParamSet.
+    gamepads: Query<&Gamepad>,
     // Panels + text rows both fetch Visibility mutably -> ParamSet.
     // The crosshair ticks join in for the same reason (Node/BackgroundColor
     // are also touched by `fills`, so they need disjoint access).
@@ -8908,6 +8943,12 @@ fn update_hud(
         )
     });
     let ammo_line: Option<String> = refresh.then(|| format!("{}", local.ammo));
+    // Controller presence is sampled once before the closure (read-only
+    // query): keyboard-only setups keep `" | R: RELOAD"`, while a connected
+    // controller gets `" | R / X: RELOAD"` (gamepad West/X manual reload from
+    // #1099) via `ammo_reload_hint_for`, which applies the unchanged
+    // `ammo_reload_hint` live/alive/not-reloading/low-ammo guard.
+    let gamepad_connected = gamepads.iter().next().is_some();
     let ammo_sub: Option<String> = refresh.then(|| {
         let mut sub = if local.reloading > 0.0 {
             format!("RELOADING {:.1}s", local.reloading)
@@ -8918,11 +8959,12 @@ fn update_hud(
                 local.weapon.name.to_uppercase()
             )
         };
-        sub.push_str(ammo_reload_hint(
+        sub.push_str(ammo_reload_hint_for(
             local.lobby_state == 2,
             local.reloading > 0.0,
             low_ammo,
             local.state.alive,
+            gamepad_connected,
         ));
         if !local.interact_prompt.is_empty() {
             sub.push('\n');
@@ -24236,6 +24278,52 @@ mod tests {
         assert_eq!(ammo_reload_hint(true, false, true, false), "");
         assert_eq!(ammo_reload_hint(false, false, true, true), "");
         assert_eq!(ammo_reload_hint(true, false, false, true), "");
+    }
+
+    #[test]
+    fn ammo_reload_hint_for_shows_gamepad_x_only_when_connected() {
+        let hint = " | R: RELOAD";
+        let pad_hint = " | R / X: RELOAD";
+        // Active condition with no controller: exact legacy keyboard hint.
+        let key_only = ammo_reload_hint_for(true, false, true, true, false);
+        assert_eq!(key_only, " | R: RELOAD");
+        assert_eq!(key_only, hint);
+        assert_eq!(key_only, ammo_reload_hint(true, false, true, true));
+        // Active condition with a controller: also advertise gamepad West/X.
+        let with_pad = ammo_reload_hint_for(true, false, true, true, true);
+        assert_eq!(with_pad, " | R / X: RELOAD");
+        assert_eq!(with_pad, pad_hint);
+        assert_ne!(with_pad, key_only);
+        assert!(with_pad.contains('X'));
+        // Deterministic: repeated calls return the same suffix.
+        assert_eq!(
+            with_pad,
+            ammo_reload_hint_for(true, false, true, true, true)
+        );
+        assert_eq!(
+            key_only,
+            ammo_reload_hint_for(true, false, true, true, false)
+        );
+        // Every inactive case stays empty for both input devices.
+        for (live, reloading, low_ammo, alive) in [
+            (false, false, true, true),
+            (true, true, true, true),
+            (true, false, true, false),
+            (true, false, false, true),
+        ] {
+            let expected = ammo_reload_hint(live, reloading, low_ammo, alive);
+            assert_eq!(expected, "");
+            let no_pad = ammo_reload_hint_for(live, reloading, low_ammo, alive, false);
+            let with_pad = ammo_reload_hint_for(live, reloading, low_ammo, alive, true);
+            assert_eq!(no_pad, "");
+            assert_eq!(with_pad, "");
+            assert_eq!(no_pad, expected);
+            assert_eq!(with_pad, expected);
+        }
+        // Controller hint adds " / X" (+4 chars) and both stay single-line ASCII.
+        assert_eq!(pad_hint.len(), hint.len() + 4);
+        assert!(hint.is_ascii() && !hint.contains('\n') && !hint.contains('\r'));
+        assert!(pad_hint.is_ascii() && !pad_hint.contains('\n') && !pad_hint.contains('\r'));
     }
 
     #[test]
