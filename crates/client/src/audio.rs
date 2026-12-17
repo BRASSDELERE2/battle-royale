@@ -851,14 +851,21 @@ impl AudioWorld {
 }
 
 /// Pure occlusion test against any [`WorldQuery`] (DDA ray source->listener).
+/// Returns false without calling the raycast when either endpoint is
+/// non-finite or when the segment length is non-finite (including overflow),
+/// or shorter than 0.5 m. A raycast hit with a non-finite distance is treated
+/// as unoccluded rather than trusted.
 pub fn is_occluded(world: &dyn WorldQuery, source: Vec3, listener: Vec3) -> bool {
+    if !source.is_finite() || !listener.is_finite() {
+        return false;
+    }
     let delta = listener - source;
     let dist = delta.length();
-    if dist < 0.5 {
+    if !dist.is_finite() || dist < 0.5 {
         return false;
     }
     match world.raycast(source, delta / dist, dist) {
-        Some(hit) => hit.dist > 0.25 && hit.dist < dist - 0.25,
+        Some(hit) => hit.dist.is_finite() && hit.dist > 0.25 && hit.dist < dist - 0.25,
         None => false,
     }
 }
@@ -3070,6 +3077,131 @@ mod tests {
         let mgr = SpatialVoiceManager::default();
         assert!((mgr.current_duck() - duck_gain_eased(mgr.loud_recent())).abs() < 1e-6);
         assert_eq!(mgr.current_duck(), 1.0);
+    }
+
+    #[test]
+    fn is_occluded_guards_non_finite_endpoints_without_raycast() {
+        struct CountingWorld(Cell<usize>);
+        impl WorldQuery for CountingWorld {
+            fn is_solid(&self, _voxel: IVec3) -> bool {
+                false
+            }
+
+            fn raycast(&self, _origin: Vec3, _dir: Vec3, _max_dist: f32) -> Option<shared::RayHit> {
+                self.0.set(self.0.get() + 1);
+                None
+            }
+        }
+
+        let world = CountingWorld(Cell::new(0));
+        let finite = Vec3::new(1.0, 2.08, 3.0);
+        let bad = [
+            Vec3::splat(f32::NAN),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 1.9),
+        ];
+        for endpoint in bad {
+            assert!(!is_occluded(&world, endpoint, finite));
+            assert!(!is_occluded(&world, finite, endpoint));
+        }
+        assert_eq!(world.0.get(), 0);
+    }
+
+    #[test]
+    fn is_occluded_skips_short_and_overflowing_segments() {
+        struct CountingWorld(Cell<usize>);
+        impl WorldQuery for CountingWorld {
+            fn is_solid(&self, _voxel: IVec3) -> bool {
+                false
+            }
+
+            fn raycast(&self, _origin: Vec3, _dir: Vec3, _max_dist: f32) -> Option<shared::RayHit> {
+                self.0.set(self.0.get() + 1);
+                None
+            }
+        }
+
+        let world = CountingWorld(Cell::new(0));
+        let origin = Vec3::new(0.0, 1.6, 0.0);
+
+        assert!(!is_occluded(&world, origin, origin));
+        assert!(!is_occluded(
+            &world,
+            origin,
+            origin + Vec3::new(0.25, 0.0, 0.0)
+        ));
+        assert!(!is_occluded(
+            &world,
+            origin,
+            origin + Vec3::new(0.49, 0.0, 0.0)
+        ));
+        assert_eq!(world.0.get(), 0);
+
+        let far_a = Vec3::new(-3.0e38, 0.0, 0.0);
+        let far_b = Vec3::new(3.0e38, 0.0, 0.0);
+        assert!(!(far_b - far_a).length().is_finite());
+        assert!(!is_occluded(&world, far_a, far_b));
+        assert_eq!(world.0.get(), 0);
+
+        let normal = origin + Vec3::new(10.0, 0.0, 0.0);
+        assert!(!is_occluded(&world, origin, normal));
+        assert_eq!(world.0.get(), 1);
+    }
+
+    #[test]
+    fn is_occluded_hit_margins_and_non_finite_hit_guard() {
+        struct FixedHitWorld {
+            hit_dist: Cell<f32>,
+            max_dist: Cell<f32>,
+        }
+        impl WorldQuery for FixedHitWorld {
+            fn is_solid(&self, _voxel: IVec3) -> bool {
+                false
+            }
+
+            fn raycast(&self, _origin: Vec3, _dir: Vec3, max_dist: f32) -> Option<shared::RayHit> {
+                self.max_dist.set(max_dist);
+                Some(shared::RayHit {
+                    point: Vec3::ZERO,
+                    normal: Vec3::NEG_X,
+                    dist: self.hit_dist.get(),
+                    voxel: IVec3::ZERO,
+                    palette: 1,
+                    no_grapple: false,
+                })
+            }
+        }
+
+        let world = FixedHitWorld {
+            hit_dist: Cell::new(0.0),
+            max_dist: Cell::new(0.0),
+        };
+        let source = Vec3::ZERO;
+        let listener = Vec3::new(10.0, 0.0, 0.0);
+        let cases = [
+            (0.2f32, false),
+            (0.25, false),
+            (0.26, true),
+            (9.74, true),
+            (9.75, false),
+            (9.8, false),
+            (f32::NAN, false),
+            (f32::INFINITY, false),
+            (f32::NEG_INFINITY, false),
+        ];
+        for (hit_dist, expected) in cases {
+            world.hit_dist.set(hit_dist);
+            assert_eq!(
+                is_occluded(&world, source, listener),
+                expected,
+                "hit_dist {hit_dist}"
+            );
+            let recorded = world.max_dist.get();
+            assert!(
+                (recorded - 10.0).abs() < 1e-4,
+                "max_dist {recorded} for hit_dist {hit_dist}"
+            );
+        }
     }
 
     #[test]
