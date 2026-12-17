@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1095)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1097)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -8751,6 +8751,67 @@
   disabled/zero/negative-dt/non-finite guards, 100-sample bounds sweep,
   bit-determinism) added (existing tests unchanged; 1050 tests at merge:
   1048 baseline + 2).
+- **Low-health vignette pulse urgency (#1097)**: `hud.rs` adds constants
+  after `LOW_HP_FRAC` (0.30): `LOW_HEALTH_PULSE_BASE_RAD_PER_S = 5.0`
+  (base low-health vignette pulse angular rate at the threshold, equal to
+  the legacy fixed 5.0 rad/s, ~1.26 s per cycle) and
+  `LOW_HEALTH_PULSE_URGENT_RAD_PER_S = 7.5` (near death, 50% faster,
+  ~0.84 s per cycle), plus documented public pure
+  `low_health_pulse_rate_rad_per_s(hp_frac: f32) -> f32` right after
+  `low_health_depth_eased`: non-finite input, `hp_frac <= 0.0` (`0.0`,
+  `-0.1`) or `hp_frac >= LOW_HP_FRAC` (`0.30`, `0.31`, `0.5`, `1.0`)
+  returns `LOW_HEALTH_PULSE_BASE_RAD_PER_S` (5.0 exactly, legacy-rate
+  neutral fallback outside the low band / invalid input); else `depth =
+  low_health_depth_eased(hp_frac)` and returns
+  `LOW_HEALTH_PULSE_BASE_RAD_PER_S + (LOW_HEALTH_PULSE_URGENT_RAD_PER_S -
+  LOW_HEALTH_PULSE_BASE_RAD_PER_S) * depth` (`5.0 + 2.5 * depth`).
+  Values: `0.75 * LOW_HP_FRAC` (depth 0.15625) -> 5.390625, `0.5 *
+  LOW_HP_FRAC` -> 6.25, `0.25 * LOW_HP_FRAC` (depth 0.84375) -> 7.109375,
+  near threshold `0.99 * LOW_HP_FRAC` -> ~5.00074, near death `0.01 *
+  LOW_HP_FRAC` -> ~7.49926; bounded `5.0..=7.5`, non-increasing as health
+  rises (accelerates as health falls), continuous at the threshold,
+  finite, deterministic, pure, in step with the accelerating LowHealth
+  audio warning cadence (#1093: `LOW_HEALTH_WARN_SLOW_S` 2.4 s /
+  `LOW_HEALTH_WARN_FAST_S` 0.8 s). Private
+  `vignette_alpha_urgent(hp_frac, flash, t) -> f32` right after
+  `vignette_alpha_eased` mirrors it exactly (non-finite hp -> 1.0,
+  flash -> 0.0, t -> 0.0; clamp 0..=1; `flash_a = flash * 0.35`; inside
+  the low range `depth = low_health_depth_eased(hp_frac)`, `low_a = (0.10
+  + 0.22 * depth) * (0.75 + 0.25 * phase.sin())`, else 0; returns
+  `flash_a.max(low_a).clamp(0.0, 0.5)`) except `phase = t *
+  low_health_pulse_rate_rad_per_s(hp_frac)` replaces fixed `t * 5.0`.
+  Public `vignette_red_tint_urgent(hp_frac, flash, t) -> [f32; 3]` right
+  after `vignette_red_tint_eased` keeps the same guards, flat
+  `VIGNETTE_RED_RGB` outside the low range, `pulse = 0.5 + 0.5 *
+  phase.sin()`, `low_a` matching `vignette_alpha_urgent`, weight
+  `pulse * ((low_a - flash_a) / low_a).clamp(0.0, 1.0)` and per-channel
+  lerp `VIGNETTE_RED_RGB` -> `VIGNETTE_LOW_PULSE_RGB`. Private
+  `vignette_rgba_urgent(hp_frac, hp_flash, shield_flash, t) -> [f32; 4]`
+  right after `vignette_rgba_eased` keeps identical sanitisation,
+  red/blue dominance and blue alpha `(shield_flash * VIGNETTE_SHIELD_ALPHA
+  0.28).clamp(0.0, 0.5)`, red branch using `vignette_alpha_urgent` /
+  `vignette_red_tint_urgent`, blue branch unchanged
+  `[VIGNETTE_BLUE_RGB..., blue_a]`. Parity: outside the low range, at
+  the threshold, dead/negative/non-finite hp and at `t = 0` urgent and
+  eased helpers match; the blue-dominant branch is identical; at deep
+  low HP (`0.25 * LOW_HP_FRAC`) at `t = PI / 10` the urgent phase differs
+  from the base 5.0 rad/s phase so alpha and tint differ from the eased
+  helpers by > 1e-3, and at midpoint `0.5 * LOW_HP_FRAC` (rate 6.25)
+  urgent alpha also diverges; outputs finite and bounded (alpha
+  0.0..=0.5, RGB 0.0..=1.0), guarded, deterministic. Runtime `update_hud`
+  calls `vignette_rgba_urgent(hp_frac, hp_flash, sh_flash, t)` in place
+  of `vignette_rgba_eased` (inline comment updated for the accelerating
+  5.0 -> 7.5 rad/s tempo via `low_health_pulse_rate_rad_per_s`, unchanged
+  zero-slope depth ramp and dominance); the eased helpers
+  `vignette_alpha_eased`, `vignette_red_tint_eased` and
+  `vignette_rgba_eased` stay unchanged and are marked
+  `#[allow(dead_code)]` as compatibility/test curves; legacy linear
+  helpers unchanged. Module header, `LOW_HP_FRAC` / VIGNETTE / pulse
+  constant docs and helper docs updated. Tests
+  `low_health_pulse_rate_eases_with_urgency` and
+  `vignette_urgent_matches_eased_at_base_and_pulses_faster_when_low`
+  added (existing vignette/eased/legacy tests pass unchanged; 2 tests
+  added; 1052 tests at merge: 1050 baseline + 2).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
