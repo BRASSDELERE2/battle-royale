@@ -3864,10 +3864,11 @@ pub fn vignette_red_tint_urgent(hp_frac: f32, flash: f32, t: f32) -> [f32; 3] {
 }
 
 /// Damage flash trigger: true when `cur` dropped by more than
-/// [`SHIELD_HIT_DROP`] relative to `prev`. NaN-safe (any NaN compares
-/// false, so it never fires on missing data). Pure (unit-tested).
+/// [`SHIELD_HIT_DROP`] relative to `prev`. Non-finite inputs (NaN or
+/// infinities) compare false and never fire, so missing-data sentinels
+/// such as the initial `prev_hp` infinity are safe. Pure (unit-tested).
 fn hit_flash(cur: f32, prev: f32) -> bool {
-    cur < prev - SHIELD_HIT_DROP
+    cur.is_finite() && prev.is_finite() && cur < prev - SHIELD_HIT_DROP
 }
 
 /// Runtime display weight for the linearly decaying health/shield hit
@@ -12259,6 +12260,48 @@ mod tests {
             !hit_flash(f32::NEG_INFINITY, f32::NAN),
             "non-finite prev is safe"
         );
+    }
+
+    #[test]
+    fn hit_flash_ignores_infinite_sentinels() {
+        // Startup sentinel: prev_hp starts at +inf, so the first frame must
+        // not arm a damage flash for any finite current health.
+        assert!(!hit_flash(100.0, f32::INFINITY), "startup full HP is safe");
+        assert!(!hit_flash(0.0, f32::INFINITY), "startup zero HP is safe");
+        assert!(!hit_flash(f32::INFINITY, 100.0), "infinite current is safe");
+        assert!(
+            !hit_flash(f32::NEG_INFINITY, 100.0),
+            "neg-inf current is safe"
+        );
+        assert!(!hit_flash(100.0, f32::NEG_INFINITY), "neg-inf prev is safe");
+        // A real finite drop once samples are valid still flashes.
+        assert!(hit_flash(80.0, 100.0), "finite drop after sentinel flashes");
+    }
+
+    #[test]
+    fn hit_flash_non_finite_matrix_never_fires() {
+        let non_finite = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        for cur in non_finite {
+            for prev in non_finite {
+                assert!(
+                    !hit_flash(cur, prev),
+                    "non-finite pair ({cur}, {prev}) must not flash"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hit_flash_finite_boundaries_preserved() {
+        // Drops strictly above SHIELD_HIT_DROP (0.5) still flash.
+        assert!(hit_flash(40.0, 41.0), "drop of 1.0 must flash");
+        assert!(hit_flash(0.0, 100.0), "full drop must flash");
+        assert!(hit_flash(99.4, 100.0), "drop of 0.6 must flash");
+        // Equal, rise, sub-threshold, and exact-threshold drops do not.
+        assert!(!hit_flash(50.0, 50.0), "equal must not flash");
+        assert!(!hit_flash(60.0, 50.0), "rise must not flash");
+        assert!(!hit_flash(50.0, 50.4), "drop of 0.4 must not flash");
+        assert!(!hit_flash(49.5, 50.0), "exact 0.5 drop must not flash");
     }
 
     #[test]
