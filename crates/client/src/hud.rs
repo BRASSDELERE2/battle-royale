@@ -6307,6 +6307,11 @@ struct NameplateTextCache {
 }
 
 /// Zone/alive status line (top-centre). Pure (unit-tested).
+///
+/// In the live-match arm non-finite or negative `zone_remain` clamps to 0
+/// (clock `0:00`) and non-finite or negative `zone_radius` clamps to 0 (`R0m`),
+/// so the output never contains NaN, Inf or negative zone values; finite
+/// non-negative inputs format unchanged (whole-second truncation).
 fn format_status(
     lobby_state: u8,
     zone_remain: f32,
@@ -6319,12 +6324,22 @@ fn format_status(
         1 => "MATCH STARTING".to_string(),
         3 => "MATCH ENDED".to_string(),
         2 => {
-            let mm = (zone_remain as u32) / 60;
-            let ss = (zone_remain as u32) % 60;
-            if total > 0 {
-                format!("ZONE {mm}:{ss:02} | R{zone_radius:.0}m | ALIVE {alive}/{total}")
+            let remain = if zone_remain.is_finite() {
+                zone_remain.max(0.0)
             } else {
-                format!("ZONE {mm}:{ss:02} | R{zone_radius:.0}m | ALIVE {alive}")
+                0.0
+            };
+            let radius = if zone_radius.is_finite() {
+                zone_radius.max(0.0)
+            } else {
+                0.0
+            };
+            let mm = (remain as u32) / 60;
+            let ss = (remain as u32) % 60;
+            if total > 0 {
+                format!("ZONE {mm}:{ss:02} | R{radius:.0}m | ALIVE {alive}/{total}")
+            } else {
+                format!("ZONE {mm}:{ss:02} | R{radius:.0}m | ALIVE {alive}")
             }
         }
         _ => {
@@ -11565,6 +11580,102 @@ mod tests {
             assert_eq!(again.green.to_bits(), colour_bits.green.to_bits());
             assert_eq!(again.blue.to_bits(), colour_bits.blue.to_bits());
             assert_eq!(again.alpha.to_bits(), colour_bits.alpha.to_bits());
+        }
+    }
+
+    #[test]
+    fn format_status_guards_non_finite_zone_fields() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                format_status(2, bad, bad, 7, 20, 20),
+                "ZONE 0:00 | R0m | ALIVE 7/20"
+            );
+            assert_eq!(
+                format_status(2, bad, 0.0, 7, 0, 0),
+                "ZONE 0:00 | R0m | ALIVE 7"
+            );
+        }
+        assert_eq!(
+            format_status(2, 83.0, f32::NAN, 7, 20, 20),
+            "ZONE 1:23 | R0m | ALIVE 7/20"
+        );
+        // Deterministic repeat.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let first = format_status(2, bad, bad, 7, 20, 20);
+            for _ in 0..3 {
+                assert_eq!(format_status(2, bad, bad, 7, 20, 20), first);
+            }
+        }
+        let mixed = format_status(2, 83.0, f32::NAN, 7, 20, 20);
+        for _ in 0..3 {
+            assert_eq!(format_status(2, 83.0, f32::NAN, 7, 20, 20), mixed);
+        }
+    }
+
+    #[test]
+    fn format_status_clamps_negative_zone_fields() {
+        assert_eq!(
+            format_status(2, -5.0, -10.0, 3, 5, 0),
+            "ZONE 0:00 | R0m | ALIVE 3/5"
+        );
+        assert_eq!(
+            format_status(2, -0.5, 150.0, 3, 5, 0),
+            "ZONE 0:00 | R150m | ALIVE 3/5"
+        );
+        assert_eq!(
+            format_status(2, 83.0, -10.0, 3, 5, 0),
+            "ZONE 1:23 | R0m | ALIVE 3/5"
+        );
+        // Deterministic repeat.
+        for (remain, radius) in [(-5.0, -10.0), (-0.5, 150.0), (83.0, -10.0)] {
+            let first = format_status(2, remain, radius, 3, 5, 0);
+            for _ in 0..3 {
+                assert_eq!(format_status(2, remain, radius, 3, 5, 0), first);
+            }
+        }
+    }
+
+    #[test]
+    fn format_status_preserves_finite_zone_values() {
+        assert_eq!(
+            format_status(2, 83.0, 150.0, 7, 20, 20),
+            "ZONE 1:23 | R150m | ALIVE 7/20"
+        );
+        assert_eq!(
+            format_status(2, 59.9, 100.0, 1, 2, 0),
+            "ZONE 0:59 | R100m | ALIVE 1/2"
+        );
+        assert_eq!(
+            format_status(2, 60.0, 0.0, 1, 0, 0),
+            "ZONE 1:00 | R0m | ALIVE 1"
+        );
+        assert_eq!(
+            format_status(2, 3600.0, 250.6, 2, 10, 0),
+            "ZONE 60:00 | R251m | ALIVE 2/10"
+        );
+        // Non-live states are unchanged by the zone sanitization.
+        assert_eq!(
+            format_status(1, f32::NAN, f32::NAN, 1, 0, 0),
+            "MATCH STARTING"
+        );
+        assert_eq!(format_status(0, 0.0, 200.0, 0, 20, 3), "LOBBY 3/20 READY");
+        // Deterministic repeat.
+        for (remain, radius, alive, total, ready) in [
+            (83.0, 150.0, 7, 20, 20),
+            (59.9, 100.0, 1, 2, 0),
+            (60.0, 0.0, 1, 0, 0),
+            (3600.0, 250.6, 2, 10, 0),
+        ] {
+            let first = format_status(2, remain, radius, alive, total, ready);
+            for _ in 0..3 {
+                assert_eq!(format_status(2, remain, radius, alive, total, ready), first);
+            }
+        }
+        let starting = format_status(1, f32::NAN, f32::NAN, 1, 0, 0);
+        let lobby = format_status(0, 0.0, 200.0, 0, 20, 3);
+        for _ in 0..3 {
+            assert_eq!(format_status(1, f32::NAN, f32::NAN, 1, 0, 0), starting);
+            assert_eq!(format_status(0, 0.0, 200.0, 0, 20, 3), lobby);
         }
     }
 
