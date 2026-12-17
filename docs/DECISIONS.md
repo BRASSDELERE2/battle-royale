@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1180)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1183)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10254,6 +10254,66 @@
   `menu_backdrop_eased_matches_legacy_at_peaks_and_guards_non_finite`
   (~line 7729); 1133 tests at merge (1130 baseline + 3; rebased onto
   e6e7aa8).
+- **HUD colour pulses eased (#1182)**: `hud.rs` graphics polish:
+  enemy-target crosshair tick pulse (`CROSS_TARGET_PULSE_RAD_PER_S` 3.0),
+  compass/status outside-zone warning pulse (`COMPASS_WARN_PULSE_RAD_PER_S`
+  6.0) and grapple ready/reject pulses (`GRAPPLE_READY_PULSE_RAD_PER_S`
+  3.0 / `GRAPPLE_REJECT_PULSE_RAD_PER_S` 9.0) now use cubic-smoothstep
+  eased display curves `e = w*w*(3 - 2*w)` on clamped normalized sine `w =
+  (0.5 + 0.5 * sin(t * rate)).clamp(0.0, 1.0)`, matching legacy at
+  crest/trough/crossings with zero slope at both extremes. Adds seven
+  documented public pure eased helpers:
+  `crosshair_target_pulse_color_eased(t)` (~line 5090; non-finite ->
+  `CROSS_TARGET_COLOR`, sRGBA lerp including alpha, `t = 0` midpoint
+  `(1.0, 0.415, 0.30, 0.975)`, alpha 0.95..=1.0),
+  `crosshair_color_at_eased(...)` (~line 5137; eased target pulse, else
+  unchanged `crosshair_color`), `compass_warn_pulse_color_eased(t)` (~line
+  6441; non-finite -> `status_color(true)` trough fallback, sRGB lerp to
+  `COMPASS_WARN_PULSE_COLOR`, `t = 0` midpoint `(1.0, 0.45, 0.315)`),
+  `compass_color_at_eased(outside, live, t)` (~line 6483),
+  `status_color_live_at_eased(outside, live, zone_remain, t)` (~line 6568),
+  `grapple_ready_pulse_color_eased(t)` (~line 7803; non-finite ->
+  `GRAPPLE_READY_COLOR`) and `grapple_line_color_at_eased(phase,
+  rejected_timer, t)` (~line 7849; active rejection eased reject pulse,
+  non-finite `t` rests at legacy midpoint, non-Ready delegates to
+  `grapple_line_color`, Ready uses eased ready pulse). Runtime wiring
+  `update_hud` (~lines 9387, 9752, 9850, 9864). Legacy raw helpers and
+  wrappers unchanged under `#[allow(dead_code)]` for compatibility/tests.
+  Module/function/runtime comments updated. Tests added (3):
+  `crosshair_target_pulse_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 15333), `compass_warn_pulse_eased_and_wrappers_match_legacy`
+  (~line 21274) and `grapple_pulse_eased_matches_legacy_for_ready_and_reject`
+  (~line 27163); 1136 tests at merge (1133 baseline + 3; rebased onto
+  180fe2c).
+- **Zone-wall tint and height breaths eased (#1183)**: `zone_fx.rs`
+  graphics polish continuing the eased alpha pulses (#1165): vertical
+  height breath (`ZONE_WALL_HEIGHT_BREATH_AMP` 0.012, rate 1.7) and outside
+  danger tint breath (`ZONE_WALL_DANGER_TINT_BREATH_AMP` 0.08, rate
+  `ZONE_WALL_PULSE_RAD_PER_S` 5.0) now use cubic-smoothstep-eased display
+  curves `e = w*w*(3 - 2*w)` on clamped normalized sine `w = (0.5 + 0.5 *
+  sin(t * rate)).clamp(0.0, 1.0)`, matching legacy at peaks/crossings with
+  zero slope at crest/trough. Adds four documented public pure eased
+  helpers: `zone_wall_height_breath_eased(t)` (~line 308; non-finite ->
+  1.0, `1 + AMP * (2e - 1)` bounded 0.988..=1.012),
+  `wall_tint_breath_scale_eased(t, blend)` (~line 784; non-finite `t` ->
+  1.0, finite blend clamped 0..=1 else 0.0, `b <= 0` -> exactly 1.0, else
+  `1 + AMP * b * (2e - 1)` bounded 0.92..=1.08 at `b = 1`),
+  `wall_tint_rgb_flash_breath_eased(blend, flash, t)` (~line 824; unchanged
+  `wall_tint_rgb_flash` tint scaled per channel) and
+  `wall_base_color_flash_breath_eased(blend, alpha, flash, t)` (~line 859;
+  `Color::linear_rgba`, alpha non-finite -> 1.0, finite clamp 0..=1).
+  Runtime wiring `update_zone_wall`: height ~line 1061, material colour
+  ~line 1067; eased alpha pulse, flash easing, danger blend and
+  transform/visibility/write guards untouched. Module/helper/system comments
+  updated; legacy raw `zone_wall_height_breath`, `wall_tint_breath_scale`,
+  `wall_tint_rgb_flash_breath`, `wall_base_color_flash_breath` unchanged
+  under `#[allow(dead_code)]`. Tests added (3):
+  `zone_wall_height_breath_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 1337), `wall_tint_breath_scale_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 2953) and `zone_wall_flash_breath_eased_parity_bounds_and_alpha_guard`
+  (~line 3055); 1136 tests at merge on base 180fe2c (1133 baseline + 3);
+  main 651dfbc carries both merged code PRs (#1182 + #1183), expected 1139
+  tests.
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
