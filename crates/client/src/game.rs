@@ -383,9 +383,13 @@
 //! reload prediction is also cancelled on death: `fixed_tick` runs
 //! `local.reloading` through [`reloading_after_death`] before the countdown
 //! decrement, so a dead player's timer clears to `0.0` (it cannot count down
-//! or refill `local.ammo` while dead) and the existing [`reload_transition`]
-//! edge emits `ReloadEnd` once, consistent with a weapon-switch cancel that
-//! clears the timer; pick up floor
+//! or refill `local.ammo` while dead). The reload audio cues are gated by
+//! [`reload_audio_transition`], which returns `None` while dead, so this death
+//! cancel clears the timer silently with no `ReloadEnd` cue (while alive,
+//! [`reload_transition`] edges emit `ReloadStart` / `ReloadEnd` as before,
+//! including weapon-switch cancels and server syncs), and `local.was_reloading`
+//! is still updated unconditionally so no stale edge fires on respawn. Pick up
+//! floor
 //! loot with North (Y on Xbox) through [`interact_input_pressed`] (combined
 //! with E inside the `can_interact` gate: menu hidden and alive), and cycle
 //! owned weapons previous/next with D-pad Left/Right through
@@ -692,8 +696,9 @@ pub struct LocalPlayer {
     pub ammo: u32,
     /// Seconds of reload remaining; 0 = not reloading.
     pub reloading: f32,
-    /// Last fixed tick's reload state (`reloading > 0.0`), used by
-    /// [`reload_transition`] to emit `ReloadStart` / `ReloadEnd` once per edge.
+    /// Last fixed tick's reload state (`reloading > 0.0`), updated every tick
+    /// and used by [`reload_audio_transition`] (alive-gated [`reload_transition`])
+    /// to emit `ReloadStart` / `ReloadEnd` once per alive edge.
     pub was_reloading: bool,
     pub fire_cooldown: f32,
     /// Viewmodel recoil kick weight: set on each local shot to the
@@ -2491,9 +2496,12 @@ pub fn manual_reload_allowed(alive: bool, ammo: u32, mag_size: u32, reloading: f
 /// Local reload timer after the alive-state gate, applied each fixed tick
 /// before the countdown decrement in `fixed_tick`. A dead player's in-flight
 /// reload prediction is cancelled to exactly `0.0` so the timer cannot keep
-/// counting down or refill `local.ammo` while dead (and the existing
-/// [`reload_transition`] edge emits `ReloadEnd` once, matching a
-/// weapon-switch cancel). While alive, a finite timer is clamped to
+/// counting down or refill `local.ammo` while dead. The death cancel clears
+/// silently: [`reload_audio_transition`] returns `None` while dead, so no
+/// `ReloadEnd` cue is emitted (while alive, [`reload_transition`] edges still
+/// emit `ReloadStart` / `ReloadEnd`, including weapon-switch cancels).
+/// `local.was_reloading` is still refreshed every tick so no stale edge fires
+/// on respawn. While alive, a finite timer is clamped to
 /// `reloading.max(0.0)` and a non-finite timer (`NaN`, infinity) clears to
 /// `0.0` rather than sticking. Pure and deterministic.
 pub fn reloading_after_death(reloading: f32, alive: bool) -> f32 {
@@ -2533,6 +2541,25 @@ pub fn dry_fire_edge(
 pub fn reload_transition(was_reloading: bool, reloading: f32) -> Option<bool> {
     let now = reloading > 0.0;
     (now != was_reloading).then_some(now)
+}
+
+/// Aliveness-gated reload audio edge detector used by `fixed_tick` to emit
+/// `SfxEvent::ReloadStart` / `SfxEvent::ReloadEnd` once per edge of the local
+/// reload timer. While dead (`alive == false`) this always returns `None`, so
+/// a death cancel through [`reloading_after_death`] clears the timer silently
+/// (no `ReloadEnd` metal click while dead) and any stale alive-to-dead edge is
+/// suppressed too. While alive it returns [`reload_transition`] exactly, so
+/// reload starts, natural completion, weapon-switch cancels and server
+/// AmmoUpdate / WeaponState resyncs emit as before. `fixed_tick` still
+/// updates `local.was_reloading = local.reloading > 0.0` unconditionally, so a
+/// death-cleared timer resets the tracked flag and no phantom `ReloadEnd`
+/// fires on respawn. Pure and deterministic.
+pub fn reload_audio_transition(was_reloading: bool, reloading: f32, alive: bool) -> Option<bool> {
+    if !alive {
+        None
+    } else {
+        reload_transition(was_reloading, reloading)
+    }
 }
 
 /// True when the authoritative `MatchEnd` winner is the local player:
@@ -2815,10 +2842,11 @@ fn fixed_tick(
     // Timers (fixed dt).
     local.fire_cooldown = (local.fire_cooldown - dt).max(0.0);
     // A dead player's in-flight reload prediction is cancelled so the
-    // countdown cannot refill ammo while dead (the reload_transition edge
-    // still emits ReloadEnd once; auto/manual reload starts are alive-gated).
-    // Like a weapon-switch cancel, this clears the timer to exactly 0.0 and
-    // never refills `local.ammo` on the death tick.
+    // countdown cannot refill ammo while dead (the death cancel clears
+    // silently: reload_audio_transition returns None while dead, so no
+    // ReloadEnd cue is emitted; auto/manual reload starts are alive-gated).
+    // This clears the timer to exactly 0.0 and never refills `local.ammo` on
+    // the death tick.
     local.reloading = reloading_after_death(local.reloading, local.state.alive);
     if local.reloading > 0.0 {
         local.reloading = (local.reloading - dt).max(0.0);
@@ -2864,13 +2892,18 @@ fn fixed_tick(
         net.send(&ClientMsg::Reliable(ReliableClientEvent::Reload));
     }
 
-    // Reload audio cues: emit once per edge of the local reload timer. Runs
-    // after the auto-reload and manual-R blocks above so both starts are
-    // covered; a finished countdown, a weapon-switch cancel, a death cancel
-    // via `reloading_after_death` or a server AmmoUpdate / WeaponState sync
-    // that cleared the timer lands here on the next tick as a reloading ->
-    // not-reloading transition.
-    match reload_transition(local.was_reloading, local.reloading) {
+    // Reload audio cues: emit once per alive edge of the local reload timer.
+    // Runs after the auto-reload and manual-R blocks above so both starts are
+    // covered. `reload_audio_transition` is alive-gated: a death cancel via
+    // `reloading_after_death` clears the timer silently while dead (no
+    // ReloadEnd), and any stale alive-to-dead edge is suppressed too. While
+    // alive, a finished countdown, a weapon-switch cancel, a server AmmoUpdate
+    // / WeaponState sync, or an auto/manual reload start lands here as the
+    // usual reloading <-> not-reloading transition and emits ReloadStart /
+    // ReloadEnd as before. `was_reloading` still tracks the timer
+    // unconditionally so a death-cleared reload resets the flag and cannot
+    // fire a phantom ReloadEnd on respawn.
+    match reload_audio_transition(local.was_reloading, local.reloading, local.state.alive) {
         Some(true) => audio_q.push_event(SfxEvent::ReloadStart),
         Some(false) => audio_q.push_event(SfxEvent::ReloadEnd),
         None => {}
@@ -12058,6 +12091,84 @@ mod tests {
         assert_eq!(reload_transition(true, -1.0), Some(false));
         assert_eq!(reload_transition(false, f32::NAN), None);
         assert_eq!(reload_transition(true, f32::NAN), Some(false));
+    }
+
+    #[test]
+    fn reload_audio_transition_suppresses_dead_cues() {
+        // Full alive edge table: start, in-progress, idle, end, plus NaN.
+        let cases = [
+            (false, 0.0, None),
+            (false, 1.5, Some(true)),
+            (true, 1.5, None),
+            (true, 0.0, Some(false)),
+            (true, f32::NAN, Some(false)),
+            (false, f32::NAN, None),
+        ];
+        for (was, now, expected_alive) in cases {
+            // Alive behavior is exactly reload_transition (parity).
+            assert_eq!(
+                reload_audio_transition(was, now, true),
+                reload_transition(was, now),
+                "alive parity was={was} now={now}"
+            );
+            assert_eq!(
+                reload_audio_transition(was, now, true),
+                expected_alive,
+                "alive edge was={was} now={now}"
+            );
+            // Dead always suppresses, even edges that would be Some(true/false).
+            assert_eq!(
+                reload_audio_transition(was, now, false),
+                None,
+                "dead suppressed was={was} now={now}"
+            );
+            // Pure and deterministic: repeated evaluations agree.
+            let first = reload_audio_transition(was, now, true);
+            let first_dead = reload_audio_transition(was, now, false);
+            for _ in 0..8 {
+                assert_eq!(reload_audio_transition(was, now, true), first);
+                assert_eq!(reload_audio_transition(was, now, false), first_dead);
+            }
+        }
+    }
+
+    #[test]
+    fn death_cancelled_reload_emits_no_audio_and_resets_was_flag() {
+        // In-flight reload when the player dies: the timer clears to 0.0 on
+        // the death tick and no ReloadEnd audio cue is emitted.
+        let mut was_reloading = true;
+        let mut reloading = 1.0_f32;
+        let alive = false;
+        reloading = reloading_after_death(reloading, alive);
+        assert_eq!(reloading, 0.0);
+        assert_eq!(
+            reload_audio_transition(was_reloading, reloading, alive),
+            None
+        );
+        // was_reloading still tracks the timer unconditionally, so the
+        // death-cleared reload does not leave it stale.
+        was_reloading = reloading > 0.0;
+        assert!(!was_reloading);
+        // Respawn alive on the next tick: no phantom ReloadEnd.
+        assert_eq!(
+            reload_audio_transition(was_reloading, reloading, true),
+            None
+        );
+        // Contrast: an alive cancel (weapon switch / resync) keeps ReloadEnd.
+        let alive_was_reloading = true;
+        let alive_cancelled_timer = 0.0_f32;
+        assert_eq!(
+            reload_audio_transition(alive_was_reloading, alive_cancelled_timer, true),
+            Some(false)
+        );
+        // Contrast: alive natural completion (countdown hits 0.0) emits it too.
+        let natural_completion = 0.0_f32;
+        assert_eq!(
+            reload_audio_transition(true, natural_completion, true),
+            Some(false)
+        );
+        // Contrast: a stale alive-to-dead edge is suppressed too.
+        assert_eq!(reload_audio_transition(false, 1.0, false), None);
     }
 
     #[test]
