@@ -3802,7 +3802,7 @@ fn net_recv(
                             }
                         }
                         if end.distance(origin) < range {
-                            vfx_q.impact_burst(end, false);
+                            queue_remote_impact_burst(&mut vfx_q, end);
                         }
                         if let Some(hit) = world_hit {
                             vfx_q.impact_decal(hit.point, hit.normal);
@@ -4035,6 +4035,21 @@ fn net_stats_tick(time: Res<Time>, mut net: ResMut<NetClient>, mut local: ResMut
         local.corrections_window = 0;
         net.window_timer = 0.0;
     }
+}
+
+/// Queue a remote player's shot impact burst without moving the local
+/// hit-pop anchor. [`crate::vfx::VfxQueue::impact_burst`] records `pos` in
+/// `last_impact`, which [`crate::vfx::VfxQueue::hit_pop_for`] later reads
+/// when a position-less server `HitConfirm` arrives for the local player's
+/// own shot. A remote shot landing between the local shot and its
+/// HitConfirm must still show its impact burst, but it must not repoint the
+/// local hit-pop diamond and sparks at the remote impact point. This helper
+/// saves and restores `last_impact` around the legacy neutral-scale
+/// `on_player = false` burst call.
+pub fn queue_remote_impact_burst(vfx_q: &mut crate::vfx::VfxQueue, pos: Vec3) {
+    let saved = vfx_q.last_impact;
+    vfx_q.impact_burst(pos, false);
+    vfx_q.last_impact = saved;
 }
 
 // ---------------------------------------------------------------------------
@@ -7934,6 +7949,104 @@ mod tests {
             !tools::mapcheck::strict_should_fail(&issues, false),
             "non-strict (warn-only) mode must not fail: {issues:?}"
         );
+    }
+
+    #[test]
+    fn queue_remote_impact_burst_preserves_existing_last_impact_anchor() {
+        use crate::vfx::{VfxEvent, VfxQueue};
+
+        let mut vfx_q = VfxQueue::default();
+        let local_anchor = Vec3::new(1.0, 2.0, 3.0);
+        let remote_pos = Vec3::new(-12.0, 4.5, 30.0);
+        vfx_q.last_impact = Some(local_anchor);
+
+        queue_remote_impact_burst(&mut vfx_q, remote_pos);
+
+        assert_eq!(vfx_q.last_impact, Some(local_anchor));
+        assert_eq!(vfx_q.events.len(), 1);
+        match vfx_q.events[0] {
+            VfxEvent::ImpactBurst {
+                pos,
+                on_player,
+                size_scale,
+            } => {
+                assert_eq!(pos, remote_pos);
+                assert!(!on_player);
+                assert!((size_scale - 1.0).abs() < 1e-6);
+            }
+            other => panic!("expected ImpactBurst, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn queue_remote_impact_burst_keeps_none_last_impact() {
+        use crate::vfx::{VfxEvent, VfxQueue};
+
+        let mut vfx_q = VfxQueue::default();
+        assert_eq!(vfx_q.last_impact, None);
+        let remote_pos = Vec3::new(40.0, 1.5, -7.25);
+
+        queue_remote_impact_burst(&mut vfx_q, remote_pos);
+
+        assert_eq!(vfx_q.last_impact, None);
+        assert_eq!(vfx_q.events.len(), 1);
+        match vfx_q.events[0] {
+            VfxEvent::ImpactBurst {
+                pos,
+                on_player,
+                size_scale,
+            } => {
+                assert_eq!(pos, remote_pos);
+                assert!(!on_player);
+                assert!((size_scale - 1.0).abs() < 1e-6);
+            }
+            other => panic!("expected ImpactBurst, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn remote_impact_does_not_move_local_hit_pop_anchor() {
+        use crate::vfx::{VfxEvent, VfxQueue};
+
+        let mut vfx_q = VfxQueue::default();
+        let local_anchor = Vec3::new(5.0, 0.5, 9.0);
+        let remote_a = Vec3::new(-20.0, 1.0, 12.0);
+        let remote_b = Vec3::new(33.0, 8.0, -4.0);
+
+        vfx_q.impact_burst_for(local_anchor, true, "sniper");
+        queue_remote_impact_burst(&mut vfx_q, remote_a);
+        queue_remote_impact_burst(&mut vfx_q, remote_b);
+        vfx_q.hit_pop_for(true, "sniper");
+
+        assert_eq!(vfx_q.last_impact, Some(local_anchor));
+        assert_eq!(vfx_q.events.len(), 4);
+        // Event order is preserved: local impact, each remote impact, then
+        // the local hit-confirm pop.
+        match vfx_q.events[0] {
+            VfxEvent::ImpactBurst { pos, on_player, .. } => {
+                assert_eq!(pos, local_anchor);
+                assert!(on_player);
+            }
+            other => panic!("expected local ImpactBurst, got {other:?}"),
+        }
+        for (idx, remote_pos) in [(1, remote_a), (2, remote_b)] {
+            match vfx_q.events[idx] {
+                VfxEvent::ImpactBurst { pos, on_player, .. } => {
+                    assert_eq!(pos, remote_pos);
+                    assert!(!on_player);
+                }
+                other => panic!("expected remote ImpactBurst at {idx}, got {other:?}"),
+            }
+        }
+        match vfx_q.events[3] {
+            VfxEvent::HitPop { pos, killed, .. } => {
+                assert_eq!(pos, local_anchor);
+                assert_ne!(pos, remote_a);
+                assert_ne!(pos, remote_b);
+                assert!(killed);
+            }
+            other => panic!("expected HitPop, got {other:?}"),
+        }
     }
 
     #[test]
