@@ -91,6 +91,32 @@ Keys live in a `KeyBindings` resource in `crates/client/src/game.rs`, so
 rebinding means editing one struct's `Default` impl. Gamepad input is
 polled for movement/sticks/buttons where a pad is present.
 
+Gamepad right-stick look is gated exactly like mouse look and the mouse
+wheel: it only rotates the camera while the pointer is locked in gameplay
+with no menu screen up (`gamepad_look_allowed(cursor_locked, menu_hidden)`
+returns `cursor_locked && menu_hidden`), so a connected controller cannot
+turn the view behind the main menu/settings/controls screens or after `Esc`
+frees the cursor; gamepad movement and fire in `fixed_tick` were already
+gated the same way. The per-frame signed `(dyaw, dpitch)` delta comes from
+the pure guarded `gamepad_look_delta(rx, ry, dt, allowed)` helper at
+`GAMEPAD_LOOK_RAD_PER_S = 2.4` rad/s (full stick deflection after the 0.15
+deadzone): returns `(0.0, 0.0)` exactly when `allowed` is false, any input
+is non-finite or `dt` is not positive, else `(-rx * GAMEPAD_LOOK_RAD_PER_S
+* dt, ry * GAMEPAD_LOOK_RAD_PER_S * dt)` (Bevy convention: rx right looks
+right and decreases yaw, ry up looks up and increases pitch). Examples:
+`(1.0, 0.0, 0.5, true)` -> `(-1.2, 0.0)`, `(0.0, 1.0, 0.5, true)` ->
+`(0.0, 1.2)`, `(0.0, -0.5, 0.25, true)` -> `(0.0, -0.3)`, `(0.5, 0.5, 0.1,
+true)` -> `(-0.12, 0.12)`; disabled, zero stick, `dt <= 0` or non-finite
+inputs give `(0.0, 0.0)`. In `camera_input` the gate is
+`gamepad_look_allowed(cam.locked, menu.screen == MenuScreen::Hidden)`; when
+allowed and a pad is present it deadzones `RightStickX`/`RightStickY`,
+calls `gamepad_look_delta(rx, ry, dt, true)`, adds to `cam.yaw`, clamps
+pitch to `-1.45..=1.45`, and yaw still goes through the unchanged
+`wrap_yaw`. Tests `gamepad_look_allowed_requires_lock_and_hidden_menu`
+(truth table) and `gamepad_look_delta_guards_signs_and_when_allowed`
+(signs/samples, guards, 100-sample bounds sweep, bit-determinism) added;
+1050 tests at merge (1048 baseline + 2).
+
 ### Test matrices and knobs
 
 ```sh
@@ -4367,6 +4393,30 @@ Working, in the current build:
   fixed-tick/audio tests pass unchanged; 2 tests added; 1046 tests on the
   #1093 branch based on 0453074, and main 1078cc7 totals 1048 client tests
   after merging both #1092 and #1093).
+- Gamepad look gate (#1095): `crates/client/src/game.rs` adds
+  `GAMEPAD_LOOK_RAD_PER_S = 2.4` (after `deadzone`),
+  `gamepad_look_allowed(cursor_locked, menu_hidden) -> bool`
+  (`cursor_locked && menu_hidden`), and pure
+  `gamepad_look_delta(rx, ry, dt, allowed) -> (f32, f32)`: `(0.0, 0.0)`
+  exactly when not allowed, any input non-finite, or `dt <= 0`; else
+  `(-rx * GAMEPAD_LOOK_RAD_PER_S * dt, ry * GAMEPAD_LOOK_RAD_PER_S * dt)`.
+  Previously `camera_input` ran the right-stick look block unconditionally,
+  so a connected controller could rotate the view behind the main
+  menu/settings/controls screens and after Esc unlocked the cursor; the
+  block is now gated on `gamepad_look_allowed(cam.locked, menu.screen ==
+  MenuScreen::Hidden)`, matching the mouse-look and mouse-wheel gates
+  (gamepad movement/fire in `fixed_tick` were already gated on menu state
+  and pointer lock). While allowed it deadzones
+  `GamepadAxis::RightStickX/Y`, applies `gamepad_look_delta(rx, ry, dt,
+  true)` to `cam.yaw` (with the unchanged `wrap_yaw` below) and clamps
+  pitch to `-1.45..=1.45`. Sample deltas: `(1.0, 0.0, 0.5, true)` ->
+  `(-1.2, 0.0)`, `(-1.0, 0.0, 0.5, true)` -> `(1.2, 0.0)`, `(0.0, 1.0,
+  0.5, true)` -> `(0.0, 1.2)`, `(0.0, -0.5, 0.25, true)` -> `(0.0, -0.3)`,
+  `(0.5, 0.5, 0.1, true)` -> `(-0.12, 0.12)`; disabled, zero stick, `dt <=
+  0` or non-finite inputs give `(0.0, 0.0)`. Module/helper docs updated;
+  tests `gamepad_look_allowed_requires_lock_and_hidden_menu` and
+  `gamepad_look_delta_guards_signs_and_when_allowed` added (existing tests
+  unchanged; 1050 tests at merge: 1048 baseline + 2).
 - Tools: `.vox` (MagicaVoxel) importer, deterministic replay digest,
   jitter/loss queue, asset fetch + credits scripts.
 
