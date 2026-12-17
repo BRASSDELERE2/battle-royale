@@ -338,9 +338,13 @@ pub fn desired_chunks(center: IVec3, radius_chunks: i32) -> Vec<IVec3> {
 
 /// XZ (column) distance between two chunk coordinates, in chunk
 /// units. Y is ignored: streaming is column-based (see module docs).
+/// Coordinate differences are computed in 64-bit so extreme opposite
+/// `i32` coordinates cannot overflow or panic, and the result stays
+/// finite (up to roughly 6.07e9 chunks diagonally). Normal coordinates
+/// behave bit-identically to the 32-bit computation.
 pub fn chunk_distance_xz(a: IVec3, b: IVec3) -> f32 {
-    let dx = (a.x - b.x) as f32;
-    let dz = (a.z - b.z) as f32;
+    let dx = (a.x as i64 - b.x as i64) as f32;
+    let dz = (a.z as i64 - b.z as i64) as f32;
     (dx * dx + dz * dz).sqrt()
 }
 
@@ -1315,6 +1319,111 @@ mod tests {
 
     #[test]
     fn chunk_distance_xz_ignores_y() {
+        assert_eq!(
+            chunk_distance_xz(IVec3::new(0, 0, 0), IVec3::new(3, 99, 4)),
+            5.0
+        );
+        assert_eq!(
+            chunk_distance_xz(IVec3::new(2, 0, 2), IVec3::new(2, 7, 2)),
+            0.0
+        );
+    }
+
+    #[test]
+    fn chunk_distance_xz_extreme_coords_do_not_overflow() {
+        let span = 4294967296.0_f32;
+        let gx = chunk_distance_xz(IVec3::new(i32::MAX, 0, 0), IVec3::new(i32::MIN, 0, 0));
+        assert!(gx.is_finite());
+        assert!((gx - span).abs() / span < 1e-5);
+        let gz = chunk_distance_xz(IVec3::new(0, 0, i32::MAX), IVec3::new(0, 0, i32::MIN));
+        assert!(gz.is_finite());
+        assert!((gz - span).abs() / span < 1e-5);
+        let gdiag = chunk_distance_xz(
+            IVec3::new(i32::MAX, 0, i32::MAX),
+            IVec3::new(i32::MIN, 0, i32::MIN),
+        );
+        let expected_diag = span * 2.0_f32.sqrt();
+        assert!(gdiag.is_finite());
+        assert!((gdiag - expected_diag).abs() / expected_diag < 1e-5);
+        let gx_rev = chunk_distance_xz(IVec3::new(i32::MIN, 0, 0), IVec3::new(i32::MAX, 0, 0));
+        assert_eq!(gx, gx_rev);
+        let gdiag_rev = chunk_distance_xz(
+            IVec3::new(i32::MIN, 0, i32::MIN),
+            IVec3::new(i32::MAX, 0, i32::MAX),
+        );
+        assert_eq!(gdiag, gdiag_rev);
+        assert_eq!(
+            gx,
+            chunk_distance_xz(IVec3::new(i32::MAX, 0, 0), IVec3::new(i32::MIN, 0, 0))
+        );
+        assert_eq!(
+            gdiag,
+            chunk_distance_xz(
+                IVec3::new(i32::MAX, 0, i32::MAX),
+                IVec3::new(i32::MIN, 0, i32::MIN),
+            )
+        );
+    }
+
+    #[test]
+    fn chunk_distance_xz_handles_mixed_extreme_and_normal_coords() {
+        let span = 4294967296.0_f32;
+        let expected_diag = span * 2.0_f32.sqrt();
+        let pairs = [
+            (
+                IVec3::new(i32::MAX, 5, i32::MIN),
+                IVec3::new(i32::MIN, 99, i32::MAX),
+                expected_diag,
+            ),
+            (
+                IVec3::new(i32::MAX, i32::MIN, 7),
+                IVec3::new(i32::MIN, i32::MAX, 7),
+                span,
+            ),
+            (
+                IVec3::new(i32::MIN, 0, 0),
+                IVec3::new(i32::MIN + 3, 0, 4),
+                5.0,
+            ),
+            (IVec3::new(-1, 0, -1), IVec3::new(2, 0, 3), 5.0),
+        ];
+        for (a, b, expected) in pairs {
+            let got = chunk_distance_xz(a, b);
+            assert!(got.is_finite());
+            assert!((got - expected).abs() / expected < 1e-5);
+            assert_eq!(got, chunk_distance_xz(b, a));
+            assert_eq!(got, chunk_distance_xz(a, b));
+        }
+    }
+
+    #[test]
+    fn chunk_distance_xz_matches_f64_reference_at_edges() {
+        let pairs = [
+            (
+                IVec3::new(i32::MIN, 0, i32::MIN),
+                IVec3::new(i32::MAX, 0, i32::MAX),
+            ),
+            (IVec3::new(i32::MIN, 0, 0), IVec3::new(i32::MIN, 0, 0)),
+            (
+                IVec3::new(i32::MAX, 0, i32::MAX),
+                IVec3::new(i32::MAX, 0, i32::MAX),
+            ),
+            (IVec3::new(i32::MIN, 7, 0), IVec3::new(0, 0, 0)),
+            (IVec3::new(-12345, 0, 67890), IVec3::new(54321, 0, -9876)),
+        ];
+        for (a, b) in pairs {
+            let got = chunk_distance_xz(a, b);
+            let reference = ((((b.x as i64 - a.x as i64) as f64).powi(2)
+                + (((b.z as i64 - a.z as i64) as f64).powi(2)))
+            .sqrt()) as f32;
+            assert!(got.is_finite());
+            if reference == 0.0 {
+                assert_eq!(got, 0.0);
+            } else {
+                assert!((got - reference).abs() / reference < 1e-5);
+            }
+            assert_eq!(got, chunk_distance_xz(a, b));
+        }
         assert_eq!(
             chunk_distance_xz(IVec3::new(0, 0, 0), IVec3::new(3, 99, 4)),
             5.0
