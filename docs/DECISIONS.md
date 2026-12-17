@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1135)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1137)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9469,6 +9469,30 @@
   Main/Credits/Controls reject the nonzero adjust delta, Settings D-pad
   Left -1 allowed, both pressed cancels and neither stays 0) added
   (existing tests unchanged); 1083 tests at merge (1082 baseline + 1).
+- **Gamepad D-pad adjust row guard (#1137)**: `menu.rs` bug fix: #1135
+  restricted D-pad Left/Right adjustment to Settings, but Settings
+  non-value rows 11 (Reset to defaults) and 12 (Back) ignore `dir` in
+  `action_for`, so D-pad Left/Right with Reset or Back selected still
+  fired ResetDefaults / Back. Adds documented public pure
+  `gamepad_adjust_row_allowed(screen: MenuScreen, row: usize) -> bool`
+  (~line 940, right after `gamepad_adjust_allowed`): returns
+  `gamepad_adjust_allowed(screen) && row <= 10` (Settings value rows
+  0..=10 -- Quality, AA, Scale, Resolution, Fullscreen toggle, Master,
+  Music, Sfx, Sensitivity, Fov, Fx density -- true; Settings rows 11/12/13
+  and `usize::MAX` false; non-Settings rows 0..=12 false), deterministic.
+  `menu_keyboard` (~line 1048) gates the pad adjust block with `if
+  pad_adj != 0 && gamepad_adjust_row_allowed(menu.screen, menu.selected)
+  { ... }` (body unchanged; comment updated), so D-pad Left/Right never
+  fires Reset (row 11) or Back (row 12), which require explicit A/South
+  confirm (or B/Esc for Back); D-pad Up/Down navigation, South confirm,
+  East back and keyboard ArrowLeft/ArrowRight behavior (activate Main
+  rows, adjust Settings) are unchanged; `menu_keyboard` docs (~lines
+  958-967) updated. Test `gamepad_adjust_row_allowed_only_value_rows`
+  (~line 7114: Settings 0..=10 true, 11/12/13/`usize::MAX` false,
+  non-Settings rows 0..=12 false, determinism, composition with
+  `menu_gamepad_adjust(false, true) == 1` skipping Reset/Back while Fov
+  row 9 allowed, `gamepad_adjust_allowed(Settings)` true) added (existing
+  tests unchanged); 1084 tests at merge (1083 baseline + 1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

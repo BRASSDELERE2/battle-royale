@@ -249,15 +249,19 @@ Controls/Quit, Settings value +1 and Back rows. Adjust: the keyboard
 ArrowRight/ArrowLeft blocks are unchanged; then `pad_adj =
 menu_gamepad_adjust(pad_left, pad_right)`; since #1135 the pad branch is
 gated by `gamepad_adjust_allowed(menu.screen)` (true only for
-`MenuScreen::Settings`), so when `pad_adj != 0 &&
-gamepad_adjust_allowed(menu.screen)` it resolves `action_for(screen,
-selected, pad_adj)` into `pending.0` and sets `clicked` when `Some`:
-D-pad Left/Right adjusts Settings value rows by -1/+1 (both cancel) with
-at most one `UiClick` per frame via the shared `clicked` flag, and on
-Main, Credits, Controls and Hidden it does nothing (never activates Main
-rows or triggers Back; South/A still activates on every screen, and
-keyboard ArrowLeft/ArrowRight still activate Main rows and adjust
-Settings). Hover/click audio semantics are shared and unchanged:
+`MenuScreen::Settings`), and since #1137 also by
+`gamepad_adjust_row_allowed(menu.screen, menu.selected)` (Settings value
+rows 0..=10 only), so when `pad_adj != 0 &&
+gamepad_adjust_row_allowed(menu.screen, menu.selected)` it resolves
+`action_for(screen, selected, pad_adj)` into `pending.0` and sets
+`clicked` when `Some`: D-pad Left/Right adjusts Settings value rows by
+-1/+1 (both cancel) with at most one `UiClick` per frame via the shared
+`clicked` flag, never fires Reset (row 11) or Back (row 12) from D-pad
+Left/Right (those require explicit A/South confirm, or B/Esc for Back),
+and on Main, Credits, Controls and Hidden it does nothing (never
+activates Main rows or triggers Back; South/A still activates on every
+screen, and keyboard ArrowLeft/ArrowRight still activate Main rows and
+adjust Settings). Hover/click audio semantics are shared and unchanged:
 one `UiHover` on selection change, one `UiClick` per frame only when an
 activation resolves to a real `MenuAction`, and Back/up-down stay
 silent/ticks-only as before. The Controls screen gained its 18th line
@@ -739,6 +743,38 @@ Right/Left rejected though `menu_gamepad_adjust` returns +1/-1;
 Credits/Controls rejected; Settings D-pad Left -1 allowed; both pressed
 cancels and neither stays 0) added (existing tests unchanged); 1083 tests
 at merge (1082 baseline + 1).
+
+Gamepad D-pad adjust row guard (#1137): #1135 restricted D-pad
+Left/Right adjustment to the Settings screen, but on Settings the
+non-value rows 11 (Reset to defaults) and 12 (Back) ignore `dir` in
+`action_for(Settings, idx, dir)`, so pressing D-pad Left/Right with
+Reset or Back selected still fired ResetDefaults / Back. `crates/client/
+src/menu.rs` adds documented public pure `gamepad_adjust_row_allowed
+(screen: MenuScreen, row: usize) -> bool` (~line 940, right after
+`gamepad_adjust_allowed` and before `menu_selection_after_nav`): returns
+`gamepad_adjust_allowed(screen) && row <= 10`, i.e. Settings value rows
+0..=10 (Quality, AA, Scale, Resolution, Fullscreen toggle, Master,
+Music, Sfx, Sensitivity, Fov, Fx density) respond to D-pad Left/Right,
+while rows 11/12 (and 13 / `usize::MAX`) and every row 0..=12 on
+non-Settings screens (Main, Credits, Controls, Hidden) return false.
+`menu_keyboard` (~line 1048) now gates the pad adjust block with `if
+pad_adj != 0 && gamepad_adjust_row_allowed(menu.screen, menu.selected) {
+... }` (body unchanged; inline comment updated), so D-pad Left/Right
+only adjusts Settings value rows 0..=10 and never fires Reset (row 11)
+or Back (row 12) -- those require explicit A/South confirm (or B/Esc for
+Back); D-pad Up/Down navigation, South (A) confirm/activation, East (B)
+back on non-Main screens and keyboard ArrowLeft/ArrowRight behavior
+(activate Main rows, adjust Settings) are unchanged. `menu_keyboard`
+docs (~lines 958-967) updated. Test
+`gamepad_adjust_row_allowed_only_value_rows` (~line 7114: Settings rows
+0..=10 true; rows 11/12/13/`usize::MAX` false; Main/Credits/Controls/
+Hidden rows 0..=12 false; determinism; composition with
+`menu_gamepad_adjust(false, true) == 1` skips Reset (row 11) and Back
+(row 12) while Fov (row 9) is still allowed; `gamepad_adjust_allowed
+(Settings)` true) added (existing tests unchanged); 1084 tests at merge
+(1083 baseline + 1). The `row <= 10` threshold matches the 13-row
+Settings layout in effect at #1137 (0..=10 value rows, 11 Reset, 12
+Back).
 
 ### Test matrices and knobs
 
@@ -1412,8 +1448,10 @@ Working, in the current build:
   navigation (#1108) shares the identical path: D-pad Up/Down moves the
   selection with wrap, D-pad Left/Right adjusts Settings value rows only
   (since #1135, guarded by `gamepad_adjust_allowed` so it never activates
-  Main rows or triggers Back on other screens; keyboard ArrowLeft/ArrowRight
-  behavior is unchanged), South (A) activates and East (B) backs out of
+  Main rows or triggers Back on other screens; since #1137, also guarded
+  by `gamepad_adjust_row_allowed` for Settings value rows 0..=10 only so
+  Reset/Back require explicit A/South or B/Esc confirm; keyboard
+  ArrowLeft/ArrowRight behavior is unchanged), South (A) activates and East (B) backs out of
   non-Main screens, with the same hover/click audio semantics. In-match HUD:
   health/shield with ghost bars, ammo + reload (the ammo counter turns
   amber while reloading and pulses between deep and bright red when the
@@ -5402,7 +5440,9 @@ Working, in the current build:
   `UiClick` per frame through the shared `clicked` flag; Back and up/down
   stay silent/ticks-only (since #1135 the pad adjust branch is guarded by
   `gamepad_adjust_allowed(menu.screen)` and only adjusts Settings rows;
-  see the #1135 entry above). Controls screen: `controls_lines` (~lines
+  since #1137 also by `gamepad_adjust_row_allowed(menu.screen,
+  menu.selected)` for Settings value rows 0..=10 only, so Reset/Back
+  never fire from D-pad; see the #1135 and #1137 entries above). Controls screen: `controls_lines` (~lines
   212-236) now returns 18 lines, adding `Gamepad menus: D-pad navigate /
   Left-Right adjust / A select / B back` (~line 232) immediately after
   `Gamepad actions:` and before `In-game keys:`; doc comment (~lines
