@@ -640,8 +640,11 @@ pub fn particle_swell_progress_eased(t01: f32) -> f32 {
 /// `t = 0.0`, about 0.064894 at `t = 0.125` (vs legacy linear 0.070156),
 /// 0.077942 at `t = 0.25` (parity), 0.087457 at `t = 0.375` (vs legacy
 /// 0.083010), 0.084853 at `t = 0.5` (parity) and 0.006 at `t = 1.0` (parity,
-/// 0.05 floor). Always finite and bounded `0.0..=base * g` for finite
-/// inputs, continuous in `t01`, deterministic. Pure.
+/// 0.05 floor). Always finite: huge finite `base_size`/`grow` values whose
+/// product overflows are capped at `f32::MAX` (never infinity; normal values
+/// remain exact). Bounded `0.0..=base * g` when that product is representable,
+/// otherwise in `0.0..=f32::MAX`; non-finite/negative input guards unchanged.
+/// Continuous in `t01`, deterministic. Pure.
 pub fn particle_swell_size_eased(base_size: f32, t01: f32, grow: f32) -> f32 {
     let t = if t01.is_finite() {
         t01.clamp(0.0, 1.0)
@@ -655,7 +658,8 @@ pub fn particle_swell_size_eased(base_size: f32, t01: f32, grow: f32) -> f32 {
     };
     let g = if grow.is_finite() { grow.max(1.0) } else { 1.0 };
     let fade = (1.0 - t).max(0.0);
-    base * (1.0 + (g - 1.0) * particle_swell_progress_eased(t)) * fade.sqrt().max(0.05)
+    (base * (1.0 + (g - 1.0) * particle_swell_progress_eased(t)) * fade.sqrt().max(0.05))
+        .min(f32::MAX)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6396,6 +6400,86 @@ mod tests {
         let a = particle_swell_size_eased(0.06, 0.31, 2.0);
         let b = particle_swell_size_eased(0.06, 0.31, 2.0);
         assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn particle_swell_size_eased_saturates_finite_overflow() {
+        assert_eq!(particle_swell_size_eased(f32::MAX, 0.25, 2.0), f32::MAX);
+        assert_eq!(particle_swell_size_eased(2.0, 0.5, f32::MAX), f32::MAX);
+        assert_eq!(particle_swell_size_eased(f32::MAX, 0.5, 2.0), f32::MAX);
+        let large = particle_swell_size_eased(f32::MAX, 0.125, 1.0);
+        assert!(large.is_finite());
+        assert!(large > 0.0);
+        assert!(large <= f32::MAX);
+        for base in [f32::MAX, 1.0e38, 1.0] {
+            for grow in [2.0, f32::MAX] {
+                for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                    let v = particle_swell_size_eased(base, t, grow);
+                    assert!(
+                        v.is_finite(),
+                        "base {base} grow {grow} t {t}: non-finite {v}"
+                    );
+                    assert!(
+                        (0.0..=f32::MAX).contains(&v),
+                        "base {base} grow {grow} t {t}: out of range {v}"
+                    );
+                    let again = particle_swell_size_eased(base, t, grow);
+                    assert_eq!(v.to_bits(), again.to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn particle_swell_size_eased_guards_non_finite_and_out_of_range_inputs() {
+        for base in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            for t in [0.0_f32, 0.25, 0.5, 1.0] {
+                for grow in [2.0_f32, f32::MAX] {
+                    let v = particle_swell_size_eased(base, t, grow);
+                    assert_eq!(v, 0.0, "base {base} t {t} grow {grow}: got {v}");
+                    let again = particle_swell_size_eased(base, t, grow);
+                    assert_eq!(v.to_bits(), again.to_bits());
+                }
+            }
+        }
+        let t_zero = particle_swell_size_eased(0.06, 0.0, 2.0);
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let v = particle_swell_size_eased(0.06, t, 2.0);
+            assert_eq!(v, t_zero, "t {t}: expected {t_zero}, got {v}");
+            assert!(v.is_finite());
+            assert!((0.0..=f32::MAX).contains(&v));
+            let again = particle_swell_size_eased(0.06, t, 2.0);
+            assert_eq!(v.to_bits(), again.to_bits());
+        }
+        let g_one = particle_swell_size_eased(0.06, 0.31, 1.0);
+        for grow in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -2.0] {
+            let v = particle_swell_size_eased(0.06, 0.31, grow);
+            assert_eq!(v, g_one, "grow {grow}: expected {g_one}, got {v}");
+            assert!(v.is_finite());
+            assert!((0.0..=f32::MAX).contains(&v));
+            let again = particle_swell_size_eased(0.06, 0.31, grow);
+            assert_eq!(v.to_bits(), again.to_bits());
+        }
+    }
+
+    #[test]
+    fn particle_swell_size_eased_preserves_normal_values() {
+        let base = 0.06_f32;
+        for grow in [2.0_f32, 2.2] {
+            for t in [0.0_f32, 0.125, 0.25, 0.375, 0.5, 0.75, 1.0] {
+                let legacy = base
+                    * (1.0 + (grow - 1.0) * particle_swell_progress_eased(t))
+                    * (1.0 - t).max(0.0).sqrt().max(0.05);
+                let v = particle_swell_size_eased(base, t, grow);
+                assert!(v.is_finite(), "grow {grow} t {t}: non-finite {v}");
+                assert!(
+                    (v - legacy).abs() < 1e-6,
+                    "grow {grow} t {t}: {v} differs from formula {legacy}"
+                );
+                let again = particle_swell_size_eased(base, t, grow);
+                assert_eq!(v.to_bits(), again.to_bits());
+            }
+        }
     }
 
     #[test]
