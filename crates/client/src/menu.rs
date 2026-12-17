@@ -248,10 +248,11 @@ pub fn settings_hotkeys_hint() -> &'static str {
 
 /// Single-line hint shown in the main menu footer: navigation keys plus the
 /// F11 fullscreen toggle and the F12 screenshot key, prefixed with the network
-/// protocol version.
+/// protocol version, followed by a compact gamepad navigation segment (D-pad
+/// navigate/adjust, A select, B back). Always single-line and deterministic.
 pub fn footer_hint_text(protocol: u16) -> String {
     format!(
-        "protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot"
+        "protocol v{protocol} | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot | Pad: D-pad navigate | A select | B back"
     )
 }
 
@@ -4658,6 +4659,9 @@ mod tests {
                 "Esc back",
                 "F11 fullscreen",
                 "F12 screenshot",
+                "Pad: D-pad navigate",
+                "A select",
+                "B back",
             ] {
                 assert!(hint.contains(token), "missing {token} in:\n{hint}");
             }
@@ -4669,7 +4673,38 @@ mod tests {
         }
         assert_eq!(
             footer_hint_text(1),
-            "protocol v1 | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot"
+            "protocol v1 | Up/Down navigate | Left/Right adjust | Enter select | Esc back | F11 fullscreen | F12 screenshot | Pad: D-pad navigate | A select | B back"
+        );
+    }
+
+    #[test]
+    fn footer_hint_text_mentions_gamepad_nav() {
+        let hint = footer_hint_text(42);
+        assert!(
+            hint.starts_with("protocol v42 | Up/Down navigate"),
+            "protocol prefix and keyboard nav must stay first:\n{hint}"
+        );
+        assert_eq!(
+            hint.matches("Pad: D-pad navigate | A select | B back")
+                .count(),
+            1,
+            "gamepad segment must appear exactly once:\n{hint}"
+        );
+        assert!(
+            hint.find("F12 screenshot").unwrap() < hint.find("Pad: D-pad navigate").unwrap(),
+            "gamepad segment must follow the keyboard hints:\n{hint}"
+        );
+        for token in ["D-pad navigate", "A select", "B back"] {
+            assert!(hint.contains(token), "missing {token} in:\n{hint}");
+        }
+        assert!(
+            !hint.contains('\n') && !hint.contains('\r'),
+            "footer hint must be a single line:\n{hint}"
+        );
+        assert_eq!(hint, footer_hint_text(42), "deterministic");
+        assert!(
+            hint.ends_with("Pad: D-pad navigate | A select | B back"),
+            "gamepad segment must close the footer hint:\n{hint}"
         );
     }
 
