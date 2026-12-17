@@ -396,7 +396,14 @@
 //! [`gamepad_weapon_cycle_steps`]. D-pad steps take precedence over pending
 //! mouse-wheel steps (wheel input is still always drained so stale scroll
 //! cannot fire later), the same `can_interact` gate applies, and cycling is
-//! still one slot step per fixed tick. Keyboard and mouse mappings are
+//! still one slot step per fixed tick. Firing uses the gamepad right trigger
+//! as a click edge (mouse left / RT just-pressed) and, for automatic weapons
+//! only, also while held: `pad_fire_held` samples RT digital-or-analog (the
+//! same dual read as sprint) and is cleared while dead or a menu is open, and
+//! [`fire_wanted`] combines it with the mouse LMB hold so controller players
+//! get sustained automatic fire instead of one shot per press. Semi-auto
+//! weapons fire only on the edge, and dry-fire stays edge-only (`fire_edge`),
+//! so holding the trigger stays silent. Keyboard and mouse mappings are
 //! unchanged.
 
 use crate::audio::{
@@ -2562,6 +2569,21 @@ pub fn reload_audio_transition(was_reloading: bool, reloading: f32, alive: bool)
     }
 }
 
+/// Whether the local player wants to fire this tick. A fresh trigger press
+/// (`fire_edge`: mouse left click or gamepad right-trigger just-pressed)
+/// always wants to fire, subject to the caller's cooldown, ammo, reload,
+/// alive and pointer-lock gates. Automatic weapons (`automatic == true`) also
+/// want to fire while held: either the mouse left button (`mouse_held`) or
+/// the gamepad right trigger (`pad_held`, sampled digital-or-analog like
+/// sprint) sustains automatic fire for controller players, matching mouse
+/// behavior. Semi-auto weapons ignore both held signals and fire only on the
+/// edge. Dry-fire uses only `fire_edge` (via [`dry_fire_edge`]), never the
+/// held signals, so holding an automatic trigger on an empty or reloading
+/// weapon stays silent. Pure and deterministic.
+pub fn fire_wanted(fire_edge: bool, automatic: bool, mouse_held: bool, pad_held: bool) -> bool {
+    fire_edge || (automatic && (mouse_held || pad_held))
+}
+
 /// True when the authoritative `MatchEnd` winner is the local player:
 /// picks the victory stinger (true) vs the defeat stinger (false) in
 /// `net_recv`. An unknown local id (`None`, e.g. before Welcome) never
@@ -3068,6 +3090,7 @@ fn fixed_tick(
     let mut sprint = keys.pressed(bindings.sprint) || keys.pressed(KeyCode::ShiftRight);
     let mut grapple_held = mouse.pressed(MouseButton::Right) || keys.pressed(bindings.grapple_alt);
     let mut pad_fire_edge = false;
+    let mut pad_fire_held = false;
     if let Some(pad) = gamepads.iter().next() {
         let lx = deadzone(pad.get(GamepadAxis::LeftStickX).unwrap_or(0.0));
         // Convention: LeftStickY up = positive = forward.
@@ -3079,6 +3102,8 @@ fn fixed_tick(
             || pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) > 0.3;
         grapple_held |= pad.pressed(GamepadButton::LeftTrigger);
         pad_fire_edge = pad.just_pressed(GamepadButton::RightTrigger);
+        pad_fire_held = pad.pressed(GamepadButton::RightTrigger)
+            || pad.get(GamepadButton::RightTrigger).unwrap_or(0.0) > 0.3;
     }
     if mv.length_squared() > 1.0 {
         mv = mv.normalize();
@@ -3088,6 +3113,7 @@ fn fixed_tick(
         jump = false;
         slide = false;
         grapple_held = false;
+        pad_fire_held = false;
     }
     if menu_open {
         mv = Vec2::ZERO;
@@ -3096,6 +3122,7 @@ fn fixed_tick(
         sprint = false;
         grapple_held = false;
         pad_fire_edge = false;
+        pad_fire_held = false;
     }
     if grapple_fire_edge(
         local.was_grapple_held,
@@ -3267,11 +3294,18 @@ fn fixed_tick(
     local.prev_vy = predicted.vel.y;
     local.prev_move_state = predicted.move_state;
 
-    // Fire: click edge (mouse left / gamepad RT); automatic weapons also
-    // fire while held. All stats (interval/ammo/range) come from the
-    // equipped `local.weapon` def, synced by the server's WeaponState.
+    // Fire: click edge (mouse left / gamepad RT) plus, for automatic
+    // weapons only, held mouse LMB or held gamepad RT (sampled digital or
+    // analog) via [`fire_wanted`]; single-shot weapons fire only on the
+    // edge. All stats (interval/ammo/range) come from the equipped
+    // `local.weapon` def, synced by the server's WeaponState.
     let fire_edge = mouse.just_pressed(MouseButton::Left) || pad_fire_edge;
-    let want_fire = fire_edge || (local.weapon.automatic && mouse.pressed(MouseButton::Left));
+    let want_fire = fire_wanted(
+        fire_edge,
+        local.weapon.automatic,
+        mouse.pressed(MouseButton::Left),
+        pad_fire_held,
+    );
     if want_fire
         && cam.locked
         && local.state.alive
@@ -12080,6 +12114,80 @@ mod tests {
         assert!(!dry_fire_edge(true, true, true, 0.0, f32::NAN, 5));
         // NaN reloading counts as not reloading: empty magazine clicks.
         assert!(dry_fire_edge(true, true, true, 0.0, f32::NAN, 0));
+    }
+
+    #[test]
+    fn fire_wanted_holds_automatic_on_gamepad() {
+        // A fresh edge always wants to fire, automatic or semi-auto, held or not.
+        assert!(fire_wanted(true, true, false, false));
+        assert!(fire_wanted(true, false, false, false));
+        assert!(fire_wanted(true, false, true, true));
+        // Semi-auto ignores both holds: no edge means no fire.
+        for mouse_held in [false, true] {
+            for pad_held in [false, true] {
+                assert!(!fire_wanted(false, false, mouse_held, pad_held));
+            }
+        }
+        // Automatic weapons fire while either hold is active (pad RT held is
+        // the controller sustained-fire fix; mouse hold is existing behavior).
+        assert!(fire_wanted(false, true, false, true));
+        assert!(fire_wanted(false, true, true, false));
+        assert!(fire_wanted(false, true, true, true));
+        assert!(!fire_wanted(false, true, false, false));
+        // Determinism: repeated calls agree for every input combination.
+        for fire_edge in [false, true] {
+            for automatic in [false, true] {
+                for mouse_held in [false, true] {
+                    for pad_held in [false, true] {
+                        let first = fire_wanted(fire_edge, automatic, mouse_held, pad_held);
+                        for _ in 0..4 {
+                            assert_eq!(
+                                fire_wanted(fire_edge, automatic, mouse_held, pad_held),
+                                first
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Runtime-mirroring simulation: hold RT for 4 ticks (cooldown permitting).
+        let mut pad_fire_requests = 0;
+        let mut pad_prev = false;
+        for _ in 0..4 {
+            // Trigger held every tick; edge only on the first tick.
+            let edge = !pad_prev;
+            pad_prev = true;
+            if fire_wanted(edge, true, false, true) {
+                pad_fire_requests += 1;
+            }
+        }
+        assert_eq!(pad_fire_requests, 4);
+        // Same for the existing mouse hold on an automatic weapon.
+        let mut mouse_fire_requests = 0;
+        let mut mouse_prev = false;
+        for _ in 0..4 {
+            let edge = !mouse_prev;
+            mouse_prev = true;
+            if fire_wanted(edge, true, true, false) {
+                mouse_fire_requests += 1;
+            }
+        }
+        assert_eq!(mouse_fire_requests, 4);
+        // Semi-auto: one shot on the press edge, none while held.
+        let mut semi_fire_requests = 0;
+        let mut semi_prev = false;
+        for _ in 0..4 {
+            let edge = !semi_prev;
+            semi_prev = true;
+            if fire_wanted(edge, false, false, true) {
+                semi_fire_requests += 1;
+            }
+        }
+        assert_eq!(semi_fire_requests, 1);
+        // Dry-fire stays edge-only: held RT wants fire for an automatic weapon
+        // but the edge is false, so an empty/reloading weapon stays silent.
+        assert!(fire_wanted(false, true, false, true));
+        assert!(!dry_fire_edge(false, true, true, 0.0, 0.0, 0));
     }
 
     #[test]
