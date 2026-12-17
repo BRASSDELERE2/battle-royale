@@ -823,6 +823,30 @@ fn apply_audio(a: &mut AudioSettings, p: &PersistedSettings) {
     a.set_ambience(p.ambience);
 }
 
+/// Reset live audio to the persisted volumes and clear any active F7 master
+/// mute, returning `true` when a mute was actually cleared.
+///
+/// `MenuAction::ResetDefaults` restores `PersistedSettings::default()`, but
+/// `PersistedSettings` has no muted field because mute is a session-only F7
+/// toggle. Using plain [`apply_audio`] there restored the default volume
+/// values while `AudioSettings::muted` stayed `true`, leaving the game silent
+/// while claiming defaults were restored. This helper applies the same
+/// guarded `AudioSettings` setters as `apply_audio`, then sets `muted` to
+/// `false`. It leaves `voice_limit`, `hrtf_enabled`, and `playback_enabled`
+/// untouched. Startup `apply_audio` stays unchanged because a freshly
+/// inserted `AudioSettings` is already unmuted. Idempotent: a second call
+/// with the same settings changes nothing and returns `false`.
+pub fn reset_audio_to_persisted(a: &mut AudioSettings, p: &PersistedSettings) -> bool {
+    a.set_master(p.master);
+    a.set_music(p.music);
+    a.set_sfx(p.sfx);
+    a.set_ui(p.ui);
+    a.set_ambience(p.ambience);
+    let was_muted = a.muted;
+    a.muted = false;
+    was_muted
+}
+
 /// Window mode for the persisted fullscreen flag: borderless fullscreen on
 /// the primary monitor when true, windowed when false. Pure.
 fn window_mode_for(fullscreen: bool) -> WindowMode {
@@ -1335,7 +1359,9 @@ fn handle_menu_action(
                 sync.settle_pending = true;
             }
             if let Some(a) = audio.as_deref_mut() {
-                apply_audio(a, &user.persisted);
+                // Reset restores the default audio experience: default
+                // volumes and unmuted (clearing any active F7 master mute).
+                reset_audio_to_persisted(a, &user.persisted);
             }
             for mut w in windows.iter_mut() {
                 apply_window(&mut w, &user.persisted);
@@ -4174,6 +4200,228 @@ mod tests {
         assert_eq!(a.music, PersistedSettings::default().music);
         assert_eq!(a.sfx, PersistedSettings::default().sfx);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_audio_to_persisted_clears_mute_and_restores_volumes() {
+        let p = PersistedSettings::default();
+        let mut a = AudioSettings {
+            master: 0.1,
+            music: 0.05,
+            sfx: 0.2,
+            ui: 0.3,
+            ambience: 0.4,
+            muted: true,
+            voice_limit: 48,
+            hrtf_enabled: false,
+            playback_enabled: false,
+        };
+        assert!(reset_audio_to_persisted(&mut a, &p));
+        assert!(!a.muted);
+        assert_eq!(a.master, p.master);
+        assert_eq!(a.music, p.music);
+        assert_eq!(a.sfx, p.sfx);
+        assert_eq!(a.ui, p.ui);
+        assert_eq!(a.ambience, p.ambience);
+        assert_eq!(a.voice_limit, 48);
+        assert!(!a.hrtf_enabled);
+        assert!(!a.playback_enabled);
+
+        let after_first = a;
+        assert!(!reset_audio_to_persisted(&mut a, &p));
+        assert_eq!(a, after_first, "second identical call must change nothing");
+
+        // Already unmuted: volumes still restored, report false, stay unmuted.
+        let mut a = AudioSettings {
+            master: 0.2,
+            music: 0.1,
+            sfx: 0.3,
+            ui: 0.4,
+            ambience: 0.5,
+            muted: false,
+            ..AudioSettings::default()
+        };
+        assert!(!reset_audio_to_persisted(&mut a, &p));
+        assert!(!a.muted);
+        assert_eq!(a.master, p.master);
+        assert_eq!(a.music, p.music);
+        assert_eq!(a.sfx, p.sfx);
+        assert_eq!(a.ui, p.ui);
+        assert_eq!(a.ambience, p.ambience);
+
+        // Guarded setter parity for out-of-range / non-finite persisted values.
+        let weird = PersistedSettings {
+            master: 2.0,
+            music: -1.0,
+            sfx: f32::NAN,
+            ui: f32::INFINITY,
+            ambience: 0.5,
+            ..Default::default()
+        };
+        let mut a = AudioSettings {
+            muted: true,
+            ..AudioSettings::default()
+        };
+        assert!(reset_audio_to_persisted(&mut a, &weird));
+        assert!(!a.muted);
+        assert_eq!(a.master, 1.0);
+        assert_eq!(a.music, 0.0);
+        assert_eq!(a.sfx, 0.0);
+        assert_eq!(a.ui, 0.0);
+        assert_eq!(a.ambience, 0.5);
+
+        // Determinism: repeating from an identical start yields the same result.
+        let mut first = AudioSettings {
+            master: 0.1,
+            music: 0.05,
+            muted: true,
+            ..AudioSettings::default()
+        };
+        let mut second = first;
+        assert_eq!(
+            reset_audio_to_persisted(&mut first, &p),
+            reset_audio_to_persisted(&mut second, &p)
+        );
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn reset_defaults_action_unmutes_audio_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "br-menu-test-{}-reset-defaults-unmute",
+            std::process::id()
+        ));
+        let path = dir.join("settings.ron");
+
+        let run_reset = |audio: AudioSettings, persisted: PersistedSettings| {
+            let mut app = App::new();
+            app.insert_resource(MenuState {
+                screen: MenuScreen::Settings,
+                ..Default::default()
+            });
+            app.insert_resource(UserSettings {
+                persisted,
+                path: path.clone(),
+            });
+            app.insert_resource(RuntimeSync::default());
+            app.insert_resource(QualitySettings::default());
+            app.insert_resource(audio);
+            app.insert_resource(PendingAction(Some(MenuAction::ResetDefaults)));
+            app.add_systems(Update, handle_menu_action);
+            app.update();
+            app
+        };
+
+        // Muted player resetting to defaults must be unmuted and hear defaults.
+        let app = run_reset(
+            AudioSettings {
+                master: 0.1,
+                music: 0.05,
+                muted: true,
+                ..Default::default()
+            },
+            PersistedSettings {
+                master: 0.1,
+                music: 0.05,
+                sfx: 0.2,
+                ..Default::default()
+            },
+        );
+        let a = *app.world().resource::<AudioSettings>();
+        assert!(!a.muted, "reset to defaults must clear the F7 master mute");
+        let defaults = PersistedSettings::default();
+        assert_eq!(a.master, defaults.master);
+        assert_eq!(a.music, defaults.music);
+        assert_eq!(a.sfx, defaults.sfx);
+        assert_eq!(a.ui, defaults.ui);
+        assert_eq!(a.ambience, defaults.ambience);
+        assert_eq!(
+            app.world().resource::<UserSettings>().persisted,
+            PersistedSettings::default()
+        );
+        assert!(path.exists(), "reset must persist settings.ron");
+        assert_eq!(load_persisted(&path), PersistedSettings::default());
+
+        // Unmuted player with custom volumes: still unmuted, volumes defaulted.
+        let app = run_reset(
+            AudioSettings {
+                master: 0.2,
+                music: 0.1,
+                sfx: 0.3,
+                ui: 0.4,
+                ambience: 0.5,
+                muted: false,
+                ..Default::default()
+            },
+            PersistedSettings {
+                master: 0.2,
+                music: 0.1,
+                sfx: 0.3,
+                ui: 0.4,
+                ambience: 0.5,
+                ..Default::default()
+            },
+        );
+        let a = *app.world().resource::<AudioSettings>();
+        assert!(!a.muted);
+        assert_eq!(a.master, defaults.master);
+        assert_eq!(a.music, defaults.music);
+        assert_eq!(a.sfx, defaults.sfx);
+        assert_eq!(a.ui, defaults.ui);
+        assert_eq!(a.ambience, defaults.ambience);
+        assert_eq!(load_persisted(&path), PersistedSettings::default());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_audio_to_persisted_keeps_non_volume_state_and_is_idempotent() {
+        let p = PersistedSettings::default();
+        for initial_muted in [true, false] {
+            for initial_volume in [0.0_f32, 0.5, 1.0] {
+                for voice_limit in [1_u32, 32, 64] {
+                    for hrtf_enabled in [true, false] {
+                        for playback_enabled in [true, false] {
+                            let base = AudioSettings {
+                                master: initial_volume,
+                                music: initial_volume,
+                                sfx: 1.0 - initial_volume,
+                                ui: initial_volume,
+                                ambience: 1.0 - initial_volume,
+                                muted: initial_muted,
+                                voice_limit,
+                                hrtf_enabled,
+                                playback_enabled,
+                            };
+                            let mut a = base;
+                            assert_eq!(
+                                reset_audio_to_persisted(&mut a, &p),
+                                initial_muted,
+                                "return value reports whether a mute was cleared"
+                            );
+                            assert!(!a.muted);
+                            assert_eq!(a.master, p.master);
+                            assert_eq!(a.music, p.music);
+                            assert_eq!(a.sfx, p.sfx);
+                            assert_eq!(a.ui, p.ui);
+                            assert_eq!(a.ambience, p.ambience);
+                            assert_eq!(a.voice_limit, voice_limit);
+                            assert_eq!(a.hrtf_enabled, hrtf_enabled);
+                            assert_eq!(a.playback_enabled, playback_enabled);
+
+                            let after_first = a;
+                            assert!(!reset_audio_to_persisted(&mut a, &p));
+                            assert_eq!(a, after_first, "second call must be a no-op");
+
+                            // Determinism: an identical start yields identical results.
+                            let mut again = base;
+                            assert_eq!(reset_audio_to_persisted(&mut again, &p), initial_muted);
+                            assert_eq!(again, after_first);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
