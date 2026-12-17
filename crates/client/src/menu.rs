@@ -70,6 +70,16 @@
 //! Path: `$BR_SETTINGS_PATH`, else `$XDG_CONFIG_HOME/battle-royale/
 //! settings.ron` (or `~/.config/...`), else `./settings.ron`.
 //!
+//! Render scale: the Settings row cycles over the effective
+//! downscale/native ladder [`RENDER_SCALES`] (`0.5`, `0.75`, `1.0`) via the
+//! pure guarded helpers [`snap_render_scale`] and
+//! [`cycle_render_scale_choice`] (non-finite values snap to `1.0`, ties
+//! keep the lower step). The renderer treats any scale `>= 1.0` as native
+//! and has no supersampling path, so `1.25`/`1.5`/`2.0` are no longer
+//! offered; legacy persisted scales above `1.0` still sanitize and
+//! round-trip for compatibility but snap to `1.0` on the first Settings
+//! step.
+//!
 //! Presentation (Minecraft-style, all original/procedural - no Mojang
 //! assets): tiled procedural dirt backdrop + dark overlay (the live
 //! world camera is owned by game.rs, so no panorama pan here), huge
@@ -518,9 +528,18 @@ impl AaChoice {
     }
 }
 
-/// Render-scale values offered in the settings screen. Preset scales
-/// (0.70/0.85/1.0) sit between steps; cycling snaps to the nearest step.
-pub const RENDER_SCALES: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// Render-scale values offered in the settings screen: effective
+/// downscale/native scales only (`0.5`, `0.75`, `1.0`).
+///
+/// The renderer treats any scale `>= 1.0` as native (it removes the
+/// main-pass resolution override) and has no supersampling path, so
+/// `1.25`/`1.5`/`2.0` are no longer offered - showing them was a
+/// misleading no-op. Preset scales (0.70/0.85/1.0) sit between steps;
+/// cycling snaps to the nearest step via [`snap_render_scale`] and
+/// [`cycle_render_scale_choice`]. Legacy persisted values above `1.0`
+/// still sanitize to `0.5..=2.0` for compatibility and snap to `1.0` on
+/// the first Settings step.
+pub const RENDER_SCALES: [f32; 3] = [0.5, 0.75, 1.0];
 /// Window resolutions offered (physical pixels). Default: 1280x720,
 /// matching main.rs's `WindowPlugin` primary window.
 pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
@@ -1182,6 +1201,41 @@ fn cycle_in_list<T: Copy + PartialEq>(
     list[((idx + dir).rem_euclid(list.len() as i32)) as usize]
 }
 
+/// Snap a render-scale value to the nearest offered [`RENDER_SCALES`]
+/// step (`0.5`, `0.75` or `1.0`).
+///
+/// Non-finite inputs (`NaN`, infinities) fall back to exactly `1.0`
+/// (native) rather than comparing through NaN and picking an arbitrary
+/// ladder entry. Finite values pick the step with the smallest absolute
+/// difference; ties keep the first (lower) ladder value, so `0.625`
+/// snaps to `0.5`. The result is always one of [`RENDER_SCALES`], finite
+/// and deterministic, so legacy persisted values above `1.0` snap to
+/// `1.0`.
+pub fn snap_render_scale(cur: f32) -> f32 {
+    if !cur.is_finite() {
+        return 1.0;
+    }
+    RENDER_SCALES
+        .iter()
+        .min_by_key(|&&s| (s - cur).abs().to_bits())
+        .copied()
+        .unwrap_or(1.0)
+}
+
+/// Cycle the Settings render-scale choice from `cur` by `dir` steps over
+/// the offered [`RENDER_SCALES`] ladder (`0.5`, `0.75`, `1.0`).
+///
+/// The current value is first snapped with [`snap_render_scale`] (so
+/// preset scales and non-finite values resolve deterministically, and
+/// legacy persisted scales above `1.0` snap to `1.0`); `dir == 0`
+/// returns that snapped value, `+1`/`-1` move forward/backward with
+/// wrap (`1.0 + 1` wraps to `0.5`, `0.5 - 1` wraps to `1.0`). The result
+/// is always one of [`RENDER_SCALES`] and never a supersampling value.
+pub fn cycle_render_scale_choice(cur: f32, dir: i32) -> f32 {
+    let nearest = snap_render_scale(cur);
+    cycle_in_list(&RENDER_SCALES, nearest, dir, |a, b| a == b)
+}
+
 fn handle_menu_action(
     mut pending: ResMut<PendingAction>,
     mut menu: ResMut<MenuState>,
@@ -1263,13 +1317,11 @@ fn handle_menu_action(
                 .map(|q| q.render_scale)
                 .or(user.persisted.render_scale)
                 .unwrap_or(1.0);
-            // Snap: nearest step, then move.
-            let nearest = RENDER_SCALES
-                .iter()
-                .min_by_key(|&&s| (s - cur).abs().to_bits())
-                .copied()
-                .unwrap_or(1.0);
-            let next = cycle_in_list(&RENDER_SCALES, nearest, dir, |a, b| a == b);
+            // Snap to the nearest offered step, then move. The ladder only
+            // offers effective downscale/native scales (0.5/0.75/1.0);
+            // legacy persisted values above 1.0 snap to 1.0 on this first
+            // step instead of being shown as a no-op supersampling choice.
+            let next = cycle_render_scale_choice(cur, dir);
             user.persisted.render_scale = Some(next);
             if let Some(q) = quality.as_deref_mut() {
                 q.render_scale = next;
@@ -4268,6 +4320,159 @@ mod tests {
         assert_eq!(s.music, 0.0);
         assert_eq!(s.sfx, 1.0);
         assert_eq!(s.mouse_sensitivity, 3.0);
+    }
+
+    #[test]
+    fn snap_render_scale_snaps_to_offered_ladder_and_guards_non_finite() {
+        // Exact ladder values are fixed points.
+        for v in [0.5_f32, 0.75, 1.0] {
+            assert_eq!(snap_render_scale(v), v, "ladder value {v} must stay put");
+        }
+        // Nearest-step rounding: midpoint tie 0.625 keeps the lower step.
+        assert_eq!(snap_render_scale(0.625), 0.5);
+        assert_eq!(snap_render_scale(0.875), 0.75);
+        // Preset scales (0.70/0.85/1.0) snap to the nearest offered step.
+        assert_eq!(snap_render_scale(0.70), 0.75);
+        assert_eq!(snap_render_scale(0.85), 0.75);
+        // Clamps at the low and high ends of the offered ladder.
+        assert_eq!(snap_render_scale(0.0), 0.5);
+        assert_eq!(snap_render_scale(0.4), 0.5);
+        // Legacy/supersampling persisted values above 1.0 snap to native.
+        assert_eq!(snap_render_scale(1.25), 1.0);
+        assert_eq!(snap_render_scale(1.5), 1.0);
+        assert_eq!(snap_render_scale(2.0), 1.0);
+        // Non-finite values fall back to exactly 1.0 (native), never NaN.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(snap_render_scale(bad).to_bits(), 1.0_f32.to_bits());
+        }
+        // Deterministic and always one of the offered scales.
+        for cur in [
+            0.0_f32,
+            0.4,
+            0.625,
+            0.70,
+            0.875,
+            1.25,
+            2.0,
+            f32::NAN,
+            f32::INFINITY,
+        ] {
+            let a = snap_render_scale(cur);
+            let b = snap_render_scale(cur);
+            assert_eq!(a.to_bits(), b.to_bits(), "deterministic for {cur}");
+            assert!(a.is_finite());
+            assert!(RENDER_SCALES.contains(&a), "{a} must be in RENDER_SCALES");
+        }
+    }
+
+    #[test]
+    fn cycle_render_scale_choice_offers_only_effective_scales() {
+        // Forward/backward wrap over the 3-step ladder.
+        assert_eq!(cycle_render_scale_choice(0.5, 1), 0.75);
+        assert_eq!(cycle_render_scale_choice(0.75, 1), 1.0);
+        assert_eq!(cycle_render_scale_choice(1.0, 1), 0.5);
+        assert_eq!(cycle_render_scale_choice(0.5, -1), 1.0);
+        assert_eq!(cycle_render_scale_choice(0.75, -1), 0.5);
+        assert_eq!(cycle_render_scale_choice(1.0, -1), 0.75);
+        // dir 0 returns the snapped value without moving.
+        for cur in [0.0_f32, 0.70, 0.85, 0.625, 1.25, 2.0, f32::NAN] {
+            assert_eq!(
+                cycle_render_scale_choice(cur, 0),
+                snap_render_scale(cur),
+                "dir 0 must return snap for {cur}"
+            );
+        }
+        // Legacy persisted supersampling values snap to 1.0 then step.
+        for legacy in [1.25_f32, 1.5] {
+            assert_eq!(cycle_render_scale_choice(legacy, 1), 0.5);
+            assert_eq!(cycle_render_scale_choice(legacy, -1), 0.75);
+        }
+        // Non-finite current values guard to 1.0 first, then step.
+        assert_eq!(cycle_render_scale_choice(f32::NAN, 1), 0.5);
+        assert_eq!(cycle_render_scale_choice(f32::NAN, -1), 0.75);
+        assert_eq!(cycle_render_scale_choice(f32::INFINITY, 1), 0.5);
+        assert_eq!(cycle_render_scale_choice(f32::INFINITY, -1), 0.75);
+        assert_eq!(cycle_render_scale_choice(f32::NEG_INFINITY, 1), 0.5);
+
+        // Exhaustive sweep: every result is finite, on the offered ladder,
+        // never a supersampling value, and matches the documented mapping.
+        // Each row: (cur, snap, dir +1, dir -1).
+        let expected: [(f32, f32, f32, f32); 16] = [
+            (0.0, 0.5, 0.75, 1.0),
+            (0.2, 0.5, 0.75, 1.0),
+            (0.49, 0.5, 0.75, 1.0),
+            (0.5, 0.5, 0.75, 1.0),
+            (0.625, 0.5, 0.75, 1.0),
+            (0.70, 0.75, 1.0, 0.5),
+            (0.75, 0.75, 1.0, 0.5),
+            (0.85, 0.75, 1.0, 0.5),
+            (0.875, 0.75, 1.0, 0.5),
+            (1.0, 1.0, 0.5, 0.75),
+            (1.25, 1.0, 0.5, 0.75),
+            (1.5, 1.0, 0.5, 0.75),
+            (2.0, 1.0, 0.5, 0.75),
+            (f32::NAN, 1.0, 0.5, 0.75),
+            (f32::INFINITY, 1.0, 0.5, 0.75),
+            (f32::NEG_INFINITY, 1.0, 0.5, 0.75),
+        ];
+        for (cur, snap, up, down) in expected {
+            assert_eq!(snap_render_scale(cur), snap, "snap for {cur}");
+            assert_eq!(cycle_render_scale_choice(cur, 1), up, "dir +1 for {cur}");
+            assert_eq!(cycle_render_scale_choice(cur, -1), down, "dir -1 for {cur}");
+            for dir in [-1_i32, 0, 1, 2, -2] {
+                let r = cycle_render_scale_choice(cur, dir);
+                assert!(r.is_finite(), "finite for cur={cur} dir={dir}");
+                assert!(
+                    RENDER_SCALES.contains(&r),
+                    "{r} must be on the ladder for cur={cur} dir={dir}"
+                );
+                assert!(
+                    r != 1.25 && r != 1.5 && r != 2.0,
+                    "{r} must never be a supersampling value"
+                );
+                assert!(r <= 1.0, "{r} must be at most native scale");
+                // Deterministic repeat call.
+                assert_eq!(r.to_bits(), cycle_render_scale_choice(cur, dir).to_bits());
+                // Documented wrap mapping over the 3-step ladder.
+                let idx = RENDER_SCALES
+                    .iter()
+                    .position(|&s| s == snap)
+                    .expect("snap is on the ladder") as i32;
+                let wrapped = RENDER_SCALES[((idx + dir).rem_euclid(3)) as usize];
+                assert_eq!(r, wrapped, "wrap mapping for cur={cur} dir={dir}");
+            }
+        }
+    }
+
+    #[test]
+    fn render_scales_ladder_excludes_non_functional_supersampling() {
+        // Regression: the renderer treats >= 1.0 as native with no
+        // supersampling path, so the misleading 1.25/1.5/2.0 choices are
+        // gone from the Settings ladder.
+        assert_eq!(RENDER_SCALES, [0.5, 0.75, 1.0]);
+        assert_eq!(RENDER_SCALES.len(), 3);
+        for &v in &RENDER_SCALES {
+            assert!(v.is_finite());
+            assert!(v >= 0.5);
+            assert!(v <= 1.0);
+        }
+        for pair in RENDER_SCALES.windows(2) {
+            assert!(pair[0] < pair[1], "ladder must be strictly ascending");
+        }
+        for &v in &RENDER_SCALES {
+            assert_eq!(snap_render_scale(v), v, "{v} must be a fixed point");
+            let up = cycle_render_scale_choice(v, 1);
+            let down = cycle_render_scale_choice(v, -1);
+            assert!(RENDER_SCALES.contains(&up));
+            assert!(RENDER_SCALES.contains(&down));
+            assert_ne!(up, v, "forward step from {v} must move");
+            assert_ne!(down, v, "backward step from {v} must move");
+        }
+        // Legacy persisted 2.0 must snap to 1.0 and never be offered by
+        // cycling.
+        assert_eq!(cycle_render_scale_choice(2.0, 1), 0.5);
+        assert_eq!(cycle_render_scale_choice(2.0, -1), 0.75);
+        assert_eq!(snap_render_scale(2.0), 1.0);
     }
 
     #[test]
