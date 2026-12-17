@@ -1279,7 +1279,9 @@ fn handle_menu_action(
         }
         MenuAction::Resolution(dir) => {
             let cur = (user.persisted.res_w, user.persisted.res_h);
-            let next = cycle_in_list(&RESOLUTIONS, cur, dir, |a, b| a == b);
+            // Snap: nearest offered size first, then step (so a custom or
+            // legacy persisted size never jumps the wrong way).
+            let next = cycle_resolution_choice(cur, dir);
             user.persisted.res_w = next.0;
             user.persisted.res_h = next.1;
             for mut w in windows.iter_mut() {
@@ -1347,6 +1349,48 @@ fn handle_menu_action(
         user.persisted.sanitize();
         user.save();
     }
+}
+
+/// Snaps a persisted window resolution to the nearest size offered in
+/// [`RESOLUTIONS`] by squared Euclidean pixel distance, computed in
+/// `i128` so no pair of `u32` inputs (including `u32::MAX`) can overflow
+/// or panic.
+///
+/// Settings files can hold custom or legacy sizes that are not in the
+/// offered ladder (for example 1856x1044 or 2400x1350) because
+/// [`PersistedSettings::sanitize`] only clamps to a broad range. The
+/// resolution row must snap to the nearest offered step before cycling;
+/// otherwise the list lookup misses, falls back to index 0 (1280x720),
+/// and the arrow keys jump in the wrong direction. Ties keep the first,
+/// lowest offered entry: `min_by_key` returns the earliest minimum, so
+/// 1440x810 (equidistant from 1280x720 and 1600x900) snaps to 1280x720.
+/// Exact offered sizes are fixed points, and the result is always one of
+/// [`RESOLUTIONS`].
+pub fn snap_resolution(cur: (u32, u32)) -> (u32, u32) {
+    RESOLUTIONS
+        .iter()
+        .copied()
+        .min_by_key(|&a| {
+            let dx = a.0 as i128 - cur.0 as i128;
+            let dy = a.1 as i128 - cur.1 as i128;
+            dx * dx + dy * dy
+        })
+        .unwrap_or(RESOLUTIONS[0])
+}
+
+/// Steps the resolution choice by `dir` from the nearest offered size.
+///
+/// Snaps `cur` with [`snap_resolution`] first, then cycles through
+/// [`RESOLUTIONS`] with wrap-around: `dir == 0` returns the snapped
+/// value, `+1` moves forward, and `-1` moves backward. For example, a
+/// custom 1856x1044 snaps to 1920x1080, so `dir == 1` moves to
+/// 2560x1440 and `dir == -1` moves to 1600x900; the old raw lookup
+/// treated 1856x1044 as 1280x720 and jumped to 1600x900 on Right and
+/// 2560x1440 on Left. The result is always one of [`RESOLUTIONS`] and
+/// the function is pure and deterministic.
+pub fn cycle_resolution_choice(cur: (u32, u32), dir: i32) -> (u32, u32) {
+    let nearest = snap_resolution(cur);
+    cycle_in_list(&RESOLUTIONS, nearest, dir, |a, b| a == b)
 }
 
 /// Writes `AppExit::Success` once after the Quit action set
@@ -4470,6 +4514,153 @@ mod tests {
         assert_eq!(cycle_volume(1.0, 1), 0.0);
         assert_eq!(cycle_volume(0.0, -1), 1.0);
         assert_eq!(cycle_volume(0.5, 1), 0.6);
+    }
+
+    #[test]
+    fn snap_resolution_snaps_to_offered_ladder_and_keeps_lower_tie() {
+        for v in RESOLUTIONS {
+            assert_eq!(snap_resolution(v), v, "offered size {v:?} is a fixed point");
+        }
+        assert_eq!(snap_resolution((1366, 768)), (1280, 720));
+        assert_eq!(snap_resolution((1024, 768)), (1280, 720));
+        assert_eq!(snap_resolution((1920, 1200)), (1920, 1080));
+        assert_eq!(snap_resolution((1856, 1044)), (1920, 1080));
+        assert_eq!(snap_resolution((2400, 1350)), (2560, 1440));
+        assert_eq!(snap_resolution((0, 0)), (1280, 720));
+        assert_eq!(snap_resolution((9999, 9999)), (2560, 1440));
+        assert_eq!(snap_resolution((u32::MAX, u32::MAX)), (2560, 1440));
+        assert_eq!(snap_resolution((1281, 720)), (1280, 720));
+        assert_eq!(snap_resolution((1439, 810)), (1280, 720));
+        assert_eq!(snap_resolution((1441, 810)), (1600, 900));
+        // Equidistant midpoints keep the first (lowest/smallest) entry.
+        assert_eq!(snap_resolution((1440, 810)), (1280, 720));
+        assert_eq!(snap_resolution((1760, 990)), (1600, 900));
+        assert_eq!(snap_resolution((2240, 1260)), (1920, 1080));
+        // Sweep custom sizes: always an offered entry and deterministic.
+        for cur in [
+            (0, 0),
+            (320, 200),
+            (1024, 768),
+            (1366, 768),
+            (1440, 810),
+            (1600, 900),
+            (1760, 990),
+            (1856, 1044),
+            (2240, 1260),
+            (2400, 1350),
+            (3000, 2000),
+            (9999, 9999),
+            (u32::MAX, u32::MAX),
+        ] {
+            let snapped = snap_resolution(cur);
+            assert!(
+                RESOLUTIONS.contains(&snapped),
+                "{cur:?} snapped to {snapped:?}"
+            );
+            assert_eq!(snap_resolution(cur), snapped);
+        }
+    }
+
+    #[test]
+    fn cycle_resolution_choice_steps_correctly_from_custom_sizes() {
+        // Exact ladder wraps in both directions.
+        assert_eq!(cycle_resolution_choice((1280, 720), 1), (1600, 900));
+        assert_eq!(cycle_resolution_choice((1600, 900), 1), (1920, 1080));
+        assert_eq!(cycle_resolution_choice((1920, 1080), 1), (2560, 1440));
+        assert_eq!(cycle_resolution_choice((2560, 1440), 1), (1280, 720));
+        assert_eq!(cycle_resolution_choice((1280, 720), -1), (2560, 1440));
+        assert_eq!(cycle_resolution_choice((1600, 900), -1), (1280, 720));
+        assert_eq!(cycle_resolution_choice((1920, 1080), -1), (1600, 900));
+        assert_eq!(cycle_resolution_choice((2560, 1440), -1), (1920, 1080));
+        // dir 0 returns the snapped value.
+        assert_eq!(cycle_resolution_choice((1856, 1044), 0), (1920, 1080));
+        assert_eq!(cycle_resolution_choice((1366, 768), 0), (1280, 720));
+        // Custom/legacy sizes step relative to their nearest offered size.
+        assert_eq!(snap_resolution((1856, 1044)), (1920, 1080));
+        assert_eq!(cycle_resolution_choice((1856, 1044), 1), (2560, 1440));
+        assert_eq!(cycle_resolution_choice((1856, 1044), -1), (1600, 900));
+        // Old regression: the raw lookup missed, fell back to index 0
+        // (1280x720), and jumped the wrong way.
+        assert_eq!(
+            cycle_in_list(&RESOLUTIONS, (1856, 1044), 1, |a, b| a == b),
+            (1600, 900)
+        );
+        assert_eq!(
+            cycle_in_list(&RESOLUTIONS, (1856, 1044), -1, |a, b| a == b),
+            (2560, 1440)
+        );
+        // 2400x1350 snaps to 2560x1440.
+        assert_eq!(snap_resolution((2400, 1350)), (2560, 1440));
+        assert_eq!(cycle_resolution_choice((2400, 1350), 1), (1280, 720));
+        assert_eq!(cycle_resolution_choice((2400, 1350), -1), (1920, 1080));
+        // 1366x768 snaps to 1280x720.
+        assert_eq!(snap_resolution((1366, 768)), (1280, 720));
+        assert_eq!(cycle_resolution_choice((1366, 768), 1), (1600, 900));
+        assert_eq!(cycle_resolution_choice((1366, 768), -1), (2560, 1440));
+        // 1024x768 snaps to 1280x720.
+        assert_eq!(cycle_resolution_choice((1024, 768), 1), (1600, 900));
+        // 1920x1200 snaps to 1920x1080.
+        assert_eq!(snap_resolution((1920, 1200)), (1920, 1080));
+        assert_eq!(cycle_resolution_choice((1920, 1200), 1), (2560, 1440));
+        assert_eq!(cycle_resolution_choice((1920, 1200), -1), (1600, 900));
+        // 1440x810 ties to 1280x720.
+        assert_eq!(snap_resolution((1440, 810)), (1280, 720));
+        assert_eq!(cycle_resolution_choice((1440, 810), 1), (1600, 900));
+        assert_eq!(cycle_resolution_choice((1440, 810), -1), (2560, 1440));
+        // Sweep inputs and larger steps: always offered and deterministic.
+        for cur in [
+            (0, 0),
+            (1024, 768),
+            (1280, 720),
+            (1366, 768),
+            (1440, 810),
+            (1600, 900),
+            (1760, 990),
+            (1856, 1044),
+            (1920, 1080),
+            (2240, 1260),
+            (2400, 1350),
+            (2560, 1440),
+            (9999, 9999),
+            (u32::MAX, u32::MAX),
+        ] {
+            for dir in [-2, -1, 0, 1, 2] {
+                let next = cycle_resolution_choice(cur, dir);
+                assert!(
+                    RESOLUTIONS.contains(&next),
+                    "{cur:?} dir {dir} produced {next:?}"
+                );
+                assert_eq!(cycle_resolution_choice(cur, dir), next);
+            }
+        }
+    }
+
+    #[test]
+    fn resolution_ladder_entries_are_valid_unique_and_sorted() {
+        assert_eq!(
+            RESOLUTIONS,
+            [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)]
+        );
+        assert_eq!(RESOLUTIONS.len(), 4);
+        for (i, &v) in RESOLUTIONS.iter().enumerate() {
+            assert!((320..=7680).contains(&v.0));
+            assert!((200..=4320).contains(&v.1));
+            assert_eq!(snap_resolution(v), v);
+            assert_eq!(
+                cycle_resolution_choice(v, 1),
+                RESOLUTIONS[(i + 1) % RESOLUTIONS.len()]
+            );
+            assert_eq!(
+                cycle_resolution_choice(v, -1),
+                RESOLUTIONS[(i + RESOLUTIONS.len() - 1) % RESOLUTIONS.len()]
+            );
+            assert_ne!(cycle_resolution_choice(v, 1), v);
+            assert_ne!(cycle_resolution_choice(v, -1), v);
+            for &w in &RESOLUTIONS[..i] {
+                assert_ne!(w, v, "duplicate resolution {v:?}");
+                assert!(w.0 < v.0 && w.1 < v.1, "{v:?} not strictly after {w:?}");
+            }
+        }
     }
 
     #[test]
