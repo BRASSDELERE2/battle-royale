@@ -376,10 +376,13 @@
 //! Gamepad gameplay actions: alongside the sticks, triggers and face
 //! buttons in `fixed_tick`, a connected controller can reload with West
 //! (X on Xbox) through [`reload_input_pressed`] (suppressed while any menu
-//! screen is open, like keyboard R), pick up floor loot with North (Y on
-//! Xbox) through [`interact_input_pressed`] (combined with E inside the
-//! `can_interact` gate: menu hidden and alive), and cycle owned weapons
-//! previous/next with D-pad Left/Right through
+//! screen is open, like keyboard R) combined with
+//! [`manual_reload_allowed`], which adds the alive-state gate matching
+//! [`should_auto_reload`] so a dead player cannot start a manual reload
+//! prediction, send a Reload request or emit reload audio; pick up floor
+//! loot with North (Y on Xbox) through [`interact_input_pressed`] (combined
+//! with E inside the `can_interact` gate: menu hidden and alive), and cycle
+//! owned weapons previous/next with D-pad Left/Right through
 //! [`gamepad_weapon_cycle_steps`]. D-pad steps take precedence over pending
 //! mouse-wheel steps (wheel input is still always drained so stale scroll
 //! cannot fire later), the same `can_interact` gate applies, and cycling is
@@ -2467,6 +2470,18 @@ pub fn should_auto_reload(ammo: u32, reloading: f32, alive: bool) -> bool {
     alive && ammo == 0 && reloading <= 0.0
 }
 
+/// Guard for the manual reload prediction (keyboard R or gamepad West, X on
+/// Xbox): true only when the player is alive, the magazine is not full
+/// (`ammo < mag_size`) and no reload is running (`reloading <= 0.0`).
+/// Mirrors the manual reload gates in `fixed_tick` plus the alive
+/// requirement from [`should_auto_reload`], so a dead player's R or gamepad
+/// West press cannot start `local.reloading`, send a Reload request or emit
+/// reload audio. A positive or NaN `reloading` fails (`NaN <= 0.0` is
+/// false); zero or negative passes; ammo at or above `mag_size` fails.
+pub fn manual_reload_allowed(alive: bool, ammo: u32, mag_size: u32, reloading: f32) -> bool {
+    alive && ammo < mag_size && reloading <= 0.0
+}
+
 /// Edge detector for the dry-fire click cue: true only when a fresh trigger
 /// press (`fire_edge`, click-edge only so holding an automatic trigger emits
 /// nothing) cannot produce a shot because the magazine is empty (`ammo == 0`)
@@ -2799,7 +2814,10 @@ fn fixed_tick(
     // after weapon.reload_s (1.6 s for the default rifle) and the HUD shows
     // RELOADING meanwhile. The manual reload below (keyboard R or gamepad
     // West, X on Xbox, gated on a hidden menu through
-    // `reload_input_pressed`) also sends ReliableClientEvent::Reload once
+    // `reload_input_pressed` and on the player being alive through
+    // `manual_reload_allowed`, matching `should_auto_reload`, so a dead
+    // player cannot start a local reload prediction, send Reload or emit
+    // reload audio) also sends ReliableClientEvent::Reload once
     // per press; the local timer is only prediction and the server owns the
     // authoritative timer/ammo via AmmoUpdate.
     let pad_reload = gamepads
@@ -2807,8 +2825,12 @@ fn fixed_tick(
         .next()
         .is_some_and(|p| p.just_pressed(GamepadButton::West));
     if reload_input_pressed(keys.just_pressed(bindings.reload), pad_reload, menu_open)
-        && local.ammo < local.weapon.mag_size
-        && local.reloading <= 0.0
+        && manual_reload_allowed(
+            local.state.alive,
+            local.ammo,
+            local.weapon.mag_size,
+            local.reloading,
+        )
     {
         local.reloading = local.weapon.reload_s;
         net.send(&ClientMsg::Reliable(ReliableClientEvent::Reload));
@@ -11841,6 +11863,66 @@ mod tests {
         assert!(!should_auto_reload(30, 0.0, true));
         assert!(!should_auto_reload(0, f32::NAN, true));
         assert!(!should_auto_reload(0, f32::INFINITY, true));
+    }
+
+    #[test]
+    fn manual_reload_allowed_guards_truth_table() {
+        // Alive with a partially filled magazine and no reload running.
+        assert!(manual_reload_allowed(true, 5, 30, 0.0));
+        assert!(manual_reload_allowed(true, 5, 30, -0.1));
+        // Reload already running or non-finite timer.
+        assert!(!manual_reload_allowed(true, 5, 30, 0.5));
+        assert!(!manual_reload_allowed(true, 5, 30, f32::NAN));
+        // Dead always fails, even with a valid partial magazine.
+        assert!(!manual_reload_allowed(false, 5, 30, 0.0));
+        assert!(!manual_reload_allowed(false, 0, 30, -1.0));
+        // Full or over-full magazine fails.
+        assert!(!manual_reload_allowed(true, 30, 30, 0.0));
+        assert!(!manual_reload_allowed(true, 31, 30, 0.0));
+        // Zero-capacity magazine has nothing to reload.
+        assert!(!manual_reload_allowed(true, 0, 0, 0.0));
+        // Pure and deterministic: repeated calls agree.
+        let a = manual_reload_allowed(true, 5, 30, 0.0);
+        let b = manual_reload_allowed(true, 5, 30, 0.0);
+        assert_eq!(a, b);
+        assert!(a);
+    }
+
+    #[test]
+    fn manual_reload_dead_guard_blocks_prediction() {
+        // Dead player pressing R or gamepad West is suppressed.
+        assert!(
+            !(reload_input_pressed(true, false, false) && manual_reload_allowed(false, 5, 30, 0.0))
+        );
+        assert!(
+            !(reload_input_pressed(false, true, false) && manual_reload_allowed(false, 5, 30, 0.0))
+        );
+        // Alive player with either input and a partial magazine may reload.
+        assert!(
+            reload_input_pressed(true, false, false) && manual_reload_allowed(true, 5, 30, 0.0)
+        );
+        assert!(
+            reload_input_pressed(false, true, false) && manual_reload_allowed(true, 5, 30, 0.0)
+        );
+        // Alive player with a full magazine cannot reload.
+        assert!(
+            !(reload_input_pressed(true, false, false) && manual_reload_allowed(true, 30, 30, 0.0))
+        );
+        // Open menu suppresses the input even when alive.
+        assert!(
+            !(reload_input_pressed(true, false, true) && manual_reload_allowed(true, 5, 30, 0.0))
+        );
+        // Reload already running blocks a new manual reload.
+        assert!(
+            !(reload_input_pressed(true, false, false) && manual_reload_allowed(true, 5, 30, 0.5))
+        );
+        // Pure and deterministic: repeated evaluations agree.
+        let dead =
+            reload_input_pressed(true, false, false) && manual_reload_allowed(false, 5, 30, 0.0);
+        assert_eq!(
+            dead,
+            reload_input_pressed(true, false, false) && manual_reload_allowed(false, 5, 30, 0.0)
+        );
     }
 
     #[test]
