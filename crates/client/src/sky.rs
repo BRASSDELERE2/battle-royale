@@ -413,6 +413,41 @@ pub fn build_sky_dome_mesh(radius: f32, sun_dir: Vec3, horizon: [f32; 3]) -> Mes
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// Returns the unit direction of `sun_dir` for rendering the sun disc.
+/// Zero or non-finite directions fall back to `Vec3::Y`. Huge finite
+/// directions whose squared length overflows and tiny finite directions
+/// whose squared length underflows are rescaled by their largest absolute
+/// component before normalizing, so the result is always a finite unit
+/// length vector or `Vec3::Y`. Pure and deterministic.
+pub fn sun_disc_direction(sun_dir: Vec3) -> Vec3 {
+    if !sun_dir.is_finite() {
+        return Vec3::Y;
+    }
+    let len_sq = sun_dir.length_squared();
+    if len_sq.is_finite() && len_sq > 0.0 {
+        // Keep bit-exact parity with `sun_dir.normalize()` for normal dirs.
+        let n = sun_dir.normalize();
+        if n.is_finite() && n.length_squared() > 0.0 {
+            return n;
+        }
+    }
+    // Overflow/underflow fallback: rescale by the largest component so the
+    // squared length stays in a safe range, then normalize.
+    let scale = sun_dir.x.abs().max(sun_dir.y.abs()).max(sun_dir.z.abs());
+    if !scale.is_finite() || scale <= 0.0 {
+        return Vec3::Y;
+    }
+    let scaled = sun_dir / scale;
+    let scaled_len_sq = scaled.length_squared();
+    if scaled_len_sq.is_finite() && scaled_len_sq > 0.0 {
+        let n = scaled / scaled_len_sq.sqrt();
+        if n.is_finite() && n.length_squared() > 0.0 {
+            return n;
+        }
+    }
+    Vec3::Y
+}
+
 /// Build the additive sun disc: a triangle-list disc of concentric
 /// rings lying in the plane perpendicular to `sun_dir`, centred at
 /// `sun_dir.normalize_or_zero() * radius` metres from the origin and
@@ -422,11 +457,12 @@ pub fn build_sky_dome_mesh(radius: f32, sun_dir: Vec3, horizon: [f32; 3]) -> Mes
 ///
 /// `radius` is the distance from the origin to the disc centre, not the
 /// disc's own size: [`SUN_DISC_RADIUS_M`] sets the angular size. A
-/// zero/non-finite `sun_dir` falls back to `Vec3::Y`; a non-positive or
-/// non-finite `radius` yields an empty-but-valid mesh, so degenerate
-/// inputs can never put NaNs in the vertex buffers. Callers translate
-/// the entity to the dome centre; the positions already encode the
-/// direction and distance.
+/// zero/non-finite `sun_dir` falls back to `Vec3::Y`, while extreme
+/// finite directions are rescaled safely by [`sun_disc_direction`]; a
+/// non-positive or non-finite `radius` yields an empty-but-valid mesh,
+/// so degenerate or extreme inputs can never put NaNs in the vertex
+/// buffers. Callers translate the entity to the dome centre; the
+/// positions already encode the direction and distance.
 pub fn build_sun_disc_mesh(radius: f32, sun_dir: Vec3) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -436,11 +472,7 @@ pub fn build_sun_disc_mesh(radius: f32, sun_dir: Vec3) -> Mesh {
     if radius.is_finite() && radius > 0.0 {
         // Production passes render::SUN_POSITION.normalize_or_zero();
         // the fallback only guards tests and future call sites.
-        let dir = if sun_dir.is_finite() && sun_dir.length_squared() > 0.0 {
-            sun_dir.normalize()
-        } else {
-            Vec3::Y
-        };
+        let dir = sun_disc_direction(sun_dir);
         let centre = dir * radius;
         let normal = -dir;
         // Orthonormal basis in the disc plane. Switching the helper axis
@@ -1886,6 +1918,138 @@ mod tests {
             assert!(normals.is_empty());
             assert!(colors.is_empty());
             assert!(indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn sun_disc_direction_normalizes_huge_and_tiny_finite_dirs() {
+        let inv_sqrt2 = 1.0 / 2.0f32.sqrt();
+        let inv_sqrt3 = 1.0 / 3.0f32.sqrt();
+        let cases = [
+            (Vec3::new(f32::MAX, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+            (Vec3::new(0.0, f32::MAX, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            (
+                Vec3::new(f32::MAX, f32::MAX, 0.0),
+                Vec3::new(inv_sqrt2, inv_sqrt2, 0.0),
+            ),
+            (Vec3::new(-1.0e20, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)),
+            (
+                Vec3::splat(1.0e-40),
+                Vec3::new(inv_sqrt3, inv_sqrt3, inv_sqrt3),
+            ),
+            (Vec3::new(1.0e-30, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+            (Vec3::new(3.0, 4.0, 0.0), Vec3::new(0.6, 0.8, 0.0)),
+        ];
+        for (input, expected) in cases {
+            let got = sun_disc_direction(input);
+            assert!(got.is_finite(), "non-finite result for {input}");
+            assert!(
+                (got - expected).length() < 1e-5,
+                "direction for {input}: {got} vs {expected}"
+            );
+            assert!(
+                (got.length() - 1.0).abs() < 1e-5,
+                "unit length for {input}: {}",
+                got.length()
+            );
+            assert_eq!(
+                got.to_array().map(f32::to_bits),
+                sun_disc_direction(input).to_array().map(f32::to_bits),
+                "non-deterministic direction for {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn sun_disc_mesh_huge_finite_dir_stays_finite_and_aligned() {
+        let distance = sun_disc_distance();
+        let cases = [
+            (Vec3::new(f32::MAX, 0.0, 0.0), Vec3::X),
+            (Vec3::new(0.0, f32::MIN, 0.0), Vec3::NEG_Y),
+            (
+                Vec3::new(f32::MAX, f32::MAX, 0.0),
+                Vec3::new(1.0, 1.0, 0.0).normalize(),
+            ),
+        ];
+        for (bad_dir, expected_dir) in cases {
+            let mesh = build_sun_disc_mesh(distance, bad_dir);
+            let (positions, normals, colors, indices) = sun_disc_parts(&mesh);
+            assert!(!positions.is_empty(), "no positions for {bad_dir}");
+            assert_eq!(normals.len(), positions.len());
+            assert_eq!(colors.len(), positions.len());
+            assert!(positions.iter().flatten().all(|v| v.is_finite()));
+            assert!(normals.iter().flatten().all(|v| v.is_finite()));
+            assert!(colors.iter().flatten().all(|v| v.is_finite()));
+            assert!(indices.iter().all(|i| (*i as usize) < positions.len()));
+            let centre = Vec3::from_array(positions[0]);
+            assert!(
+                (centre - expected_dir * distance).length() < 1e-2,
+                "centre for {bad_dir}: {centre} vs {}",
+                expected_dir * distance
+            );
+            let normal = Vec3::from_array(normals[0]);
+            assert!(
+                (normal + expected_dir).length() < 1e-4,
+                "normal for {bad_dir}: {normal} vs {}",
+                -expected_dir
+            );
+            for position in &positions {
+                let dot = Vec3::from_array(*position).dot(expected_dir);
+                assert!(
+                    (dot - distance).abs() < 2e-2,
+                    "off-plane vertex for {bad_dir}: dot {dot} vs {distance}"
+                );
+            }
+            let repeat = build_sun_disc_mesh(distance, bad_dir);
+            let (repeat_positions, _, _, _) = sun_disc_parts(&repeat);
+            assert_eq!(
+                positions, repeat_positions,
+                "non-deterministic for {bad_dir}"
+            );
+        }
+        let up_max = build_sun_disc_mesh(distance, Vec3::new(0.0, f32::MAX, 0.0));
+        let up = build_sun_disc_mesh(distance, Vec3::Y);
+        let (up_max_positions, _, _, _) = sun_disc_parts(&up_max);
+        let (up_positions, _, _, _) = sun_disc_parts(&up);
+        assert_eq!(up_max_positions, up_positions);
+    }
+
+    #[test]
+    fn sun_disc_direction_guards_degenerate_and_preserves_normal_parity() {
+        for bad in [
+            Vec3::ZERO,
+            Vec3::new(f32::NAN, 0.0, 1.0),
+            Vec3::new(f32::INFINITY, 0.0, 0.0),
+            Vec3::new(0.0, f32::NEG_INFINITY, 0.0),
+            Vec3::new(f32::NAN, 1.0, 0.0),
+        ] {
+            assert_eq!(sun_disc_direction(bad), Vec3::Y, "fallback for {bad}");
+            assert_eq!(
+                sun_disc_direction(bad).to_array().map(f32::to_bits),
+                Vec3::Y.to_array().map(f32::to_bits),
+                "non-deterministic fallback for {bad}"
+            );
+        }
+        for dir in [
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(-0.5, 0.25, -1.0),
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::new(0.3, -0.4, 0.5),
+        ] {
+            let got = sun_disc_direction(dir);
+            assert!(got.is_finite(), "non-finite result for {dir}");
+            assert_eq!(
+                got.to_array().map(f32::to_bits),
+                dir.normalize().to_array().map(f32::to_bits),
+                "parity mismatch for {dir}: {got} vs {}",
+                dir.normalize()
+            );
+            assert_eq!(
+                got.to_array().map(f32::to_bits),
+                sun_disc_direction(dir).to_array().map(f32::to_bits),
+                "non-deterministic result for {dir}"
+            );
         }
     }
 
