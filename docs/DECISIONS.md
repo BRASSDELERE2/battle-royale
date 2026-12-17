@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1114)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1116)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -9171,6 +9171,35 @@
   where South is menu confirm, transition capture true, no trigger false,
   composed transition/Escape/hold/South sequence) added; existing tests
   unchanged; 1068 tests at merge (1066 baseline + 2).
+- **Gamepad recapture hint in the resume prompt (#1116)**: `hud.rs`
+  usability gap: #1114 added automatic pointer capture with a controller
+  connected and gamepad South/A recapture after Escape, but the
+  cursor-unlocked resume hint still always read `CLICK TO CAPTURE MOUSE`.
+  Adds documented public pure `pub fn resume_hint_text(gamepad_connected:
+  bool) -> &'static str` (~line 3255, right after the unchanged
+  `resume_hint_color`): `"CLICK OR PRESS A TO CAPTURE MOUSE"` when
+  `gamepad_connected` is true and the exact original `"CLICK TO CAPTURE
+  MOUSE"` when false. The gamepad variant only splices in `" OR PRESS A"`
+  (+11 chars); left click still relocks the cursor, gamepad South (A)
+  recaptures too, and both labels are single-line deterministic ASCII. Pure
+  and deterministic. Runtime `update_resume_hint` (~lines 9514-9545) adds
+  a read-only `gamepads: Query<&Gamepad>` parameter and widens the
+  `ResumeHint` query to `(&mut Visibility, &mut TextColor, &mut Text)`,
+  computes `let label = resume_hint_text(gamepads.iter().next().is_some());`
+  (~line 9533), and in the per-hint loop keeps the visibility and colour
+  writes unchanged while writing `**text = label.to_string()` only when
+  `**text != label` (so steady-state frames do no string allocation). An
+  empty `Query<&Gamepad>` (keyboard/mouse-only setups and headless/test
+  apps without gamepad entities) keeps `CLICK TO CAPTURE MOUSE`. The
+  visibility rule (`resume_hint_visible`), alpha pulse (`resume_hint_alpha`
+  / `resume_hint_color`) and spawn text are unchanged. Module header docs
+  (~lines 650-663), the `update_resume_hint` doc comment (~lines 9498-9513)
+  and the `spawn_hud` comment (~lines 8127-8132, initial label is the
+  keyboard default swapped on the first Update frame) updated. Test
+  `resume_hint_text_switches_for_gamepad` (~line 26905: exact labels,
+  `PRESS A`, single-line, deterministic, length delta 11, printable ASCII)
+  added; existing tests unchanged; 1069 tests at merge (1068 baseline +
+  1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's
