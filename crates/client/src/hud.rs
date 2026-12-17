@@ -6958,6 +6958,23 @@ pub fn feed_font_size_eased(age: f32) -> f32 {
     FEED_BASE_FONT_PX * (1.0 + FEED_POP_SCALE_AMP * s)
 }
 
+/// Guarded sine of `t * rate` for HUD ammo/interact/grapple pulse phases:
+/// `None` when `t` is non-finite or when `t * rate` is non-finite (large
+/// finite `t` whose product overflows to infinity), otherwise
+/// `Some((t * rate).sin())`. Lets each caller keep its documented non-finite
+/// fallback (base/trough colour or midpoint). Pure and deterministic.
+fn guarded_hud_widget_phase_sin(t: f32, rate: f32) -> Option<f32> {
+    if !t.is_finite() {
+        return None;
+    }
+    let phase = t * rate;
+    if phase.is_finite() {
+        Some(phase.sin())
+    } else {
+        None
+    }
+}
+
 /// Colour for the big ammo counter (pure, unit-tested).
 ///
 /// - `reloading`: warm amber [`AMMO_RELOAD_COLOR`], regardless of the other
@@ -6969,15 +6986,15 @@ pub fn feed_font_size_eased(age: f32) -> f32 {
 ///   `low + (pulse - low) * s`: at `t = 0`, `s = 0.5` so the counter starts
 ///   at the channel midpoint, at `sin = 1` it reaches the bright peak and at
 ///   `sin = -1` it returns to the deep red base. A non-finite `t` (`NaN` or
-///   an infinity) is treated as `0.0`, so the pulse rests safely at the
-///   midpoint instead of freezing on a NaN colour.
+///   an infinity), or a large finite `t` whose `t * AMMO_PULSE_RAD_PER_S`
+///   product overflows to infinity, rests safely at the midpoint instead of
+///   freezing on a NaN colour.
 /// - otherwise: [`Color::WHITE`], the normal counter colour.
 pub fn ammo_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color {
     if reloading {
         AMMO_RELOAD_COLOR
     } else if low_ammo && alive {
-        let t = if t.is_finite() { t } else { 0.0 };
-        let s = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+        let s = 0.5 + 0.5 * guarded_hud_widget_phase_sin(t, AMMO_PULSE_RAD_PER_S).unwrap_or(0.0);
         let lo = AMMO_LOW_COLOR.to_srgba();
         let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
         Color::srgb(
@@ -7008,16 +7025,16 @@ pub const INTERACT_PROMPT_PULSE_RAD_PER_S: f32 = 4.0;
 /// state: amber [`AMMO_RELOAD_COLOR`] while `reloading` (wins over the low
 /// pulse); otherwise, when `low_ammo && alive`, a per-channel sRGB pulse
 /// between [`AMMO_LOW_COLOR`] and [`AMMO_LOW_PULSE_COLOR`] with
-/// `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)` (non-finite `t` treated
-/// as 0.0 -> midpoint, same phase/rate as [`ammo_color`]); otherwise the
-/// resting cool grey-blue [`AMMO_SUB_COLOR`] (including dead players).
+/// `s = 0.5 + 0.5 * sin(t * AMMO_PULSE_RAD_PER_S)` (non-finite `t`, or a
+/// large finite `t` whose product overflows to infinity, falls back to the
+/// midpoint; same phase/rate as [`ammo_color`]); otherwise the resting cool
+/// grey-blue [`AMMO_SUB_COLOR`] (including dead players).
 /// Always opaque, finite and deterministic. Pure.
 pub fn ammo_sub_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) -> Color {
     if reloading {
         AMMO_RELOAD_COLOR
     } else if low_ammo && alive {
-        let tt = if t.is_finite() { t } else { 0.0 };
-        let s = 0.5 + 0.5 * (tt * AMMO_PULSE_RAD_PER_S).sin();
+        let s = 0.5 + 0.5 * guarded_hud_widget_phase_sin(t, AMMO_PULSE_RAD_PER_S).unwrap_or(0.0);
         let lo = AMMO_LOW_COLOR.to_srgba();
         let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
         Color::srgb(
@@ -7040,7 +7057,8 @@ pub const WEAPON_SLOTS_COLOR: Color = Color::srgba(0.82, 0.88, 0.96, 0.92);
 /// the low pulse); otherwise, when `low_ammo && alive`, the same
 /// per-channel sRGB pulse between [`AMMO_LOW_COLOR`] and
 /// [`AMMO_LOW_PULSE_COLOR`] at [`AMMO_PULSE_RAD_PER_S`] as
-/// [`ammo_sub_color`] (non-finite `t` -> midpoint); otherwise the resting
+/// [`ammo_sub_color`] (non-finite `t`, or a finite `t` whose pulse product
+/// overflows, -> midpoint); otherwise the resting
 /// steel-blue [`WEAPON_SLOTS_COLOR`] (alpha 0.92, including dead players).
 /// Loaded and pulse branches delegate to [`ammo_sub_color`] so all three
 /// bottom-right readouts share one palette/phase. Always finite and
@@ -7060,7 +7078,8 @@ pub fn weapon_slots_color(reloading: bool, low_ammo: bool, alive: bool, t: f32) 
 /// pulse per-channel sRGB lerp from [`AMMO_LOW_COLOR`] to
 /// [`AMMO_LOW_PULSE_COLOR`] at
 /// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
-/// (non-finite `t` -> midpoint). Pure.
+/// (non-finite `t`, or a finite `t` whose pulse product overflows, ->
+/// midpoint). Pure.
 pub fn ammo_color_for(
     reloading: bool,
     low_ammo: bool,
@@ -7074,8 +7093,10 @@ pub fn ammo_color_for(
     if reloading {
         AMMO_RELOAD_COLOR
     } else if low_ammo && alive {
-        let tt = if t.is_finite() { t } else { 0.0 };
-        let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+        let s = 0.5
+            + 0.5
+                * guarded_hud_widget_phase_sin(t, low_ammo_pulse_rate_for(weapon_id))
+                    .unwrap_or(0.0);
         let lo = AMMO_LOW_COLOR.to_srgba();
         let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
         Color::srgb(
@@ -7095,7 +7116,8 @@ pub fn ammo_color_for(
 /// pulse per-channel sRGB lerp from [`AMMO_LOW_COLOR`] to
 /// [`AMMO_LOW_PULSE_COLOR`] at
 /// `s = 0.5 + 0.5 * sin(t * low_ammo_pulse_rate_for(weapon_id))`
-/// (non-finite `t` -> midpoint). Pure.
+/// (non-finite `t`, or a finite `t` whose pulse product overflows, ->
+/// midpoint). Pure.
 pub fn ammo_sub_color_for(
     reloading: bool,
     low_ammo: bool,
@@ -7109,8 +7131,10 @@ pub fn ammo_sub_color_for(
     if reloading {
         AMMO_RELOAD_COLOR
     } else if low_ammo && alive {
-        let tt = if t.is_finite() { t } else { 0.0 };
-        let s = 0.5 + 0.5 * (tt * low_ammo_pulse_rate_for(weapon_id)).sin();
+        let s = 0.5
+            + 0.5
+                * guarded_hud_widget_phase_sin(t, low_ammo_pulse_rate_for(weapon_id))
+                    .unwrap_or(0.0);
         let lo = AMMO_LOW_COLOR.to_srgba();
         let hi = AMMO_LOW_PULSE_COLOR.to_srgba();
         Color::srgb(
@@ -7124,8 +7148,10 @@ pub fn ammo_sub_color_for(
 }
 
 /// sRGB colour of the bottom-right ammo subline while the floor-loot
-/// interact prompt is showing, at time `t` seconds: non-finite `t` returns
-/// the trough colour [`INTERACT_PROMPT_BASE_RGB`]; otherwise
+/// interact prompt is showing, at time `t` seconds: non-finite `t`, or a
+/// large finite `t` whose `t * INTERACT_PROMPT_PULSE_RAD_PER_S` product
+/// overflows to infinity, returns the trough colour
+/// [`INTERACT_PROMPT_BASE_RGB`]; otherwise
 /// `s = 0.5 + 0.5 * sin(t * INTERACT_PROMPT_PULSE_RAD_PER_S)` and each sRGB
 /// channel interpolates linearly from base (s = 0, trough) to crest (s = 1,
 /// crest), so the prompt line breathes gently between cool pale blue-white
@@ -7134,14 +7160,14 @@ pub fn ammo_sub_color_for(
 /// `TAU / INTERACT_PROMPT_PULSE_RAD_PER_S`, deterministic. Pure.
 #[allow(dead_code)] // legacy raw pulse helper kept for compatibility and tests
 pub fn interact_prompt_color(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_widget_phase_sin(t, INTERACT_PROMPT_PULSE_RAD_PER_S) else {
         return Color::srgb(
             INTERACT_PROMPT_BASE_RGB[0],
             INTERACT_PROMPT_BASE_RGB[1],
             INTERACT_PROMPT_BASE_RGB[2],
         );
-    }
-    let s = 0.5 + 0.5 * (t * INTERACT_PROMPT_PULSE_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     Color::srgb(
         INTERACT_PROMPT_BASE_RGB[0]
             + (INTERACT_PROMPT_CREST_RGB[0] - INTERACT_PROMPT_BASE_RGB[0]) * s,
@@ -7154,10 +7180,11 @@ pub fn interact_prompt_color(t: f32) -> Color {
 
 /// Cubic smoothstep-eased sRGB colour of the bottom-right ammo subline while
 /// the floor-loot interact prompt is showing, at time `t` seconds, used by
-/// the runtime HUD system: non-finite `t` returns the trough colour
-/// [`INTERACT_PROMPT_BASE_RGB`]; otherwise `w = (0.5 + 0.5 * sin(t *
-/// INTERACT_PROMPT_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`, `e = w * w * (3.0 -
-/// 2.0 * w)`, and each sRGB channel interpolates
+/// the runtime HUD system: non-finite `t`, or a large finite `t` whose
+/// `t * INTERACT_PROMPT_PULSE_RAD_PER_S` product overflows to infinity,
+/// returns the trough colour [`INTERACT_PROMPT_BASE_RGB`]; otherwise
+/// `w = (0.5 + 0.5 * sin(t * INTERACT_PROMPT_PULSE_RAD_PER_S)).clamp(0.0,
+/// 1.0)`, `e = w * w * (3.0 - 2.0 * w)`, and each sRGB channel interpolates
 /// `BASE + (CREST - BASE) * e`, so the prompt line breathes between cool
 /// pale blue-white and warm pale gold with zero slope at the crest and
 /// trough and faster shoulders. Matches the legacy [`interact_prompt_color`]
@@ -7166,14 +7193,14 @@ pub fn interact_prompt_color(t: f32) -> Color {
 /// base and crest, periodic with `TAU / INTERACT_PROMPT_PULSE_RAD_PER_S`,
 /// deterministic. Pure.
 pub fn interact_prompt_color_eased(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_widget_phase_sin(t, INTERACT_PROMPT_PULSE_RAD_PER_S) else {
         return Color::srgb(
             INTERACT_PROMPT_BASE_RGB[0],
             INTERACT_PROMPT_BASE_RGB[1],
             INTERACT_PROMPT_BASE_RGB[2],
         );
-    }
-    let w = (0.5 + 0.5 * (t * INTERACT_PROMPT_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     Color::srgb(
         INTERACT_PROMPT_BASE_RGB[0]
@@ -7734,7 +7761,8 @@ pub const GRAPPLE_READY_PULSE_RAD_PER_S: f32 = 3.0;
 /// active (`rejected_timer` finite and positive) pulses per sRGB channel
 /// between [`GRAPPLE_REJECT_COLOR`] and [`GRAPPLE_REJECT_PULSE_COLOR`] with
 /// `s = 0.5 + 0.5 * sin(t * GRAPPLE_REJECT_PULSE_RAD_PER_S)` (non-finite
-/// `t` treated as 0.0 -> midpoint; matches `grapple_hud_line`'s rejection
+/// `t`, or a large finite `t` whose product overflows to infinity, falls
+/// back to the midpoint; matches `grapple_hud_line`'s rejection
 /// rule). Otherwise `Attached` -> [`GRAPPLE_ATTACHED_COLOR`], `Cooldown` ->
 /// [`GRAPPLE_COOLDOWN_COLOR`], `Ready` -> [`GRAPPLE_READY_COLOR`]. Always
 /// opaque, finite and deterministic. Pure.
@@ -7747,8 +7775,8 @@ pub const GRAPPLE_READY_PULSE_RAD_PER_S: f32 = 3.0;
 /// this function exactly for attached and cooldown.
 pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
     if rejected_timer.is_finite() && rejected_timer > 0.0 {
-        let tt = if t.is_finite() { t } else { 0.0 };
-        let s = 0.5 + 0.5 * (tt * GRAPPLE_REJECT_PULSE_RAD_PER_S).sin();
+        let s = 0.5
+            + 0.5 * guarded_hud_widget_phase_sin(t, GRAPPLE_REJECT_PULSE_RAD_PER_S).unwrap_or(0.0);
         let lo = GRAPPLE_REJECT_COLOR.to_srgba();
         let hi = GRAPPLE_REJECT_PULSE_COLOR.to_srgba();
         return Color::srgb(
@@ -7767,19 +7795,20 @@ pub fn grapple_line_color(phase: GrapplePhase, rejected_timer: f32, t: f32) -> C
 /// sRGB colour of the grapple status line while ready at time `t` seconds: a
 /// gentle sine breath with `s = 0.5 + 0.5 * sin(t * GRAPPLE_READY_PULSE_RAD_PER_S)`
 /// interpolating each channel from [`GRAPPLE_READY_COLOR`] (s = 0, trough)
-/// toward [`GRAPPLE_READY_PULSE_COLOR`] (s = 1, crest). Non-finite `t`
-/// returns [`GRAPPLE_READY_COLOR`]. Always opaque, finite, every channel
-/// bounded between base and crest, periodic with
+/// toward [`GRAPPLE_READY_PULSE_COLOR`] (s = 1, crest). Non-finite `t`, or
+/// a large finite `t` whose `t * GRAPPLE_READY_PULSE_RAD_PER_S` product
+/// overflows to infinity, returns [`GRAPPLE_READY_COLOR`]. Always opaque,
+/// finite, every channel bounded between base and crest, periodic with
 /// `TAU / GRAPPLE_READY_PULSE_RAD_PER_S`, deterministic. Pure.
 ///
 /// Legacy raw linear helper kept unchanged for compatibility and tests; the
 /// runtime HUD uses [`grapple_ready_pulse_color_eased`].
 #[allow(dead_code)] // legacy raw HUD pulse helper kept for compatibility and tests
 pub fn grapple_ready_pulse_color(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_widget_phase_sin(t, GRAPPLE_READY_PULSE_RAD_PER_S) else {
         return GRAPPLE_READY_COLOR;
-    }
-    let s = 0.5 + 0.5 * (t * GRAPPLE_READY_PULSE_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     let lo = GRAPPLE_READY_COLOR.to_srgba();
     let hi = GRAPPLE_READY_PULSE_COLOR.to_srgba();
     Color::srgb(
@@ -7791,7 +7820,9 @@ pub fn grapple_ready_pulse_color(t: f32) -> Color {
 
 /// sRGB colour of the grapple status line while ready at time `t` seconds
 /// on the cubic smoothstep-eased display curve used by the runtime HUD:
-/// non-finite `t` returns [`GRAPPLE_READY_COLOR`] exactly (matching the
+/// non-finite `t`, or a large finite `t` whose
+/// `t * GRAPPLE_READY_PULSE_RAD_PER_S` product overflows to infinity,
+/// returns [`GRAPPLE_READY_COLOR`] exactly (matching the
 /// legacy helper); otherwise `w = (0.5 + 0.5 * sin(t *
 /// GRAPPLE_READY_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and `e = w * w * (3.0 -
 /// 2.0 * w)`, interpolating each channel from [`GRAPPLE_READY_COLOR`]
@@ -7801,10 +7832,10 @@ pub fn grapple_ready_pulse_color(t: f32) -> Color {
 /// opaque, finite, every channel bounded between base and crest, periodic
 /// with `TAU / GRAPPLE_READY_PULSE_RAD_PER_S`, deterministic. Pure.
 pub fn grapple_ready_pulse_color_eased(t: f32) -> Color {
-    if !t.is_finite() {
+    let Some(sin) = guarded_hud_widget_phase_sin(t, GRAPPLE_READY_PULSE_RAD_PER_S) else {
         return GRAPPLE_READY_COLOR;
-    }
-    let w = (0.5 + 0.5 * (t * GRAPPLE_READY_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     let e = w * w * (3.0 - 2.0 * w);
     let lo = GRAPPLE_READY_COLOR.to_srgba();
     let hi = GRAPPLE_READY_PULSE_COLOR.to_srgba();
@@ -7835,11 +7866,12 @@ pub fn grapple_line_color_at(phase: GrapplePhase, rejected_timer: f32, t: f32) -
 
 /// Colour of the bottom-right grapple status line for the live HUD on the
 /// cubic smoothstep-eased display curves: when a rejection is active
-/// (`rejected_timer` finite and positive), `tt = if t.is_finite() { t } else
-/// { 0.0 }`, `w = (0.5 + 0.5 * sin(tt * GRAPPLE_REJECT_PULSE_RAD_PER_S)).clamp(0.0,
-/// 1.0)` and `e = w * w * (3.0 - 2.0 * w)`, interpolating each sRGB channel
+/// (`rejected_timer` finite and positive), `w = (0.5 + 0.5 * sin(t *
+/// GRAPPLE_REJECT_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` and
+/// `e = w * w * (3.0 - 2.0 * w)`, interpolating each sRGB channel
 /// from [`GRAPPLE_REJECT_COLOR`] (trough) to [`GRAPPLE_REJECT_PULSE_COLOR`]
-/// (crest) with `e` (non-finite `t` rests at the midpoint exactly
+/// (crest) with `e` (non-finite `t`, or a large finite `t` whose product
+/// overflows to infinity, rests at the midpoint exactly
 /// like [`grapple_line_color`]); when the phase is not `Ready` (and no
 /// active rejection) it delegates exactly to [`grapple_line_color`] so
 /// attached cyan and cooldown slate stay flat; otherwise (Ready, no active
@@ -7848,8 +7880,9 @@ pub fn grapple_line_color_at(phase: GrapplePhase, rejected_timer: f32, t: f32) -
 /// finite and deterministic. Pure.
 pub fn grapple_line_color_at_eased(phase: GrapplePhase, rejected_timer: f32, t: f32) -> Color {
     if rejected_timer.is_finite() && rejected_timer > 0.0 {
-        let tt = if t.is_finite() { t } else { 0.0 };
-        let w = (0.5 + 0.5 * (tt * GRAPPLE_REJECT_PULSE_RAD_PER_S).sin()).clamp(0.0, 1.0);
+        let w = (0.5
+            + 0.5 * guarded_hud_widget_phase_sin(t, GRAPPLE_REJECT_PULSE_RAD_PER_S).unwrap_or(0.0))
+        .clamp(0.0, 1.0);
         let e = w * w * (3.0 - 2.0 * w);
         let lo = GRAPPLE_REJECT_COLOR.to_srgba();
         let hi = GRAPPLE_REJECT_PULSE_COLOR.to_srgba();
@@ -23434,6 +23467,364 @@ mod tests {
         assert!(mid.to_srgba().red > mid.to_srgba().green);
         assert!(AMMO_LOW_COLOR.to_srgba().red > AMMO_LOW_COLOR.to_srgba().green);
         assert!(AMMO_LOW_PULSE_COLOR.to_srgba().red > AMMO_LOW_PULSE_COLOR.to_srgba().green);
+    }
+
+    #[test]
+    fn hud_ammo_and_prompt_helpers_guard_finite_phase_overflow() {
+        let base = Color::srgb(
+            INTERACT_PROMPT_BASE_RGB[0],
+            INTERACT_PROMPT_BASE_RGB[1],
+            INTERACT_PROMPT_BASE_RGB[2],
+        );
+        for bad in [f32::MAX, f32::MIN] {
+            let ammo = ammo_color(false, true, true, bad);
+            let ammo_nan = ammo_color(false, true, true, f32::NAN);
+            assert!(
+                ammo_srgba_close(ammo, ammo_nan, 1e-6),
+                "bad={bad} ammo {ammo:?} vs NaN fallback {ammo_nan:?}"
+            );
+            let s = ammo.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} ammo channel not finite: {ch}");
+            }
+            assert_eq!(ammo_color(true, true, true, bad), AMMO_RELOAD_COLOR);
+            assert_eq!(ammo_color(false, true, true, bad), ammo);
+
+            let sub = ammo_sub_color(false, true, true, bad);
+            let sub_nan = ammo_sub_color(false, true, true, f32::NAN);
+            assert!(
+                ammo_srgba_close(sub, sub_nan, 1e-6),
+                "bad={bad} sub {sub:?} vs NaN fallback {sub_nan:?}"
+            );
+            let s = sub.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} sub channel not finite: {ch}");
+            }
+
+            let slots = weapon_slots_color(false, true, true, bad);
+            let slots_nan = weapon_slots_color(false, true, true, f32::NAN);
+            assert!(
+                ammo_srgba_close(slots, slots_nan, 1e-6),
+                "bad={bad} slots {slots:?} vs NaN fallback {slots_nan:?}"
+            );
+            let s = slots.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} slots channel not finite: {ch}");
+            }
+
+            let ammo_for = ammo_color_for(false, true, true, bad, "smg");
+            let ammo_for_nan = ammo_color_for(false, true, true, f32::NAN, "smg");
+            assert!(
+                ammo_srgba_close(ammo_for, ammo_for_nan, 1e-6),
+                "bad={bad} ammo_for smg {ammo_for:?} vs NaN fallback {ammo_for_nan:?}"
+            );
+            let s = ammo_for.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} ammo_for smg channel not finite: {ch}"
+                );
+            }
+            assert_eq!(ammo_color_for(false, true, true, bad, "smg"), ammo_for);
+            assert_eq!(
+                ammo_color_for(false, true, true, bad, "rifle"),
+                ammo_color(false, true, true, bad)
+            );
+
+            let sub_for = ammo_sub_color_for(false, true, true, bad, "smg");
+            let sub_for_nan = ammo_sub_color_for(false, true, true, f32::NAN, "smg");
+            assert!(
+                ammo_srgba_close(sub_for, sub_for_nan, 1e-6),
+                "bad={bad} sub_for smg {sub_for:?} vs NaN fallback {sub_for_nan:?}"
+            );
+            let s = sub_for.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} sub_for smg channel not finite: {ch}"
+                );
+            }
+            assert_eq!(ammo_sub_color_for(false, true, true, bad, "smg"), sub_for);
+
+            let slots_for = weapon_slots_color_for(false, true, true, bad, "smg");
+            let slots_for_nan = weapon_slots_color_for(false, true, true, f32::NAN, "smg");
+            assert!(
+                ammo_srgba_close(slots_for, slots_for_nan, 1e-6),
+                "bad={bad} slots_for smg {slots_for:?} vs NaN fallback {slots_for_nan:?}"
+            );
+            let s = slots_for.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} slots_for smg channel not finite: {ch}"
+                );
+            }
+            assert_eq!(
+                weapon_slots_color_for(false, true, true, bad, "smg"),
+                slots_for
+            );
+
+            let prompt = interact_prompt_color(bad);
+            let prompt_nan = interact_prompt_color(f32::NAN);
+            assert!(
+                ammo_srgba_close(prompt, prompt_nan, 1e-6),
+                "bad={bad} prompt {prompt:?} vs NaN fallback {prompt_nan:?}"
+            );
+            assert!(
+                ammo_srgba_close(prompt, base, 1e-6),
+                "bad={bad} prompt {prompt:?} vs base {base:?}"
+            );
+            let s = prompt.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} prompt channel not finite: {ch}");
+            }
+            assert_eq!(interact_prompt_color(bad), prompt);
+
+            let prompt_eased = interact_prompt_color_eased(bad);
+            let prompt_eased_nan = interact_prompt_color_eased(f32::NAN);
+            assert!(
+                ammo_srgba_close(prompt_eased, prompt_eased_nan, 1e-6),
+                "bad={bad} prompt_eased {prompt_eased:?} vs NaN fallback {prompt_eased_nan:?}"
+            );
+            assert!(
+                ammo_srgba_close(prompt_eased, base, 1e-6),
+                "bad={bad} prompt_eased {prompt_eased:?} vs base {base:?}"
+            );
+            let s = prompt_eased.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} prompt_eased channel not finite: {ch}"
+                );
+            }
+            assert_eq!(interact_prompt_color_eased(bad), prompt_eased);
+        }
+    }
+
+    #[test]
+    fn hud_grapple_helpers_guard_finite_phase_overflow() {
+        for bad in [f32::MAX, f32::MIN] {
+            let reject = grapple_line_color(GrapplePhase::Ready, 1.0, bad);
+            let reject_nan = grapple_line_color(GrapplePhase::Ready, 1.0, f32::NAN);
+            assert!(
+                ammo_srgba_close(reject, reject_nan, 1e-6),
+                "bad={bad} reject {reject:?} vs NaN fallback {reject_nan:?}"
+            );
+            let s = reject.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} reject channel not finite: {ch}");
+            }
+            assert_eq!(grapple_line_color(GrapplePhase::Ready, 1.0, bad), reject);
+
+            let at = grapple_line_color_at(GrapplePhase::Ready, 1.0, bad);
+            assert!(
+                ammo_srgba_close(
+                    at,
+                    grapple_line_color_at(GrapplePhase::Ready, 1.0, f32::NAN),
+                    1e-6
+                ),
+                "bad={bad} line_at {at:?} vs NaN fallback"
+            );
+
+            let at_eased = grapple_line_color_at_eased(GrapplePhase::Ready, 1.0, bad);
+            let at_eased_nan = grapple_line_color_at_eased(GrapplePhase::Ready, 1.0, f32::NAN);
+            assert!(
+                ammo_srgba_close(at_eased, at_eased_nan, 1e-6),
+                "bad={bad} line_at_eased {at_eased:?} vs NaN fallback {at_eased_nan:?}"
+            );
+            let s = at_eased.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} line_at_eased channel not finite: {ch}"
+                );
+            }
+            assert_eq!(
+                grapple_line_color_at_eased(GrapplePhase::Ready, 1.0, bad),
+                at_eased
+            );
+
+            let ready = grapple_ready_pulse_color(bad);
+            let ready_nan = grapple_ready_pulse_color(f32::NAN);
+            assert!(
+                ammo_srgba_close(ready, ready_nan, 1e-6),
+                "bad={bad} ready {ready:?} vs NaN fallback {ready_nan:?}"
+            );
+            assert!(
+                ammo_srgba_close(ready, GRAPPLE_READY_COLOR, 1e-6),
+                "bad={bad} ready {ready:?} vs base"
+            );
+            let s = ready.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(ch.is_finite(), "bad={bad} ready channel not finite: {ch}");
+            }
+            assert_eq!(grapple_ready_pulse_color(bad), ready);
+
+            let ready_eased = grapple_ready_pulse_color_eased(bad);
+            let ready_eased_nan = grapple_ready_pulse_color_eased(f32::NAN);
+            assert!(
+                ammo_srgba_close(ready_eased, ready_eased_nan, 1e-6),
+                "bad={bad} ready_eased {ready_eased:?} vs NaN fallback {ready_eased_nan:?}"
+            );
+            assert!(
+                ammo_srgba_close(ready_eased, GRAPPLE_READY_COLOR, 1e-6),
+                "bad={bad} ready_eased {ready_eased:?} vs base"
+            );
+            let s = ready_eased.to_srgba();
+            for ch in [s.red, s.green, s.blue, s.alpha] {
+                assert!(
+                    ch.is_finite(),
+                    "bad={bad} ready_eased channel not finite: {ch}"
+                );
+            }
+            assert_eq!(grapple_ready_pulse_color_eased(bad), ready_eased);
+
+            assert!(ammo_srgba_close(
+                grapple_line_color_at(GrapplePhase::Ready, 0.0, bad),
+                GRAPPLE_READY_COLOR,
+                1e-6
+            ));
+            assert!(ammo_srgba_close(
+                grapple_line_color_at_eased(GrapplePhase::Ready, 0.0, bad),
+                GRAPPLE_READY_COLOR,
+                1e-6
+            ));
+
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Attached, 0.0, bad),
+                GRAPPLE_ATTACHED_COLOR
+            );
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Cooldown, 0.0, bad),
+                GRAPPLE_COOLDOWN_COLOR
+            );
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Ready, 0.0, bad),
+                GRAPPLE_READY_COLOR
+            );
+            assert_eq!(
+                grapple_line_color(GrapplePhase::Attached, 0.0, bad),
+                grapple_line_color(GrapplePhase::Attached, 0.0, bad)
+            );
+        }
+    }
+
+    #[test]
+    fn hud_ammo_and_grapple_helpers_preserve_normal_finite_phase_values() {
+        let t = 0.37f32;
+        let lerp_srgb = |lo: Color, hi: Color, s: f32| {
+            let lo = lo.to_srgba();
+            let hi = hi.to_srgba();
+            Color::srgb(
+                lo.red + (hi.red - lo.red) * s,
+                lo.green + (hi.green - lo.green) * s,
+                lo.blue + (hi.blue - lo.blue) * s,
+            )
+        };
+        let lerp_rgb = |lo: [f32; 3], hi: [f32; 3], s: f32| {
+            Color::srgb(
+                lo[0] + (hi[0] - lo[0]) * s,
+                lo[1] + (hi[1] - lo[1]) * s,
+                lo[2] + (hi[2] - lo[2]) * s,
+            )
+        };
+
+        let s_ammo = 0.5 + 0.5 * (t * AMMO_PULSE_RAD_PER_S).sin();
+        let want_ammo = lerp_srgb(AMMO_LOW_COLOR, AMMO_LOW_PULSE_COLOR, s_ammo);
+        assert!(ammo_srgba_close(
+            ammo_color(false, true, true, t),
+            want_ammo,
+            1e-6
+        ));
+        assert!(ammo_srgba_close(
+            ammo_sub_color(false, true, true, t),
+            want_ammo,
+            1e-6
+        ));
+
+        let s_smg = 0.5 + 0.5 * (t * low_ammo_pulse_rate_for("smg")).sin();
+        let want_smg = lerp_srgb(AMMO_LOW_COLOR, AMMO_LOW_PULSE_COLOR, s_smg);
+        assert!(ammo_srgba_close(
+            ammo_color_for(false, true, true, t, "smg"),
+            want_smg,
+            1e-6
+        ));
+        assert!(ammo_srgba_close(
+            ammo_sub_color_for(false, true, true, t, "smg"),
+            want_smg,
+            1e-6
+        ));
+        assert_eq!(
+            weapon_slots_color_for(false, true, true, t, "smg"),
+            ammo_sub_color_for(false, true, true, t, "smg")
+        );
+
+        let sin_prompt = (t * INTERACT_PROMPT_PULSE_RAD_PER_S).sin();
+        let s_prompt = 0.5 + 0.5 * sin_prompt;
+        assert!(ammo_srgba_close(
+            interact_prompt_color(t),
+            lerp_rgb(
+                INTERACT_PROMPT_BASE_RGB,
+                INTERACT_PROMPT_CREST_RGB,
+                s_prompt
+            ),
+            1e-6
+        ));
+        let w = (0.5 + 0.5 * sin_prompt).clamp(0.0, 1.0);
+        let e = w * w * (3.0 - 2.0 * w);
+        assert!(ammo_srgba_close(
+            interact_prompt_color_eased(t),
+            lerp_rgb(INTERACT_PROMPT_BASE_RGB, INTERACT_PROMPT_CREST_RGB, e),
+            1e-6
+        ));
+
+        let s_reject = 0.5 + 0.5 * (t * GRAPPLE_REJECT_PULSE_RAD_PER_S).sin();
+        assert!(ammo_srgba_close(
+            grapple_line_color(GrapplePhase::Ready, 1.0, t),
+            lerp_srgb(GRAPPLE_REJECT_COLOR, GRAPPLE_REJECT_PULSE_COLOR, s_reject),
+            1e-6
+        ));
+        let s_ready = 0.5 + 0.5 * (t * GRAPPLE_READY_PULSE_RAD_PER_S).sin();
+        assert!(ammo_srgba_close(
+            grapple_ready_pulse_color(t),
+            lerp_srgb(GRAPPLE_READY_COLOR, GRAPPLE_READY_PULSE_COLOR, s_ready),
+            1e-6
+        ));
+
+        // At t = 0 the documented midpoints still hold, distinct from the
+        // base/trough fallbacks used for non-finite and overflowing t.
+        assert_eq!(
+            ammo_color(false, true, true, 0.0),
+            ammo_color(false, true, true, f32::NAN)
+        );
+
+        let prompt_mid = interact_prompt_color(0.0);
+        let prompt_mid_want = lerp_rgb(INTERACT_PROMPT_BASE_RGB, INTERACT_PROMPT_CREST_RGB, 0.5);
+        assert!(ammo_srgba_close(prompt_mid, prompt_mid_want, 1e-6));
+        assert!(!ammo_srgba_close(
+            prompt_mid,
+            interact_prompt_color(f32::NAN),
+            1e-3
+        ));
+        assert_eq!(interact_prompt_color(0.0), prompt_mid);
+
+        let reject_mid = grapple_line_color(GrapplePhase::Ready, 1.0, 0.0);
+        let reject_mid_want = lerp_srgb(GRAPPLE_REJECT_COLOR, GRAPPLE_REJECT_PULSE_COLOR, 0.5);
+        assert!(ammo_srgba_close(reject_mid, reject_mid_want, 1e-6));
+        assert_eq!(
+            grapple_line_color(GrapplePhase::Ready, 1.0, 0.0),
+            reject_mid
+        );
+
+        let ready_mid = grapple_ready_pulse_color(0.0);
+        let ready_mid_want = lerp_srgb(GRAPPLE_READY_COLOR, GRAPPLE_READY_PULSE_COLOR, 0.5);
+        assert!(ammo_srgba_close(ready_mid, ready_mid_want, 1e-6));
+        assert!(!ammo_srgba_close(
+            ready_mid,
+            grapple_ready_pulse_color(f32::NAN),
+            1e-3
+        ));
+        assert_eq!(grapple_ready_pulse_color(0.0), ready_mid);
     }
 
     #[test]
