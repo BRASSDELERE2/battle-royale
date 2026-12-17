@@ -1548,6 +1548,50 @@ helper kept for compatibility and tests; runtime uses ..._eased`). Tests added
 (~line 1468) and `grapple_marker_pulse_eased_runtime_composes_with_eased_pop`
 (~line 1547); 1121 tests at merge (1118 baseline + 3; rebased onto b3702c6).
 
+Eased main-menu splash pulse (#1174): `crates/client/src/menu.rs` graphics
+polish: the main-menu splash text's idle pulse group (scale, tint, rotation
+tilt, vertical bob) previously fed raw sine helpers (`splash_pulse_scale`,
+`splash_pulse_tint`, `splash_pulse_rotation_deg`, `splash_pulse_bob_px`)
+into `pulse_splash`, so crests/troughs turned sharply — the same easing
+pattern as the grapple marker pulses (#1172), loot highlight pulse (#1170),
+ambient motes (#1168) and zone-wall pulses (#1165). Runtime now uses
+cubic-smoothstep-eased display curves with zero slope at crest/trough and
+faster shoulders. New documented pure public helper right after
+`splash_pulse_bob_px` (~lines 2408-2487): `splash_breath_weight_eased(t)`
+(~line 2417): non-finite `t` -> 0.5; otherwise raw `w = (0.5 + 0.5 * sin(t *
+SPLASH_PULSE_RAD_PER_S)).clamp(0.0, 1.0)` mapped through `e = w*w*(3 - 2*w)`,
+bounded 0.0..=1.0, deterministic. `splash_pulse_scale_eased(t)` (~line
+2433): non-finite `t` -> 1.0; else `1.0 + SPLASH_PULSE_AMP * (2*e - 1)`,
+bounded 0.91..=1.09, matching legacy `splash_pulse_scale` at
+crest/trough/crossings. `splash_pulse_tint_eased(t)` (~line 2447):
+non-finite `t` -> `SPLASH_TINT_BASE_RGB`; else each channel lerps
+`SPLASH_TINT_BASE_RGB` -> `SPLASH_TINT_CREST_RGB` with `s =
+splash_breath_weight_eased(t)`, channels bounded base..crest, matching
+legacy `splash_pulse_tint` at crest/trough/crossings.
+`splash_pulse_rotation_deg_eased(t)` (~line 2467): non-finite `t` ->
+`SPLASH_BASE_ROT_DEG` (-14.0); else `SPLASH_BASE_ROT_DEG +
+SPLASH_ROT_AMP_DEG * (2*e - 1)` (upright -11.5 deg at crest, flatter -16.5
+deg at trough), bounded -16.5..=-11.5, matching legacy
+`splash_pulse_rotation_deg` at crest/trough/crossings.
+`splash_pulse_bob_px_eased(t)` (~line 2482): non-finite `t` -> 0.0; else
+`SPLASH_BOB_AMP_PX * (2*e - 1)` (+2 px at crest, -2 px at trough), bounded
+-2.0..=2.0, matching legacy `splash_pulse_bob_px` at crest/trough/crossings.
+Runtime wiring `pulse_splash` (~lines 2625-2628): `let scale =
+splash_pulse_scale_eased(t);`, `let rot_deg =
+splash_pulse_rotation_deg_eased(t);`, `let bob =
+splash_pulse_bob_px_eased(t);`, `let tint = splash_pulse_tint_eased(t);`;
+transform writes, the `-bob` Y sign and `TextColor` change-gating stay
+unchanged. Module header, splash constant docs and the `pulse_splash` doc
+comment updated; legacy raw splash helpers unchanged (annotated
+`#[allow(dead_code)] // legacy raw splash helpers kept for compatibility and
+tests; runtime uses ..._eased`). Wordmark/footer-hint/backdrop systems
+(`pulse_wordmark`, `pulse_footer_hint`, `breathe_menu_backdrop` and their
+helpers) untouched. Tests added (3):
+`splash_pulse_eased_scale_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 6086), `splash_pulse_eased_tint_rotation_bob_parity_and_bounds`
+(~line 6171) and `splash_pulse_eased_runtime_consistency_and_in_phase_crests`
+(~line 6335); 1124 tests at merge (1121 baseline + 3; rebased onto 25ca1f1).
+
 ### Test matrices and knobs
 
 ```sh
@@ -1599,7 +1643,16 @@ Working, in the current build:
   helper with named constants `SPLASH_PULSE_AMP = 0.09` and
   `SPLASH_PULSE_RAD_PER_S = 6.0` (same 1.09 crest / 0.91 trough shape as
   before for finite time, while non-finite time rests at exactly 1.0
-  instead of writing NaN into the UI transform). Its colour breathes in
+  instead of writing NaN into the UI transform). Since #1174 the runtime
+  `pulse_splash` (~lines 2625-2628) drives all four splash channels from
+  the cubic-smoothstep-eased `splash_pulse_scale_eased`,
+  `splash_pulse_tint_eased`, `splash_pulse_rotation_deg_eased` and
+  `splash_pulse_bob_px_eased` helpers via the shared
+  `splash_breath_weight_eased(t)` weight (zero slope at crest/trough,
+  faster shoulders, matching the legacy raw helpers at crests, troughs and
+  crossings, with the same bounds and non-finite fallbacks below); the
+  legacy raw helpers described below stay unchanged for compatibility and
+  tests. Its colour breathes in
   sync with that wobble: pure guarded `splash_pulse_tint(t)` interpolates
   each channel with the same `s = 0.5 + 0.5 * sin(t * SPLASH_PULSE_RAD_PER_S)`
   phase from classic splash yellow `SPLASH_TINT_BASE_RGB` `[1.0, 0.98,
