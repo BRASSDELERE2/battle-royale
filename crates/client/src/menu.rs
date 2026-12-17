@@ -199,7 +199,9 @@ pub enum MenuScreen {
 /// [`KeyBindings`] resource so the panel always matches what the game
 /// actually reads, including the fixed in-game graphics/screenshot
 /// hotkeys (F2 quality, F3 AA, F4 CAS, F5 wireframe, F6 fog, F7 mute,
-/// F8 audio debug, F10 HUD, F11 fullscreen, F12 screenshot). Fixed-order,
+/// F8 audio debug, F10 HUD, F11 fullscreen, F12 screenshot) and the
+/// fixed gamepad gameplay actions matching `game.rs` (X reload, Y loot
+/// pickup, D-pad Left/Right weapon cycle). Fixed-order,
 /// deterministic, one entry
 /// per display line (never empty); read-only (no rebinding UI yet).
 pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
@@ -221,6 +223,7 @@ pub fn controls_lines(b: &KeyBindings) -> Vec<String> {
         format!("Help: {:?}", b.help),
         "Mouse: click to lock / Esc to unlock".to_string(),
         "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide".to_string(),
+        "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons".to_string(),
         "In-game keys: F2 quality / F3 AA / F4 CAS / F5 wireframe / F6 fog / F7 mute / F8 audio debug / F10 HUD / F11 fullscreen".to_string(),
         "Screenshot: F12".to_string(),
     ]
@@ -4330,6 +4333,42 @@ mod tests {
                 "Gamepad: LeftStick move / RightStick look / RB fire (tap) / LB grapple / LT sprint / A jump / B slide"
             ),
             "missing gamepad mapping in:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn controls_lines_document_gamepad_actions() {
+        let lines = controls_lines(&KeyBindings::default());
+        let joined = lines.join("\n");
+        for token in [
+            "Gamepad actions:",
+            "X reload",
+            "Y pick up",
+            "D-pad Left/Right cycle weapons",
+        ] {
+            assert!(joined.contains(token), "missing {token} in:\n{joined}");
+        }
+        let custom = KeyBindings {
+            forward: KeyCode::KeyI,
+            back: KeyCode::KeyK,
+            left: KeyCode::KeyJ,
+            right: KeyCode::KeyL,
+            jump: KeyCode::KeyU,
+            slide: KeyCode::KeyO,
+            sprint: KeyCode::ShiftLeft,
+            grapple_alt: KeyCode::KeyG,
+            reload: KeyCode::KeyR,
+            debug: KeyCode::F1,
+            help: KeyCode::KeyH,
+        };
+        let custom_lines = controls_lines(&custom);
+        assert_eq!(custom_lines, controls_lines(&custom), "deterministic");
+        assert!(
+            custom_lines
+                .iter()
+                .any(|l| l
+                    == "Gamepad actions: X reload / Y pick up / D-pad Left/Right cycle weapons"),
+            "custom bindings must not alter fixed gamepad actions line: {custom_lines:?}"
         );
     }
 
