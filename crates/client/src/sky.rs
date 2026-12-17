@@ -649,29 +649,51 @@ pub struct SunDisc;
 #[derive(Component)]
 pub struct SkyDome;
 
+/// Guarded sine of `t * rate`: `None` when `t` is non-finite, when
+/// `t * rate` is non-finite (large finite `t` whose product overflows to
+/// infinity), or when the finite phase magnitude reaches half the `f32`
+/// range (the edge of overflow, where huge products like `f32::MAX * 0.8`
+/// sit even though they stay technically finite), otherwise
+/// `Some((t * rate).sin())`. Treating overflow-equivalent phases like a
+/// non-finite clock lets callers return their existing neutral/rest
+/// fallback. Pure and deterministic.
+fn guarded_time_phase_sin(t: f32, rate: f32) -> Option<f32> {
+    if !t.is_finite() {
+        return None;
+    }
+    let phase = t * rate;
+    if phase.is_finite() && phase.abs() < f32::MAX * 0.5 {
+        Some(phase.sin())
+    } else {
+        None
+    }
+}
+
 /// Uniform scale for the sun-disc entity at time `t` (seconds):
 /// `1.0 + SUN_PULSE_AMP * sin(t * SUN_PULSE_RATE)`, bounded
-/// `0.985..=1.015`. Non-finite `t` returns 1.0 (resting scale).
+/// `0.985..=1.015`. Non-finite `t`, or a finite `t` whose `t * SUN_PULSE_RATE`
+/// product overflows, returns 1.0 (resting scale).
 #[allow(dead_code)] // legacy raw slow-pulse curve kept for compatibility and tests; runtime uses sun_pulse_scale_eased
 pub fn sun_pulse_scale(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_time_phase_sin(t, SUN_PULSE_RATE) else {
         return 1.0;
-    }
-    1.0 + SUN_PULSE_AMP * (t * SUN_PULSE_RATE).sin()
+    };
+    1.0 + SUN_PULSE_AMP * sin
 }
 
 /// Linear RGB tint multiplier for the sun-disc material at time `t`
 /// (seconds): `s = 0.5 + 0.5 * sin(t * SUN_PULSE_RATE)` interpolates each
 /// channel from [`SUN_TINT_NEUTRAL_RGB`] (s = 0, trough) to
 /// [`SUN_TINT_WARM_RGB`] (s = 1, crest), in sync with [`sun_pulse_scale`]'s
-/// phase. Non-finite `t` returns the neutral tint. Always finite, with
+/// phase. Non-finite `t`, or a finite `t` whose `t * SUN_PULSE_RATE`
+/// product overflows, returns the neutral tint. Always finite, with
 /// components bounded between neutral and warm and `r >= g >= b`. Pure.
 #[allow(dead_code)] // legacy raw slow-pulse tint kept for compatibility and tests; runtime uses sun_pulse_tint_eased
 pub fn sun_pulse_tint(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    let Some(sin) = guarded_time_phase_sin(t, SUN_PULSE_RATE) else {
         return SUN_TINT_NEUTRAL_RGB;
-    }
-    let s = 0.5 + 0.5 * (t * SUN_PULSE_RATE).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     [
         SUN_TINT_NEUTRAL_RGB[0] + (SUN_TINT_WARM_RGB[0] - SUN_TINT_NEUTRAL_RGB[0]) * s,
         SUN_TINT_NEUTRAL_RGB[1] + (SUN_TINT_WARM_RGB[1] - SUN_TINT_NEUTRAL_RGB[1]) * s,
@@ -680,22 +702,24 @@ pub fn sun_pulse_tint(t: f32) -> [f32; 3] {
 }
 
 /// Quick secondary sun glare flicker multiplier at time `t` seconds:
-/// non-finite `t` returns 1.0 (no flicker); otherwise `1.0 +
+/// non-finite `t`, or a finite `t` whose `t * SUN_GLARE_FLICKER_RAD_PER_S`
+/// product overflows, returns 1.0 (no flicker); otherwise `1.0 +
 /// SUN_GLARE_FLICKER_AMP * sin(t * SUN_GLARE_FLICKER_RAD_PER_S)`. Bounded
 /// `[1.0 - SUN_GLARE_FLICKER_AMP, 1.0 + SUN_GLARE_FLICKER_AMP]`
 /// (0.965..=1.035), positive, periodic with period
 /// `TAU / SUN_GLARE_FLICKER_RAD_PER_S`, finite and deterministic. Pure.
 pub fn sun_glare_flicker(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_time_phase_sin(t, SUN_GLARE_FLICKER_RAD_PER_S) else {
         return 1.0;
-    }
-    1.0 + SUN_GLARE_FLICKER_AMP * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin()
+    };
+    1.0 + SUN_GLARE_FLICKER_AMP * sin
 }
 
 /// Eased breathing weight in `0..=1` for the slow sun-disc pulse at time
-/// `t` seconds. Non-finite `t` returns the neutral midpoint `0.5` (so the
-/// eased scale parity is 1.0 and the eased tint parity is the neutral/warm
-/// midpoint, consistent with the clamped raw weight). Otherwise the raw
+/// `t` seconds. Non-finite `t`, or a finite `t` whose `t * SUN_PULSE_RATE`
+/// product overflows, returns the neutral midpoint `0.5` (so the eased scale
+/// parity is 1.0 and the eased tint parity is the neutral/warm midpoint,
+/// consistent with the clamped raw weight). Otherwise the raw
 /// weight `w = 0.5 + 0.5 * sin(t * SUN_PULSE_RATE)` (clamped to `0..=1`
 /// defensively) is mapped through the cubic smoothstep
 /// `e = w * w * (3.0 - 2.0 * w)`. That easing has zero slope at the crest
@@ -707,15 +731,16 @@ pub fn sun_glare_flicker(t: f32) -> f32 {
 /// [`sun_pulse_scale_eased`] and [`sun_pulse_tint_eased`]. Bounded
 /// `0..=1`, always finite and deterministic. Pure.
 pub fn sun_breath_weight_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    let Some(sin) = guarded_time_phase_sin(t, SUN_PULSE_RATE) else {
         return 0.5;
-    }
-    let w = (0.5 + 0.5 * (t * SUN_PULSE_RATE).sin()).clamp(0.0, 1.0);
+    };
+    let w = (0.5 + 0.5 * sin).clamp(0.0, 1.0);
     w * w * (3.0 - 2.0 * w)
 }
 
 /// Eased uniform scale for the sun-disc entity at time `t` seconds:
-/// non-finite `t` returns exactly 1.0 (resting scale); otherwise `1.0 +
+/// non-finite `t`, or a finite `t` whose `t * SUN_PULSE_RATE` product
+/// overflows, returns exactly 1.0 (resting scale); otherwise `1.0 +
 /// SUN_PULSE_AMP * (2.0 * sun_breath_weight_eased(t) - 1.0)`. Because the
 /// cubic-smoothstep easing has zero slope at crest and trough and equals the
 /// raw weight there and at the zero crossings, this equals the unchanged
@@ -723,21 +748,22 @@ pub fn sun_breath_weight_eased(t: f32) -> f32 {
 /// shoulders for a softer breath. Bounded `0.985..=1.015`, always finite and
 /// deterministic. Pure.
 pub fn sun_pulse_scale_eased(t: f32) -> f32 {
-    if !t.is_finite() {
+    if guarded_time_phase_sin(t, SUN_PULSE_RATE).is_none() {
         return 1.0;
     }
     1.0 + SUN_PULSE_AMP * (2.0 * sun_breath_weight_eased(t) - 1.0)
 }
 
 /// Eased linear RGB tint multiplier for the sun-disc material at time `t`
-/// seconds: non-finite `t` returns [`SUN_TINT_NEUTRAL_RGB`] exactly;
+/// seconds: non-finite `t`, or a finite `t` whose `t * SUN_PULSE_RATE`
+/// product overflows, returns [`SUN_TINT_NEUTRAL_RGB`] exactly;
 /// otherwise `s = sun_breath_weight_eased(t)` interpolates each channel from
 /// [`SUN_TINT_NEUTRAL_RGB`] (`s = 0`, trough) to [`SUN_TINT_WARM_RGB`]
 /// (`s = 1`, crest), matching [`sun_pulse_tint`]'s neutral-to-warm lerp but
 /// on the smoothed-breath weight. Always finite, each channel bounded
 /// between neutral and warm, `r >= g >= b`, deterministic. Pure.
 pub fn sun_pulse_tint_eased(t: f32) -> [f32; 3] {
-    if !t.is_finite() {
+    if guarded_time_phase_sin(t, SUN_PULSE_RATE).is_none() {
         return SUN_TINT_NEUTRAL_RGB;
     }
     let s = sun_breath_weight_eased(t);
@@ -750,8 +776,9 @@ pub fn sun_pulse_tint_eased(t: f32) -> [f32; 3] {
 
 /// Final sun-disc uniform scale at time `t` seconds: the unchanged
 /// [`sun_pulse_scale`]`(t)` multiplied by [`sun_glare_flicker`]`(t)` so the
-/// slow breathing pulse carries the quick glare glint. Non-finite `t`
-/// returns exactly 1.0 (resting scale, same as the base helper); otherwise
+/// slow breathing pulse carries the quick glare glint. Non-finite `t`, or a
+/// finite `t` whose phase product overflows, returns exactly 1.0 (resting
+/// scale, same as the base helper); otherwise
 /// always finite positive and bounded in `[(1.0 - SUN_PULSE_AMP) * (1.0 -
 /// SUN_GLARE_FLICKER_AMP), (1.0 + SUN_PULSE_AMP) * (1.0 +
 /// SUN_GLARE_FLICKER_AMP)]` (about 0.9505..=1.0505). Pure.
@@ -766,9 +793,10 @@ pub fn sun_pulse_scale_at(t: f32) -> f32 {
 /// Final linear RGB sun-disc material tint at time `t` seconds: each channel
 /// of the unchanged [`sun_pulse_tint`]`(t)` multiplied by
 /// [`sun_glare_flicker`]`(t)` so the warming pulse also glints brighter and
-/// dimmer at the fast flicker rate. Non-finite `t` returns
-/// [`SUN_TINT_NEUTRAL_RGB`] exactly (same fallback as the base helper);
-/// otherwise always finite and positive, each channel bounded between
+/// dimmer at the fast flicker rate. Non-finite `t`, or a finite `t` whose
+/// phase product overflows, returns [`SUN_TINT_NEUTRAL_RGB`] exactly (same
+/// fallback as the base helper); otherwise always finite and positive, each
+/// channel bounded between
 /// `min(neutral, warm) * (1.0 - AMP)` and `max(neutral, warm) * (1.0 + AMP)`
 /// (roughly 0.830..=1.097). Pure.
 #[allow(dead_code)] // legacy raw composed tint kept for compatibility and tests; runtime uses eased warm tint
@@ -788,7 +816,8 @@ pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
 /// `k = SUN_GLARE_WARM_AMP * s` with `s = 0.5 + 0.5 * sin(t *
 /// SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker trough, 1 at crest), giving
 /// red `+k`, green `+k * 0.5` and blue `+k * 0.15` - so the sun disc flares
-/// warmer as its glint peaks. Non-finite `t` returns the exact
+/// warmer as its glint peaks. Non-finite `t`, or a finite `t` whose
+/// `t * SUN_GLARE_FLICKER_RAD_PER_S` product overflows, returns the exact
 /// [`sun_pulse_tint_at`]`(t)` fallback (`SUN_TINT_NEUTRAL_RGB`, no warm
 /// boost). Otherwise always finite and positive: each channel is bounded
 /// between [`sun_pulse_tint_at`]`(t)` and that base plus
@@ -799,16 +828,17 @@ pub fn sun_pulse_tint_at(t: f32) -> [f32; 3] {
 #[allow(dead_code)] // legacy raw warm glare tint kept for compatibility and tests; runtime uses sun_glare_warm_tint_at_eased
 pub fn sun_glare_warm_tint_at(t: f32) -> [f32; 3] {
     let base = sun_pulse_tint_at(t);
-    if !t.is_finite() {
+    let Some(sin) = guarded_time_phase_sin(t, SUN_GLARE_FLICKER_RAD_PER_S) else {
         return base;
-    }
-    let s = 0.5 + 0.5 * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
+    };
+    let s = 0.5 + 0.5 * sin;
     let k = SUN_GLARE_WARM_AMP * s;
     [base[0] + k, base[1] + k * 0.5, base[2] + k * 0.15]
 }
 
 /// Final sun-disc uniform scale at time `t` seconds for the eased runtime
-/// path: non-finite `t` returns exactly 1.0; otherwise
+/// path: non-finite `t`, or a finite `t` whose phase product overflows,
+/// returns exactly 1.0; otherwise
 /// [`sun_pulse_scale_eased`]`(t)` (the cubic-smoothstep-eased slow breath)
 /// multiplied by [`sun_glare_flicker`]`(t)` (the same quick glare glint as
 /// the legacy [`sun_pulse_scale_at`], which stays unchanged for
@@ -830,8 +860,10 @@ pub fn sun_pulse_scale_at_eased(t: f32) -> f32 {
 /// adds the same additive warm boost `k = SUN_GLARE_WARM_AMP * s` with
 /// `s = 0.5 + 0.5 * sin(t * SUN_GLARE_FLICKER_RAD_PER_S)` (0 at flicker
 /// trough, 1 at crest), giving red `+k`, green `+k * 0.5` and blue
-/// `+k * 0.15`. Non-finite `t` returns exactly [`SUN_TINT_NEUTRAL_RGB`]
-/// (mirroring the legacy fallback). This is what [`pulse_sun_disc`] now
+/// `+k * 0.15`. Non-finite `t`, or a finite `t` whose
+/// `t * SUN_GLARE_FLICKER_RAD_PER_S` product overflows, returns exactly
+/// [`SUN_TINT_NEUTRAL_RGB`] (mirroring the legacy fallback). This is what
+/// [`pulse_sun_disc`] now
 /// uses; the legacy [`sun_glare_warm_tint_at`] remains unchanged for
 /// compatibility and tests. Otherwise always finite and positive,
 /// deterministic. Pure.
@@ -841,7 +873,10 @@ pub fn sun_glare_warm_tint_at_eased(t: f32) -> [f32; 3] {
     }
     let base = sun_pulse_tint_eased(t);
     let f = sun_glare_flicker(t);
-    let s = 0.5 + 0.5 * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
+    let Some(sin) = guarded_time_phase_sin(t, SUN_GLARE_FLICKER_RAD_PER_S) else {
+        return SUN_TINT_NEUTRAL_RGB;
+    };
+    let s = 0.5 + 0.5 * sin;
     let k = SUN_GLARE_WARM_AMP * s;
     [
         base[0] * f + k,
@@ -2791,6 +2826,120 @@ mod tests {
             sun_pulse_scale_at_eased(t_shoulder) > sun_pulse_scale_at(t_shoulder),
             "eased composed shoulder not above legacy"
         );
+    }
+
+    #[test]
+    fn sun_pulse_helpers_guard_finite_phase_overflow_scales() {
+        for bad in [f32::MAX, f32::MIN] {
+            let values = [
+                sun_pulse_scale(bad),
+                sun_pulse_scale_eased(bad),
+                sun_glare_flicker(bad),
+                sun_pulse_scale_at(bad),
+                sun_pulse_scale_at_eased(bad),
+                sun_breath_weight_eased(bad),
+            ];
+            assert_eq!(values[0], 1.0);
+            assert_eq!(values[1], 1.0);
+            assert_eq!(values[2], 1.0);
+            assert_eq!(values[3], 1.0);
+            assert_eq!(values[4], 1.0);
+            assert_eq!(values[5], 0.5);
+            for v in values {
+                assert!(v.is_finite(), "non-finite scale {v} for bad={bad}");
+            }
+            assert_eq!(sun_pulse_scale(bad), values[0]);
+            assert_eq!(sun_pulse_scale_eased(bad), values[1]);
+            assert_eq!(sun_glare_flicker(bad), values[2]);
+            assert_eq!(sun_pulse_scale_at(bad), values[3]);
+            assert_eq!(sun_pulse_scale_at_eased(bad), values[4]);
+            assert_eq!(sun_breath_weight_eased(bad), values[5]);
+        }
+        assert_eq!(sun_pulse_scale(f32::NAN), 1.0);
+        assert_eq!(sun_pulse_scale_eased(f32::NAN), 1.0);
+        assert_eq!(sun_glare_flicker(f32::NAN), 1.0);
+        assert_eq!(sun_pulse_scale_at(f32::NAN), 1.0);
+        assert_eq!(sun_pulse_scale_at_eased(f32::NAN), 1.0);
+        assert_eq!(sun_breath_weight_eased(f32::NAN), 0.5);
+    }
+
+    #[test]
+    fn sun_pulse_helpers_guard_finite_phase_overflow_tints() {
+        for bad in [f32::MAX, f32::MIN] {
+            let tints = [
+                sun_pulse_tint(bad),
+                sun_pulse_tint_eased(bad),
+                sun_pulse_tint_at(bad),
+                sun_glare_warm_tint_at(bad),
+                sun_glare_warm_tint_at_eased(bad),
+            ];
+            for tint in tints {
+                assert_eq!(tint, SUN_TINT_NEUTRAL_RGB);
+                for c in tint {
+                    assert!(c.is_finite(), "non-finite tint channel {c} for bad={bad}");
+                }
+            }
+            assert_eq!(sun_pulse_tint(bad), sun_pulse_tint(f32::NAN));
+            assert_eq!(sun_pulse_tint_eased(bad), sun_pulse_tint_eased(f32::NAN));
+            assert_eq!(sun_pulse_tint_at(bad), sun_pulse_tint_at(f32::NAN));
+            assert_eq!(
+                sun_glare_warm_tint_at(bad),
+                sun_glare_warm_tint_at(f32::NAN)
+            );
+            assert_eq!(
+                sun_glare_warm_tint_at_eased(bad),
+                sun_glare_warm_tint_at_eased(f32::NAN)
+            );
+            assert_eq!(sun_pulse_tint(bad), tints[0]);
+            assert_eq!(sun_pulse_tint_eased(bad), tints[1]);
+            assert_eq!(sun_pulse_tint_at(bad), tints[2]);
+            assert_eq!(sun_glare_warm_tint_at(bad), tints[3]);
+            assert_eq!(sun_glare_warm_tint_at_eased(bad), tints[4]);
+        }
+    }
+
+    #[test]
+    fn sun_pulse_helpers_preserve_normal_finite_phase_values() {
+        use std::f32::consts::FRAC_PI_2;
+        assert_eq!(sun_pulse_scale(0.0), 1.0);
+        assert_eq!(sun_glare_flicker(0.0), 1.0);
+        assert_eq!(sun_breath_weight_eased(0.0), 0.5);
+        assert_eq!(sun_pulse_scale_at(0.0), 1.0);
+        assert_eq!(sun_pulse_scale_at_eased(0.0), 1.0);
+
+        let t = 0.37f32;
+        let slow = (t * SUN_PULSE_RATE).sin();
+        let want_scale = 1.0 + SUN_PULSE_AMP * slow;
+        assert!((sun_pulse_scale(t) - want_scale).abs() < 1e-6);
+        assert_eq!(sun_pulse_scale(t), sun_pulse_scale(t));
+
+        let s = 0.5 + 0.5 * slow;
+        let want_tint = [
+            SUN_TINT_NEUTRAL_RGB[0] + (SUN_TINT_WARM_RGB[0] - SUN_TINT_NEUTRAL_RGB[0]) * s,
+            SUN_TINT_NEUTRAL_RGB[1] + (SUN_TINT_WARM_RGB[1] - SUN_TINT_NEUTRAL_RGB[1]) * s,
+            SUN_TINT_NEUTRAL_RGB[2] + (SUN_TINT_WARM_RGB[2] - SUN_TINT_NEUTRAL_RGB[2]) * s,
+        ];
+        let got_tint = sun_pulse_tint(t);
+        for c in 0..3 {
+            assert!(
+                (got_tint[c] - want_tint[c]).abs() < 1e-6,
+                "tint channel {c}: {} vs {}",
+                got_tint[c],
+                want_tint[c]
+            );
+        }
+        assert_eq!(sun_pulse_tint(t), got_tint);
+
+        let want_flicker = 1.0 + SUN_GLARE_FLICKER_AMP * (t * SUN_GLARE_FLICKER_RAD_PER_S).sin();
+        assert!((sun_glare_flicker(t) - want_flicker).abs() < 1e-6);
+        assert_eq!(sun_glare_flicker(t), sun_glare_flicker(t));
+
+        let crest = FRAC_PI_2 / SUN_PULSE_RATE;
+        assert!((sun_pulse_scale_eased(crest) - (1.0 + SUN_PULSE_AMP)).abs() < 1e-5);
+        assert_eq!(sun_pulse_scale_eased(crest), sun_pulse_scale_eased(crest));
+        let at_crest = sun_pulse_scale_at_eased(crest);
+        assert!(at_crest.is_finite() && at_crest > 0.0);
+        assert_eq!(at_crest, sun_pulse_scale_at_eased(crest));
     }
 
     #[test]
