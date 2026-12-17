@@ -820,6 +820,14 @@ pub struct LocalPlayer {
     /// still fires on the damage ack that enters the band).
     pub low_health_warn_timer: f32,
     pub grapple_rejected_timer: f32,
+    /// Latest local death cause shown on the HUD death screen (`None` while
+    /// alive / before the first death observation; `Some("server")` from the
+    /// first dead ack, overridden by the reliable `Death { cause }` event).
+    /// Cleared back to `None` by [`death_cause_cleared_when_alive`] on every
+    /// alive ack (respawn / next match) and on `MatchStart`. Without the
+    /// reset a stale cause from a previous match would linger, blocking the
+    /// `death_puff` VFX on later deaths (`death_cause.is_none()` gate) and
+    /// briefly showing the previous match's cause on the HUD death screen.
     pub death_cause: Option<String>,
     pub lobby_ready: Vec<u16>,
     pub lobby_total: u16,
@@ -2597,6 +2605,25 @@ pub fn match_end_is_victory(local_player_id: Option<u16>, winner_id: u16) -> boo
     local_player_id == Some(winner_id)
 }
 
+/// Clears the local player's stale death cause as soon as the server says
+/// they are alive again (respawn / next match), while preserving whatever
+/// cause is currently recorded while dead: returns `None` when `alive` is
+/// true, otherwise returns `current` unchanged.
+///
+/// Without this reset `LocalPlayer::death_cause` stayed `Some(...)` for the
+/// rest of the process after the first death, because alive acks only set
+/// `local.state.alive` back to true. That stale value broke two things on
+/// every later death: the `death_cause.is_none()` gate suppressed the
+/// `death_puff` VFX, and the HUD death screen briefly rendered the previous
+/// match's cause until the reliable `Death { cause }` event arrived.
+/// `net_recv` applies this on every `ServerMsg::Ack` before the
+/// first-death puff gate, so a fresh death sees `None` and puffs once, repeated
+/// dead acks keep `Some("server")` and do not re-puff, and alive acks clear
+/// the cause. Pure and deterministic.
+pub fn death_cause_cleared_when_alive(current: Option<String>, alive: bool) -> Option<String> {
+    if alive { None } else { current }
+}
+
 /// True on the lobby-to-countdown edge that should play the countdown tick
 /// cue once: `new_state == 1` while `prev_state != 1` (lobby states:
 /// 0 lobby / 1 countdown / 2 live / 3 ended). Re-announcing countdown while
@@ -3566,6 +3593,11 @@ fn net_recv(
                 local.state.health = ack.health as f32;
                 local.state.shield = ack.shield as f32;
                 local.state.alive = ack.alive;
+                // Alive acks (respawn / next match) clear any stale death
+                // cause from a previous death so the first-death puff gate
+                // and HUD death screen start fresh; dead acks preserve it.
+                local.death_cause =
+                    death_cause_cleared_when_alive(local.death_cause.take(), local.state.alive);
                 // Authoritative local damage cues. A shield break plays only
                 // ShieldBreak (not ShieldDamage too); health damage and
                 // crossing into low health can both fire on the same ack, so
@@ -3628,6 +3660,12 @@ fn net_recv(
                 if matches!(action, ReconAction::Snap) {
                     local.visual_offset = Vec3::ZERO;
                 }
+                // First dead ack of this death (`None -> Some("server")`):
+                // puff exactly once and record a placeholder cause until the
+                // reliable `Death { cause }` event overrides it. The alive-ack
+                // reset above guarantees this edge is reached again on every
+                // death across matches, while repeated dead acks keep
+                // `Some("server")` and do not re-puff.
                 if !ack.alive && local.death_cause.is_none() {
                     local.death_cause = Some("server".into());
                     vfx_q.death_puff(local.state.pos + Vec3::new(0.0, 0.9, 0.0));
@@ -3741,6 +3779,9 @@ fn net_recv(
                     local.kills = 0;
                     local.placement_est = None;
                     local.match_winner = None;
+                    // Drop any stale death cause from the previous match so
+                    // the HUD death screen and death puff start fresh.
+                    local.death_cause = None;
                     local.zone_radius = world.cfg.zone_start_radius;
                     eprintln!("client: MatchStart seed={seed}");
                 }
@@ -3843,6 +3884,9 @@ fn net_recv(
                     local.state.grapple.cooldown_timer = world.cfg.grapple_cooldown;
                 }
                 ReliableServerEvent::Death { cause } => {
+                    // Puff only if the dead-ack path did not already puff
+                    // (`None -> Some` fires once per death; the alive-ack
+                    // stale-cause reset keeps this gate working every match).
                     if local.death_cause.is_none() {
                         vfx_q.death_puff(local.state.pos + Vec3::new(0.0, 0.9, 0.0));
                     }
@@ -13688,6 +13732,171 @@ mod tests {
         assert!(!lobby_countdown_started(0, 3));
         // Fresh countdown after an ended round (3): also a new start.
         assert!(lobby_countdown_started(3, 1));
+    }
+
+    #[test]
+    fn death_cause_clears_when_alive_and_preserves_while_dead() {
+        // Alive acks (respawn / next match) clear any recorded cause.
+        assert_eq!(
+            death_cause_cleared_when_alive(Some("fall".into()), true),
+            None
+        );
+        assert_eq!(death_cause_cleared_when_alive(None, true), None);
+        // Dead acks preserve the current cause (or None before the first
+        // death observation) unchanged.
+        assert_eq!(
+            death_cause_cleared_when_alive(Some("shotgun".into()), false),
+            Some("shotgun".into())
+        );
+        assert_eq!(death_cause_cleared_when_alive(None, false), None);
+        // Even a very long cause is dropped when alive again.
+        let long = "x".repeat(4096);
+        assert_eq!(death_cause_cleared_when_alive(Some(long), true), None);
+        // Determinism: repeated calls agree.
+        for _ in 0..10 {
+            assert_eq!(
+                death_cause_cleared_when_alive(Some("fall".into()), true),
+                None
+            );
+            assert_eq!(
+                death_cause_cleared_when_alive(Some("fall".into()), false),
+                Some("fall".into())
+            );
+        }
+    }
+
+    #[test]
+    fn stale_death_cause_from_previous_match_does_not_block_next_death_puff() {
+        fn run_sequence() -> (u32, Option<String>, String) {
+            let mut puffs: u32 = 0;
+
+            // Match 1: alive ack, dead ack, repeated dead ack, Death event.
+            let mut cause: Option<String> = None;
+            cause = death_cause_cleared_when_alive(cause, true);
+            assert_eq!(cause, None);
+
+            let alive = false;
+            if !alive && cause.is_none() {
+                puffs += 1;
+                cause = Some("server".into());
+            }
+            assert_eq!(puffs, 1);
+            // Repeated dead ack: no second puff.
+            if !alive && cause.is_none() {
+                puffs += 1;
+                cause = Some("server".into());
+            }
+            assert_eq!(puffs, 1);
+            // Reliable Death event: cause is already Some("server"), so no
+            // double puff, and the real cause overrides the placeholder.
+            if cause.is_none() {
+                puffs += 1;
+            }
+            assert_eq!(puffs, 1);
+            cause = Some("fall".into());
+            assert_eq!(cause.as_deref(), Some("fall"));
+
+            // Match 2: regression check. With the stale cause left in place,
+            // the dead-ack puff gate stays false forever.
+            let stale = Some("fall".to_string());
+            let stale_alive = false;
+            let stale_puff = !stale_alive && stale.is_none();
+            assert!(!stale_puff);
+
+            // Alive ack in the next match clears the stale cause.
+            cause = death_cause_cleared_when_alive(cause, true);
+            assert_eq!(cause, None);
+            // MatchStart-style reset also leaves it None.
+            cause = None;
+            assert_eq!(cause, None);
+
+            // Dead ack in match 2: first-death gate is true again -> puff 2.
+            if !alive && cause.is_none() {
+                puffs += 1;
+                cause = Some("server".into());
+            }
+            assert_eq!(puffs, 2);
+            assert_eq!(cause.as_deref(), Some("server"));
+            // Real Death event overwrites the "server" placeholder.
+            cause = Some("shotgun".into());
+            let hud = format!("cause: {}", cause.as_deref().unwrap_or("unknown"));
+            assert!(hud.contains("shotgun"));
+            assert!(!hud.contains("fall"));
+
+            // Alive ack clears again.
+            let after = cause.as_deref().map(str::to_string);
+            cause = death_cause_cleared_when_alive(cause, true);
+            assert_eq!(cause, None);
+            assert!(after.is_some());
+
+            (puffs, cause, hud)
+        }
+
+        let first = run_sequence();
+        let second = run_sequence();
+        assert_eq!(first, second);
+        assert_eq!(first.0, 2);
+        assert_eq!(first.1, None);
+        assert_eq!(first.2, "cause: shotgun");
+    }
+
+    #[test]
+    fn death_cause_helper_composes_with_hud_and_puff_gates() {
+        let causes: [Option<&str>; 4] = [None, Some("fall"), Some("server"), Some("shotgun")];
+        for current in causes {
+            for alive in [true, false] {
+                let current_owned = current.map(str::to_string);
+                let result = death_cause_cleared_when_alive(current_owned, alive);
+                if alive {
+                    assert_eq!(result, None);
+                } else {
+                    assert_eq!(result.as_deref(), current);
+                }
+                // Puff gate on a dead ack: true only on the first death
+                // observation (current was None), so the puff fires once.
+                let puff = !alive && result.is_none();
+                assert_eq!(puff, !alive && current.is_none());
+                // HUD death-screen line expression.
+                let hud: Option<String> = if alive {
+                    None
+                } else {
+                    Some(format!("cause: {}", result.as_deref().unwrap_or("unknown")))
+                };
+                match (alive, current) {
+                    (true, _) => assert_eq!(hud, None),
+                    (false, None) => assert_eq!(hud.as_deref(), Some("cause: unknown")),
+                    (false, Some(c)) => assert_eq!(hud, Some(format!("cause: {c}"))),
+                }
+                // Determinism across repeated calls.
+                for _ in 0..10 {
+                    assert_eq!(
+                        death_cause_cleared_when_alive(current.map(str::to_string), alive),
+                        result
+                    );
+                }
+            }
+        }
+        // Full sweep determinism.
+        let sweep = |alive: bool| -> Vec<Option<String>> {
+            causes
+                .iter()
+                .map(|c| death_cause_cleared_when_alive(c.map(str::to_string), alive))
+                .collect()
+        };
+        let first = (sweep(true), sweep(false));
+        for _ in 0..10 {
+            assert_eq!((sweep(true), sweep(false)), first);
+        }
+        assert_eq!(first.0, vec![None, None, None, None]);
+        assert_eq!(
+            first.1,
+            vec![
+                None,
+                Some("fall".to_string()),
+                Some("server".to_string()),
+                Some("shotgun".to_string())
+            ]
+        );
     }
 
     #[test]
