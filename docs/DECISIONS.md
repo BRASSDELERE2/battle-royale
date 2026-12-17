@@ -154,7 +154,7 @@
   counts with streaming remain UNKNOWN until measured on target
   hardware (see `docs/PERF.md`).
 
-## Client feature/graphics pass (2026-12-15, PRs #394-#1174)
+## Client feature/graphics pass (2026-12-15, PRs #394-#1176)
 
 - **Viewmodel vs. world camera stay separate**: the world camera FOV is
   `user_base_fov` (persisted `world_fov_deg`, 60..=110 deg, default 75,
@@ -10143,6 +10143,35 @@
   (~line 6086), `splash_pulse_eased_tint_rotation_bob_parity_and_bounds`
   (~line 6171) and `splash_pulse_eased_runtime_consistency_and_in_phase_crests`
   (~line 6335); 1124 tests at merge (1121 baseline + 3; rebased onto 25ca1f1).
+- **HUD resume hint and interact prompt pulses eased (#1176)**: `hud.rs`
+  graphics polish: the cursor-unlocked resume hint alpha breath and the
+  floor-loot interact prompt subline colour breath previously used raw sine
+  shapes; runtime now maps clamped normalized phase `w = (0.5 + 0.5 * sin(t *
+  rate)).clamp(0.0, 1.0)` through cubic smoothstep `e = w*w*(3 - 2w)`, giving
+  zero slope at crest/trough and faster shoulders while matching legacy at
+  crest/trough/crossings. Adds documented public pure helpers:
+  `resume_hint_alpha_eased(t)` (~line 3324; non-finite -> 1.0, else
+  `RESUME_HINT_PULSE_MIN_ALPHA + (1 - MIN) * e` at
+  `RESUME_HINT_PULSE_RATE` 3.0, bounded 0.65..=1.0),
+  `resume_hint_color_eased(t)` (~line 3337; `RESUME_HINT_RGB` with eased
+  alpha, non-finite -> full opacity) and `interact_prompt_color_eased(t)`
+  (~line 7016; non-finite -> trough `INTERACT_PROMPT_BASE_RGB`, else
+  per-channel sRGB `BASE + (CREST - BASE) * e` at
+  `INTERACT_PROMPT_PULSE_RAD_PER_S` 4.0, opaque, bounded base..crest,
+  midpoint `(0.89, 0.915, 0.81)` at `t = 0`). `update_hud` (~line 9479) wires
+  `interact_prompt_color_eased(t)` and `update_resume_hint` (~line 9796)
+  wires `resume_hint_color_eased(time.elapsed_secs())`; spawn
+  `resume_hint_color(0.0)` (~line 8362) unchanged. Module header,
+  `update_resume_hint` and `update_hud` docs updated; legacy helpers
+  unchanged (`interact_prompt_color` now
+  `#[allow(dead_code)] // legacy raw pulse helper kept for compatibility
+  and tests`). Tests added (3):
+  `resume_hint_alpha_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 27844), `resume_hint_color_eased_matches_rgb_and_uses_eased_alpha`
+  (~line 27904) and
+  `interact_prompt_color_eased_matches_legacy_at_peaks_and_guards_non_finite`
+  (~line 23165); 1127 tests at merge (1124 baseline + 3; rebased onto
+  2759fd1).
 
 ## Milestones
 Built in parallel branches/PRs per user instruction (overrides plan's

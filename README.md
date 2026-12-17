@@ -92,7 +92,10 @@ reads `Query<&Gamepad>` and only rewrites the `Text` when the label actually
 changes, so steady-state frames do no string allocation, and an empty query
 keeps the keyboard label). While visible its warm amber `[1.0, 0.88, 0.45]`
 colour gently breathes its alpha between 0.65 and 1.0 at 3.0 rad/s
-(non-finite time rests at full opacity), and it stays hidden when the
+(non-finite time rests at full opacity); since #1176 the runtime uses the
+cubic-smoothstep-eased `resume_hint_alpha_eased` / `resume_hint_color_eased`
+(zero slope at crest/trough, faster shoulders, matching legacy at
+crest/trough/crossings), and it stays hidden when the
 cursor is captured, the player is dead, the match is not live, a menu is
 open, or the F10 HUD toggle is off (visibility rules unchanged; since #1153
 the F10 toggle itself is gated to gameplay, so a menu-open F10 press no
@@ -1592,6 +1595,47 @@ helpers) untouched. Tests added (3):
 (~line 6171) and `splash_pulse_eased_runtime_consistency_and_in_phase_crests`
 (~line 6335); 1124 tests at merge (1121 baseline + 3; rebased onto 25ca1f1).
 
+Eased HUD resume hint and interact prompt pulses (#1176): `crates/client/src/hud.rs`
+graphics polish: two HUD idle pulses previously fed raw sine shapes into the
+runtime (`resume_hint_alpha` alpha breath 0.65..=1.0 at
+`RESUME_HINT_PULSE_RATE` 3.0; `interact_prompt_color` subline colour breath
+base->crest at `INTERACT_PROMPT_PULSE_RAD_PER_S` 4.0), so crests/troughs
+turned sharply -- the same easing pattern as the main-menu splash pulse
+(#1174), grapple marker pulses (#1172), loot highlight pulse (#1170),
+ambient motes (#1168) and zone-wall pulses (#1165). Runtime now uses
+cubic-smoothstep-eased display curves with zero slope at crest/trough and
+faster shoulders. New documented public pure helpers:
+`resume_hint_alpha_eased(t)` (~lines 3315-3331, right after
+`resume_hint_color`): non-finite `t` -> 1.0; else raw `w = (0.5 + 0.5 *
+sin(t * RESUME_HINT_PULSE_RATE)).clamp(0.0, 1.0)`, `e = w*w*(3 - 2*w)`,
+returns `RESUME_HINT_PULSE_MIN_ALPHA + (1 - MIN) * e`, bounded 0.65..=1.0,
+matching legacy `resume_hint_alpha` at crest/trough/crossings.
+`resume_hint_color_eased(t)` (~lines 3333-3344): `Color::srgba` of
+`RESUME_HINT_RGB` with alpha `resume_hint_alpha_eased(t)`, non-finite `t`
+yields full opacity. `interact_prompt_color_eased(t)` (~lines 7016-7034,
+right after `interact_prompt_color`): non-finite `t` -> trough
+`INTERACT_PROMPT_BASE_RGB` colour exactly; else `w = (0.5 + 0.5 * sin(t *
+INTERACT_PROMPT_PULSE_RAD_PER_S)).clamp(0.0, 1.0)`, `e = w*w*(3 - 2*w)`,
+each sRGB channel `BASE + (CREST - BASE) * e`; always opaque, finite,
+bounded base..crest, `t = 0` midpoint `(0.89, 0.915, 0.81)`, matching
+legacy `interact_prompt_color` at crest/trough/crossings. Runtime wiring:
+`update_hud` (~line 9479) uses `interact_prompt_color_eased(t)` for the
+floor-loot interact prompt subline colour and `update_resume_hint` (~line
+9796) uses `resume_hint_color_eased(time.elapsed_secs())`; the spawn
+static `resume_hint_color(0.0)` (~line 8362) is unchanged (eased and legacy
+both sit at the 0.825 midpoint at `t = 0`); visibility/branch conditions
+unchanged. Module header docs, `update_resume_hint` doc comment and
+`update_hud` inline comments updated; legacy `resume_hint_alpha` /
+`resume_hint_color` and `interact_prompt_color` bodies and signatures
+unchanged (latter annotated `#[allow(dead_code)] // legacy raw pulse helper
+kept for compatibility and tests`). Tests added (3):
+`resume_hint_alpha_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 27844), `resume_hint_color_eased_matches_rgb_and_uses_eased_alpha`
+(~line 27904) and
+`interact_prompt_color_eased_matches_legacy_at_peaks_and_guards_non_finite`
+(~line 23165); 1127 tests at merge (1124 baseline + 3; rebased onto
+2759fd1).
+
 ### Test matrices and knobs
 
 ```sh
@@ -2500,8 +2544,12 @@ Working, in the current build:
   0.81)`, non-finite time returns the trough `INTERACT_PROMPT_BASE_RGB`
   colour exactly, always opaque, finite, each channel bounded base..crest
   with red/green rising and blue falling, period `TAU / 4.0`,
-  deterministic), wired in `update_hud`'s ammo-subline colour block as
-  `c.0 = if !local.interact_prompt.is_empty() { interact_prompt_color(t) }
+  deterministic); since #1176 the runtime instead uses the cubic-smoothstep-
+  eased `interact_prompt_color_eased(t)` (same bounds, trough fallback and
+  midpoint, zero slope at crest/trough with faster shoulders, legacy helper
+  kept unchanged under `#[allow(dead_code)]`), wired in `update_hud`'s
+  ammo-subline colour block as
+  `c.0 = if !local.interact_prompt.is_empty() { interact_prompt_color_eased(t) }
   else { ammo_sub_color_for(local.reloading > 0.0, low_ammo,
   local.state.alive, t, &local.weapon.id) };`, overriding the
   reload/low-ammo/resting colour only while the prompt shows, with
