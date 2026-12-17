@@ -291,8 +291,12 @@ fn hash_unit(index: usize, salt: u64) -> f32 {
 /// periods of `2 * half`.
 ///
 /// Any non-finite input, or a non-positive `half`, returns `center` (or 0.0
-/// when `center` itself is non-finite) instead of producing a NaN. Purity
-/// means the wrap can be unit-tested without an App.
+/// when `center` itself is non-finite) instead of producing a NaN. Finite
+/// inputs whose intermediate span, delta, shifted value or final result
+/// overflows to a non-finite value (for example `half > f32::MAX / 2`, huge
+/// opposite-signed `v` and `center`, or large shifts against `half`) also
+/// fall back to `center` so the result is always finite. Purity means the
+/// wrap can be unit-tested without an App.
 pub fn wrap_axis(v: f32, center: f32, half: f32) -> f32 {
     if !center.is_finite() {
         return 0.0;
@@ -300,7 +304,23 @@ pub fn wrap_axis(v: f32, center: f32, half: f32) -> f32 {
     if !v.is_finite() || !half.is_finite() || half <= 0.0 {
         return center;
     }
-    center + (v - center + half).rem_euclid(2.0 * half) - half
+    let span = 2.0 * half;
+    if !span.is_finite() || span <= 0.0 {
+        return center;
+    }
+    let delta = v - center;
+    if !delta.is_finite() {
+        return center;
+    }
+    let shifted = delta + half;
+    if !shifted.is_finite() {
+        return center;
+    }
+    let out = center + shifted.rem_euclid(span) - half;
+    if !out.is_finite() {
+        return center;
+    }
+    out
 }
 
 /// Fixed base position of mote `index` inside `[-MOTE_BOX_HALF, +MOTE_BOX_HALF)`,
@@ -1007,6 +1027,119 @@ mod tests {
         assert_eq!(wrap_axis(1.0, 4.0, -2.0), 4.0);
         // Non-finite centres cannot be returned safely: fall back to 0.
         assert_eq!(wrap_axis(1.0, f32::NAN, 2.0), 0.0);
+    }
+
+    #[test]
+    fn wrap_axis_guards_overflows_to_center() {
+        // Span `2 * half` overflows to infinity: fall back to `center`.
+        assert_eq!(wrap_axis(1.0, 4.0, f32::MAX), 4.0);
+        assert_eq!(wrap_axis(1.0, 4.0, f32::MAX * 0.75), 4.0);
+        assert_eq!(wrap_axis(0.0, 0.0, f32::MAX * 0.75), 0.0);
+
+        // Huge opposite-signed endpoints make `v - center` overflow.
+        assert_eq!(wrap_axis(3.0e38, -3.0e38, 10.0), -3.0e38);
+
+        // `span` is finite (`f32::MAX`) and `delta` is finite, but
+        // `shifted = delta + half` overflows to infinity.
+        let half = f32::MAX * 0.5;
+        assert_eq!(wrap_axis(f32::MAX * 0.9, 0.0, half), 0.0);
+
+        // Extreme finite inputs never return NaN or infinity: each result is
+        // either the center fallback or inside the wrapped bounds.
+        let big = f32::MAX * 0.6;
+        let cases = [
+            (big, -big * 0.6, 10.0),
+            (big, -big, 10.0),
+            (-big, big, 10.0),
+            (big, 0.0, f32::MAX * 0.5),
+            (f32::MAX, 0.0, f32::MAX * 0.25),
+            (0.0, f32::MAX, f32::MAX * 0.25),
+        ];
+        for (v, center, h) in cases {
+            let out = wrap_axis(v, center, h);
+            assert!(
+                out.is_finite(),
+                "wrap_axis({v}, {center}, {h}) = {out} is not finite"
+            );
+            let tolerance = 1e-3_f32.max(h * 1e-4);
+            assert!(
+                out == center
+                    || (out >= center - h - tolerance
+                        && (out <= center + h + tolerance || !(center + h).is_finite())),
+                "wrap_axis({v}, {center}, {h}) = {out} out of bounds"
+            );
+        }
+
+        // `2 * half` is finite for a quarter of MAX, so this takes the normal
+        // branch and stays finite inside the interval around the center.
+        let h = f32::MAX * 0.25;
+        let out = wrap_axis(1.0, 4.0, h);
+        assert!(out.is_finite());
+        assert!(out >= 4.0 - h && out <= 4.0 + h);
+    }
+
+    #[test]
+    fn wrap_axis_extreme_finite_results_stay_finite_and_bounded() {
+        let values = [-f32::MAX, -1.0e38, -10.0, 0.0, 10.0, 1.0e38, f32::MAX];
+        let halves = [
+            f32::MIN_POSITIVE,
+            1.0,
+            10.0,
+            f32::MAX * 0.25,
+            f32::MAX * 0.6,
+            f32::MAX,
+        ];
+        for &v in &values {
+            for &center in &values {
+                for &half in &halves {
+                    let out = wrap_axis(v, center, half);
+                    assert!(
+                        out.is_finite(),
+                        "wrap_axis({v}, {center}, {half}) = {out} is not finite"
+                    );
+                    assert_eq!(
+                        out,
+                        wrap_axis(v, center, half),
+                        "wrap_axis({v}, {center}, {half}) is not deterministic"
+                    );
+                    let tolerance = 1e-3_f32.max(half * 1e-4);
+                    let upper = center + half;
+                    if out == center {
+                        continue;
+                    }
+                    assert!(
+                        out >= center - half - tolerance,
+                        "wrap_axis({v}, {center}, {half}) = {out} below lower bound"
+                    );
+                    if upper.is_finite() {
+                        assert!(
+                            out <= upper + tolerance,
+                            "wrap_axis({v}, {center}, {half}) = {out} above upper bound {upper}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_axis_finite_behavior_unchanged_and_rejects_bad_half() {
+        // Existing representative cases keep their exact results.
+        assert_eq!(wrap_axis(7.0, 0.0, 5.0), -3.0);
+        assert_eq!(wrap_axis(-7.0, 0.0, 5.0), 3.0);
+        assert_eq!(wrap_axis(15.0, 10.0, 4.0), 7.0);
+        assert_eq!(wrap_axis(5.0, 10.0, 4.0), 13.0);
+
+        // Subnormal half: span `2 * MIN_POSITIVE` is finite and positive.
+        let half = f32::MIN_POSITIVE;
+        let out = wrap_axis(0.0, 0.0, half);
+        assert!(out.is_finite());
+        assert_eq!(out, wrap_axis(0.0, 0.0, half));
+
+        // Center at MAX with unit half still returns a finite value.
+        let out = wrap_axis(0.0, f32::MAX, 1.0);
+        assert!(out.is_finite());
+        assert_eq!(out, wrap_axis(0.0, f32::MAX, 1.0));
     }
 
     #[test]
